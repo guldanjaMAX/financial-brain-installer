@@ -289,6 +289,12 @@ function recoveryResourceContract(manifest, label) {
   const chunkSize = Number(manifest.retrieval?.chunk_size ?? 1500);
   const chunkOverlap = Number(manifest.retrieval?.chunk_overlap ?? 300);
   const dailyLlmCapUsd = Number(manifest.safety?.daily_llm_spend_cap_usd ?? 10);
+  // Recovery verifies the Worker that produced this manifest. Earlier
+  // releases deployed a missing OCR setting as off, even after a newer CLI
+  // has become available to inspect that older installation.
+  const versionParts = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version);
+  const [major,minor,patch] = versionParts ? versionParts.slice(1).map(Number) : [0,0,0];
+  const inheritedOcr = major > 0 || minor > 4 || (minor === 4 && patch >= 49);
   const runtime = Object.freeze({
     client_slug: slug,
     product_version: version,
@@ -305,7 +311,7 @@ function recoveryResourceContract(manifest, label) {
         "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     ),
     credential_scanner: manifest.safety?.credential_scanner?.enabled === false ? "off" : "on",
-    ocr_enabled: manifest.safety?.ocr?.enabled === true ? "1" : "0",
+    ocr_enabled: (manifest.safety?.ocr?.enabled === undefined ? inheritedOcr : manifest.safety.ocr.enabled === true) ? "1" : "0",
     ocr_model: String(
       manifest.safety?.ocr?.model || "@cf/meta/llama-4-scout-17b-16e-instruct",
     ),

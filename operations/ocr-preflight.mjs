@@ -281,7 +281,7 @@ export function ocrPreflightPolicy(manifest = {}) {
     throw new TypeError("safety.daily_llm_spend_cap_usd must be a finite non-negative number");
   }
   return Object.freeze({
-    ocr_enabled: ocr.enabled === true,
+    ocr_enabled: ocr.enabled !== false,
     ocr_model: model,
     max_pages_per_document: maxPages,
     daily_spend_cap_usd: dailyCap ?? null,

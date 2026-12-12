@@ -2145,6 +2145,10 @@ export async function* batchStream(files, prepareOne, {
       // per-file recovery contract retain the historical fail-closed behavior.
       // The handler must positively claim the error; returning anything else
       // preserves the original exception and its safety semantics.
+      if (error?.llm_cap_exceeded) {
+        if (cur.length) yield cur;
+        throw error;
+      }
       if (!onPrepareError || await onPrepareError(error, f) !== true) throw error;
       if (onProgress) onProgress(scanned, f);
       continue;
@@ -2190,6 +2194,14 @@ export async function* batchStream(files, prepareOne, {
       cur.push({ ...context, envelope });
       bytes += n;
       statements += stmts;
+    }
+    // A metered original has a short-lived replay handoff. Finish its batch
+    // and let the caller acknowledge delivery before starting another scan.
+    if (cur.length && context.familyPlan?.ocrPageRequestIds?.length) {
+      yield cur;
+      cur = [];
+      bytes = 0;
+      statements = 0;
     }
   }
   if (cur.length) yield cur;

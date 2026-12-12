@@ -7,6 +7,7 @@ import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs"
 import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
 export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
 import { openUpdateProgress } from "./operations/update-progress.mjs";
+import { OCR_SPEND_HOLD } from "./ingest/ocr-spend.mjs";
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
 import { unreadInputsOwnerCopy, unreadInputsRemedy, normalizeUnreadSummary } from "./worker/src/lib/unread-inputs.js";
 import { checkDecision, withInstalledCheckPolicy } from './operations/check-policy.mjs';
@@ -3481,7 +3482,7 @@ export function workerBindings(m, cfg, options = {}) {
       {
         type: "plain_text",
         name: "OCR_ENABLED",
-        text: m.safety?.ocr?.enabled === true ? "1" : "0",
+        text: ocrPolicy(m).enabled ? "1" : "0",
       },
       {
         type: "plain_text",
@@ -4690,7 +4691,9 @@ export function localUnreadInputHealth(manifestPath) {
     const names = readdirSync(dir).filter(name => /^\.brain-ingest-[a-z0-9][a-z0-9_-]{0,63}\.json$/u.test(name));
     for (const name of names.slice(0, 1000)) {
       try {
-        const summary = unreadInputSummary(readHelpLocalJson(join(dir,name)));
+        const state = readHelpLocalJson(join(dir,name));
+        if (state?.ocr_spend_hold || state?.drive_last_spend_hold) rows.push(OCR_SPEND_HOLD);
+        const summary = unreadInputSummary(state);
         for (const key of ["count", "retrying", "review"]) total[key] += summary[key];
         for (const [reason, count] of Object.entries(summary.reasons)) total.reasons[reason] = (total.reasons[reason] || 0) + count;
       } catch { rows.push("Unread file recovery counts could not be checked on this computer."); }
@@ -10572,17 +10575,12 @@ export function drivePolicyFingerprint(
 /* ------------------------------------------------------------------- ocr */
 
 /**
- * OCR settings from the manifest, with the safe answer as the default.
- *
- * OFF unless the manifest says otherwise. Turning OCR on changes ingest from a
- * free local operation into a metered one that bills the owner's own
- * Cloudflare account once per scanned page, and an upgrade must never quietly
- * start spending on someone's behalf.
+ * An absent setting inherits scan reading on update. Preserve an explicit opt-out.
  */
 export function ocrPolicy(manifest = {}) {
   const cfg = manifest?.safety?.ocr || {};
   return {
-    enabled: cfg.enabled === true,
+    enabled: cfg.enabled === undefined || cfg.enabled === true,
     model: typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : OCR_PREFLIGHT_DEFAULT_MODEL,
     maxPages: Number.isFinite(cfg.max_pages_per_document) && cfg.max_pages_per_document > 0
       ? Math.floor(cfg.max_pages_per_document)
@@ -15403,7 +15401,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     () => saveState(statePath, state), base, adminKey, options, assertLockOwned);
   const previouslyKnownKeys = new Set(Object.keys(savedState.done || {}));
   const unreadNow = options.ingestNowMs || Date.now;
-  const unreadPolicy = JSON.stringify([m.safety?.ocr || null, m.safety?.credential_scanner || null]);
+  const unreadPolicy = JSON.stringify([{...m.safety?.ocr, enabled:ocrPolicy(m).enabled}, m.safety?.credential_scanner || null]);
   const readableForDelivery = new Set();
   const acceptedOriginals = new Set();
   const previewOriginals = new Set();
@@ -16003,6 +16001,9 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   }
   saveState(statePath, state);
 
+  if (state.ocr_spend_hold && !tally.failed && !flags.limit && !cloudWaitingReason) {
+    delete state.ocr_spend_hold; saveState(statePath,state);
+  }
   const localCoverageGaps = localCoverage.coverageGaps;
   const adjudicatedSkips = localCoverage.adjudicatedSkips;
   const localRetryableOcrSkips = skips.filter(
@@ -16101,6 +16102,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     // cannot be written.
     if (!sourceRunClosed && error?.code !== "source_ingest_lock_lost") {
       assertLockOwned?.();
+      if (error.llm_cap_exceeded) { state.ocr_spend_hold = true; saveState(statePath,state); }
       try {
         await recordSourceReceipt({
           source: sourceName,
@@ -16116,7 +16118,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
           docs_updated: tally.updated,
           docs_unchanged: unchanged + tally.unchanged,
           error: String(error?.message || error).replace(/\s+/g, " ").slice(0, 500),
-          detail: "local folder ingest aborted before completion",
+          detail: error?.llm_cap_exceeded ? error.message : "local folder ingest aborted before completion",
         });
         sourceRunClosed = true;
       } catch (receiptError) {
@@ -26372,8 +26374,8 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
     });
     if (options.ocr !== undefined && typeof options.ocr !== "boolean") throw installerPause("INSTALLER_OCR_INVALID");
     const ocrAnswer = options.ocr !== undefined ? (options.ocr ? "yes" : "no") : String(await prompt(
-      "Read scanned PDF pages with OCR in this Cloudflare account? This uses paid Workers AI once per page. (y/n)",
-      "n",
+      "Read scanned PDF pages with OCR in this Cloudflare account? This uses paid Workers AI once per page. (Y/n)",
+      "y",
     )).trim().toLowerCase();
     if (!["y", "yes", "n", "no"].includes(ocrAnswer)) {
       die("answer y or n for scanned PDF OCR. No manifest or Brain resource was created.");
@@ -32562,7 +32564,10 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
     if (schedule.verified && schedule.enabled && observedDefinition?.native_contract?.logon_trigger) {
       (options.log || console.log)(DAILY_WINDOWS_SIGN_IN_COPY);
     }
-    if (action === "status") renderDailyObservation(schedule, options.log || console.log);
+    if (action === "status") {
+      renderDailyObservation(schedule, options.log || console.log);
+      if (localUnreadInputHealth(manifestPath).includes(OCR_SPEND_HOLD)) (options.log || console.log)(OCR_SPEND_HOLD);
+    }
     if (action === "status") {
       const log = options.log || console.log;
       for (const row of coverage.will_not_run) log(`Outside the daily task: ${row.source}. ${row.reason}`);

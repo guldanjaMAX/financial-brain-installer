@@ -99,9 +99,8 @@ an Optimize check.
 
 ## Scans and OCR
 
-Scanned PDFs can be read with OCR when the owner explicitly enables it. OCR is
-off by default because every scanned page uses Workers AI in the owner's
-Cloudflare account. Before an OCR-enabled load, show the owner the estimated
+OCR is on by default under the shared daily AI spending cap. The owner can turn it off.
+Before an OCR-enabled load, show the owner the estimated
 page count, cost range, time range, and daily spend cap. Machine-read text is
 marked as OCR, and an unusable reading is refused.
 

@@ -226,13 +226,13 @@ test("Financial Map reads are explained before host approval and writes stay out
 });
 
 test("OCR guidance preserves consent, cost, and unknown scan state", () => {
-  assert.match(customerGuidance, /OCR[^.]*off by default/is);
-  assert.match(customerGuidance, /owner explicitly enables it/i);
+  assert.match(customerGuidance, /OCR[^.]*on by default/is);
+  assert.match(customerGuidance, /owner can turn it off/i);
   assert.match(customerGuidance, /estimated\s+page count, cost range, time range, and daily spend cap/i);
   assert.match(customerGuidance, /not automatically a scan/i);
   assert.match(customerGuidance, /state remains unknown/i);
   assert.match(failuresRunbook, /scanned PDF with no text layer can be read with OCR/i);
-  assert.match(failuresRunbook, /OCR is off\s+by default/i);
+  assert.match(failuresRunbook, /OCR is on\s+by default/i);
   assert.match(failuresRunbook, /estimated page count, cost range, time range, and daily spend\s+cap/i);
   assert.match(failuresRunbook, /uninspected file or failed extraction remains unknown/i);
   assert.doesNotMatch(failuresRunbook, /There is no text recognition on scanned documents/i);

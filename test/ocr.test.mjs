@@ -131,8 +131,8 @@ async function probeDriveOcrHttpFailure({ status, label }) {
     startPageToken: async () => "next-cursor",
     listRootedFiles: async function* () { yield file; yield* activeFolders; },
     toEnvelope: (...args) => googleDrive.toEnvelope(
-      ...args,
-      { fetchImpl: async () => new Response(scanPdf()) },
+      ...args.slice(0, 3),
+      { ...args[3], fetchImpl: async () => new Response(scanPdf()) },
     ),
   };
   // Reviewed Drive R6 uses bounded changes, not the retired corpus walk.
@@ -152,6 +152,7 @@ async function probeDriveOcrHttpFailure({ status, label }) {
     done: { [sourceUid]: "prior-accepted-revision" },
     skipped: {},
     sync_token: "prior-cursor",
+    drive_first_load: [{id: "fixture-root", shallow: false, checked: 1}],
   };
   const savedStates = [];
   const sourceReceipts = [];
@@ -247,6 +248,9 @@ async function probeDriveOcrHttpFailure({ status, label }) {
   const wranglerTemplate = readFileSync(join(HERE, "..", "worker", "wrangler.toml.template"), "utf8");
   const cliDefault = workerBindings({}, { d1_database_id: "fixture-d1" })
     .find((binding) => binding.name === "OCR_MODEL")?.text;
+  check("update and setup provision the effective OCR setting to the Worker",
+    [{}, {safety:{ocr:{enabled:false}}}, {safety:{ocr:{enabled:true}}}].every((manifest,index) =>
+      workerBindings(manifest,{d1_database_id:"fixture-d1"}).find(binding => binding.name === "OCR_ENABLED")?.text === (index === 1 ? "0" : "1")));
   const schemaDefault = schema.properties.safety.properties.ocr.properties.model.default;
   const manifestDefault = template.safety.ocr.model;
   const wranglerDefault = /^OCR_MODEL = "([^"]+)"$/mu.exec(wranglerTemplate)?.[1];
@@ -630,12 +634,12 @@ function stubOcr({ reply = () => pageText, model = "@cf/meta/llama-4-scout-17b-1
   const unauth = await handleOcr({ ADMIN_KEY: key, OCR_ENABLED: "1", DB: db }, new Request("https://b/x", { method: "POST" }));
   check("the OCR route is admin-gated", unauth.status === 401, String(unauth.status));
 
-  const off = await handleOcr({ ADMIN_KEY: key, DB: db }, req({ image_base64: "AA", prompt: "p" }));
-  check("OCR is OFF by default, so an upgrade never starts spending on its own",
+  const off = await handleOcr({ ADMIN_KEY: key, DB: db, OCR_ENABLED: "0" }, req({ image_base64: "AA", prompt: "p" }));
+  check("an explicit off prevents a model call",
     off.status === 409 && (await off.clone().json()).ocr_enabled === false, String(off.status));
 
   const ok = await handleOcr(
-    { ADMIN_KEY: key, OCR_ENABLED: "1", DB: db, AI: { run: async () => ({ response: "TOTAL 1,204.55", usage: {} }) } },
+    { ADMIN_KEY: key, DB: db, AI: { run: async () => ({ response: "TOTAL 1,204.55", usage: {} }) } },
     req({ image_base64: "AA", page: 1, prompt: "transcribe" }),
   );
   const okBody = await ok.json();
@@ -754,7 +758,7 @@ function stubOcr({ reply = () => pageText, model = "@cf/meta/llama-4-scout-17b-1
     });
   } catch (e) { capErr = e; }
   check("a cap response becomes a FATAL error, so no document is blamed for it",
-    capErr?.fatal === true && capErr?.llm_cap_exceeded === true, String(capErr?.message));
+    capErr?.code === "OCR_DAILY_SPEND_CAP" && /retry after midnight UTC/.test(capErr.message) && capErr?.fatal === true && capErr?.llm_cap_exceeded === true, String(capErr?.message));
 
   const mismatch = makeOcrCallback({
     base: "b", adminKey: "k", model: "@cf/m", maxPages: 1,
@@ -1036,6 +1040,7 @@ function stubOcr({ reply = () => pageText, model = "@cf/meta/llama-4-scout-17b-1
     done: { "drive:scan-fixture": "prior-accepted-revision" },
     skipped: {},
     sync_token: "prior-cursor",
+    drive_first_load: [{id: "fixture-root", shallow: false, checked: 1}],
   };
   const workerEnv = {
     ADMIN_KEY: key,
@@ -1063,7 +1068,7 @@ function stubOcr({ reply = () => pageText, model = "@cf/meta/llama-4-scout-17b-1
     listRootedFiles: async function* () { yield file; },
     toEnvelope: (...args) => {
       fileFetches++;
-      return googleDrive.toEnvelope(...args, { fetchImpl: async () => new Response(scanPdf()) });
+      return googleDrive.toEnvelope(...args.slice(0, 3), { ...args[3], fetchImpl: async () => new Response(scanPdf()) });
     },
   };
   const priorFetch = globalThis.fetch;
@@ -1190,6 +1195,7 @@ function stubOcr({ reply = () => pageText, model = "@cf/meta/llama-4-scout-17b-1
     done: { "drive:system-failure-fixture": "prior-accepted-revision" },
     skipped: {},
     sync_token: "prior-cursor",
+    drive_first_load: [{id: "fixture-root", shallow: false, checked: 1}],
   };
   const workerEnv = {
     ADMIN_KEY: key,
@@ -1217,7 +1223,7 @@ function stubOcr({ reply = () => pageText, model = "@cf/meta/llama-4-scout-17b-1
     listRootedFiles: async function* () { yield file; },
     toEnvelope: (...args) => {
       fileFetches++;
-      return googleDrive.toEnvelope(...args, { fetchImpl: async () => new Response(scanPdf()) });
+      return googleDrive.toEnvelope(...args.slice(0, 3), { ...args[3], fetchImpl: async () => new Response(scanPdf()) });
     },
   };
   // Reviewed Drive R6 uses bounded changes, not the retired corpus walk.
@@ -1486,6 +1492,7 @@ const ocrTimeout = () => Object.assign(
     done: { "drive:scan-fixture": "prior-accepted-revision" },
     skipped: {},
     sync_token: "prior-cursor",
+    drive_first_load: [{id: "fixture-root", shallow: false, checked: 1}],
   };
   const workerEnv = {
     ADMIN_KEY: key,
@@ -1513,7 +1520,7 @@ const ocrTimeout = () => Object.assign(
     listRootedFiles: async function* () { yield file; },
     toEnvelope: (...args) => {
       fileFetches++;
-      return googleDrive.toEnvelope(...args, { fetchImpl: async () => new Response(scanPdf()) });
+      return googleDrive.toEnvelope(...args.slice(0, 3), { ...args[3], fetchImpl: async () => new Response(scanPdf()) });
     },
   };
   // Reviewed Drive R6 uses bounded changes, not the retired corpus walk.
@@ -1776,7 +1783,8 @@ const ocrTimeout = () => Object.assign(
 /* ------------------------------------------------------------ the policy */
 
 {
-  check("OCR is off unless the manifest turns it on", ocrPolicy({}).enabled === false);
+  check("missing OCR settings turn on with the 40-page limit", ocrPolicy({}).enabled && ocrPolicy({}).maxPages === 40);
+  check("an explicit off survives update", ocrPolicy({ safety: {ocr: {enabled: false}} }).enabled === false);
   check("and on when it does", ocrPolicy({ safety: { ocr: { enabled: true } } }).enabled === true);
   check("a per-document page ceiling always exists", ocrPolicy({}).maxPages > 0);
 
@@ -1933,6 +1941,25 @@ const ocrTimeout = () => Object.assign(
     scanned.basis.some((b) => /read by OCR from a scanned image/.test(b)), JSON.stringify(scanned.basis));
   check("a clean answer says nothing about OCR at all",
     !clean.basis.some((b) => /OCR/.test(b)), JSON.stringify(clean.basis));
+}
+
+{
+  const { batchStream } = await import("../ingest/run.mjs");
+  const { ocrSpendHoldError } = await import("../ingest/ocr-spend.mjs");
+  const receipt = item => ({envelope:{source_type:"upload",source_id:item,content:"Synthetic text for "+item},
+    familyPlan:{ocrPageRequestIds:item === "scan" ? ["receipt"] : []}});
+  const batches = [], events = [];
+  try {
+    for await (const group of batchStream(["scan","native","waiting"], async item => {
+      events.push(item);
+      if (item === "waiting") throw ocrSpendHoldError();
+      return receipt(item);
+    })) {
+      batches.push(group.map(row => row.envelope.source_id)); events.push("sent");
+    }
+  } catch (error) { events.push(error.code); }
+  check("each scanned original settles before another file is opened", events.join(",") === "scan,sent,native,waiting,sent,OCR_DAILY_SPEND_CAP", events.join(","));
+  check("a cap preserves prepared native text and the waiting file stays pending", JSON.stringify(batches) === '[["scan"],["native"]]');
 }
 
 /* ----------------------------------------------------------------- helper */

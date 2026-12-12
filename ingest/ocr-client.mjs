@@ -1,3 +1,4 @@
+import { ocrSpendHoldError } from "./ocr-spend.mjs";
 /**
  * Bounded client for one billable OCR page request.
  *
@@ -265,15 +266,8 @@ export function createOcrCallback({
           throw error;
         }
 
-        if (response.status === 429 || responseBody?.llm_cap_exceeded) {
-          const error = new Error(
-            `OCR stopped because the daily spend cap was reached. ${responseBody?.detail || ""}`.trim() +
-              " No document was marked unreadable; re-run once the cap resets or raise safety.daily_llm_spend_cap_usd.",
-          );
-          error.fatal = true;
-          error.system_evidence = true;
-          error.llm_cap_exceeded = true;
-          throw error;
+        if (responseBody?.llm_cap_exceeded === true) {
+          throw ocrSpendHoldError();
         }
         if (responseBody?.provider_mismatch) {
           const error = new Error(

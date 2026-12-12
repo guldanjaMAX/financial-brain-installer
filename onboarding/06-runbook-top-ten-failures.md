@@ -619,11 +619,9 @@ proves the item reached the supported query path.
 **b. Is it still being processed?** The acceptance suite reports this as "embedding backlog". A backlog is normal for a few minutes after new material lands. A large one means processing is stuck, and the symptom you experience is exactly this: search does not find your document.
 
 **c. What is the file's reading state?** A PDF with a native text layer is read
-directly. A scanned PDF with no text layer can be read with OCR, but OCR is off
-by default. Each scanned page uses Workers AI in the owner's Cloudflare account,
-so first show the estimated page count, cost range, time range, and daily spend
-cap. Run OCR only after the owner separately enables and approves it. Mark the
-result as machine-read text, and refuse an unusable reading instead of guessing.
+directly. A scanned PDF with no text layer can be read with OCR. OCR is on
+by default. Explain the estimated page count, cost range, time range, and daily spend
+cap. Mark the result as machine-read text, and refuse an unusable reading instead of guessing.
 An uninspected file or failed extraction remains unknown; neither one proves the
 file is a scan. Images, video, and audio still have no general transcription
 path. See `07-ingest-source-matrix.md` for the complete matrix.

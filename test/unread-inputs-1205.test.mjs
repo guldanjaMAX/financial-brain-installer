@@ -37,7 +37,7 @@ test('real folder ingestion retains recovery identities for unread originals and
       return {created:groups.flat().length,updated:0,unchanged:0,refused:0,failed:0};
     },
   };
-  const run=()=>cmdIngestLocal({brain:{domain:'fixture.invalid'}},manifestPath,{path:source,source:'fixture'},options);
+  const run=()=>cmdIngestLocal({brain:{domain:'fixture.invalid'},safety:{ocr:{enabled:false}}},manifestPath,{path:source,source:'fixture'},options);
   await run();
   assert.ok(prepared.includes('scan.pdf') && prepared.includes('broken.pdf'), 'the real extractors were reached');
   assert.deepEqual(sent,['readable.txt'],'the good sibling reached the writer');

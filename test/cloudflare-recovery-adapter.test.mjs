@@ -536,6 +536,7 @@ const syntheticFieldTargetResource =
   "brain-test-v048-field-target-recovery-gate-a48f1102";
 const syntheticFieldSourceManifest = {
   ...structuredClone(sourceManifest),
+  safety: {ocr:{enabled:false}},
   client: { slug: "v048-field-proof", display_name: "Synthetic Field Gate v0.4.8" },
   brain: {
     version: CURRENT_VERSION,

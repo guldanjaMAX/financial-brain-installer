@@ -517,6 +517,7 @@ const expected = [
   "ingest/formats.mjs",
   "ingest/mbox.mjs",
   "ingest/ocr-client.mjs",
+  "ingest/ocr-spend.mjs",
   "ingest/ocr.mjs",
   "ingest/outcome.mjs",
   "ingest/unread-inputs.mjs",

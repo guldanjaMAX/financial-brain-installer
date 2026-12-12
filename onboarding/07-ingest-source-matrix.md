@@ -136,7 +136,7 @@ requires the separate exact approval.
 | Type | Why not |
 |---|---|
 | Images, video, audio | No text to read. There is no transcription step |
-| Scanned PDFs, when OCR is OFF | Off is the default. A scan is a picture of a page, and without OCR this system cannot read it. Turn it on with `safety.ocr.enabled` |
+| Scanned PDFs, when OCR is OFF | Off is an owner setting. The default is on under the shared daily AI budget. Turn it on with `safety.ocr.enabled` |
 | Scanned PDFs whose reading came back unusable | Reported, never indexed on a guess. If the model described the page instead of transcribing it, repeated itself, or produced too little to be a page, the file is refused with the reason |
 | Code, stylesheets, build output, lockfiles | Matches a lot of questions and answers almost none of them. Left out deliberately, because it crowds real documents out of your results |
 | Database dumps and backups | Same reason, larger. One dump can flood an index and make everything else harder to find |

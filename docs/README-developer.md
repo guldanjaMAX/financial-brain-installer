@@ -944,10 +944,8 @@ counts but cannot answer from. Measured on a random sample of 70 PDFs from a
 real 4,458-file corpus: 79% had a usable text layer, 7% were thin (under 100
 characters per page, flagged and indexed anyway), and 14% had zero text.
 
-`safety.ocr.enabled` is off by default. Fresh setup asks once before it writes
-and deploys the manifest, so an owner-approved yes is present in the initial
-`OCR_ENABLED` binding. On an existing install, changing the manifest still
-requires `brain update`. When enabled, the existing PDF child
+Scan reading defaults on. Setup and update use the same effective policy for
+the CLI and its Worker binding. A saved false keeps scan reading off. When enabled, the existing PDF child
 extracts page images without a native dependency and sends each page through
 `POST /api/admin/brain/ocr` to Workers AI in the owner's Cloudflare account.
 The daily spend cap applies to every page. A scan is stored only when the

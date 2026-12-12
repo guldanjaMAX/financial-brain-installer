@@ -1183,10 +1183,9 @@ product says all three rather than the first one:
   it. No state can retry more than once in one window. If the health check also
   fails, progress is saved and the pass stops resumably.
 
-It is **off by default**, because it spends money on your account, once per
-scanned page. Fresh setup asks once and carries a yes answer into the initial
-deployment, so it does not need a separate update. On an existing Brain, turn
-it on with `safety.ocr.enabled` in the manifest and run `brain update`. The
+Scan reading is on by default under the shared daily AI budget. Set
+`safety.ocr.enabled` to false to opt out. On update, an absent setting uses
+the current default and a saved false stays off. The
 reviewed default is `@cf/meta/llama-4-scout-17b-16e-instruct`; the manifest can
 still name another Cloudflare model. Before a run the installer prints what the
 pages will cost and how long they will take.
@@ -1253,7 +1252,7 @@ claiming the original enumeration as the removal count.
 
 ## Honest limits, so none of them are a surprise
 
-- **OCR is optional and off by default.** Local synthetic scans prove the
+- **OCR is on by default and can be turned off.** Local synthetic scans prove the
   extraction, refusal, provenance, spend-cap, and citation paths. A private
   real-scan field gate is still required before calling it production-proven.
 - **Outlook .msg and PST are not supported.** Export to .eml or .mbox and load

@@ -75,13 +75,11 @@ export function ocrModelFor(env) {
 /**
  * Is OCR switched on for this install?
  *
- * Off unless the manifest says otherwise, because turning it on changes ingest
- * from a free local operation into a metered one that bills the owner. An
- * upgrade must never quietly start spending.
+ * Missing binding inherits the owner default. An explicit off always wins.
  */
 export function ocrEnabled(env) {
   const raw = env.OCR_ENABLED;
-  return raw === true || raw === "1" || raw === "true";
+  return raw === undefined || raw === true || raw === "1" || raw === "true";
 }
 
 /**
@@ -124,7 +122,7 @@ export async function handleOcr(env, request, { now = () => new Date() } = {}) {
   if (!ocrEnabled(env)) {
     return jsonResponse({
       error: "OCR is not enabled on this brain",
-      detail: "For a new install, answer yes when setup asks about scanned PDF OCR. For an existing brain, set safety.ocr.enabled in the manifest and re-run `brain update`. It is off by default because it spends money on your own Cloudflare account, once per scanned page.",
+      detail: "The scan reader is turned off for this Brain.",
       ocr_enabled: false,
     }, 409);
   }

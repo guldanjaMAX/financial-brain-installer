@@ -56,7 +56,7 @@ are owner-only by default. Scoped retrieval must use D1 authority before ranking
 and report explicit vector degradation instead of filtering an unauthorized
 top-K list into a healthy empty answer.
 
-The current installer has built-in scanned-PDF OCR, off by default. The v2
+The current installer has built-in scanned-PDF OCR, on by default. The v2
 schema can describe `ocr_text` and `ocr_table` cases, but schema coverage and
 fixture tests are not field proof. Release evidence must still distinguish
 typed scans, one-bit fax or photocopy pages, handwriting, low-confidence text,

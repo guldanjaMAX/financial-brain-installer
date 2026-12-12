@@ -127,9 +127,8 @@ different from their formal names?
 
 **4.5** Which records might be scanned, photographed, faxed, or handwritten?
 
-OCR exists for scanned PDFs, but it is off by default. It runs only after the
-owner explicitly enables it because each scanned page uses Workers AI in the
-owner's Cloudflare account. Before an OCR-enabled load, the technician shows
+OCR is on by default under the shared daily AI spending cap. The owner can turn it off.
+Before an OCR-enabled load, the technician shows
 the estimated page count, cost range, time range, and daily spend cap. OCR text
 is marked as machine-read and may be wrong; unreadable or low-quality results
 are refused rather than treated as clean text.

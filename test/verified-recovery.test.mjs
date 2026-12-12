@@ -384,6 +384,17 @@ try {
     assert.equal(binding.ocrModel, "@cf/meta/llama-4-scout-17b-16e-instruct");
   }
 
+  for (const [version,expected] of [["0.4.48","0"],["0.4.49","1"]]) {
+    const left = join(sandbox,"ocr-source-"+version+".json"), right = join(sandbox,"ocr-target-"+version+".json");
+    for (const [path,original] of [[left,sourceManifest],[right,targetManifest]]) {
+      const m=structuredClone(original); m.brain.version=version; delete m.safety.ocr.enabled; writeJson(path,m);
+    }
+    const p=buildVerifiedRecoveryPlan(left,right,{now:createdAt});
+    const binding=inspectVerifiedRecoveryManifestBindings(p,left,right);
+    assert.equal(binding.source.ocrEnabled,expected);
+    assert.equal(binding.target.ocrEnabled,expected);
+  }
+
   const pairedSourcePath = join(sandbox, "paired-source.manifest.json");
   const pairedTargetPath = join(sandbox, "paired-target.manifest.json");
   const pairedSource = structuredClone(sourceManifest);

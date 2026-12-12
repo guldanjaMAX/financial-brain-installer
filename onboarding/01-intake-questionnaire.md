@@ -82,8 +82,8 @@ understood?
 
 **4.5** Which records may be scanned, photographed, faxed, or handwritten?
 
-OCR for scanned PDFs is available but off by default. It runs only when the
-owner explicitly enables it. Before an OCR-enabled load, review the estimated
+OCR is on by default under the shared daily AI spending cap. The owner can turn it off.
+Before an OCR-enabled load, review the estimated
 page count, cost range, time range, and daily spend cap. Machine-read text stays
 marked as OCR and low-quality readings may be refused. A record with no usable
 text is not automatically a scan; when the evidence cannot establish why, its

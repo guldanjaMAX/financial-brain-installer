@@ -1402,7 +1402,7 @@
       ${option('folderMode', 'selected', 'Use a folder', folderChoice === 'selected')}
       ${option('folderMode', 'skip', 'Add files later', folderChoice === 'skip')}
       ${folderCards(state)}`)}
-      ${group('Read scanned PDFs?', text(scanHint, 'detail') + option('ocr', 'true', 'Yes', saved?.ocr === true) + option('ocr', 'false', 'No', saved?.ocr === false))}</div>
+      ${group('Read scanned PDFs?', text(scanHint, 'detail') + option('ocr', 'true', 'Yes', saved?.ocr !== false) + option('ocr', 'false', 'No', saved?.ocr === false))}</div>
       <fieldset class="choice-answers" aria-describedby="answer-model-settings"><legend>${modelLegend}</legend>
       ${modelOption('paid-requested', `${modelLabels['paid-requested']} (recommended)`,
         "Best answers. Your question and the matching files and email go to Anthropic to write the answer; Anthropic doesn't train on them. Billed to your own Anthropic account, about $18-$55 a month.", model)}
@@ -1779,7 +1779,7 @@
       case 'setup.slug': case 'slug.collision': return input('slug', 'Short name', context.initial, 'required maxlength="41" aria-describedby="slug-hint"') +
         `<p id="slug-hint" class="detail">${shortNameHint}</p>`;
       case 'setup.ocr': return text(scanHint) + details('Scanning costs', text(getDisclosure(state, context.costRevision))) + group('Read scanned PDFs',
-        option('ocr', 'true', 'Yes') + option('ocr', 'false', 'No'));
+        option('ocr', 'true', 'Yes', true) + option('ocr', 'false', 'No'));
       case 'folder.select': return `<p id="folder-label">${escape(promptFolder(state)?.label ?? 'No folder selected')}</p>${folderCards(state, true)}`;
       case 'folder.include': return text(state.selectedFolder?.selectionId === context.selectionId ? state.selectedFolder.label : 'Review the folder from the current selection.');
       case 'cloudflare.account': {

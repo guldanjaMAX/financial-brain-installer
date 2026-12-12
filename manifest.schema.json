@@ -1118,11 +1118,11 @@
         },
         "ocr": {
           "type": "object",
-          "description": "Read scanned PDFs by sending each page image to a vision model through THIS brain's own Workers AI binding. Off by default because it costs money on the client's own Cloudflare account, once per scanned page. Before each call starts, the Brain checks today's logged estimated spend for the UTC day, shared by answers and OCR and cached for up to 60 seconds; calls already running can finish past the cap.",
+          "description": "Read scanned PDFs by sending each page image to a vision model through THIS brain's own Workers AI binding. On by default under the shared daily AI budget. Before each call starts, the Brain checks today's logged estimated spend for the UTC day, shared by answers and OCR and cached for up to 60 seconds; calls already running can finish past the cap.",
           "properties": {
             "enabled": {
               "type": "boolean",
-              "default": false
+              "default": true
             },
             "model": {
               "type": "string",

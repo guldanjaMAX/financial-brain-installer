@@ -195,6 +195,7 @@ export function renderDriveIncrementalStatus(state, display = String) {
   ]).size;
   return [
     "Drive: incremental, add/update only",
+    ...(state.drive_last_spend_hold ? [state.drive_last_spend_hold] : []),
     ...(status.first_load ? [firstLoadMessage(status.first_load)] : []),
     ...(status.last_run?.first_load_error ? [display(status.last_run.first_load_error)] : []),
     ...(status.last_run?.complete && !status.error && !firstLoadPending(state)
@@ -431,7 +432,7 @@ export async function runDriveIncremental({
       delete state.drive_restore_pending[uid];
       return { prepared: true };
     } catch (error) {
-      if (error.checkpointFailure || error.code === 'source_ingest_lock_lost' ||
+      if (error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' ||
           firstLoad && (error.reason === 'requestDeadline' || now() >= deadlineAt)) throw error;
       const permanent = drive.isPermanentFileFailure(error);
       if (permanent && !firstLoad) {
@@ -996,6 +997,7 @@ export async function driveIncrementalCommand({
           error: result.cause ? {driveCause:result.cause} : null,
           blocked:Boolean(result.progress_checked !== true || result.recovery_pending || state.drive_change_page || state.drive_removal_recheck_error || driveRepairPending(state))}),
       } : {}) });
+    if (state.drive_last_spend_hold && result.complete) { delete state.drive_last_spend_hold; save(); }
     if (state.drive_repair?.selfcheck_pending && result.complete && typeof rerunAnswerSelfcheck === 'function' && now() < deadlineAt) {
       const checked = await rerunAnswerSelfcheck();
       state.drive_repair.selfcheck = {passed:checked?.passed === true,checked_at:new Date(now()).toISOString()};
@@ -1007,13 +1009,17 @@ export async function driveIncrementalCommand({
     return { ...result, unread_inputs: unreadInputSummary(state) };
   } catch (error) {
     if (error?.code === "source_ingest_lock_lost") throw error;
+    if (error.llm_cap_exceeded) {
+      state.drive_last_spend_hold = error.message;
+      save();
+    }
     write(renderDriveIncrementalStatus(state, display));
     const metrics = driveReceiptMetrics(state);
     try {
       await receipt({ source: sourceName, kind: "drive", status: "error", lane: "incremental", started_at: startedAt,
         completed_at: new Date(now()).toISOString(), complete_sweep: false, walk_complete: false, provider_check_complete: false,
         files_seen: totals.scanned, docs_added: totals.created, docs_updated: totals.updated, docs_unchanged: totals.unchanged,
-        ...metrics.counters, detail: [firstLoadMessage(driveFirstLoadProgress(state)),metrics.detail].filter(Boolean).join(" "),
+        ...metrics.counters, detail: [state.drive_last_spend_hold,firstLoadMessage(driveFirstLoadProgress(state)),metrics.detail].filter(Boolean).join(" "),
         docs_failed: Math.max(1, metrics.counters.docs_failed), issue_code: error.driveCause?.issue_code || "INGEST_FAILED",
         failure_evidence: driveFailureDetail(state, {error}),
         ...(error?.provider_help ? { help_provider: error.provider_help } : {}),
