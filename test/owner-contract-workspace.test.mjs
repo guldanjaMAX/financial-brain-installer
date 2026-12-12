@@ -1,3 +1,4 @@
+import { UPDATE_FINISH_PENDING } from "../operations/update-finish-checks.mjs";
 import "./helpers/credential-helper-guard.cjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -592,7 +593,11 @@ async function updateClosingBoundary({ platform = "win32", platformName, folder 
   const target = win32.join("C:\\Owner", folder, "brain.manifest.json");
   const reports = [], renderCalls = [], restart = [];
   const failureState = {};
+  let persisted = 0;
+  const finishObservations = selfcheckReport?.status === "not_checked" ? [{state: "not_finished"}] : [];
   const bindings = {
+    ownerUpdate: false, finishObservations,
+    persistFinish: async state => { persisted++; assert.equal(state, finishObservations.length ? "not_finished" : "passed"); return {note: state === "passed" ? "" : UPDATE_FINISH_PENDING, recheckScheduled: state !== "passed"}; },
     updateAttention: [guidance, guidance],
     schedulerResults: [],
     verifiedDailyJob: undefined,
@@ -632,6 +637,7 @@ async function updateClosingBoundary({ platform = "win32", platformName, folder 
   };
   await cliModule(bindings, `(async function(){${source.slice(start,end)}\n})()`).result;
   await failureState.reportCompletion();
+  assert.equal(persisted, 1, "the closing boundary reached its finish-state persistence decision");
   assert.equal(reports.length, 2, "the checklist and completion were each reported once");
   return { closing: reports[0], completion: reports.slice(1), restart: restart[0], renderCalls, guidance, renderOptions, target };
 }
@@ -644,7 +650,7 @@ test("update with an unchecked self-check keeps the qualified closing and restar
   const run = await updateClosingBoundary({ selfcheckReport });
   assert.match(run.closing, /Bank access could not be verified/);
   assert.deepEqual(run.completion, [
-    `Your Brain is now on version 0.4.27.\n${updateSelfcheckMessage(selfcheckReport)}`,
+    `Done. Your Brain is now on version 0.4.27.\n${UPDATE_FINISH_PENDING}`,
   ]);
   assert.match(run.restart, /^One last step:/u);
 });

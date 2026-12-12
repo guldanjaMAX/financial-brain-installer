@@ -252,8 +252,9 @@ for (const mismatch of [false, true]) test(`finished update keeps answer ${misma
   assert.ok(answerReads > 0, 'missing-evidence decision actually reached');
   assert.match(f.closing.join('\n'), /Brain finished: yes\./u);
   assert.equal(completions.at(-1)?.status, 'attention');
-  if (mismatch) assert.doesNotMatch(completions.at(-1)?.message, /Done\./u);
-  else assert.match(completions.at(-1)?.message, /^Done\..*Some checks still need attention\./u);
+  assert.match(completions.at(-1)?.message, /^Done\. Your Brain is now on version/u);
+  assert.equal(completions.at(-1)?.updateComplete, true);
+  assert.match(completions.at(-1)?.message, mismatch ? /One check needs a review/u : /Some checks did not finish/u);
   assert.doesNotMatch(completions.at(-1)?.message, /passed its checks/u);
   assert.match(f.closing.join('\n'), mismatch ? /A money check needs an installer review/u : /Some answer checks are not complete yet/u);
 });

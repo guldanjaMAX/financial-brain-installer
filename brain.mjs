@@ -37771,6 +37771,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let ownerAgentPreparationFailed = false;
   let ownerAgentRefreshResult = null;
   let acceptance;
+  let verifiedManualGmail;
   let deferredFinishAcceptance;
   let postSelfcheckReaders;
   let deferredAcceptanceFailure;
@@ -38352,7 +38353,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         } else {
           const rows = await (options.readOwnerFreshness ?? readOwnerFreshness)(pin.target, updatedBaseUrl, sourceRetry);
           gmail = entry?.gmail_run_id && rows.find(row => row.kind === "gmail" &&
-            row.gmail_verified_run_id === entry.gmail_run_id);
+            row.gmail_verified_run_id === entry.gmail_run_id &&
+            ["ok", "manual", "unscheduled"].includes(row.state));
           if (!gmail) throw new Error("Gmail refresh was not verified.");
         }
       } catch (error) {
@@ -38364,6 +38366,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       if (gmail) {
         gmail = { ...gmail, state: "ok" };
         gmail.owner_status = ownerSourceStatus(gmail, { scheduled: false });
+        verifiedManualGmail = gmail;
       }
       acceptance = { ...(acceptance ?? { results: [] }), sources: [
         ...prior.filter(row => row.kind !== "gmail"), ...(gmail ? [gmail] : []),
@@ -38451,12 +38454,22 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     }
     if (acceptance?.sources) {
       const result = await observeUpdateFinishCheck(() =>
-        (options.readOwnerFreshness ?? readOwnerFreshness)(pin.target, updatedBaseUrl,
-          createUpdateReadRetry(options.updateReadRetryOptions)), {...finishOptions, classify: freshnessFinishState});
+        Promise.resolve((options.readOwnerFreshness ?? readOwnerFreshness)(pin.target, updatedBaseUrl,
+          createUpdateReadRetry(options.updateReadRetryOptions))).then(sources => Array.isArray(sources) ? sources.map(source => {
+            // An unscheduled Gmail load has its own exact Worker run proof.
+            // Carry it only while this fresh observation still matches it;
+            // a failed or replaced receipt cannot inherit the current claim.
+            if (!verifiedManualGmail || source.kind !== "gmail" || source.name !== verifiedManualGmail.name ||
+                source.gmail_verified_run_id !== verifiedManualGmail.gmail_verified_run_id ||
+                !["ok", "manual", "unscheduled"].includes(source.state)) return source;
+            const current = {...source, state: "ok"};
+            return {...current, owner_status: ownerSourceStatus(current, {scheduled: false})};
+          }) : sources), {...finishOptions, classify: freshnessFinishState});
       finishObservations.push(result);
       if (result.state === 'passed') acceptance = {...acceptance, sources: result.value};
       else {
-        acceptance = {...acceptance, sources: acceptance.sources.filter(source =>
+        const observed = Array.isArray(result.value) ? result.value : acceptance.sources;
+        acceptance = {...acceptance, sources: observed.filter(source =>
           !['ok', 'manual', 'unscheduled'].includes(source.state))};
       }
     }
@@ -38602,13 +38615,18 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const brainFolderWarning = ownerBrainFolderWarning(pin.target, options);
   const closing = ownerUpdateRows({
     version: PRODUCT_VERSION,
-    acceptance: finishState === 'passed' ? updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName) : undefined,
+    acceptance: finishState === 'passed' ? updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName)
+      : acceptance ? updateAcceptanceWithoutCustomApiAddresses({
+        results: (Array.isArray(acceptance.results) ? acceptance.results : []).filter(row => row.status !== "pass" || row.name === "health responds"),
+        sources: acceptance.sources,
+      }, movedSourceName) : undefined,
     daily: verifiedDailyJob,
     workerSchedule,
     bank: afterSelfcheck?.bank?.value,
     schedulers: schedulerResults,
     wired: ownerAgentRefreshResult?.wired,
     attentionItems: [
+      ...ownerSelfcheckRows(selfcheckReport),
       ...closingAttention,
       ...(mailTransition ? [microsoftMailTransitionSummary(mailTransition)] : []),
       ...(brainFolderWarning ? [brainFolderWarning] : []),
@@ -38620,7 +38638,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       : " The Worker pull schedule could not be verified.";
   }
   safelyReportUpdateResult(options.reportUpdateFinish ?? printOwnerChecklist,
-    [closing, ...(answerSelfcheckResult?.passed ? answerSelfcheckResult.lines : []), ...(customApiMoveLine ? [customApiMoveLine] : []),
+    [closing, ...(answerSelfcheckResult?.lines ?? []), ...(customApiMoveLine ? [customApiMoveLine] : []),
       ...(finishedBrain?.finished ? finishedBrainLines(finishedBrain) : [])].join("\n"));
   safelyReportUpdateResult(options.reportUpdateSchedulers ?? (() => {}), schedulerResults);
   let restartCommand;

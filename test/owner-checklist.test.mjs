@@ -472,6 +472,7 @@ for (const state of ["ok", "indexing", "broken"]) {
     const { cmdUpdate } = await import("../brain.mjs");
     const { manifest, home } = ownerFixture(t);
     const finish = [];
+    let freshnessReads = 0;
     await cmdUpdate(manifest, {
       lifecycleLockHeld: true,
       home,
@@ -490,12 +491,14 @@ for (const state of ["ok", "indexing", "broken"]) {
           sources: [{ name: "gmail", kind: "gmail", state, ...recentRead, expected_every_days: 1 }],
         });
       },
+      readOwnerFreshness: async () => { freshnessReads++; return [{ name: "gmail", kind: "gmail", state, ...recentRead, expected_every_days: 1 }]; },
       dailyRefreshOptions: { platform: "linux" },
       installTechnicianSkills: () => [{ root: ".codex", status: "verified" }],
       installedManifestOptions: { home, stateDirectory: join(home, "state") },
       reportSkillRefreshOk: () => {},
       reportUpdateFinish: line => finish.push(line),
     });
+    assert.ok(freshnessReads > 0, "the final source observation was reached");
     assert.deepEqual(finish, [[
       `✔ Version ${productVersion}`,
       "✔ Brain is online",
@@ -615,8 +618,9 @@ test("pending Gmail proof and expired authorization have actionable owner rows",
   ]);
 });
 
-for (const matching of [true, false]) {
-  test(`Update my Brain dispatches configured Gmail with the daily schedule off and ${matching ? "accepts fresh" : "refuses stale"} readback`, async t => {
+for (const mode of ["fresh", "stale", "replaced", "failed", "already broken"]) {
+  const matching = mode === "fresh";
+  test(`Update my Brain dispatches configured Gmail with the daily schedule off and ${mode} readback`, async t => {
     const { cmdUpdate } = await import("../brain.mjs");
     const { manifest, home } = ownerFixture(t);
     const config = JSON.parse(readFileSync(manifest, "utf8"));
@@ -625,6 +629,7 @@ for (const matching of [true, false]) {
     writeFileSync(manifest, JSON.stringify(config));
     const loaded = [];
     const output = [];
+    let freshnessReads = 0;
     await cmdUpdate(manifest, {
       lifecycleLockHeld: true, home,
       withCloudflareControl: async run => run(),
@@ -640,16 +645,23 @@ for (const matching of [true, false]) {
         } },
         log() {},
       },
-      readOwnerFreshness: async () => loaded.length ? [{ name: "gmail", kind: "gmail", state: "unscheduled", ...recentRead,
-        gmail_verified_run_id: matching ? "synthetic-run" : "older-run" }] : [],
+      readOwnerFreshness: async () => {
+        freshnessReads++;
+        const changed = freshnessReads > 1;
+        return loaded.length ? [{ name: "gmail", kind: "gmail",
+          state: mode === "already broken" || (mode === "failed" && changed) ? "broken" : "unscheduled", ...recentRead,
+          gmail_verified_run_id: mode === "stale" || (mode === "replaced" && changed) ? "older-run" : "synthetic-run" }] : [];
+      },
       dailyRefreshOptions: { platform: "linux" },
       installTechnicianSkills: () => [{ root: ".codex", status: "verified" }],
       installedManifestOptions: { home, stateDirectory: join(home, "state") },
       reportSkillRefreshOk: () => {},
       reportUpdateFinish: line => output.push(line),
     });
+    assert.ok(freshnessReads >= 2, "both the load proof and closing observation were reached");
     assert.deepEqual(loaded, [[manifest, "gmail"]]);
     assert.match(output[0], matching ? /Gmail is up to date/ : /Needs you: Gmail/);
+    if (!matching) assert.doesNotMatch(output[0], /Gmail is up to date/);
   });
 }
 test("required refresh has one calm row when the native job is absent or disabled", () => {
