@@ -30,12 +30,17 @@ export function removalReviewFacts(review, source, { manifestPath, platform = pr
   };
   if (!facts.source || [facts.stored_documents_to_remove, facts.source_removals, facts.replacement_family_reviews].includes(null)) return null;
   const quote = platform === "win32" ? quotePowerShellArgument : quotePosixArgument;
-  if (manifestPath && /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(manifestPath)) return null;
-  const manifest = manifestPath ? quote(manifestPath) : "<manifest>";
-  const command = renderCliCommands("brain ingest", { platform }) +
-    ` ${manifest}${facts.kind && facts.kind !== "upload" ? ` --from ${facts.kind}` : ""}` +
+  const prefix = renderCliCommands("brain ingest", { platform });
+  const selector = (facts.kind && facts.kind !== "upload" ? ` --from ${facts.kind}` : "") +
     ` --source ${facts.source}`;
+  let command = `${prefix} <manifest>${selector}`;
   if (hasSensitiveLink(command) || scan(command).shouldFlag) return null;
+  // A manifest path is display context. Withholding it must not invalidate
+  // approved-plan evidence or make an older journal unreadable after upgrade.
+  if (manifestPath && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(manifestPath)) {
+    const withPath = `${prefix} ${quote(manifestPath)}${selector}`;
+    if (!hasSensitiveLink(withPath) && !scan(withPath).shouldFlag) command = withPath;
+  }
   facts.apply_command = `${command} --apply-removals ${facts.fingerprint}` +
     (facts.approval_fingerprint ? ` --approve-removals ${facts.approval_fingerprint}` : "");
   return Object.freeze(facts);
@@ -58,8 +63,11 @@ export function removalOwnerSentence(review) {
     : causes?.blank_or_quality === total ? " with no usable searchable content."
     : causes?.permission_or_visibility === total ? " no longer visible to the Brain."
     : " after a removal review.";
+  const instruction = review.apply_command.includes(" <manifest> ")
+    ? " Replace <manifest> with the quoted path to your Brain settings file, then run: "
+    : " Run: ";
   return `${label} is waiting for your OK to remove ${review.stored_documents_to_remove} item(s)` +
-    explanation + ` Run: ${review.apply_command}`;
+    explanation + instruction + review.apply_command;
 }
 
 /** One initial source run, one exact apply, one source replay. No retry loop. */

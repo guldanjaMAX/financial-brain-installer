@@ -24,7 +24,7 @@ import { buildDailyRefreshDefinition } from "../operations/daily-refresh-schedul
 import { runDailyRefresh, runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
 import { acquireBrainLifecycleLock } from "../operations/brain-lifecycle-lock.mjs";
 import { DriveRemovalReviewRequired } from "../operations/drive-removal-plan.mjs";
-import { appendDailyObservation, dailyLogPaths, dailyRefreshTurnStore } from "../operations/daily-refresh-observation.mjs";
+import { appendDailyObservation, appendDailySourceFailure, dailyLogPaths, dailyObservationStatus, dailyRefreshTurnStore } from "../operations/daily-refresh-observation.mjs";
 import { planDailyRefresh } from "../operations/daily-refresh-plan.mjs";
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
 
@@ -1105,6 +1105,57 @@ test("removal review failures retain safe cause, attention, status, and daily-lo
   renderDailyObservation(schedule, (line) => lines.push(line));
   assert.ok(lines.includes(`Daily attention: ${result.schedule_attention[0]}`));
   assert.doesNotMatch(lines.join("\n"), /SAFETY_REVIEW_REQUIRED|--apply-removals/, "operator details stay in the proven diagnostic record, not the owner line");
+});
+
+test("a private manifest path cannot hide removal evidence or later completed daily runs", async t => {
+  const home = mkdtempSync(join(tmpdir(), "daily-private-path-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const manifestPath = join(home, "family-\u{1f469}\u200d\u{1f467}.json");
+  writeFileSync(manifestPath, "{}\n");
+  const reviewPlan = { ...plan, manifest_path: manifestPath, sources: [plan.sources[0]] };
+  const earlier = "2026-10-20T12:00:00.000Z";
+  const later = "2026-10-21T12:00:00.000Z";
+  const settings = { home, platform: "darwin", now: () => new Date(later) };
+  const review = { source: "drive", kind: "drive", stored_documents_to_remove: 2,
+    source_removals: 2, replacement_family_reviews: 0, fingerprint: "a".repeat(64),
+    approval_fingerprint: "b".repeat(64) };
+  const observation = () => dailyObservationStatus(reviewPlan, { enabled: false },
+    { known: true, running: false, exit_code: 0 }, true, settings);
+  // Earlier releases recorded the aggregate facts without embedding the manifest.
+  appendDailyObservation(plan.identity, { started_at: earlier, completed_at: null,
+    result: "running", error: null }, settings);
+  appendDailySourceFailure(plan.identity, { observed_at: earlier, source: "drive",
+    issue_code: "SAFETY_REVIEW_REQUIRED", detail: "Two removals require review.",
+    removal_reviews: [review] }, settings);
+  appendDailyObservation(plan.identity, { started_at: earlier, completed_at: earlier,
+    result: "waiting_for_owner", error: "A source is waiting for owner approval of removals." }, settings);
+  assert.equal(observation().source_issues?.[0].removal_reviews[0].fingerprint, review.fingerprint);
+  appendDailyObservation(plan.identity, { started_at: later, completed_at: later,
+    result: "complete", error: null }, settings);
+  assert.equal(observation().last_result, "complete");
+
+  let reached = 0;
+  const held = new DriveRemovalReviewRequired("Two removals require review.");
+  held.removal_review = review;
+  const result = await runDailyRefreshCli(manifestPath, {
+    ...settings, brainModule: {}, buildPlan: async () => reviewPlan, silent: true,
+    acquireLock: () => ({ assertOwned() {}, release() {} }),
+    runSource: async () => { reached++; throw held; },
+    readFreshness: async () => ({}), readUpdateTransaction: () => null,
+  });
+  assert.equal(reached, 1);
+  assert.equal(result.status, "waiting_for_owner");
+  const receipt = JSON.parse(readFileSync(join(home, ".brain", "daily-receipts", plan.identity.id + ".json")));
+  for (const row of [result.sources[0], receipt.sources[0], observation().source_issues[0]]) {
+    const saved = row.removal_reviews[0];
+    assert.equal(saved.stored_documents_to_remove, 2);
+    assert.equal(saved.fingerprint, review.fingerprint);
+    assert.equal(saved.approval_fingerprint, review.approval_fingerprint);
+    assert.ok(saved.apply_command.includes("<manifest>"));
+    assert.ok(saved.apply_command.includes("--approve-removals " + review.approval_fingerprint));
+    assert.ok(!JSON.stringify(row).includes(manifestPath));
+  }
+  assert.match(result.sources[0].reason, /replace <manifest>/i);
 });
 
 test("unknown failures redact planted secrets and log each failed source independently", async () => {
