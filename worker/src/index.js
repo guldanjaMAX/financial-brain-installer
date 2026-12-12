@@ -1303,27 +1303,34 @@ async function handleThink(env, request, ...rest) {
   return annotated === body ? finalized : privateNoStore(jsonResponse(annotated));
 }
 
-async function answerRequestedBankActivityRow(env, selector, origin) {
+async function answerRequestedBankActivityRow(env, selector, origin, includeProbe) {
   let answer, citation;
+  let matchingPostingCount = null, workerBranch = 'exact-row-read-failed';
   try {
-    const posting = await readRequestedBankActivityPosting(env, selector);
+    const { posting, matchingPostingCount: count, reason } = await readRequestedBankActivityPosting(env, selector);
+    matchingPostingCount = count ?? null;
     if (posting) {
       // Use the same exact, screened page that is available to the owner
       // through fetch. A saved summary alone cannot establish a bank figure.
       const { content } = await readOwnerDocumentPage(env, { id: `${BANK_ACTIVITY_SOURCE}:${posting.ref}` }, origin);
       const doc = JSON.parse(content[0].text);
+      workerBranch = 'exact-row-saved-row-mismatch';
       if (doc.metadata?.source === BANK_ACTIVITY_SOURCE && doc.metadata.source_kind === BANK_ACTIVITY_SOURCE &&
           doc.metadata.text_source === 'native' && doc.metadata.text_reliable === true &&
           doc.read_coverage?.stored_text_complete && doc.text.split(/\r?\n/).some(line => line.trim() === posting.row)) {
         answer = `The requested row says: ${markerSafe(JSON.stringify(posting.row))} [1].`;
         citation = citationForDocument({ ...doc.metadata, n: 1, title: doc.title, ref: posting.ref,
           ts: doc.metadata.date, read_coverage: doc.read_coverage });
+        workerBranch = 'exact-row-verified';
       }
+    } else {
+      workerBranch = 'exact-row-' + reason;
     }
   } catch { /* An incomplete read cannot supply a row or a citation. */ }
   return jsonResponse(finalizeOwnerLedgerAnswer({ mode: 'think',
     answer: answer || 'I could not match one saved bank activity row to a current posting.',
     citations: citation ? [citation] : [], results: [],
+    ...(includeProbe ? { bank_row_probe: { matchingPostingCount, workerBranch } } : {}),
     ledger: { from: selector.date, to: selector.date }, ...moneyDataLabel(moneyPlaidEnvironment(env)),
   }));
 }
@@ -1364,7 +1371,9 @@ async function handleThinkRoute(
   const requestedRow = requestedBankActivityRow(q);
   if (requestedRow && !access && scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) &&
       !entityScope?.applied && !taxQuestion.applicable && Object.keys(filtersFrom(url)).length === 0) {
-    return answerRequestedBankActivityRow(env, requestedRow, new URL(request.url).origin);
+    const includeProbe = requestedRow.sandbox && Boolean(requestedRow.accountRef) && moneyPlaidEnvironment(env) === 'sandbox' &&
+      request.headers.get('X-Brain-Test-Bank-Row') === '1';
+    return answerRequestedBankActivityRow(env, requestedRow, new URL(request.url).origin, includeProbe);
   }
   let documentResponse = null;
   const response = await withLedgerAnswer({ env, question: q, access, grantScope, scopePrincipalKind,

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 import {
   createProductFixture,
@@ -16,6 +17,9 @@ import {
   writeBankActivityDocuments,
 } from "../src/lib/bank-activity-doc.js";
 import { coverageGapReport, freshnessReport } from "../src/lib/store-d1.js";
+import { readOwnerDocumentPage } from "../src/lib/mcp-endpoint.js";
+import setupTestOwner from "../../machine-prep/setup-exe/visual/source/setup-exe/setup-test-owner.js";
+import leadTransport from "../../machine-prep/setup-exe/visual/tests/fixtures/answer-figure-lead-transport.cjs";
 
 const ORIGIN = "https://brain.invalid";
 const PRIMARY_ENTITY = "mesa-coffee";
@@ -363,6 +367,454 @@ test("one requested bank activity row is backed by a unique current posting in t
     const changed = await read();
     assert.deepEqual(changed.citations, []);
     assert.doesNotMatch(changed.answer, /USD 25\.00|USD 26\.00/);
+  } finally {
+    fixture.close();
+  }
+});
+
+test("Setup asks about the selected bank record when another account has a matching posting", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T01:00:00Z") });
+  const provider = new BankActivityPlaidFake();
+  const transactions = provider.initialTransactions();
+  Object.assign(transactions[0], {
+    amount: -78.50,
+    name: "Synthetic Unique Vendor",
+    merchant_name: "Synthetic Unique Vendor",
+  });
+  Object.assign(transactions[1], { amount: 42.19 });
+  Object.assign(transactions[3], { amount: 19.17 });
+  provider.initialTransactions = () => transactions;
+  const { fixture } = await promotedFixture(provider);
+  try {
+    const uniqueRow = "| 2026-09-18 | Synthetic Unique Vendor | USD 78.50 | in |";
+    const targetRow = "| 2026-10-02 | Sample Utility Co | USD 42.19 | out |";
+    const peerRow = "| 2026-10-02 | Sample Utility Co | USD 19.17 | out |";
+    const sourceFor = (row) => fixture.first(
+      `SELECT d.doc_uid AS id FROM documents d JOIN chunks c ON c.doc_uid=d.doc_uid
+        WHERE d.source='bank_activity' AND instr(c.text, ?) > 0`, row,
+    )?.id;
+    const [uniqueId, targetId, peerId] = [uniqueRow, targetRow, peerRow].map(sourceFor);
+    assert.ok(uniqueId && targetId && peerId && targetId !== peerId, "distinct saved account documents reached");
+    const accountRef = targetId.split(":")[1];
+    assert.match(accountRef, /^acct_[a-f0-9]{32}$/);
+
+    const question = (qualifier = "") => "What amount does the bank activity record list for this one Sandbox row" +
+      qualifier + ": " + targetRow.replace("USD 42.19", "[amount to verify]") + "? Quote this one row only, not a sum.";
+    const ownerThink = async (q, expectSavedRead) => {
+      const before = fixture.seen.sql.length;
+      const response = await ownerPost(fixture, "/api/rag/think", { q });
+      assert.equal(response.status, 200);
+      const statements = fixture.seen.sql.slice(before);
+      assert.ok(statements.some(sql => sql.includes("t.source_provider='plaid'")),
+        "real owner session reached the current Plaid posting read");
+      if (expectSavedRead !== undefined) {
+        assert.equal(statements.some(sql => sql.includes("documents WHERE doc_uid = ?1 AND deleted_at IS NULL")),
+          expectSavedRead, "distinguish ambiguity before fetch from a stale row after fetch");
+      }
+      const body = await response.json();
+      assert.equal(body.answer_contract.kind, "ledger");
+      assert.equal(Object.hasOwn(body, "confidence"), false);
+      return body;
+    };
+    const expectUnverified = (body, id, expectedMinor = 4219) => {
+      assert.deepEqual(body.citations, []);
+      assert.throws(() => setupTestOwner.answerCheck(body, id, expectedMinor), { message: "answer-source" });
+      assert.deepEqual(setupTestOwner.answerLeadEvidence("money", body, id, expectedMinor), {
+        schema: 1, stage: "money", route: "ledger", leadLine: "[redacted]", figures: [], truncated: false,
+      });
+    };
+
+    // A cross-account collision gives the field symptom even with both saved rows present.
+    expectUnverified(await ownerThink(question(), false), targetId);
+
+    const runJourney = async (ids) => {
+      const evidence = [];
+      const { api } = leadTransport.transport({ evidence });
+      const fallback = api.fetch;
+      const asked = [];
+      const fetched = [];
+      api.fetch = async (path, init) => {
+        const body = init.body ? JSON.parse(init.body) : {};
+        const args = body.params?.arguments;
+        if (path === "/api/bank-feed/accounts") return Response.json({ accounts: [{ account_ref: accountRef }] });
+        if (path === "/mcp" && args?.query === "bank activity Sandbox") {
+          return Response.json({ id: body.id, result: { content: [{ type: "text",
+            text: JSON.stringify({ results: ids.map(id => ({ id })) }) }] } });
+        }
+        if (path === "/mcp" && args?.id?.startsWith("bank_activity:")) {
+          fetched.push(args.id);
+          const result = await readOwnerDocumentPage(fixture.env, args, ORIGIN);
+          return Response.json({ id: body.id, result });
+        }
+        if (path === "/api/rag/think" && body.q.includes("this one Sandbox row")) {
+          assert.match(body.q, /\[amount to verify\]/, "Setup held out the known bank amount");
+          const reply = await ownerThink(body.q);
+          asked.push(reply);
+          return Response.json(reply);
+        }
+        return fallback(path, init);
+      };
+      const receipt = await setupTestOwner.create(api, { keepGoing: true, firstAnswerMatched: true, bankSaved: true }).run();
+      assert.equal(receipt.bank.status, "PASS");
+      assert.equal(receipt.documentAnswer.status, "PASS");
+      assert.deepEqual(fetched, [ids[0]], "Setup fetched the first ranked bank record");
+      assert.equal(asked.length, 1, "Setup submitted the masked row to the owner endpoint");
+      return { receipt, lead: evidence.find(value => value.stage === "money") };
+    };
+
+    const passing = await runJourney([uniqueId, targetId]);
+    assert.equal(passing.receipt.moneyAnswer.status, "PASS",
+      JSON.stringify({ moneyAnswer: passing.receipt.moneyAnswer, lead: passing.lead }));
+    assert.deepEqual(passing.lead.figures, [{ section: "lead", minor: 7850, origin: "target" }]);
+
+    // A unique posting whose amount changed after indexing has the same receipt.
+    const uniqueQuestion = "What amount does the bank activity record list for this one Sandbox row: " +
+      uniqueRow.replace("USD 78.50", "[amount to verify]") + "? Quote this one row only, not a sum.";
+    const changed = fixture.raw("UPDATE fin_transactions SET amount_minor=7851 WHERE posted_on='2026-09-18' AND amount_minor=7850");
+    assert.equal(changed.changes, 1);
+    expectUnverified(await ownerThink(uniqueQuestion, true), uniqueId, 7850);
+    fixture.raw("UPDATE fin_transactions SET amount_minor=7850 WHERE posted_on='2026-09-18' AND amount_minor=7851");
+    t.diagnostic("Unscoped cross-account ambiguity and stale saved text produce the same ledger refusal.");
+
+    const collision = await runJourney([targetId, uniqueId]);
+    assert.equal(collision.receipt.moneyAnswer.status, "PASS",
+      JSON.stringify({ moneyAnswer: collision.receipt.moneyAnswer, lead: collision.lead }));
+    assert.deepEqual(collision.lead.figures, [{ section: "lead", minor: 4219, origin: "target" }]);
+
+    // Binding the account preserves the exact saved-text and uniqueness checks.
+    const scoped = question(" for account " + accountRef);
+    const posting = fixture.first("SELECT id FROM fin_transactions WHERE posted_on='2026-10-02' AND amount_minor=4219");
+    assert.ok(posting);
+    fixture.raw("UPDATE fin_transactions SET amount_minor=4220 WHERE id=?", posting.id);
+    expectUnverified(await ownerThink(scoped, true), targetId);
+    fixture.raw("UPDATE fin_transactions SET amount_minor=4219 WHERE id=?", posting.id);
+    const duplicate = fixture.raw(
+      `UPDATE fin_transactions SET posted_on='2026-10-02', direction='outflow', payee='Sample Utility Co'
+        WHERE posted_on='2026-09-18' AND amount_minor=7850`,
+    );
+    assert.equal(duplicate.changes, 1);
+    expectUnverified(await ownerThink(scoped, false), targetId);
+  } finally {
+    fixture.close();
+  }
+});
+
+test("account-bound exact row survives a cross-account collision without exposing assessment", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T01:00:00Z") });
+  const provider = new BankActivityPlaidFake();
+  const transactions = provider.initialTransactions();
+  Object.assign(transactions[1], { amount: 42.19 });
+  Object.assign(transactions[3], { amount: 19.17 });
+  provider.initialTransactions = () => transactions;
+  const { fixture } = await promotedFixture(provider);
+  try {
+    const record = savedBankDoc(fixture, "2026-10");
+    const targetRow = "| 2026-10-02 | Sample Utility Co | USD 42.19 | out |";
+    assert.ok(record.text.includes(targetRow), "selected saved account contains the exact oracle row");
+    const read = async q => {
+      const before = fixture.seen.sql.length;
+      const response = await ownerPost(fixture, "/api/rag/think", { q });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.ok(fixture.seen.sql.slice(before).some(sql => sql.includes("t.source_provider='plaid'")),
+        "real owner route reached current postings, including for a negative result");
+      assert.equal(Object.hasOwn(body, "confidence"), false);
+      assert.equal(body.answer_contract.kind, "ledger");
+      return body;
+    };
+    const question = bankRowQuestion(targetRow, record.accountRef);
+    const unqualified = await read(question.replace(" for account " + record.accountRef, ""));
+    assert.deepEqual(unqualified.citations, []);
+    assert.deepEqual(setupTestOwner.answerFigureReceipt(unqualified.answer).figures, []);
+    t.diagnostic("Unqualified collision reached postings and produced no figure or citation.");
+    const answer = await read(question);
+    assert.match(answer.answer, /USD 42\.19/);
+    assert.doesNotMatch(answer.answer, /USD 19\.17|confidence|\b(?:High|Medium|Low)\b/);
+    assert.deepEqual(answer.citations.map(c => c.source + ":" + c.ref), [record.id]);
+    assert.deepEqual(setupTestOwner.answerFigureReceipt(answer.answer).figures,
+      [{ section: "lead", minor: 4219 }]);
+    for (const label of ["Coverage:", "Missing or counted twice:", "Estimates:", "How to check:"])
+      assert.ok(answer.answer.includes(label), "owner answer retains " + label);
+  } finally {
+    fixture.close();
+  }
+});
+
+test("exact bank row diagnostics preserve account, saved-text and same-account uniqueness guards", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T01:00:00Z") });
+  const { fixture } = await promotedFixture();
+  try {
+    const record = savedBankDoc(fixture, "2026-10");
+    const row = "| 2026-10-02 | Sample Utility Co | USD 8.25 | out |";
+    const q = bankRowQuestion(row, record.accountRef);
+    const read = async (question, branch, count, postingRead = true) => {
+      const before = fixture.seen.sql.length;
+      const headers = { ...await fixture.ownerHeaders(), "X-Brain-Test-Bank-Row": "1" };
+      const response = await fixture.post("/api/rag/think", { q: question }, headers);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.deepEqual(body.bank_row_probe, { matchingPostingCount: count, workerBranch: branch });
+      assert.equal(fixture.seen.sql.slice(before).some(sql => sql.includes("t.source_provider='plaid'")), postingRead,
+        "branch diagnostic and SQL log establish the reached decision");
+      assert.equal(Object.hasOwn(body, "confidence"), false);
+      if (branch !== "exact-row-verified") {
+        assert.deepEqual(body.citations, []);
+        assert.deepEqual(setupTestOwner.answerFigureReceipt(body.answer).figures, []);
+      }
+      return body;
+    };
+    const verified = await read(q, "exact-row-verified", 1);
+    assert.deepEqual(verified.citations.map(c => c.source + ":" + c.ref), [record.id]);
+    assert.match(verified.answer, /USD 8\.25/);
+    const ordinary = await ownerPost(fixture, "/api/rag/think", { q });
+    assert.equal((await ordinary.json()).bank_row_probe, undefined, "ordinary owner answer has no TEST diagnostic");
+    const unqualified = await ownerPost(fixture, "/api/rag/think", {
+      q: q.replace(" for account " + record.accountRef, ""),
+    });
+    assert.equal((await unqualified.json()).bank_row_probe, undefined);
+    const target = fixture.first("SELECT id,account_slug FROM fin_transactions WHERE posted_on='2026-10-02' AND account_slug=(SELECT account_slug FROM fin_accounts WHERE mask='0042')");
+    assert.ok(target);
+    assert.equal(fixture.raw("UPDATE fin_transactions SET amount_minor=826 WHERE id=?", target.id).changes, 1);
+    await read(q, "exact-row-saved-row-mismatch", 1);
+    assert.equal(fixture.raw("UPDATE fin_transactions SET amount_minor=825 WHERE id=?", target.id).changes, 1);
+    assert.equal(fixture.raw("UPDATE fin_transactions SET posted_on='2026-10-02',direction='outflow',payee='Sample Utility Co' WHERE account_slug=? AND posted_on='2026-09-18'", target.account_slug).changes, 1);
+    await read(q, "exact-row-ambiguous", 2);
+    await read(q.replace(record.accountRef, "acct_" + "0".repeat(32)), "exact-row-account-unavailable", null, false);
+    fixture.env.BRAIN_TIMEZONE = "America/Phoenix";
+    t.mock.timers.setTime(Date.parse("2026-10-05T01:00:00Z"));
+    await read(q.replace("2026-10-02", "2026-10-05"), "exact-row-future-date", null, false);
+  } finally {
+    fixture.close();
+  }
+});
+
+test("Setup binds its masked collision row and writes the verified bankRow sidecar", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T01:00:00Z") });
+  const provider = new BankActivityPlaidFake();
+  const transactions = provider.initialTransactions();
+  Object.assign(transactions[1], { amount: 42.19 });
+  Object.assign(transactions[3], { amount: 19.17 });
+  provider.initialTransactions = () => transactions;
+  const { fixture } = await promotedFixture(provider);
+  try {
+    const record = savedBankDoc(fixture, "2026-10");
+    for (const keepGoing of [true, false]) {
+      const result = await runBankRowSelection(fixture, [record], { keepGoing });
+      assert.deepEqual(result.fetched, [record.id]);
+      assert.equal(result.asked.length, 1, "Setup submitted one masked owner question");
+      assert.ok(result.asked[0].postingRead);
+      assert.ok(result.asked[0].q.includes(" for account " + record.accountRef + ":"));
+      assert.ok(result.asked[0].q.includes("[amount to verify]"));
+      assert.doesNotMatch(result.asked[0].q, /42\.19|19\.17/);
+      assert.deepEqual(result.lead.bankRow, {
+        documentIdHash: createHash("sha256").update(record.id).digest("hex"),
+        rowDate: "2026-10-02", accountRef: record.accountRef,
+        matchingPostingCount: 1, workerBranch: "exact-row-verified",
+      });
+      assert.deepEqual(result.lead.figures, [{ section: "lead", minor: 4219, origin: "target" }]);
+      assert.doesNotMatch(JSON.stringify(result.lead.bankRow), /Sample Utility|bank_activity:|USD/);
+    }
+  } finally {
+    fixture.close();
+  }
+});
+
+function savedBankDoc(fixture, month) {
+  const record = fixture.first(
+    `SELECT d.doc_uid AS id, c.text FROM documents d JOIN chunks c ON c.doc_uid=d.doc_uid AND c.chunk_ix=0
+      WHERE d.source='bank_activity' AND d.source_id LIKE ? AND d.title LIKE '%Everyday checking%'`,
+    `%:${month}`,
+  );
+  assert.ok(record);
+  return { ...record, accountRef: record.id.split(":")[1] };
+}
+
+function bankRowQuestion(row, accountRef) {
+  return "What amount does the bank activity record list for this one Sandbox row for account " + accountRef +
+    ": " + row.replace(/USD [\d,.]+/, "[amount to verify]") + "? Quote this one row only, not a sum.";
+}
+
+async function runBankRowSelection(fixture, records, { accountRef = records[0].accountRef, keepGoing = true } = {}) {
+  const evidence = [], fetched = [], asked = [];
+  const { api } = leadTransport.transport({ evidence });
+  const fallback = api.fetch;
+  api.fetch = async (path, init) => {
+    const body = init.body ? JSON.parse(init.body) : {};
+    const args = body.params?.arguments;
+    if (path === "/api/bank-feed/accounts") return Response.json({ accounts: [{ account_ref: accountRef }] });
+    if (path === "/api/bank-feed/status") {
+      const local = await fallback(path, init);
+      const value = await local.json();
+      if (value.connections.length) {
+        const workerStatus = await fixture.worker.fetch(new Request(ORIGIN + path, { headers: await fixture.ownerHeaders() }),
+          fixture.env, { waitUntil() {}, passThroughOnException() {} });
+        assert.equal(workerStatus.status, 200);
+        value.latest_bank_activity_day = (await workerStatus.json()).latest_bank_activity_day;
+      }
+      return Response.json(value);
+    }
+    if (path === "/mcp" && args?.query?.startsWith("bank activity")) {
+      const results = args.query === "bank activity Sandbox" ? records.map(({ id }) => ({ id })) : [];
+      return Response.json({ id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ results }) }] } });
+    }
+    if (path === "/mcp" && args?.id?.startsWith("bank_activity:")) {
+      fetched.push(args.id);
+      return Response.json({ id: body.id, result: await readOwnerDocumentPage(fixture.env, args, ORIGIN) });
+    }
+    if (path === "/api/rag/think" && body.q.includes("this one Sandbox row")) {
+      const before = fixture.seen.sql.length;
+      const headers = await fixture.ownerHeaders();
+      const probe = init.headers["X-Brain-Test-Bank-Row"];
+      if (probe) headers["X-Brain-Test-Bank-Row"] = probe;
+      const response = await fixture.post(path, body, headers);
+      const postingRead = fixture.seen.sql.slice(before).some(sql => sql.includes("t.source_provider='plaid'"));
+      asked.push({ q: body.q, postingRead });
+      return response;
+    }
+    return fallback(path, init);
+  };
+  const receipt = await setupTestOwner.create(api, { keepGoing, firstAnswerMatched: true, bankSaved: true }).run();
+  assert.equal(receipt.bank.status, "PASS", JSON.stringify(receipt.bank));
+  assert.equal(receipt.documentAnswer.status, "PASS");
+  return { receipt, fetched, asked, lead: evidence.find(value => value.stage === "money") };
+}
+
+test("Setup names an unbound selected bank row before asking Think", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T01:00:00Z") });
+  const { fixture } = await promotedFixture();
+  try {
+    const record = savedBankDoc(fixture, "2026-10");
+    const otherRef = fixture.first("SELECT account_ref FROM plaid_account_entity_assignments WHERE account_ref<>?", record.accountRef).account_ref;
+    for (const keepGoing of [true, false]) {
+      const result = await runBankRowSelection(fixture, [record], { accountRef: otherRef, keepGoing });
+      assert.deepEqual(result.fetched, [record.id], "Setup reached the picked saved document");
+      assert.deepEqual(result.receipt.moneyAnswer, { status: "FAIL", reason: "bank-account-unbound" });
+      assert.deepEqual(result.asked, [], "Setup issued no unqualified question after the account check");
+      assert.deepEqual(result.lead.bankRow, {
+        documentIdHash: createHash("sha256").update(record.id).digest("hex"),
+        rowDate: "2026-10-02", accountRef: null, matchingPostingCount: null, workerBranch: "not-requested",
+      });
+    }
+  } finally {
+    fixture.close();
+  }
+});
+
+test("uppercase public account references reach the exact posting read", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T01:00:00Z") });
+  const { fixture } = await promotedFixture();
+  try {
+    const record = savedBankDoc(fixture, "2026-10");
+    const before = fixture.seen.sql.length;
+    const q = bankRowQuestion("| 2026-10-02 | Sample Utility Co | USD 8.25 | out |", record.accountRef.toUpperCase());
+    const response = await ownerPost(fixture, "/api/rag/think", { q });
+    assert.equal(response.status, 200);
+    assert.ok(fixture.seen.sql.slice(before).some(sql => sql.includes("t.source_provider='plaid'")), "exact Plaid posting read reached");
+    const body = await response.json();
+    assert.equal(body.citations[0]?.ref, record.id.slice("bank_activity:".length));
+    assert.match(body.answer, /USD 8\.25/);
+  } finally {
+    fixture.close();
+  }
+});
+
+test("Setup skips a ranked document containing only owned-transfer rows", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T01:00:00Z") });
+  const { fixture } = await promotedFixture();
+  try {
+    const legs = fixture.raw(
+      `UPDATE fin_transactions SET amount_minor=30000,description='TRANSFER FROM X1177 TO X0042',payee=NULL
+         WHERE posted_on='2026-09-18' AND account_slug IN (SELECT account_slug FROM fin_accounts WHERE mask IN ('0042','1177'))`,
+    );
+    assert.equal(legs.changes, 2);
+    const write = await writeBankActivityDocuments(fixture.env, { metadataChanges: 1, at: "2026-10-05T12:30:00Z" });
+    assert.equal(write.failed, 0);
+    const transfer = savedBankDoc(fixture, "2026-09"), settled = savedBankDoc(fixture, "2026-10");
+    assert.match(transfer.text, /Moved between your own accounts:[\s\S]*\| 2026-09-18 \| USD 300\.00 \|/);
+    const result = await runBankRowSelection(fixture, [transfer, settled]);
+    assert.equal(result.fetched[0], transfer.id, "the ranked transfer document reached the row picker");
+    assert.deepEqual(result.fetched, [transfer.id, settled.id]);
+    assert.equal(result.asked.length, 1);
+    assert.ok(result.asked[0].postingRead);
+    assert.equal(result.receipt.moneyAnswer.status, "PASS", result.receipt.moneyAnswer.reason);
+  } finally {
+    fixture.close();
+  }
+});
+
+test("Setup uses the Worker owner-day cutoff before picking the newest bank row", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T01:00:00Z") });
+  const provider = new BankActivityPlaidFake();
+  const transactions = provider.initialTransactions();
+  transactions.push({ ...transactions[1], transaction_id: "owner-day-tomorrow", date: "2026-10-05",
+    name: "Synthetic Tomorrow", merchant_name: "Synthetic Tomorrow" });
+  provider.initialTransactions = () => transactions;
+  const { fixture } = await promotedFixture(provider);
+  try {
+    t.mock.timers.setTime(Date.parse("2026-10-05T01:00:00Z"));
+    fixture.env.BRAIN_TIMEZONE = "America/Phoenix";
+    const record = savedBankDoc(fixture, "2026-10");
+    assert.match(record.text, /\| 2026-10-05 \| Synthetic Tomorrow [^\n]*\n\| 2026-10-02 \|/);
+    const q = bankRowQuestion("| 2026-10-05 | Synthetic Tomorrow | USD 8.25 | out |", record.accountRef);
+    const before = fixture.seen.sql.length;
+    const response = await ownerPost(fixture, "/api/rag/think", { q });
+    assert.deepEqual((await response.json()).citations, []);
+    assert.equal(fixture.seen.sql.slice(before).some(sql => sql.includes("t.source_provider='plaid'")), false,
+      "owner-zone date guard refused the future row before the posting read");
+    const result = await runBankRowSelection(fixture, [record]);
+    assert.deepEqual(result.fetched, [record.id], "Setup reached the document with a tomorrow row");
+    assert.equal(result.asked.length, 1);
+    assert.match(result.asked[0].q, /\| 2026-10-02 \|/);
+    assert.ok(result.asked[0].postingRead);
+    assert.equal(result.receipt.moneyAnswer.status, "PASS", result.receipt.moneyAnswer.reason);
+  } finally {
+    fixture.close();
+  }
+});
+
+test("Setup evidence identifies the exact bank row branch on a stale saved posting", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T01:00:00Z") });
+  const { fixture } = await promotedFixture();
+  try {
+    const record = savedBankDoc(fixture, "2026-10");
+    const assertProbe = async (workerBranch, matchingPostingCount) => {
+      const result = await runBankRowSelection(fixture, [record]);
+      assert.deepEqual(result.fetched, [record.id]);
+      assert.equal(result.asked.length, 1);
+      assert.ok(result.asked[0].postingRead);
+      if (workerBranch === "exact-row-verified") {
+        assert.equal(result.receipt.moneyAnswer.status, "PASS");
+      } else {
+        assert.deepEqual(result.receipt.moneyAnswer, { status: "FAIL", reason: "answer-source" });
+      }
+      assert.deepEqual(result.lead.bankRow, {
+        documentIdHash: createHash("sha256").update(record.id).digest("hex"),
+        rowDate: "2026-10-02", accountRef: record.accountRef, matchingPostingCount, workerBranch,
+      });
+      assert.doesNotMatch(JSON.stringify(result.lead.bankRow), /Sample Utility|bank_activity:|USD/);
+      if (workerBranch !== "exact-row-verified") assert.doesNotMatch(JSON.stringify(result.lead), /USD 8\.2[56]/);
+    };
+    const q = bankRowQuestion("| 2026-10-02 | Sample Utility Co | USD 8.25 | out |", record.accountRef);
+    const ordinary = await ownerPost(fixture, "/api/rag/think", { q });
+    assert.equal(ordinary.status, 200);
+    const body = await ordinary.json();
+    assert.equal(body.citations[0]?.ref, record.id.slice("bank_activity:".length));
+    assert.equal(body.bank_row_probe, undefined, "the ordinary owner request did not ask for TEST evidence");
+    await assertProbe("exact-row-verified", 1);
+    const target = fixture.first(
+      "SELECT id,account_slug FROM fin_transactions WHERE posted_on='2026-10-02' AND account_slug=(SELECT account_slug FROM fin_accounts WHERE mask='0042')",
+    );
+    assert.equal(fixture.raw("UPDATE fin_transactions SET amount_minor=826 WHERE id=?", target.id).changes, 1);
+    await assertProbe("exact-row-saved-row-mismatch", 1);
+    assert.equal(fixture.raw("UPDATE fin_transactions SET payee='Synthetic Replacement' WHERE id=?", target.id).changes, 1);
+    await assertProbe("exact-row-no-match", 0);
+    assert.equal(fixture.raw("UPDATE fin_transactions SET payee='Sample Utility Co' WHERE id=?", target.id).changes, 1);
+    const duplicate = fixture.raw(
+      "UPDATE fin_transactions SET posted_on='2026-10-02',direction='outflow',payee='Sample Utility Co' WHERE account_slug=? AND posted_on='2026-09-18'",
+      target.account_slug,
+    );
+    assert.equal(duplicate.changes, 1);
+    await assertProbe("exact-row-ambiguous", 2);
   } finally {
     fixture.close();
   }

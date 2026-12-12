@@ -206,10 +206,15 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
     // No page-supplied path, arbitrary prose, titles, identifiers or raw errors.
     private object WriteAnswerEvidence(Dictionary<string,object> value)
     {
-        ControlJson.Fields(value,"schema","stage","route","leadLine","figures","truncated");
+        if(value.ContainsKey("bankRow"))ControlJson.Fields(value,"schema","stage","route","leadLine","figures","truncated","bankRow");
+        else ControlJson.Fields(value,"schema","stage","route","leadLine","figures","truncated");
         if(!Object.Equals(value["schema"],1)||!(value["truncated"] is bool))throw new InvalidDataException("TEST_EVIDENCE_SHAPE");
         string stage=value["stage"] as string,route=value["route"] as string,line=value["leadLine"] as string;
         if(stage!="document"&&stage!="money")throw new InvalidDataException("TEST_EVIDENCE_STAGE");
+        if(value.ContainsKey("bankRow")) {
+            if(stage!="money")throw new InvalidDataException("TEST_EVIDENCE_STAGE");
+            ValidateBankRowEvidence(ControlJson.Object(value["bankRow"]));
+        }
         if(route!="document"&&route!="ledger"&&route!="bank_handoff"&&route!="unknown")throw new InvalidDataException("TEST_EVIDENCE_ROUTE");
         if(line==null||line.Length>4096||!System.Text.RegularExpressions.Regex.IsMatch(line,
             @"\A(?:\[unavailable\]|\[redacted\](?: (?:\[redacted figure\]|USD -?\d{1,14}\.\d{2}) \[redacted\]){0,32}(?: \[truncated\])?)\z"))
@@ -243,6 +248,17 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
         using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None))
         using(var writer=new StreamWriter(file,new UTF8Encoding(false)))writer.Write(content);
         return new {written=true};
+    }
+    private static void ValidateBankRowEvidence(Dictionary<string,object> row)
+    {
+        ControlJson.Fields(row,"documentIdHash","rowDate","accountRef","matchingPostingCount","workerBranch");
+        if(!ControlJson.Digest(row["documentIdHash"])||!ControlJson.Match(row["rowDate"],@"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z")||
+            (row["accountRef"]!=null&&!ControlJson.Match(row["accountRef"],@"\Aacct_[a-f0-9]{32}\z"))||
+            (row["matchingPostingCount"]!=null&&!ControlJson.Integer(row["matchingPostingCount"],0,5000))||
+            !ControlJson.Enum(row["workerBranch"],"exact-row-verified","exact-row-saved-row-mismatch","exact-row-read-failed",
+                "exact-row-unavailable","exact-row-future-date","exact-row-account-unavailable","exact-row-ambiguous","exact-row-no-match",
+                "exact-row-posting-ineligible","document","ledger","bank_handoff","unknown","not-requested"))
+            throw new InvalidDataException("TEST_EVIDENCE_BANK_ROW");
     }
     // Closed grammar only: the step, then the kind of failure. No message text, status body or path leaves here.
     private static string NativeReason(string action,Exception error)

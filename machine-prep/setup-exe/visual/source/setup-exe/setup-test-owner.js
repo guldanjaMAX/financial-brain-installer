@@ -271,13 +271,33 @@
     async function observedAnswer(kind,question,id,expected,record) {
       let body=null,proof=null,issue=null,records=record;
       try {
-        body=await request('/api/rag/think',{q:question});
+        if(kind==='money') {
+          need(question,'bank-account-unbound');
+          need(expected!==null,'bank-figure-ambiguous');
+        }
+        body=await request('/api/rag/think',{q:question},kind==='money'?{'X-Brain-Test-Bank-Row':'1'}:{});
         records=await answerRecords(body,id,record);
         proof=answerCheck(body,id,expected,records);
       } catch(error) {issue=error;}
       // Diagnostic I/O must never mask a reached answer-quality failure.
       // Still require an acknowledged write for an otherwise passing stage.
-      try {await native('answer-lead-evidence',answerLeadEvidence(kind,body,id,expected,records));}
+      try {
+        const evidence=answerLeadEvidence(kind,body,id,expected,records);
+        if(kind==='money') {
+          const digest=await api.crypto.subtle.digest('SHA-256',new TextEncoder().encode(id));
+          const probe=body?.bank_row_probe;
+          const exactBranch=typeof probe?.workerBranch==='string'&&
+            /^exact-row-(?:verified|saved-row-mismatch|read-failed|unavailable|future-date|account-unavailable|ambiguous|no-match|posting-ineligible)$/.test(probe.workerBranch);
+          const count=probe?.matchingPostingCount;
+          evidence.bankRow={
+            documentIdHash:Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join(''),
+            rowDate:record.date,accountRef:record.accountRef||null,
+            matchingPostingCount:exactBranch&&Number.isSafeInteger(count)&&count>=0&&count<=5000?count:null,
+            workerBranch:exactBranch?probe.workerBranch:question?evidence.route:'not-requested',
+          };
+        }
+        await native('answer-lead-evidence',evidence);
+      }
       catch(error) {if(!issue)issue=error;}
       if(issue)throw issue;
       return proof;
@@ -304,24 +324,45 @@
     }
     // A payee that reads as a payment question would hand the question to the money tools instead of the document reader.
     const moneyWording=/\b(?:pay\w*|paid|spen[dt]\w*|ow(?:e|ed|ing)|due|unpaid|refund\w*|tax\w*|i|we|did|has|have|had|is|are|was|were|and|or|but|if|when)\b|["'?!;,]/i;
-    let bankDocumentSeen=false,sandboxAccounts=[],syntheticInvoiceId=null;
-    const sandboxSource=id=>typeof id==='string'&&sandboxAccounts.some(ref=>id.startsWith('bank_activity:'+ref+':')&&/^\d{4}-\d{2}$/.test(id.slice(('bank_activity:'+ref+':').length)));
+    const settledRow=/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]+)\|\s*USD\s*(-?[\d,]+\.\d{2})\s*\|\s*(?:in|out)\s*\|$/;
+    let bankDocumentSeen=false,futureBankRowSeen=false,latestBankDay=null,sandboxAccounts=[],syntheticInvoiceId=null;
+    const sandboxRefFor=id=>typeof id==='string'&&sandboxAccounts.find(ref=>id.startsWith('bank_activity:'+ref+':')&&/^\d{4}-\d{2}$/.test(id.slice(('bank_activity:'+ref+':').length)));
+    const sandboxSource=id=>Boolean(sandboxRefFor(id));
+    function bankQuestion(record) {
+      if(!record.accountRef)return null;
+      const row=record.row.replace(/USD\s*(-?[\d,]+\.\d{2})/,'[amount to verify]');
+      return 'What amount does the bank activity record list for this one Sandbox row for account '+record.accountRef+': '+row+
+        '? Quote this one row only, not a sum.';
+    }
     async function bankRecord() {
+      futureBankRowSeen=false;
       for(const query of ['bank activity Sandbox','bank activity latest settled transactions']) {
         const listed=await find(query);
         for(const r of listed.results||[]) {
           if(typeof r.id!=='string'||!r.id.startsWith('bank_activity:'))continue;
           bankDocumentSeen=true;
           const doc=await read(r.id);
-          // Choose an actual dated transaction row, with exactly one figure, from the indexed bank activity table.
-          const rows=(typeof doc?.text==='string'?doc.text:'').split('\n').filter(s=>/^\|\s*\d{4}-\d{2}-\d{2}\s*\|/.test(s)&&
-            [...s.matchAll(/USD\s*(-?[\d,]+\.\d{2})/g)].length===1);
-          const row=rows.find(s=>!moneyWording.test(s.split('|')[2]||''))||rows[0];
-          if(row)return {id:r.id,text:doc.text,row,minor:amount(/USD\s*(-?[\d,]+\.\d{2})/.exec(row)[1]),
-            synthetic:sandboxSource(r.id)};
+          // The owned-transfer table has different columns and cannot supply an exact settled-row answer.
+          const rows=(typeof doc?.text==='string'?doc.text:'').split(/\r?\n/).map(s=>settledRow.exec(s))
+            .filter(match=>match&&match[2].trim()&&[...match[0].matchAll(/USD\s*(-?[\d,]+\.\d{2})/g)].length===1);
+          const eligible=latestBankDay?rows.filter(match=>match[1]<=latestBankDay):rows;
+          if(eligible.length<rows.length)futureBankRowSeen=true;
+          const selected=eligible.find(match=>!moneyWording.test(match[2]))||eligible[0];
+          if(selected) {
+            const [row,date,,minor]=selected;
+            const accountRef=sandboxRefFor(r.id);
+            return {id:r.id,text:doc.text,row,date,minor:amount(minor),
+              accountRef,synthetic:Boolean(accountRef)};
+          }
         }
       }
       return null;
+    }
+    async function moneyAnswer() {
+      // Search can surface the document before all of its rows can be verified in the owner's zone.
+      const record=await poll(bankRecord,()=>futureBankRowSeen?'bank-transaction-future':
+        bankDocumentSeen?'bank-transaction-missing':'bank-document-missing',10);
+      return observedAnswer('money',bankQuestion(record),record.id,record.minor,record);
     }
     async function bank() {
       const before=await request('/api/bank-feed/status');
@@ -337,7 +378,7 @@
       sandbox.public_token=null;
       // The account list answers 503 until the first background sync has inventoried the new connection.
       const accounts=await poll(async()=>{const a=await request('/api/bank-feed/accounts');return a.accounts?.length?a:null;},'bank-accounts-timeout',10);
-      sandboxAccounts=accounts.accounts.map(a=>a.account_ref).filter(ref=>typeof ref==='string'&&ref.length>0);
+      sandboxAccounts=accounts.accounts.map(a=>a.account_ref).filter(ref=>typeof ref==='string'&&/^acct_[a-f0-9]{32}$/.test(ref));
       let entities=await request('/api/fin/snapshot',{sections:['entities']});
       need(Array.isArray(entities.entities),'bank-owner-list');
       if(entities.entities.length===0) {
@@ -361,6 +402,8 @@
           !c.health.needs_reconnect&&!c.health.last_error_code&&!c.replacement_ref&&c.access_reference_state!=='unreadable'&&
           Number.isFinite(Date.parse(c.health.last_successful_sync_at))&&now()-Date.parse(c.health.last_successful_sync_at)>=0&&
           now()-Date.parse(c.health.last_successful_sync_at)<=48*60*60*1000)?s:null;},'bank-sync-timeout',30);
+      if(typeof observed.latest_bank_activity_day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(observed.latest_bank_activity_day))
+        latestBankDay=observed.latest_bank_activity_day;
       return {status:'PASS',environment:'sandbox',accounts:accounts.accounts.length,
         transactions:observed.connections[0].history.transactions_seen,allAssigned:true,syncComplete:true,
         nextRun:observed.connections[0].health.next_due_at,plaidLinkUi:'NOT TESTED'};
@@ -421,13 +464,7 @@
           {text:found.doc.text,clause:'Invoice amount: USD 731.29.',synthetic:true,onlyMinor:73129}));
         else receipt.documentAnswer=skipped('folder');
         if(guard||!token)receipt.moneyAnswer=skipped('connector');
-        else if(receipt.bank.status==='PASS')await attempt('moneyAnswer',async()=>{
-          const record=await poll(bankRecord,()=>bankDocumentSeen?'bank-transaction-missing':'bank-document-missing',10);
-          need(record.minor!==null,'bank-figure-ambiguous');
-          const questionRow=record.row.replace(/USD\s*(-?[\d,]+\.\d{2})/,'[amount to verify]');
-          return observedAnswer('money','What amount does the bank activity record list for this one Sandbox row: '+questionRow+
-            '? Quote this one row only, not a sum.',record.id,record.minor,record);
-        });
+        else if(receipt.bank.status==='PASS')await attempt('moneyAnswer',moneyAnswer);
         else receipt.moneyAnswer=skipped('bank');
         checkpoint();
         return receipt;
@@ -462,14 +499,7 @@
           const record={text:found.doc.text,clause:'Invoice amount: USD 731.29.',synthetic:true,onlyMinor:73129};
           return observedAnswer('document','What is the invoice amount in '+marker.marker+'?',found.id,73129,record);
         });stage='moneyAnswer';
-        await answerStage('moneyAnswer',async()=>{
-          // The bank activity record is written and indexed after the sync, so it is awaited rather than read once.
-          const record=await poll(bankRecord,()=>bankDocumentSeen?'bank-transaction-missing':'bank-document-missing',10);
-          need(record.minor!==null,'bank-figure-ambiguous');
-          // Preserve the Worker's record-question form without supplying the figure being tested.
-          const questionRow=record.row.replace(/USD\s*(-?[\d,]+\.\d{2})/,'[amount to verify]');
-          return observedAnswer('money','What amount does the bank activity record list for this one Sandbox row: '+questionRow+'? Quote this one row only, not a sum.',record.id,record.minor,record);
-        });
+        await answerStage('moneyAnswer',moneyAnswer);
         receipt.pass=receipt.documentAnswer.status==='PASS'&&receipt.moneyAnswer.status==='PASS';
       } catch(error) {
         receipt[stage]=failed(stage,error);

@@ -1,6 +1,7 @@
 'use strict';
 // Entirely synthetic transport, adapted from the existing continuation fixture.
 const next='2026-12-04T09:00:00.000Z',now=Date.parse('2026-12-03T13:00:00.000Z');
+const accountRef='acct_'+'a'.repeat(32),bankRef=accountRef+':2026-12';
 function daily(){return {installed:true,enabled:true,verified:true,nextRun:next,folderWatched:true,sources:[{source:'local_folder',owner:'daily-task',connected:true,scheduled:true,nextRun:next}]};}
 function cited(amount){return {answer:'Recorded amount USD '+amount+' [1].\nCoverage: Synthetic records.\nMissing or counted twice: Original verification.\nEstimates: None.\nHow to check: Open source [1].',answer_contract:{version:1,kind:'document'},confidence:{percent:70,missing:['Original verification.']},citations:[{source:'documents',ref:'fixture',n:1}]};}
 function transport(options={}) {
@@ -34,7 +35,7 @@ function transport(options={}) {
         else if(body.params.name==='search') {
           const query=body.params.arguments.query;
           result=text({results:query==='synthetic-journey-marker'?(dropped?[{id:'documents:fixture',title:'journey-invoice.md'}]:[]):
-            query==='bank activity Sandbox'?[{id:'bank_activity:synthetic-account:2026-12'}]:[]});
+            query==='bank activity Sandbox'?[{id:'bank_activity:'+bankRef}]:[]});
         } else if(body.params.name==='fetch')result=text({text:body.params.arguments.id==='documents:fixture'?
           'synthetic-journey-marker Invoice amount: USD 731.29.':'| 2026-12-01 | Synthetic transaction | USD 42.19 | out |'});
         return respond({jsonrpc:'2.0',id:body.id,result});
@@ -45,12 +46,12 @@ function transport(options={}) {
           history:{state:'complete',transactions_seen:3,partial:options.bankPartial===true},accounts_needing_owner:0}]:[]});
       if(url.pathname==='/api/bank-feed/link-token')return respond({session_ref:'synthetic-link'});
       if(url.pathname==='/api/bank-feed/exchange')return respond({connected:true});
-      if(url.pathname==='/api/bank-feed/accounts')return respond({accounts:[{account_ref:'synthetic-account'}]});
+      if(url.pathname==='/api/bank-feed/accounts')return respond({accounts:[{account_ref:accountRef}]});
       if(url.pathname==='/api/fin/snapshot')return respond({entities:[{entity_slug:'synthetic-owner',kind:'person',status:'active',relationship:'owned'}]});
       if(url.pathname==='/api/bank-feed/accounts/assign'){assigned++;return respond({changed:true});}
       if(url.pathname==='/api/rag/think') {
         const money=body.q.includes('this one Sandbox row'),b=cited(money?'42.19':'731.29');
-        if(money)b.citations=[{source:'bank_activity',ref:'synthetic-account:2026-12',n:1}];if(options.wrong)b.answer='As of 2026-12-03, the record \"Other record\" says: \"USD 91.13\" [9].\n'+b.answer;return respond(b);
+        if(money)b.citations=[{source:'bank_activity',ref:bankRef,n:1}];if(options.wrong)b.answer='As of 2026-12-03, the record \"Other record\" says: \"USD 91.13\" [9].\n'+b.answer;return respond(b);
       }
       throw Error('unknown-path');
     }};

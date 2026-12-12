@@ -51,6 +51,7 @@ import { importBankExport, balanceRoleFor } from "./fin-import.js";
 import { bankFeedProfile } from "./bank-feed-profiles.js";
 import { bankConnectionRef } from "./bank-connection-ref.js";
 import { ownerMoneyDay } from "./money-format.js";
+import { latestBankActivityDay } from "./ledger-question.js";
 import {
   assignPlaidAccountEntity,
   PlaidAccountEntityError,
@@ -2827,6 +2828,8 @@ export async function handleBankFeed(env, request, url, path, ctx) {
           setup_available: setupAvailable,
           writes_paused: writesPaused,
           time_zone: ownerMoneyDay(now, zone) ? zone : "UTC",
+          ...(access.authorised && provider === "plaid" && status.environment === "sandbox" ?
+            { latest_bank_activity_day: latestBankActivityDay(now, env.BRAIN_TIMEZONE) } : {}),
           connections: await Promise.all(status.connections.map(async (bank) => ({
             ...bank,
             connection_ref: await bankConnectionRef(tenantId, bank.item_ref),
