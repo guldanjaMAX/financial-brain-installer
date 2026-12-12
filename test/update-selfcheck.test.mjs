@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from "./helpers/package-version.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -81,11 +82,11 @@ test('FINISHOK a completed update can supersede an old manifest hint without a d
   const home = mkdtempSync(join(tmpdir(), 'finish-identity-'));
   t.after(() => rmSync(home, {recursive: true, force: true}));
   const path = join(home, 'brain.manifest.json');
-  const original = {brain: {version: '0.4.48'}, operations: {daily_refresh: {enabled: true}}};
-  const previous = openUpdateFinishRecheck(path, original, '0.4.48', {home});
+  const original = {brain: {version: CURRENT_VERSION}, operations: {daily_refresh: {enabled: true}}};
+  const previous = openUpdateFinishRecheck(path, original, CURRENT_VERSION, {home});
   previous.save();
   assert.equal(previous.pending(), true);
-  const current = openUpdateFinishRecheck(path, {...original, operations: {daily_refresh: {enabled: false}}}, '0.4.48', {home});
+  const current = openUpdateFinishRecheck(path, {...original, operations: {daily_refresh: {enabled: false}}}, CURRENT_VERSION, {home});
   assert.throws(() => current.pending(), /identity changed/u, 'the changed identity decision is reached before any recheck');
   current.reconcile(); current.save();
   assert.equal(current.pending(), true);
