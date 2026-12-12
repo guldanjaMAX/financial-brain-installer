@@ -912,6 +912,27 @@ macTest("update does not invent a missing legacy provider job beside its daily o
   } finally { f.close(); }
 });
 
+for (const shape of ["missing-enabled", "missing-source-key"]) macTest(`update preserves a working legacy Messages job with ${shape}`, async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    f.installFile(plan, renderLaunchAgentPlist(plan));
+    assert.equal(f.loaded.has(plan.service), true, "the legacy job starts installed and working");
+    if (shape === "missing-enabled") delete f.m.corpora.imessage.enabled;
+    else delete f.m.corpora.imessage;
+    writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+    await cmdUpdate(f.manifestPath, f.options);
+    assert.equal(f.upgrades(), 1, "legacy repair reached remote dispatch");
+    assert.equal(f.finish.length, 1, "final scheduler acceptance completed");
+    assert.ok(f.calls.some(call => call[0] === "bootout" && call[1] === plan.service), "the owned job reached the pause decision");
+    assert.equal(existsSync(plan.plistPath), true, "missing opt-in evidence is not an explicit off choice");
+    assert.equal(f.loaded.has(plan.service), true);
+    assert.equal(f.disabled.has(plan.service), false);
+    assert.equal(parsePlist(readFileSync(plan.plistPath)).ProgramArguments[0], imessageRuntimePath(f.home));
+    assert.ok(f.calls.some(call => call[0] === "bootstrap" && call[2] === plan.plistPath), "the job was rebound before completion");
+  } finally { f.close(); }
+});
+
 macTest("update retires an owned Messages plist when the manifest has capture off, retaining exact rollback", async () => {
   const f = imessageFixture("0.4.46");
   try {

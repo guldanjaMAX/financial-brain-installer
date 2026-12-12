@@ -488,7 +488,7 @@ export async function reconcileAdditionalUpdateScheduler(m, manifestPath, entry,
       return schedulerUpdateRow(kind, snapshot.serialized === desired ? "already current" : "moved");
     }
     const [sourceKey, spec] = genericJobs(native).find(([, item]) => item.kind === kind) ?? [];
-    if (spec && m.corpora?.[sourceKey]?.enabled !== true) {
+    if (spec && m.corpora?.[sourceKey]?.enabled === false) {
       // An owned orphan must not resurrect a source the owner turned off.
       // The transaction retains its exact files before this retirement.
       const current = core.captureInstalledSchedulerDefinition(manifestPath, { ...native, spec, repairOwned: true });
@@ -557,7 +557,7 @@ export async function verifyUpdateSchedulerInventory(m, manifestPath, entries, o
               readDisabledSchedulerLabels(native).has(plan.label) === desiredLoaded(entry.snapshot) || !existsSync(plan.binaryPath)) throw new Error("capture drift");
         } else {
           const [sourceKey, spec] = genericJobs(native).find(([, item]) => item.kind === kind) ?? [];
-          if (spec && m.corpora?.[sourceKey]?.enabled !== true) {
+          if (spec && m.corpora?.[sourceKey]?.enabled === false) {
             verifyRetiredScheduler(manifestPath, spec, native);
             continue;
           }
