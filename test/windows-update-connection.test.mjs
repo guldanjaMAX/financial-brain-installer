@@ -8,6 +8,8 @@ import { syncBuiltinESMExports } from "node:module";
 import * as brain from "../brain.mjs";
 import { CURRENT_VERSION, PREVIOUS_VERSION } from "./helpers/package-version.mjs";
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
+import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, reconcileDailyRefreshSchedule,
+  statusDailyRefreshSchedule } from "../operations/daily-refresh-scheduler.mjs";
 
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), "update-connection-"));
@@ -24,7 +26,7 @@ function fixture(t) {
   const agentOptions = { platform: "win32", environment, claudeConfigPath: config, serverPath };
   const dailyOptions = { planDailyRefresh: () => ({ identity: { id: "v1-fixture" }, ready: true, enabled: false, sources: [] }),
     schedulerAdapter: { read: () => ({ exists: false }) }, schedulerOptions: { home }, existingSchedulerOwners: [] };
-  return { home, environment, manifest, manifestPath, desired, config,
+  return { home, environment, manifest, manifestPath, desired, config, dailyOptions,
     checkpoint: complete => brain.windowsPublicUpdateCheckpoint(manifestPath, { complete, receiptRoot: home, agentOptions, dailyOptions }),
     reconcile: () => brain.refreshOwnerAssistantConnectionsAfterUpdate(manifest, manifestPath, {
       baseUrl: "https://fixture.invalid", reportInfo() {}, reportOk() {}, reportWarning() {},
@@ -33,6 +35,66 @@ function fixture(t) {
         verifyMcpRuntime: () => true, runCommand: () => assert.fail("no old command or credential helper may execute") },
     }) };
 }
+
+function installedDaily(f) {
+  const plan = { identity: { id: "v1-0123456789abcdef", principal: "sid:S-1-5-21-101-202-303-1001" },
+    manifest_path: f.manifestPath, manifest_path_hash: "sha256:path", manifest_content_hash: "sha256:content",
+    source_plan_hash: "sha256:sources", cron: "0 9 * * *", timezone: "UTC", max_runtime_minutes: 45,
+    enabled: true, ready: true,
+    sources: [{ key: "drive", enabled: true, class: "machine-pull", owner: "daily-task", status: "ready", run_key: "google_drive" }] };
+  const options = { platform: "win32", home: f.home, includeOwnerLogon: true,
+    nodePath: String.raw`C:\Runtime\node.exe`, brainPath: String.raw`C:\Runtime\brain.mjs`,
+    runnerPath: String.raw`C:\Runtime\daily-refresh-run.mjs`, nodePathExists: () => true,
+    nodeRealpath: path => path, nodePathStat: () => ({ isFile: () => true }), nodePathAccess() {}, runnerPathUsable: () => true };
+  let serialized = buildDailyRefreshDefinition(plan, options).serialized;
+  const calls = [];
+  const adapter = createNativeDailyRefreshAdapter({ platform: "win32", home: f.home,
+    environment: { SystemRoot: String.raw`C:\Windows` },
+    spawn(command, args) {
+      calls.push({ command, args });
+      if (args[0] === "/Query" && args.includes("/XML")) return { status: 0, stdout: serialized };
+      if (command.endsWith("powershell.exe")) return { status: 0, stdout: '{"known":false}' };
+      assert.fail("checkpoint must only inspect the synthetic installed task");
+    } });
+  Object.assign(f.dailyOptions, { platform: "win32", planDailyRefresh: () => plan,
+    schedulerOptions: options, schedulerAdapter: adapter });
+  return { plan, options, adapter, calls,
+    makeForeign() { serialized = serialized.replaceAll(plan.identity.id, "v1-foreign"); } };
+}
+
+test("Windows checkpoint accepts the production adapter's installed owned daily task", async t => {
+  const f = fixture(t);
+  const h = installedDaily(f);
+  writeFileSync(f.config, JSON.stringify({ mcpServers: { fixture: f.desired } }));
+  const status = statusDailyRefreshSchedule(h.plan, { ...h.options, adapter: h.adapter });
+  assert.equal(status.installed, true);
+  assert.equal(status.state.owned, true, "ownership comes from the production XML reader");
+  assert.equal(status.verified, true);
+  assert.equal(reconcileDailyRefreshSchedule(h.plan, { ...h.options, adapter: h.adapter }).changed, false,
+    "daily reconciliation accepts the same ownership predicate without mutation");
+  assert.equal(await f.checkpoint(), false, "a fresh precheck selects the update path");
+  assert.equal(await f.checkpoint(true), true, "installed-task completion is verified");
+  assert.equal(await f.checkpoint(), true, "the saved completion remains valid");
+  assert.ok(h.calls.some(call => call.args.includes("/XML")), "native task inspection was reached");
+  h.makeForeign();
+  await assert.rejects(f.checkpoint(true), /review the daily refresh setting/u);
+  assert.ok(h.calls.filter(call => call.args.includes("/XML")).length >= 4, "foreign ownership reached the production reader too");
+});
+
+test("Windows precheck without a receipt leaves daily inspection to update repair", async t => {
+  const f = fixture(t);
+  let plans = 0, reads = 0;
+  f.dailyOptions.planDailyRefresh = () => { plans++; throw new Error("synthetic plan needs repair"); };
+  f.dailyOptions.schedulerAdapter.read = () => { reads++; throw new Error("synthetic daily read needs repair"); };
+  assert.equal(await f.checkpoint(), false);
+  assert.equal(plans, 0, "no-receipt precheck returns before daily plan construction");
+  assert.equal(reads, 0);
+  await assert.rejects(f.checkpoint(true), /synthetic plan needs repair/u);
+  assert.equal(plans, 1, "completion still reaches the daily decision");
+  f.dailyOptions.planDailyRefresh = () => ({ identity: { id: "v1-fixture" }, ready: true, enabled: false, sources: [] });
+  await assert.rejects(f.checkpoint(true), /review the daily refresh setting/u);
+  assert.equal(reads, 1, "completion still requires a successful scheduler read");
+});
 
 for (const shape of ["dead-node", "cli-entry", "missing-entry", "stale-completion"]) test(`Windows preflight repairs owned ${shape} and retains exact config rollback`, async t => {
   const f = fixture(t);

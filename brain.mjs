@@ -37001,6 +37001,11 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
   if (desktopEntry && !windowsPublicClaudeEntryOwned(desktopEntry, desired, agentOptions?.environment)) {
     throw Object.assign(new Error(windowsPublicUpdateForeign), { ownerMessage: windowsPublicUpdateForeign });
   }
+  // Without a completion receipt, update must get a chance to repair daily
+  // imports. Only foreign Claude bindings block this initial precheck.
+  if (!complete && !existsSync(receipt)) {
+    return false;
+  }
   const plan = await buildConfiguredDailyPlan(pin.manifest, pin.target, dailyOptions);
   const schedulerOptions = {
     ...(dailyOptions.schedulerOptions || {}),
@@ -37011,9 +37016,6 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
   catch { throw new Error("Ask your installer to review the daily refresh setting before updating your Brain."); }
   if (daily.installed && daily.state?.owned !== true) {
     throw new Error("Ask your installer to review the other app's daily refresh before updating your Brain.");
-  }
-  if (!complete && !existsSync(receipt)) {
-    return false;
   }
   try {
     if (pin.manifest.brain?.version !== version || !windowsPublicClaudeIsExact(state, desired)) {
