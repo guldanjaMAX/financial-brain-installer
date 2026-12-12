@@ -4,6 +4,7 @@ import { constants, existsSync, fstatSync, lstatSync, openSync, closeSync, readF
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import * as core from "./drive-scheduler.mjs";
 import { FOLDER_SCHEDULER_SPEC } from "./folder-scheduler.mjs";
 import { IMESSAGE_SCHEDULER_SPEC } from "./imessage-scheduler.mjs";
@@ -18,6 +19,8 @@ import { quotePosixArgument, quotePowerShellArgument } from "./command-display.m
 import { quoteWindowsTaskArgument } from "./daily-refresh-scheduler.mjs";
 import { dailyRefreshIdentity } from "./daily-refresh-plan.mjs";
 import { renderCliCommands } from "./cli-guidance.mjs";
+import { writeManifestAtomically } from "./folder-retirement.mjs";
+import { withManifestSettingsLock } from "./manifest-settings-lock.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const nativeOptions = options => ({ platform: options.platform ?? process.platform,
@@ -405,6 +408,10 @@ export async function captureAdditionalUpdateSchedulers(m, manifestPath, options
 export async function pauseAdditionalUpdateScheduler(m, manifestPath, entry, options = {}) {
   validateUpdateSchedulerSnapshot(m, manifestPath, entry, options);
   const snapshot = entry.snapshot;
+  if (keepUnconfiguredScheduler(m, snapshot, options)) {
+    verifyKeptScheduler(manifestPath, snapshot, options);
+    return snapshot;
+  }
   if (snapshot.jobKind === "quickbooks-task") {
     const q = qbContext(m, manifestPath, options);
     const current = q.adapter.read(q.plan.identity);
@@ -419,8 +426,28 @@ export async function pauseAdditionalUpdateScheduler(m, manifestPath, entry, opt
     return snapshot;
   }
   const native = nativeOptions(options);
-  const spec = genericJobs(native).find(([, item]) => item.kind === snapshot.jobKind)?.[1];
-  if (spec) return core.pauseScheduler(manifestPath, { ...native, spec, authorizedSnapshot: snapshot });
+  const [sourceKey, spec] = genericJobs(native).find(([, item]) => item.kind === snapshot.jobKind) ?? [];
+  if (spec) {
+    const paused = core.pauseScheduler(manifestPath, { ...native, spec, authorizedSnapshot: snapshot });
+    const source = m.corpora?.[sourceKey];
+    // Only a proved loaded legacy owner supplies the missing ON intent.
+    // Persist it before enabled-only planning and scheduled runtime readback.
+    if (snapshot.wasLoaded && source && typeof source === "object" && !Array.isArray(source) && !Object.hasOwn(source, "enabled")) {
+      withManifestSettingsLock(manifestPath, () => {
+        const original = readFileSync(manifestPath);
+        if (!isDeepStrictEqual(JSON.parse(original), m)) throw new Error("manifest changed after scheduler capture");
+        const intended = structuredClone(m);
+        intended.corpora[sourceKey].enabled = true;
+        const written = writeManifestAtomically(manifestPath, intended, {
+          ...options.manifestWriteOptions, expectedOriginalBytes: original,
+          backupTag: `update-scheduler-enable-${spec.kind}`, includeMilliseconds: true,
+        });
+        snapshot.manifestMigrated = [sourceKey];
+        snapshot.manifestBackup = written.backupPath;
+      });
+    }
+    return paused;
+  }
   const current = inspectNative(snapshot, native, { allowRunning: snapshot.jobKind === "whatsapp-daemon" });
   if (current.serialized !== snapshot.serialized || current.wasLoaded !== snapshot.wasLoaded) throw new Error("curated job changed after capture");
   for (const args of [["disable", snapshot.service], ...(snapshot.wasLoaded ? [["bootout", snapshot.service]] : [])]) {
@@ -434,6 +461,10 @@ export async function pauseAdditionalUpdateScheduler(m, manifestPath, entry, opt
 export async function restoreAdditionalUpdateScheduler(m, manifestPath, entry, options = {}) {
   validateUpdateSchedulerSnapshot(m, manifestPath, entry, options);
   const snapshot = entry.snapshot;
+  if (keepUnconfiguredScheduler(m, snapshot, options)) {
+    verifyKeptScheduler(manifestPath, snapshot, options);
+    return;
+  }
   if (snapshot.jobKind === "quickbooks-task") {
     const q = qbContext(m, manifestPath, options);
     return q.module.restoreQuickBooksSchedule(q.plan, snapshot.state, q.schedulerOptions);
@@ -458,11 +489,33 @@ function verifyRetiredScheduler(manifestPath, spec, native) {
   }
 }
 
+function keepUnconfiguredScheduler(m, snapshot, options) {
+  // A missing entry authorizes neither retirement nor a replacement. Retain
+  // the captured native state through pause, recovery and final acceptance.
+  const sourceKey = genericJobs(nativeOptions(options)).find(([, spec]) => spec.kind === snapshot.jobKind)?.[0];
+  return sourceKey !== undefined && !Object.hasOwn(m.corpora ?? {}, sourceKey);
+}
+
+function verifyKeptScheduler(manifestPath, snapshot, options) {
+  const native = nativeOptions(options);
+  const spec = genericJobs(native).find(([, item]) => item.kind === snapshot.jobKind)[1];
+  const current = core.captureInstalledSchedulerDefinition(manifestPath, { ...native, spec, repairOwned: true });
+  if (current.wasLoaded !== snapshot.wasLoaded || current.serialized !== snapshot.serialized ||
+      !isDeepStrictEqual(current.savedDefinitions, snapshot.savedDefinitions) ||
+      readDisabledSchedulerLabels(native).has(snapshot.service.split("/").at(-1)) !== (snapshot.wasDisabled === true)) {
+    throw new Error("the unconfigured source's scheduler changed after capture");
+  }
+}
+
 export async function reconcileAdditionalUpdateScheduler(m, manifestPath, entry, options = {}) {
   const snapshot = entry.snapshot;
   const kind = snapshot.jobKind;
   try {
     validateUpdateSchedulerSnapshot(m, manifestPath, entry, options);
+    if (keepUnconfiguredScheduler(m, snapshot, options)) {
+      verifyKeptScheduler(manifestPath, snapshot, options);
+      return schedulerUpdateRow(kind, "kept as is", "source is absent from the manifest; existing job left untouched");
+    }
     if (kind === "quickbooks-task") {
       const q = qbContext(m, manifestPath, options);
       const state = q.adapter.read(q.plan.identity);
@@ -512,7 +565,8 @@ export async function reconcileAdditionalUpdateScheduler(m, manifestPath, entry,
       for (const file of current.savedDefinitions) if (file.path !== plan.plistPath) unlinkSync(file.path);
       if (!current.wasLoaded) core.installScheduler(manifestPath, { ...native, spec, enabled: desiredLoaded(snapshot), registrationOnly: true });
       verifyUpdateSchedulerDefinition(plan, desired, native, desiredLoaded(snapshot));
-      return schedulerUpdateRow(kind, [desired, render(plan)].includes(snapshot.serialized) && snapshot.savedDefinitions.length === 1 ? "already current" : "moved");
+      return { ...schedulerUpdateRow(kind, [desired, render(plan)].includes(snapshot.serialized) && snapshot.savedDefinitions.length === 1 ? "already current" : "moved"),
+        ...(snapshot.manifestMigrated ? { manifestMigrated: snapshot.manifestMigrated, manifestBackup: snapshot.manifestBackup } : {}) };
     }
     const current = inspectNative(snapshot, native, { allowRunning: true });
     if (current.serialized !== snapshot.serialized && current.serialized !== desired) throw new Error("definition changed while update held it paused");
@@ -556,6 +610,10 @@ export async function verifyUpdateSchedulerInventory(m, manifestPath, entries, o
           if (checked.serialized !== daemon.renderDaemonPlist(plan) || checked.wasLoaded !== desiredLoaded(entry.snapshot) ||
               readDisabledSchedulerLabels(native).has(plan.label) === desiredLoaded(entry.snapshot) || !existsSync(plan.binaryPath)) throw new Error("capture drift");
         } else {
+          if (keepUnconfiguredScheduler(m, { ...entry.snapshot, jobKind: kind }, options)) {
+            verifyKeptScheduler(manifestPath, { ...entry.snapshot, jobKind: kind }, options);
+            continue;
+          }
           const [sourceKey, spec] = genericJobs(native).find(([, item]) => item.kind === kind) ?? [];
           if (spec && m.corpora?.[sourceKey]?.enabled === false) {
             verifyRetiredScheduler(manifestPath, spec, native);

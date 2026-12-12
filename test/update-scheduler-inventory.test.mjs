@@ -918,18 +918,100 @@ for (const shape of ["missing-enabled", "missing-source-key"]) macTest(`update p
     const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
     f.installFile(plan, renderLaunchAgentPlist(plan));
     assert.equal(f.loaded.has(plan.service), true, "the legacy job starts installed and working");
+    const originalPlist = readFileSync(plan.plistPath);
+    const originalLoaded = structuredClone(f.loaded.get(plan.service));
     if (shape === "missing-enabled") delete f.m.corpora.imessage.enabled;
     else delete f.m.corpora.imessage;
     writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+    const originalManifest = readFileSync(f.manifestPath);
     await cmdUpdate(f.manifestPath, f.options);
     assert.equal(f.upgrades(), 1, "legacy repair reached remote dispatch");
     assert.equal(f.finish.length, 1, "final scheduler acceptance completed");
-    assert.ok(f.calls.some(call => call[0] === "bootout" && call[1] === plan.service), "the owned job reached the pause decision");
     assert.equal(existsSync(plan.plistPath), true, "missing opt-in evidence is not an explicit off choice");
     assert.equal(f.loaded.has(plan.service), true);
     assert.equal(f.disabled.has(plan.service), false);
-    assert.equal(parsePlist(readFileSync(plan.plistPath)).ProgramArguments[0], imessageRuntimePath(f.home));
-    assert.ok(f.calls.some(call => call[0] === "bootstrap" && call[2] === plan.plistPath), "the job was rebound before completion");
+    const row = f.reports.flat().find(row => row.kind === "imessage-capture");
+    if (shape === "missing-enabled") {
+      assert.ok(f.calls.some(call => call[0] === "bootout" && call[1] === plan.service), "the owned job reached the pause decision");
+      assert.equal(parsePlist(readFileSync(plan.plistPath)).ProgramArguments[0], imessageRuntimePath(f.home));
+      assert.ok(f.calls.some(call => call[0] === "bootstrap" && call[2] === plan.plistPath), "the job was rebound before completion");
+      assert.equal(JSON.parse(readFileSync(f.manifestPath)).corpora.imessage.enabled, true);
+      assert.deepEqual(row.manifestMigrated, ["imessage"]);
+      assert.deepEqual(readFileSync(row.manifestBackup), originalManifest, "migration retained an exact manifest backup");
+      assert.equal(buildImessageSchedulerPlan(f.manifestPath, f.native).programArguments[0], imessageRuntimePath(f.home), "the scheduled runtime still accepts the persisted manifest");
+      const history = join(f.home, ".brain", "daily-update-transactions", "history");
+      const saved = JSON.parse(readFileSync(join(history, readdirSync(history)[0]))).legacy_snapshots[0].snapshot;
+      assert.deepEqual(saved.manifestMigrated, ["imessage"], "the durable update receipt records the migration");
+    } else {
+      assert.ok(f.calls.some(call => call[0] === "print" && call[1] === plan.service), "the kept job reached ownership and loaded-state inspection");
+      assert.ok(f.calls.every(call => !["disable", "enable", "bootstrap", "bootout"].includes(call[0])), "an unconfigured source never reaches a scheduler mutation");
+      assert.deepEqual(readFileSync(plan.plistPath), originalPlist, "the plist and its label are untouched");
+      assert.deepEqual(f.loaded.get(plan.service), originalLoaded, "the loaded label and arguments are untouched");
+      assert.deepEqual(readFileSync(f.manifestPath), originalManifest, "no source configuration is invented");
+      assert.equal(row.state, "kept as is");
+      assert.match(f.finish[0], /iMessage capture schedule kept as is/);
+    }
+  } finally { f.close(); }
+});
+
+for (const shape of ["unloaded", "explicit-null"]) macTest(`legacy enablement migration does not infer ON for ${shape}`, async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    f.installFile(plan, renderLaunchAgentPlist(plan));
+    if (shape === "unloaded") { f.loaded.delete(plan.service); delete f.m.corpora.imessage.enabled; }
+    else f.m.corpora.imessage.enabled = null;
+    writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+    const original = readFileSync(f.manifestPath);
+    await assert.rejects(cmdUpdate(f.manifestPath, f.options), /COULD NOT MOVE/);
+    assert.equal(f.upgrades(), 1, "the non-migration control reached remote dispatch and normal enabled-only planning");
+    assert.equal(f.finish.length, 0);
+    assert.deepEqual(readFileSync(f.manifestPath), original, "only an omitted flag on a loaded owner can migrate");
+    assert.equal(readdirSync(f.home).some(name => name.includes("before-update-scheduler-enable")), false);
+    assert.ok(f.calls.some(call => call[0] === "print" && call[1] === plan.service));
+  } finally { f.close(); }
+});
+
+macTest("legacy enablement migration rolls back a failed manifest write and restores the running job", async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    const bytes = renderLaunchAgentPlist(plan);
+    f.installFile(plan, bytes);
+    delete f.m.corpora.imessage.enabled;
+    writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+    const original = readFileSync(f.manifestPath);
+    let writes = 0;
+    f.options.dailyRefreshOptions.manifestWriteOptions = { syncDirectory: () => { writes++; throw new Error("synthetic manifest sync failure"); } };
+    await assert.rejects(cmdUpdate(f.manifestPath, f.options), /synthetic manifest sync failure/);
+    assert.ok(writes > 0, "the real manifest transaction reached its post-rename boundary");
+    assert.equal(f.upgrades(), 0, "a failed migration cannot dispatch the remote update");
+    assert.equal(f.finish.length, 0);
+    assert.deepEqual(readFileSync(f.manifestPath), original);
+    assert.equal(readFileSync(plan.plistPath, "utf8"), bytes);
+    assert.equal(f.loaded.has(plan.service), true);
+    assert.equal(f.disabled.has(plan.service), false);
+  } finally { f.close(); }
+});
+
+macTest("an unconfigured legacy job stays untouched when remote dispatch fails", async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    const bytes = renderLaunchAgentPlist(plan);
+    f.installFile(plan, bytes);
+    delete f.m.corpora.imessage;
+    writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+    let dispatches = 0;
+    f.options.cmdUpgrade = async () => { dispatches++; throw new Error("synthetic dispatch failure"); };
+    await assert.rejects(cmdUpdate(f.manifestPath, f.options), /synthetic dispatch failure/);
+    assert.equal(dispatches, 1);
+    assert.equal(f.finish.length, 0);
+    assert.ok(f.calls.some(call => call[0] === "print" && call[1] === plan.service));
+    assert.ok(f.calls.every(call => !["disable", "enable", "bootstrap", "bootout"].includes(call[0])));
+    assert.equal(readFileSync(plan.plistPath, "utf8"), bytes);
+    assert.equal(f.loaded.has(plan.service), true);
+    assert.equal(f.disabled.has(plan.service), false);
   } finally { f.close(); }
 });
 

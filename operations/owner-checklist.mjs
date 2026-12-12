@@ -256,6 +256,7 @@ export function ownerUpdateRows({ version, acceptance, daily, workerSchedule, ba
     ownerDailyRefreshRow(daily),
     ...schedulers.filter(row => !["daily", "daily-bridge"].includes(row.kind) &&
       ["moved", "already current"].includes(row.state)).map(row => pass(`${row.label} schedule verified`)),
+    ...schedulers.filter(row => row.state === "kept as is").map(row => pass(`${row.label} schedule kept as is`)),
     bankConnected && pass("Bank connected"),
     bankNeedsAttention && attention("Bank access"),
     ...wired.map(name => pass(`${name} connection verified`)),
