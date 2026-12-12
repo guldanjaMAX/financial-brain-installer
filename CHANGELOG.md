@@ -4,6 +4,13 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.49 (2026-12-11)
+
+- Update with one step, including owners installed through Setup.
+- Update keeps existing daily schedules when a source setting is absent and preserves enabled schedules from older manifests. Interrupted updates retain their recovery path.
+- Gmail can advance its saved recovery work between daily refresh windows. Drive return checks keep their independent laptop authorization.
+- Help accepts the current source reason codes while preserving its privacy checks. Node 22.16 or later is required.
+
 ## 0.4.48 (2026-12-11)
 
 - An interrupted update resumes automatically at the next scheduled run. If package installation stopped before changing your Brain, its previous tools and daily task are restored automatically.
