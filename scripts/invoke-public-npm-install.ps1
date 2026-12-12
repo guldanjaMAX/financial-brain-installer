@@ -348,6 +348,7 @@ if ([IO.File]::Exists($lockPath)) {
 $installLock = $null
 $archiveHandle = $null
 $prefixRepairScript = $null
+$promoted = $null
 try {
   try {
     $installLock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')

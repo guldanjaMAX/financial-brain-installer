@@ -113,8 +113,39 @@ test("the public Windows helper uses the same repair decision and promotion befo
   assert.ok(script.indexOf("'activate'") < script.indexOf("$installedVersion ="));
 });
 
+test("the public Windows helper initializes promotion state before the reuse branch", () => {
+  const script = readFileSync(new URL("../scripts/invoke-public-npm-install.ps1", import.meta.url), "utf8");
+  const uses = [...script.matchAll(/if \(\$promoted\)/gu)];
+  assert.equal(uses.length, 2, "both real pre-dispatch failure paths inspect promotion state");
+  const initialization = script.search(/^\$promoted = \$null\r?$/mu);
+  assert.ok(initialization >= 0, "reuse must have a defined promotion state under StrictMode");
+  assert.ok(initialization < script.indexOf("if ($prefixPlan.action -eq 'reuse')"));
+  assert.ok(initialization < uses[0].index);
+});
+
+for (const stageRoot of ["home", "local"]) test(`the public helper's ${stageRoot} candidate name activates through the real prefix CLI`, async t => {
+  const f = fixture(t);
+  const script = readFileSync(new URL("../scripts/invoke-public-npm-install.ps1", import.meta.url), "utf8");
+  const template = script.match(/\$candidate = Join-Path \$stageRoot \("([^"\r\n]+)" \+ \[Guid\]::NewGuid\(\)\.ToString\('N'\)\)/u)?.[1];
+  assert.ok(template, "the production staging assignment was found");
+  const candidate = join(f[stageRoot], template.replaceAll("$Version", CURRENT_VERSION) + "0123456789abcdef0123456789abcdef");
+  const { planWindowsUpdatePrefix } = await repair();
+  const plan = planWindowsUpdatePrefix(f.input);
+  assert.equal(plan.action, "stage");
+  f.install(candidate);
+  writeFileSync(join(candidate, ".brain-package-sha256"), digest);
+  const request = join(candidate, ".brain-prefix-plan.json");
+  writeFileSync(request, JSON.stringify(plan));
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("../operations/windows-update-prefix.mjs", import.meta.url)), "activate", request, candidate],
+    { encoding: "utf8", env: cliTestEnvironment(f.home) });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).verified, true, "the real activation accepted the helper's stage name and parent");
+  assert.equal(existsSync(candidate), false);
+  assert.equal(existsSync(join(f.prefix, "node_modules", "brain-installer", "brain.mjs")), true);
+});
+
 for (const owned of [true, false]) test(`Windows PowerShell public update ${owned ? "repairs a leftover and ends Done" : "preserves a foreign prefix before npm"}`, {
-  skip: process.platform !== "win32", timeout: 30_000,
+  skip: process.platform !== "win32" && "MAIN must run on Windows PowerShell 5.1; see WINDOWS-PS51-RUN.md", timeout: 30_000,
 }, async t => {
   const f = fixture(t);
   const environment = cliTestEnvironment(f.home);
@@ -154,10 +185,11 @@ for (const owned of [true, false]) test(`Windows PowerShell public update ${owne
     .replaceAll("[Environment]::GetFolderPath('LocalApplicationData')", quote(f.local))
     .replaceAll("[Environment]::GetFolderPath('UserProfile')", quote(f.home));
   writeFileSync(helper, source);
-  const run = spawnSync(join(environment.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+  const runHelper = () => spawnSync(join(environment.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
     "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper,
     "-Version", CURRENT_VERSION, "-Archive", archive, "-ExpectedSha256", hash, "-Update", "-ClaudeCode", "-OutsidePackage",
   ], { encoding: "utf8", windowsHide: true, env: { ...environment, Path: `${runtime};${environment.PATH}` } });
+  const run = runHelper();
   assert.equal(run.status, owned ? 0 : 1, run.stdout + run.stderr);
   assert.equal(existsSync(npmLog), owned, "the ownership decision preceded the npm boundary");
   if (owned) {
@@ -166,4 +198,25 @@ for (const owned of [true, false]) test(`Windows PowerShell public update ${owne
     assert.equal((await repair()).restoreWindowsUpdatePrefix(join(f.local, receipt)).verified, true);
   } else assert.match(run.stderr, /Ask your installer to review the other app's tools folder before updating your Brain\./u);
   assert.deepEqual(f.inventory(f.prefix), before);
+  if (owned) {
+    writeFileSync(helper, source.replace('$ErrorActionPreference = "Stop"', 'Set-StrictMode -Version 2.0\n$ErrorActionPreference = "Stop"'));
+    for (const failure of ["installed_version", "update_check_unavailable"]) {
+      rmSync(npmLog, { force: true });
+      f.install(f.prefix);
+      writeFileSync(join(f.prefix, ".brain-package-sha256"), hash);
+      const failureCli = `if(process.argv.includes('--version')) console.log(${JSON.stringify(failure === "installed_version" ? PREVIOUS_VERSION : CURRENT_VERSION)});
+        else if(process.argv.includes('--windows-public-check')) process.exit(7);
+        else { console.error('unexpected update dispatch'); process.exit(9); }`;
+      writeFileSync(join(f.prefix, "node_modules", "brain-installer", "brain.mjs"), failureCli);
+      assert.equal((await repair()).planWindowsUpdatePrefix({ ...f.input, expectedSha256: hash }).action, "reuse",
+        "strict-mode failure probe reaches reuse, so promotion is not assigned by staging");
+      const reused = f.inventory(f.prefix);
+      const failed = runHelper();
+      assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+      assert.match(failed.stderr, new RegExp(`PUBLIC_NPM_REFUSED ${failure}`, "u"));
+      assert.doesNotMatch(failed.stderr, /has not been set|VariableIsUndefined/u);
+      assert.equal(existsSync(npmLog), false, "reuse failure never invokes npm");
+      assert.deepEqual(f.inventory(f.prefix), reused, "reuse failure preserves every tool byte");
+    }
+  }
 });
