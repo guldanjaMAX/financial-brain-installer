@@ -439,6 +439,159 @@ export function projectHelpCloudConnections(input, now = Date.now()) {
   });
 }
 
+const validHelpReasonLine = (() => {
+  // Closed reason-line grammar from the 0.4.46 CLI's help-reasons.mjs.
+  // Vendor only the code sets used by these rows; provider codes stay tied to kinds.
+  const reasonProviderCodes = {
+    plaid: new Set([
+      "ACCESS_NOT_GRANTED", "ACCOUNTS_BALANCE_GET_LIMIT", "ACCOUNTS_LIMIT", "API_ERROR",
+      "AUTH_LIMIT", "BALANCE_LIMIT", "CONSENT_UPDATED", "CREDITS_EXHAUSTED",
+      "ERROR", "INCORRECT_LINK_TOKEN", "INCORRECT_OAUTH_NONCE", "INSTITUTION_DOWN",
+      "INSTITUTION_ERROR", "INSTITUTION_MIGRATION", "INSTITUTION_NOT_AVAILABLE", "INSTITUTION_NOT_ENABLED_IN_ENVIRONMENT",
+      "INSTITUTION_NOT_RESPONDING", "INSTITUTION_NO_LONGER_SUPPORTED", "INSTITUTION_RATE_LIMIT", "INSTITUTION_REGISTRATION_REQUIRED",
+      "INSTITUTION_TOKEN_EXPIRATION", "INSUFFICIENT_CREDENTIALS", "INTERNAL_SERVER_ERROR", "INVALID_ACCESS_TOKEN",
+      "INVALID_API_KEYS", "INVALID_CREDENTIALS", "INVALID_INPUT", "INVALID_LINK_TOKEN",
+      "INVALID_MFA", "INVALID_OTP", "INVALID_REQUEST", "INVALID_RESULT",
+      "INVALID_UPDATED_USERNAME", "ITEM_ERROR", "ITEM_GET_LIMIT", "ITEM_LOCKED",
+      "ITEM_LOGIN_REQUIRED", "ITEM_NOT_FOUND", "ITEM_NOT_SUPPORTED", "LOGIN_REPAIRED",
+      "MFA_NOT_SUPPORTED", "NO_ACCOUNTS", "NO_AUTH_ACCOUNTS", "OAUTH_CONSENT_EXPIRED",
+      "OAUTH_ERROR", "OAUTH_INVALID_TOKEN", "OAUTH_STATE_ID_ALREADY_PROCESSED", "OAUTH_STATE_ID_NOT_FOUND",
+      "OAUTH_USER_REVOKED", "PASSWORD_RESET_REQUIRED", "PENDING_DISCONNECT", "PENDING_EXPIRATION",
+      "PLANNED_MAINTENANCE", "PRODUCTS_NOT_SUPPORTED", "PRODUCT_NOT_ENABLED", "PRODUCT_NOT_READY",
+      "RATE_LIMIT", "RATE_LIMIT_EXCEEDED", "TRANSACTIONS_LIMIT", "TRANSACTIONS_REFRESH_LIMIT",
+      "TRANSACTIONS_SYNC_LIMIT", "TRIAL_CONNECTION_LIMIT", "UNAUTHORIZED_INSTITUTION", "UNSUPPORTED_RESPONSE",
+      "USER_ACCOUNT_REVOKED", "USER_INPUT_TIMEOUT", "USER_PERMISSION_REVOKED", "USER_SETUP_REQUIRED",
+      "plaid-internal-error"
+    ]),
+    simplefin: new Set([
+      "402", "403", "act.", "act.failed",
+      "act.missingdata", "con.", "con.auth", "gen.",
+      "gen.api", "gen.auth"
+    ]),
+    google: new Set([
+      "401", "403", "404", "429",
+      "500", "502", "503", "504",
+      "accessNotConfigured", "access_denied", "admin_policy_enforced", "appNotAuthorizedToFile",
+      "authError", "backendError", "badRequest", "dailyLimitExceeded",
+      "deleted_client", "disallowed_useragent", "domainPolicy", "fileNotDownloadable",
+      "insufficientFilePermissions", "insufficientPermissions", "invalid_client", "invalid_grant",
+      "invalid_rapt", "invalid_request", "invalid_scope", "notFound",
+      "org_internal", "quotaExceeded", "rateLimitExceeded", "redirect_uri_mismatch",
+      "storageQuotaExceeded", "teamDriveMembershipRequired", "unauthorized_client", "unsupported_grant_type",
+      "userRateLimitExceeded"
+    ]),
+    microsoft: new Set([
+      "401", "403", "404", "429",
+      "500", "503", "504", "AADSTS50074",
+      "AADSTS50076", "AADSTS50079", "AADSTS50173", "AADSTS53000",
+      "AADSTS53001", "AADSTS53003", "AADSTS65001", "AADSTS65004",
+      "AADSTS700016", "AADSTS7000215", "AADSTS7000222", "AADSTS700082",
+      "AADSTS700084", "AADSTS70011", "AADSTS70043", "AADSTS90094",
+      "ErrorAccessDenied", "MailboxNotEnabledForRESTAPI", "MailboxNotSupportedForRESTAPI", "TooManyRequests",
+      "consent_required", "insufficient_claims", "interaction_required", "invalid_client",
+      "invalid_grant", "invalid_request", "invalid_resource", "invalid_scope",
+      "temporarily_unavailable", "unauthorized_client"
+    ]),
+    quickbooks: new Set([
+      "0x80040408", "0x80040409", "0x8004040A", "0x8004040C",
+      "0x80040410", "0x80040414", "0x80040418", "0x8004041A",
+      "0x8004041D", "0x8004041E", "0x80040420", "100",
+      "10000", "110", "120", "130",
+      "140", "150", "3100", "3200",
+      "401", "403", "429", "503",
+      "6190", "AuthenticationFault", "AuthorizationFault", "QBWC1000",
+      "QBWC1003", "QBWC1012", "QBWC1013", "QBWC1039",
+      "QBWC1040", "QBWC1041", "QBWC1042", "SystemFault",
+      "ValidationFault", "invalid_grant"
+    ]),
+  };
+  const providerHelpCodes = provider => [...(reasonProviderCodes[provider] ?? [])];
+  function helpProviderForSource(kind) {
+    switch (kind) {
+      case "drive": case "gmail": case "email": case "calendar": return "google";
+      case "microsoft": case "outlook": return "microsoft";
+      case "quickbooks": return "quickbooks";
+      case "plaid": case "simplefin": return kind;
+      default: return null;
+    }
+  }
+  const providerHelpCode = (provider, value) => reasonProviderCodes[provider]?.has(value);
+  const HELP_BANK_CODES = [
+    ...providerHelpCodes("plaid"), "INVALID_SYNC_PAGE",
+    "simplefin_login_required", "simplefin_daily_request_limit", "simplefin_rate_limited", "simplefin_pull_unavailable",
+    "BANK_ACCESS_REFERENCE_UNREADABLE", "BANK_SYNC_PARTIAL", "BANK_SYNC_FAILED",
+  ];
+  const sourceCodes = new Set([
+    "AUTH_DENIED", "AUTH_EXPIRED", "AUTH_REQUIRED", "COMMAND_FAILED",
+    "CONFIG_INVALID", "EXTRACTION_FAILED", "FORMAT_UNSUPPORTED", "HEALTH_CHECK_FAILED",
+    "INDEX_WRITE_FAILED", "INGEST_FAILED", "GMAIL_REFRESH_PENDING", "GMAIL_REFRESH_WRITE_PENDING",
+    "GMAIL_HISTORY_RECONCILIATION_REQUIRED", "INPUT_REFUSED", "INTERNAL_ERROR", "MIGRATION_FAILED",
+    "MICROSOFT_ACCOUNT_NOT_SUPPORTED", "MICROSOFT_DRIVE_UNAVAILABLE", "MICROSOFT_FILE_SKIPPED", "NETWORK_UNREACHABLE",
+    "PDF_PROCESS_FAILED", "PDF_PROCESS_TIMEOUT", "RATE_LIMITED", "REMOTE_NOT_FOUND",
+    "REMOTE_PERMISSION_DENIED", "REMOTE_UNAVAILABLE", "SAFETY_REVIEW_REQUIRED", "SCHEDULE_INSTALL_FAILED",
+    "SCHEDULE_RUN_FAILED", "UPGRADE_FAILED", "VECTOR_DRAIN_FAILED", "DRIVE_CHECKPOINT_PENDING",
+    "DAILY_SOURCE_DEFERRED", "DAILY_SOURCE_PARTIAL", "DAILY_SOURCE_UNAVAILABLE", "GMAIL_CONTINUATION",
+    "BANK_SYNC_NEEDS_ATTENTION", "SOURCE_STALE", "SCHEDULE_OFF", "NOT_RECORDED",
+    "CHECK_OK"
+  ]);
+  const lifecycleCodes = new Set(["COMMAND_FAILED", "CONFIG_INVALID", "AUTH_EXPIRED",
+    "CLOUDFLARE_OAUTH_REAUTH_REQUIRED", "MIGRATION_FAILED", "UPGRADE_FAILED", "SCHEDULE_INSTALL_FAILED",
+    "SCHEDULE_RUN_FAILED", "INTERNAL_ERROR", "SETUP_PROGRESS_SAVED", "UPDATE_PROGRESS_SAVED"]);
+  const stages = new Set(["launcher", "broker", "engine", "preflight", "discovery", "lock", "inventory",
+    "pause", "bookmark", "migrate", "deploy", "verify", "selfcheck", "daily", "capture", "assistant",
+    "provision", "complete"]);
+  const results = new Set(["started", "completed", "failed", "interrupted"]);
+  const transactions = new Set(["none", "preparing", "paused", "recovery_required"]);
+  const routineResults = new Set(["completed", "failed", "running", "skipped", "never"]);
+  const sourceKinds = new Set([
+    "upload", "drive", "message", "email",
+    "gmail", "imap", "calendar", "folder",
+    "outlook", "imessage", "whatsapp", "iphone-backup",
+    "zoom", "plaid", "simplefin", "bank_feed",
+    "bank_activity", "quickbooks", "custom_api", "dropbox",
+    "box", "hubspot", "microsoft", "notion",
+    "obsidian", "slack", "granola"
+  ]);
+
+  const count = value => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000 ? value : "other";
+  const exit = value => Number.isInteger(value) && value >= -2147483648 && value <= 4294967295 ? value : "other";
+  const HELP_REASONS_HEADER = "Reason codes (times in UTC hours)";
+  function validReasonHour(value) {
+    // The CLI validator accepts future hours; only invalid dates/hours are rejected.
+    const time = Date.parse(value + ":00:00Z");
+    return Number.isFinite(time) && new Date(time).toISOString().slice(0, 13) === value;
+  }
+  const dt = "(?:other|\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3])Z)";
+  const truth = "(?:yes|no|other)";
+  const counter = "(?:other|0|[1-9]\\d{0,9})";
+  const exitValue = "(?:other|0|-?[1-9]\\d{0,9})";
+  const allowed = values => `(?:other|${[...values].map(value => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})`;
+  const sourceProviderCodes = new Set([...sourceKinds].flatMap(kind => providerHelpCodes(helpProviderForSource(kind))));
+  const validReasonLines = [
+    `bank [1-9]\\d*: ${allowed(HELP_BANK_CODES)} \\| last attempt ${dt} \\| last success ${dt}`,
+    `daily schedule: ${allowed(["SCHEDULE_OFF", "SCHEDULE_RUN_FAILED"])} \\| present ${truth} \\| enabled ${truth} \\| fired ${truth} \\| last fired ${dt} \\| exit ${exitValue} \\| update checkpoint ${allowed(transactions)}`,
+    `source [1-9]\\d*: ${allowed([...sourceCodes, ...sourceProviderCodes])} \\| last attempt ${dt} \\| last success ${dt} \\| schedule present ${truth} \\| task fired ${truth} \\| refused ${counter} \\| failed ${counter} \\| kind ${allowed(sourceKinds)}`,
+    `(?:Update|Setup): ${allowed(lifecycleCodes)} \\| stage ${allowed(stages)} \\| result ${allowed(results)} \\| at ${dt} \\| exit ${exitValue} \\| saved step ${allowed(stages)}`,
+    `Claude routine for source [1-9]\\d*: present ${truth} \\| last run ${dt} \\| result ${allowed(routineResults)}`,
+  ].map(pattern => new RegExp(`^Reason ${pattern}$`, "u"));
+
+  function validate(line) {
+    if (line === HELP_REASONS_HEADER) return true;
+    if (!validReasonLines.some(pattern => pattern.test(line))) return false;
+    const source = /^Reason source \d+: (\S+) .* \| kind (\S+)$/u.exec(line);
+    if (source && source[1] !== "other" && !sourceCodes.has(source[1]) &&
+        !providerHelpCode(helpProviderForSource(source[2]), source[1])) return false;
+    for (const match of line.matchAll(/\b(\d{4}-\d{2}-\d{2}T\d{2})Z\b/gu)) {
+      if (!validReasonHour(match[1])) return false;
+    }
+    for (const match of line.matchAll(/\b(exit|refused|failed) (-?\d+)/gu)) {
+      if ((match[1] === "exit" ? exit(Number(match[2])) : count(Number(match[2]))) === "other") return false;
+    }
+    return true;
+  }
+  return validate;
+})();
+
 /** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
 export function validHelpEvidence(text, acceptExtraLine = () => false) {
   if(typeof text!=='string'||!text||new TextEncoder().encode(text).byteLength > HELP_MAX_DIAGNOSTICS_BYTES)return false;
@@ -484,6 +637,7 @@ export function validHelpEvidence(text, acceptExtraLine = () => false) {
     /^Omitted (?:checks|source detail rows|capture|questions|copies|prompts|acceptance|bank|cloud|journal|run|detail rows): \d+$/u,
   ];
   return text.split('\n').every(line=>{
+    if (line.startsWith("Reason ")) return validHelpReasonLine(line);
     if (acceptExtraLine(line)) return true;
     if(line.startsWith('Checkup unavailable: '))return [...HELP_CHECKUP_FAILURES].some(([code,why])=>line===`Checkup unavailable: ${why} (${code}).`);
     if(line.startsWith('Brain base URL: ')){
