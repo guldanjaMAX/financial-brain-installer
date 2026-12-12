@@ -991,6 +991,33 @@ for (const spelling of ["alias", "case", "trailing-slash"]) test(`Messages runti
   } finally { f.close(); }
 });
 
+for (const spelling of ["runtime alias", "loaded plist alias"]) macTest(`owned Messages repair preserves ${spelling} and exact rollback`, async () => {
+  const f = imessageFixture();
+  try {
+    const plan = installImessageScheduler(f.manifestPath, { ...f.native, registrationOnly: true });
+    const alias = join(f.home, "same-home");
+    symlinkSync(".", alias, "dir");
+    const old = { ...plan, programArguments: plan.programArguments.map((arg, index) =>
+      spelling === "runtime alias" && index === 0 ? alias + arg.slice(f.home.length) : arg) };
+    const bytes = renderLaunchAgentPlist(old) + "\n<!-- exact alias rollback -->\n";
+    f.installFile(old, bytes);
+    if (spelling === "loaded plist alias") f.loaded.get(plan.service).path = alias + plan.plistPath.slice(f.home.length);
+    let parses = 0;
+    f.native.parseInstalledPlist = input => { parses++; return parsePlist(input); };
+    const snapshot = captureInstalledSchedulerDefinition(f.manifestPath, { ...f.native,
+      spec: IMESSAGE_SCHEDULER_SPEC, repairOwned: true });
+    assert.ok(parses > 0, "the real repair parser inspected the saved definition");
+    assert.equal(snapshot.wasLoaded, true);
+    assert.equal(snapshot.loadedPath, plan.plistPath, "rollback retains the inspected saved file's identity");
+    await cmdUpdate(f.manifestPath, f.options);
+    assert.equal(f.upgrades(), 1, "alias ownership reached the real update boundary");
+    assert.equal(f.loaded.has(plan.service), true);
+    assert.equal(restoreScheduler(f.manifestPath, snapshot, { ...f.native, spec: IMESSAGE_SCHEDULER_SPEC }).verified, true);
+    assert.equal(readFileSync(plan.plistPath, "utf8"), bytes);
+    assert.deepEqual(f.loaded.get(plan.service).args, old.programArguments);
+  } finally { f.close(); }
+});
+
 macTest("unsupported Node stops update before discovery and an accepted runtime reaches upgrade", async () => {
   const f = imessageFixture("0.4.46");
   try {

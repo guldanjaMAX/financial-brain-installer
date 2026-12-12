@@ -1120,7 +1120,7 @@ function repairableInstalledArguments(reference, plist) {
   const ours = (path, expected) => typeof path === "string" && isAbsolute(path) &&
     (path === expected || (path.startsWith(`${resolve(reference.home)}/`) && !path.split("/").includes("..")));
   if (plist.Label !== reference.label || plist.WorkingDirectory !== dirname(reference.path) ||
-      !isAbsolute(args[0] ?? "") || (basename(args[0]) !== "node" && args[0] !== reference.spec.nodePathOf?.(reference)) ||
+      !isAbsolute(args[0] ?? "") || (basename(args[0]) !== "node" && !ownedSpecRuntime(reference, args[0])) ||
       !ours(args[1], reference.schedulerPath) || basename(args[1]) !== basename(reference.spec.defaultSchedulerPath()) ||
       extra.some((arg, index) => args[index + 2] !== arg) || args[run] !== "run" || args[run + 1] !== reference.path ||
       args[run + 2] !== "--brain" || !ours(args[run + 3], reference.brainPath) || basename(args[run + 3]) !== "brain.mjs") {
@@ -1228,13 +1228,16 @@ export function captureInstalledSchedulerDefinition(manifestPath, options = {}) 
   }
 
   const savedDefinitions = options.repairOwned ? updateSavedDefinitions(reference, options) : null;
-  const loadedPath = loaded ? loadedDefinitionPath(result.stdout) : null;
+  let loadedPath = loaded ? loadedDefinitionPath(result.stdout) : null;
   if (savedDefinitions && loaded) {
-    const definition = savedDefinitions.find(file => file.path === loadedPath);
+    const definition = savedDefinitions.find(file => sameExistingPath(file.path, loadedPath));
     if (!definition || JSON.stringify(parseLoadedArguments(result.stdout)) !==
         JSON.stringify(parseInstalledPlist(savedDefinitionBytes(definition), options).ProgramArguments)) {
       throw Object.assign(foreignUpdateScheduler(), { ownershipProof: "loaded definition" });
     }
+    // Retain the inspected saved file's path for rollback after repair moves
+    // definitions. The loaded alias has already proved the same physical file.
+    loadedPath = definition.path;
   }
   const repairSnapshot = savedDefinitions ? { savedDefinitions, loadedPath, repairRequired: true } : {};
   const present = lstatIfPresent(reference.plistPath);
