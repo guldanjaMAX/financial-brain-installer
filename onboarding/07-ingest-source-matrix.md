@@ -137,7 +137,7 @@ requires the separate exact approval.
 |---|---|
 | PNG, JPEG, HEIC and TIFF in local folders, Google Drive and OneDrive | The scan reader extracts searchable text and keeps the original up to 8 MiB. Files beyond the page or byte limit and unreadable photos have a set-aside reason. |
 | Other images, video, audio | No transcription step |
-| Scanned PDFs, when OCR is OFF | Off is an owner setting. The default is on under the shared daily AI budget. Turn it on with `safety.ocr.enabled` |
+| Scanned PDFs, when OCR is OFF | Scan reading defaults on under the shared daily AI budget. To re-enable it, run `brain scan-reading <manifest> on` and then `brain update <manifest>`. |
 | Scanned PDFs whose reading came back unusable | Reported, never indexed on a guess. If the model described the page instead of transcribing it, repeated itself, or produced too little to be a page, the file is refused with the reason |
 | Code, stylesheets, build output, lockfiles | Matches a lot of questions and answers almost none of them. Left out deliberately, because it crowds real documents out of your results |
 | Database dumps and backups | Same reason, larger. One dump can flood an index and make everything else harder to find |

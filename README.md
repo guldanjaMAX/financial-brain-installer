@@ -1183,9 +1183,10 @@ product says all three rather than the first one:
   it. No state can retry more than once in one window. If the health check also
   fails, progress is saved and the pass stops resumably.
 
-Scan reading is on by default under the shared daily AI budget. Set
-`safety.ocr.enabled` to false to opt out. On update, an absent setting uses
-the current default and a saved false stays off. The
+Scan reading is on by default under the shared daily AI budget. Update turns it
+on once for older installations that lack a recorded owner choice. To opt out,
+run `brain scan-reading <manifest> off` and then `brain update <manifest>`.
+Updates remember that choice. Use `on` to turn scan reading back on. The
 reviewed default is `@cf/meta/llama-4-scout-17b-16e-instruct`; the manifest can
 still name another Cloudflare model. Before a run the installer prints what the
 pages will cost and how long they will take.

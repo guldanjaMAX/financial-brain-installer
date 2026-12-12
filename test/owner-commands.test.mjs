@@ -170,7 +170,7 @@ test("owner-update reruns the real update across a failed health check and repor
   assert.equal(f.state().enabled, true);
   assert.equal(f.recordedVersion(), VERSION);
   assert.deepEqual(f.assistants, { "Claude Code": VERSION, Codex: VERSION });
-  assert.equal(words.at(-2), `Done. Your Brain is now on version ${VERSION} and passed its checks.`);
+  assert.equal(words.at(-2), `Done. Your Brain is now on version ${VERSION} and passed its checks.\nYour Brain can now read scanned PDFs and photos.`);
   assert.equal(words.at(-1), "SHOW THE OWNER: Quit and reopen Claude Code or Codex to connect to your updated Brain.");
 });
 
@@ -247,7 +247,10 @@ test('quiet owner update preserves the Mac Messages action from the real complet
   });
   assert.equal(scheduled, 1, 'the real update reached capture verification');
   assert.equal(result, 0);
-  assert.match(words.at(-2), /^Done\..*\nOne switch to turn on:.*"Financial Brain Messages"/u);
+  const [done, scanReading, messages] = words.at(-2).split('\n');
+  assert.equal(done, `Done. Your Brain is now on version ${VERSION} and passed its checks.`);
+  assert.equal(scanReading, 'Your Brain can now read scanned PDFs and photos.');
+  assert.match(messages, /^One switch to turn on:.*"Financial Brain Messages"/u);
   assert.equal(words.join('\n').split('One switch to turn on:').length - 1, 1);
   assert.equal(words.at(-1), 'SHOW THE OWNER: Quit and reopen Claude Code or Codex to connect to your updated Brain.');
 });

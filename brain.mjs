@@ -6527,13 +6527,19 @@ export async function cmdStatus(manifestPath, options = {}) {
  * A restore stays a reviewed decision because D1 recovery also requires a
  * Vectorize rebuild before semantic retrieval is trustworthy again.
  */
+function manifestAtUpdateVersion(original, version, options) {
+  const planned = withScanReadingDefault(original, options);
+  const manifest = updateAnswerManifest(planned, options);
+  return { ...manifest, brain: { ...manifest.brain, version } };
+}
+
 export function commitManifestVersion(manifestPath, version, options = {}) {
   const pin = pinUpdateManifest(manifestPath);
   const target = pin.target;
   const before = pin.stat;
   const raw = pin.raw;
-  const manifest = updateAnswerManifest(JSON.parse(raw), options);
-  manifest.brain = { ...(manifest.brain || {}), version };
+  const manifest = manifestAtUpdateVersion(pin.manifest, version, options);
+  if (options.applyScanReadingDefault && isDeepStrictEqual(pin.manifest, manifest)) return pin.manifest;
   const output = Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8");
   const temporary = join(
     dirname(target),
@@ -7679,7 +7685,8 @@ export async function cmdUpgrade(manifestPath, options = {}) {
   const waitForVectorDrainQuiescence = options.waitForVectorDrainQuiescence ??
     ((milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds)));
   let originalPin = pinUpdateManifest(manifestPath);
-  const previousExecutionPin = writePinnedExecutionManifest(originalPin);
+  const planned = withScanReadingDefault(originalPin.manifest, options);
+  const previousExecutionPin = writePinnedExecutionManifest(originalPin, planned);
   let executionPin = previousExecutionPin;
   let movedExecutionPin;
   let customApiMoveLine;
@@ -8472,10 +8479,10 @@ export async function cmdUpgrade(manifestPath, options = {}) {
 
       stage = "local manifest version commit";
       await assertStageContext(stage);
-      const expectedManifest = updateAnswerManifest(JSON.parse(originalPin.raw), modelOptions);
-      expectedManifest.brain = { ...(expectedManifest.brain || {}), version: toVersion };
+      const commitOptions = options.applyScanReadingDefault ? { ...modelOptions, applyScanReadingDefault: true } : modelOptions;
+      const expectedManifest = manifestAtUpdateVersion(originalPin.manifest, toVersion, commitOptions);
       if (movedSource && storeMove.changed) {
-        expectedManifest.corpora.custom_api = movedSource;
+        expectedManifest.corpora = { ...expectedManifest.corpora, custom_api: movedSource };
         writeManifestFileAtomically(originalPin.target, expectedManifest, {
           backupLabel: "update",
           operationLabel: "update",
@@ -8485,11 +8492,11 @@ export async function cmdUpgrade(manifestPath, options = {}) {
             replaceFileWithRetrySync(from, to, { revalidate, platform: options.platform }),
         });
       } else {
-        commitVersion(originalPin.target, toVersion, modelOptions);
+        commitVersion(originalPin.target, toVersion, commitOptions);
       }
       const advancedPin = pinUpdateManifest(originalPin.target);
       if (JSON.stringify(advancedPin.manifest) !== JSON.stringify(expectedManifest)) {
-        throw new Error(modelOptions.legacyModelSwitch
+        throw new Error(modelOptions.legacyModelSwitch || options.applyScanReadingDefault
           ? "the local manifest changed beyond its verified update fields"
           : "the local manifest changed beyond its verified version field");
       }
@@ -10573,6 +10580,45 @@ export function drivePolicyFingerprint(
 
 
 /* ------------------------------------------------------------------- ocr */
+
+const OCR_DEFAULT_ON_DATE = "2026-12-12";
+const SCAN_READING_UPDATE = "Your Brain can now read scanned PDFs and photos.";
+
+function withScanReadingDefault(manifest, options) {
+  const ocr = manifest.safety?.ocr;
+  if (!options.applyScanReadingDefault || ocr?.default_on_applied === OCR_DEFAULT_ON_DATE) return manifest;
+  // Old setup answers and the old template wrote identical enabled values.
+  const enabled = !(ocr?.owner_configured === true && ocr.enabled === false);
+  const nextOcr = { ...ocr, enabled, default_on_applied: OCR_DEFAULT_ON_DATE };
+  return { ...manifest, safety: { ...manifest.safety, ocr: nextOcr } };
+}
+
+// Recording the same preference must not restart retries for unread files.
+function ocrRetrySettings(ocr) {
+  if (!ocr) return null;
+  const { owner_configured, default_on_applied, ...settings } = ocr;
+  return settings;
+}
+
+export async function cmdScanReading([manifestPath, choice, ...extra], options = {}) {
+  if (!manifestPath || manifestPath.startsWith("-") || !["on", "off"].includes(choice) || extra.length) {
+    die("Use brain scan-reading <manifest> on|off.");
+  }
+  assertNotInRepair("scan-reading");
+  await withBrainLifecycleLock({ manifestPath, operation: "scan-reading", ...options.lifecycleLockOptions }, async () => {
+    await recoverManifestDailyTransaction(manifestPath, options);
+    const pin = pinUpdateManifest(manifestPath);
+    const enabled = choice === "on";
+    const ocr = pin.manifest.safety?.ocr;
+    if (ocr?.enabled === enabled && ocr.owner_configured === true) return;
+    pin.manifest.safety ??= {};
+    pin.manifest.safety.ocr = { ...ocr, enabled, owner_configured: true };
+    await saveManifest(pin.target, pin.manifest, {
+      dailyRefreshOptions: options.dailyRefreshOptions, expectedOriginalBytes: Buffer.from(pin.raw),
+    });
+  });
+  info(`Scan reading preference saved as ${choice}. Run brain update ${commandPath(displayPath(manifestPath))} to apply it.`);
+}
 
 /**
  * An absent setting inherits scan reading on update. Preserve an explicit opt-out.
@@ -15401,7 +15447,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     () => saveState(statePath, state), base, adminKey, options, assertLockOwned);
   const previouslyKnownKeys = new Set(Object.keys(savedState.done || {}));
   const unreadNow = options.ingestNowMs || Date.now;
-  const unreadPolicy = JSON.stringify([{...m.safety?.ocr, enabled:ocrPolicy(m).enabled}, m.safety?.credential_scanner || null]);
+  const unreadPolicy = JSON.stringify([{ ...ocrRetrySettings(m.safety?.ocr), enabled: ocrPolicy(m).enabled }, m.safety?.credential_scanner || null]);
   const readableForDelivery = new Set();
   const acceptedOriginals = new Set();
   const folderKinds = options.folderLoadCounts && new Map();
@@ -19958,7 +20004,7 @@ const cmdIngestRemoteRun = async (
   const readableForDelivery = new Set();
   let unreadRecoveryAttempts = 0;
   const unreadNow = options.ingestNowMs || Date.now;
-  const unreadPolicy = JSON.stringify(m.safety?.ocr || null);
+  const unreadPolicy = JSON.stringify(ocrRetrySettings(m.safety?.ocr));
   const removalReview = ingestRemovalReview(m, manifestPath, sourceName, state,
     () => saveState(statePath, state), base, adminKey, { ...options, removalSourceKind: which }, assertLockOwned);
   const scannerOn = m.safety?.credential_scanner?.enabled !== false;
@@ -26398,6 +26444,7 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
       die("answer y or n for scanned PDF OCR. No manifest or Brain resource was created.");
     }
     tmpl.safety.ocr.enabled = ocrAnswer === "y" || ocrAnswer === "yes";
+    tmpl.safety.ocr.owner_configured = true;
     ok(`Cloudflare account "${account.name}"`);
 
     createSetupManifest(target, tmpl);
@@ -37285,7 +37332,8 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
     verifyWindowsPublicUpdateShadows(desired, configs, {
       localAppData: agentOptions?.environment?.LOCALAPPDATA, quarantine: complete,
     });
-    const proof = hash([pin.fingerprint, desired, state.projectEntries.user !== null,
+    // A same-version receipt from before the OCR migration must still run update.
+    const proof = hash([OCR_DEFAULT_ON_DATE, pin.fingerprint, desired, state.projectEntries.user !== null,
       daily.enabled, daily.state?.definition?.native_definition_hash ?? null]);
     const priorReceipt = existsSync(receipt) ? captureAgentConfigFile(receipt) : null;
     if (priorReceipt?.bytes.toString("ascii") !== proof && complete) {
@@ -38057,6 +38105,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     : ownerUpdate;
   const resolveUpdateAgentBaseUrl = options.resolveUpdateAgentBaseUrl ?? resolveBaseUrl;
   let updatedManifest = null;
+  let scanReadingNote = "";
   let updatedBaseUrl = null;
   let ownerAgentPreparationFailed = false;
   let ownerAgentRefreshResult = null;
@@ -38324,6 +38373,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           completeLocalAfterAcceptanceFailure: true,
           deferFinishAcceptance: check => {deferredFinishAcceptance = check;},
           applyKnownCustomApiMoves: true,
+          applyScanReadingDefault: true,
           ...(modelSwitch ? { legacyModelSwitch: true } : {}),
           ...(backlog ? { initialUpdateBacklog: backlog } : {}),
           onOwnerAcceptance: summary => { acceptance = summary; },
@@ -38620,6 +38670,10 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     }
     const sourceRetry = createUpdateReadRetry(options.updateReadRetryOptions);
     const refreshManifest = updatedManifest ?? loadManifest(pin.target).m;
+    if (pin.manifest.safety?.ocr?.default_on_applied !== OCR_DEFAULT_ON_DATE &&
+        refreshManifest.safety?.ocr?.default_on_applied === OCR_DEFAULT_ON_DATE && refreshManifest.safety.ocr.enabled) {
+      scanReadingNote = "\n" + SCAN_READING_UPDATE;
+    }
     if (refreshManifest.corpora?.gmail?.enabled === true &&
         refreshManifest.operations?.daily_refresh?.enabled !== true) {
       const prior = acceptance?.sources ?? [];
@@ -38715,7 +38769,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           try {resolveCompletedUpdateFailures(failureState.staleSupportFailures ?? [], failureState.supportOptions);} catch { /* Metadata only. */ }
           safelyReportUpdateResult(options.reportUpdateCompletion ?? (result => printOwnerChecklist(result.message)), {
             status: 'attention', updateComplete: true, finishChecks: state, recheckScheduled,
-            message: `Done. Your Brain is now on version ${PRODUCT_VERSION}.\n${note}`,
+            message: `Done. Your Brain is now on version ${PRODUCT_VERSION}.${scanReadingNote}\n${note}`,
           });
           safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, 'Please close Claude fully and open it again.');
         };
@@ -38971,6 +39025,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         await windowsPublicUpdateCheckpoint(pin.target, { complete: true, dailyResumeAt });
         try {await progress?.mark("complete");} catch { /* Completion metadata cannot reverse the verified update. */ }
         if (finishNote) safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, finishNote);
+        if (scanReadingNote) safelyReportUpdateResult(printOwnerChecklist, SCAN_READING_UPDATE);
         reportWindowsPublicUpdateComplete(PRODUCT_VERSION, printOwnerChecklist, {figureMismatchOnly: finishState !== 'passed'});
         try {resolveCompletedUpdateFailures(failureState.staleSupportFailures ?? [], failureState.supportOptions);} catch { /* Best effort metadata. */ }
       } catch {
@@ -38987,7 +39042,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         ? `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`
         : `Done. Your Brain is now on version ${PRODUCT_VERSION}.\n${finishNote}`;
       safelyReportUpdateResult(reportCompletion, {status: finishState === 'passed' ? 'verified' : 'attention',
-        updateComplete: true, finishChecks: finishState, recheckScheduled, message: completion});
+        updateComplete: true, finishChecks: finishState, recheckScheduled, message: completion + scanReadingNote});
     }
     if (!captureCarried && capture?.reason === "full_disk_access_denied") {
       safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, capture.message);
@@ -41403,6 +41458,7 @@ const commands = {
   "provenance-repair": cmdProvenanceRepairInteractive,
   migrate: (path) => withManifestCloudflareControl(path, () => cmdMigrate(path)),
   "ocr-preflight": cmdOcrPreflightInteractive,
+  "scan-reading": () => cmdScanReading(process.argv.slice(3)),
   ingest: cmdIngest,
   "ingest-file": (_path) => cmdFirstSourceFile(process.argv.slice(3), {
     boundaryCommand: cliBoundaryCommand,
@@ -41506,6 +41562,7 @@ const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
   "assistant-repair",
   "repair",
   "ocr-preflight",
+  "scan-reading",
   "custom-api",
   "bank-provider",
   "bank",
@@ -41709,6 +41766,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            cap-eligible pages, priced-model estimate, daily cap,
                                            shared-budget and local file-provider unknowns; no OCR,
                                            app HTTP/key-store, Brain, or local-state write
+    brain scan-reading <manifest> on|off   save your scan reading preference for the next update
     brain ingest     <manifest> --path <dir>  load a folder into the brain
     brain ingest-file <manifest> --source <id> --file <direct-name> --expect-runtime-sha256 <64hex> --json
                                            read-only Windows x64 preview of exactly one direct

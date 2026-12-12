@@ -1124,6 +1124,14 @@
               "type": "boolean",
               "default": true
             },
+            "owner_configured": {
+              "type": "boolean",
+              "description": "Setup or the scan-reading command recorded the owner's choice in enabled."
+            },
+            "default_on_applied": {
+              "const": "2026-12-12",
+              "description": "The scan reading default has been applied to this manifest."
+            },
             "model": {
               "type": "string",
               "default": "@cf/meta/llama-4-scout-17b-16e-instruct",

@@ -1784,7 +1784,7 @@ const ocrTimeout = () => Object.assign(
 
 {
   check("missing OCR settings turn on with the 40-page limit", ocrPolicy({}).enabled && ocrPolicy({}).maxPages === 40);
-  check("an explicit off survives update", ocrPolicy({ safety: {ocr: {enabled: false}} }).enabled === false);
+  check("the running reader honors a saved off setting", ocrPolicy({ safety: {ocr: {enabled: false}} }).enabled === false);
   check("and on when it does", ocrPolicy({ safety: { ocr: { enabled: true } } }).enabled === true);
   check("a per-document page ceiling always exists", ocrPolicy({}).maxPages > 0);
 

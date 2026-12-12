@@ -116,7 +116,7 @@ try {
     }
     if (/OCR|scanned PDFs/i.test(question)) {
       ocrConsentPrompts++;
-      return "y";
+      return fallback;
     }
     if (/folder to load/i.test(question)) return "";
     return fallback || "";
@@ -149,6 +149,8 @@ try {
       const value = JSON.parse(readFileSync(path, "utf8"));
       assert.equal(value.safety.ocr.enabled, true,
         "the one fresh-setup OCR consent must be in the manifest before initial deploy");
+      assert.equal(value.safety.ocr.owner_configured, true);
+      assert.equal(value.safety.ocr.default_on_applied, "2026-12-12");
       const ocrEnabled = workerBindings(value, value.infrastructure.cloudflare)
         .find((binding) => binding.name === "OCR_ENABLED");
       assert.equal(ocrEnabled?.text, "1",
@@ -200,6 +202,19 @@ try {
   assert.equal(saved.brain.domain, setupDomain);
   validateBankProviderManifest(saved, manifestSchema);
   assert.equal(readInstalledManifest(installedManifestOptions), realpathSync.native(target));
+
+  const declined = join(sandbox, "declined", "brain.manifest.json");
+  const afterSetupChoice = new Error("fixture stops before provisioning");
+  await assert.rejects(cmdSetup(declined, {
+    flags: { name: "Fixture", slug: "fixture" }, preflightChecks: [],
+    ask: (question, fallback) => /scanned PDF/i.test(question) ? "n" : prompt(question, fallback),
+    listCloudflareAccounts: async () => [oneAccount],
+    configureStandardAdminKeyStorage: () => ({ changed: false }),
+    prepareSetupAdminKey: () => { throw afterSetupChoice; },
+  }), error => error === afterSetupChoice);
+  const declinedOcr = JSON.parse(readFileSync(declined, "utf8")).safety.ocr;
+  assert.equal(declinedOcr.enabled, false);
+  assert.equal(declinedOcr.owner_configured, true, "setup records a declined scan reading prompt");
 
   const resumedEvents = [];
   let resumedPinnedPath = null;

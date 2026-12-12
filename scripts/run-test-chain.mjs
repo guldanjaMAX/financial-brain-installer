@@ -91,6 +91,7 @@ const INTEGRATION_TEST_COMMANDS = [
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/folder-load-1212.test.mjs",
+  "node --test test/ocr-default-update.test.mjs",
   "node --test test/folder-photos-1212.test.mjs",
   "node --test test/gmail-recovery-progress-1211.test.mjs",
   "node --test test/runtime-bundle-version-c6.test.mjs",
@@ -863,6 +864,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
 ]);
 export const TEST_COMMANDS = Object.freeze([
   "node --test test/folder-load-1212.test.mjs",
+  "node --test test/ocr-default-update.test.mjs",
   "node --test test/folder-photos-1212.test.mjs",
   "node --test test/gmail-recovery-progress-1211.test.mjs",
   "node --test test/runtime-bundle-version-c6.test.mjs",

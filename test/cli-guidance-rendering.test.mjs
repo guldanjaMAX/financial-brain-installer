@@ -33,6 +33,7 @@ const windows = {
   existsSync: () => false,
 };
 const prefix = brainCliPrefix(windows);
+assert.equal(renderCliCommands("brain scan-reading <manifest> off", windows), prefix + " scan-reading <manifest> off");
 const productRoot = new URL("../", import.meta.url);
 const escapeForRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const renderedCommand = (text) => escapeForRegExp(renderCliCommands(text));

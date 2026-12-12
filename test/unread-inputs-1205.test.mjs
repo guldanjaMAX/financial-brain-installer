@@ -37,7 +37,8 @@ test('real folder ingestion retains recovery identities for unread originals and
       return {created:groups.flat().length,updated:0,unchanged:0,refused:0,failed:0};
     },
   };
-  const run=()=>cmdIngestLocal({brain:{domain:'fixture.invalid'},safety:{ocr:{enabled:false}}},manifestPath,{path:source,source:'fixture'},options);
+  const ocr = {enabled:false};
+  const run=()=>cmdIngestLocal({brain:{domain:'fixture.invalid'},safety:{ocr}},manifestPath,{path:source,source:'fixture'},options);
   await run();
   assert.ok(prepared.includes('scan.pdf') && prepared.includes('broken.pdf'), 'the real extractors were reached');
   assert.deepEqual(sent,['readable.txt'],'the good sibling reached the writer');
@@ -49,6 +50,7 @@ test('real folder ingestion retains recovery identities for unread originals and
   assert.equal(state.unread_inputs.items['broken.pdf'].reason,'extraction_failed');
   assert.equal(receipts.at(-1).unread_inputs.count,4);
   assert.equal(receipts.at(-1).complete_sweep,false);
+  Object.assign(ocr, {owner_configured:true, default_on_applied:"2026-12-12"});
   await run();
   assert.equal(prepared.filter(x=>x==='scan.pdf').length,1,'unchanged scans wait for an approved OCR policy change');
   await run(); await run();

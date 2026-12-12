@@ -938,14 +938,16 @@ There is deliberately **no optional dependency tier**. An optional extractor
 fails *silently correct*: the run reports 61,000 files ingested and every
 contract is missing because a flag nobody set was not passed.
 
-**Scanned PDFs are refused unless OCR is explicitly enabled.** A scan has no
+**Scanned PDFs are refused when scan reading is off.** A scan has no
 text layer, so indexing the empty extraction would create a document the brain
 counts but cannot answer from. Measured on a random sample of 70 PDFs from a
 real 4,458-file corpus: 79% had a usable text layer, 7% were thin (under 100
 characters per page, flagged and indexed anyway), and 14% had zero text.
 
 Scan reading defaults on. Setup and update use the same effective policy for
-the CLI and its Worker binding. A saved false keeps scan reading off. When enabled, the existing PDF child
+the CLI and its Worker binding. Update replaces the old template default once.
+Setup and `brain scan-reading` record owner choices in `safety.ocr`; the
+update commits `default_on_applied` alongside the verified version. When enabled, the existing PDF child
 extracts page images without a native dependency and sends each page through
 `POST /api/admin/brain/ocr` to Workers AI in the owner's Cloudflare account.
 Folder photos use the owner-upload image extractor. The 8 MiB source limit also applies to photos. The bundled ImageMagick WASM decoder turns HEIC, TIFF and larger phone images into bounded JPEG inputs. The batch writer stores the unmodified original in D1 under its connector document identity and confirms its SHA-256.

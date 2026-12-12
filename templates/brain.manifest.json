@@ -456,6 +456,7 @@
     "ocr": {
       "_comment": "Read scanned PDFs by sending each page image to a vision model through THIS brain's own Workers AI binding. On by default under the shared daily AI budget. Before each call starts, the Brain checks today's logged estimated spend for the UTC day, shared by answers and OCR and cached for up to 60 seconds; calls already running can finish past the cap. Every document read this way is MARKED as OCR so an answer resting on it says so.",
       "enabled": true,
+      "default_on_applied": "2026-12-12",
       "model": "@cf/meta/llama-4-scout-17b-16e-instruct",
       "_model_note": "Must be a Cloudflare @cf/ model. OCR refuses anything else rather than send a picture of a client document to a provider this manifest does not name.",
       "max_pages_per_document": 40

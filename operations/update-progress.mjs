@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fsyncSync, openSync, renameSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, openSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { publishDirectoryWithRetrySync } from './rename-retry.mjs';
 import { upgradeSelfcheckCheckpoint } from './upgrade-bookmark.mjs';
 
 export const UPDATE_PHASES = Object.freeze([
@@ -73,7 +74,7 @@ export function openUpdateProgress({ manifestPath, version, runtimeSha256, pinMa
       if (!read(phase)) {
         const staging = `${directory}.${randomBytes(12).toString('hex')}.pending`;
         storage(staging, phase).claim(record);
-        renameSync(staging, directory);
+        publishDirectoryWithRetrySync(staging, directory, { platform: fileOptions.platform });
         if ((fileOptions.platform ?? process.platform) !== 'win32') {
           const fd = openSync(join(root, record.manifest_sha256), constants.O_RDONLY | constants.O_NOFOLLOW);
           try { fsyncSync(fd); } finally { closeSync(fd); }

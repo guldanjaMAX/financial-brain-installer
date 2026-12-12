@@ -125,6 +125,7 @@ test("update deploys both switched bindings, preserves the secret name, passes r
     assert.deepEqual(upload.keep_bindings, ["secret_text"]);
     assert.equal(upload.bindings.some((binding) => binding.type === "secret_text"), false, "no secret value is uploaded");
     assert.equal(upload.bindings.find((binding) => binding.name === "DAILY_LLM_CAP_USD").text, "7");
+    assert.equal(upload.bindings.find((binding) => binding.name === "OCR_ENABLED").text, "1");
   }
   assert.ok(run.calls.some((call) => call.endsWith("/secrets")), "real provider-name reconciliation ran");
   assert.deepEqual(run.secretWrites, []);
@@ -134,7 +135,9 @@ test("update deploys both switched bindings, preserves the secret name, passes r
   assert.ok(run.lines.some((line) => line.includes("✔ The configured answer model is working")));
   assert.ok(run.lines.every((line) => !line.includes("configured answer model matches")));
   const after = JSON.parse(readFileSync(f.manifestPath, "utf8"));
-  assert.deepEqual(after, { ...f.manifest, brain: { ...f.manifest.brain, version: f.targetVersion }, retrieval: { ...f.manifest.retrieval, ...PAIR } });
+  assert.deepEqual(after, { ...f.manifest, brain: { ...f.manifest.brain, version: f.targetVersion },
+    safety: { ...f.manifest.safety, ocr: { enabled: true, default_on_applied: "2026-12-12" } },
+    retrieval: { ...f.manifest.retrieval, ...PAIR } });
 });
 
 test("acceptance interruption after active deployment commits matching model IDs and retry completes", async (t) => {
@@ -149,8 +152,9 @@ test("acceptance interruption after active deployment commits matching model IDs
   const original = JSON.parse(before);
   assert.deepEqual(JSON.parse(readFileSync(f.manifestPath)), {
     ...original, brain: { ...original.brain, version: f.targetVersion },
+    safety: { ...original.safety, ocr: { enabled: true, default_on_applied: "2026-12-12" } },
     retrieval: { ...original.retrieval, ...PAIR },
-  }, "only the verified model and version fields advance after acceptance failure");
+  }, "the verified models, scan reading default and version advance together");
   assert.equal(f.db.prepare("SELECT product_version FROM install_state WHERE id = 1").get().product_version, f.targetVersion);
   assert.equal(f.db.prepare("SELECT status FROM upgrade_runs ORDER BY id DESC LIMIT 1").get().status, "acceptance_failed");
   assert.deepEqual(run.secretWrites, []);
@@ -180,7 +184,9 @@ for (const { name, models, expected, switched } of [
     assert.equal(run.uploads.length, 2, "both deployment decisions were reached");
     assert.ok(run.calls.includes("POST /api/rag/think"), "real acceptance ran");
     const saved = JSON.parse(readFileSync(f.manifestPath, "utf8"));
-    assert.deepEqual(saved, { ...f.manifest, brain: { ...f.manifest.brain, version: f.targetVersion }, retrieval: { chunk_size: 900, rerank: false, ...expected } });
+    assert.deepEqual(saved, { ...f.manifest, brain: { ...f.manifest.brain, version: f.targetVersion },
+      safety: { ...f.manifest.safety, ocr: { enabled: true, default_on_applied: "2026-12-12" } },
+      retrieval: { chunk_size: 900, rerank: false, ...expected } });
     const resolved = setup.assertReviewedAnswerModels(saved);
     for (const upload of run.uploads) {
       for (const [field, binding] of [["answer_model", "ANSWER_MODEL"], ["gate_model", "GATE_MODEL"]]) {
