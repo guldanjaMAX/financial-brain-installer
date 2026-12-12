@@ -831,6 +831,7 @@ const expected = [
   "scripts/windows-public-install-breakaway.cs",
   "scripts/windows-public-update-handoff.ps1",
   "scripts/windows-public-update-worker.ps1",
+  "operations/windows-update-prefix.mjs",
   "operations/windows-update-shadow.mjs",
   // Ported from the field line 2026-09-03. Reviewed for private identity and
   // live credentials before allowlisting; both scans clean.
@@ -1110,6 +1111,7 @@ const expected = [
   "operations/current-user-file.mjs",
   "operations/drive-removal-plan.mjs",
   "operations/drive-scheduler.mjs",
+  "operations/update-connection-rollback.mjs",
   "operations/update-scheduler-inventory.mjs",
   "operations/update-selfcheck.mjs",
   "operations/update-read-retry.mjs",
