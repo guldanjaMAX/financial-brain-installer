@@ -1116,6 +1116,9 @@ const expected = [
   "operations/update-connection-rollback.mjs",
   "operations/update-scheduler-inventory.mjs",
   "operations/update-selfcheck.mjs",
+  // Bounded update observations, hashed private recheck markers and one fixed
+  // help notice; no embedded credentials, owner identities or source content.
+  "operations/update-finish-checks.mjs",
   "operations/update-read-retry.mjs",
   // Private hashed phase markers reuse the existing verified receipt boundary;
   // no endpoint, credential lookup, instance identifier or source content.
