@@ -107,7 +107,9 @@ async function daily(t, h) {
     run_id: 'prior', started_at: prior, completed_at: prior, walk_complete: true, complete_sweep: true, provider_check_complete: true,
     files_seen: 1, docs_added: 1, docs_updated: 0, docs_unchanged: 0, docs_failed: 0, docs_refused: 0 });
   const inventory = async () => {
-    const rows = (await post('/api/admin/brain/sources', {})).sources;
+    const compact = await post('/api/admin/brain/sources', { mode: 'freshness' });
+    assert.equal(compact.kind, 'source_freshness');
+    const rows = compact.sources;
     const row = rows.find(row => row.name === 'drive');
     return { drive: { ...row, ...row.receipt, state: row.freshness.state } };
   };
@@ -161,6 +163,8 @@ test('genuine: 36 unreadable files beside 6271 set aside', async t => {
   const h = fixture({ genuine: FAILED });
   const d = await daily(t, h);
   finished(d);
+  assert.equal(d.observed.daily, 'partial');
+  assert.equal(d.source.freshness_advanced, true);
   assert.equal(d.observed.refused, REFUSED);
   assert.equal(d.observed.failed, FAILED, 'every unreadable file stays counted');
   assert.equal(d.observed.freshness, 'review');

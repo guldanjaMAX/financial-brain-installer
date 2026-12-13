@@ -203,6 +203,8 @@ export function projectSourceFreshness(rows) {
     const { coverage: _coverage, ...freshness } = row.freshness;
     return {
       name: row.name, kind: row.kind, source_id: row.source_id, registered: row.registered,
+      ...(row.kind === "drive" && row.last_failure?.version === 2 && row.last_failure.error_class === "file_attention"
+        ? { last_failure: row.last_failure } : {}),
       connector: row.connector, freshness, receipt: {
         status: row.receipt?.status ?? null,
         registered_at: row.receipt?.registered_at ?? null,
