@@ -4,7 +4,7 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
-## 0.4.49 (2026-12-11)
+## 0.4.51 (2026-12-11)
 
 - Update with one step, including owners installed through Setup.
 - Update keeps existing daily schedules when a source setting is absent and preserves enabled schedules from older manifests. Interrupted updates retain their recovery path.
