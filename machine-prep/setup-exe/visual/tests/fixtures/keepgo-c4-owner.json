@@ -3,12 +3,12 @@
   "files": {
     "source/setup-exe/SetupTest.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "source/setup-exe/SetupTestJourney.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "source/setup-exe/VisualHost.cs": "f2f6bd1ce4965747bb4dd6101671a3c8eb73f55f03584f0e61572e0c159070c0",
+    "source/setup-exe/VisualHost.cs": "08b1358175b4b411423aee6dda3500ade14ca9e9af5a1ed3158dabe45ef99e83",
     "source/setup-exe/build.ps1": "4643da82c08a35f78ceaaaf4c7ffc81f225690d2052ab747630f943de2f6a137",
     "source/setup-exe/VisualLauncher.cs": "d89c4f90ec449c2cb1144860959770500b030bd4de4dd90a15bf26829237cb95",
     "source/setup-exe/verify-test-separation.ps1": "bd949b2c773c0678eefb51c0d76121c6ff2115b1e50e7b14c693e616229ed1bd",
-    "ui/app.js": "30e858425d84c089cad8121bcb7d3dc4729c3bc73576445d1c461e1cc9f6025e",
-    "ui/setup-forms.js": "63d872c58d9cd62c0e5108cb049ec00c005b45a8cfd197e287835b5172aad11a",
+    "ui/app.js": "79bf395c6b89e6bb34fa0ac18338443cd85e922b37a1b4cd7859c7e8af43f253",
+    "ui/setup-forms.js": "6ba8b060b77d0617a88971ccb1123ddfc9dc89ffe43c897b638612c971de9869",
     "contracts/setup-catalog-v2.json": "147c473e441067263a84bd91736fc90fb4cd0b732790e86e6924fe9cb62186e3"
   },
   "base_contract": "C9 candidate pins with reviewed Route A, Finish live status, and the N5 bank return-address helper"
