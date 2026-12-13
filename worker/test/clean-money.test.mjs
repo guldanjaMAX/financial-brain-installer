@@ -970,7 +970,8 @@ test('STRUCT three structural mutants are killed and restored in disposable copi
   const root=fileURLToPath(new URL('../../',import.meta.url));
   const folder=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'brain-struct-mutants-')));
   const inputs=['worker/src','worker/test/clean-money.test.mjs','migrations/d1','package.json',
-    'scripts/run-test-chain.mjs','scripts/gate-policy.mjs'];
+    'scripts/run-test-chain.mjs','scripts/supervise-test-command.mjs','scripts/run-test-chain-parallel.mjs',
+    'scripts/gate-policy.mjs'];
   const env=Object.fromEntries(['PATH','SystemRoot','TEMP','TMP','TMPDIR'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
   try {
     for(const name of inputs){fs.mkdirSync(path.dirname(path.join(folder,name)),{recursive:true});fs.cpSync(path.join(root,name),path.join(folder,name),{recursive:true});}
