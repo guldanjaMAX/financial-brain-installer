@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
+import { normalizeLocalDriveScope } from "../../worker/src/lib/drive-source-scope.js";
 import { chunkText } from "../../worker/src/lib/store.js";
 
 const scenario = String(process.env.BRAIN_INGEST_EXIT_TEST || "");
@@ -242,7 +243,13 @@ globalThis.fetch = async (input, options = {}) => {
         ? "TEST_REMOTE_ERROR_RECEIPT_RECORDED"
         : "TEST_LOCAL_ERROR_RECEIPT_RECORDED");
     }
-    return json({ source: receipt.source, status: receipt.status, run_id: receipt.run_id });
+    const scope = receipt.drive_scope ? normalizeLocalDriveScope(receipt.drive_scope) : null;
+    if (scope && (scope.account_id !== "fixture-permission-id" || scope.grant_generation !== 1 ||
+        scope.scope.root_folder_ids.length !== 1 || scope.scope.root_folder_ids[0] !== "root-fixture")) {
+      throw new Error("unexpected fixture Drive receipt scope");
+    }
+    return json({ source: receipt.source, status: receipt.status, run_id: receipt.run_id,
+      ...(scope ? { drive_scope: scope } : {}) });
   }
 
   if (url.hostname === "fixture.invalid" && url.pathname === "/api/admin/brain/documents") {
