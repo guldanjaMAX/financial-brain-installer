@@ -611,6 +611,7 @@ async function updateClosingBoundary({ platform = "win32", platformName, folder 
     deferredAcceptanceFailure: undefined,
     deferredQueuePath: undefined,
     progress: undefined,
+    setupAttempt: null,
     answerSelfcheckResult: undefined,
     sourceRecheckFailed: false,
     finishedBrain: undefined,

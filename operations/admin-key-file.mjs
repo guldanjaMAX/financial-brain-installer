@@ -17,6 +17,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -509,6 +510,28 @@ function decodeAdminKeyPayload(bytes, platform, options) {
       : decoded;
   if (!legacy) throw new Error("the admin key file is empty");
   return validateAdminKeyValue(legacy);
+}
+
+/** Identify custody for update preview without invoking any credential helper. */
+export function inspectAdminKeyFileStore(path, platform = process.platform) {
+  const uid = platform === "win32" ? null : process.getuid?.() ?? null;
+  assertParent(path, uid, platform, {});
+  const file = assertExistingDestination(path, uid, platform);
+  if (!file) return "missing";
+  if (file.size === 0 || file.size > MAX_ADMIN_KEY_FILE_BYTES) throw new Error("invalid admin key file");
+  if (platform !== "win32") return "owner_file";
+  // Inspect only the envelope marker. Never decrypt the payload or return its contents.
+  const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+  const header = Buffer.alloc(WINDOWS_DPAPI_HEADER.length);
+  try {
+    if (!sameFile(file, fstatSync(fd))) throw new Error("admin key file changed");
+    if (readSync(fd, header, 0, header.length, 0) !== Math.min(file.size, header.length) ||
+        !sameFile(file, lstatSync(path))) throw new Error("admin key file changed");
+    return header.equals(WINDOWS_DPAPI_HEADER) ? "dpapi_current_user" : "legacy_file";
+  } finally {
+    header.fill(0);
+    closeSync(fd);
+  }
 }
 
 /**

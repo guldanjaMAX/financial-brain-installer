@@ -796,6 +796,7 @@ const expected = [
   "operations/cli-guidance.mjs",
   "scripts/audit-updates.mjs",
   "scripts/reproduce-frozen-vector-fence.mjs",
+  "scripts/run-approved-release-update.mjs",
   "scripts/run-test-chain.mjs",
   "scripts/test-release-workflow-contract.mjs",
   // Minimal non-secret CI transport for the exact archive-derived update
@@ -1113,6 +1114,7 @@ const expected = [
   "operations/current-user-file.mjs",
   "operations/drive-removal-plan.mjs",
   "operations/drive-scheduler.mjs",
+  "operations/update-compatibility.mjs",
   "operations/update-connection-rollback.mjs",
   "operations/update-scheduler-inventory.mjs",
   "operations/update-selfcheck.mjs",

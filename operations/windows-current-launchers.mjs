@@ -26,8 +26,8 @@ function requireCanonical(path) {
 
 // Change only the Node entrypoint argument in the npm launchers. Their
 // argument forwarding, exit status and shell-specific Node lookup stay intact.
-export function activateWindowsCurrentLaunchers({ platform, localAppData, scriptPath, version }) {
-  if (platform !== "win32" || !localAppData || !isAbsolute(localAppData)) return;
+export function planWindowsCurrentLaunchers({ platform, localAppData, scriptPath, version }) {
+  if (platform !== "win32" || !localAppData || !isAbsolute(localAppData)) return [];
   const root = realpathSync(localAppData);
   const prefix = join(root, "FinancialBrain");
   const candidate = dirname(dirname(dirname(scriptPath)));
@@ -35,7 +35,7 @@ export function activateWindowsCurrentLaunchers({ platform, localAppData, script
   if (dirname(candidate).toLowerCase() !== root.toLowerCase() ||
       !/^FinancialBrain-v\d+\.\d+\.\d+$/iu.test(candidateName) ||
       scriptPath.toLowerCase() !== join(candidate, ENTRY).toLowerCase() ||
-      !exists(join(prefix, "brain.cmd"))) return;
+      !exists(join(prefix, "brain.cmd"))) return [];
   if (!VERSION.test(version) || candidateName.toLowerCase() !== `financialbrain-v${version}`) {
     throw new Error("Windows Brain launcher version does not match the running release");
   }
@@ -66,6 +66,11 @@ export function activateWindowsCurrentLaunchers({ platform, localAppData, script
       : `/../${candidateName}/${ENTRY}`));
     replacements.push({ path, before, after });
   }
+  return replacements;
+}
+
+export function activateWindowsCurrentLaunchers(options) {
+  const replacements = planWindowsCurrentLaunchers(options);
   // Every launcher remains callable across an interrupted update. A retry can
   // finish a partial switch because both packages and both target forms exist.
   for (const { path, before, after } of replacements) {
@@ -73,8 +78,8 @@ export function activateWindowsCurrentLaunchers({ platform, localAppData, script
     const stage = `${path}.${randomUUID()}.tmp`;
     writeFileSync(stage, after, { flag: "wx", mode: 0o700 });
     try {
-      replaceFileWithRetrySync(stage, path, { platform, revalidate() {
-        requireCanonical(prefix);
+      replaceFileWithRetrySync(stage, path, { platform: options.platform, revalidate() {
+        requireCanonical(dirname(path));
         if (!readLauncher(path).equals(before)) throw new Error("Windows Brain launcher changed during update");
       } });
     } finally {

@@ -205,13 +205,18 @@ function accessUpgradeFile(record, {
   directory = resolve(directory);
   if (action === "write") ensureDirectory(directory);
   else {
-    // A read never creates the receipt directory or modifies its ACL.
+    // Check parents first. A missing child beneath a junction is not evidence
+    // that a private receipt has never been written.
+    const ancestors = [];
     for (let path = directory;; path = dirname(path)) {
+      ancestors.push(path);
+      if (dirname(path) === path) break;
+    }
+    for (const path of ancestors.reverse()) {
       try { assertDirectory(path); } catch (error) {
-        if (error.code === "ENOENT" && path === directory && action === "read") return null;
+        if (error.code === "ENOENT" && action === "read") return null;
         throw error;
       }
-      if (dirname(path) === path) break;
     }
   }
   const directoryStat = assertDirectory(directory);

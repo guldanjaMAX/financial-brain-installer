@@ -71,6 +71,29 @@ function registeredWindowsRunner(definition) {
   return tail.match(/^"([^"\n]+)" "run" /u)?.[1] ?? null;
 }
 
+/** Inspect the installed action without launching Node or running the old package. */
+export function dailyTaskInvokesRuntime(state, { platform, manifestPath, root, identity, name, schedule }) {
+  const def = state.definition;
+  if (!def?.native_contract_valid || !/^sha256:[a-f0-9]{64}$/u.test(def.definition_hash)) return false;
+  const native = def.native_contract;
+  const clock = dailyClock(schedule?.cron ?? "0 9 * * *");
+  if (schedule?.enabled === false) return false;
+  const runner = join(root, "operations", "daily-refresh-run.mjs");
+  if (!lstatSync(runner, { throwIfNoEntry: false })?.isFile()) return false;
+  const args = [runner, "run", manifestPath, "--definition-hash", def.definition_hash];
+  if (platform === "darwin") {
+    return state.loaded && state.loaded_definition_matches === true && native.label === name &&
+      native.run_at_load && native.process_type === "Background" && native.hour === clock.hour && native.minute === clock.minute &&
+      sameNames(native.arguments, [process.execPath, ...args]);
+  }
+  const quoted = args.map(quoteWindowsTaskArgument).join(" ");
+  return native.command?.toLowerCase() === process.execPath.toLowerCase() &&
+    native.user_id === identity.principal.slice(4) && native.logon_type === "InteractiveToken" &&
+    native.run_level === "LeastPrivilege" && native.trigger_enabled && native.days_interval === 1 &&
+    native.start_boundary === "2000-01-01T" + clock.hhmm &&
+    [quoted, windowsDailyPrefix + quoted].includes(native.arguments);
+}
+
 /**
  * Build only the attended invocation. Registration and starting the task belong
  * to the caller, after its own approval and ownership checks. No shell, secret

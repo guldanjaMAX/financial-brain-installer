@@ -9,6 +9,10 @@ const MARKER = "SHOW THE OWNER: ";
 const UPDATE_HELP = 'Your Brain update needs attention. Say "Help with my Brain".';
 const UPDATE_RETRY = 'Your Brain update did not finish. Say "Update my Brain" again to continue.';
 const UPDATE_FINISH = "Quit and reopen Claude Code or Codex to connect to your updated Brain.";
+export const localUpdateRemedies = Object.freeze({
+  UPDATE_BANK_SETTINGS: 'Your bank feed settings need attention before updating, so say "Help with my Brain" to fix them and retry.',
+  UPDATE_LAUNCHER_REPAIR: 'The command that opens your Brain needs attention before updating, so say "Help with my Brain" to repair it and retry.',
+});
 const HELP_KEPT = "Kept on this computer. Nothing was sent.";
 const HELP_REVIEW = "Your help note is ready to review. Nothing was sent.";
 const HELP_RETRY = 'Your help note could not be finished. Say "Help with my Brain" again.';
@@ -31,6 +35,7 @@ async function ownerUpdate(manifestPath, { discover, checkRuntime, runUpdate, wr
     completion = await runUpdate(target.path);
   } catch (error) {
     const code = error?.code;
+    if (Object.hasOwn(localUpdateRemedies, code)) return finish(INCOMPLETE, localUpdateRemedies[code]);
     if (["UPDATE_BRAIN_BUSY", "UPDATE_WAITING_FOR_INDEXING"].includes(code)) {
       return finish(INCOMPLETE, 'Your Brain is busy. Wait a few minutes, then say "Update my Brain" again.');
     }

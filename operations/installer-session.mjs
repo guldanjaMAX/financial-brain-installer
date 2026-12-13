@@ -106,6 +106,12 @@ export function installerDigest(value) {
   };
   return createHash('sha256').update(canonical(value)).digest('hex');
 }
+
+export function installerManifestIdentities({ accountId, hostname, worker, database, slug }) {
+  const brainIdentity = installerDigest({ accountId, hostname, worker, database });
+  return { brainIdentity, manifestIdentity: installerDigest({ brainIdentity, slug }) };
+}
+
 const label = v => { try { installerText(v); return true; } catch { return false; } };
 const schema = (fields, checks) => v => exact(v, fields) && checks(v);
 const contexts = Object.freeze({

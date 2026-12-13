@@ -6,6 +6,8 @@ the brain, not for whoever built it: what changed for them, and what to check.
 
 ## 0.4.49 (2026-12-11)
 
+- Run `brain update --dry-run` to check this computer's update readiness and see which step needs attention.
+
 - Update with one step, including owners installed through Setup.
 - Update keeps existing daily schedules when a source setting is absent and preserves enabled schedules from older manifests. Interrupted updates retain their recovery path.
 - Gmail can advance its saved recovery work between daily refresh windows. Drive return checks keep their independent laptop authorization.

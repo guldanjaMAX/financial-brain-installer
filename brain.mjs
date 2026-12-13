@@ -4,7 +4,7 @@ import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
 import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
-import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest } from "./operations/installer-session.mjs";
+import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
 export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
 import { openUpdateProgress } from "./operations/update-progress.mjs";
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
@@ -13,7 +13,7 @@ import { checkDecision, withInstalledCheckPolicy } from './operations/check-poli
 import { runCanaryCli } from './operations/canary-cli.mjs';
 import { imessageFailureDetail } from './operations/imessage-capture-proof.mjs';
 import { ensureWindowsBrainDirectoryAccess, WINDOWS_BRAIN_FOLDER_ACCESS, WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE } from "./operations/current-user-file.mjs";
-import { runOwnerCommand, runQuietOwnerUpdate } from "./operations/owner-commands.mjs";
+import { localUpdateRemedies, runOwnerCommand, runQuietOwnerUpdate } from "./operations/owner-commands.mjs";
 import { cmdCloudRefresh } from "./operations/refresh-ownership.mjs";
 import { sourceIngestGrantFromFlags } from './operations/source-ingest-grant.mjs';
 import { MONTHLY_REPORT_ANSWER } from './worker/src/lib/monthly-report-contract.js';
@@ -84,7 +84,8 @@ import { windowsUpdatePlatform, windowsUpdateStopMessage } from "./operations/wi
 import { discoverClaudeMcpCommand } from "./operations/claude-mcp-discovery.mjs";
 import { checkFinishedBrain, finishedBrainLines } from "./operations/finished-brain.mjs";
 import { isInstallerUpdateRuntimePath, recognizedMovedPriorInstallerRuntime, recognizedPriorInstallerRuntime } from "./operations/mcp-prior-runtime.mjs";
-import { activateStableRuntime, findStableLauncher, stableLauncherTarget } from "./operations/stable-runtime.mjs";
+import { activateStableRuntime, checkStableRuntimeLauncher, findStableLauncher, stableLauncherTarget } from "./operations/stable-runtime.mjs";
+import { activateWindowsCurrentLaunchers, planWindowsCurrentLaunchers } from "./operations/windows-current-launchers.mjs";
 import { verifyWindowsPublicUpdateShadows, windowsClaudeCacheRoot } from "./operations/windows-update-shadow.mjs";
 import { saveUpdateConnectionRollback, restoreUpdateConnectionRollback } from "./operations/update-connection-rollback.mjs";
 import { hasPrivateUpdateFlags, parsePrivateUpdateArgv, runPrivateUpdate } from "./operations/private-update-command.mjs";
@@ -2035,15 +2036,23 @@ async function cfOnce(path, {
   // true returns { result, result_info } so a list caller can tell a complete
   // inventory from one page of it. Every other caller keeps the bare result.
   envelope = false,
+  boundedPreview = false,
 } = {}) {
   const res = await http(API + path, {
     method,
+    ...(boundedPreview ? { redirect: "error" } : {}),
     headers: {
       Authorization: `Bearer ${token()}`,
       ...(body && !raw ? { "Content-Type": "application/json" } : {}),
     },
     body: raw ? body : body ? JSON.stringify(body) : undefined,
   }, { timeoutMs, what });
+  if (boundedPreview) {
+    if (!res.ok) throw Object.assign(new Error("Cloudflare health read refused"), { status: res.status });
+    const json = await readUpdatePreviewAggregateResponse(res);
+    if (json?.success !== true) throw new Error("unverified Cloudflare health response");
+    return json.result;
+  }
   const text = await res.text();
   let json;
   try {
@@ -33538,8 +33547,9 @@ function numberedManifest(manifestPath, expected) {
   const accountId = cloudflare?.account_id;
   if (!/^[a-f0-9]{32}$/.test(accountId || "") || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])$/.test(hostname || "") ||
       !hostname.includes(".") || !m.brain.worker_name || !cloudflare.d1_database_id) throw installerPause("INSTALLER_HOST_INVALID");
-  const brainIdentity = installerDigest({accountId, hostname, worker: m.brain.worker_name, database: cloudflare.d1_database_id});
-  const manifestIdentity = installerDigest({brainIdentity, slug: m.client.slug});
+  const { brainIdentity, manifestIdentity } = installerManifestIdentities({
+    accountId, hostname, worker: m.brain.worker_name, database: cloudflare.d1_database_id, slug: m.client.slug,
+  });
   if (expected && (accountId !== expected.accountId || manifestIdentity !== expected.manifestIdentity)) {
     throw installerPause("INSTALLER_RECORD_CHANGED");
   }
@@ -35891,7 +35901,7 @@ export function pinUpdateRuntimePackage(root = HERE) {
 
 /** Preview has no credential acquisition capability, including implicit refresh. */
 export async function withUpdateKeyPreviewCloudflare(action, {
-  manifest, forceToken = false,
+  manifest, forceToken = false, allowCachedLegacySession = false,
 } = {}) {
   const accountId = manifest.infrastructure?.cloudflare?.account_id;
   const profile = manifest.infrastructure?.cloudflare?.auth_profile;
@@ -35902,7 +35912,8 @@ export async function withUpdateKeyPreviewCloudflare(action, {
   // npx. Never call it from preview, even for an apparently unexpired profile.
   const available = profile && !forceToken
     ? (exactProfile ? holder.buffer : null)
-    : (process.env.CLOUDFLARE_API_TOKEN || holder?.buffer);
+    : (process.env.CLOUDFLARE_API_TOKEN || holder?.buffer || (allowCachedLegacySession &&
+      readWranglerOAuthToken({ refresh: () => false })));
   if (!available) {
     const error = new Error("Preview cannot acquire or repair Cloudflare credentials. Authorize this Brain's sign-in separately.");
     error.code = "UPDATE_PREVIEW_CLOUDFLARE_ACCESS_UNAVAILABLE";
@@ -36170,6 +36181,52 @@ export async function cmdUpdatePreview(argv = process.argv.slice(3), options = {
   }
 }
 
+function compatibilityAssistant(pin, settings) {
+  const desired = mcpRegistrationDescriptor(pin.manifest, pin.target, {
+    ...settings, baseUrl: new URL(updatePreviewDocumentsUrl(pin.manifest)).origin,
+  });
+  const state = windowsPublicClaudeState(desired, settings);
+  const config = state.file.bytes ? JSON.parse(state.file.bytes) : {};
+  const project = Object.entries(config.projects ?? {}).find(([path]) =>
+    isAbsolute(path) && sameInstallerPath(path, state.workspace))?.[1];
+  const disabled = config.disabledMcpServers?.includes(desired.name) ||
+    project?.disabledMcpServers?.includes(desired.name) || project?.disabledMcpjsonServers?.includes(desired.name);
+  const approved = state.entries.user !== null || state.entries.local !== null ||
+    project?.enabledMcpjsonServers?.includes(desired.name);
+  const bindings = [...state.bindings];
+  const desktop = stableClaudeDesktopConfig(desired, settings.platform, settings.environment);
+  if (desktop?.exists) {
+    const entry = claudeOwnerEntries(desktop.bytes, desired.name, state.workspace).user;
+    if (entry !== null) bindings.push(JSON.parse(entry));
+  }
+  const recognised = Boolean(!disabled && approved && bindings.length && bindings.every(entry =>
+    mcpRegistrationIsInstallerOwned(entry, desired) && normalizedRegistration(entry)?.env?.BRAIN_MANIFEST === pin.target));
+  const paths = new Set(bindings.map(entry => normalizedRegistration(entry)?.args?.[0]));
+  return { recognised, runtime: recognised && paths.size === 1 ? [...paths][0] : null };
+}
+
+async function updateCompatibilityDryRun(path, options) {
+  const { inspectUpdateCompatibility } = await import("./operations/update-compatibility.mjs");
+  const report = await inspectUpdateCompatibility(path, {
+    version: PRODUCT_VERSION, pin: pinUpdateManifest, revalidate: revalidateUpdateManifest,
+    validate: validateLocalUpdatePreviewManifest, versionCompatible: v => compareSemver(v, PRODUCT_VERSION) <= 0,
+    loadMigrations, readAssistant: compatibilityAssistant,
+    readControl: (route, init) => cfOnce(route, { ...init, boundedPreview: true, timeoutMs: UPDATE_PREVIEW_HTTP_TIMEOUT_MS }),
+    checkWindowsRuntime: environment => verifyWindowsRuntime([process.execPath, fileURLToPath(import.meta.url)], environment),
+    withAccess: (read, binding) => withUpdateKeyPreviewCloudflare(read, { ...binding, allowCachedLegacySession: true }),
+    desiredBindings: (m, manifestPath) => workerBindings(updateAnswerManifest(m, { legacyModelSwitch: true }),
+      m.infrastructure.cloudflare, { manifestPath }),
+    ...options.compatibilityReaders,
+  }, options.compatibilityOptions);
+  const write = options.write ?? console.log;
+  report.planned_selfcheck = [];
+  previewUpdateSelfcheck(line => report.planned_selfcheck.push(line));
+  write(report.owner);
+  write(JSON.stringify(report, null, 2));
+  if (IS_MAIN && report.verdict !== "READY") process.exitCode = 1;
+  return report;
+}
+
 export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
   if (argv.some(isRepairGuardedUpdateFlag)) assertNotInRepair("update force or profile adoption");
   if (argv.includes("--help") || argv.includes("-h")) {
@@ -36180,7 +36237,7 @@ export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
       "Updates the installed Brain, resumes safely if interrupted, and verifies it before finishing.\n" +
       "Run it with no options. The manifest may be omitted when this computer remembers the Brain.\n\n" +
       "brain update [manifest] --dry-run\n" +
-      "  Show the before-and-after self-check reads without changing anything.\n\n" +
+      "  Inspect the installed Brain and report its update readiness without changing anything.\n\n" +
       "brain update [manifest] --finish-at-next-daily-run\n" +
       "  Save this update for the next verified daily run.\n\n" +
       "brain update [manifest] --private-offer [--private-offer-file <new-offer.json>]\n" +
@@ -36196,7 +36253,7 @@ export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
         positional.some(token => token.startsWith("-"))) {
       die("Use brain update [manifest] --dry-run by itself.");
     }
-    return previewUpdateSelfcheck(options.write ?? console.log);
+    return updateCompatibilityDryRun(positional[0], options);
   }
   if (hasPrivateUpdateFlags(argv)) {
     return Promise.resolve().then(() => runPrivateUpdate(parsePrivateUpdateArgv(argv), {
@@ -37521,6 +37578,34 @@ function finishUpdateSelfcheck(checkpoint, before, after, save, options, command
   return report;
 }
 
+function requireLocalUpdateCompatibility(code, check) {
+  try { check(); }
+  catch (cause) {
+    const failure = new Fatal(localUpdateRemedies[code], { cause });
+    failure.code = code;
+    failure.ownerChecklist = true;
+    failure.ownerMessage = failure.message;
+    throw failure;
+  }
+}
+
+function isNumberedSetupManifest(path) {
+  const local = process.env.LOCALAPPDATA;
+  return process.platform === "win32" && local && isAbsolute(local) &&
+    /^\d{4}\\brain\.manifest\.json$/iu.test(relative(join(local, "FinancialBrainClient"), path));
+}
+
+export function targetUpdateProgress(manifestPath, options = {}) {
+  return openUpdateProgress({
+    manifestPath, version: PRODUCT_VERSION, pinManifest: pinUpdateManifest,
+    // Use shipped payload roots: npm excludes a checkout package-lock.json.
+    runtimeSha256: provenanceTargetRuntimePackageFingerprint({ files: [
+      "brain.mjs", "package.json", "operations", "migrations", "worker/src", "worker/build-src",
+    ] }),
+    ...options,
+  });
+}
+
 async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const ownerUpdate = IS_MAIN || options.scheduledQueueUpdate === true || options.pendingUpdateRecovery === true;
   observeHelpUpdateStep("discovery");
@@ -37576,6 +37661,21 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const installedManifest = keyPreflightPin.manifest;
   const modelSwitch = legacyModelSwitchFor(installedManifest);
   assertReviewedAnswerModels(updateAnswerManifest(installedManifest, { legacyModelSwitch: true }), { manifestPath: installed.path });
+  const switchStableRuntime = IS_MAIN || options.pendingUpdateRecovery;
+  const switchCurrentLaunchers = options.activateCurrentLaunchers || (ownerUpdate && process.platform === "win32");
+  const currentLauncherOptions = {
+    platform: process.platform, localAppData: process.env.LOCALAPPDATA,
+    scriptPath: fileURLToPath(import.meta.url), version: PRODUCT_VERSION,
+  };
+  // Refuse static incompatibilities before profile adoption or pausing writers.
+  // Activation and deploy still check their live inputs at the point of use.
+  if (!(options.scheduledQueueUpdate && options.checkDeferredQueueOnly)) {
+    requireLocalUpdateCompatibility("UPDATE_BANK_SETTINGS", () => bankFeedWorkerVars(installedManifest));
+    requireLocalUpdateCompatibility("UPDATE_LAUNCHER_REPAIR", () => {
+      if (switchStableRuntime) checkStableRuntimeLauncher({ home: options.home });
+      if (switchCurrentLaunchers) planWindowsCurrentLaunchers(currentLauncherOptions);
+    });
+  }
   const forceQueuedUpdate = options.forceQueuedUpdate === true;
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const queueWaitOptions = { ...options, interactive };
@@ -37746,15 +37846,12 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       throw refusal;
     }
   }
-  const progress = (IS_MAIN || options.pendingUpdateRecovery || options.updateProgressOptions) ? openUpdateProgress({
-    manifestPath: pin.target, version: PRODUCT_VERSION, pinManifest: pinUpdateManifest,
-    // Use shipped payload roots: npm excludes a checkout package-lock.json.
-    runtimeSha256: provenanceTargetRuntimePackageFingerprint({ files: [
-      "brain.mjs", "package.json", "operations", "migrations", "worker/src", "worker/build-src",
-    ] }),
-    home: options.installedManifestOptions?.home,
-    ...options.updateProgressOptions,
+  const progress = (IS_MAIN || options.pendingUpdateRecovery || options.updateProgressOptions) ? targetUpdateProgress(pin.target, {
+    home: options.installedManifestOptions?.home, ...options.updateProgressOptions,
   }) : null;
+  // The installed Setup adapter applies through ordinary "update <manifest>".
+  // Its child must bind the final outcome to this attempt before it can select the target.
+  const setupAttempt = progress && isNumberedSetupManifest(pin.target) ? progress.beginSetupAttempt() : null;
   const binding = manifestCloudflareControlBinding(pin.target);
   const reconcileOwnerAgents = Object.hasOwn(options, "reconcileExistingOwnerAgents")
     ? options.reconcileExistingOwnerAgents
@@ -38083,21 +38180,16 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       throw error;
     }
     failureState.remote = "verified";
-    if (IS_MAIN || options.pendingUpdateRecovery) {
+    if (switchStableRuntime) {
       try { activateStableRuntime({ home: options.home }); }
       catch (error) {
         if (dailyTransactionActive) persistDailyTransaction("recovery_required");
         throw error;
       }
     }
-    if (options.activateCurrentLaunchers || (ownerUpdate && process.platform === "win32")) {
+    if (switchCurrentLaunchers) {
       try {
-        const activateCurrentLaunchers = options.activateCurrentLaunchers ??
-          (await import("./operations/windows-current-launchers.mjs")).activateWindowsCurrentLaunchers;
-        activateCurrentLaunchers({
-          platform: process.platform, localAppData: process.env.LOCALAPPDATA,
-          scriptPath: fileURLToPath(import.meta.url), version: PRODUCT_VERSION,
-        });
+        (options.activateCurrentLaunchers ?? activateWindowsCurrentLaunchers)(currentLauncherOptions);
       } catch {
         die("The Brain update passed its remote checks, but Windows could not switch the command launchers. Retry the update from the versioned installer.");
       }
@@ -38610,6 +38702,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   }
   if (deferredAcceptanceFailure) finishObservations.push({state: 'mismatch'});
   const finishState = finishCheckState(finishObservations);
+  const setupFinishFingerprint = setupAttempt && pinUpdateManifest(pin.target).fingerprint;
   const {note: finishNote, recheckScheduled} = await persistFinish(finishState);
   const sessionFolderLabel = ownerSessionFolderLabel(pin.target, options);
   const brainFolderWarning = ownerBrainFolderWarning(pin.target, options);
@@ -38696,6 +38789,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     if (!reconcileOwnerAgents || ownerAgentRefreshResult?.status === "ready") {
       try {await progress?.mark("complete");} catch { /* Completion metadata cannot reverse the verified update. */ }
       try {resolveCompletedUpdateFailures(failureState.staleSupportFailures ?? [], failureState.supportOptions);} catch { /* Best effort metadata. */ }
+      setupAttempt?.finish(finishState === 'passed' ? 'verified' : 'attention', setupFinishFingerprint);
       const completion = finishState === 'passed'
         ? `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`
         : `Done. Your Brain is now on version ${PRODUCT_VERSION}.\n${finishNote}`;
@@ -41464,6 +41558,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain sources    <manifest> --json --recovery  one bounded provenance and OCR recovery preview page
     brain forget     <manifest>            remove one named source (destructive)
   Technician only
+    brain update     [manifest] --dry-run     inspect installed update readiness (owner sentence and JSON)
     brain update     [manifest] --preview --expect-runtime-sha256 <sha256> --json
                                            local identity gates, then one authenticated aggregate
                                            Brain read. Claude setups also read Worker secret names.

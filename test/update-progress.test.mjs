@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openUpdateProgress } from '../operations/update-progress.mjs';
+import { targetReadback } from '../scripts/run-approved-release-update.mjs';
 
 function fixture(t) {
   const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),'update-progress-')));
@@ -15,6 +16,42 @@ function fixture(t) {
     pinManifest:()=>({target:join(root,'brain.manifest.json'),fingerprint})};
   return {root,settings,changeManifest(){fingerprint='3'.repeat(64);}};
 }
+
+test('Setup target requires the current attempt, final manifest and finished Brain', async t => {
+  const f = fixture(t);
+  const journal = openUpdateProgress(f.settings);
+  const read = (phase, finishedBrain = async () => ({finished: true})) =>
+    targetReadback(['--target-readback', f.settings.manifestPath, phase], {progress: () => journal, finishedBrain});
+  assert.deepEqual(await read('initial'), {completion: 'unverified', finished: true});
+  assert.deepEqual(await read('completed'), {completion: 'unverified', finished: false});
+  const old = journal.beginSetupAttempt();
+  const current = journal.beginSetupAttempt();
+  const fingerprint = f.settings.pinManifest().fingerprint;
+  old.finish('verified', fingerprint);
+  assert.deepEqual(await read('initial'), {completion: 'unverified', finished: false});
+  current.finish('verified', fingerprint);
+  assert.deepEqual(await read('completed'), {completion: 'verified', finished: true});
+  assert.deepEqual(await read('completed', async () => ({finished: false})), {completion: 'verified', finished: false});
+  assert.deepEqual(await read('completed', async () => {
+    journal.beginSetupAttempt().finish('verified', fingerprint);
+    return {finished: true};
+  }), {completion: 'verified', finished: false});
+  f.changeManifest();
+  assert.deepEqual(await read('completed'), {completion: 'unverified', finished: false});
+  const retry = journal.beginSetupAttempt();
+  assert.throws(() => retry.finish('verified', fingerprint), /manifest changed/);
+  retry.finish('attention', f.settings.pinManifest().fingerprint);
+  assert.deepEqual(await read('completed'), {completion: 'attention', finished: false});
+});
+
+test('Setup target rejects unsupported invocations before touching a manifest', async () => {
+  const options = {progress() { assert.fail('unexpected read'); }};
+  const path = join(tmpdir(), 'brain.manifest.json');
+  for (const args of [['--owner', path], ['--target-readback', 'relative', 'initial'],
+    ['--target-readback', path, 'completed-setup'], ['--target-readback', path, 'completed', 'extra']]) {
+    await assert.rejects(targetReadback(args, options), /APPROVED_RELEASE_ARGUMENTS/);
+  }
+});
 
 test('a torn unpublished receipt is ignored and a fresh process can publish the checkpoint',async t=>{
   const f=fixture(t);let writes=0;

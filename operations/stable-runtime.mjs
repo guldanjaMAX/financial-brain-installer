@@ -43,12 +43,15 @@ export function stableLauncherTarget(launcher, entry) {
   return selection ? stableEntryPath(bin, selection.current, entry) : null;
 }
 
-function ensureDirectory(path) {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(path);
+function requireOwnerDirectory(stat) {
   if (!stat.isDirectory() || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o022)))) {
     throw new Error("the Brain launcher needs an owner-controlled directory");
   }
+}
+
+function ensureDirectory(path) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  requireOwnerDirectory(lstatSync(path));
 }
 
 function publishFile(path, bytes, revalidate) {
@@ -76,16 +79,25 @@ function withSelectionLock(bin, task) {
   });
 }
 
-function ensureLauncher(bin) {
-  const launcher = join(bin, "brain.mjs");
+function inspectLauncher(launcher) {
   const source = readFileSync(launcherSource);
   const existing = lstatSync(launcher, { throwIfNoEntry: false });
-  if (!existing) {
+  if (existing && (!existing.isFile() || existing.nlink !== 1 ||
+      existing.size !== source.length || !readFileSync(launcher).equals(source))) {
+    throw Object.assign(new Error("the Brain launcher path is already occupied by different tools"), {
+      code: "STABLE_LAUNCHER_MISMATCH",
+    });
+  }
+  return existing ? null : source;
+}
+
+function ensureLauncher(bin) {
+  const launcher = join(bin, "brain.mjs");
+  const source = inspectLauncher(launcher);
+  if (source) {
     publishFile(launcher, source, () => {
       if (lstatSync(launcher, { throwIfNoEntry: false })) throw new Error("the Brain launcher path is already occupied");
     });
-  } else if (!existing.isFile() || existing.nlink !== 1 || !readFileSync(launcher).equals(source)) {
-    throw new Error("the Brain launcher path is already occupied by different tools");
   }
   return launcher;
 }
@@ -104,9 +116,25 @@ function smokeRuntime(cli, version, options) {
 
 // Both update delivery routes reach this with an installed npm package. Source
 // checkouts are deliberately kept outside the owner launcher's version store.
+function installedLauncherBin(runtimeRoot, options) {
+  if (basename(runtimeRoot) !== "brain-installer" || basename(dirname(runtimeRoot)) !== "node_modules") return null;
+  return stableLauncherBin(options);
+}
+
+export function checkStableRuntimeLauncher({ runtimeRoot = productRoot, ...options } = {}) {
+  const bin = installedLauncherBin(runtimeRoot, options);
+  if (!bin) return "not_applicable";
+  for (const path of [dirname(bin), bin]) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return "absent";
+    requireOwnerDirectory(stat);
+  }
+  return inspectLauncher(join(bin, "brain.mjs")) ? "absent" : "match";
+}
+
 export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnly = false, ...options } = {}) {
-  const bin = stableLauncherBin(options);
-  if (!bin || basename(runtimeRoot) !== "brain-installer" || basename(dirname(runtimeRoot)) !== "node_modules") return null;
+  const bin = installedLauncherBin(runtimeRoot, options);
+  if (!bin) return null;
   for (const dir of [dirname(bin), bin, join(bin, "releases")]) ensureDirectory(dir);
   const before = readStableSelection(bin);
   if (initializeOnly && before) return withSelectionLock(bin, () => ensureLauncher(bin));

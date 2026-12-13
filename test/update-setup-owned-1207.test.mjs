@@ -7,6 +7,8 @@ import { mcpRegistrationDescriptor, mcpRegistrationIsExact, mcpRegistrationIsIns
 import { windowsPublicUpdateCheckpoint } from '../brain.mjs';
 import { activateStableRuntime } from '../operations/stable-runtime.mjs';
 import { updateFixture } from './fixtures/update-completion-1202.mjs';
+import { targetReadback } from '../scripts/run-approved-release-update.mjs';
+import { targetUpdateProgress } from '../brain.mjs';
 import { VERSION, KEY } from './fixtures/update-acceptance-1202.mjs';
 
 // Reproduce Setup's captured layout and locator fields, not an npm prefix that
@@ -16,8 +18,9 @@ const SETUP_CASES = [
   { run: '0445', markerVersion: '0.4.45', packageVersion: '0.4.46' },
 ];
 
-function fixture(t, { setup = true, setupCase = SETUP_CASES[0], platform = 'darwin', change = () => {} } = {}) {
+function fixture(t, { setup = true, setupCase = SETUP_CASES[0], platform = 'darwin', change = () => {}, installedVersion } = {}) {
   const f = updateFixture(t, { acceptanceOptions: { healthyRetrieval: true },
+    installedVersion,
     throughSchema: setup ? 73 : 70,
     manifestSubdirectory: setup ? `AppData/Local/FinancialBrainClient/${setupCase.run}` : 'owner' });
   const home = f.root;
@@ -77,6 +80,38 @@ function fixture(t, { setup = true, setupCase = SETUP_CASES[0], platform = 'darw
     baseUrl: 'https://brain.example.invalid', agentOptions, reportOk() {}, reportInfo() {}, reportWarning() {} });
   return { ...f, current, oldRoot, oldServer, marker, desired, code, desktop, calls, read, snap, refresh, foreign };
 }
+
+test('finished 0436 owner with carried 0.4.48 commits the target readback receipt', {skip: process.platform !== 'win32'}, async t => {
+  const f = fixture(t, {platform: 'win32', installedVersion: '0.4.48',
+    setupCase: {run: '0436', markerVersion: '0.4.36', packageVersion: '0.4.48'}});
+  f.options.updateProgressOptions = {home: f.root, windowsAcl() {}};
+  await f.run();
+  assert.equal(f.manifest().brain.version, VERSION);
+  assert.deepEqual(await targetReadback(['--target-readback', f.manifestPath, 'completed'], {
+    progress: path => targetUpdateProgress(path, f.options.updateProgressOptions),
+    finishedBrain: path => readFinishedBrain(path, f.options),
+  }), {completion: 'verified', finished: true});
+});
+
+test('a refused pre-pause check leaves the finished Setup owner daily imports enabled', async t => {
+  const f = fixture(t, {platform: 'win32', installedVersion: '0.4.48',
+    setupCase: {run: '0436', markerVersion: '0.4.36', packageVersion: '0.4.48'}});
+  const m = f.manifest();
+  m.corpora.bank_feed = {enabled: true, provider: 'custom'};
+  writeFileSync(f.manifestPath, JSON.stringify(m));
+  const before = readFileSync(f.manifestPath), schedule = structuredClone(f.state());
+  assert.equal(schedule.enabled, true);
+  f.options.updateProgressOptions = {home: f.root, windowsAcl() {}};
+  await assert.rejects(f.run(), error => (error.supportCode ?? error.code) === 'UPDATE_BANK_SETTINGS');
+  assert.deepEqual(f.events.filter(event => event === 'daily:false' || event.startsWith('deploy:')), []);
+  assert.deepEqual(f.state(), schedule);
+  assert.deepEqual(readFileSync(f.manifestPath), before);
+  assert.equal(f.transaction(), null);
+  assert.equal(f.writer.receipts.length, 0);
+  assert.equal(f.workerVersion(), '0.4.48');
+  assert.deepEqual(targetUpdateProgress(f.manifestPath, f.options.updateProgressOptions).setupCompletion(),
+    {completion: 'unverified', attempt: null});
+});
 
 test('Setup-owned and older owner entries finish through the updater on the first run and repeat', async t => {
   for (const settings of [...SETUP_CASES.flatMap(setupCase => ['darwin', 'win32'].map(platform => ({ setupCase, platform }))),

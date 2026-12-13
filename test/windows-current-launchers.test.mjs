@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { activateWindowsCurrentLaunchers, planWindowsCurrentLaunchers } from "../operations/windows-current-launchers.mjs";
 
 const cases = {
   "brain.cmd": '@echo off\r\nset "dp0=%~dp0"\r\nnode "%dp0%\\node_modules\\brain-installer\\brain.mjs" %*\r\n',
@@ -33,8 +34,20 @@ function fixture(t) {
   return { prefix, prior, scriptPath, localAppData, version: "0.4.33" };
 }
 
+test("Windows launcher preflight leaves the old shims callable and activation checks them again", t => {
+  const paths = { ...fixture(t), platform: "win32" };
+  assert.equal(planWindowsCurrentLaunchers(paths).length, 3);
+  for (const [name, bytes] of Object.entries(cases)) assert.equal(readFileSync(join(paths.prefix, name), "utf8"), bytes);
+  const cmd = join(paths.prefix, "brain.cmd");
+  writeFileSync(cmd, "@echo off\r\nrem different entrypoint\r\n");
+  assert.throws(() => planWindowsCurrentLaunchers(paths), /not a recognized npm entrypoint/);
+  assert.throws(() => activateWindowsCurrentLaunchers(paths), /not a recognized npm entrypoint/);
+  for (const name of ["brain", "brain.ps1"]) assert.equal(readFileSync(join(paths.prefix, name), "utf8"), cases[name]);
+  const setup = join(paths.localAppData, "Financial Brain Setup", "node_modules", "brain-installer", "brain.mjs");
+  assert.deepEqual(planWindowsCurrentLaunchers({ ...paths, scriptPath: setup }), []);
+});
+
 test("the Windows PATH launchers switch to the verified runtime and retain the prior package", async t => {
-  const { activateWindowsCurrentLaunchers } = await import("../operations/windows-current-launchers.mjs");
   const paths = fixture(t);
   activateWindowsCurrentLaunchers({ ...paths, platform: "win32" });
   for (const name of Object.keys(cases)) {
@@ -72,7 +85,6 @@ test("the Windows PATH launchers switch to the verified runtime and retain the p
 });
 
 test("Mac and a version-mismatched Windows runtime leave the launchers unchanged", async t => {
-  const { activateWindowsCurrentLaunchers } = await import("../operations/windows-current-launchers.mjs");
   const paths = fixture(t);
   activateWindowsCurrentLaunchers({ ...paths, platform: "darwin" });
   assert.equal(readFileSync(join(paths.prefix, "brain.cmd"), "utf8"), cases["brain.cmd"]);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -8,7 +8,34 @@ import { mcpRegistrationDescriptor, refreshOwnerAssistantConnectionsAfterUpdate 
 import { planDailyRefresh } from "../operations/daily-refresh-plan.mjs";
 import { installDailyRefreshSchedule, statusDailyRefreshSchedule } from "../operations/daily-refresh-scheduler.mjs";
 import { readStableSelection } from "../operations/stable-launcher.mjs";
-import { activateStableRuntime } from "../operations/stable-runtime.mjs";
+import { activateStableRuntime, checkStableRuntimeLauncher } from "../operations/stable-runtime.mjs";
+
+test("stable launcher preflight accepts absent or identical tools without publishing anything", t => {
+  const home = mkdtempSync(join(tmpdir(), "brain launcher preflight "));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const runtimeRoot = join(home, "node_modules", "brain-installer");
+  const bin = join(home, ".brain", "bin");
+  const launcher = join(bin, "brain.mjs");
+  const bytes = readFileSync(new URL("../operations/stable-launcher.mjs", import.meta.url));
+  const check = () => checkStableRuntimeLauncher({ home, platform: "darwin", runtimeRoot });
+  check();
+  assert.equal(existsSync(join(home, ".brain")), false);
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  check();
+  assert.deepEqual(readdirSync(bin), []);
+  writeFileSync(launcher, bytes);
+  check();
+  linkSync(launcher, join(bin, "other"));
+  assert.throws(check, /occupied/);
+  rmSync(join(bin, "other"));
+  const changed = Buffer.from(bytes);
+  changed[0] ^= 1;
+  writeFileSync(launcher, changed);
+  assert.throws(check, /occupied/);
+  checkStableRuntimeLauncher({ home, platform: "darwin", runtimeRoot: home }); // Source checkout.
+  assert.deepEqual(readFileSync(launcher), changed);
+  assert.deepEqual(readdirSync(bin), ["brain.mjs"]);
+});
 
 test("an owned daily task and Claude migrate once, then follow the verified version and its rollback", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "brain stable launch "));

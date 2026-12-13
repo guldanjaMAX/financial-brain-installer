@@ -35,8 +35,39 @@ export function openUpdateProgress({ manifestPath, version, runtimeSha256, pinMa
     if (JSON.stringify(saved) !== JSON.stringify(record)) throw new Error('Update phase did not read back exactly');
     return true;
   };
+  // A retry takes a new slot under the lifecycle lock. A delayed writer from
+  // the previous attempt can publish only to its own slot.
+  const attempts = storage(root, 'setup-attempt');
+  const currentAttempt = () => {
+    const saved = attempts.read();
+    if (saved !== null && (Object.keys(saved).length !== 1 || !/^[a-f0-9]{32}$/u.test(saved.id))) {
+      throw new Error('Invalid Setup attempt');
+    }
+    return saved;
+  };
+  const outcome = id => storage(root, 'setup-outcome-' + id);
   return Object.freeze({
     has: read,
+    beginSetupAttempt() {
+      const previous = currentAttempt();
+      if (previous) attempts.clear(previous);
+      const id = randomBytes(16).toString('hex');
+      attempts.claim({ id });
+      return { finish(status, fingerprint) {
+        if (!['verified', 'attention'].includes(status)) throw new Error('Invalid Setup outcome');
+        if (pinManifest(pin.target).fingerprint !== fingerprint) throw new Error('Setup manifest changed after finish checks');
+        outcome(id).claim({ status, manifest_sha256: fingerprint });
+      } };
+    },
+    setupCompletion() {
+      const attempt = currentAttempt();
+      if (!attempt) return { completion: 'unverified', attempt: null };
+      const saved = outcome(attempt.id).read();
+      if (saved && (!['verified', 'attention'].includes(saved.status) || Object.keys(saved).length !== 2 ||
+          !/^[a-f0-9]{64}$/u.test(saved.manifest_sha256))) throw new Error('Invalid Setup outcome receipt');
+      const matches = saved && saved.manifest_sha256 === pinManifest(pin.target).fingerprint;
+      return { completion: matches ? saved.status : 'unverified', attempt: attempt.id };
+    },
     async mark(phase) {
       const { record, directory } = coordinates(phase);
       if (!read(phase)) {
