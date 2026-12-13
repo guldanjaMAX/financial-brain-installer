@@ -435,7 +435,11 @@ export async function runDriveIncremental({
       if (error.checkpointFailure || error.code === 'source_ingest_lock_lost' ||
           firstLoad && (error.reason === 'requestDeadline' || now() >= deadlineAt)) throw error;
       const permanent = drive.isPermanentFileFailure(error);
-      if (permanent && !firstLoad) pending(id, "removed_or_access_lost", file?.name);
+      if (permanent && !firstLoad) {
+        pending(id, "removed_or_access_lost", file?.name);
+        // Persist the KEEP review and retired restore together in the failure checkpoint.
+        delete state.drive_restore_pending[uid];
+      }
       // A failure in version calculation must not defeat the failure recorder.
       // Accepted-version fallback is marked when current metadata is unavailable.
       try { if (metadataRead) version = drive.driveVersion(file, folder); } catch { /* prior accepted version remains evidence */ }

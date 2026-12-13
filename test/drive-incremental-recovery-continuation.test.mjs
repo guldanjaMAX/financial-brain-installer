@@ -9,6 +9,10 @@ import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
 import { driveIncrementalStatus, runDriveIncremental } from '../operations/drive-incremental.mjs';
 import { syncDriveFirstLoad } from '../operations/drive-repair.mjs';
 
+import { createProductFixture } from '../worker/test/product-contract-fixture.mjs';
+import { backfillSourceFamilyIndex } from '../worker/src/lib/source-family-index.js';
+import { listSourceFamilies, searchKeyword } from '../worker/src/lib/store-d1.js';
+
 for (const [name, retryable] of [
   ['daily Drive continues with a file_unavailable recovery entry and 2 of 11 folders checked', false],
   ['daily Drive still fails with a retryable recovery entry and history remaining', true],
@@ -33,6 +37,7 @@ for (const [name, retryable] of [
     const processFile = t.mock.fn();
     let clock = Date.parse('2026-12-13T18:00:00Z');
     let fileAttempts = 0;
+    const windows = [];
     const drive = {
       FOLDER_MIME, isPermanentFileFailure,
       getFileMetadata(_token, fileId) {
@@ -41,8 +46,8 @@ for (const [name, retryable] of [
         throw new DriveError('file read failed', retryable ? 503 : 404);
       },
       changeScope: () => ({ inScope: true }),
-      listFolderPage: () => ({ files: [], nextToken: 'next-folder-page' }),
-      listChangePage: () => ({ changes: [], nextToken: 'next-feed-page', terminal: false }),
+      listFolderPage: (_token, { pageToken }) => ({ files: [], nextToken: pageToken ? 'later-folder-page' : 'next-folder-page' }),
+      listChangePage: (_token, cursor) => ({ changes: [], nextToken: cursor === 'old' ? 'next-feed-page' : 'later-feed-page', terminal: false }),
     };
     const daily = await runDailyRefresh({
       plan: { ready: true, enabled: true, identity: { id: 'test-drive' }, manifest_path: manifest,
@@ -57,7 +62,8 @@ for (const [name, retryable] of [
           const result = await runDriveIncremental({ drive, state, save, sourceName: 'drive', policy,
             limits: { maxPages: 1 }, now: () => clock, deadlineAt: lease.deadlineAt,
             firstLoadInventory: () => new Set(), processFile });
-          clock = lease.deadlineAt;
+          windows.push(result);
+          if (windows.length === 2 || retryable) clock = lease.deadlineAt;
           return result;
         } },
       }),
@@ -65,9 +71,11 @@ for (const [name, retryable] of [
     const [receipt] = daily.sources;
     const status = driveIncrementalStatus(state);
     assert.deepEqual(status.first_load, { complete: 2, total: 11, checked: 2 });
-    assert.equal(state.sync_token, 'next-feed-page');
+    assert.equal(windows[0].more_history, !retryable);
+    assert.equal(windows.length, retryable ? 1 : 2);
+    assert.equal(state.sync_token, retryable ? 'next-feed-page' : 'later-feed-page');
     assert.equal(fileAttempts, 1);
-    assert.equal(status.recovery_pending, 1);
+    assert.equal(status.recovery_pending, retryable ? 1 : 0);
     assert.equal(state.drive_pending_removals[uid].reason, 'removed_or_access_lost');
     assert.equal(state.drive_failures[uid].code, code);
     assert.equal(state.drive_failures[uid].retryable, retryable);
@@ -83,3 +91,84 @@ for (const [name, retryable] of [
     if (!retryable) assert.equal(receipt.retry_policy, 'next_scheduled_daily_run');
   });
 }
+
+test('a permanently missing restore hands its searchable copy to the seven-day KEEP review', async t => {
+  const db = await createProductFixture();
+  t.after(() => db.close());
+  let clock = Date.parse('2026-12-01T12:00:00Z');
+  const id = 'held-file', uid = 'drive:' + id;
+  db.raw(`INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash,text_reliable)
+    VALUES (?,'drive',?,'Synthetic record',?,?,1)`, uid, id, clock, 'a'.repeat(64));
+  db.raw(`INSERT INTO chunks(chunk_uid,doc_uid,chunk_ix,text,source)
+    VALUES (?,?,0,'Retained correspondence','drive')`, uid + ':0', uid);
+  assert.equal((await backfillSourceFamilyIndex(db.env)).complete, true);
+  const searchable = async () => (await searchKeyword(db.env, 'correspondence', { limit: 2 })).map(hit => hit.doc_uid);
+  assert.deepEqual(await searchable(), [uid]);
+  let checkpoint = { sync_token: 'before', drive_restore_pending: { [uid]: { id, reason: 'current_database_unconfirmed' } } };
+  const reads = [], pages = [];
+  const drive = {
+    isPermanentFileFailure,
+    getFileMetadata(_token, fileId) {
+      reads.push(fileId);
+      throw new DriveError('File not found', 404);
+    },
+    listChangePage(_token, token) {
+      pages.push(token);
+      return { changes: [], nextToken: token === 'before' ? 'next-page' : 'caught-up', terminal: token !== 'before' };
+    },
+  };
+  const window = async () => {
+    const state = structuredClone(checkpoint);
+    return runDriveIncremental({ drive, state, sourceName: 'drive', policy: {}, now: () => clock,
+      save: () => { checkpoint = structuredClone(state); }, limits: { maxPages: 1 },
+      readStoredFamilies: async uids => new Set((await listSourceFamilies(db.env, { source: 'drive', uids })).families),
+      processFile: () => assert.fail('a missing file must never replace the existing copy'),
+    });
+  };
+  const first = await window();
+  assert.deepEqual(reads, [id]);
+  assert.deepEqual(pages, ['before']);
+  assert.equal(first.more_history, true);
+  assert.equal(first.pending_removals, 1);
+  const review = checkpoint.drive_pending_removals[uid];
+  assert.equal(review.reason, 'removed_or_access_lost');
+  assert.equal(review.id, id);
+  assert.equal(review.resolution, undefined);
+  assert.equal(Object.hasOwn(checkpoint.drive_restore_pending, uid), false);
+  assert.equal(review.stored_verified, true);
+  assert.equal(first.complete, false);
+  const second = await window();
+  assert.equal(second.feed_caught_up, true);
+  assert.deepEqual(pages, ['before', 'next-page']);
+  assert.deepEqual(await searchable(), [uid]);
+  clock += 7 * 86400_000;
+  const settled = await window();
+  assert.equal(settled.retained_removals, 1);
+  assert.equal(settled.pending_removals, 0);
+  assert.equal(checkpoint.drive_pending_removals[uid].resolution, 'keep');
+  assert.equal(Date.parse(checkpoint.drive_pending_removals[uid].first_observed_at), Date.parse(review.observed_at));
+  assert.deepEqual(await searchable(), [uid]);
+  assert.deepEqual(reads, [id]);
+});
+
+test('a first-load miss keeps the restore when it has no removal review', async () => {
+  const state = { drive_restore_pending: { 'drive:held': { id: 'held', reason: 'current_database_unconfirmed' } } };
+  const reads = [];
+  const result = await runDriveIncremental({
+    state, save() {}, sourceName: 'drive', policy: { rootFolderIds: ['root-folder'] },
+    now: () => Date.parse('2026-12-01T12:00:00Z'), firstLoadInventory: () => new Set(),
+    drive: { FOLDER_MIME, isPermanentFileFailure, startPageToken: () => 'first',
+      changeScope: () => ({ inScope: true }), listFolderPage: () => ({ files: [{ id: 'held' }], nextToken: null }),
+      getFileMetadata(_token, id) {
+        reads.push(id);
+        if (id === 'held') throw new DriveError('File not found', 404);
+        return { id, mimeType: FOLDER_MIME };
+      },
+    },
+  });
+  assert.deepEqual(reads, ['root-folder', 'held']);
+  assert.equal(result.seeded, true);
+  assert.equal(state.drive_failures['drive:held'].retryable, false);
+  assert.deepEqual(state.drive_pending_removals, {});
+  assert.equal(state.drive_restore_pending['drive:held'].id, 'held');
+});
