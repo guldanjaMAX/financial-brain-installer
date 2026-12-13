@@ -70,7 +70,10 @@ function failureFields(record, options) {
   }
   if (typeof record.detail !== "string" || !record.detail || record.detail.length > 200 ||
       /[\u0000-\u001f\u007f]/u.test(record.detail)) throw new Error("invalid daily source failure detail");
-  return { ...fields, detail: record.detail };
+  // Bind progress to one local sync attempt. Legacy observations lack this proof.
+  const runId = ["GMAIL_CONTINUATION", "SOURCE_PROGRESS_STALLED"].includes(record.issue_code) && typeof record.gmail_run_id === "string" &&
+    /^sync_[a-f0-9]{32}$/u.test(record.gmail_run_id) ? record.gmail_run_id : null;
+  return { ...fields, detail: record.detail, ...(runId ? { gmail_run_id: runId } : {}) };
 }
 
 export function dailyLogPaths(identity, { home = homedir() } = {}) {

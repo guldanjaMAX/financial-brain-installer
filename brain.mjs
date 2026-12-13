@@ -10995,13 +10995,29 @@ function recordGmailRetry(state, plan, sourceName) {
   state.gmail_retry[plan.stateKey] = true;
 }
 
-function gmailWindowPosition(state) {
+function gmailProviderPosition(state) {
   const recovery = state.gmail_recovery;
+  return [state.history_id, state.gmail_history_continuation,
+    recovery?.stage, recovery?.page_token, recovery?.page_cursor, recovery?.pages_completed, recovery?.complete];
+}
+
+// Snapshot values before ingestion mutates the resume state in place.
+export function trackGmailWindowProgress(state) {
+  const settled = window => (window?.ids?.length ?? 0) - (window?.remaining_ids?.length ?? 0);
+  const verified = state => Object.keys(state.gmail_progress_recheck?.verified || {}).length;
+  const providerBefore = JSON.stringify(gmailProviderPosition(state));
+  const settledBefore = settled(state.gmail_batch_window);
+  const verifiedBefore = verified(state);
+  return (after, { cursorCommitted, proofAdvanced }) =>
+    settled(after.gmail_batch_window) > settledBefore ||
+    (cursorCommitted && JSON.stringify(gmailProviderPosition(after)) !== providerBefore) ||
+    (proofAdvanced && verified(after) > verifiedBefore);
+}
+
+function gmailWindowPosition(state) {
   const window = state.gmail_batch_window;
-  return JSON.stringify([state.history_id, state.gmail_history_continuation,
-    recovery?.stage, recovery?.page_token, recovery?.page_cursor, recovery?.pages_completed, recovery?.complete,
-    window?.remaining_ids?.length, window?.inventory?.next, state.gmail_progress_recheck?.after,
-    Object.keys(state.gmail_retry_review || {}).length]);
+  return JSON.stringify([...gmailProviderPosition(state), window?.remaining_ids?.length, window?.inventory?.next,
+    state.gmail_progress_recheck?.after, Object.keys(state.gmail_retry_review || {}).length]);
 }
 
 function gmailHasUnconfirmedWrite(state, key) {
@@ -19113,6 +19129,7 @@ export function describeLoadResult(result) {
         gmail_unreadable_count: result.gmail_unreadable_count || 0,
         ...gmailSetAsideFields(normalizeGmailSetAside(result.gmail_set_aside_reasons)),
         gmail_run_id: result.gmail_run_id,
+        ...(result.gmail_budget_state ? { gmail_budget_state: result.gmail_budget_state } : {}),
         gmail_progress_deferred: result.gmail_progress_deferred === true,
         gmail_window_stalled: result.gmail_window_stalled === true,
         ...(result.gmail_quota_paused === true ? { gmail_quota_paused: true } : {}),
@@ -19379,6 +19396,9 @@ export async function cmdLoad(manifestPath, options = {}) {
       if (legResults.some(result => result[key])) entry[key] = legResults.find(result => result[key])[key];
     }
     if (entry.manifestKey === "gmail" && legResults.length) {
+      if (legResults.length === 1 && !legFailures.length && legResults[0].gmail_budget_state) {
+        entry.gmail_budget_state = legResults[0].gmail_budget_state;
+      }
       entry.gmail_unreadable_count = legResults[0].gmail_unreadable_count;
       Object.assign(entry, gmailSetAsideFields(normalizeGmailSetAside(legResults[0].gmail_set_aside_reasons)));
     }
@@ -19882,6 +19902,7 @@ const cmdIngestRemoteRun = async (
   }
 
   const gmailPositionBefore = which === "gmail" ? gmailWindowPosition(savedState) : null;
+  const gmailAdvanced = which === "gmail" ? trackGmailWindowProgress(savedState) : null;
   const gmailRetriesAtStart = new Set(which === "gmail" ? gmailRetryMessageIds(savedState, sourceName) : []);
   // Capture only enough in-memory state to prove the post-failure file kept
   // the prior Gmail cursor. The cursor itself never crosses the process
@@ -22507,10 +22528,11 @@ const cmdIngestRemoteRun = async (
   const gmailUnreadableCount = which === "gmail" ? Object.keys(state.gmail_unreadable || {}).length : 0;
   const gmailSetAside = which === "gmail" ? gmailSetAsideSummary(state) : null;
   const gmailReviewCount = which === "gmail" ? Object.keys(state.gmail_retry_review || {}).length : 0;
-  const hasRemoteGap = sourceReceiptHasRemoteGap({
+  const itemGap = sourceReceiptHasRemoteGap({
     source: which, tally, totalRefused, coverageGaps, driveReviewRequired, retryableSkips: retryableOcrSkips,
     durableRetries: gmailRetryBacklog,
-  }) || gmailMoreHistory || gmailReviewCount > 0 || !gmailProgressChecked;
+  });
+  const hasRemoteGap = itemGap || gmailMoreHistory || gmailReviewCount > 0 || !gmailProgressChecked;
   const gmailStalled = which === "gmail" && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
     JSON.stringify([...gmailRetriesAtStart]) === JSON.stringify(gmailRetryMessageIds(state, sourceName));
   const gmailHealthyContinuation = which === "gmail" && gmailProviderMore && cursorCanAdvance && !gmailStalled &&
@@ -22683,6 +22705,13 @@ const cmdIngestRemoteRun = async (
         "      Progress was saved. The cursor advances only when every message had trustworthy policy evidence.",
     );
   }
+  // Report bounded work separately from the Worker receipt's coverage decisions.
+  let gmailBudgetState;
+  if (which === "gmail" && gmailMoreHistory && !itemGap && !gmailReviewCount && !gmailOwnerPending &&
+      !gmailLabelGaps && !gmailMeasuredFailure && !gmailOperationalFailure && !gmailQuotaPaused && scannerProgressCanCommit) {
+    gmailBudgetState = gmailAdvanced(state, { cursorCommitted: !!pendingCursor && cursorCanAdvance,
+      proofAdvanced: gmailProofAdvanced }) ? "progress" : "pending";
+  }
   // Returned for the same reason the local walker returns its tally: a sweep
   // that ran this leg can then report real counts rather than "unknown".
   return {
@@ -22698,6 +22727,7 @@ const cmdIngestRemoteRun = async (
       gmail_review_count: gmailReviewCount,
       gmail_progress_deferred: gmailOnlyProofDeferred,
       gmail_unreadable_count: gmailUnreadableCount,
+      ...(gmailBudgetState ? { gmail_budget_state: gmailBudgetState } : {}),
       gmail_run_id: runId,
       ...(gmailProofCause ? { cause: gmailProofCause } : {}),
       gmail_window_stalled: gmailStalled,
@@ -32154,6 +32184,24 @@ export async function refreshDailyBankFeed(manifestPath, options = {}) {
   return refresh({base,adminKey,request:options.request ?? http,...(options.now ? {now:options.now} : {})});
 }
 
+// Reconcile the two reports for display only. Never borrow a previous
+// daily window's progress to excuse a different Worker run or refresh error.
+function gmailDailyCheckpointIssue(row, schedule, asOf) {
+  const run = row?.receipt?.latest_run;
+  if (row?.kind !== "gmail" || !run?.run_id || run.metrics_version !== 1 || run.docs_failed !== 0 ||
+      run.walk_complete !== false || run.provider_check_complete !== false || run.unread_inputs?.count) return null;
+  const finish = Date.parse(run.finished_at);
+  const start = Date.parse(run.started_at);
+  if (!(Date.parse(schedule.last_run_at) <= start && start <= finish && finish <= asOf && asOf - finish <= 86400000)) return null;
+  const boundedError = row.receipt.status === "error" && run.outcome === "failed" && row.freshness?.state === "broken" &&
+    row.freshness.reason_code === "INGEST_FAILED" && row.freshness.repair_action !== "reconnect_google";
+  const boundedReady = row.receipt.status === "ready" && !row.freshness?.repair_action &&
+    ["ok", "stale", "review", "never_synced"].includes(row.freshness?.state) && ["partial", "empty", "refused"].includes(run.outcome);
+  if (!boundedError && !boundedReady) return null;
+  return schedule.source_issues?.find(issue => issue.source === row.name && issue.gmail_run_id === run.run_id &&
+    ["GMAIL_CONTINUATION", "SOURCE_PROGRESS_STALLED"].includes(issue.issue_code))?.issue_code;
+}
+
 export function dailyFreshnessRows(plan, inventory, schedule = null) {
   const inventoryRows = new Map((inventory?.sources || []).map((row) => [row.name, row]));
   return plan.sources.map((source) => {
@@ -32232,7 +32280,15 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
       : ownerSourceStatus({ kind: source.key, state: "unavailable" }, { now: asOf, scheduled: false }));
     let ownerStatus = ownerStatuses.find(row => row.tier === "needs_you") ||
       ownerStatuses.find(row => row.tier === "catching_up") || ownerStatuses[0];
-    if (source.class === "connect-required") {
+    const checkpointIssue = source.key === "gmail" && source.class === "machine-pull" && dailyOwnedAndRunnable && names.length === 1
+      ? gmailDailyCheckpointIssue(receiptRows[0], schedule, asOf) : null;
+    const progressAt = checkpointIssue === "GMAIL_CONTINUATION" ? latestRuns[0].finished_at : null;
+    const stalled = checkpointIssue === "SOURCE_PROGRESS_STALLED";
+    if (stalled || progressAt) {
+      ownerStatus = ownerSourceStatus({ kind: "gmail", reason_code: stalled ? "source_progress_stalled" : "gmail_continuation_budget",
+        gmail_run_id: latestRuns[0].run_id, ...gmailSetAsideFields(gmailSetAside),
+        docs_refused: latestRuns[0].docs_refused }, { now: asOf, scheduled: true });
+    } else if (source.class === "connect-required") {
       ownerStatus = { tier: null, label: "Skipped", sentence: `${source.key} was skipped because it is not connected on this machine.` };
     } else if (source.class === "held" && source.hold_reason) {
       ownerStatus = { tier: "needs_you", label: "Needs you", sentence: `${source.key}: ${source.hold_reason}` };
@@ -32243,8 +32299,9 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
         : ownerStatus?.tier === "catching_up"
           ? { ...ownerStatus, sentence: "This source is catching up across its connections; their combined caught-up-through date has not been recorded. It will continue on its scheduled runs and finish on its own." }
           : { ...ownerStatus, sentence: "This source is up to date across its connections; Sources has the details about any set-aside items." },
-      current_state: currentState,
-      last_run_outcome: lastRunOutcome,
+      current_state: stalled ? "broken" : progressAt ? "catching_up" : currentState,
+      last_run_outcome: progressAt ? "partial" : lastRunOutcome,
+      ...(progressAt ? { last_progress_at: progressAt, receipt_run_outcome: lastRunOutcome } : {}),
       docs_refused: measuredCount("docs_refused"),
       docs_withheld: measuredCount("docs_withheld"),
       ...(withheldAggregate ? { withheld_reasons: withheldAggregate.reasons } : {}),

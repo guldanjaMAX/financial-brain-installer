@@ -21,7 +21,10 @@ export function sourceProgress(previous, evidence, now) {
   if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('invalid source progress clock');
   const prior = validSourceProgress(previous) ? previous : null;
   const revision = typeof evidence.checkpoint_revision === 'string' && /^sha256:[a-f0-9]{64}$/.test(evidence.checkpoint_revision) ? evidence.checkpoint_revision : null;
-  const advanced = evidence.advanced === true || revision !== null && prior?.checkpoint_revision != null && revision !== prior.checkpoint_revision;
+  // A Gmail checkpoint also tracks audit bookkeeping. When the producer
+  // measured settled work, only that measurement may reset the stall count.
+  const advanced = typeof evidence.work_advanced === 'boolean' ? evidence.work_advanced && revision !== null
+    : evidence.advanced === true || revision !== null && prior?.checkpoint_revision != null && revision !== prior.checkpoint_revision;
   const current = evidence.provider_check_complete === true && evidence.unfinished !== true;
   let count = current || advanced ? 0 : Math.min(SOURCE_STALL_LIMIT, (prior?.no_progress_count ?? 0) + 1);
   let reason = current ? 'current' : advanced ? 'progress' : revision === null ? 'checkpoint_unavailable' : 'retry';

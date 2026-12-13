@@ -541,6 +541,8 @@ export async function runDailyRefresh({
       }
       const checkpointBefore = await readCheckpoint(source);
       let runResult;
+      let gmailProgressSeen = false;
+      let gmailBudgetOnly = true;
       const recordSourceReceipt = async receipt => {
         // Cloud ownership has its own durable policy; laptop deferral is not an attempt.
         if (runResult?.refresh_owner_deferred === true) return writeReceipt(receipt);
@@ -549,12 +551,14 @@ export async function runDailyRefresh({
         const selected = runResult?.entries?.find(entry => entry.key === source.run_key || entry.manifestKey === source.key);
         // A bound local root hold is known missing coverage, not a stalled
         // provider cursor. Keep its healthy sibling legs runnable on replays.
+        const gmailBudget = receipt.reason_code === "gmail_continuation_budget" && gmailBudgetOnly;
         const hold = receipt.status === "waiting_for_owner" || runResult?.review_required ? "deletion_review"
           : runResult?.gmail_quota_paused || receipt.issue_code === "RATE_LIMITED" ? "provider_cooldown"
           : ["AUTH_EXPIRED", "REMOTE_PERMISSION_DENIED"].includes(receipt.issue_code) ? "authorization"
-          : (selected?.gmail_unreadable_count || receipt.gmail_unreadable_count || runResult?.gmail_review_count) > 0 ||
+          : (!gmailBudget && (selected?.gmail_unreadable_count || receipt.gmail_unreadable_count || runResult?.gmail_review_count) > 0) ||
             (selected?.key === 'chosen_folders' && selected.chosen_holds > 0) ? "unreadable" : null;
         const progress = sourceProgress(priorProgress, { ...checkpointAfter,
+          ...(gmailBudget ? { work_advanced: gmailProgressSeen } : {}),
           advanced:receipt.budget_continuation != null || (beforeCheckpoint?.checkpoint_revision != null &&
             checkpointAfter?.checkpoint_revision != null && beforeCheckpoint.checkpoint_revision !== checkpointAfter.checkpoint_revision),
           provider_check_complete:receipt.check_verified === true, unfinished:receipt.more_history === true,
@@ -563,7 +567,11 @@ export async function runDailyRefresh({
         lock.assertOwned(); await progressStore.write(progressLedger, { assertOwned:lock.assertOwned }); lock.assertOwned();
         const stalled = progress.next_retry_at !== null && ["stalled","checkpoint_unavailable"].includes(progress.reason_code);
         const deferStall = stalled && (!scheduledInvocation || receipt.status !== "failed");
-        const updated = Object.freeze({ ...receipt, progress, ...(deferStall ? {
+        const observedGmail = gmailBudget && (progress.reason_code === "progress" || deferStall) &&
+          !receipt.issue_code && !receipt.cause && !runResult.failed && !runResult.unavailable &&
+          !runResult.review_required && !runResult.gmail_review_count && /^sync_[a-f0-9]{32}$/u.test(selected?.gmail_run_id);
+        const updated = Object.freeze({ ...receipt, progress,
+          ...(observedGmail ? { gmail_run_id: selected.gmail_run_id } : {}), ...(deferStall ? {
           status:"deferred", reason_code:"source_progress_" + progress.reason_code, reason:SOURCE_PROGRESS_ACTION } : {}) });
         const index = sourceResults.indexOf(receipt);
         if (index >= 0) sourceResults[index] = updated;
@@ -599,6 +607,8 @@ export async function runDailyRefresh({
             previousCheckpoint.checkpoint_revision === nextCheckpoint?.checkpoint_revision;
           windowCheckpoint = nextCheckpoint;
           if (isGmail) {
+            gmailBudgetOnly &&= ["progress", "pending"].includes(selected?.gmail_budget_state);
+            gmailProgressSeen ||= selected?.gmail_budget_state === "progress";
             gmailCause = closedDailySourceCause(selected?.cause);
             gmailUnreadable = selected?.gmail_unreadable_count ?? gmailUnreadable;
             const measured = selected ?? runResult;
@@ -638,6 +648,7 @@ export async function runDailyRefresh({
           const continuationReason = cause ? dailySourceAttention({ source: source.source_names?.[0] || source.key, issue_code: cause.issue_code, cause }) : gmailCause ? "Gmail could not check saved messages. Ask your installer to check it." :
             isGmail && runResult.gmail_quota_paused ? GMAIL_QUOTA_PAUSE :
             isGmail && runResult.gmail_window_stalled ? "Gmail could not finish this window and will retry from its saved checkpoint." :
+            isGmail && !(gmailBudgetOnly && gmailProgressSeen) ? "Gmail has more mail to check. The next scheduled run will retry." :
             `Bounded ${isDrive ? "Drive" : "Gmail"} progress was saved; the next scheduled daily run resumes its checkpoint.`;
           const receipt = Object.freeze({ schema_version: 1, kind: "daily_refresh_source",
             identity: plan.identity.id, source: source.source_names?.[0] || source.key,
@@ -905,7 +916,9 @@ export async function runDailyRefresh({
           ["removal_review", "source_continuation_budget"].includes(entry.reason_code) || ["complete", "held"].includes(entry.status)) continue;
       const issue = {
         source: safeDiagnosticText(entry.source, 128),
-        issue_code: entry.issue_code || (entry.reason_code === "gmail_continuation_budget" ? "GMAIL_CONTINUATION"
+        ...(entry.gmail_run_id ? { gmail_run_id: entry.gmail_run_id } : {}),
+        issue_code: entry.issue_code || ((entry.source === "gmail" || entry.gmail_run_id) && ["source_progress_stalled", "source_progress_checkpoint_unavailable"].includes(entry.reason_code)
+          ? "SOURCE_PROGRESS_STALLED" : entry.reason_code === "gmail_continuation_budget" ? "GMAIL_CONTINUATION"
           : ["bank_sync_needs_attention", "bank_slot_unverified"].includes(entry.reason_code) ? "BANK_SYNC_NEEDS_ATTENTION" : {
           deferred: "DAILY_SOURCE_DEFERRED", partial: "DAILY_SOURCE_PARTIAL",
           skipped: "DAILY_SOURCE_UNAVAILABLE", unavailable: "DAILY_SOURCE_UNAVAILABLE",

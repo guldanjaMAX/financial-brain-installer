@@ -93,6 +93,15 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
       ["SAFETY_REVIEW_REQUIRED", "removal_review", "drive_owner_review"].includes(code)) {
     return needs("Review the saved connection request with your installer.");
   }
+  if (source.kind === "gmail" && ["source_progress_stalled", "source_progress_checkpoint_unavailable"].includes(code)) {
+    return needs("Ask your installer to check the saved Gmail checkpoint.");
+  }
+  if (source.kind === "gmail" && scheduled && code === "gmail_continuation_budget" && source.gmail_run_id) {
+    const refused = positive(source.docs_refused);
+    return make("catching_up", "Gmail saved progress. Some mail is still missing. The next scheduled update will continue." +
+      (refused ? ` This run recorded ${refused} refused ${refused === 1 ? "item" : "items"}.` : "") +
+      (aside.text ? ` ${aside.text}.` : ""));
+  }
   if (source.kind === "drive" && source.drive_partial_failed_count > 0 && !aside.fileCount) {
     const n = source.drive_partial_failed_count;
     return needs(`saved some files; ${n} ${n === 1 ? "file still needs" : "files still need"} attention. Ask your installer to retry those files.`);
