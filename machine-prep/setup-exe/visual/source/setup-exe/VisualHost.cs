@@ -605,6 +605,24 @@ public sealed class VisualHost : Form
                     var preworkResult = await prework.ActAsync(message);
                     if (preworkResult != null) Send(preworkResult);
                     break;
+                case "finish-open-local-claude":
+                    ControlJson.Fields(message, "type", "operation");
+                    string localOperation = message["operation"] as string;
+                    if (!CanUseFinishedAddress(localOperation)) return;
+#if SETUP_TEST
+                    if (TestSetup.Active != null) return;
+#endif
+                    // The kit creates this current-user Start menu shortcut with its own working directory.
+                    string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+                    if (String.IsNullOrEmpty(programs)) return;
+                    string shortcut = Path.Combine(programs, "Financial Brain", "Financial Brain - open in Claude.lnk");
+                    if (!File.Exists(shortcut)) return;
+                    try {
+                        using (Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true })) { }
+                    } catch (System.ComponentModel.Win32Exception) { return; }
+                    catch (InvalidOperationException) { return; }
+                    Send(new { type = "finish-local-claude-opened", operation = localOperation });
+                    break;
                 case "setup-open-folder":
                     ControlJson.Fields(message, "type");
                     string ownerFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Financial Brain");

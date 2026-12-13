@@ -43,6 +43,8 @@ if ($LASTEXITCODE -ne 0) { throw 'PASSKEY_BACK_SUITE_FAILED' }
 # Finished Google/Claude paths use inert product/browser adapters and scratch HOME.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/finish-claude-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-later-connect-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'LATER_CONNECT_NATIVE_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/finish-local-claude-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-local-claude-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'LOCAL_CLAUDE_NATIVE_SUITE_FAILED' }
 $source=if(Test-Path (Join-Path $Root 'source\setup-exe')){Join-Path $Root 'source\setup-exe'}else{Join-Path $Root 'machine-prep\setup-exe'}
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/open-brain-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-open-brain-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'OPEN_BRAIN_SUITE_FAILED' }

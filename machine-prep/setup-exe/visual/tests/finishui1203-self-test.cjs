@@ -32,7 +32,7 @@ const row = (page, key) => {
 test('all available checks done: approved sections, green checks and Claude primary', () => {
   const page = html(ready());
   for (const text of ["You're ready. Your Brain is set up and tested.", 'Set up and tested',
-    'How to use it in Claude', 'What to expect', 'Start using your Brain in Claude']) assert.ok(page.includes(app.escape(text)), text);
+    'How to use it in Claude', 'What to expect', 'Open local Claude Code']) assert.ok(page.includes(app.escape(text)), text);
   for (const key of ['brain', 'google', 'files', 'claude', 'answer']) {
     assert.match(row(page, key), /finish-item complete/);
     assert.match(row(page, key), /class="finish-check" aria-hidden="true"><svg/);
@@ -190,10 +190,14 @@ test('Start opens the practical first-question guide without opening the web app
   const state = ready();
   const starting = forms.reduce(state, forms.actionMessage(state, 'finish-start'));
   assert.equal(starting.finishUse, true, 'real start guide decision reached');
-  assert.equal(starting.outbox, null);
+  assert.deepEqual(starting.outbox, {type:'finish-open-local-claude', operation});
   assert.match(html(starting), /id="finish-use-title"/);
-  assert.match(html(starting), /Code tab/);
-  assert.match(html(starting), /Financial Brain folder/);
+  const local = 'Open Claude Code for desktop and choose Local with your Financial Brain folder.';
+  assert.ok(html(state).includes(local));
+  assert.equal(html(starting).split(local).length - 1, 2);
+  const opened = forms.reduce(starting, {type:'finish-local-claude-opened', operation});
+  assert.equal(html(opened).split(local).length - 1, 1);
+  assert.match(html(opened), /Paste the first question below and send it/);
   assert.match(html(starting), /data-action="setup-open-folder"/);
   assert.equal(forms.actionMessage(forms.initial(), 'finish-start'), null);
 });
@@ -241,7 +245,7 @@ test('page receiver redraws and focuses the start guide after the primary action
   p.click('finish-start');
   assert.match(p.get('screen').innerHTML, /id="finish-use-title"/);
   assert.equal(p.focused.at(-1), 'finish-use-title', 'keyboard focus reaches the actual start guide');
-  assert.deepEqual(p.sent.map(m => m.type), ['ui-ready','finish-live-check'], 'guide sends no additional host operation');
+  assert.deepEqual(p.sent.map(m => m.type), ['ui-ready','finish-live-check','finish-open-local-claude'], 'one local launch per click');
 });
 
 module.exports = { ready, finish, boot };

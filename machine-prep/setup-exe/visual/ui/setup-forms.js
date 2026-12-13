@@ -891,12 +891,17 @@
             state.operation?.view !== 'claude' || state.operation.operation !== message.operation || state.claudeActionSent ||
             state.claudeAttempt?.actionId !== message.actionId || claudeAction(state) !== message.action) return state;
         return { ...state, claudeActionSent: true, outbox: message };
+      case 'finish-local-claude-opened':
+        if (!fields(message, {type:oneOf('finish-local-claude-opened'), operation:id}) ||
+            !state.finishUse || !finishIdle(state) || state.proof.operation !== message.operation) return state;
+        return {...state, finishLocalOpened: message.operation};
       case 'finish-start':
+        if (!fields(message, {type:oneOf('finish-start')}) || !finishIdle(state)) return state;
+        return {...state, finishUse:true, finishLocalOpened:null,
+          outbox:{type:'finish-open-local-claude', operation:state.proof.operation}};
       case 'finish-onboarding':
-        // Local guidance only. Opening an app or checking a service remains host-owned.
-        if (!fields(message, { type: oneOf('finish-start', 'finish-onboarding') }) ||
-            !finishIdle(state)) return state;
-        return { ...state, [message.type === 'finish-start' ? 'finishUse' : 'finishOnboarding']: true };
+        if (!fields(message, {type:oneOf('finish-onboarding')}) || !finishIdle(state)) return state;
+        return {...state, finishOnboarding:true};
       case 'finish-open-bank':
         if (!fields(message, { type: oneOf('finish-open-bank'), operation: id }) || state.view !== 'finish' || state.pending ||
             state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bank || state.remote || state.quickbooks) return state;
@@ -1553,9 +1558,10 @@
       `<div class="finish-question"><span>${escape(question)}</span>` +
       button('Copy', `finish-copy-question-${index}`, 'quiet', 'button').replace('<button ',
         `<button aria-label="${escape('Copy question: ' + question)}" `) + '</div>').join('') + '</div>';
+    const localGuide = 'Open Claude Code for desktop and choose Local with your Financial Brain folder.';
     const start = state.finishUse ? '<section class="finish-use" aria-labelledby="finish-use-title">' +
       '<h2 id="finish-use-title" tabindex="-1">Ask your first question in Claude</h2>' +
-      '<p>Open the Claude app on this PC. Choose the Code tab, then your Financial Brain folder. Paste the first question below and send it.</p>' +
+      '<p>' + (state.finishLocalOpened === proof.operation ? '' : localGuide + ' ') + 'Paste the first question below and send it.</p>' +
       button('Open your Financial Brain folder', 'setup-open-folder', 'secondary') + '</section>' : '';
     const onboarding = state.finishOnboarding ? '<section class="finish-use" aria-labelledby="finish-onboarding-title">' +
       '<h2 id="finish-onboarding-title" tabindex="-1">Welcome video + onboarding interview</h2>' +
@@ -1563,7 +1569,7 @@
       `<div class="finish-link-box"><input aria-label="Onboarding address" readonly value="${onboardingUrl}">` +
       button('Copy', 'finish-copy-onboarding', 'quiet') + '</div></section>' : '';
     return (state.finishedConnection?.returning ? text('Passkey setup is pausing safely.', 'detail') : '') +
-      '<div class="finish-actions">' + button('Start using your Brain in Claude', 'finish-start', 'primary', 'button', busy) + '</div>' +
+      '<div class="finish-actions">' + button('Open local Claude Code', 'finish-start', 'primary', 'button', busy) + '</div>' +
       start + onboarding + '<div class="finish-grid">' +
       '<section class="finish-panel" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">Set up and tested</h2>' +
       '<ul class="finish-checklist">' + rows + '</ul>' +
@@ -1575,9 +1581,9 @@
       (google ? text('Your selected Google email, calendar and files are loading in the background.', 'detail') : '') + '</section>' +
       '<div class="finish-guidance"><section class="finish-panel" aria-labelledby="finish-how-title">' +
       '<h2 id="finish-how-title">How to use it in Claude</h2>' +
-      '<div class="finish-claude-picture" role="img" aria-label="In the Claude app, choose Code and open your Financial Brain folder">' +
-      '<span>Claude app</span><strong>Code</strong><span>Financial Brain folder</span></div>' +
-      '<ol class="finish-how"><li>Open Claude. On this PC, use the Claude app’s Code tab in your Financial Brain folder. On phone/web, use any chat with the Financial Brain connector on.</li>' +
+      '<div class="finish-claude-picture" role="img" aria-label="Claude Code for desktop, Local, Financial Brain folder">' +
+      '<span>Claude Code for desktop</span><strong>Local</strong><span>Financial Brain folder</span></div>' +
+      '<ol class="finish-how"><li>' + localGuide + ' On phone/web, use any chat with the Financial Brain connector on.</li>' +
       '<li>Ask in plain English. Start with one of these questions.</li><li>Read the answer and its sources. It says what is missing when records are incomplete.</li></ol>' + examples + '</section>' +
       '<section class="finish-panel" aria-labelledby="finish-expect-title"><h2 id="finish-expect-title">What to expect</h2>' +
       '<ul class="finish-expect"><li>It keeps filling in over the next 1–2 weeks as connected email history, files and bank history load in the background.</li>' +

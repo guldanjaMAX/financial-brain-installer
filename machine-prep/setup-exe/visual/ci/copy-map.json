@@ -771,6 +771,10 @@
       "destination": "machine-prep/setup-exe/visual/tests/finish-claude-self-test.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/finish-local-claude-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/finish-local-claude-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/fixtures/control-lost-host.cs",
       "destination": "machine-prep/setup-exe/visual/tests/fixtures/control-lost-host.cs"
     },

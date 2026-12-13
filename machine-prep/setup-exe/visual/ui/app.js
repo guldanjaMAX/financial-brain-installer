@@ -188,7 +188,7 @@
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'finish-live-status', 'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'daily-repair-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
+    'finish-local-claude-opened', 'finish-live-status', 'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'daily-repair-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
     'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress', 'setup-update-progress']);
 
   function flowValid(flow, catalogue) {
@@ -325,7 +325,7 @@
           ['source-status', 'background', 'await-answer', 'finish'].includes(key)) ||
         (state.pending?.key === 'folder.select' && previous.selectedFolder !== state.selectedFolder) ||
         // 18s: the optional Claude connector and QuickBooks steps are sub-pages of the finish.
-        previous.bank !== state.bank || previous.remote !== state.remote || previous.remoteDone !== state.remoteDone || previous.quickbooks !== state.quickbooks || previous.finishUse !== state.finishUse || previous.finishOnboarding !== state.finishOnboarding);
+        previous.bank !== state.bank || previous.remote !== state.remote || previous.remoteDone !== state.remoteDone || previous.quickbooks !== state.quickbooks || previous.finishUse !== state.finishUse || previous.finishLocalOpened !== state.finishLocalOpened || previous.finishOnboarding !== state.finishOnboarding);
       const subpage = value => value.bank ? 'bank-' + value.bank.stage : value.remote ? 'remote' : value.quickbooks ? 'quickbooks-' + (value.quickbooks.edition ?? '') : '';
       if (replace) {
         const catalogue = presentationCatalogue(flow, progress, key);
