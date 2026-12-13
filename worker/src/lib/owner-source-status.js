@@ -45,7 +45,11 @@ function omissions(source) {
     : `${held} ${held === 1 ? "item" : "items"} set aside (the reasons could not be confirmed)`);
   if (fileCount > repeatedOversize) {
     const reasons = { no_text_layer: "image-only PDFs", oversize: "files above the size limit",
-      parse: "files in an unreadable format", credential_hold: "files held for safety" };
+      parse: "files in an unreadable format", credential_hold: "files held for safety",
+      removal_hold: "awaiting removal review",
+      removal_kept: files.reason_counts.removal_kept === 1 ? "saved copy kept after removal review" : "saved copies kept after removal review",
+      family_review: "awaiting a check of related files", identity_review: "that could not be identified",
+      item_retry: "waiting to be tried again" };
     const remaining = { ...files.reason_counts, oversize: positive(files.reason_counts.oversize) - repeatedOversize };
     const shown = fileCount - repeatedOversize;
     descriptions.push(`${shown} ${shown === 1 ? "file was" : "files were"} set aside (${Object.entries(remaining).filter(([, n]) => n > 0)
