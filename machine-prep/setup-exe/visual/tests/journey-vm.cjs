@@ -79,7 +79,7 @@ function dom() {
   root.addEventListener=(type,fn)=>{if(!listeners.has(type))listeners.set(type,[]);listeners.get(type).push(fn);};
   return root;
 }
-function replay({continuation=true, environment='sandbox', locked=false}={}) {
+function replay({continuation=true, environment='production', locked=false}={}) {
   const document=dom(), receivers=[], frames=[], snapshots=[], trace=[], tasks=[];
   let now=1000, state, driver, timeoutCount=0;
   const context=vm.createContext({document, console, Uint8Array, Map, Set,

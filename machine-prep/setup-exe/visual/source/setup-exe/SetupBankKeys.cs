@@ -33,7 +33,7 @@ public static class SetupBankKeys
         var corpora = ControlJson.Object(value["corpora"]);
         var feed = corpora.ContainsKey("bank_feed") ? ControlJson.Object(corpora["bank_feed"]) : new Dictionary<string, object>();
         if (feed.ContainsKey("provider") && !Object.Equals(feed["provider"], "plaid")) throw new InvalidDataException("BANK_PROVIDER");
-        string environment = feed.ContainsKey("environment") ? feed["environment"] as string : "sandbox";
+        string environment = feed.ContainsKey("environment") ? feed["environment"] as string : "production";
         if (environment != "sandbox" && environment != "production") throw new InvalidDataException("BANK_ENVIRONMENT");
         bool registered = false;
         if (feed.ContainsKey("registered_redirect_uris")) {
@@ -42,7 +42,7 @@ public static class SetupBankKeys
             foreach (object redirect in redirects) if (Object.Equals(redirect, new Uri(address, "/app/connect/bank").AbsoluteUri)) registered = true;
         }
         return new Dictionary<string, object> { {"environment", environment},
-            {"environmentLocked", feed.ContainsKey("enabled") && Object.Equals(feed["enabled"], true)}, {"registered", registered} };
+            {"environmentLocked", feed.ContainsKey("environment") && feed.ContainsKey("enabled") && Object.Equals(feed["enabled"], true)}, {"registered", registered} };
     }
     // Same protected installed-runtime runner as bank setup, in a read-only mode.
     internal static Dictionary<string,object> ReadFinishStatus(string root, string hostname, CancellationToken cancellation)

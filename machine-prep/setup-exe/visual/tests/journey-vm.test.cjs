@@ -9,13 +9,14 @@ test('real app and TEST continuation preserve bank entry on a values response an
   const f=replay();
   assert.equal(f.loading.bank,'loading');assert.equal(f.loading.keyBoxes,false);
   assert.equal(f.entry.bank,'entry');assert.equal(f.entry.keyBoxes,true);
+  assert.equal(f.state.bank.environment,'production');
   const message=f.values();
   assert.equal(f.state.fault,null,'private TEST response must not dispatch host-lost');
   assert.equal(f.snapshot('response').keyBoxes,true,'real rendered boxes survive response');
   assert.equal(message.clientId,null);assert.equal(message.secret,null);
   f.tick();f.tick();
   const saves=f.frames.filter(m=>m.type==='bank-keys-save');
-  assert.equal(saves.length,1);assert.equal(saves[0].operation,f.ids.operation);
+  assert.equal(saves[0].environment,'sandbox');assert.equal(saves.length,1);assert.equal(saves[0].operation,f.ids.operation);
   assert.equal(f.state.bank.stage,'saving');
   assert.equal(f.document.querySelector('#bankClientId'),null,'real saving page removes inputs');
   assert.ok(!f.snapshots.join('').includes('TESTONLY-'),'keys must never enter reducer state');
@@ -42,7 +43,7 @@ test('stale values reach the operation decision without filling or saving',()=>{
   assert.equal(f.frames.filter(m=>m.type==='bank-keys-save').length,0);
 });
 test('locked sandbox is fillable; late Finish receipts preserve the transient inputs',()=>{
-  const f=replay({locked:true});f.values();
+  const f=replay({locked:true,environment:'sandbox'});f.values();
   assert.equal(f.document.querySelector('#bankEnvironment').disabled,true);
   f.emit({type:'installation-finish',run:f.ids.run,operation:f.ids.operation,hostname:'brain.example.invalid',
     files:'indexed',connection:'verified',answerReceipt:f.ids.answer,checks:'done',fileCount:1});

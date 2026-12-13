@@ -30,12 +30,19 @@ public static class BankNativeProbe {
         string manifest=System.IO.Path.Combine(folder,"brain.manifest.json");
         System.IO.File.WriteAllText(manifest,"{\"brain\":{\"domain\":\"brain.example.invalid\"},\"corpora\":{\"bank_feed\":{\"enabled\":false}}}");
         var config=SetupBankKeys.ReadConfiguration("brain.example.invalid");
-        if(!object.Equals(config["environment"],"sandbox") || !object.Equals(config["environmentLocked"],false)) throw new System.Exception("DEFAULT_ENV"); count++;
+        if(!object.Equals(config["environment"],"production") || !object.Equals(config["environmentLocked"],false)) throw new System.Exception("DEFAULT_ENV"); count++;
+        // Older enabled feeds can lack an explicit environment. Their runtime still protects sandbox.
+        System.IO.File.WriteAllText(manifest,"{\"brain\":{\"domain\":\"brain.example.invalid\"},\"corpora\":{\"bank_feed\":{\"enabled\":true}}}");
+        config=SetupBankKeys.ReadConfiguration("brain.example.invalid");
+        if(!object.Equals(config["environment"],"production") || !object.Equals(config["environmentLocked"],false)) throw new System.Exception("IMPLICIT_ENV_LOCK");
         bool rejected=false;try{SetupBankKeys.ReadConfiguration("wrong.example.invalid");}catch(System.IO.InvalidDataException){rejected=true;}
         if(!rejected)throw new System.Exception("TARGET_NOT_REACHED"); count++;
         System.IO.File.WriteAllText(manifest,"{\"brain\":{\"domain\":\"brain.example.invalid\"},\"corpora\":{\"bank_feed\":{\"enabled\":true,\"environment\":\"production\",\"provider\":\"plaid\",\"registered_redirect_uris\":[\"https://brain.example.invalid/app/connect/bank\"]}}}");
         config=SetupBankKeys.ReadConfiguration("brain.example.invalid");
         if(!object.Equals(config["environment"],"production") || !object.Equals(config["environmentLocked"],true) || !object.Equals(config["registered"],true)) throw new System.Exception("PRODUCTION_ENV"); count++;
+        System.IO.File.WriteAllText(manifest,"{\"brain\":{\"domain\":\"brain.example.invalid\"},\"corpora\":{\"bank_feed\":{\"environment\":\"sandbox\"}}}");
+        config=SetupBankKeys.ReadConfiguration("brain.example.invalid");
+        if(!object.Equals(config["environment"],"sandbox")) throw new System.Exception("SAVED_SANDBOX"); count++;
         var parse=typeof(SetupBankKeys).GetMethod("ReadReceipts",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
         string good="{\"stage\":\"configuring\"}\n{\"stage\":\"deploying\"}\n{\"stage\":\"saving\"}\n{\"outcome\":\"saved\",\"daily\":{\"state\":\"attention\",\"nextRun\":null}}\n";
         foreach(string receipt in new[]{good,"{\"outcome\":\"saved\"}\n","{\"outcome\":\"saved\"}","TESTONLY-secret\n",new string('x',10000)+"\n",good+good}) {
@@ -82,7 +89,7 @@ if($jsonStart -lt 0 -or $jsonEnd -le $jsonStart){throw 'BANK_NATIVE_CONTROL_SOUR
 $control=$broker.Substring($jsonStart,$jsonEnd-$jsonStart)
 Add-Type -TypeDefinition ("using System.Collections;`nusing System.Linq;`n"+$source+"`n"+$layout+"`n"+$control+"`n"+$stubs) -ReferencedAssemblies 'System.dll','System.Web.Extensions.dll','System.Core.dll'
 $count=[BankNativeProbe]::Run()
-if($count -ne 17){throw 'BANK_NATIVE_COUNT'}
+if($count -ne 18){throw 'BANK_NATIVE_COUNT'}
 Write-Host ('PASS '+$count+'/'+$count+' native configuration and bounded-receipt decisions; no browser or endpoint')
 # Replay the actual native save method with only its process/browser dependencies
 # replaced. A duplicate must reach admission while the first save is still busy.
