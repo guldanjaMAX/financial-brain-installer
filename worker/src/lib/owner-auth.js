@@ -14,6 +14,8 @@ import { handlePasskeyRecovery } from './passkey-recovery.js';
  * the SameSite=Strict cookie. Both are set only by the app page itself.
  */
 
+import { APP_CONVERSATION_POLICY_PATH } from "./conversation-memory-contract.js";
+import { handleConversationPolicy } from "./conversation-memory.js";
 import { listConnections, revokeConnection } from "./connections.js";
 import { parseSourceIngest, sourceIngestSourceAllowed } from './source-ingest.js';
 import { ownerSystemStatus } from "./system-status.js";
@@ -460,7 +462,8 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     });
   }
   if (path === '/auth/recovery' || path.startsWith('/auth/recovery/')) return handlePasskeyRecovery(env, request, url, path);
-  if (request.method !== "POST") return jsonResponse({ error: "method not allowed" }, 405);
+  const readsChatPolicy = path === APP_CONVERSATION_POLICY_PATH && request.method === "GET";
+  if (request.method !== "POST" && !readsChatPolicy) return jsonResponse({ error: "method not allowed" }, 405);
 
   const rpId = url.hostname;
   const origin = url.origin;
@@ -991,6 +994,11 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
   // A scoped session may read only its exact granted documents and its own
   // minimal identity above. Unlisted future routes therefore fail owner-only.
   if (!ownerRequired(principal)) return scopedForbidden();
+
+  if (path === APP_CONVERSATION_POLICY_PATH) {
+    if (request.headers.has("Origin") && request.headers.get("Origin") !== url.origin) return scopedForbidden();
+    return handleConversationPolicy(env, request, { writesPaused: env.VECTOR_DRAIN_MODE === "paused-for-upgrade" });
+  }
 
   // A rollback restores the database underneath the paused Worker. Support
   // authority is unavailable for that entire window, including owner reads,

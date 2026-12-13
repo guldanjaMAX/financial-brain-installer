@@ -133,7 +133,8 @@ const reply = (data, status = 200) => privateNoStore(jsonResponse(data, status))
 
 async function boundedJson(request) {
   const reader = request.body?.getReader();
-  if (!reader) return { invalid: true };
+  const invalid = () => ({ error: reply(failed('conversation_invalid', 'Send one valid JSON object.'), 400) });
+  if (!reader) return invalid();
   const buffer = new Uint8Array(CONVERSATION_MAX_BYTES);
   let used = 0;
   try {
@@ -142,31 +143,28 @@ async function boundedJson(request) {
       if (done) break;
       if (used + value.byteLength > buffer.length) {
         await reader.cancel().catch(() => {});
-        return { oversized: true };
+        return { error: reply(failed('conversation_too_large', 'A chat summary can contain up to 8 KiB.'), 413) };
       }
       buffer.set(value, used);
       used += value.byteLength;
     }
     return { body: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, used))) };
   } catch {
-    return { invalid: true };
+    return invalid();
   } finally {
     reader.releaseLock();
   }
 }
 
-export async function handleConversationAdmin(env, request, path, { writesPaused }) {
-  if (!validateAdminKey(request, env)) return reply({ code: 'owner_required' }, 403);
-  if (request.method === 'GET' && path === CONVERSATION_POLICY_PATH) {
+// Both policy routes authenticate the caller before entering this handler.
+export async function handleConversationPolicy(env, request, { writesPaused }) {
+  if (request.method === 'GET') {
     const policy = await readConversationPolicy(env);
     return policy ? reply(policy) : reply(unavailable(), 503);
   }
   if (request.method !== 'POST') return reply({ code: 'method_not_allowed' }, 405);
-  const { body, invalid, oversized } = await boundedJson(request);
-  if (oversized) return reply(failed('conversation_too_large', 'A chat summary can contain up to 8 KiB.'), 413);
-  if (invalid) return reply(failed('conversation_invalid', 'Send one valid JSON object.'), 400);
-  if (path === CONVERSATION_READ_PATH) return reply(await recallConversations(env, body));
-  if (path === CONVERSATION_SAVE_PATH) return reply(await saveConversation(env, body, { channel: 'local_mcp', writesPaused }));
+  const { body, error } = await boundedJson(request);
+  if (error) return error;
   if (body === null || typeof body !== 'object' || Object.keys(body).length !== 1 ||
       typeof body.conversation_summaries_enabled !== 'boolean') return reply({ code: 'conversation_invalid_policy' }, 400);
   // Disabling proactive guidance remains available during an upgrade.
@@ -178,4 +176,15 @@ export async function handleConversationAdmin(env, request, path, { writesPaused
   } catch {
     return reply(unavailable(), 503);
   }
+}
+
+export async function handleConversationAdmin(env, request, path, options) {
+  if (!validateAdminKey(request, env)) return reply({ code: 'owner_required' }, 403);
+  if (path === CONVERSATION_POLICY_PATH) return handleConversationPolicy(env, request, options);
+  if (request.method !== 'POST') return reply({ code: 'method_not_allowed' }, 405);
+  const { body, error } = await boundedJson(request);
+  if (error) return error;
+  if (path === CONVERSATION_READ_PATH) return reply(await recallConversations(env, body));
+  if (path === CONVERSATION_SAVE_PATH) return reply(await saveConversation(env, body, { channel: 'local_mcp', writesPaused: options.writesPaused }));
+  return reply({ code: 'not_found' }, 404);
 }

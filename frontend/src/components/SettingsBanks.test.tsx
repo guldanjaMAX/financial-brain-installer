@@ -72,6 +72,15 @@ describe("Banks and Access layout", () => {
     expect(html).not.toContain('href="/app/connect/bank"');
   });
 
+  it("shows chat summary settings on Access while the owner policy is loading", () => {
+    const html = renderToStaticMarkup(<FinanceScopeProvider><Settings devices={[]} connections={[]} onChange={() => undefined} /></FinanceScopeProvider>);
+    expect(html).toContain("Connected AI");
+    expect(html).toContain("Save chat summaries");
+    expect(html).toContain("Your assistant offers to save a short summary at the end of a chat. Nothing is saved without your yes.");
+    expect(html).toContain("Checking your chat summary setting");
+    expect(html).not.toContain('aria-labelledby="chat-summary-label"');
+  });
+
   it("places the primary Connect button in the page header", () => {
     const header = render([waiting]).match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0];
     expect(header).toBeDefined();

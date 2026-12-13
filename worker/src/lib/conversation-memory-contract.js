@@ -1,5 +1,6 @@
 import { hasSensitiveLink, scan } from './secret-scan.js';
 
+export const APP_CONVERSATION_POLICY_PATH = '/api/app/conversation-summary-policy';
 export const CONVERSATION_POLICY_PATH = '/api/admin/brain/conversation-summary-policy';
 export const CONVERSATION_READ_PATH = '/api/admin/brain/conversations';
 export const CONVERSATION_SAVE_PATH = '/api/admin/brain/save-conversation';

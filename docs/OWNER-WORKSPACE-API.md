@@ -684,6 +684,15 @@ See [the installer and owner steps](google-cloud-connect.md).
 ## Saved chat summaries
 
 Proactive chat-summary offers and recall guidance default to OFF per Brain.
+In the owner app, open Access, then use **Save chat summaries** under Connected AI.
+The switch reads and sets the same policy as the CLI. Turning it off stops
+proactive guidance. An owner can still request a save, review the exact text
+and approve it. Start a fresh chat to load updated connector instructions.
+
+The owner app uses `GET` and `POST /api/app/conversation-summary-policy`
+with the owner passkey session and `X-Brain-App: 1`. The response and update
+body match the admin policy route below. Neither method saves a summary.
+
 On the owner's computer, use
 `brain chat-summaries status <manifest>`, `brain chat-summaries on <manifest>`
 or `brain chat-summaries off <manifest>`. The on and off commands also refresh

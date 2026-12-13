@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, OWNER_SIGNED_OUT_EVENT, api, apiGet, ownerError } from "./api";
+import { ApiError, OWNER_SIGNED_OUT_EVENT, api, apiGet, chatSummaryPolicy, ownerError } from "./api";
 
 const safeFallback = "Your Brain could not confirm what happened. Refresh this page to check the current state before trying again.";
 
@@ -50,6 +50,36 @@ describe("owner API response decoding", () => {
 
     await expect(api("/api/owner/action", { approved: true })).resolves.toEqual({ ready: true, count: 2 });
     await expect(apiGet("/api/owner/status")).resolves.toEqual(["one", "two"]);
+  });
+
+  it("reads and sets the chat summary switch through the owner app session", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const path = "/api/app/conversation-summary-policy";
+    for (const [enabled, revision] of [[false, 0], [true, 1], [false, 2]] as const) {
+      fetch.mockResolvedValueOnce(Response.json({ conversation_summaries_enabled: enabled, revision }));
+      if (revision === 0) {
+        await expect(chatSummaryPolicy()).resolves.toBe(false);
+        expect(fetch).toHaveBeenLastCalledWith(path, { headers: { "X-Brain-App": "1" } });
+      } else {
+        await expect(chatSummaryPolicy(enabled)).resolves.toBe(enabled);
+        expect(fetch).toHaveBeenLastCalledWith(path, {
+          method: "POST", headers: { "Content-Type": "application/json", "X-Brain-App": "1" },
+          body: JSON.stringify({ conversation_summaries_enabled: enabled }),
+        });
+      }
+    }
+  });
+
+  it("never confirms a switch change from a missing, malformed or mismatched receipt", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    for (const body of [{}, { conversation_summaries_enabled: true, revision: 0 },
+      { conversation_summaries_enabled: false, revision: 2 }]) {
+      fetch.mockResolvedValueOnce(Response.json(body));
+      await expect(chatSummaryPolicy(true)).rejects.toThrow();
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("preserves structured error fields and their existing presentation rules", async () => {

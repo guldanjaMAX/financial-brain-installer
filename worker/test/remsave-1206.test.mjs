@@ -127,6 +127,81 @@ async function localChatClient(f, { profile = 'owner-assistant', root = new URL(
   };
 }
 
+const appPolicyPath = '/api/app/conversation-summary-policy';
+const policyRead = (f, path, headers) => f.worker.fetch(new Request(ORIGIN + path, { headers }), f.env, {});
+
+test('owner Settings controls offers across remote and local chats using the existing policy', async t => {
+  const f = await setup(t);
+  const owner = await f.owner();
+  const get = async () => {
+    const response = await policyRead(f, appPolicyPath, owner);
+    assert.equal(response.status, 200, 'owner session can read the policy');
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    return response.json();
+  };
+  const set = async (enabled, revision) => {
+    const response = await f.post(appPolicyPath, { conversation_summaries_enabled: enabled }, { ...owner, Origin: ORIGIN });
+    assert.equal(response.status, 200);
+    const receipt = await response.json();
+    assert.equal(receipt.conversation_summaries_enabled, enabled);
+    assert.equal(receipt.revision, revision);
+    assert.deepEqual(await get(), receipt);
+    assert.deepEqual(await (await policyRead(f, CONVERSATION_POLICY_PATH, { 'X-Admin-Key': f.env.ADMIN_KEY })).json(), receipt);
+  };
+  assert.deepEqual(await get(), { conversation_summaries_enabled: false, revision: 0, updated_at: null });
+  const writer = await f.approve(await f.page(), { save: true });
+  const local = await localChatClient(f);
+  await set(true, 1);
+  await set(true, 1);
+  for (const init of [await f.mcp(writer, 'initialize'), await local('initialize')]) {
+    assert.match(init.instructions, /offer once near the end/);
+  }
+  const saved = data(await f.mcp(writer, 'tools/call', rpc('save_conversation', summary)));
+  assert.equal(saved.saved, true);
+  const found = data(await local('tools/call', rpc('brain_conversations', { mode: 'search', query: summary.topics[0] })));
+  assert.deepEqual(found.results.map(row => row.id), [saved.id]);
+  assert.deepEqual(data(await local('tools/call', rpc('brain_conversations', { mode: 'read', id: saved.id }))).results[0].summary, summary);
+  f.env.VECTOR_DRAIN_MODE = 'paused-for-upgrade';
+  await set(false, 2);
+  const paused = await f.post(appPolicyPath, { conversation_summaries_enabled: true }, owner);
+  assert.deepEqual([paused.status, (await paused.json()).code], [503, 'conversation_paused']);
+  for (const init of [await f.mcp(writer, 'initialize'), await local('initialize')]) {
+    assert.ok(init.instructions.length > 0);
+    assert.doesNotMatch(init.instructions, /offer once near the end/);
+  }
+  assert.equal(countChats(f), 1);
+  assert.equal((await get()).revision, 2);
+});
+
+test('the app policy requires an owner session and admits only exact policy writes', async t => {
+  const f = await setup(t);
+  const owner = await f.owner();
+  const body = { conversation_summaries_enabled: true };
+  assert.equal((await policyRead(f, CONVERSATION_POLICY_PATH, owner)).status, 403, 'admin plane stays private');
+  f.raw(`INSERT INTO grants
+    (grant_id,display_name,capabilities,created_at,created_by,scope_include,scope_exclude)
+    VALUES ('g_summary_scoped','Reviewer','["administer"]',?,'owner','{"all":true}','[]')`, START);
+  const guest = await f.ownerHeaders({ grantId: 'g_summary_scoped' });
+  const verified = await f.post('/api/app/me', {}, guest);
+  assert.equal((await verified.json()).principal.kind, 'grant', 'scoped session is live');
+  const writer = await f.approve(await f.page(), { save: true });
+  for (const [headers, status] of [
+    [{}, 401], [{ Cookie: owner.Cookie }, 401], [{ 'X-Admin-Key': f.env.ADMIN_KEY }, 401],
+    [{ Authorization: 'Bearer ' + writer.access_token }, 401], [guest, 403],
+  ]) {
+    assert.equal((await policyRead(f, appPolicyPath, headers)).status, status);
+    assert.equal((await f.post(appPolicyPath, body, headers)).status, status);
+  }
+  assert.equal((await f.post(appPolicyPath, body, { ...owner, Origin: 'https://other.invalid' })).status, 403);
+  const invalid = await f.post(appPolicyPath, { ...body, summary }, owner);
+  assert.deepEqual([invalid.status, (await invalid.json()).code], [400, 'conversation_invalid_policy']);
+  assert.equal(f.first('SELECT COUNT(*) AS n FROM conversation_summary_policy').n, 0);
+  assert.equal(countChats(f), 0);
+  f.control.failOn = /FROM conversation_summary_policy/;
+  const missing = await policyRead(f, appPolicyPath, owner);
+  assert.deepEqual([missing.status, (await missing.json()).code], [503, 'conversation_unavailable']);
+});
+
 test('CHATMEM saves and recalls across transports with guidance OFF', async t => {
   const f = await setup(t);
   const local = await localChatClient(f);
@@ -351,12 +426,20 @@ test('unchecked owner consent remains librarian and exposes no remember tool', a
 });
 
 test('consent page offers the requested default-off owner save choice', async t => {
-  const f = await setup(t), page = await f.page();
-  assert.equal(page.response.status, 200, 'real rendered consent page reached');
-  const inputs = page.html.match(/<input\b[^>]*type=["']checkbox["'][^>]*>/gi) || [];
-  assert.equal(inputs.length, 1, 'one explicit owner choice is required');
-  assert.doesNotMatch(inputs[0], /\bchecked\b/);
-  assert.match(page.html, /Let this app save notes to my Brain \(each save still asks you first\)/);
+  for (const renewal of [false, true]) {
+    const f = await setup(t, { renewal });
+    const page = await f.page(renewal ? 'librarian offline_access' : 'librarian');
+    assert.equal(page.response.status, 200, 'real rendered consent page reached');
+    const inputs = page.html.match(/<input\b[^>]*type=["']checkbox["'][^>]*>/gi) || [];
+    assert.equal(inputs.length, 1, 'one explicit owner choice is required');
+    assert.doesNotMatch(inputs[0], /\bchecked\b/);
+    assert.match(page.html, /Let this app save notes to my Brain \(each save still asks you first\)/);
+    const writer = await f.approve(page, { save: true });
+    assert.equal(writer.scope.split(' ')[0], 'structured-contributor');
+    const { tools } = await f.mcp(writer, 'tools/list');
+    assert.ok(tools.some(tool => tool.name === 'conversations'));
+    assert.equal(tools.find(tool => tool.name === 'save_conversation')?._meta['anthropic/requiresUserInteraction'], true);
+  }
 });
 
 test('renewal authorization accepts contributor requests but defaults the actual grant to librarian', async t => {

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, api, apiGet, type Device, type Connection, type BankStatus, type BankAccountStatus } from "../lib/api";
+import { ApiError, api, apiGet, chatSummaryPolicy, type Device, type Connection, type BankStatus, type BankAccountStatus } from "../lib/api";
 import { enroll } from "../lib/passkey";
 import { Section, Row, Note, Empty, Attention, Badge, Confirm, EditableName, ago } from "./ui";
 import { OwnerPreferences } from "./OwnerPreferences";
@@ -282,6 +282,61 @@ export function AddPasskeyContext({ busy, hostname, onContinue, onCancel }: {
   );
 }
 
+function ChatSummarySetting() {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [readAttempt, setReadAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    chatSummaryPolicy(undefined, controller.signal).then(value => {
+      if (!controller.signal.aborted) setEnabled(value);
+    }).catch(() => {
+      if (!controller.signal.aborted) setError("Your Brain couldn’t read the chat summary setting.");
+    });
+    return () => controller.abort();
+  }, [readAttempt]);
+
+  async function toggle() {
+    if (enabled === null || saving) return;
+    setSaving(true);
+    try {
+      setEnabled(await chatSummaryPolicy(!enabled));
+    } catch {
+      setEnabled(null);
+      setError("Your Brain couldn’t confirm the change. Check the current setting before trying again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Row>
+      <div>
+        <p id="chat-summary-label" className="font-medium">Save chat summaries</p>
+        <p id="chat-summary-description" className="mt-1 text-sm text-ink-soft">Your assistant offers to save a short summary at the end of a chat. Nothing is saved without your yes.</p>
+        {error && <p role="alert" className="mt-2 text-sm text-act">{error}</p>}
+      </div>
+      {enabled !== null ? (
+        <button type="button" role="switch" aria-checked={enabled} aria-labelledby="chat-summary-label"
+          aria-describedby="chat-summary-description" disabled={saving} onClick={toggle}
+          className="min-h-11 inline-flex items-center gap-2 rounded-lg px-2 font-semibold disabled:opacity-60">
+          <span aria-hidden="true" className={`inline-flex w-10 items-center rounded-full p-1 ${enabled ? "justify-end bg-accent" : "justify-start bg-ink-soft"}`}>
+            <span className="h-4 w-4 rounded-full bg-white" />
+          </span>
+          {enabled ? "On" : "Off"}
+        </button>
+      ) : error ? (
+        <button type="button" className="min-h-11 font-semibold text-accent" onClick={() => {
+          setError("");
+          setReadAttempt(attempt => attempt + 1);
+        }}>Check again</button>
+      ) : <span role="status" className="text-sm text-ink-soft">Checking your chat summary setting…</span>}
+    </Row>
+  );
+}
+
 // Keep access management available even when the separate bank inventory is unreadable.
 export function Settings({ devices, connections, onChange, onBanks, workspace = false, microsoftCloudEnabled = false }: {
   workspace?: boolean;
@@ -451,6 +506,7 @@ export function Settings({ devices, connections, onChange, onBanks, workspace = 
         headerInCard
         blurb="Apps you’ve approved to use your Brain."
       >
+        <ChatSummarySetting />
         {areaError("apps")}
         <details className="border-b border-line px-4 text-[13px] leading-relaxed text-ink-soft">
           <summary className="min-h-11 cursor-pointer content-center font-semibold text-accent">Connect an app</summary>

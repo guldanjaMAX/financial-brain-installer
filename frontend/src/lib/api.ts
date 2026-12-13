@@ -1,3 +1,4 @@
+import { APP_CONVERSATION_POLICY_PATH, confirmedConversationPolicy } from "../../../worker/src/lib/conversation-memory-contract.js";
 // Every call carries X-Brain-App. It is the CSRF companion to the
 // SameSite=Strict session cookie: the cookie proves who, this header proves
 // the request came from this app rather than from a page that merely sits in
@@ -107,6 +108,17 @@ export async function api<T = unknown>(path: string, body?: unknown): Promise<T>
   });
   announceSignedOut(path, response);
   return decodeApiResponse<T>(response);
+}
+
+export async function chatSummaryPolicy(enabled?: boolean, signal?: AbortSignal): Promise<boolean> {
+  type Policy = { conversation_summaries_enabled: boolean; revision: number };
+  const policy = enabled === undefined
+    ? await apiGet<Policy>(APP_CONVERSATION_POLICY_PATH, signal)
+    : await api<Policy>(APP_CONVERSATION_POLICY_PATH, { conversation_summaries_enabled: enabled });
+  if (!confirmedConversationPolicy(policy) || (enabled !== undefined && policy.conversation_summaries_enabled !== enabled)) {
+    throw new Error("Your Brain could not confirm the chat summary setting.");
+  }
+  return policy.conversation_summaries_enabled;
 }
 
 export function requestId(prefix = "owner"): string {
