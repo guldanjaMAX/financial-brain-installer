@@ -144,7 +144,11 @@ export function isSetupApprovedReleasePath(manifestPath, environment = process.e
 }
 
 async function main([mode, manifestPath, directory, version, runtimeSha256, ...extra], evidence) {
-  if (!manifestPath || !isAbsolute(manifestPath) || extra.length) throw approvedReleaseError('APPROVED_RELEASE_ARGUMENTS');
+  const [expectedArchiveSha256] = extra;
+  if (!manifestPath || !isAbsolute(manifestPath) || (extra.length &&
+      (mode !== '--finish' || extra.length !== 1 || !/^[a-f0-9]{64}$/u.test(expectedArchiveSha256)))) {
+    throw approvedReleaseError('APPROVED_RELEASE_ARGUMENTS');
+  }
   if (mode === '--target-readback' && ['completed', 'initial', 'completed-setup', 'initial-setup'].includes(directory) &&
       version === undefined) {
     const { readApprovedReleaseUpdateCompletion, readFinishedBrain, readSetupUpdateReadiness } = await import('../brain.mjs');
@@ -159,7 +163,7 @@ async function main([mode, manifestPath, directory, version, runtimeSha256, ...e
   if (mode === '--owner' && directory === undefined) return runOwnerApprovedReleaseUpdate({ manifestPath });
   if (['--finish', '--finish-before-first-load', '--resolve'].includes(mode) && directory && version && runtimeSha256) {
     const options = context({ ...evidence.options, base: { runDirectory: directory, version, runtimeSha256 },
-      setupBeforeLoads: mode === '--finish-before-first-load',
+      setupBeforeLoads: mode === '--finish-before-first-load', expectedArchiveSha256,
       observeApplyGuard: observation => { evidence.applyGuard = observation; },
       observeChildFailure: child => { evidence.child = child; },
       report(event) {

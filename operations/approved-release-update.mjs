@@ -39,7 +39,7 @@ async function atBoundary(code, action) {
   }
 }
 
-function validateTarget(target, owner, from) {
+function validateTarget(target, owner, from, expectedArchiveSha256) {
   requireRelease(target?.release_state === 'stable' && target.available === true, 'UNAPPROVED');
   try { validatePublicManifest(target); }
   catch { throw approvedReleaseError('APPROVED_RELEASE_METADATA'); }
@@ -50,6 +50,9 @@ function validateTarget(target, owner, from) {
     eligibility.platforms.includes('windows-x64'), 'PLATFORM');
   requireRelease(eligibility.windows_setup_update_contract === WINDOWS_SETUP_UPDATE_CONTRACT, 'CONTRACT');
   const pilot = eligibility.first_brain_hostname_sha256;
+  if (expectedArchiveSha256 !== undefined) {
+    requireRelease(target.installer.sha256 === expectedArchiveSha256 && Array.isArray(pilot), 'INELIGIBLE');
+  }
   requireRelease(pilot === undefined || (Array.isArray(pilot) && pilot.every(hash => releaseDigest.test(hash)) &&
     pilot.includes(sha256(owner.domain))), 'INELIGIBLE');
   const allowed = eligibility.eligible_from?.windows;
@@ -206,12 +209,12 @@ export async function runApprovedReleaseUpdate(options, deps) {
     let target;
     if (pending) {
       requireRelease(phases.includes(pending.phase), 'STATE');
-      target = validateTarget(pending.target, owner, runtime.version);
+      target = validateTarget(pending.target, owner, runtime.version, options.expectedArchiveSha256);
       requireRelease(target.release !== runtime.version &&
         (owner.version === runtime.version || owner.version === target.release), 'STATE');
     } else {
       const feed = await boundary('CHANNEL', async () => JSON.parse(await deps.read(ENDPOINTS.manifest, limit)));
-      target = validateTarget(feed, owner, runtime.version);
+      target = validateTarget(feed, owner, runtime.version, options.expectedArchiveSha256);
       const worker = observeWorker(await boundary('HEALTH', () => deps.readHealth(owner))).version;
       requireRelease(owner.version === runtime.version && worker === runtime.version, 'INELIGIBLE');
     }

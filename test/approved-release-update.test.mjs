@@ -194,6 +194,39 @@ function count(calls, name) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const update = reason => feature('../operations/approved-release-update.mjs', 'runApprovedReleaseUpdate', reason);
+  test('finished 0436 wrapper can carry the externally pinned 0.4.48 source', async t => {
+    const f = fixture(t);
+    const source = '0.4.48';
+    const files = packageFiles(source);
+    writeFiles(f.baseRoot, files);
+    const manifest = f.readJson(f.manifestPath);
+    manifest.brain.version = source;
+    writeFileSync(f.manifestPath, json(manifest));
+    const base = {runDirectory: '0436', version: source,
+      runtimeSha256: deriveUpdateRuntimePayloadSha256(rows(files))};
+    const {resolveInstalledActiveRuntime} = await import('../operations/installed-active-runtime.mjs');
+    assert.throws(() => resolveInstalledActiveRuntime(f.options), {code: 'APPROVED_RELEASE_OWNER'});
+    assert.equal(resolveInstalledActiveRuntime({...f.options, base}).cli, join(f.baseRoot, 'brain.mjs'));
+    const artifact = release('0.4.50');
+    artifact.feed.eligibility.eligible_from.windows = [source];
+    f.controls.channel = artifact;
+    f.controls.releases = [artifact];
+    const options = {...f.options, base, expectedArchiveSha256: artifact.feed.installer.sha256};
+    const run = await update('the source must bind the pilot and archive before staging');
+    await assert.rejects(run(options, f.deps), {code: 'APPROVED_RELEASE_OWNER'});
+    const {identity} = f.readJson(f.creation);
+    writeFileSync(join(f.setup, 'SETUP-FINISHED.json'), json({schema: 1, identity, hostname: manifest.brain.domain}));
+    writeFileSync(f.remote, json({version: source, complete: true, migrations: 0}));
+    await assert.rejects(run(options, f.deps), {code: 'APPROVED_RELEASE_INELIGIBLE'});
+    artifact.feed.eligibility.first_brain_hostname_sha256 = [sha(manifest.brain.domain)];
+    await assert.rejects(run({...options, expectedArchiveSha256: 'a'.repeat(64)}, f.deps), {code: 'APPROVED_RELEASE_INELIGIBLE'});
+    assert.equal(count(f.calls, 'stage'), 0);
+    const result = await run(options, f.deps);
+    assert.equal(result.status, 'updated');
+    assert.deepEqual(result.readback, {finished: true, lifecycleComplete: true});
+    writeFileSync(join(f.baseRoot, 'brain.mjs'), 'changed');
+    assert.throws(() => resolveInstalledActiveRuntime({...f.options, base}), {code: 'APPROVED_RELEASE_OWNER'});
+  });
   test('unchanged Setup base reaches N+1 and N+2 with one selection and update each', async t => {
     const f = fixture(t);
     const run = await update('C6 has no approved-target transaction from the unchanged Setup base');

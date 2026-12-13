@@ -126,7 +126,9 @@ export function readApprovedUpdateOwner(options) {
           (receipt.hostname !== undefined && receipt.hostname !== manifest.hostname)) throw new Error('Setup saved a different Brain');
       return receipt.digest;
     });
-    if (!receipts.some(Boolean)) throw new Error('Setup has no saved Brain identity');
+    if (!receipts.some(Boolean) || (options.expectedArchiveSha256 && !receipts[1])) {
+      throw new Error('Setup has no required saved Brain identity');
+    }
     return Object.freeze({ local, manifestPath, domain: manifest.hostname.toLowerCase(), version: manifest.version,
       statePath, identity: manifest.identity, manifestSha256: manifest.manifestSha256, setupProof: sha256(json(receipts)) });
   } catch {
@@ -138,8 +140,11 @@ function setupRoot(owner, selection) {
   if (!runDirectory.test(selection.runDirectory)) throw new Error('invalid Setup directory');
   const root = join(owner.local, 'FinancialBrainClient', selection.runDirectory);
   if (key(join(root, 'brain.manifest.json')) !== key(owner.manifestPath)) throw new Error('not this Setup owner');
-  const markerVersion = selection.runDirectory === '0445' && selection.version === '0.4.46'
-    ? '0.4.45' : selection.version;
+  // The embedded 0.4.48 owner kit retained its 0436 wrapper and marker.
+  // resolveSelection still verifies the package version and the entire externally pinned payload.
+  let markerVersion = selection.version;
+  if (selection.runDirectory === '0445' && selection.version === '0.4.46') markerVersion = '0.4.45';
+  if (selection.runDirectory === '0436' && selection.version === '0.4.48') markerVersion = '0.4.36';
   if (!safeRead(join(root, 'SETUP-OWNED.txt'), 128).equals(Buffer.from('Financial Brain Setup ' + markerVersion))) {
     throw new Error('invalid Setup ownership marker');
   }
