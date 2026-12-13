@@ -711,7 +711,7 @@ export async function runDriveIncremental({
     result.failures = failures.length;
     result.set_aside = Object.keys(state.drive_failures).length - failures.length;
     result.retryable_failures = Object.values(state.drive_failures).filter(failure => failure.retryable === true).length;
-    result.recovery_pending = Object.keys(state.drive_restore_pending).length;
+    result.recovery_pending = Object.keys(state.drive_restore_pending).filter(uid => state.drive_failures[uid]?.retryable !== false).length;
     result.first_load = driveFirstLoadProgress(state);
     result.drive_feed_checked = !windowFailed && result.feed_caught_up === true && progressChecked &&
       result.recovery_pending === 0 && !state.drive_change_page && !state.drive_removal_recheck_error && !driveRepairPending(state) && !firstLoadPending(state);
