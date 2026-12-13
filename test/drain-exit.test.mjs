@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 
 import {
   assertDrainComplete,
   buildCompletedDrainResult,
   cmdDrain,
+  MANUAL_DRAIN_MAX_MS,
   renderDrainProgress,
   renderCompletedDrainResult,
   summariseResponseBody,
@@ -423,3 +425,53 @@ console.log("drain bounded visibility wait: 7 assertions passed");
   }
 }
 console.log("drain real Worker field-sequence receipt: 7 result assertions and 4 request guards passed");
+
+function busyDrain({ releaseAt = Infinity, remaining = 7 } = {}) {
+  let elapsed = 0;
+  const sleeps = [], requests = [];
+  const run = () => cmdDrain("fixture.manifest.json", {
+    loadManifest: () => ({ m: { brain: { domain: "fixture.invalid" } } }),
+    resolveBaseUrl: () => "https://fixture.invalid",
+    resolveAdminKey: () => "fixture-label",
+    now: () => elapsed,
+    sleep: async ms => { sleeps.push(ms); elapsed += ms; },
+    http: async () => {
+      requests.push(elapsed);
+      if (elapsed < releaseAt) {
+        const ttl = Math.ceil((MANUAL_DRAIN_MAX_MS - elapsed) / 1_000);
+        return Response.json({ busy: true, remaining, retry_after_seconds: ttl }, { status: 409 });
+      }
+      return Response.json({ drained: 1, submitted: 1, waiting: 0, remaining: 0,
+        vector_ready: true, actual_vectors: 8, expected_vectors: 8 });
+    },
+  });
+  return { run, requests, sleeps, now: () => elapsed };
+}
+
+test("a drain lease released after 30 seconds yields a fresh completion receipt by 35 seconds", async () => {
+  const clock = busyDrain({ releaseAt: 30_000, remaining: 0 });
+  const result = await clock.run();
+  assert.equal(clock.requests[0], 0);
+  assert.ok(clock.requests.at(-1) >= 30_000 && clock.requests.at(-1) <= 35_000);
+  assert.equal(result.actual_vectors, 8);
+  assert.equal(result.confirmed_this_run, 1);
+});
+
+for (const remaining of [0, 7]) {
+  test(`a held drain lease with ${remaining} queued operations ends at the existing deadline`, async () => {
+    const clock = busyDrain({ remaining });
+    if (remaining) {
+      await assert.rejects(clock.run, /20-minute wall-clock safety limit with 7 vector operation/);
+    } else {
+      const result = await clock.run();
+      assert.equal(result.confirmed_this_run, 0);
+      assert.equal(result.actual_vectors, null);
+    }
+    assert.ok(clock.requests.length > 1, "the held lease was checked again");
+    assert.equal(clock.sleeps[0], 5_000);
+    assert.ok(clock.sleeps[1] > clock.sleeps[0], "consecutive conflicts back off");
+    assert.ok(clock.sleeps.every(ms => ms > 0 && ms <= 30_000));
+    assert.equal(clock.now(), MANUAL_DRAIN_MAX_MS);
+    assert.ok(clock.requests.at(-1) < clock.now());
+  });
+}

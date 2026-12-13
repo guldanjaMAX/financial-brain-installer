@@ -30954,6 +30954,7 @@ export async function cmdDrain(manifestPath, options = {}) {
   let drained = 0;
   let routeWarmups = 0;
   let pausedPropagationRetries = 0;
+  let consecutiveBusyReceipts = 0;
   let submitted = 0;
   let remaining = null;
   let remainingIsLowerBound = false;
@@ -30980,6 +30981,20 @@ export async function cmdDrain(manifestPath, options = {}) {
     const raw = await res.text();
     let body = null;
     try { body = JSON.parse(raw); } catch { /* validated below */ }
+    if (res.status === 409) {
+      const busy = validateDrainBusyReceipt(body);
+      remaining = busy.remaining;
+      remainingIsLowerBound = busy.remainingIsLowerBound === true;
+      // A lease can be released long before its advertised expiry.
+      const pollMs = Math.min(5_000 * 2 ** consecutiveBusyReceipts, 20_000);
+      const delayMs = Math.min(pollMs, busy.retryAfterSeconds * 1_000, Math.max(0, deadline - now()));
+      if (delayMs <= 0) break;
+      consecutiveBusyReceipts++;
+      info(`another vector drain is finishing; retrying in ${Math.ceil(delayMs / 1_000)} second(s)`);
+      await wait(delayMs);
+      continue;
+    }
+    consecutiveBusyReceipts = 0;
     const stalePausedGeneration = res.status === 503 && body?.paused === true &&
       (body?.error === "vector drain is paused for a verified upgrade" ||
         (options.retryPausedCorpusPropagation === true &&
@@ -30994,16 +31009,6 @@ export async function cmdDrain(manifestPath, options = {}) {
         `the new version is still reaching every server; ` +
           `retrying ${pausedPropagationRetries}/24 in ${Math.ceil(delayMs / 1_000)} second(s).`
       );
-      await wait(delayMs);
-      continue;
-    }
-    if (res.status === 409) {
-      const busy = validateDrainBusyReceipt(body);
-      remaining = busy.remaining;
-      remainingIsLowerBound = busy.remainingIsLowerBound === true;
-      const delayMs = Math.min(busy.retryAfterSeconds * 1_000, Math.max(0, deadline - now()));
-      if (delayMs <= 0) break;
-      info(`another vector drain is finishing; retrying in ${Math.ceil(delayMs / 1_000)} second(s)`);
       await wait(delayMs);
       continue;
     }
