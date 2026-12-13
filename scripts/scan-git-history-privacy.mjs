@@ -11,6 +11,9 @@ import {
 } from "./privacy-identity.mjs";
 import { CONFIRMED, scan as scanCredentialShapes } from "../worker/src/lib/secret-scan.js";
 
+// Identity-header enforcement starts after this reviewed, immutable public history.
+// Credentials and all non-header findings remain blocking on both sides.
+const PUBLIC_HEADER_BASE = "72a0b5f2a1bd32d3c604ee0bfe7c688eedab04b6";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const GIT_HISTORY_TIMEOUT_MS = 120_000;
 export const GIT_HISTORY_TEXT_OUTPUT_LIMIT_BYTES = 512 * 1024 * 1024;
@@ -21,6 +24,7 @@ export function createHistoryGitEnvironment(environment = process.env) {
     PATH: environment.PATH || "",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_NO_LAZY_FETCH: "1",
+    GIT_NO_REPLACE_OBJECTS: "1",
     GIT_OPTIONAL_LOCKS: "0",
     GIT_TERMINAL_PROMPT: "0",
     LC_ALL: "C",
@@ -335,7 +339,7 @@ function messageBody(type, text) {
   return boundary === -1 ? "" : text.slice(boundary + 2);
 }
 
-function scanPathMaterial(path, identityIndex) {
+function scanProtectedMaterial(path, identityIndex) {
   const findings = new Map(scanIdentityText(path, identityIndex).map((finding) =>
     [`${finding.kind}:${finding.label}`, finding]));
   for (const credential of scanCredentialShapes(path).findings) {
@@ -444,7 +448,7 @@ function addCompleteTreePathFindings(inventory, contents, identityIndex, refs) {
         : isTree && (treeEntries.get(entry.objectId)?.length || 0) > 0
           ? null
           : entry.objectId;
-      const findings = findingObjectId ? scanPathMaterial(fullPath, identityIndex) : [];
+      const findings = findingObjectId ? scanProtectedMaterial(fullPath, identityIndex) : [];
       if (findings.length) {
         const existing = inventory.pathFindings.get(findingObjectId) || [];
         const combined = new Map([...existing, ...findings].map((finding) =>
@@ -482,6 +486,9 @@ function scanObjects(repo, inventory, identityIndex, refs) {
     return findings.get(object.object_id);
   };
 
+  const baseInSelection = inventory.objects.some(object => object.object_id === PUBLIC_HEADER_BASE);
+  const publicCommits = baseInSelection ? new Set(git(repo, ["rev-list", PUBLIC_HEADER_BASE]).trim().split("\n")) : new Set();
+  const historicalHeaderMatches = new Set();
   let binaryBlobCount = 0;
   for (const object of inventory.objects) {
     const pathHits = inventory.pathFindings.get(object.object_id) || [];
@@ -494,7 +501,22 @@ function scanObjects(repo, inventory, identityIndex, refs) {
       binaryBlobCount++;
       continue;
     }
-    const text = messageBody(object.type, buffer.toString("utf8"));
+    const raw = buffer.toString("utf8");
+    if (object.type === "commit" || object.type === "tag") {
+      const end = raw.indexOf("\n\n");
+      const headers = end < 0 ? raw : raw.slice(0, end);
+      const identities = object.type === "commit" ? /^(?:author|committer) (.+)$/gm : /^tagger (.+)$/gm;
+      for (const [, identity] of headers.matchAll(identities)) {
+        for (const finding of scanProtectedMaterial(identity, identityIndex)) {
+          if (finding.kind === "privacy" && publicCommits.has(object.object_id)) {
+            historicalHeaderMatches.add(object.object_id);
+          } else {
+            addClassification(ensure(object), finding, "identity_header");
+          }
+        }
+      }
+    }
+    const text = messageBody(object.type, raw);
     for (const finding of scanIdentityText(text, identityIndex)) {
       addClassification(ensure(object), finding, object.type === "blob" ? "content" : "message");
     }
@@ -508,6 +530,7 @@ function scanObjects(repo, inventory, identityIndex, refs) {
 
   return {
     binaryBlobCount,
+    historicalHeaderMatchCount: historicalHeaderMatches.size,
     findings: [...findings.values()].map((finding) => ({
       object_id: finding.object_id,
       object_type: finding.object_type,
@@ -701,7 +724,8 @@ export function scanRepository({
         ? `remote:${remote}${refManifest ? "+committed-manifest" : ""}`
         : refManifest ? "committed-manifest" : "local-ref-prefixes",
       shallow_repository: false,
-      commit_headers_excluded: true,
+      commit_headers_excluded: false,
+      historical_identity_header_base: PUBLIC_HEADER_BASE,
       binary_blob_contents_excluded: true,
       matched_values_and_raw_paths_emitted: false,
     },
@@ -713,6 +737,7 @@ export function scanRepository({
       tree_count: typeCounts.get("tree") || 0,
       tag_object_count: typeCounts.get("tag") || 0,
       binary_blob_count: scanned.binaryBlobCount,
+      historical_identity_header_commit_count: scanned.historicalHeaderMatchCount,
     },
     categories: categorySummary(scanned.findings),
     affected_public_refs: affectedRefs,

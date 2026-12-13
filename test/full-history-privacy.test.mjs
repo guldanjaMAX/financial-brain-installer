@@ -1048,3 +1048,34 @@ test("remote baseline refuses a rewritten reviewed branch", () => {
     rmSync(container, { recursive: true, force: true });
   }
 });
+
+test("protected identity fields in raw commit and tag headers block the release with redacted findings", () => {
+  const repo = mkdtempSync(join(tmpdir(), "brain-header-history-"));
+  const roles = ["author-name", "author-email", "committer-name", "committer-email", "tagger-name", "tagger-email"];
+  const tokens = ["QuartzAlpha", "QuartzBeta", "QuartzGamma", "QuartzDelta", "QuartzEpsilon", "QuartzZeta"];
+  const identityIndex = buildIdentityIndex(tokens.map((token, i) => compileIdentityRule(roles[i], "word", false, token)));
+  try {
+    gitAt(repo, ["init", "--initial-branch=main"]);
+    const baseEnv = { ...createHistoryGitEnvironment(),
+      GIT_AUTHOR_NAME: "Fixture", GIT_COMMITTER_NAME: "Fixture",
+      GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+      GIT_AUTHOR_DATE: "2030-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" };
+    for (const [i, role] of roles.entries()) {
+      const [who, field] = role.split("-");
+      const key = `GIT_${who === "tagger" ? "COMMITTER" : who.toUpperCase()}_${field.toUpperCase()}`;
+      const args = who === "tagger" ? ["tag", "-a", "t" + i, "-m", "fixture"] : ["commit", "--allow-empty", "-m", "fixture"];
+      const result = spawnSync("git", args, { cwd: repo, env: { ...baseEnv, [key]: tokens[i] + (field === "email" ? "@example.invalid" : "") } });
+      assert.equal(result.status, 0);
+    }
+    const report = scanRepository({ repo, refPrefixes: ["refs/heads", "refs/tags"], identityIndex });
+    assert.equal(report.inventory.commit_count, 4);
+    assert.equal(report.inventory.tag_object_count, 2);
+    assert.deepEqual(report.categories.map(item => item.category).sort(), [...roles].sort());
+    assert.equal(report.finding_objects.length, 6);
+    assert.ok(report.finding_objects.every(row => row.locations.length === 1 && row.locations[0] === "identity_header"));
+    assert.equal(evaluateStrictRelease(report, { schema_version: 1, approved_candidates: [] }).blocking_object_count, 6);
+    assert.ok(tokens.every(token => !JSON.stringify(report).includes(token)));
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
