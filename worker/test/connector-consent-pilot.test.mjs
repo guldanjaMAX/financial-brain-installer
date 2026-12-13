@@ -245,7 +245,7 @@ test('pilot lists seven reader tools and direct write/admin attempts do no corpu
   }
   assert.ok(f.seen.sql.slice(start).some(sql => /(?:FROM|UPDATE) oauth_tokens/.test(sql)), 'bearer authorization reached');
   assert.equal(f.seen.sql.slice(start).filter(sql => /\b(INSERT(?: OR \w+)? INTO|REPLACE INTO|UPDATE|DELETE FROM)\s+(documents|chunks|fin_)/i.test(sql)).length, 0);
-  const guide = await (await mcp(f, token, 'tools/call', { name: 'brain_money_guide' })).json();
+  const guide = await (await mcp(f, token, 'tools/call', { name: 'brain_money_guide', arguments: { section: 'examples' } })).json();
   assert.ok(guide.result.content[0].text.includes('fin_transactions'), 'permitted read control works');
 });
 
