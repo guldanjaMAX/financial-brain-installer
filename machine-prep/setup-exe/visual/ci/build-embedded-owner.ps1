@@ -38,3 +38,12 @@ $destination=Join-Path $Output 'visual-build'
 & (Join-Path $native 'build.ps1') -Destination $destination -WebViewSdk $WebViewSdk -DependencyPins $sdkPins -OwnerKitZip $kit -EmbedOwnerKit
 $exe=Join-Path $destination ('FinancialBrainSetup-'+$pins.setup_version+'.exe')
 if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -cne $pins.setup_version) { throw 'OWNER_SETUP_VERSION' }
+# The main sign-by-commit workflow stages this fixed filename. Require the
+# exact reviewed unsigned bytes before making its transport copy available.
+$expected=(Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'unsigned-owner.sha256')).Trim()
+if ($expected -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+    throw 'OWNER_UNSIGNED_EXE_HASH'
+}
+$transport=Join-Path $destination 'FinancialBrainSetup-0.4.46.1.exe'
+[IO.File]::Copy($exe,$transport,$false)
+if ((Get-FileHash -LiteralPath $transport -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) { throw 'OWNER_SIGNING_COPY_HASH' }

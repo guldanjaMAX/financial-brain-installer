@@ -33,7 +33,7 @@ test('real CLI verifies the pinned archive then identifies the missing enclosing
   assert.equal(child.status,2);const result=JSON.parse(child.stderr);
   assert.equal(result.code,'OWNER_KIT_SOURCE_ZIP_REQUIRED');
   assert.equal(result.archiveVerified,true,'real archive/identity decision reached');
-  assert.equal(result.packageFileCount,1547);assert.equal(existsSync(out),false);
+  assert.equal(result.packageFileCount,1548);assert.equal(existsSync(out),false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 test('all embedded hook sources and the reviewed Route A anchors are validated with reversible overlays',async()=>{
@@ -67,7 +67,7 @@ test('real CLI reaches the frozen source ZIP pin after runtime validation and re
   const file=join(dir,'source.zip');writeFileSync(file,writeOwnerZip([{name:'start.ps1',data:fixture('start.ps1')}]));
   const child=spawnSync(process.execPath,[join(source,'make-owner-kit.mjs'),'--archive',archivePath,'--identity',identityPath,'--owner-zip',file,'--out',out],{encoding:'utf8'});
   assert.equal(child.status,2);const result=JSON.parse(child.stderr);assert.equal(result.code,'OWNER_KIT_SOURCE_ZIP_PIN');
-  assert.equal(result.archiveVerified,true,'archive and source-pin decisions were reached');assert.equal(result.packageFileCount,1547);assert.equal(existsSync(out),false);
+  assert.equal(result.archiveVerified,true,'archive and source-pin decisions were reached');assert.equal(result.packageFileCount,1548);assert.equal(existsSync(out),false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 test('OWNER start derives runtime pins, file counts, source, payload and the executable version check from the frozen release',
@@ -75,7 +75,7 @@ test('OWNER start derives runtime pins, file counts, source, payload and the exe
  const {renderOwnerStart,reverseOwnerStart}=await load();const original=readFileSync(join(source,'owner-kit-source/start.ps1')),value=await derived();
  const rendered=renderOwnerStart(original,value),text=rendered.bytes.toString();
  for(const token of [value.packageName,value.identityName,value.receipt.source_sha,value.receipt.runtime_payload_sha256,
-  '$members.Count -ne 1547','$details.Count -ne 1547',`.Trim() -cne '${pins.package_version}'`,`pinned to version ${pins.package_version}.`])assert.ok(text.includes(token),token);
+  '$members.Count -ne 1548','$details.Count -ne 1548',`.Trim() -cne '${pins.package_version}'`,`pinned to version ${pins.package_version}.`])assert.ok(text.includes(token),token);
  assert.ok(!text.includes(".Trim() -cne '0.4.36'"));
  assert.deepEqual(reverseOwnerStart(rendered),original,'every unrelated byte, including CRLF, survives');
  const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':rendered.bytes,'steps.ps1':fixture('steps.ps1')};

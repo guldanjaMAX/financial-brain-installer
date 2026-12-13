@@ -24,6 +24,11 @@ $liveEngine=Assert-VisualEngineSource $PSScriptRoot
 Assert-SetupPins
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'BUILD_CSC_MISSING' }
+function Set-ReproducibleOwnerModule([string]$Path) {
+    $module=[Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes($Path)).ManifestModule
+    & node (Join-Path $PSScriptRoot '../../ci/reproducible-owner-module.mjs') $Path $module.ModuleVersionId.ToString()
+    if ($LASTEXITCODE -ne 0) { throw 'BUILD_OWNER_MODULE_METADATA' }
+}
 $null=New-Item -ItemType Directory -Path $Destination -Force
 $stagedEngine=Join-Path $Destination 'engine-setup.ps1'
 Copy-Item -LiteralPath $liveEngine -Destination $stagedEngine
@@ -172,6 +177,7 @@ if ($script:SetupRouteTestOffer) { . (Get-VisualEngineScript $engine) -Functions
     $global:LASTEXITCODE=0
     & $csc @hostDefines /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) @hostSources
     if ($global:LASTEXITCODE -ne 0) { throw 'BUILD_VISUAL_HOST_FAILED' }
+    if ($EmbedOwnerKit) { Set-ReproducibleOwnerModule $hostDll }
     # Both numbered kit entry points require OS=Windows_NT. Check the host
     # just compiled here, before it can be embedded in a release candidate.
     $compiledHost=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($hostDll))
@@ -197,7 +203,18 @@ if ($script:SetupRouteTestOffer) { . (Get-VisualEngineScript $engine) -Functions
         $archive=New-Object IO.Compression.ZipArchive($zipStream,[IO.Compression.ZipArchiveMode]::Create)
         try {
             foreach($rel in @($manifest.Keys)) {
-                $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,(Join-Path $bundle ($rel.Replace('/','\'))),$rel)
+                $path=Join-Path $bundle ($rel.Replace('/','\'))
+                if ($EmbedOwnerKit) {
+                    $entry=$archive.CreateEntry($rel)
+                    $entry.LastWriteTime=[DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
+                    $stream=$entry.Open()
+                    try {
+                        $sourceStream=[IO.File]::OpenRead($path)
+                        try { $sourceStream.CopyTo($stream) } finally { $sourceStream.Dispose() }
+                    } finally { $stream.Dispose() }
+                } else {
+                    $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$path,$rel)
+                }
             }
         } finally { $archive.Dispose() }
     } finally { $zipStream.Dispose() }
@@ -209,6 +226,7 @@ $compilerArgs+=@($assemblyInfo,(Join-Path $PSScriptRoot 'FinancialBrainSetup.cs'
 $global:LASTEXITCODE=0
 & $csc @compilerArgs
 if ($global:LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'BUILD_LAUNCHER_FAILED' }
+if ($EmbedOwnerKit) { Set-ReproducibleOwnerModule $exe }
 $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 if ($info.FileVersion -cne $version -or $info.CompanyName -cne 'Financial Brain LLC' -or $info.ProductName -cne 'Financial Brain Setup') { throw 'BUILD_IDENTITY_INVALID' }
 & (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''}) -UpdateBasePin $UpdateBasePin -TestRouteOffer $TestRouteOffer -TestSetupWrapper $testSetupWrapper -EmbeddedOwnerKit $(if($EmbedOwnerKit){$OwnerKitZip}else{''})

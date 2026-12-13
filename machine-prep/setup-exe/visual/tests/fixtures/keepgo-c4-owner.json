@@ -4,12 +4,12 @@
     "source/setup-exe/SetupTest.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "source/setup-exe/SetupTestJourney.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "source/setup-exe/VisualHost.cs": "08b1358175b4b411423aee6dda3500ade14ca9e9af5a1ed3158dabe45ef99e83",
-    "source/setup-exe/build.ps1": "4643da82c08a35f78ceaaaf4c7ffc81f225690d2052ab747630f943de2f6a137",
+    "source/setup-exe/build.ps1": "6a38f5fa0f3f4b0f2a6405e6a7b110ce50ca8d68be71ed0e9af4f157deb0d817",
     "source/setup-exe/VisualLauncher.cs": "d89c4f90ec449c2cb1144860959770500b030bd4de4dd90a15bf26829237cb95",
     "source/setup-exe/verify-test-separation.ps1": "bd949b2c773c0678eefb51c0d76121c6ff2115b1e50e7b14c693e616229ed1bd",
     "ui/app.js": "79bf395c6b89e6bb34fa0ac18338443cd85e922b37a1b4cd7859c7e8af43f253",
     "ui/setup-forms.js": "6ba8b060b77d0617a88971ccb1123ddfc9dc89ffe43c897b638612c971de9869",
     "contracts/setup-catalog-v2.json": "147c473e441067263a84bd91736fc90fb4cd0b732790e86e6924fe9cb62186e3"
   },
-  "base_contract": "C9 candidate pins with reviewed Route A, Finish live status, and the N5 bank return-address helper"
+  "base_contract": "C9 candidate pins with reviewed Route A, Finish live status, the N5 bank return-address helper, and reproducible embedded owner builds"
 }

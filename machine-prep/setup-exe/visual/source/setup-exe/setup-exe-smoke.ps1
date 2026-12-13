@@ -86,7 +86,7 @@ try {
     $reviewText = [IO.File]::ReadAllText($SmokeSource).Replace("`r`n", "`n")
     $reviewSha = [Security.Cryptography.SHA256]::Create()
     try { $reviewHash = ([BitConverter]::ToString($reviewSha.ComputeHash([Text.Encoding]::UTF8.GetBytes($reviewText)))).Replace('-', '').ToLowerInvariant() } finally { $reviewSha.Dispose() }
-    Assert-Smoke ($reviewHash -ceq 'be474ff9ca38ad06c4fbd9757bc20a545d40707d247b346fc8cdf986597aa3e5') 'SMOKE_REVIEWED_SOURCE_HASH'
+    Assert-Smoke ($reviewHash -ceq '434c167671a5127f9441cad8966018086168f7df3f505102e63af8265c106c63') 'SMOKE_REVIEWED_SOURCE_HASH'
     . $SmokeSource -FunctionsOnly
     Assert-SetupPins
     $SmokeExpectedFiles = @($script:BundleFiles)
@@ -231,7 +231,7 @@ $watch = [Diagnostics.Stopwatch]::StartNew()
 if ($SmokeResults['kit']) {
     try {
         $start = Join-Path $SmokeKit 'start.ps1'
-        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq '1ae583c1268ab2f1d5129c8e74acd1d4247e5653b949c603794284e6353b2f74') 'SMOKE_START_REVIEWED_HASH'
+        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq '341516c9a1b4c8fb79eeb8edc3c46278dd757b5cb0824fb35a791bc606348cb0') 'SMOKE_START_REVIEWED_HASH'
         . $start -FunctionsOnly
         Write-SmokeResult 'start-functions' $true $watch 'OK'
     } catch { Write-SmokeResult 'start-functions' $false $watch 'SMOKE_START_FUNCTIONS' }
@@ -288,7 +288,7 @@ Invoke-SmokeStage 'unpack' @('file-checksums') {
     $version = @(& $SmokeNode (Join-Path $SmokeRun 'package\brain.mjs') --version 2>$null)
     Assert-SmokeNative 'SMOKE_PACKAGE_VERSION_EXIT'
     Assert-Smoke ($version.Count -eq 1 -and $version[0] -ceq '0.4.48') 'SMOKE_PACKAGE_VERSION'
-    Write-SmokeLog 'EVIDENCE shipped archive check=1547 files; extracted required paths; package version=0.4.48'
+    Write-SmokeLog 'EVIDENCE shipped archive check=1548 files; extracted required paths; package version=0.4.48'
 }
 
 Invoke-SmokeStage 'early-screen' @('unpack') {

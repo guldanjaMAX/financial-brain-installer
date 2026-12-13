@@ -43,7 +43,7 @@ function refresh() {
     if (!reviewedRouteAInputs.has(rel)) assert.equal(actual, previous, rel);
     pins.files[rel] = actual;
   }
-  pins.base_contract = 'C9 candidate pins with reviewed Route A and Finish live status';
+  // The review description belongs to the fixture. Only regenerate its hashes.
   writeFileSync(target, JSON.stringify(pins, null, 2) + '\n');
   // Same reviewed allowlist as refresh-ui-integrity.py, for native Node hosts.
   const assets = realpathSync(join(visual, 'ui'));

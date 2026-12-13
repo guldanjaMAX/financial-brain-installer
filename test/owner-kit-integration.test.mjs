@@ -16,12 +16,12 @@ test('CLI file URL conversions preserve drive letters and escaped path bytes',()
 });
 test('all seven candidate assembly decisions bind the rebuilt 0.4.48 kit',()=>{
  const engine=read('source/setup-exe/engine/setup.ps1'),smoke=read('source/setup-exe/setup-exe-smoke.ps1'),setup=read('source/setup-exe/setup.ps1');
- assert.ok(engine.includes("financial-brain-0.4.48-fcb564ebeff18762.zip"));
+ assert.ok(engine.includes("financial-brain-0.4.48-f66cd3dfbddbd5e7.zip"));
  assert.ok(engine.includes("$script:RuntimePackageFilename = 'brain-installer-0.4.48.tgz'"));
- assert.ok(engine.includes("$script:RuntimeBuildTag = '63afc022f2d652f03a56ffee208e7853655e4a5e'"));
+ assert.ok(engine.includes("$script:RuntimeBuildTag = '4d6a32d34dec17878ae5cef150da0afe2ad6c0fd'"));
  assert.ok(smoke.includes("$archive = Join-Path $SmokeRun 'brain-installer-0.4.48.tgz'"));
  assert.ok(smoke.includes("$version[0] -ceq '0.4.48'"));
- assert.ok(smoke.includes('archive check=1547 files; extracted required paths; package version=0.4.48'));
+ assert.ok(smoke.includes('archive check=1548 files; extracted required paths; package version=0.4.48'));
  assert.ok(setup.includes('(Join-Path $script:Run $script:RuntimePackageFilename)'));
 });
 test('real candidate CLI verifies kit bytes and rejects tampering after a reached green readback', {skip:!kit},()=>{
@@ -29,7 +29,7 @@ test('real candidate CLI verifies kit bytes and rejects tampering after a reache
  const run=file=>spawnSync(process.execPath,[cli,'--check-engine','--kit-zip',file],{encoding:'utf8'});
  const good=run(kit);assert.equal(good.status,0,good.stderr);
  const plan=JSON.parse(good.stdout);assert.equal(plan.artifactBytesVerified,true);assert.equal(plan.buildReady,true);
- assert.equal(plan.verifiedHooks,60);assert.equal(plan.packageFileCount,1547);
+ assert.equal(plan.verifiedHooks,60);assert.equal(plan.packageFileCount,1548);
  const dir=mkdtempSync(join(tmpdir(),'owner-kit-integrity-'));
  try{
   const bytes=readFileSync(kit);bytes[100]^=1;const file=join(dir,'damaged.zip');writeFileSync(file,bytes);
@@ -52,7 +52,7 @@ test('the existing TEST derivative CLI consumes the 0.4.48 OWNER source and pins
    '--owner-zip',kit,'--test-archive',process.env.OWNER_KIT_ARCHIVE,'--test-identity',process.env.OWNER_KIT_IDENTITY,'--out',join(dir,'derivative')],{encoding:'utf8'});
   assert.equal(child.status,0,child.stderr);
   const receipt=JSON.parse(readFileSync(join(dir,'derivative/test-bundle.json')));
-  assert.equal(receipt.verifiedHooks,60);assert.equal(receipt.testPackageFiles,1547);
-  assert.equal(receipt.ownerZipSha256,'fcb564ebeff18762881ec33504a2c1183615e246ba4a0ba19a8a03ca1ae438b3');
+  assert.equal(receipt.verifiedHooks,60);assert.equal(receipt.testPackageFiles,1548);
+  assert.equal(receipt.ownerZipSha256,'f66cd3dfbddbd5e7c8aefb33bdbe3ef70cc34f4582de729f6d679b0738362dde');
  }finally{rmSync(dir,{recursive:true,force:true});}
 });

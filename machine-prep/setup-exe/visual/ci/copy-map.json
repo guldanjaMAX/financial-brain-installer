@@ -87,6 +87,10 @@
       "destination": "machine-prep/setup-exe/visual/ci/signed-smoke.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/ci/reproducible-owner-module.mjs",
+      "destination": "machine-prep/setup-exe/visual/ci/reproducible-owner-module.mjs"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/ci/stage-runner.ps1",
       "destination": "machine-prep/setup-exe/visual/ci/stage-runner.ps1"
     },
