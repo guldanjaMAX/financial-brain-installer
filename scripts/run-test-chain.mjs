@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnTestCommandSync } from "./supervise-test-command.mjs";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +6,7 @@ import { checkoutIdentity, classifyCommand, gateEnvironment, gateSummary, loadQu
 
 export const CREDENTIAL_GUARD_PATH = fileURLToPath(new URL("../test/helpers/credential-helper-guard.cjs", import.meta.url));
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const DEFAULT_COMMAND_TIMEOUT_MS = 1_200_000;
 const ALLOWED_NODE_FLAGS = new Set(["--experimental-vm-modules", "--no-warnings", "--test"]);
 const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$/u;
 
@@ -1845,6 +1846,9 @@ function invocationFor(parsed, { nodeExecutable, npmExecPath }) {
 }
 
 function failedExecution(command, index, child) {
+  if (child?.timedOut) {
+    return Object.freeze({ command, index, code: 1, signal: child.signal, reason: "timeout" });
+  }
   if (child?.error) {
     return Object.freeze({ command, index, code: 1, signal: null, reason: "spawn" });
   }
@@ -1859,6 +1863,7 @@ function failedExecution(command, index, child) {
 }
 
 function failureLabel(failure) {
+  if (failure.reason === "timeout") return "command timeout";
   if (failure.signal) return `signal ${failure.signal}`;
   if (failure.reason === "spawn") return "could not start";
   return `exit ${failure.code}`;
@@ -1871,7 +1876,8 @@ export function runTestCommands({
   env = process.env,
   nodeExecutable = process.execPath,
   npmExecPath = process.env.npm_execpath,
-  spawnSyncImpl = spawnSync,
+  spawnSyncImpl = spawnTestCommandSync,
+  timeoutMs = Number(env.BRAIN_TEST_COMMAND_TIMEOUT_MS ?? DEFAULT_COMMAND_TIMEOUT_MS),
   stdio = "inherit",
   logger = console,
   quarantine = [],
@@ -1881,6 +1887,9 @@ export function runTestCommands({
     throw new TypeError("the test command graph must be a nonempty array");
   }
 
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+    throw new TypeError("command timeout must be a positive 32-bit integer in milliseconds");
+  }
   validateQuarantine(quarantine, commands);
   const results = [];
   for (const [index, command] of commands.entries()) {
@@ -1891,7 +1900,7 @@ export function runTestCommands({
     do {
       const child = spawnSyncImpl(invocation.executable, invocation.args, {
         cwd, env, stdio: "pipe", encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
-        shell: false, windowsHide: true,
+        timeout: timeoutMs, shell: false, windowsHide: true,
       });
       if (stdio === "inherit") {
         if (child.stdout) process.stdout.write(child.stdout);
@@ -1902,7 +1911,7 @@ export function runTestCommands({
         failure = { command, index, code: 1, signal: null, reason: "credential" };
       }
       const attempt = { code: failure?.code ?? 0, signal: failure?.signal ?? null,
-        spawnError: failure?.reason === "spawn", outputSha256: outputDigest(child.stdout, child.stderr),
+        timedOut: child.timedOut === true, spawnError: failure?.reason === "spawn", outputSha256: outputDigest(child.stdout, child.stderr),
         credentialAttempt: /TEST_CREDENTIAL_HELPER_ATTEMPT/.test(`${child.stdout ?? ''}${child.stderr ?? ''}`) };
       attempts.push(attempt);
       if (!retryOnce || attempts.length === 2 || !mayRetry(attempt)) break;
@@ -1917,7 +1926,7 @@ export function runTestCommands({
     // later passing command. Stop the chain even in continuation mode.
     if (attempts.some(attempt => attempt.credentialAttempt)) break;
     logger.error(`test ${index + 1}/${commands.length} failed (${failureLabel(failure)}): ${command}`);
-    if (!continueOnFailure) break;
+    if (!continueOnFailure && failure.reason !== "timeout") break;
   }
 
   return Object.freeze({ ...gateSummary(results, commands.length), results });
@@ -1926,7 +1935,7 @@ export function runTestCommands({
 export function exitDisposition(result, { continueOnFailure = false } = {}) {
   if (result.ok) return Object.freeze({ code: 0, signal: null });
   const first = result.failures[0];
-  if (!continueOnFailure && first?.signal) {
+  if (!continueOnFailure && first?.signal && first.reason !== "timeout") {
     return Object.freeze({ code: null, signal: first.signal });
   }
   if (!continueOnFailure && Number.isInteger(first?.code) && first.code > 0) {
@@ -1956,6 +1965,7 @@ function runFromCli() {
     const result = { ...runTestCommands({
       ...options,
       env: childEnvironment,
+      timeoutMs: Number(process.env.BRAIN_TEST_COMMAND_TIMEOUT_MS ?? DEFAULT_COMMAND_TIMEOUT_MS),
       quarantine: loadQuarantine(ROOT, TEST_COMMANDS),
       retryOnce: true,
     }), ...checkoutIdentity(ROOT), home, temporaryDirectory: childEnvironment.TMPDIR };

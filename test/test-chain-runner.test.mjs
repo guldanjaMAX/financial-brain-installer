@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,6 +118,35 @@ try {
     "continue mode must fail the suite after reporting every child failure",
   );
 
+  const testDir = join(sandbox, "test");
+  mkdirSync(testDir);
+  writeFileSync(join(testDir, "slow.mjs"), [
+    'import test from "node:test";',
+    'import { writeFileSync } from "node:fs";',
+    'test("slow", async () => {',
+    '  writeFileSync("test-pid", String(process.pid));',
+    '  await new Promise(resolve => setTimeout(resolve, 5000));',
+    '  writeFileSync("survived", "yes");',
+    '});',
+  ].join("\n"));
+  writeFileSync(join(testDir, "next.mjs"), 'import { writeFileSync } from "node:fs"; writeFileSync("continued", "yes");');
+  const bounded = runTestCommands({
+    commands: ["node --test test/slow.mjs", "node test/next.mjs"],
+    cwd: sandbox, env: { ...env, BRAIN_TEST_COMMAND_TIMEOUT_MS: "1500" },
+    retryOnce: true, logger: quietLogger, stdio: "ignore",
+  });
+  const testPid = Number(readFileSync(join(sandbox, "test-pid"), "utf8"));
+  assert.ok(Number.isSafeInteger(testPid) && testPid > 0, "the real node --test grandchild ran");
+  assert.equal(bounded.failures[0]?.reason, "timeout");
+  assert.equal(bounded.results[0].attempts.length, 1);
+  assert.equal(bounded.results[0].attempts[0].timedOut, true);
+  assert.equal(bounded.passed, 1);
+  assert.equal(bounded.attempted, 2);
+  assert.equal(exitDisposition(bounded).code, 1);
+  assert.equal(readFileSync(join(sandbox, "continued"), "utf8"), "yes");
+  assert.equal(existsSync(join(sandbox, "survived")), false, "the grandchild did not finish naturally");
+  assert.throws(() => process.kill(testPid, 0), { code: "ESRCH" }, "timed-out test process was killed");
+
   resetLog();
   const signaled = runTestCommands({
     commands: [command("signal-term"), command("never")],
@@ -185,6 +214,7 @@ try {
   assert.equal(npmInvocation.executable, process.execPath);
   assert.equal(npmInvocation.args[0], "--require", "every real test child preloads the credential tripwire");
   assert.deepEqual(npmInvocation.args, ["--require", CREDENTIAL_GUARD_PATH, syntheticNpmExecPath, "run", "test:eval"]);
+  assert.equal(npmInvocation.options.timeout, 1_200_000);
   assert.equal(npmInvocation.options.cwd, ROOT);
   assert.equal(npmInvocation.options.env, inheritedEnv);
   assert.equal(npmInvocation.options.stdio, "pipe", "capture exact output for the quarantine fingerprint and retain inherited output at the runner boundary");

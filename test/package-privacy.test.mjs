@@ -795,6 +795,7 @@ const expected = [
   "scripts/audit-updates.mjs",
   "scripts/reproduce-frozen-vector-fence.mjs",
   "scripts/run-test-chain.mjs",
+  "scripts/supervise-test-command.mjs",
   "scripts/test-release-workflow-contract.mjs",
   // Minimal non-secret CI transport for the exact archive-derived update
   // runtime identity. Its schema contains only source/package digests, counts,
