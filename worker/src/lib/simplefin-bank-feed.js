@@ -1210,7 +1210,7 @@ async function pullWindow(env, connection, item, {
   if (window.end >= dayOf(stamp)) {
     try { await recordBankBalanceCheck(env, { itemRef:item.item_ref, provider:PROVIDER, now:stamp,
       complete:!partial && Boolean(verified), balances:(payload.accounts || []).map(a => ({
-        providerAccountId:a.id, currency:a.currency, positionMinor:bankPositionMinor(a.balance,a.currency),
+        providerAccountId:a.id, connectionId:a.conn_id ?? '', currency:a.currency, positionMinor:bankPositionMinor(a.balance,a.currency),
         asOf:Number.isSafeInteger(a['balance-date']) ? new Date(a['balance-date']*1000).toISOString() : null,
       })) }); } catch { /* Optional diagnostic failure must not stop ingestion. Reads disclose missing proof. */ }
   }

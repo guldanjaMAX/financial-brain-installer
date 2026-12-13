@@ -380,6 +380,35 @@ async function reviewKinds(f) {
   }
 }
 
+test('two Bridge connections sharing an account ID reconcile against their own balances', async t => {
+  const f = await connected(t);
+  f.raw("UPDATE simplefin_connections SET backfill_start='2026-11-04',backfill_next='2026-11-04',backfill_end='2026-11-03'");
+  const debit = {id:'settled', posted:epoch('2026-11-07'), amount:'-20.00', description:'Fixture purchase'};
+  async function pull(day, balance, shared = false) {
+    const account = {id:'shared', name:'Checking', currency:'USD', balance, 'balance-date':epoch(day),
+      transactions:[debit]};
+    const other = {...account, conn_id:'second', name:'Savings', balance:'45.00', transactions:[]};
+    const accounts = !shared ? [account] : day === '2026-11-09' ? [account,other] : [other,account];
+    const result = await f.pull({accounts}, new Date(epoch(day) * 1000).toISOString(), true);
+    assert.equal(result.items[0].ok, true);
+    return f.rows(`SELECT connection_id,state,bank_position_minor,unresolved_gap,anchor_json FROM bank_balance_checks
+      JOIN simplefin_account_assignments USING(tenant_id,item_ref,account_ref) ORDER BY connection_id`);
+  }
+  await pull('2026-11-04','100.00');
+  await f.assign();
+  const [opening] = await pull('2026-11-05','100.00');
+  assert.equal(opening.state, 'opening_required');
+  assert.equal((await pull('2026-11-06','80.00'))[0].state, 'gap');
+  await pull('2026-11-07','80.00',true);
+  await f.assign();
+  for (const day of ['2026-11-08','2026-11-09']) {
+    const checks = await pull(day,'80.00',true);
+    assert.deepEqual(checks.map(r => [r.connection_id,r.bank_position_minor,r.state,r.unresolved_gap]),
+      [['',8000,'match',0],['second',4500,day === '2026-11-08' ? 'opening_required' : 'match',0]]);
+    assert.equal(checks[0].anchor_json, opening.anchor_json);
+  }
+});
+
 function smallFeed() {
   const value = businessFeed().response;
   value.accounts = value.accounts.slice(0,1);

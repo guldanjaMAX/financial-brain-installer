@@ -9,12 +9,12 @@ const tenant = env => String(env.BANK_FEED_TENANT || 'primary');
 const gapState = state => state === 'gap' || state === 'pending_gap';
 const identity = a => JSON.stringify([a.id,a.tenant_id,a.account_slug,a.entity_slug,a.external_ref,
   a.source_feed,a.currency,a.account_kind,a.balance_role]);
-const inventorySql = environment => `SELECT p.tenant_id,p.item_ref,p.account_ref,p.provider_account_id,p.provider_source_id,p.provider,
+const inventorySql = environment => `SELECT p.tenant_id,p.item_ref,p.account_ref,p.provider_account_id,p.provider_source_id,p.connection_id,p.provider,
   a.id,a.account_slug,a.entity_slug,a.external_ref,a.source_feed,a.currency,a.account_kind,a.balance_role,a.mask,a.label,a.institution,p.provider_label,i.institution_label AS bank_label,
   b.checked_at,b.as_of,b.identity_json,b.anchor_json,b.bank_position_minor,b.computed_position_minor,
   b.gap_minor,b.pending_net_minor,b.pending_count,b.ledger_fingerprint,b.unresolved_gap,b.state FROM (
-    SELECT tenant_id,item_ref,account_ref,provider_account_id,provider_account_id AS provider_source_id,'plaid' AS provider,entity_slug,NULL AS provider_label FROM plaid_account_entity_assignments
-    UNION ALL SELECT tenant_id,item_ref,account_ref,provider_account_id,source_account_id,'simplefin',entity_slug,account_label FROM simplefin_account_assignments
+    SELECT tenant_id,item_ref,account_ref,provider_account_id,provider_account_id AS provider_source_id,NULL AS connection_id,'plaid' AS provider,entity_slug,NULL AS provider_label FROM plaid_account_entity_assignments
+    UNION ALL SELECT tenant_id,item_ref,account_ref,provider_account_id,source_account_id,connection_id,'simplefin',entity_slug,account_label FROM simplefin_account_assignments
   ) p JOIN bank_feed_items i ON i.tenant_id=p.tenant_id AND i.item_ref=p.item_ref AND i.removed_at IS NULL
   LEFT JOIN fin_accounts a ON a.tenant_id=p.tenant_id AND a.source_feed='bank-feed:'||p.item_ref
     AND (a.external_ref=p.account_ref OR (p.provider='plaid' AND a.external_ref=p.provider_account_id))
@@ -102,7 +102,8 @@ export async function recordBankBalanceCheck(env, { itemRef, provider, balances 
   const counts = new Map();
   for (const a of selected) counts.set(a.account_ref,(counts.get(a.account_ref) || 0)+1);
   for (const a of selected) {
-    const values = balances.filter(b => b.providerAccountId === a.provider_source_id);
+    const values = balances.filter(b => b.providerAccountId === a.provider_source_id &&
+      (provider !== 'simplefin' || (b.connectionId ?? null) === a.connection_id));
     const b = values.length === 1 ? values[0] : null;
     const snapshot = await ledgerSnapshot(read,a,moneyPlaidEnvironment(env),b?.asOf);
     let state = counts.get(a.account_ref) > 1 ? 'ledger_unverified' : !a.id ? 'account_missing' : !b || !exact(b.positionMinor) || b.currency !== a.currency
