@@ -1242,9 +1242,10 @@
     // Optional live facts never grant an action or alter answer approval.
     if (message?.type === 'finish-live-status') {
       if (!fields(message,{type:oneOf('finish-live-status'),operation:id,request:id,
-          passkey:nullable(bool),files:nullable(bool),watch:nullable(bool),bank:nullable(bool)}) ||
+          passkey:nullable(bool),files:nullable(bool),watch:nullable(bool),bank:nullable(bool),
+          ...(Object.hasOwn(message, 'dailyCompleted') ? {dailyCompleted:nullable(bool)} : {})}) ||
           state.view !== 'finish' || state.fault || state.pending || state.proof?.operation !== message.operation) return state;
-      const live = {...state.finishLive};
+      const live = {...state.finishLive, dailyCompleted:message.dailyCompleted === true};
       for (const key of ['passkey','files','watch','bank']) if (message[key] !== null) live[key] = message[key];
       const back = message.bank === true && state.bank?.stage === 'saved';
       return {...state,outbox:null,finishLive:live,...(back ? {bank:null,bankRequested:null,browserStep:null,error:null} : {})};
@@ -1499,10 +1500,10 @@
     state.finishLive.watch === true && state.finishLive.bank === true;
   const finishIdle = state => state.view === 'finish' && state.proof?.kind === 'finish' &&
     !state.pending && !state.operation && !state.fault && !state.help?.open && !state.remote && !state.quickbooks;
-  function finishItem(key, verified, title, detail = '', action = '') {
-    return `<li class="finish-item ${verified ? 'complete' : 'pending'}" data-finish-item="${key}">` +
-      `<span class="finish-check" aria-hidden="true">${verified ? checkMark : ''}</span>` +
-      `<div><span class="sr-only">${verified ? 'Verified: ' : 'Pending: '}</span>${escape(title)}` +
+  function finishItem(key, checked, title, detail = '', action = '', prefix = checked ? 'Verified: ' : 'Pending: ') {
+    return `<li class="finish-item ${checked ? 'complete' : 'pending'}" data-finish-item="${key}">` +
+      `<span class="finish-check" aria-hidden="true">${checked ? checkMark : ''}</span>` +
+      `<div><span class="sr-only">${prefix}</span>${escape(title)}` +
       (detail ? `<p class="detail">${escape(detail)}</p>` : '') + action + '</div></li>';
   }
   function finishContent(state) {
@@ -1517,6 +1518,9 @@
     const answer = !!proof.answerReceipt && state.verifiedAnswer === proof.answerReceipt;
     const remoteConfirmed = state.remoteDone && state.remoteDoneOperation === proof.operation;
     const live = state.finishLive || {};
+    const scheduled = proof.daily?.state === 'on';
+    const refreshTitle = !scheduled ? 'Daily refresh not confirmed by Setup' :
+      live.dailyCompleted ? 'Daily refresh verified' : 'Daily refresh scheduled';
     const pendingLine = live.expired ? 'Not confirmed yet. Review with Get help' : 'Still checking';
     const fileChecked = finishFilesChecked(state);
     const fileCount = proof.files === 'indexed' && tick(proof.fileCount) ? proof.fileCount :
@@ -1541,7 +1545,7 @@
       finishItem('watch', live.watch === true, live.watch ? 'Folder watch verified' : `Folder watch: ${pendingLine}`, '', live.expired && !live.watch ? help : ''),
       finishItem('bank', live.bank === true, live.bank ? 'Bank connected' : `Bank connection: ${pendingLine}`, '',
         button('Connect or review your bank', 'finish-open-bank', 'quiet', 'button', busy)),
-      finishItem('refresh', proof.daily?.state === 'on', proof.daily?.state === 'on' ? 'Daily refresh verified' : 'Daily refresh not confirmed by Setup', '', dailySummary(state)),
+      finishItem('refresh', scheduled, refreshTitle, '', dailySummary(state), scheduled && !live.dailyCompleted ? '' : undefined),
       finishItem('claude', claude, claude ? 'Claude on this PC connected' : 'Claude on this PC still needs connecting',
         claude ? 'Claude connection checked.' : '', pendingConnections(state).includes('claude') ?
           button('Connect Claude', 'finish-connect-claude', 'quiet', 'button', busy) : ''),

@@ -115,19 +115,25 @@ async function saveBankKeysLocked(product, manifest, expectedHost, input, progre
 }
 // Read-only Finish mode shares this installed-runtime/stdio channel with bank
 // setup. It never enters bank save, Cloudflare control, deployment or login.
-export async function readFinishWatch(product, manifest, value, options = {}) {
+async function readFinishSchedule(product, manifest, value, options) {
   const scheduler = options.scheduler ?? await import(new URL('./operations/daily-refresh-scheduler.mjs', options.runtimeURL));
   const plan = await product.buildConfiguredDailyPlan(value, manifest);
   const schedule = scheduler.statusDailyRefreshSchedule(plan, options.schedulerOptions || {});
-  return plan.enabled === true && plan.ready === true &&
-    plan.sources.some(source => source.key === 'local_folder' && source.enabled === true &&
-      source.class === 'machine-pull' && source.owner === 'daily-task' && source.status === 'ready') &&
+  const scheduled = plan.enabled === true && plan.ready === true &&
     schedule.installed === true && schedule.enabled === true && schedule.verified === true &&
     schedule.definition_matches_plan === true && schedule.plan_matches_registered_definition === true &&
     schedule.registered_node_usable === true && schedule.registered_runner_usable === true;
+  return {
+    watch: scheduled && plan.sources.some(source => source.key === 'local_folder' && source.enabled === true &&
+      source.class === 'machine-pull' && source.owner === 'daily-task' && source.status === 'ready'),
+    dailyCompleted: scheduled && schedule.last_result === 'complete',
+  };
+}
+export async function readFinishWatch(product, manifest, value, options = {}) {
+  return (await readFinishSchedule(product, manifest, value, options)).watch;
 }
 export async function readFinishStatus(product, manifest, expectedHost, options = {}) {
-  const status = {passkey:null,files:null,watch:null,bank:null};
+  const status = {passkey:null,files:null,watch:null,bank:null,dailyCompleted:null};
   try {
     const stat = lstatSync(manifest);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) return status;
@@ -137,10 +143,11 @@ export async function readFinishStatus(product, manifest, expectedHost, options 
     const address = new URL(domain.includes('://') ? domain : 'https://' + domain);
     if (address.protocol !== 'https:' || address.host !== expectedHost || address.username || address.password ||
         address.port || address.pathname !== '/' || address.search || address.hash) return status;
-    const watch = async () => {
+    const localSchedule = async () => {
       try {
-        const observed = await (options.readWatch || (() => readFinishWatch(product,manifest,value,options)))();
-        if (typeof observed === 'boolean') status.watch = observed;
+        const observed = await readFinishSchedule(product, manifest, value, options);
+        status.watch = observed.watch;
+        status.dailyCompleted = observed.dailyCompleted;
       } catch { /* An unavailable local task is not completion evidence. */ }
     };
     const remote = async () => {
@@ -166,7 +173,7 @@ export async function readFinishStatus(product, manifest, expectedHost, options 
           body.connections.some(item => item?.status === 'connected') : null),
       ]);
     };
-    await Promise.all([watch(),remote()]);
+    await Promise.all([localSchedule(),remote()]);
   } catch { /* Missing or changed installation: remain pending without raw errors. */ }
   return status;
 }
@@ -192,7 +199,7 @@ async function main() {
     const receipt = await saveBankKeys(product,process.argv[3],process.argv[4],input,
       stage => output(JSON.stringify({stage}) + '\n'),{runtimeURL});
     output(JSON.stringify(receipt) + '\n');
-  } catch { if(process.argv[5] === '--finish-status') {output(JSON.stringify({passkey:null,files:null,watch:null,bank:null})+'\n');return;} output(JSON.stringify({...result(phase === 'input' ? 'invalid' : 'unavailable'),daily:dailyAttention()}) + '\n'); }
+  } catch { if(process.argv[5] === '--finish-status') {output(JSON.stringify({passkey:null,files:null,watch:null,bank:null,dailyCompleted:null})+'\n');return;} output(JSON.stringify({...result(phase === 'input' ? 'invalid' : 'unavailable'),daily:dailyAttention()}) + '\n'); }
   finally { if (input) input.clientId = input.secret = null; }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

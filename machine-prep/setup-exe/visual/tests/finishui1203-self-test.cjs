@@ -44,6 +44,24 @@ test('all available checks done: approved sections, green checks and Claude prim
   assert.match(page, /class="quiet" data-action="provider"[^>]*>See your Brain in the browser</);
 });
 
+test('a scheduled daily gets a tick and its next time; only a completed daily is verified', () => {
+  const nextRun = '2030-01-02T09:00:00.000Z';
+  const state = ready({daily:{state:'on', nextRun}});
+  const scheduled = row(html(state), 'refresh');
+  assert.match(scheduled, /finish-item complete/);
+  assert.match(scheduled, /Daily refresh scheduled/);
+  assert.ok(scheduled.includes(new Date(nextRun).toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'})));
+  assert.doesNotMatch(scheduled, /verified/i);
+  const message = {type:'finish-live-status', operation, request:'a'.repeat(32),
+    passkey:null, files:null, watch:false, bank:null, dailyCompleted:true};
+  const completed = forms.reduce(state, message);
+  assert.match(row(html(completed), 'refresh'), /Daily refresh verified/);
+  for (const dailyCompleted of [null, false]) {
+    const unproven = forms.reduce(completed, {...message, dailyCompleted});
+    assert.doesNotMatch(row(html(unproven), 'refresh'), /verified/i);
+  }
+});
+
 test('an unconfirmed public note is visible while checking and after timeout', () => {
   for (const checks of ['checking', 'timeout']) {
     const page = html(ready({ checks, answerReceipt: null, noteUnconfirmed: true }));
@@ -337,8 +355,12 @@ test('live-status runner binds the saved Brain and returns only independently ob
   const fs=require('node:fs'), directory=fs.mkdtempSync(path.join(process.env.HOME,'finish-live-'));
   const manifest=path.join(directory,'manifest.json'), calls=[];
   fs.writeFileSync(manifest,JSON.stringify({brain:{domain:'brain.example.invalid'},corpora:{local_folder:{enabled:true},google_drive:{enabled:true}}}));
-  const product={resolveAdminKey(){calls.push('key');return 'synthetic-key';}};
-  const options={readWatch:async()=>{calls.push('watch');return true;}, request:async(url,init)=>{
+  const product={resolveAdminKey(){calls.push('key');return 'synthetic-key';},
+    buildConfiguredDailyPlan:async()=>({enabled:true,ready:true,sources:[
+      {key:'local_folder',enabled:true,class:'machine-pull',owner:'daily-task',status:'ready'}]})};
+  const schedule={installed:true,enabled:true,verified:true,definition_matches_plan:true,plan_matches_registered_definition:true,
+    registered_node_usable:true,registered_runner_usable:true,last_result:'complete'};
+  const options={scheduler:{statusDailyRefreshSchedule(){calls.push('watch');return schedule;}}, request:async(url,init)=>{
     calls.push(new URL(url).pathname); assert.equal(init.headers['X-Admin-Key'],'synthetic-key');
     assert.equal(init.redirect,'error'); assert.equal(init.method,'GET');
     const body=url.endsWith('/devices')?{devices:[{credential_id:'synthetic-device'}]}:
@@ -348,16 +370,25 @@ test('live-status runner binds the saved Brain and returns only independently ob
   }};
   try {
     assert.equal(typeof readFinishStatus,'function');
-    assert.deepEqual(await readFinishStatus(product,manifest,'brain.example.invalid',options),{passkey:true,files:true,watch:true,bank:true});
+    assert.deepEqual(await readFinishStatus(product,manifest,'brain.example.invalid',options),{passkey:true,files:true,watch:true,bank:true,dailyCompleted:true});
     assert.deepEqual(calls.sort(),['/api/admin/auth/devices','/api/admin/brain/documents','/api/bank-feed/status','key','watch'].sort());
     calls.length=0;
-    assert.deepEqual(await readFinishStatus(product,manifest,'other.example.invalid',options),{passkey:null,files:null,watch:null,bank:null});
+    assert.deepEqual(await readFinishStatus(product,manifest,'other.example.invalid',options),{passkey:null,files:null,watch:null,bank:null,dailyCompleted:null});
     assert.deepEqual(calls,[],'host mismatch was checked before credentials or requests');
+    for (const result of [undefined,'never','running','partial','failed','unknown']) {
+      schedule.last_result=result;
+      const status=await readFinishStatus(product,manifest,'brain.example.invalid',options);
+      assert.equal(status.watch,true);
+      assert.equal(status.dailyCompleted,false);
+    }
+    schedule.last_result='complete';
+    schedule.definition_matches_plan=false;
+    assert.equal((await readFinishStatus(product,manifest,'brain.example.invalid',options)).dailyCompleted,false);
     let attempted=0;
-    const offline=await readFinishStatus(product,manifest,'brain.example.invalid',{...options,readWatch:async()=>null,
+    const offline=await readFinishStatus(product,manifest,'brain.example.invalid',{...options,scheduler:{statusDailyRefreshSchedule(){throw Error();}},
       request:async()=>{attempted++;throw Error('SYNTHETIC_NETWORK_CODE');}});
     assert.equal(attempted,3,'all independent network decisions reached');
-    assert.deepEqual(offline,{passkey:null,files:null,watch:null,bank:null});
+    assert.deepEqual(offline,{passkey:null,files:null,watch:null,bank:null,dailyCompleted:null});
     assert.doesNotMatch(JSON.stringify(offline),/SYNTHETIC_NETWORK_CODE|synthetic-key/);
   } finally {fs.rmSync(directory,{recursive:true,force:true});}
 });
@@ -407,7 +438,7 @@ test('the actual runner entry point supports Finish reads with closed stdin and 
       path.join(directory,'manifest.json'),'brain.example.invalid','--finish-status'],{
         input:'',encoding:'utf8',timeout:5000,env:{HOME:directory,USERPROFILE:directory,BRAIN_NO_WRANGLER_LOGIN:'1'}});
     assert.ifError(child.error);assert.equal(child.status,0);
-    assert.deepEqual(JSON.parse(child.stdout),{passkey:true,files:true,watch:true,bank:true},'real --finish-status branch reached');
+    assert.deepEqual(JSON.parse(child.stdout),{passkey:true,files:true,watch:true,bank:true,dailyCompleted:false},'real --finish-status branch reached');
     assert.equal(child.stderr,'');assert.doesNotMatch(child.stdout,/SYNTHETIC_PRIVATE_NOISE|synthetic-private-key|synthetic-device/);
   } finally {fs.rmSync(directory,{recursive:true,force:true});}
 });
@@ -418,15 +449,15 @@ test('registered guest keys, unrelated documents and saved bank keys cannot tick
   const manifest=path.join(directory,'manifest.json');let attempts=0;
   fs.writeFileSync(manifest,JSON.stringify({brain:{domain:'brain.example.invalid'},corpora:{local_folder:{enabled:true}}}));
   try {
-    const result=await readFinishStatus({resolveAdminKey:()=> 'synthetic-key'},manifest,'brain.example.invalid',{
-      readWatch:async()=>false,request:async url=>{
+    const result=await readFinishStatus({resolveAdminKey:()=> 'synthetic-key',buildConfiguredDailyPlan:async()=>({enabled:false})},manifest,'brain.example.invalid',{
+      scheduler:{statusDailyRefreshSchedule:()=>({installed:false})},request:async url=>{
         attempts++;
         return {ok:true,json:async()=>url.endsWith('/devices')?{devices:[{credential_id:'guest-key',grant_id:'synthetic-grant'}]}:
           url.endsWith('/documents')?{rows:[{source_type:'install-smoke',has_documents:true},{source_type:'documents',has_documents:false}]}:
           {setup_available:true,connections:[{status:'reauth_required'}]}};
       }});
     assert.equal(attempts,3,'all three real reader decisions reached');
-    assert.deepEqual(result,{passkey:false,files:false,watch:false,bank:false});
+    assert.deepEqual(result,{passkey:false,files:false,watch:false,bank:false,dailyCompleted:false});
   } finally {fs.rmSync(directory,{recursive:true,force:true});}
 });
 

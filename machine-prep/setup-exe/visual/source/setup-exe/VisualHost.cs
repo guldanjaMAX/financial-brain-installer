@@ -895,9 +895,9 @@ public sealed class VisualHost : Form
         try {
             var status = !fixtureOnly && CanUseFinishedAddress(operation) ?
                 await Task.Run(() => SetupBankKeys.ReadFinishStatus(root,address.IdnHost,closed.Token)) :
-                new Dictionary<string,object>{{"passkey",null},{"files",null},{"watch",null},{"bank",null}};
+                new Dictionary<string,object>{{"passkey",null},{"files",null},{"watch",null},{"bank",null},{"dailyCompleted",null}};
             if (!IsDisposed && !recovering && operation == finishOperation && address == finishAddress)
-                Send(new {type="finish-live-status",operation,request,passkey=status["passkey"],files=status["files"],watch=status["watch"],bank=status["bank"]});
+                Send(new {type="finish-live-status",operation,request,passkey=status["passkey"],files=status["files"],watch=status["watch"],bank=status["bank"],dailyCompleted=status["dailyCompleted"]});
         } finally { finishStatusReading = false; }
     }
 

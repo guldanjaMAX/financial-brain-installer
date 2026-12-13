@@ -43,6 +43,20 @@ public static class BankNativeProbe {
         System.IO.File.WriteAllText(manifest,"{\"brain\":{\"domain\":\"brain.example.invalid\"},\"corpora\":{\"bank_feed\":{\"environment\":\"sandbox\"}}}");
         config=SetupBankKeys.ReadConfiguration("brain.example.invalid");
         if(!object.Equals(config["environment"],"sandbox")) throw new System.Exception("SAVED_SANDBOX"); count++;
+        var finish=typeof(SetupBankKeys).GetMethod("ReadFinishReceipt",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+        var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
+        foreach (object proof in new object[]{true,false,null,"complete"}) {
+            string json=serializer.Serialize(new {passkey=(object)null,files=(object)null,watch=false,bank=(object)null,dailyCompleted=proof});
+            using(var stream=new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(json)))
+            using(var reader=new System.IO.StreamReader(stream)) {
+                var task=(System.Threading.Tasks.Task<Dictionary<string,object>>)finish.Invoke(null,new object[]{reader});
+                try {
+                    var status=task.GetAwaiter().GetResult();
+                    if(proof is string || !object.Equals(status["dailyCompleted"],proof)) throw new System.Exception("DAILY_COMPLETION_PROOF");
+                } catch (System.IO.InvalidDataException) { if (!(proof is string)) throw; }
+                count++;
+            }
+        }
         var parse=typeof(SetupBankKeys).GetMethod("ReadReceipts",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
         string good="{\"stage\":\"configuring\"}\n{\"stage\":\"deploying\"}\n{\"stage\":\"saving\"}\n{\"outcome\":\"saved\",\"daily\":{\"state\":\"attention\",\"nextRun\":null}}\n";
         foreach(string receipt in new[]{good,"{\"outcome\":\"saved\"}\n","{\"outcome\":\"saved\"}","TESTONLY-secret\n",new string('x',10000)+"\n",good+good}) {
@@ -55,7 +69,6 @@ public static class BankNativeProbe {
                 if(receipt==good && progress!=3)throw new System.Exception("PROGRESS_NOT_REACHED");
             }
         }
-        var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
         object[] dailyCases={
             new {state="on",nextRun=(string)"2026-12-04T09:00:00.000Z"},
             new {state="paused",nextRun=(string)null},new {state="absent",nextRun=(string)null},
@@ -89,7 +102,7 @@ if($jsonStart -lt 0 -or $jsonEnd -le $jsonStart){throw 'BANK_NATIVE_CONTROL_SOUR
 $control=$broker.Substring($jsonStart,$jsonEnd-$jsonStart)
 Add-Type -TypeDefinition ("using System.Collections;`nusing System.Linq;`n"+$source+"`n"+$layout+"`n"+$control+"`n"+$stubs) -ReferencedAssemblies 'System.dll','System.Web.Extensions.dll','System.Core.dll'
 $count=[BankNativeProbe]::Run()
-if($count -ne 18){throw 'BANK_NATIVE_COUNT'}
+if($count -ne 22){throw 'BANK_NATIVE_COUNT'}
 Write-Host ('PASS '+$count+'/'+$count+' native configuration and bounded-receipt decisions; no browser or endpoint')
 # Replay the actual native save method with only its process/browser dependencies
 # replaced. A duplicate must reach admission while the first save is still busy.
