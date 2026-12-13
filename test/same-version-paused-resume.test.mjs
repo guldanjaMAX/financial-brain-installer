@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -422,8 +422,11 @@ test("Windows Setup allows a fresh active queue six minutes to finish before app
   let elapsed = 0;
   let beforeMigration;
   const updateOptions = {
-    lifecycleLockOptions: isolatedLifecycleOptions(brain.sandbox),
-    dailyRefreshOptions: isolatedUpdateSchedulerOptions(brain.sandbox),
+    lifecycleLockOptions: isolatedLifecycleOptions(brain.sandbox, platform.value === "win32" ? {} : {
+      // The staged CLI sees win32. Only its native ACL operation needs a host double.
+      restrictWindowsDirectory(path) { assert.ok(path.startsWith(brain.sandbox + sep)); },
+    }),
+    dailyRefreshOptions: isolatedUpdateSchedulerOptions(brain.sandbox, { principal: "sid:S-1-0-0" }),
     readUpdateBacklog,
     updateBacklogOptions: brain.upgradeOptions.updateBacklogOptions,
     updateWaitOptions: { now: () => elapsed, sleep: async ms => {
