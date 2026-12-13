@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import * as brain from "../brain.mjs";
 import { dailySlotCovered } from "../operations/daily-catchup.mjs";
@@ -10,6 +10,10 @@ import { appendDailySourceFailure, dailyObservationStatus, observeDailyRun } fro
 import { ownerSourceStatus } from "../worker/src/lib/owner-source-status.js";
 import { checkpointGmailBatch } from "../operations/gmail-batch-window.mjs";
 import { SOURCE_STALL_LIMIT } from "../operations/source-progress-policy.mjs";
+
+import { fixture as gmailBatchFixture } from "./helpers/gmail-batch-fixture.mjs";
+import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
+import { sourceInventory } from "../worker/src/lib/store-d1.js";
 
 const start = Date.parse("2026-01-02T09:00:00Z");
 const syncId = (day, window) => "sync_" + (1 + day * 32 + window).toString(16).padStart(32, "0");
@@ -199,3 +203,58 @@ test("accepted work in a ready, incomplete Gmail window cannot cover the daily s
   assert.equal(dailySlotCovered("gmail", { kind: "gmail", state: "ok", ...row.receipt },
     start, Date.parse(run.finished_at)), false);
 });
+
+for (const [cause, count, label, pendingFamily = false] of [
+  ["blank_or_quality", 5, "Catching up"],
+  ["explicit_deletion", 1, "Needs you"],
+  ["unknown", 1, "Needs you"],
+  ["blank_or_quality", 5, "Needs you", true],
+]) {
+  test(`budget pause with ${count} retained ${cause} reviews${pendingFamily ? " and a pending family" : ""} shows ${label}`, async t => gmailBatchFixture(async f => {
+    t.mock.timers.enable({ apis: ["Date"], now: start });
+    const product = await createProductFixture();
+    t.after(() => product.close());
+    const reviews = Object.fromEntries(Array.from({ length: count }, (_, i) => [`gmail:held-${i}`, cause]));
+    const state = f.state();
+    state.gmail_owner_removals = reviews;
+    if (pendingFamily) {
+      const uid = "gmail:multipart";
+      state.ingest_pending_families = { [uid]: { stateKey: uid, hash: "revision", family: {
+        base_doc_uid: uid, keep_doc_uids: [uid, uid + "#part2"], family_kind: "structural",
+      } } };
+    }
+    f.setState(state);
+    for (const uid of Object.keys(reviews)) f.stored.add(uid);
+    f.options = { ingestNowMs: Date.now };
+    const accept = f.respond;
+    f.respond = docs => { t.mock.timers.tick(60000); return accept(docs); };
+    const options = { home: dirname(f.manifestPath), now: () => new Date(), platform: "darwin", localTimezone: "UTC" };
+    const daily = await observeDailyRun(plan.identity, begin => runDailyRefresh({
+      plan: { ...plan, manifest_path: f.manifestPath }, now: options.now, scheduledInvocation: true,
+      acquireLock: () => ({ assertOwned() {}, release() {} }), beginObservation: begin,
+      readFreshness: () => ({}), writeFailureLog: row => appendDailySourceFailure(plan.identity, row, options),
+      runSource: async (_source, lease) => {
+        const run = await f.once({ only: "gmail" }, { deferGmailRemovals: true,
+          allowPartialRefresh: true, ingestDeadlineAt: lease.deadlineAt });
+        assert.ifError(run.error);
+        return run.result;
+      },
+    }), options);
+    assert.equal(daily.sources[0].reason_code, "gmail_continuation_budget");
+    assert.ok(f.calls.length > 0 && f.state().gmail_batch_window.remaining_ids.length > 0);
+    assert.deepEqual(f.state().gmail_owner_removals, reviews);
+    assert.equal(f.loadLeg.pending_removals, count + Number(pendingFamily));
+    for (const uid of Object.keys(reviews)) assert.ok(f.stored.has(uid));
+    assert.equal(f.forgotten, 0);
+    for (const receipt of f.receipts) {
+      const response = await product.post("/api/admin/brain/source-receipt", receipt, { "X-Admin-Key": product.env.ADMIN_KEY });
+      assert.equal(response.status, 200);
+    }
+    const receiptRows = await sourceInventory(product.env, { now: Date.now() });
+    const schedule = { ...native, ...dailyObservationStatus(plan, native, {}, true, options) };
+    const row = brain.dailyFreshnessRows(plan, { sources: receiptRows.rows, as_of: iso(Date.now()) }, schedule)[0];
+    assert.equal(receiptRows.rows[0].receipt.latest_run.outcome, "failed");
+    assert.equal(row.owner_status.label, label);
+    assert.equal(f.loadLeg.gmail_budget_state, label === "Catching up" ? "progress" : undefined);
+  }));
+}

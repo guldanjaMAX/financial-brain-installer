@@ -22523,8 +22523,11 @@ const cmdIngestRemoteRun = async (
     ? gmailRetryMessageIds(state, sourceName).filter((id) => !gmailRetriesAtStart.has(id)).length : 0;
   const driveReviewRequired = which === "drive" &&
     (protectedDriveUids().size > 0 || malformedDriveIdentityCount > 0);
-  const gmailOwnerPending = which === "gmail" ? Object.keys(state.gmail_owner_removals || {}).length +
-    Object.keys(state.ingest_pending_families || {}).length : 0;
+  const gmailRemovalReviews = which === "gmail" ? Object.values(state.gmail_owner_removals || {}) : [];
+  const gmailPendingFamilies = which === "gmail" ? Object.keys(state.ingest_pending_families || {}).length : 0;
+  const gmailOwnerPending = gmailRemovalReviews.length + gmailPendingFamilies;
+  // A retained quality review still counts against full coverage while other mail catches up.
+  const gmailBudgetBlockedByReview = gmailPendingFamilies > 0 || gmailRemovalReviews.some(cause => cause !== "blank_or_quality");
   const gmailUnreadableCount = which === "gmail" ? Object.keys(state.gmail_unreadable || {}).length : 0;
   const gmailSetAside = which === "gmail" ? gmailSetAsideSummary(state) : null;
   const gmailReviewCount = which === "gmail" ? Object.keys(state.gmail_retry_review || {}).length : 0;
@@ -22707,7 +22710,7 @@ const cmdIngestRemoteRun = async (
   }
   // Report bounded work separately from the Worker receipt's coverage decisions.
   let gmailBudgetState;
-  if (which === "gmail" && gmailMoreHistory && !itemGap && !gmailReviewCount && !gmailOwnerPending &&
+  if (which === "gmail" && gmailMoreHistory && !itemGap && !gmailReviewCount && !gmailBudgetBlockedByReview &&
       !gmailLabelGaps && !gmailMeasuredFailure && !gmailOperationalFailure && !gmailQuotaPaused && scannerProgressCanCommit) {
     gmailBudgetState = gmailAdvanced(state, { cursorCommitted: !!pendingCursor && cursorCanAdvance,
       proofAdvanced: gmailProofAdvanced }) ? "progress" : "pending";
