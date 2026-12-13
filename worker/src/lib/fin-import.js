@@ -207,6 +207,7 @@ export function prepareBankExportImport(envelope, {
   entityLabel = null,
   now = null,
   origin = null,
+  uidForTransaction = transactionUid,
 } = {}) {
   if (typeof entitySlug !== "string" || !ENTITY_SLUG.test(entitySlug)) {
     return {
@@ -292,7 +293,7 @@ export function prepareBankExportImport(envelope, {
       const shapeKey = txn.externalId ? `id:${txn.externalId}` : transactionShape(txn);
       const ordinal = (seen.get(shapeKey) || 0);
       seen.set(shapeKey, ordinal + 1);
-      const uid = transactionUid(accountKey, txn, ordinal);
+      const uid = uidForTransaction(accountKey, txn, ordinal);
       transactionUids.push(uid);
       if (txn.unparsedReason) receipt.unread_lines++;
       else receipt.transactions++;

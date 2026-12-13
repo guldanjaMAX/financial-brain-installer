@@ -185,6 +185,40 @@ test('SF business: retained staging with no balance timestamp cannot manufacture
   assert.equal(f.first('SELECT COUNT(*) n FROM fin_balance_snapshots').n, 3, 'only the three dated balances are publishable');
 });
 
+test('reused SimpleFIN ID in a later window preserves both purchases and reconciles on replay', async t => {
+  const f = await connected(t);
+  f.raw("UPDATE simplefin_connections SET backfill_start='2026-11-04',backfill_next='2026-11-04',backfill_end='2026-11-03'");
+  const purchases = ['2026-11-05', '2026-11-08'].map(day =>
+    ({id:'reused', posted:epoch(day), amount:'-20.00', description:'Fixture purchase'}));
+  async function pull(day, balance) {
+    const now = new Date(epoch(day) * 1000).toISOString();
+    const result = await f.pull({accounts:[{id:'checking', name:'Checking', currency:'USD', balance,
+      'balance-date':epoch(day), transactions:purchases}]}, now, true);
+    assert.equal(result.items[0].ok, true);
+    return f.first('SELECT state,anchor_json,gap_minor FROM bank_balance_checks');
+  }
+  await pull('2026-11-04', '100.00');
+  await f.assign();
+  const opening = await pull('2026-11-05', '100.00');
+  assert.equal(opening.state, 'opening_required');
+  // Recreate the shipped UID and locator. An overlapping resend must reuse
+  // this exact row including its owner-confirmed category.
+  f.raw(`UPDATE fin_transactions SET txn_uid=account_slug||':id:'||external_id,
+    source_locator=source_feed||'#simplefin/transaction/reused',category='supplies',category_basis_state='confirmed'`);
+  const first = f.first('SELECT id,txn_uid,source_feed FROM fin_transactions');
+  assert.equal((await pull('2026-11-06', '80.00')).gap_minor, -2000);
+  for (const day of ['2026-11-08','2026-11-09']) {
+    const check = await pull(day, '80.00');
+    assert.deepEqual([check.state, check.gap_minor, check.anchor_json], ['match', 0, opening.anchor_json]);
+    const rows = f.rows('SELECT * FROM fin_transactions ORDER BY id');
+    assert.deepEqual(rows.map(r => [r.external_id,r.posted_on,r.raw_amount_minor,r.source_feed,r.provenance]),
+      ['2026-11-05','2026-11-08'].map(date => ['reused',date,-2000,first.source_feed,'feed']));
+    assert.deepEqual([rows[0].id,rows[0].txn_uid,rows[0].category], [first.id,first.txn_uid,'supplies']);
+    assert.notEqual(rows[0].txn_uid,rows[1].txn_uid);
+    assert.notEqual(rows[0].source_locator,rows[1].source_locator);
+  }
+});
+
 test('SF business: stable transaction ids update amounts and dates; reversals, refunds and signed card deltas survive', async t => {
   const f = await connected(t), data = businessFeed();
   await f.pull(data.response); await f.assign();
@@ -353,6 +387,72 @@ function smallFeed() {
     transacted_at: epoch('2026-11-02'), amount: '-43.21', description: 'Posted purchase', payee: 'Supply Store' }];
   return value;
 }
+
+test('SimpleFIN description-only edit keeps one purchase and its original identity', async t => {
+  const f = await connected(t), value = smallFeed();
+  assert.equal((await f.pull(value)).items[0].ok, true);
+  await f.assign();
+  await f.finishBackfill(value);
+  const original = f.first('SELECT id,txn_uid FROM fin_transactions');
+  value.accounts[0].transactions[0].description = 'Posted purchase at Supply Store';
+  assert.equal((await f.pull(value, NOW, true)).items[0].ok, true);
+  assert.deepEqual(f.rows('SELECT id,txn_uid,description,raw_amount_minor FROM fin_transactions').map(r => ({...r})),
+    [{...original, description:'Posted purchase at Supply Store', raw_amount_minor:-4321}]);
+});
+
+test('SimpleFIN re-dated posting keeps one pre-update row through later resends', async t => {
+  const f = await connected(t), value = smallFeed();
+  const txn = value.accounts[0].transactions[0];
+  delete txn.transacted_at;
+  assert.equal((await f.pull(value)).items[0].ok, true);
+  await f.assign();
+  await f.finishBackfill(value);
+  f.raw(`UPDATE fin_transactions SET txn_uid=account_slug||':id:'||external_id,
+    source_locator=source_feed||'#simplefin/transaction/'||external_id`);
+  const original = f.first('SELECT id,txn_uid FROM fin_transactions');
+  for (const day of ['2026-11-04','2026-11-03','2026-11-03']) {
+    txn.posted = epoch(day);
+    assert.equal((await f.pull(value, NOW, true)).items[0].ok, true);
+    assert.deepEqual(f.rows('SELECT id,txn_uid,posted_on,raw_amount_minor FROM fin_transactions').map(r => ({...r})),
+      [{...original, posted_on:day, raw_amount_minor:-4321}]);
+  }
+});
+
+test('SimpleFIN reused ID with a different signed amount keeps two rows', async t => {
+  const f = await connected(t), value = smallFeed();
+  const txn = value.accounts[0].transactions[0];
+  delete txn.transacted_at;
+  assert.equal((await f.pull(value)).items[0].ok, true);
+  await f.assign();
+  await f.finishBackfill(value);
+  txn.posted = epoch('2026-11-04');
+  txn.amount = '43.21';
+  for (let replay = 0; replay < 2; replay++) {
+    assert.equal((await f.pull(value, NOW, true)).items[0].ok, true);
+    assert.deepEqual(f.rows('SELECT external_id,raw_amount_minor FROM fin_transactions ORDER BY id')
+      .map(r => [r.external_id,r.raw_amount_minor]), [[txn.id,-4321],[txn.id,4321]]);
+  }
+});
+
+test('SimpleFIN locator-only upgrade preserves the owner coverage review', async t => {
+  const f = await connected(t), value = smallFeed();
+  assert.equal((await f.pull(value)).items[0].ok, true);
+  await f.assign();
+  await f.finishBackfill(value);
+  f.raw(`UPDATE fin_transactions SET txn_uid=account_slug||':id:'||external_id,
+    source_locator=source_feed||'#simplefin/transaction/'||external_id`);
+  const original = f.first('SELECT source_locator FROM fin_transactions').source_locator;
+  await reviewKinds(f);
+  await reviewCoverage(f, '2026-11-01', '2026-11-04');
+  const active = () => f.first('SELECT COUNT(*) n FROM simplefin_coverage_reviews WHERE revoked_at IS NULL').n;
+  assert.equal(active(), 1);
+  assert.equal((await f.pull(value, NOW, true)).items[0].ok, true);
+  assert.notEqual(f.first('SELECT source_locator FROM fin_transactions').source_locator, original);
+  assert.equal(active(), 1);
+  value.accounts[0].transactions[0].description = 'Corrected bank description';
+  assert.equal((await f.pull(value, NOW, true)).items[0].ok, true);
+  assert.equal(active(), 0);
+});
 
 for (const boundary of ['before-lineage', 'after-lineage', 'after-import', 'before-summary']) {
   test(`SF durable recovery: ${boundary} cannot restore an old bank comparison`, async t => {

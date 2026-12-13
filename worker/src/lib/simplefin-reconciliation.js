@@ -11,12 +11,13 @@ const protectedSql = `t.category_basis_state='confirmed'
     ON a.tenant_id=p.tenant_id AND a.entity_slug=p.entity_slug AND a.superseded_by_id IS NULL
     WHERE a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug)`;
 const inventorySql = `SELECT json_group_array(json_object('id',t.id,'txn_uid',t.txn_uid,'external_id',t.external_id,
+  'locator',substr(t.source_locator,instr(t.source_locator,'#')+1),
   'posted_on',t.posted_on,'raw_amount_minor',t.raw_amount_minor,'amount_minor',t.amount_minor,
   'direction',t.direction,'currency',t.currency,'description',t.description,'payee',t.payee,
   'pending',t.pending,'basis_state',t.basis_state,'removed_at',t.removed_at,'removal_reason',t.removal_reason,
   'superseded_by_id',t.superseded_by_id,'protected',(${protectedSql})))
   FROM (SELECT * FROM fin_transactions WHERE tenant_id=?1 AND account_slug=?2
-    AND source_provider='simplefin' AND source_feed=?3 ORDER BY id LIMIT 10001) t`;
+    AND (source_provider='simplefin' OR (source_provider IS NULL AND provenance='feed')) AND source_feed=?3 ORDER BY id LIMIT 10001) t`;
 export async function simpleFinTransactionInventory(env, { tenantId, accountSlug, sourceFeed }) {
   const snapshot = await env.DB.prepare(inventorySql).bind(tenantId,accountSlug,sourceFeed).first();
   if (!snapshot || typeof Object.values(snapshot)[0] !== 'string') throw Error('SimpleFIN reconciliation inventory unavailable');
@@ -37,9 +38,9 @@ export async function simpleFinPromotionIntent(env, { inventory, current, accoun
   const prior = await env.DB.prepare(sql).bind(...binds).first();
   const before = prior ? { ...inventory,json:prior.before_json,rows:JSON.parse(prior.before_json) } : inventory;
   const changedDays = new Set();
-  const liveBefore = new Map(before.rows.filter(row => row.superseded_by_id === null).map(row => [row.external_id,row]));
+  const liveBefore = new Map(before.rows.filter(row => row.superseded_by_id === null).map(row => [row.txn_uid,row]));
   for (const row of current) {
-    const old = liveBefore.get(row.externalId);
+    const old = liveBefore.get(row.uid);
     const expected = [row.postedOn,row.rawAmountMinor,row.amountMinor,row.direction,row.currency,
       row.description || null,row.payee || null,row.pending ? 1 : 0,row.unparsedReason ? 'unparsed' : 'confirmed'];
     const actual = old && [old.posted_on,old.raw_amount_minor,old.amount_minor,old.direction,old.currency,
@@ -65,11 +66,11 @@ export async function simpleFinPromotionIntent(env, { inventory, current, accoun
 // the importer's live-only uniqueness index would create a third source row.
 export async function simpleFinRestoreStatements(env, inventory, currentIds, stamp,
   { current = [], window, complete = false } = {}) {
-  const { results } = await env.DB.prepare(`SELECT l.predecessor_id,l.successor_id,t.external_id
+  const { results } = await env.DB.prepare(`SELECT l.predecessor_id,l.successor_id,t.txn_uid
     FROM simplefin_transaction_lineage l JOIN fin_transactions t ON t.id=l.predecessor_id AND t.tenant_id=l.tenant_id
     WHERE l.tenant_id=? AND t.account_slug=? AND l.revoked_at IS NULL`)
     .bind(inventory.tenantId,inventory.accountSlug).all();
-  const restore = results.filter(r => currentIds.has(r.external_id));
+  const restore = results.filter(r => currentIds.has(r.txn_uid));
   const pairs = JSON.stringify(restore.map(row => [row.predecessor_id,row.successor_id]));
   // Schema59 could withdraw a source ID before lineage existed. A subset's
   // omission cannot renew that decision, but exact readable posted evidence
@@ -78,9 +79,9 @@ export async function simpleFinRestoreStatements(env, inventory, currentIds, sta
   // fence, so neither a late response nor a changed disposition may restore it.
   const readableIds = new Set(complete && window?.revision.startsWith(SIMPLEFIN_POSTED_HISTORY_REVISION)
     ? current.filter(row => !row.unparsedReason && !row.pending && row.postedOn >= window.window_start &&
-      row.postedOn <= window.window_end).map(row => row.externalId) : []);
+      row.postedOn <= window.window_end).map(row => row.uid) : []);
   const legacy = inventory.rows.filter(row => row.removed_at !== null && row.superseded_by_id === null &&
-    row.removal_reason === 'Absent from verified SimpleFIN posted history' && readableIds.has(row.external_id));
+    row.removal_reason === 'Absent from verified SimpleFIN posted history' && readableIds.has(row.txn_uid));
   // Set-based writes keep the inventory guard and the whole restoration in one
   // bounded transaction. Slicing this list would invalidate its original guard.
   const statements = restore.length ? [
@@ -114,9 +115,9 @@ export async function simpleFinReconciliationPlan(env, { before, current, tenant
   // grants history coverage or authorizes the proposed supersession.
   if (!complete) return { statements: [], ambiguous: false };
   const after = await simpleFinTransactionInventory(env,before);
-  const currentIds = new Set(current.map(r => r.externalId));
-  const previousIds = new Set(before.rows.filter(r => r.superseded_by_id === null).map(r => r.external_id));
-  const missing = after.rows.filter(r => r.superseded_by_id === null && !currentIds.has(r.external_id) &&
+  const currentIds = new Set(current.map(r => r.uid));
+  const previousIds = new Set(before.rows.filter(r => r.superseded_by_id === null).map(r => r.txn_uid));
+  const missing = after.rows.filter(r => r.superseded_by_id === null && !currentIds.has(r.txn_uid) &&
     r.posted_on >= window.window_start && r.posted_on <= window.window_end);
   const oldGroups = groups(missing,ledgerShape), currentGroups = groups(current,shape);
   const statements = [], pairs = [];
@@ -125,7 +126,7 @@ export async function simpleFinReconciliationPlan(env, { before, current, tenant
     const replacements = currentGroups.get(key) || [];
     if (!replacements.length) { ambiguous = true; continue; }
     const replacement = replacements[0];
-    const next = after.rows.find(r => r.external_id === replacement.externalId && r.superseded_by_id === null);
+    const next = after.rows.find(r => r.txn_uid === replacement.uid && r.superseded_by_id === null);
     if (old.length !== 1 || replacements.length !== 1 ||
         old[0].protected || next?.protected || !next || old[0].removed_at || next.removed_at ||
         old[0].basis_state !== 'confirmed' || next.basis_state !== 'confirmed' || old[0].pending || next.pending) {
@@ -142,7 +143,7 @@ export async function simpleFinReconciliationPlan(env, { before, current, tenant
         prior.description !== source.description || prior.payee !== source.payee || prior.memo !== source.memo) {
       ambiguous = true; continue;
     }
-    if (previousIds.has(replacement.externalId)) {
+    if (previousIds.has(replacement.uid)) {
       const existing = await env.DB.prepare(`SELECT 1 AS present FROM simplefin_transaction_lineage
         WHERE tenant_id=? AND predecessor_id=? AND successor_id=? AND revoked_at IS NULL AND reviewed_at IS NULL`)
         .bind(tenantId,old[0].id,next.id).first();

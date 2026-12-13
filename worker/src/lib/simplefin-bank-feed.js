@@ -612,6 +612,57 @@ function epochDay(value) {
 
 function accountKey(accountRef) { return `simplefin-${accountRef.slice(4)}`.slice(0, 64); }
 
+// A Bridge may recycle an ID. Match the posted facts first, including on
+// replay of a pre-upgrade row. A stable occurrence timestamp also ties an
+// amount or posting-date correction to the original purchase.
+async function identifySimpleFinTransactions(current, inventory, window) {
+  const inWindow = day => day >= window.window_start && day <= window.window_end;
+  const byId = new Map();
+  for (const row of inventory.rows) {
+    if (!byId.has(row.external_id)) byId.set(row.external_id, []);
+    byId.get(row.external_id).push(row);
+  }
+  await Promise.all(current.map(async txn => {
+    const sameId = byId.get(txn.externalId) || [];
+    const candidates = sameId.filter(row =>
+      row.currency === txn.currency && row.description === txn.description);
+    // Older ledger rows can carry the exact amount and direction without a raw amount.
+    const sameSignedAmount = row => row.amount_minor === txn.amountMinor && row.direction === txn.direction;
+    const exact = candidates.find(row => row.posted_on === txn.postedOn && sameSignedAmount(row));
+    if (exact) {
+      txn.uid = exact.txn_uid;
+      return;
+    }
+    // A posting in this listing cannot claim a purchase outside it.
+    const outsideListing = row => row.posted_on && inWindow(txn.postedOn) && !inWindow(row.posted_on);
+    const corrections = candidates.filter(row => {
+      if (outsideListing(row)) return false;
+      if (row.locator === txn.locator && (txn.source.transacted_epoch || txn.source.posted_epoch)) return true;
+      if (row.locator === `simplefin/transaction/${txn.externalId}` && row.posted_on === txn.postedOn) return true;
+      return (txn.unparsedReason || row.basis_state === 'unparsed') &&
+        (!row.posted_on || !txn.postedOn || row.posted_on === txn.postedOn);
+    });
+    if (corrections.length === 1) {
+      txn.uid = corrections[0].txn_uid;
+      return;
+    }
+    // Staging admits one incoming row per account and provider ID, so no other
+    // incoming row can claim this match when the bank edits the text or date.
+    const amountMatches = sameId.filter(row => row.superseded_by_id === null && row.removed_at === null &&
+      row.currency === txn.currency && txn.amountMinor !== null && sameSignedAmount(row));
+    if (amountMatches.length === 1 && !outsideListing(amountMatches[0])) {
+      txn.uid = amountMatches[0].txn_uid;
+      return;
+    }
+    const facts = [txn.externalId, txn.postedOn, txn.rawAmountMinor, txn.currency, txn.description];
+    const uid = `${inventory.accountSlug}:event:${await sha256Hex(JSON.stringify(facts))}`;
+    // A corrected row can still own the UID derived from its original facts.
+    txn.uid = uid;
+    for (let suffix = 1; sameId.some(row => row.txn_uid === txn.uid); suffix++)
+      txn.uid = `${uid}:${suffix}`;
+  }));
+}
+
 function namedAccountKind(label, currentMinor) {
   const name = String(label || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ");
   const kinds = [
@@ -690,10 +741,7 @@ async function promoteWindow(env, tenantId, window, stamp) {
           ? "SimpleFIN reported no usable posting date"
           : null;
       return {
-        locator: `simplefin/transaction/${row.provider_transaction_id}`,
-        // fin-import scopes provider IDs to accountKey before deduplication.
-        // Keeping only the bounded provider ID here avoids truncating its
-        // distinguishing suffix inside the ledger's 190-character UID limit.
+        locator: `simplefin/transaction/${row.transacted_epoch || row.posted_epoch || 'undated'}/${row.provider_transaction_id}`,
         externalId: row.provider_transaction_id,
         postedOn,
         description: row.description || row.memo || null,
@@ -740,12 +788,13 @@ async function promoteWindow(env, tenantId, window, stamp) {
     };
     const inventory = await simpleFinTransactionInventory(env, { tenantId,
       accountSlug: accountKey(account.account_ref), sourceFeed: feedScopeKey(window.item_ref) });
+    await identifySimpleFinTransactions(mapped, inventory, window);
     const intent = await simpleFinPromotionIntent(env,{inventory,current:mapped,accountRef:account.account_ref,window,stamp});
     await revisionBatch(env,tenantId,window,intent.statements);
     const before = intent.before;
     const complete = account.transactions_present === 1 && window.errlist_json === '[]' &&
       mapped.every(row => !row.unparsedReason && row.postedOn >= window.window_start && row.postedOn <= window.window_end);
-    const restore = await simpleFinRestoreStatements(env,inventory,new Set(mapped.map(r => r.externalId)),stamp,
+    const restore = await simpleFinRestoreStatements(env,inventory,new Set(mapped.map(r => r.uid)),stamp,
       { current: mapped, window, complete });
     if (restore.length) await revisionBatch(env,tenantId,window,restore);
     const plan = prepareBankExportImport(envelope, {
@@ -753,6 +802,7 @@ async function promoteWindow(env, tenantId, window, stamp) {
       entitySlug: account.entity_slug,
       now: stamp,
       origin: { provenance: "feed", sourceFeed: feedScopeKey(window.item_ref) },
+      uidForTransaction: (_accountKey, txn) => txn.uid,
     });
     coverage.push({ ...account, account_slug: accountKey(account.account_ref), complete });
     if (!plan.receipt.imported) throw new SimpleFinError("simplefin_promotion_refused", 409);
@@ -771,9 +821,11 @@ async function promoteWindow(env, tenantId, window, stamp) {
       const oldRows = new Map(before.rows.map(row => [row.id,row]));
       const newRows = new Map(after.rows.map(row => [row.id,row]));
       const changedDays = new Set();
+      // Locators identify provider occurrences but are not facts the owner reviewed.
+      const reviewedFacts = row => row && JSON.stringify({ ...row, locator: undefined });
       for (const id of new Set([...oldRows.keys(),...newRows.keys()])) {
         const old = oldRows.get(id), current = newRows.get(id);
-        if (JSON.stringify(old) === JSON.stringify(current)) continue;
+        if (reviewedFacts(old) === reviewedFacts(current)) continue;
         if (old) changedDays.add(old.posted_on);
         if (current) changedDays.add(current.posted_on);
       }
