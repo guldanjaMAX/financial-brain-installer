@@ -10,14 +10,15 @@ import { batchStream, splitOversized } from '../ingest/run.mjs';
 import { createProductFixture } from '../worker/test/product-contract-fixture.mjs';
 import { settleWaitingRemovals, removalObservation } from '../operations/removal-review-policy.mjs';
 import { driveFailureDetail, driveFileAttentionPresentation, normalizeSourceFailureEvidence } from '../worker/src/lib/source-receipt.js';
-import { freshnessReport } from '../worker/src/lib/store-d1.js';
+import { inventoryOwnerSourceStatus } from '../worker/src/lib/owner-source-status.js';
+import { freshnessReport, sourceInventory } from '../worker/src/lib/store-d1.js';
 
 const NOW = Date.parse('2026-12-05T12:00:00Z');
 const DAY = 86400_000;
 const iso = ms => new Date(ms).toISOString();
 globalThis.fetch = async () => { throw new Error('network forbidden'); };
 
-function fixture({ age = 0, poison = false, failure = null } = {}) {
+function fixture({ age = 0, poison = false, failure = null, repeatRemoval = true } = {}) {
   let clock = NOW;
   const state = { version: 1, sync_token: 'before', done: { 'drive:held': 'accepted-old' },
     drive_pending_removals: { 'drive:held': { id: 'held', reason: 'removed_or_access_lost', observed_at: iso(NOW - age) } } };
@@ -36,7 +37,7 @@ function fixture({ age = 0, poison = false, failure = null } = {}) {
       listChangePage: async () => {
         calls.push('page');
         if (failure) throw Object.assign(new Error('synthetic feed stop'), failure);
-        return { changes: files.map(id => ({ fileId: id })).concat({ fileId: 'held', removed: true }),
+        return { changes: files.map(id => ({ fileId: id })).concat(repeatRemoval ? [{ fileId: 'held', removed: true }] : []),
           nextToken: state.sync_token === 'before' ? 'after' : `${state.sync_token}-next`, terminal: true };
       },
       getFileMetadata: async (_get, id) => { calls.push(`metadata:${id}`); return { id, name: id, mimeType: id === 'approved' ? 'folder' : 'text/plain', parents: ['approved'] }; },
@@ -150,6 +151,44 @@ test(`probe: ${mode} removal work is partial through load, daily and durable sou
   if (mode === 'kept') {
     assert.match(row.freshness.reason, /KEEP after 7 days; nothing deleted/);
     assert.equal(h.state.drive_pending_removals['drive:held'].resolution, 'keep');
+  }
+});
+
+for (const kept of [false, true])
+test(`a paired unavailable file ${kept ? 'completes after KEEP' : 'shows its open review'} on the owner row`, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const db = await createProductFixture();
+  t.after(() => db.close());
+  const post = async (route, body) => {
+    const response = await db.post('/api/admin/brain/' + route, body, { 'X-Admin-Key': db.env.ADMIN_KEY });
+    assert.equal(response.status, 200, route);
+  };
+  await post('source-expectation', { source: 'drive', kind: 'drive', expected_refresh_seconds: 86400 });
+  await post('ingest', { source_type: 'drive', source_id: 'held', title: 'Synthetic record',
+    content: 'Readable synthetic text retained from before the removal review.' });
+  const h = fixture({ age: kept ? 7 * DAY : 0, repeatRemoval: false });
+  const failure = { id: 'held', code: 'file_unavailable', retryable: false };
+  h.state.drive_failures = { 'drive:held': failure };
+  h.args.receipt = async receipt => { h.receipts.push(receipt); await post('source-receipt', { ...receipt, run_id: 'current' }); };
+  const result = await h.run();
+  const receipt = h.receipts.at(-1);
+  const row = (await sourceInventory(db.env, { now: NOW })).rows.find(row => row.name === 'drive');
+  const owner = inventoryOwnerSourceStatus(row, { now: NOW });
+  t.diagnostic(`${owner.label}: ${owner.sentence}`);
+  assert.deepEqual(h.sent, ['first', 'second']);
+  assert.equal(result.feed_caught_up, true);
+  assert.deepEqual(h.state.drive_failures['drive:held'], failure);
+  assert.equal(result.retained_removals, Number(kept));
+  assert.equal(result.pending_removals, Number(!kept));
+  assert.equal(receipt.docs_failed, 0);
+  assert.equal(receipt.complete_sweep, false);
+  assert.equal(row.storage.readable_documents, 1);
+  assert.equal(result.complete, kept);
+  assert.equal(receipt.walk_complete, kept);
+  assert.equal(owner.label, kept ? 'OK' : 'Needs you');
+  if (!kept) {
+    assert.match(owner.sentence, /removal review/i);
+    assert.doesNotMatch(owner.sentence, /ask your installer to check the refresh/i);
   }
 });
 

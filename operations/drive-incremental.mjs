@@ -2,7 +2,7 @@ import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSum
 /** Bounded add/update-only Drive ingestion. Checkpoints contain metadata, never bytes. */
 import { createHash } from 'node:crypto';
 import { triage, validDriveChangeId } from '../connectors/google-drive.mjs';
-import { driveFailureDetail, driveFileAttentionPresentation, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
+import { driveFailureDetail, driveFileAttentionPresentation, pairedDriveRemovalFailure, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
 import { readCurrentIngestParts, revalidateIngestProgress } from './ingest-part-proof.mjs';
 import { reconcileDriveRemovalDecisions, runDriveRepair, driveRepairPending, pendingDriveDecisionChecks,
   syncDriveFirstLoad, driveFirstLoadProgress, runDriveFirstLoad } from './drive-repair.mjs';
@@ -182,8 +182,7 @@ const needsIdentityReview = failure => failure.code === "invalid_change_identity
 // owner decision and must not count as a second, operational failure.
 function isOwnerReviewFailure(state, uid, failure) {
   const decision = state.drive_pending_removals?.[uid];
-  return needsIdentityReview(failure) || (failure.code === "file_unavailable" && typeof failure.id === "string" &&
-    decision?.reason === "removed_or_access_lost" && decision.id === failure.id);
+  return needsIdentityReview(failure) || pairedDriveRemovalFailure(decision, failure);
 }
 
 export function renderDriveIncrementalStatus(state, display = String) {
@@ -464,10 +463,21 @@ export async function runDriveIncremental({
       save();
     }
   };
+  // KEEP settles only the unavailable-file evidence for that same retained copy.
+  const settledMissingFile = uid => {
+    const decision = state.drive_pending_removals[uid];
+    const failure = state.drive_failures[uid];
+    return pairedDriveRemovalFailure(decision, failure) && removalKept(decision) &&
+      validDriveChangeId(decision.id) && uid === `${sourceName}:${decision.id}` &&
+      (decision.stored_verified === true || hasRetainedCopy(uid)) &&
+      !state.drive_removal_recheck_error && Object.keys(state.ingest_pending_families || {}).length === 0;
+  };
   const canComplete = () => progressChecked && Object.keys(state.drive_restore_pending).length === 0 &&
     !driveRepairPending(state) && !firstLoadPending(state) &&
-    Object.entries(state.drive_failures).every(([uid,failure])=>setAsideReason(failure) && !retainedSetAsideGap(state,uid,failure)) &&
-    Object.values(state.drive_pending_removals).every(decision => decision?.reason === 'legacy_owner_review');
+    Object.entries(state.drive_failures).every(([uid, failure]) =>
+      (setAsideReason(failure) && !retainedSetAsideGap(state, uid, failure)) || settledMissingFile(uid)) &&
+    Object.entries(state.drive_pending_removals).every(([uid, decision]) =>
+      decision?.reason === 'legacy_owner_review' || settledMissingFile(uid));
   try {
     settleWaitingRemovals({decisions:state.drive_pending_removals,sourceName,now:now(),save});
     const canWalk = typeof drive.listFolderPage === 'function' && typeof firstLoadInventory === 'function';

@@ -412,14 +412,19 @@ export function isSourceFailureDetailLine(line) {
   return new RegExp(`^(?:Source|Drive|Messages) ${count} failure: operation: (?:${SOURCE_DETAIL_OPERATIONS.join("|")}); class: (?:${SOURCE_DETAIL_CLASSES.join("|")}); retry: (?:${DETAIL_RETRIES.join("|")}); provider: (?:${GOOGLE_PROVIDER_REASON_CODES.join("|")}); HTTP: ${count}; counts: (?:unknown|${reasons}(?:,${reasons})*); feed: (?:caught_up|incomplete|unknown); older copies: ${count}; checkpoint: (?:verified|unverified); saved: ${count}; skipped: ${count}; cursor: (?:present_preserved|absent_preserved|changed|unverified)$`, "u").test(line);
 }
 
+// Only a permanent miss and the removal of the same file describe one held copy.
+export function pairedDriveRemovalFailure(decision, failure) {
+  return decision?.reason === "removed_or_access_lost" && failure?.code === "file_unavailable" &&
+    failure.retryable === false && typeof failure.id === "string" && failure.id === decision.id;
+}
+
 /** Count closed file causes from a saved Drive checkpoint, never identities. */
 export function driveFailureDetail(state = {}, {feedCaughtUp = false, blocked = false, error = null} = {}) {
   const counts = {};
   let retained = 0;
   for (const [uid, failure] of Object.entries(state.drive_failures || {})) {
     const decision = state.drive_pending_removals?.[uid];
-    // A file-unavailable record and its removal review describe one held copy.
-    if (failure?.code === 'file_unavailable' && failure.id === decision?.id && decision?.reason === 'removed_or_access_lost') continue;
+    if (pairedDriveRemovalFailure(decision, failure)) continue;
     const older = Boolean(state.done?.[uid] || state.drive_accepted_parts?.[uid] || state.drive_restore_pending?.[uid]);
     // Routine exclusions without a stored copy are not unreadable replacements.
     if (!older && failure?.retryable === false && ["shortcut_not_followed", "unsupported_google_type",

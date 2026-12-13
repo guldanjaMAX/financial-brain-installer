@@ -139,16 +139,49 @@ test('a permanently missing restore hands its searchable copy to the seven-day K
   assert.equal(first.complete, false);
   const second = await window();
   assert.equal(second.feed_caught_up, true);
+  assert.equal(second.complete, false);
   assert.deepEqual(pages, ['before', 'next-page']);
   assert.deepEqual(await searchable(), [uid]);
   clock += 7 * 86400_000;
   const settled = await window();
+  assert.equal(settled.feed_caught_up, true);
+  assert.equal(settled.complete, true);
   assert.equal(settled.retained_removals, 1);
   assert.equal(settled.pending_removals, 0);
   assert.equal(checkpoint.drive_pending_removals[uid].resolution, 'keep');
   assert.equal(Date.parse(checkpoint.drive_pending_removals[uid].first_observed_at), Date.parse(review.observed_at));
   assert.deepEqual(await searchable(), [uid]);
   assert.deepEqual(reads, [id]);
+});
+
+test('KEEP at a terminal feed requires a matching permanent failure, a saved copy and no pending family', async () => {
+  const uid = 'drive:held';
+  const decision = { id: 'held', reason: 'removed_or_access_lost', resolution: 'keep', stored_verified: true };
+  const failure = { id: 'held', code: 'file_unavailable', retryable: false };
+  for (const [review, evidence, pendingFamilies] of [
+    [decision, { ...failure, retryable: true }],
+    [decision, { ...failure, id: 'other' }],
+    [{ ...decision, stored_verified: false }, failure],
+    [decision, failure, { 'drive:other': { stateKey: 'drive:other', hash: 'revision',
+      family: { base_doc_uid: 'drive:other', keep_doc_uids: ['drive:other', 'drive:other#part2'], family_kind: 'structural' } } }],
+    [decision, { ...failure, code: 'extraction_refused', failure_class: 'parse' }],
+  ]) {
+    // This window is the feed's turn, so a held retry remains outstanding.
+    const state = { sync_token: 'current', drive_retry_feed_pending: true, ingest_pending_families: pendingFamilies,
+      drive_pending_removals: { [uid]: review }, drive_failures: { [uid]: evidence } };
+    const result = await runDriveIncremental({ state, sourceName: 'drive', policy: {}, save() {},
+      now: () => Date.parse('2026-12-08T12:00:00Z'),
+      drive: { listChangePage: () => ({ changes: [], nextToken: 'after', terminal: true }) } });
+    assert.equal(result.feed_caught_up, true);
+    assert.equal(result.retained_removals, 1);
+    assert.equal(result.complete, false);
+    assert.deepEqual(state.drive_failures[uid], evidence);
+    if (evidence.retryable) {
+      const detail = driveIncrementalStatus(state).failure_detail;
+      assert.equal(detail.reason_counts.removal_kept, 1);
+      assert.notEqual(detail.error_class, 'file_attention', 'a retryable failure cannot become a settled omission');
+    }
+  }
 });
 
 test('a first-load miss keeps the restore when it has no removal review', async () => {

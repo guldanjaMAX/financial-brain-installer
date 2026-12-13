@@ -136,12 +136,21 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   if (code === "NETWORK_UNREACHABLE") return needs("The network is unavailable; check the connection, then retry this source.");
   if (aside.count > 0 && (source.documents === 0 || source.documents_with_searchable_text === 0)) return needs(`${aside.text}. Ask your installer to check the missing readable records.`);
   if (!currentCheck) return needs("Ask your installer to check the refresh; newer records have not been confirmed.");
-  if (aside.count > SMALL_SET_ASIDE_LIMIT) return needs(`${aside.text}. Ask your installer to review these items.`);
+  const reasons = aside.fileCount ? source.last_failure.reason_counts : {};
+  const kept = positive(reasons.removal_kept);
+  if (aside.count - kept > SMALL_SET_ASIDE_LIMIT) return needs(`${aside.text}. Ask your installer to review these items.`);
   // The durable validator counts credential holds as refused, while oversize
   // files can contribute to both failed and refused. Do not count either twice.
-  const fileFailed = aside.fileCount - positive(source.last_failure?.reason_counts?.credential_hold);
-  const routineFileHold = aside.fileCount > 0 && fileFailed === source.failed_documents && ["review", "broken"].includes(source.state) &&
+  const fileFailed = aside.fileCount - kept - positive(reasons.credential_hold);
+  const checkedFileHold = aside.fileCount > 0 && ["review", "broken"].includes(source.state) &&
     time(source.checked_at, now) !== null && (!code || ["CHECK_OK", "NOT_RECORDED", "INGEST_FAILED"].includes(code));
+  const openRemovals = positive(reasons.removal_hold);
+  if (checkedFileHold && openRemovals && fileFailed - openRemovals === source.failed_documents &&
+      source.status !== "failed" && !backlog && source.source_status !== "ready_with_warnings") {
+    return needs(`${aside.text}. Review the pending removal${openRemovals === 1 ? "" : "s"} with your installer.`);
+  }
+  const routineFileHold = checkedFileHold && !openRemovals && !(kept && reasons.item_retry) &&
+    fileFailed === source.failed_documents;
   const attachmentNote = source.kind === 'microsoft' && source.source_status === 'ready' && code === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ';
   const informationalReason = attachmentNote || (code === "bank_safety_net_checked" && source.kind === "bank_activity" &&
     source.status === "complete" && source.check_verified === true) ||

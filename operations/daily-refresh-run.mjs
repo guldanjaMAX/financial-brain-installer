@@ -1358,7 +1358,8 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
             freshness: { state: saved.state, coverage: saved.coverage },
             receipt: { status: saved.status, latest_run: saved.latest_run,
               last_successful_run_at: saved.last_successful_run_at } }, { now: displayNow });
-          if (checked.tier === "ok") return checked;
+          const reasons = saved.last_failure.reason_counts;
+          if (checked.tier === "ok" || (source.check_verified && (reasons?.removal_hold || reasons?.removal_kept))) return checked;
         }
         return ownerSourceStatus({ ...source, kind,
           documents: saved.documents, documents_with_searchable_text: saved.documents_with_searchable_text,

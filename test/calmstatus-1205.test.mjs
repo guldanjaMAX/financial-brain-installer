@@ -381,7 +381,9 @@ test("daily small Drive holds are OK only for a new check from this invocation",
   const start = new Date(NOW).toISOString(), end = new Date(NOW + 1000).toISOString();
   const run = { lane: "incremental", started_at: start, finished_at: end, docs_failed: 2,
     docs_refused: 0, metrics_version: 1, outcome: "failed" };
-  for (const [replayed, multiple] of [[false, false], [true, false], [false, true]]) {
+  for (const [replayed, multiple, openReview] of [[false, false], [true, false], [false, true], [false, false, true]]) {
+    const latest = openReview ? { ...run, run_id: "current", docs_failed: 0 } : run;
+    const evidence = openReview ? { ...fileEvidence, reason_counts: { removal_hold: 1 } } : fileEvidence;
     let calls = 0, reads = 0;
     const lines = [], receipts = [];
     const result = await runDailyRefreshCli(path, {
@@ -391,13 +393,20 @@ test("daily small Drive holds are OK only for a new check from this invocation",
       acquireLock: () => ({ assertOwned() {}, release() {} }),
       runSource: async () => { calls++; return { status: "partial", partial: 1 }; },
       readFreshness: async () => ({ drive: { kind: "drive", status: "error", state: "review",
-        last_successful_run_at: "2026-09-01T14:00:00.000Z", last_failure: fileEvidence,
-        latest_run: ++reads === 1 && !replayed ? { ...run, finished_at: "2026-09-01T14:00:00.000Z" } : run } }),
+        last_successful_run_at: "2026-09-01T14:00:00.000Z", last_failure: evidence,
+        latest_run: ++reads === 1 && !replayed ? { ...latest, run_id: "previous", finished_at: "2026-09-01T14:00:00.000Z" } : latest } }),
       writeReceipt: row => receipts.push(row), writeFailureLog() {}, log: line => lines.push(line),
       now: () => new Date(calls ? NOW + 2000 : NOW),
     });
     assert.equal(calls, 1, "the actual Drive execution boundary was reached");
     assert.equal(reads, 2, "both actual inventory decisions were reached");
+    if (openReview) {
+      assert.equal(result.sources[0].check_verified, true);
+      assert.equal(result.sources[0].status, "partial");
+      assert.match(lines.join("\n"), /Needs you: Google Drive: .*removal review/);
+      assert.doesNotMatch(lines.join("\n"), /Ask your installer to check the refresh/);
+      continue;
+    }
     assert.equal(result.sources[0].status, "failed", "the original conservative finish record is retained");
     assert.equal(receipts.find(row => row.kind === "daily_refresh_source").check_verified, false);
     assert.match(lines.join("\n"), replayed || multiple ? /Needs you/ : /OK.*Google Drive is up to date/);

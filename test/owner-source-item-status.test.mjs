@@ -31,3 +31,23 @@ test("every Drive file-attention reason has words on the owner row", () => {
     assert.match(rows[0], words, reason);
   }
 });
+
+test("a kept removal on a checked Drive receipt is separate from unreadable files", () => {
+  const checked = "2026-12-01T12:00:00Z";
+  const source = { kind: "drive", state: "review", checked_at: checked, failed_documents: 1,
+    documents_with_searchable_text: 1, last_failure: {
+      version: 2, operation_class: "drive_changes_check", error_class: "file_attention", retry_state: "owner_action",
+      reason_counts: { removal_kept: 1, parse: 1 }, feed_caught_up: true, retained_old_count: 1,
+    } };
+  const options = { now: Date.parse(checked) };
+  const [row] = ownerSourceRows([source], options);
+  assert.match(row, /unreadable format/);
+  assert.match(row, /saved copy kept/);
+  assert.match(row, /OK.*up to date/);
+  const [retry] = ownerSourceRows([{ ...source, last_failure: {
+    ...source.last_failure, reason_counts: { removal_kept: 1, item_retry: 1 },
+  } }], options);
+  assert.match(retry, /Needs you.*waiting to be tried again/);
+  const [unexplained] = ownerSourceRows([{ ...source, failed_documents: 2 }], options);
+  assert.match(unexplained, /Needs you.*check the refresh/);
+});
