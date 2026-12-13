@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cmdIngestRemote, cmdLoad, credentialScannerFingerprint, describeLoadResult } from "../brain.mjs";
 import { planDailyRefresh } from "../operations/daily-refresh-plan.mjs";
+import { recordUnreadInput } from "../ingest/unread-inputs.mjs";
 import { runDailyRefresh } from "../operations/daily-refresh-run.mjs";
 import { dailyObservationStatus, observeDailyRun, renderDailyObservation } from "../operations/daily-refresh-observation.mjs";
 import * as drive from "../connectors/google-drive.mjs";
@@ -101,7 +102,7 @@ async function dailyDrive(h, now = () => Date.parse(stamp), laterSources = []) {
       commands: { ingestRemote: (manifest, path, flags, options) =>
         cmdIngestRemote(manifest, path, flags, { ...options, ...h.options, driveNow: now }) },
     }),
-    readFreshness: async () => {
+    readFreshness: h.readFreshness ?? (async () => {
       const receipt = h.receipts.at(-1);
       const accepted = h.receipts.findLast(row => row.status === "ready" && row.docs_added > 0);
       return { drive: { kind: "drive", last_successful_run_at: accepted?.completed_at || prior,
@@ -110,7 +111,7 @@ async function dailyDrive(h, now = () => Date.parse(stamp), laterSources = []) {
         latest_run: receipt && { ...receipt, metrics_version: 1, finished_at: receipt.completed_at,
           run_id: `synthetic-${h.receipts.length}`,
           outcome: receipt.status === "error" ? "failed" : receipt.docs_added > 0 ? "complete" : "empty" } } };
-    },
+    }),
     now: () => new Date(now()),
   });
 }
@@ -684,6 +685,156 @@ test("image-only PDFs, oversized files and extensionless files are set aside wit
   assert.equal(receipt.docs_failed, 0);
   assert.deepEqual(parseProviderWithheldReason(receipt.refusal_reason, "drive", receipt.docs_refused)?.reasons,
     { drive_file_no_text: 2, drive_file_too_large: 1, drive_file_unsupported_type: 1 });
+});
+
+test("repeat Drive changes keep the original reader exclusions and load the readable sibling", async t => {
+  const skipped = [
+    file("opaque", "reviewed", { name: "opaque.zzz" }),
+    file("large", "reviewed", { size: String(drive.DOWNLOAD_LIMIT + 1) }),
+    file("media", "reviewed", { mimeType: "video/mp4" }),
+  ];
+  const changes = files => files.map(f => ({ fileId: f.id, file: f }));
+  const h = harness({ state: { sync_token: "initial" }, pages: {
+    initial: { changes: changes(skipped), newStartPageToken: "replay" },
+    replay: { changes: changes(skipped), nextPageToken: "last" },
+    last: { changes: changes([file("readable")]), newStartPageToken: "terminal" },
+  } });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(stamp) });
+  const fixture = await createProductFixture();
+  t.after(() => fixture.close());
+  const post = async (path, body) => {
+    const response = await fixture.post(path, body, { "X-Admin-Key": fixture.env.ADMIN_KEY });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  let run = 0;
+  h.options.postSourceReceipt = async (_base, _key, receipt) => {
+    if (receipt.status === "indexing") run++;
+    await post("/api/admin/brain/source-receipt", { ...receipt, run_id: `reader-check-${run}` });
+    h.receipts.push(receipt);
+  };
+  h.readFreshness = async () => {
+    const { sources } = await post("/api/admin/brain/sources", {});
+    const row = sources.find(source => source.name === "drive");
+    return { drive: { ...row.receipt, kind: row.kind, state: row.freshness.state, last_failure: row.last_failure } };
+  };
+  assert.equal((await h.run()).set_aside, 3);
+  const before = h.receipts.at(-1);
+  h.options.driveLimits = { maxPages: 1 };
+  t.mock.timers.tick(60_000);
+  const daily = await dailyDrive(h, Date.now);
+  assert.ok(h.calls.some(call => call.page === "replay"), "the replay reached the bounded loader");
+  assert.equal(daily.status, "complete", daily.sources[0].detail || daily.sources[0].reason);
+  assert.equal(daily.sources[0].check_verified, true);
+  assert.equal(daily.sources[0].docs_withheld, 3);
+  const { drive: saved } = await h.readFreshness();
+  assert.equal(saved.status, "ready");
+  assert.equal(saved.latest_run.outcome, "partial");
+  assert.equal(saved.latest_run.unread_inputs.count, 3);
+  assert.ok(h.calls.some(call => call.page === "last"), "the daily loader resumed the saved page");
+  const after = h.receipts.at(-1);
+  assert.deepEqual(h.sent.map(envelope => envelope.source_id), ["readable"]);
+  assert.equal(after.docs_failed, 0);
+  assert.equal(after.docs_refused, 3);
+  assert.equal(after.refusal_reason, before.refusal_reason);
+  assert.equal(after.unread_inputs.count, 3);
+  assert.equal(after.complete_sweep, false);
+  assert.equal(after.provider_check_complete, true);
+  assert.equal(h.state.sync_token, "terminal");
+});
+
+test("a quiet Drive check reclassifies an old held skip from current metadata", async () => {
+  const item = file("oversized", "reviewed", { size: String(drive.DOWNLOAD_LIMIT + 1) });
+  const h = harness({ state: { sync_token: "initial" }, pages: {
+    initial: { changes: [{ fileId: item.id, file: item }], newStartPageToken: "quiet" },
+    quiet: { changes: [], newStartPageToken: "terminal" },
+  } });
+  await h.run();
+  const held = h.state.drive_failures["drive:oversized"];
+  assert.equal(held.code, "download_limit");
+  held.code = "unread_input_held"; // Older clients overwrote the specific reader decision on replay.
+  delete h.state.unread_inputs.items["drive:oversized"].drive_skip_code;
+  const queue = structuredClone(h.state.unread_inputs);
+  h.calls.length = 0;
+  const result = await h.run();
+  assert.ok(h.calls.some(call => call.id === "changes" && call.page === "quiet"));
+  assert.equal(result.complete, true);
+  assert.ok(h.calls.some(call => call.id === item.id && !call.media));
+  assert.equal(h.calls.some(call => call.media), false);
+  assert.equal(h.state.drive_failures["drive:oversized"].code, "download_limit");
+  assert.deepEqual(h.state.unread_inputs, queue);
+  assert.equal(h.receipts.at(-1).docs_refused, 1);
+  assert.equal(h.receipts.at(-1).docs_failed, 0);
+});
+
+test("an old unread hold needs current metadata proof before it can count as an exclusion", async () => {
+  const item = file("document", "reviewed", { mimeType: "application/vnd.google-apps.document" });
+  const h = harness({ state: { sync_token: "initial" }, pages: {
+    initial: { changes: [{ fileId: item.id, file: item }], newStartPageToken: "quiet" },
+    quiet: { changes: [], newStartPageToken: "next" },
+    next: { changes: [], newStartPageToken: "terminal" },
+  } });
+  // The export service originally reported its size limit. Metadata alone has no export size.
+  let reads = 0;
+  const connector = h.options.drive;
+  h.options.drive = { ...connector, toEnvelope: async () => {
+    reads++;
+    return { skip: { code: "export_limit", reason: "Export exceeded the size limit." } };
+  } };
+  await h.run();
+  assert.equal(reads, 1);
+  const held = h.state.drive_failures["drive:document"];
+  assert.equal(held.code, "export_limit");
+  held.code = "unread_input_held";
+  delete h.state.unread_inputs.items["drive:document"].drive_skip_code;
+  h.calls.length = 0;
+  const result = await h.run();
+  assert.ok(h.calls.some(call => call.id === item.id && !call.media));
+  assert.equal(result.complete, false);
+  assert.equal(h.receipts.at(-1).docs_failed, 1);
+  const restarted = harness({ state: structuredClone(h.state), pages: {
+    next: { changes: [], newStartPageToken: "terminal" },
+  } });
+  await restarted.run();
+  assert.ok(restarted.calls.some(call => call.page === "next"));
+  assert.equal(restarted.calls.some(call => call.id === item.id), false);
+  assert.equal(restarted.receipts.at(-1).status, "error");
+  assert.equal(reads, 1);
+});
+
+test("a later unread observation cannot borrow the old exclusion for the same version", async () => {
+  const item = file("opaque", "reviewed", { name: "opaque.zzz" });
+  const changes = [{ fileId: item.id, file: item }];
+  const h = harness({ state: { sync_token: "initial" }, pages: {
+    initial: { changes, newStartPageToken: "again" }, again: { changes, newStartPageToken: "terminal" },
+  } });
+  await h.run();
+  const uid = "drive:opaque";
+  const { revision } = h.state.unread_inputs.items[uid];
+  // A checkpoint can save the new reader observation before the outer file result.
+  recordUnreadInput(h.state, uid, revision, { observation: { state: "password_protected" }, skip: {} }, Date.parse(stamp));
+  const result = await h.run();
+  assert.equal(result.scanned, 1);
+  assert.equal(result.complete, false);
+  assert.equal(h.receipts.at(-1).docs_failed, 1);
+  assert.equal(h.receipts.at(-1).unread_inputs.reasons.password_protected, 1);
+});
+
+test("a repeat Drive exclusion still reports a stale indexed copy as a failure", async () => {
+  const item = file("oversized", "reviewed", { size: String(drive.DOWNLOAD_LIMIT + 1) });
+  const changes = [{ fileId: item.id, file: item }];
+  const h = harness({ state: { sync_token: "initial", done: { "drive:oversized": "older" } }, pages: {
+    initial: { changes, newStartPageToken: "again" }, again: { changes, newStartPageToken: "terminal" },
+  } });
+  await h.run();
+  const result = await h.run();
+  assert.equal(result.scanned, 1);
+  assert.equal(result.feed_caught_up, true);
+  assert.equal(h.state.done["drive:oversized"], "older");
+  assert.equal(result.complete, false);
+  assert.equal(h.receipts.at(-1).status, "error");
+  assert.equal(h.receipts.at(-1).docs_failed, 1);
+  assert.equal(h.receipts.at(-1).docs_refused, 1);
 });
 
 test("expired change tokens fail visibly and preserve the token without walk or reseed", async () => {

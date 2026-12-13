@@ -1,7 +1,7 @@
-import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadEntry, unreadInputHoldReason } from "../ingest/unread-inputs.mjs";
+import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadEntry, unreadInputDecision, unreadInputHoldReason } from "../ingest/unread-inputs.mjs";
 /** Bounded add/update-only Drive ingestion. Checkpoints contain metadata, never bytes. */
 import { createHash } from 'node:crypto';
-import { validDriveChangeId } from '../connectors/google-drive.mjs';
+import { triage, validDriveChangeId } from '../connectors/google-drive.mjs';
 import { driveFailureDetail, driveFileAttentionPresentation, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
 import { readCurrentIngestParts, revalidateIngestProgress } from './ingest-part-proof.mjs';
 import { reconcileDriveRemovalDecisions, runDriveRepair, driveRepairPending, pendingDriveDecisionChecks,
@@ -723,9 +723,17 @@ export async function runDriveIncremental({
     result.review_required = !operationalGap && hasOwnerDecision;
     // A terminal token can precede completion of the bounded D1 recheck.
     // Continue from the saved token and proof checkpoint without certifying it.
+    // A file that stays unreadable is settled per-file evidence, published by
+    // the terminal check. It must not stop the bounded check of every other
+    // file; only an unconfirmed database or decision read holds the checkpoint.
+    const continuationBlocked = result.recovery_pending > 0 || checking.size > 0 && Boolean(state.drive_removal_recheck_error);
+    // Generic unread holds left by an older replay are rechecked ten per window.
+    // Keep the saved checkpoint open until each one has had its metadata recheck.
+    const holdRecheckPending = Object.entries(state.drive_failures).some(([uid, failure]) =>
+      failure.code === "unread_input_held" && failure.id !== null && retryUnread(uid));
     result.more_history = (feedStarted || result.seeded && (checking.size > 0 || result.first_load)) &&
-      !windowFailed && !operationalGap && !result.first_load_error &&
-      (!result.feed_caught_up || !progressChecked || driveRepairPending(state) || firstLoadPending(state) || checking.size > 0);
+      !windowFailed && !continuationBlocked && !result.first_load_error &&
+      (!result.feed_caught_up || !progressChecked || driveRepairPending(state) || firstLoadPending(state) || checking.size > 0 || holdRecheckPending);
     state.drive_incremental_last_run = { ...result, completed_at: timestamp() };
     save();
     onWindow?.(result, changesScanned);
@@ -756,9 +764,15 @@ export async function driveIncrementalCommand({
     }
   }
   if (state.unread_inputs) save();
+  // Older clients replaced a reader exclusion with a generic hold on replay.
+  // Recheck those identities within the ordinary retry budget using metadata only.
+  const legacyReaderHold = (uid, entry, failure) => failure?.code === "unread_input_held" &&
+    failure.retryable === false && uid === `${sourceName}:${failure.id}` &&
+    entry?.status === "review" && ["unsupported", "too_large"].includes(entry.reason);
   const retryUnread = uid => {
     const entry = unreadEntry(state,uid), failure = state.drive_failures?.[uid];
-    return Boolean(entry && failure && entry.revision !== unreadVersionFor(failure.version || null));
+    return Boolean(entry && failure && (entry.revision !== unreadVersionFor(failure.version || null) ||
+      (legacyReaderHold(uid, entry, failure) && entry.drive_skip_code !== null)));
   };
   // Callers with a lease already own their continuation loop. An explicit file
   // limit also keeps its one-window meaning.
@@ -786,6 +800,24 @@ export async function driveIncrementalCommand({
     const force = flags.reset && !forcedUnread.has(uid);
     if (!force && !canAttemptUnread(state, uid, unreadVersion, now())) {
       const entry = unreadEntry(state, uid);
+      const previous = state.drive_failures[uid];
+      // The unread queue and file result are saved separately. Reuse the old
+      // decision only when the current queue observation corroborates it.
+      if (previous?.id === file.id && previous.version === version && setAsideReason(previous) &&
+          unreadInputDecision({ skip: previous })?.reason === entry.reason &&
+          (entry.drive_skip_code === previous.code ||
+            (entry.drive_skip_code === undefined && ["unsupported", "too_large", "scan"].includes(entry.reason)))) {
+        return { skip: previous, version };
+      }
+      if (legacyReaderHold(uid, entry, previous)) {
+        const plan = triage(file);
+        const skip = { code: plan.skipCode, reason: plan.skip };
+        if (plan.skip && Object.hasOwn(SET_ASIDE_CODES, skip.code) && unreadInputDecision({ skip })?.reason === entry.reason) {
+          return { skip, version };
+        }
+        // The same revision still needs review. A later revision starts a fresh queue record.
+        entry.drive_skip_code = null;
+      }
       return { skip: { id: file.id, path: file.name, code: "unread_input_held", retryable: false,
         reason: unreadInputHoldReason(entry) } };
     }
@@ -829,7 +861,10 @@ export async function driveIncrementalCommand({
     }
     if (!prepared) throw new Error("Drive produced no document outcome");
     const unread = recordUnreadInput(state, uid, unreadVersion, prepared, now());
-    if (unread) save();
+    if (unread) {
+      if (prepared.skip) unreadEntry(state, uid).drive_skip_code = prepared.skip.code;
+      save();
+    }
     if (prepared.skip) return prepared;
     const envelope = sanitize(prepared.envelope);
     envelope.metadata = { ...envelope.metadata, brain_retained_ingest: 1 };

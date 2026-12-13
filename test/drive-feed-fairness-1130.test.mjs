@@ -122,8 +122,19 @@ function assertSafety(h, result) {
   assert.equal(result.complete, false, 'fresh additions cannot certify unresolved coverage');
   assert.equal(result.failures, 12);
   assert.equal(result.set_aside, 5838);
-  assert.equal(h.receipts.at(-1).status, 'error');
-  assert.equal(h.receipts.at(-1).docs_failed, 12);
+  // DRIVEFAIL-1212: unreadable files no longer stop the bounded check. While
+  // work remains the receipt is an uncertified checkpoint; the saved failures
+  // above stay in local state and are published by the terminal check.
+  const last = h.receipts.at(-1);
+  if (result.more_history) {
+    assert.equal(last.status, 'ready');
+    assert.equal(last.checkpoint_pending, true);
+    assert.equal(last.provider_check_complete, false);
+    assert.equal(last.walk_complete, false);
+  } else {
+    assert.equal(last.status, 'error');
+    assert.equal(last.docs_failed, 12);
+  }
 }
 
 test('green control: fast held-family repair admits additions and updates beside the same unresolved state', async t => {
@@ -164,13 +175,16 @@ test('load keeps unresolved Drive coverage partial while its next window reads c
   t.mock.method(console, 'warn', () => {});
   for (let turn = 0; turn < 2; turn++) {
     let sourceResult;
-    await assert.rejects(cmdLoad(h.manifestPath, { flags: { only: 'google_drive' },
+    const loaded = await cmdLoad(h.manifestPath, { flags: { only: 'google_drive' },
       lifecycleLockHeld: true, allowPartialRefresh: true, ingestDeadlineAt: h.now() + 60_000, log() {},
       probes: { google_drive: async () => ({ connected: true }) },
       commands: { ingestRemote: async (manifest, path, flags, options) => {
         sourceResult = await cmdIngestRemote(manifest, path, flags, { ...options, ...h.options });
         return sourceResult;
-      } } }), /partial source outcome.*not complete/);
+      } } });
+    assert.equal(loaded.partial, 1, 'unresolved coverage is never a successful sweep');
+    assert.equal(loaded.more_history, true, 'the caller continues from the saved checkpoint');
+    assert.equal(loaded.entries.find(entry => entry.key === 'google_drive').refreshSucceeded, false);
     assertSafety(h, sourceResult);
   }
   assert.ok(h.calls.some(call => call.id.startsWith('repair-')), 'slow repair was actually reached');
