@@ -24,7 +24,7 @@ registerHooks({ load(url, context, nextLoad) {
   }
   if (mode === "f2" && url.endsWith("/operations/load-removal-review.mjs")) {
     const first = source.indexOf('  const explanation =');
-    const last = source.indexOf('  return `${label}', first);
+    const last = source.indexOf(';\n', first) + 2;
     if (first < 0 || last <= first) throw new Error("The wording mutation missed its decision point.");
     replace(source.slice(first, last), '  const explanation = review.reasons?.source_deleted === review.source_removals &&\n' +
       '    review.reasons.source_policy === 0 && review.reasons.intentional_skip === 0 && review.replacement_family_reviews === 0\n' +
