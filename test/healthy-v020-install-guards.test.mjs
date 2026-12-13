@@ -25,6 +25,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { runInNewContext } from "node:vm";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -274,9 +275,37 @@ try {
   // support event and never decides anything on it. That is asserted below by
   // calling it, not by trusting the exemption.
   const archRecordingOnly = new Set(["support-journal.mjs"]);
-  const archBranches = updatePathFiles.filter((relativePath) =>
-    !archRecordingOnly.has(relativePath) &&
-    archPattern.test(readFileSync(join(ROOT, relativePath), "utf8")));
+  const messagesRuntime = join("operations", "imessage-runtime.mjs");
+  const messagesSource = readFileSync(join(ROOT, messagesRuntime), "utf8");
+  const archBranches = updatePathFiles.filter((relativePath) => {
+    if (archRecordingOnly.has(relativePath)) return false;
+    let source = readFileSync(join(ROOT, relativePath), "utf8");
+    if (relativePath === messagesRuntime) {
+      // Allow precisely one recorded architecture and one same-machine comparison.
+      source = source.replace("arch:process.arch,platform:process.platform", "")
+        .replace("identity.arch !== process.arch || identity.platform !== process.platform", "");
+    }
+    return archPattern.test(source);
+  });
+  const smokeSource = messagesSource.slice(messagesSource.indexOf("function smoke("), messagesSource.indexOf("function verify("));
+  for (const hostArch of ["arm64", "x64"]) {
+    for (const reportedArch of ["arm64", "x64"]) {
+      let probes = 0;
+      const smoke = runInNewContext(`(${smokeSource.trim()})`, {
+        process: { arch: hostArch, platform: "darwin" },
+        spawnSync(_executable, args) {
+          if (!args.at(-1).includes("arch:process.arch,platform:process.platform")) throw new Error("missing identity probe");
+          probes++;
+          return { status: 0, stdout: JSON.stringify({ version: "22.0.0", arch: reportedArch, platform: "darwin" }) };
+        },
+        fail() { throw new Error("identity mismatch"); },
+      });
+      let outcome;
+      try { outcome = smoke("fixture", "fixture").arch; } catch (error) { outcome = error.message; }
+      check(`Messages identity on ${hostArch} checks reported ${reportedArch}`,
+        probes === 1 && outcome === (hostArch === reportedArch ? hostArch : "identity mismatch"));
+    }
+  }
   check(`no file the update path loads branches on CPU architecture (${updatePathFiles.length} scanned)`,
     archBranches.length === 0, JSON.stringify(archBranches));
 
