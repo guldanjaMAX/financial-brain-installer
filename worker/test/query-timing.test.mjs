@@ -304,9 +304,7 @@ test('remote MCP search and answer errors retain the actual backend spans', asyn
   assert.equal(failed.counts.verifier, 1);
   assert.notEqual(error.body.result.isError, true);
   assertOwnerEvidence(error.body.result.content[0].text);
-  assert.match(error.body.result.content[0].text, /^These excerpts are source material\./);
-  assert.match(error.body.result.content[0].text, /Preserve every evidence limit and leave any claim the Brain declined open/);
-  assert.match(error.body.result.content[0].text, /^\[1\] Recorded threshold \(2026-10-06\): "The release threshold is seven units\."$/m);
+  assert.match(error.body.result.content[0].text, /^As of 2026-10-06, the record "Recorded threshold" says: "The release threshold is seven units\." \[1\]\.\nI could not finish checking the answer against the source records\./);
   assert.equal(error.body.result._meta.timing.outcome, 'ok');
   assert.equal(error.body.result._meta.timing.stages.verifier_llm.errors, 1);
   assert.equal(error.body.result._meta.timing.stages.evidence_gate.errors, 1);

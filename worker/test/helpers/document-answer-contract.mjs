@@ -169,6 +169,13 @@ export function assertDocumentAnswer(body, { expected, provisional = false, empt
   const excerpts=[...prose.matchAll(/^An additional retrieved excerpt from the same record says: ("(?:\\.|[^"\\])*") \[(\d+)\]\.$/gm)];
   assert.equal(attributions.length+excerpts.length,quotes.length,'each source quote has a complete attribution');
   let residual = prose;
+  if (body.answer_contract.answer_check_unavailable === true) {
+    assert.ok(body.citations.length > 0);
+    const check = '\nI could not finish checking the answer against the source records.';
+    const note = body.source_coverage_note ? `\n\n${body.source_coverage_note}` : '';
+    assert.ok(body.answer.slice(0, split).endsWith(check + note));
+    residual = residual.replace(check, '');
+  }
   const sourceNotes = prose.match(/^For now, I'm using the saved records I can check while (?:your (?:email|Drive|calendar) coverage|coverage for this question) is being confirmed\.$/gm) || [];
   if (sourceNotes.length) {
     assert.equal(sourceNotes.length, 1, 'the owner gets one source coverage sentence');

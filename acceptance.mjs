@@ -38,7 +38,7 @@ import { fetchBrainWithAdminKey } from "./components/brain-http.mjs";
 import { answerSetupOf, resolvedAnswerModels } from "./operations/answer-setup.mjs";
 import { safeAnswerErrorText } from "./worker/src/lib/answer-render.js";
 import { ownerConfidenceLine } from "./worker/src/lib/confidence.js";
-import { DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentRecordTitle, documentResultTitle, isConnectorGap, markerSafe } from "./worker/src/lib/document-answer.js";
+import { DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_CHECK_UNAVAILABLE, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentRecordTitle, documentResultTitle, isConnectorGap, markerSafe } from "./worker/src/lib/document-answer.js";
 import { DOCUMENT_SET_ASIDE_EMPTY } from "./worker/src/lib/think-candidate-policy.js";
 import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
 import { projectionQueryCatchupEligible } from "./worker/src/lib/store-d1.js";
@@ -360,6 +360,19 @@ export function answerResponseContractDiagnostic(payload) {
   const evidenceGateHasError = Boolean(evidenceGate) &&
     Object.prototype.hasOwnProperty.call(evidenceGate, "error");
 
+  if (payload.answer_contract?.answer_check_unavailable === true) {
+    const boundary = payload.answer?.indexOf('\n\nCoverage:') ?? -1;
+    const sourceNote = payload.source_coverage_note ? `\n\n${payload.source_coverage_note}` : '';
+    const checkLine = `\n${DOCUMENT_CHECK_UNAVAILABLE}`;
+    const end = boundary - sourceNote.length;
+    if (payload.answer_contract.kind !== 'document' || payload.answer_contract.written === true ||
+        !payload.citations.length || end < checkLine.length ||
+        !payload.answer.slice(0, boundary).endsWith(checkLine + sourceNote)) {
+      return 'the Worker returned an incompatible document check notice';
+    }
+    // Validate all other prose and the original citations with the usual grammar.
+    payload = { ...payload, answer: payload.answer.slice(0, end - checkLine.length) + payload.answer.slice(end) };
+  }
   const normalized = normalizeCoverageReading(payload);
   if (normalized.error) return normalized.error;
   payload = normalized.payload;

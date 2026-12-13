@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { answerResponseContractDiagnostic } from '../acceptance.mjs';
 import { runDirect, runRoute, DOC_NOW } from '../worker/test/fixtures/doc-high-provenance-1114/harness.mjs';
 import { createProductFixture } from '../worker/test/product-contract-fixture.mjs';
 import { handleMcp } from '../worker/src/lib/mcp-endpoint.js';
@@ -59,6 +60,7 @@ test('JOB06 actual model outage and partial retrieval keep the independently kno
     return response.json();
   }
   const control = await read(); five(control.answer); assert.ok(drafts > 0, 'healthy model control reached');
+  assert.doesNotMatch(control.answer, /could not finish checking/i);
   for (const partial of [false, true]) {
     outage = true;
     if (partial) f.env.VECTORIZE.query = async () => { retrievalFailures++; throw new Error('synthetic private retrieval outage'); };
@@ -71,16 +73,42 @@ test('JOB06 actual model outage and partial retrieval keep the independently kno
     const url = new URL('https://fixture.invalid/mcp');
     const remote = await (await handleMcp({}, new Request(url, { method: 'POST', body: JSON.stringify({ id: 1, method: 'tools/call',
       params: { name: 'ask', arguments: { question } } }) }), url, { think: async () => body })).json();
-    assert.equal(remote.result.structuredContent.answer, null);
-    assert.match(remote.result.content[0].text, /^These excerpts are source material.*USD 2,000/s);
+    const ownerText = remote.result.content[0].text;
+    assert.equal(remote.result.structuredContent.answer, ownerText);
+    assert.ok(ownerText.startsWith(body.answer));
+    assert.equal(remote.result.structuredContent.confidence.percent, body.confidence.percent);
     let localReads = 0;
     const { result } = localMcp({ PROFILE: 'owner-assistant', call: async () => { localReads++; return body; } },
       `runTool('brain_think', ${JSON.stringify({ q: question })})`);
     const local = await result; assert.equal(localReads, 1);
-    assert.equal(local.answer, null);
+    assert.equal(local.answer, body.answer);
+    const [lead, check] = local.answer.split('\n');
+    assert.equal(lead, `As of 2026-11-11, the record "lease" says: "${parts.join(' ')}" [1].`);
+    assert.equal(check, 'I could not finish checking the answer against the source records.');
+    assert.equal(answerResponseContractDiagnostic(body), null);
+    assert.notEqual(answerResponseContractDiagnostic({ ...body, answer: body.answer.replace('USD 2,000', 'USD 9,000') }), null);
+    assert.equal(ownerText.split('\n').filter(line => line === check).length, 1);
+    assert.match(ownerText, /\[1\] lease .*2026-11-11/);
+    for (const result of [body, local, remote.result.structuredContent]) assert.equal(result.answer_status, undefined);
     assert.match(local.results[0].snippet, /USD 2,000/);
     assert.equal(local.confidence.percent, body.confidence.percent);
-    assert.doesNotMatch(remote.result.content[0].text + local.answer, /synthetic private|Confidence:/);
+    assert.doesNotMatch(ownerText, /answers are unavailable|none was shown|synthetic private|confidence:|\b(?:High|Medium|Low)\s*\(\d+%\)|strongest evidence is T1/i);
+  }
+});
+
+test('JOB06 an outage without a readable source states what is missing', async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('network forbidden'));
+  const f = await createProductFixture({ env: { AI: { run() { throw new Error('synthetic model outage'); } } } });
+  t.after(() => f.close());
+  const response = await f.post('/api/rag/think', { q: question }, { 'X-Admin-Key': f.env.ADMIN_KEY });
+  assert.equal(response.status, 200);
+  const legacy = connectorDocumentAnswer({ answer: null, answer_error: 'unavailable', results: [] }, question);
+  for (const body of [await response.json(), legacy]) {
+    assert.deepEqual(body.citations, []);
+    assert.equal(body.answer_contract.read_count, 0);
+    assert.match(body.answer, /no readable matching statement/i);
+    assert.match(body.answer, /How to check: Complete the source search and read the matching originals/);
+    assert.doesNotMatch(body.answer, /USD|\[1\]|\$0\b/);
   }
 });
 
@@ -89,6 +117,7 @@ test('JOB06 partial stored reading retains the figure but cannot inherit a compl
     text_source: 'native', text_reliable: true, read_coverage: { kind: 'excerpt', stored_text_complete: false, source_complete: false } }];
   const body = connectorDocumentAnswer({ answer: null, answer_error: 'unavailable', results: docs }, question);
   five(body.answer); assert.ok(body.confidence.percent < 90);
+  assert.doesNotMatch(body.answer, /answers are unavailable|none was shown/i);
   assert.equal(body.answer_contract.read_coverage[0].stored_text_complete, false);
   assert.ok(body.confidence.missing.some(value => /read|page|complete/i.test(value)));
 });

@@ -77,9 +77,14 @@ test('a named invoice amount leads during a model outage while related figures s
       doc('target', 'Invoice', '# Invoice\nfixture-olive-19\nInvoice amount: USD 814.63. Synthetic record only.'),
       doc('other', 'Invoice archive', 'Invoice amount: USD 12.55. An unrelated invoice is on file.'),
     ]);
-    const response = await f.post('/api/rag/think', { q: 'What is the invoice amount in fixture-olive-19?' }, await f.ownerHeaders());
+    const request = { q: 'What is the invoice amount in fixture-olive-19?' };
+    const admin = { 'X-Admin-Key': f.env.ADMIN_KEY };
+    const response = await f.post('/api/rag/think', request, admin);
     assert.equal(response.status, 200);
     const body = await response.json();
+    const owner = await (await f.post('/api/rag/think', request, await f.ownerHeaders())).json();
+    assert.equal(owner.answer, body.answer);
+    assert.equal(owner.confidence, undefined);
     const lead = answerLead(body);
     const target = body.citations.find(c => c.ref === 'target');
     assert.ok(target);
@@ -98,7 +103,7 @@ test('a named invoice amount leads during a model outage while related figures s
     ]) assert.notEqual(answerResponseContractDiagnostic({ ...body, answer: forged }), null);
 
     await ingest([doc('copy', 'Second invoice', 'fixture-olive-19\nInvoice amount: USD 999.00.')]);
-    const ambiguous = await f.post('/api/rag/think', { q: 'What is the invoice amount in fixture-olive-19?' }, await f.ownerHeaders());
+    const ambiguous = await f.post('/api/rag/think', request, admin);
     const ambiguousBody = await ambiguous.json();
     assert.match(answerLead(ambiguousBody), /could not match one amount/);
     assert.doesNotMatch(answerLead(ambiguousBody), /USD/);

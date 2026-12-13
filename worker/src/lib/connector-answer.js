@@ -1,4 +1,4 @@
-import { documentDateLabel, documentEvidenceExcerpt, documentRecordTitle, finalizeDocumentAnswer, isConnectorGap, isPrivateDocumentGap } from './document-answer.js';
+import { documentDateLabel, documentEvidenceExcerpt, documentRecordTitle, finalizeDocumentAnswer, hasDocumentText, isConnectorGap, isPrivateDocumentGap } from './document-answer.js';
 import { ownerConfidence } from './confidence.js';
 import { ANSWER_ERROR_MESSAGES, answerReasonText, nextActionText, separateOffers, answerText, safeAnswerErrorText } from './answer-render.js';
 import { DOCUMENT_SET_ASIDE_NOTICE, filterThinkCandidates, SENSITIVE_DOCUMENTS_WITHHELD } from './think-candidate-policy.js';
@@ -8,7 +8,9 @@ export function documentSetAsideCount(body) {
   return Number.isSafeInteger(count) && count > 0 ? count : undefined;
 }
 
-export function answerServiceOwnerStatus(body) {
+const transientAnswerError = copy => copy === ANSWER_ERROR_MESSAGES.unavailable || copy === ANSWER_ERROR_MESSAGES.verificationUnavailable;
+
+export function answerServiceOwnerStatus(body, reading = body) {
   if (body?.answer_status) return body.answer_status;
   if (['MCP_ACCESS_REJECTED', 'MCP_CREDENTIAL_UNAVAILABLE'].includes(body?.transport_code)) {
     return { tier: 'needs_you', label: 'Needs you', sentence: 'Reconnect your Brain to restore answers.' };
@@ -16,6 +18,7 @@ export function answerServiceOwnerStatus(body) {
   const keyMissing = body?.gaps?.some?.(gap => gap?.type === 'anthropic_key_missing');
   if (!body?.answer_error && !keyMissing) return undefined;
   const copy = keyMissing ? ANSWER_ERROR_MESSAGES.keyMissing : safeAnswerErrorText(body.answer_error);
+  if (reading?.answer_contract?.answer_check_unavailable && transientAnswerError(copy)) return undefined;
   if ([ANSWER_ERROR_MESSAGES.dailyLimit, ANSWER_ERROR_MESSAGES.dailyLimitLegacy, ANSWER_ERROR_MESSAGES.spendCheckPaused].includes(copy)) return undefined;
   return { tier: 'needs_you', label: 'Needs you', sentence: separateOffers(copy).facts };
 }
@@ -92,9 +95,11 @@ export function connectorDocumentAnswer(body, question = '') {
       detail: 'The answer or source read did not complete; this reading uses only the permitted evidence returned.',
       missing: 'A completed authorized source read and answer check for the requested question and period.' }];
   if (setAside && !gaps.some(gap => gap?.type === 'sensitive_documents_withheld')) gaps.push(SENSITIVE_DOCUMENTS_WITHHELD);
-  const presentation = separateOffers(input.answer_error ? safeAnswerErrorText(input.answer_error) : answerText(input));
+  const copy = input.answer_error ? safeAnswerErrorText(input.answer_error) : answerText(input);
+  const presentation = separateOffers(copy);
   if (input.answer_error) gaps.push({ type: 'connector_answer_service',
-    detail: `Answer-service status: ${presentation.facts} (Support code: MCP_ANSWER_ERROR)`,
+    detail: transientAnswerError(copy) && docs.some(hasDocumentText) ? '(Support code: MCP_ANSWER_ERROR)'
+      : `Answer-service status: ${presentation.facts} (Support code: MCP_ANSWER_ERROR)`,
     missing: 'Restore the answer service and complete the source evidence check.' });
   const reason = answerReasonText(input);
   if (reason) gaps.push({ type: 'connector_answer_check', detail: `Why: ${reason}`, missing: 'A completed evidence check for this question.' });

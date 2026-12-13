@@ -42,6 +42,7 @@ function figures(value) {
 const stop = new Set('what which when where who how does did is are was were the a an to of in on for from my our me we do it this that say says said about with have has much'.split(' '));
 const terms = value => [...new Set(text(value).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])].filter(t => t.length > 2 && !stop.has(t));
 const sourceText = doc => text([doc.snippet || doc.text, ...(doc.retrieval_excerpts || [])].filter(Boolean).join('\n\n'));
+export const hasDocumentText = doc => Boolean(sourceText(doc));
 // These contexts need interpretation, even if a checker approves a substring.
 // Quote the record with its qualifiers instead of asserting the embedded claim.
 const unresolvedContext = value => /\b(?:not|no|never|cannot|can['’]t|isn['’]t|wasn['’]t|doesn['’]t|don['’]t|false|untrue|incorrect|wrong|inaccurate|invalid|reject(?:ed|ion)?|refuted|disproved|denied|disputed|unless|if|conditional|hypothetical|superseded|withdrawn|obsolete|erroneous)\b/i.test(value);
@@ -736,6 +737,7 @@ export const DOCUMENT_RECONCILIATION_HEADINGS = Object.freeze({
   alongside: 'Retrieved records that are not provably older, or that name the same subject, were not cited in the draft:',
 });
 export const DOCUMENT_AMOUNT_NO_MATCH = 'The dated excerpts below show what the records say. I could not match one amount to this question.';
+export const DOCUMENT_CHECK_UNAVAILABLE = 'I could not finish checking the answer against the source records.';
 export const DOCUMENT_READING_NO_MATCH = 'The retrieved records provide dated statements below; which statement applies to this question remains unverified.';
 
 export function documentReconciliationReference(doc) {
@@ -920,10 +922,22 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     draft = null;
     deterministicDraft = null;
   }
-  const readable = docs.filter(d => sourceText(d));
+  const readable = docs.filter(hasDocumentText);
+  const checkUnavailable = readable.length > 0 && question !== INSTALL_SMOKE_QUESTION &&
+    (checks.some(check => check?.reason_code === 'answer_check_unavailable') ||
+      gaps.some(gap => gap.type === 'connector_answer_service'));
   // Every quote in this reading shares one bound (see READING_QUOTE_CHARS).
   const quoteLimit = quoteLimitFor(readable.length);
-  const quote = (d, likely = false) => renderDocumentAttribution(documentAttribution(d, question, quoteLimit), likely);
+  const quote = (d, likely = false) => {
+    const record = documentAttribution(d, question, quoteLimit);
+    if (checkUnavailable && readable.length === 1 && moneyTokens(record.quotation).length) {
+      // The attribution already names the document. Start the quote at its text.
+      const header = `[${record.title}] `;
+      if (record.quotation.startsWith(header)) record.quotation = record.quotation.slice(header.length);
+      return renderDocumentAttribution(record, false);
+    }
+    return renderDocumentAttribution(record, likely);
+  };
   const renderQuotes = (records, likely = false) => questionOrderedRecords(records, question, new Set(citationNumbers(draft)))
     .map(doc=>quote(doc,likely)).join('\n');
   const annotated = cleanDraft(draft, docs);
@@ -1029,7 +1043,9 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     const unavailable = Boolean(check.error || check.unreadable);
     if (reviewedCheckGaps.has(check.reason_code)) {
       const reason = gaps.find(gap => gap.reason === check.reason && gap.detail)?.detail || check.reason;
-      add(`Check incomplete: ${reason}.`, `Evidence resolving this check: ${reason}.`, 12);
+      const missing = checkUnavailable && check.reason_code === 'answer_check_unavailable'
+        ? 'A completed check of the answer against the source records.' : `Evidence resolving this check: ${reason}.`;
+      add(`Check incomplete: ${reason}.`, missing, 12);
       continue;
     }
     const explanation = unavailable ? 'The evidence check was unavailable.' : partialCheck
@@ -1228,6 +1244,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   // evidence. The same coverage limits are already represented in smokeFacts.
   const connectorNote = smokeFacts ? null : rung === 4 ? unreadConnectorNote
     : connectorCoverageNote(gaps, used, question, requestedSource, coverage);
+  if (checkUnavailable) answer += `\n${DOCUMENT_CHECK_UNAVAILABLE}`;
   if (connectorNote) answer += `\n\n${connectorNote}`;
   answer += documentAnswerFooter({ read: used.length, retrieved: retrievedCount, sources, dates,
     missing: missingFrom(deductions.filter(deduction => !deduction.connector)), ...smokeFacts, rung, reading });
@@ -1237,6 +1254,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     fallback_reason: documentFallbackReason({ rung, written, connectorNote, gaps, degraded, searchComplete, screenedCount, failures, cleaned }),
     source_coverage_note: connectorNote || undefined,
     answer_contract: {version:1, kind:'document', rung, read_count:used.length, retrieved_count:retrievedCount,
+      ...(checkUnavailable ? { answer_check_unavailable: true } : {}),
       ...(written ? { written: true } : {}),
       ...(written && passageDraft ? { passage_checked: true } : {}),
       ...(fallbackReason ? { fallback_reason: fallbackReason } : {}),

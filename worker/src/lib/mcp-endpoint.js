@@ -307,7 +307,7 @@ async function runAsk(env, deps, args, profile) {
     if (targetIds.length) thought = await withOwnerCorrections(env, thought, { targetIds });
   }
   const setAside = documentSetAsideCount(thought);
-  const answerStatus = answerServiceOwnerStatus(body);
+  const answerStatus = answerServiceOwnerStatus(body, thought);
   const sourceStatuses = thought.source_statuses;
   const statusLines = [answerStatus, ...(sourceStatuses || [])].filter(Boolean).map(row => `${row.label}: ${row.sentence}`);
   const aside = {
@@ -351,11 +351,12 @@ async function runAsk(env, deps, args, profile) {
     const finalLine = thought.answer.split('\n').at(-1);
     const finalInvitation = finalLine === selectedOffer || separateOffers(finalLine).offers.length > 0;
     const coverageNote = thought.answer_contract.written ? null : documentExcerptCoverageNote(thought);
-    const trust = ownerEvidenceNote(documentResponseConfidence(thought), thought.answer);
+    const checkUnavailable = thought.answer_contract.answer_check_unavailable;
+    const trust = checkUnavailable ? null : ownerEvidenceNote(documentResponseConfidence(thought), thought.answer);
     const addenda = [...[coverageNote, trust].filter(Boolean), ...sources];
     const reading = finalInvitation ? thought.answer.slice(0, -(finalLine.length + 1)) : thought.answer;
-    const lines = finalInvitation
-      ? [reading, ...guidance, ...statusLines, ...addenda, finalLine]
+    const lines = finalInvitation || checkUnavailable
+      ? [reading, ...guidance, ...statusLines, ...addenda, ...(finalInvitation ? [finalLine] : [])]
       : [...guidance, ...statusLines, thought.answer, ...addenda];
     // Hide standalone server scores without rewriting finalized source evidence.
     const rendered = ownerOutputText(lines.join('\n'));
