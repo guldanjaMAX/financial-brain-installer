@@ -20,12 +20,14 @@ export function bankSettingsHarness(now) {
     });
     return module.exports;
   };
-  const outcome = load('lib/bank-outcome.ts', 'ts');
+  const api = {};
+  const inventory = load('lib/bank-inventory.ts', 'ts', { './api': api });
+  const outcome = load('lib/bank-outcome.ts', 'ts', { './bank-inventory': inventory });
   const row = load('components/BankConnectionRow.tsx', 'tsx', {
-    '../lib/bank-outcome': outcome, './ui': { Confirm: 'confirm' },
+    '../lib/bank-inventory': inventory, '../lib/bank-outcome': outcome, './ui': { Confirm: 'confirm' },
   });
   const { BankConnectionsSection } = load('components/Banks.tsx', 'tsx', {
-    react: React, '../lib/api': {}, '../lib/bank-outcome': outcome, './BankConnectionRow': row,
+    react: React, '../lib/api': api, '../lib/bank-inventory': inventory, '../lib/bank-outcome': outcome, './BankConnectionRow': row,
   });
   return { BankConnectionsSection, bankRowOutcome: outcome.bankRowOutcome };
 }
