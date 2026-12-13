@@ -4,7 +4,7 @@ import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
 import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
-import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities, installerTestAccount } from "./operations/installer-session.mjs";
+import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
 export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
 import { openUpdateProgress } from "./operations/update-progress.mjs";
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
@@ -350,7 +350,6 @@ import {
   checkNode,
   checkWindowsCredentialProtection,
   localToolEnvironment,
-  claudeToolEnvironment,
   persistWindowsClaudePath,
   run,
   windowsClaudePathState,
@@ -33897,32 +33896,13 @@ export async function runNumberedKitOperation({operation, input, manifest, sessi
 }
 
 export async function cmdSetupInteractive(manifestPath, options = {}) {
-  const session = options.installerSession ? await verifiedInstallerSession(options.installerSession) : null;
-  const account = session ? installerTestAccount(session) : null;
-  if (!account) return cmdSetupInteractiveImpl(manifestPath, options);
-  const environment = Object.freeze({... (options.environment ?? process.env)});
-  const flags = Object.freeze({... (options.flags ?? parseFlags(process.argv.slice(3)))});
-  if (flags["cloudflare-token"] !== undefined || flags["workers-paid-confirmed"] !== undefined ||
-      flags["cloudflare-account-id"] !== undefined && flags["cloudflare-account-id"] !== account) {
-    throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
-  }
-  const {verifyInstallerTestToken} = await import('./operations/installer-session.mjs');
-  await verifyInstallerTestToken({accountId:account, environment, request:options.installerTestRequest});
-  const buffer = Buffer.from(environment.CLOUDFLARE_API_TOKEN, 'ascii');
-  try {
-    return await cloudflareTokenSession.run({buffer, source:'installer-test'}, () =>
-      cmdSetupInteractiveImpl(manifestPath, {...options, environment, flags}, account));
-  } finally { buffer.fill(0); }
-}
-
-async function cmdSetupInteractiveImpl(manifestPath, options = {}, testAccount = null) {
   const installer = options.installerSession ? await verifiedInstallerSession(options.installerSession) : null;
   const pin = installer ? installerBinding(options.installerBinding) : null;
   let authAttempt = installer ? randomBytes(16).toString("hex") : null;
   const flags = {...(options.flags ?? parseFlags(process.argv.slice(3)))};
   const askFn = options.askFn ?? ask;
   const environment = options.environment ?? process.env;
-  if (installer && (flags["cloudflare-token"] !== undefined || (!testAccount && environment.CLOUDFLARE_API_TOKEN) || flags["workers-paid-confirmed"] !== undefined)) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
+  if (installer && (flags["cloudflare-token"] !== undefined || environment.CLOUDFLARE_API_TOKEN || flags["workers-paid-confirmed"] !== undefined)) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
   if (installer && flags["cloudflare-callback"] !== true) throw installerPause("INSTALLER_CALLBACK_REQUIRED");
   assertKnownFlags(
     flags,
@@ -33944,7 +33924,7 @@ async function cmdSetupInteractiveImpl(manifestPath, options = {}, testAccount =
     ...options.oauthOptions,
     ...(installer ? {installerSession: installer, installerBinding: pin, authAttempt, approvalMode: "callback"} : {}),
   };
-  const forceToken = Boolean(testAccount) || flags["cloudflare-token"] === true;
+  const forceToken = flags["cloudflare-token"] === true;
   if (flags["cloudflare-token"] && flags["cloudflare-token"] !== true) {
     die("--cloudflare-token is a recovery switch. Do not put a token after it; the next prompt hides what you type.");
   }
@@ -33989,8 +33969,7 @@ async function cmdSetupInteractiveImpl(manifestPath, options = {}, testAccount =
   if (suppliedAccountId && savedAccountId && suppliedAccountId !== String(savedAccountId).toLowerCase()) {
     die("--cloudflare-account-id does not match the account already bound to this Brain");
   }
-  if (testAccount && savedAccountId && savedAccountId !== testAccount) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
-  let accountId = savedAccountId || suppliedAccountId || testAccount;
+  let accountId = savedAccountId || suppliedAccountId;
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const automationToken = !interactive && Boolean(environment.CLOUDFLARE_API_TOKEN);
   let authProfile = manifest?.infrastructure?.cloudflare?.auth_profile || null;
@@ -34131,17 +34110,7 @@ async function cmdSetupInteractiveImpl(manifestPath, options = {}, testAccount =
   const setupAction = createSetupControlAction({
     readCurrentManifest: () => existsSync(target) ? loadManifest(target).m : null,
     resolveSavedAccount: current => resolveAccount(current),
-    chooseAccount: async () => {
-      const account = await resolveAccount({ infrastructure: { cloudflare: { account_id: accountId } } });
-      if (testAccount) {
-        const selected = await promptForCloudflareOAuthAccount({accounts:[account]}, {
-          installerSession:installer, installerBinding:pin, authAttempt,
-        });
-        if (selected !== testAccount) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
-        reviewedSavedAccountId = selected;
-      }
-      return account;
-    },
+    chooseAccount: () => resolveAccount({ infrastructure: { cloudflare: { account_id: accountId } } }),
     confirmWorkersPaid: authorizeSelectedCreation,
     ensureSubdomain: selectedAccount => reserveWorkersDevAddress({
       accountId: selectedAccount.id, request: cf, registrationContext: "setup",
@@ -34716,7 +34685,7 @@ export async function cmdLocalTools(options = {}) {
       ["doctor"],
       {
         stdio: "inherit",
-        env: claudeToolEnvironment(environment),
+        env: localToolEnvironment(environment),
         shell: !setupClaudeExecutable && process.platform === "win32",
         windowsHide: true,
       },

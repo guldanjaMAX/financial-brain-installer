@@ -9,7 +9,7 @@
  export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
  import { openUpdateProgress } from "./operations/update-progress.mjs";
  import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
-@@ -348,6 +348,7 @@
+@@ -350,6 +350,7 @@
    checkNode,
    checkWindowsCredentialProtection,
    localToolEnvironment,
@@ -17,7 +17,7 @@
    persistWindowsClaudePath,
    run,
    windowsClaudePathState,
-@@ -33675,13 +33676,32 @@
+@@ -33896,13 +33897,32 @@
  }
  
  export async function cmdSetupInteractive(manifestPath, options = {}) {
@@ -51,7 +51,7 @@
    if (installer && flags["cloudflare-callback"] !== true) throw installerPause("INSTALLER_CALLBACK_REQUIRED");
    assertKnownFlags(
      flags,
-@@ -33703,7 +33723,7 @@
+@@ -33924,7 +33944,7 @@
      ...options.oauthOptions,
      ...(installer ? {installerSession: installer, installerBinding: pin, authAttempt, approvalMode: "callback"} : {}),
    };
@@ -60,7 +60,7 @@
    if (flags["cloudflare-token"] && flags["cloudflare-token"] !== true) {
      die("--cloudflare-token is a recovery switch. Do not put a token after it; the next prompt hides what you type.");
    }
-@@ -33748,7 +33768,8 @@
+@@ -33969,7 +33989,8 @@
    if (suppliedAccountId && savedAccountId && suppliedAccountId !== String(savedAccountId).toLowerCase()) {
      die("--cloudflare-account-id does not match the account already bound to this Brain");
    }
@@ -70,7 +70,7 @@
    const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
    const automationToken = !interactive && Boolean(environment.CLOUDFLARE_API_TOKEN);
    let authProfile = manifest?.infrastructure?.cloudflare?.auth_profile || null;
-@@ -33889,7 +33910,17 @@
+@@ -34110,7 +34131,17 @@
    const setupAction = createSetupControlAction({
      readCurrentManifest: () => existsSync(target) ? loadManifest(target).m : null,
      resolveSavedAccount: current => resolveAccount(current),
@@ -89,7 +89,7 @@
      confirmWorkersPaid: authorizeSelectedCreation,
      ensureSubdomain: selectedAccount => reserveWorkersDevAddress({
        accountId: selectedAccount.id, request: cf, registrationContext: "setup",
-@@ -34464,7 +34495,7 @@
+@@ -34685,7 +34716,7 @@
        ["doctor"],
        {
          stdio: "inherit",
@@ -146,7 +146,7 @@
  const created = new WeakSet();
  const active = new WeakMap();
  const ID = /^[a-f0-9]{32}$/;
-@@ -240,9 +241,13 @@
+@@ -245,9 +246,13 @@
          stream.on('data',data);stream.on('error',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('end',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('close',()=>fail('INSTALLER_TRANSPORT_LOST'));
          const response=receive();handshakeTimer=setTimeout(()=>fail('INSTALLER_HANDSHAKE_TIMEOUT'),10_000);
          send({v:2,type:'hello',run,build,catalog,producer:'cli'});const frame=await response;clearTimeout(handshakeTimer);
@@ -162,7 +162,7 @@
        } catch(error) {fail(installerErrorCode(error,'INSTALLER_HANDSHAKE_INVALID'));throw failed;}
      })();
      return readyPromise;
-@@ -460,3 +465,58 @@
+@@ -466,3 +471,58 @@
    if (typeof base[CONTROL_ENV[2]] !== "string") stop('INSTALLER_CHILD_ENV_INVALID');
    return Object.fromEntries([...CONTROL_ENV, ...(provider===undefined?[]:['BRAIN_SETUP_PROVIDER_PIPE'])].map(k=>[k,base[k]]));
  }

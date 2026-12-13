@@ -4,7 +4,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { TextDecoder } from 'node:util';
 
 const sessions = new WeakSet();
-const testAccounts = new WeakMap();
 const created = new WeakSet();
 const active = new WeakMap();
 const ID = /^[a-f0-9]{32}$/;
@@ -246,13 +245,9 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
         stream.on('data',data);stream.on('error',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('end',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('close',()=>fail('INSTALLER_TRANSPORT_LOST'));
         const response=receive();handshakeTimer=setTimeout(()=>fail('INSTALLER_HANDSHAKE_TIMEOUT'),10_000);
         send({v:2,type:'hello',run,build,catalog,producer:'cli'});const frame=await response;clearTimeout(handshakeTimer);
-        const test = Object.hasOwn(frame, 'testSession');
-        if (test && (!exact(frame.testSession, ['schema','accountId']) || frame.testSession.schema !== 1 || !id(frame.testSession.accountId))) stop('INSTALLER_HANDSHAKE_INVALID');
-        if(!exact(frame,['v','type','run','build','catalog','lease','nextSeq', ...(test ? ['testSession'] : [])]) || frame.v!==2 || frame.type!=='hello-ack' ||
+        if(!exact(frame,['v','type','run','build','catalog','lease','nextSeq']) || frame.v!==2 || frame.type!=='hello-ack' ||
           frame.run!==run || frame.build!==build || frame.catalog!==catalog || !id(frame.lease) || !integer(frame.nextSeq))stop('INSTALLER_HANDSHAKE_INVALID');
-        lease=frame.lease;nextSeq=frame.nextSeq;sessions.add(session);
-        if (test) testAccounts.set(session, frame.testSession.accountId);
-        return session;
+        lease=frame.lease;nextSeq=frame.nextSeq;sessions.add(session);return session;
       } catch(error) {fail(installerErrorCode(error,'INSTALLER_HANDSHAKE_INVALID'));throw failed;}
     })();
     return readyPromise;
@@ -470,59 +465,4 @@ export function installerChildEnvironment(base={}) {
     !id(base[CONTROL_ENV[1]]) || !/^[\x20-\x7e]{1,80}$/.test(base[CONTROL_ENV[2]]) || !digest(base[CONTROL_ENV[3]]))stop('INSTALLER_CHILD_ENV_INVALID');
   if (typeof base[CONTROL_ENV[2]] !== "string") stop('INSTALLER_CHILD_ENV_INVALID');
   return Object.fromEntries([...CONTROL_ENV, ...(provider===undefined?[]:['BRAIN_SETUP_PROVIDER_PIPE'])].map(k=>[k,base[k]]));
-}
-
-// The marker is accepted only from the negotiated control pipe, never options/env.
-export function installerTestAccount(session) {
-  assertVerifiedInstallerSession(session);
-  return testAccounts.get(session) ?? null;
-}
-
-// TEST package only (SETUP_TEST Setup negotiates testSession on the control pipe).
-// No credential persistence. Kept in this module so the package keeps its 1013 files.
-const TEST_ACCOUNT_ID = /^[a-f0-9]{32}$/;
-const deniedTestToken = () => { throw installerPause('INSTALLER_UNSCOPED_APPROVAL'); };
-async function cloudflareRead(route, token) {
-  const response = await fetch('https://api.cloudflare.com/client/v4' + route, {
-    method:'GET', redirect:'error', signal:AbortSignal.timeout(30_000),
-    headers:{Authorization:'Bearer ' + token},
-  });
-  if (!response.ok) deniedTestToken();
-  const body = await response.json();
-  if (body?.success !== true) deniedTestToken();
-  return body.result;
-}
-export async function verifyInstallerTestToken({ accountId, environment, request = cloudflareRead }) {
-  try {
-    const token = environment?.CLOUDFLARE_API_TOKEN;
-    if (!TEST_ACCOUNT_ID.test(accountId ?? '') || environment?.CLOUDFLARE_ACCOUNT_ID !== accountId ||
-        typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,2048}$/.test(token)) deniedTestToken();
-    // The pinned doctor also supports this endpoint: an active account-owned
-    // token is bound by Cloudflare to the account in the URL. Prefer it; no
-    // global token-management permission is needed for the runner credential.
-    let accountOwned = false;
-    try {
-      const verified = await request(`/accounts/${accountId}/tokens/verify`, token);
-      accountOwned = verified?.status === 'active' && TEST_ACCOUNT_ID.test(verified?.id ?? '');
-    } catch { /* A user-owned token can instead prove its explicit policies. */ }
-    if (!accountOwned) {
-      const verified = await request('/user/tokens/verify', token);
-      if (verified?.status !== 'active' || !TEST_ACCOUNT_ID.test(verified?.id ?? '')) deniedTestToken();
-      // Status/visibility alone do not prove a user-owned token's scope. If the token can read its
-      // own policies, every policy must allow exactly the test account. If it cannot (Cloudflare 9109:
-      // no "API Tokens Read"; the read throws or returns no result), the exact GET /accounts check
-      // below bounds every account-scoped permission to the test account (founder decision 12-02).
-      let detail = null;
-      try { detail = await request('/user/tokens/' + verified.id, token); } catch { detail = null; }
-      if (detail != null && (detail.id !== verified.id || !Array.isArray(detail.policies) || !detail.policies.length ||
-          detail.policies.some(policy => policy?.effect !== 'allow' || !policy.resources ||
-            Object.keys(policy.resources).length !== 1 ||
-            policy.resources['com.cloudflare.api.account.' + accountId] !== '*'))) deniedTestToken();
-    }
-    const accounts = await request('/accounts', token);
-    if (!Array.isArray(accounts) || accounts.length !== 1 || accounts[0]?.id !== accountId) deniedTestToken();
-    installerText(accounts[0].name);
-    if (accounts[0].name.includes(token)) deniedTestToken();
-    return Object.freeze({id:accountId, name:accounts[0].name});
-  } catch { deniedTestToken(); } // Provider errors may contain credentials; never forward them.
 }

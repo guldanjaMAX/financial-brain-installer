@@ -158,14 +158,29 @@ test('Git fixture reader rejects oversized files after reaching a byte-exact con
 });
 test('checked-in TEST-only product diff applies and reverses without dropping owner bytes',t=>{
  const base=mkdtempSync(join(tmpdir(),'setup-test-diff-'));t.after(()=>rmSync(base,{recursive:true,force:true}));
- const names=['brain.mjs','doctor.mjs','operations/installer-session.mjs'];
- const originals=new Map(names.map(name=>[name,readFixtureBytes(join(root,name))]));
- for(const name of names){mkdirSync(resolve(base,name,'..'),{recursive:true});writeFileSync(join(base,name),originals.get(name));}
- const patch=join(root,'machine-prep/setup-exe/visual/source/setup-exe/testmode-product.diff');
- for(const args of [['apply','--check',patch],['apply',patch],['apply','--reverse',patch]]) {
-  const result=spawnSync('git',['-c','core.autocrlf=false',...args],{cwd:base,encoding:'utf8',maxBuffer:64*1024,timeout:30000});assert.equal(result.status,0,result.stderr||result.error?.message);
+ const markers=new Map([
+  ['brain.mjs','const account = session ? installerTestAccount(session) : null;'],
+  ['doctor.mjs','export function claudeToolEnvironment('],
+  ['operations/installer-session.mjs','export function installerTestAccount('],
+ ]);
+ const originals=new Map();
+ for(const [name,marker] of markers){
+  const bytes=readFixtureBytes(join(root,name));
+  assert.ok(!bytes.includes(marker),name+' owner source excludes the TEST path');
+  originals.set(name,bytes);
+  mkdirSync(resolve(base,name,'..'),{recursive:true});writeFileSync(join(base,name),bytes);
  }
+ const patch=join(root,'machine-prep/setup-exe/visual/source/setup-exe/testmode-product.diff');
+ function apply(...flags){
+  const result=spawnSync('git',['-c','core.autocrlf=false','apply',...flags,patch],{cwd:base,encoding:'utf8',maxBuffer:64*1024,timeout:30000});
+  assert.equal(result.status,0,result.stderr||result.error?.message);
+ }
+ apply('--check');
+ apply();
+ for(const [name,marker] of markers)assert.ok(readFixtureBytes(join(base,name)).includes(marker),name+' forward apply adds the TEST path');
+ apply('--reverse','--check');
+ apply('--reverse');
  // A failed multi-megabyte Buffer assertion can itself exhaust the reporter.
  // Compare all bytes, but keep any failure diagnostic fixed in size.
- for(const name of names)assert.ok(readFixtureBytes(join(base,name)).equals(originals.get(name)),name+' exact owner bytes restored');
+ for(const [name,bytes] of originals)assert.ok(readFixtureBytes(join(base,name)).equals(bytes),name+' exact owner bytes restored');
 });
