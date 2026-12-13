@@ -2577,6 +2577,7 @@ for (const [assistant, filename, marker] of writers) for (const damaged of [fals
     if (["codex-preserved", "managed-marker"].includes(scenario)) writeFileSync(join(folder, "CLAUDE.md"), workspace.CLAUDE_WORKSPACE_MARKER + "\n");
     if (scenario === "codex-preserved") writeFileSync(join(folder, "AGENTS.md"), "Owner instructions\n");
     const events = [], written = [], overridden = [], guideResults = [];
+    let finishHomeAclChecks = 0;
     const ownership = { profile: root, windowsAttributesSafe: paths => { assert.ok(paths.length); return true; } };
     const guide = (name, writer) => (path, opts) => {
       events.push(name);
@@ -2586,6 +2587,12 @@ for (const [assistant, filename, marker] of writers) for (const damaged of [fals
     };
     const updateOptions = {
       lifecycleLockHeld: true, home: root, platform, sessionFolder: join(root, "outside"),
+      // The finish receipt is absent. Only read-only macOS ancestor checks
+      // belong to this fixture. Every actual native process still hits deny.
+      updateFinishRecheckOptions: { macAcl(path, { ancestor }) {
+        if (!ancestor || !join(root, ".brain", "update-finish").startsWith(join(path, "/"))) deny();
+        if (path === root) finishHomeAclChecks++;
+      } },
       dailyRefreshOptions: { platform: "linux", schedulerOptions: { home: root, launchctl: deny } },
       discoverInstalledManifest: () => ({ path: manifest, source: "remembered" }),
       readUpdateBacklog: async () => { events.push("backlog"); return { pending: 0 }; },
@@ -2615,6 +2622,9 @@ for (const [assistant, filename, marker] of writers) for (const damaged of [fals
       });
     } catch {
       failed = true;
+    }
+    if (process.platform === "darwin" && !scenario.endsWith("failure")) {
+      assert.ok(finishHomeAclChecks > 0, "finish receipt lookup verified the scratch home ancestor");
     }
     console.log(`DECISION ${JSON.stringify({ events, failed, forbidden, written, overridden, guideResults, hasRules: ["CLAUDE.md", "AGENTS.md"].every(name => existsSync(join(folder, name)) && readFileSync(join(folder, name), "utf8").includes(workspace.OWNER_RULES_BEGIN)) })}`);
   }
