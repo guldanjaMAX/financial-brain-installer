@@ -85,6 +85,9 @@ for (const args of cliCases) {
 test("direct guarded functions refuse before using even their argument values", async () => {
   enterRepair("fixture");
   try {
+    let guideWrites = 0;
+    await assert.rejects(brain.cmdLedger(["guide"], { write() { guideWrites++; } }), { code: "REPAIR_FORBIDDEN_PATH" });
+    assert.equal(guideWrites, 0);
     for (const [name, args] of Object.entries(directCases)) {
       await assert.rejects(async () => brain[name](...args), { code: "REPAIR_FORBIDDEN_PATH" }, name);
     }

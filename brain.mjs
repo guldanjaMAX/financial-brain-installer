@@ -40674,6 +40674,7 @@ export async function cmdContent(argv, options = {}) {
 }
 
 export async function cmdLedger(argv, options = {}) {
+  assertNotInRepair("cmdLedger");
   if (argv[0] === "guide") {
     const { moneyGuideFor } = await import("./worker/src/lib/money-query-contract.js");
     const guide = moneyGuideFor({ section: argv[1] ?? "basics", timeZone: process.env.BRAIN_TIMEZONE });
@@ -40681,7 +40682,6 @@ export async function cmdLedger(argv, options = {}) {
     (options.write ?? console.log)(guide);
     return;
   }
-  assertNotInRepair("cmdLedger");
   const { parseLedgerRekeyArgs, runLedgerRekey, parseLedgerLinkArgs, runLedgerLink } = await import("./operations/ledger-rekey.mjs");
   const { parseLedgerAccountKindArgs, runLedgerAccountKind } = await import("./operations/ledger-account-kind.mjs");
   const linking = argv[0] === 'link-accounts';
