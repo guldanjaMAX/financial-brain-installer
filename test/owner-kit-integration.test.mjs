@@ -16,9 +16,9 @@ test('CLI file URL conversions preserve drive letters and escaped path bytes',()
 });
 test('all seven candidate assembly decisions bind the rebuilt 0.4.48 kit',()=>{
  const engine=read('source/setup-exe/engine/setup.ps1'),smoke=read('source/setup-exe/setup-exe-smoke.ps1'),setup=read('source/setup-exe/setup.ps1');
- assert.ok(engine.includes("financial-brain-0.4.48-f66cd3dfbddbd5e7.zip"));
+ assert.ok(engine.includes("financial-brain-0.4.48-312b08b2e7c7ea5c.zip"));
  assert.ok(engine.includes("$script:RuntimePackageFilename = 'brain-installer-0.4.48.tgz'"));
- assert.ok(engine.includes("$script:RuntimeBuildTag = '4d6a32d34dec17878ae5cef150da0afe2ad6c0fd'"));
+ assert.ok(engine.includes("$script:RuntimeBuildTag = 'fb1a885addd6d7bece982e5353573ec5fd15c777'"));
  assert.ok(smoke.includes("$archive = Join-Path $SmokeRun 'brain-installer-0.4.48.tgz'"));
  assert.ok(smoke.includes("$version[0] -ceq '0.4.48'"));
  assert.ok(smoke.includes('archive check=1548 files; extracted required paths; package version=0.4.48'));
@@ -53,6 +53,6 @@ test('the existing TEST derivative CLI consumes the 0.4.48 OWNER source and pins
   assert.equal(child.status,0,child.stderr);
   const receipt=JSON.parse(readFileSync(join(dir,'derivative/test-bundle.json')));
   assert.equal(receipt.verifiedHooks,60);assert.equal(receipt.testPackageFiles,1548);
-  assert.equal(receipt.ownerZipSha256,'f66cd3dfbddbd5e7c8aefb33bdbe3ef70cc34f4582de729f6d679b0738362dde');
+  assert.equal(receipt.ownerZipSha256,'312b08b2e7c7ea5cb9dbc0e243864163865d194d8e225909a14876697d88f40a');
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
