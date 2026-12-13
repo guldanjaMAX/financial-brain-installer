@@ -11,8 +11,10 @@ import { createRuntimeIdentityReceipt, runtimeIdentityReceiptBytes } from '../sc
 import { rememberInstalledManifest } from '../operations/installed-manifest.mjs';
 import { installerDigest } from '../operations/installer-session.mjs';
 
+import { CURRENT_VERSION, PREVIOUS_VERSION } from './helpers/package-version.mjs';
+
 const scheme = 'brain.runtime-payload.sha256.v1';
-export const N = '0.4.36', NEXT = '0.4.47', LATER = '0.4.48';
+export const N = '0.4.36', NEXT = PREVIOUS_VERSION, LATER = CURRENT_VERSION;
 export const endpoint = 'https://financialbrain.ai/update/manifest.json';
 const releaseRoot = 'https://github.com/guldanjaMAX/financial-brain-installer/releases/download';
 export const sha = bytes => createHash('sha256').update(bytes).digest('hex');

@@ -1,12 +1,4 @@
 {
-  "schema_version": 1,
-  "artifact_kind": "financial_brain_package_runtime_identity",
-  "source_sha": "63afc022f2d652f03a56ffee208e7853655e4a5e",
-  "package_filename": "brain-installer-0.4.48.tgz",
-  "package_version": "0.4.48",
-  "package_bytes": 10045638,
-  "package_file_count": 1547,
-  "package_sha256": "26f0c686d141b60461516191f0fdec19d8948af2259920221e92351980f04c44",
   "identity_scheme": "brain.runtime-payload.sha256.v1",
   "runtime_payload_sha256": "e91503d5d31844b1d4922409330f07fabd60f4c17980a98a00239160b573472b"
 }

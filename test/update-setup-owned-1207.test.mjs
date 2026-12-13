@@ -8,6 +8,7 @@ import { windowsPublicUpdateCheckpoint } from '../brain.mjs';
 import { activateStableRuntime } from '../operations/stable-runtime.mjs';
 import { recognizedPriorInstallerRuntime } from '../operations/mcp-prior-runtime.mjs';
 import { updateFixture } from './fixtures/update-completion-1202.mjs';
+import { PREVIOUS_VERSION } from './helpers/package-version.mjs';
 import { VERSION, KEY } from './fixtures/update-acceptance-1202.mjs';
 
 // Reproduce Setup's captured layout and locator fields, not an npm prefix that
@@ -81,11 +82,11 @@ function fixture(t, { setup = true, setupCase = SETUP_CASES[0], platform = 'darw
 
 for (const [carried, markerVersion, accepted] of [
   ['0.4.46', '0.4.45', true],
-  ['0.4.47', '0.4.45', true],
+  [PREVIOUS_VERSION, '0.4.45', true],
   ['0.4.46', '0.4.36', false],
 ]) test(`Setup 0445 recognizes a carried ${carried} runtime with marker ${markerVersion}: ${accepted}`, t => {
   const f = fixture(t, { setupCase: { run: '0445', markerVersion, packageVersion: carried }, platform: 'win32' });
-  const options = { runningVersion: '0.4.48', allowStructural: true, manifestPath: f.manifestPath };
+  const options = { runningVersion: VERSION, allowStructural: true, manifestPath: f.manifestPath };
   assert.equal(recognizedPriorInstallerRuntime(f.oldServer, options), accepted);
   if (!accepted) {
     writeFileSync(f.marker, 'Financial Brain Setup 0.4.45');

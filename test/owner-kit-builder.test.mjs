@@ -1,5 +1,7 @@
 // Offline OWNER-kit preparation. Real frozen wrapper sources, synthetic ZIPs,
-// and (when supplied) the exact 0.4.48 runtime; no packaged code is executed.
+// and (when supplied) the exact pinned runtime; no packaged code is executed.
+import { createHash } from 'node:crypto';
+import { createRuntimeIdentityReceipt, runtimeIdentityReceiptBytes } from '../scripts/runtime-identity-receipt.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
@@ -10,6 +12,8 @@ import {spawnSync} from 'node:child_process';
 import {codecReadback} from './helpers/owner-kit-codec.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const source=join(root,'machine-prep/setup-exe');
+const pins=JSON.parse(readFileSync(join(source,'visual/candidate-pins.json')));
+const kitPins=JSON.parse(readFileSync(join(source,'visual/owner-kit-pins.json')));
 const load=()=>import('../machine-prep/setup-exe/make-owner-kit.mjs');
 const fixture=name=>readFileSync(join(source,'visual/tests/fixtures/engine',name));
 const plan=()=>JSON.parse(readFileSync(join(source,'visual/source/setup-exe/engine-hooks.json')));
@@ -21,7 +25,7 @@ const derived=async()=>{
 test('new OWNER builder exists as an offline command',()=>{
  assert.ok(existsSync(join(source,'make-owner-kit.mjs')));
 });
-test('real CLI verifies the 0.4.48 archive then identifies the missing enclosing kit without writing',
+test('real CLI verifies the pinned archive then identifies the missing enclosing kit without writing',
  {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},()=>{
  const dir=mkdtempSync(join(tmpdir(),'owner-kit-probe-')),out=join(dir,'kit');
  try {
@@ -34,10 +38,17 @@ test('real CLI verifies the 0.4.48 archive then identifies the missing enclosing
 });
 test('all embedded hook sources and the reviewed Route A anchors are validated with reversible overlays',async()=>{
  const {verifyHooks,renderOwnerStart}=await load();
- const identityBytes=readFileSync(new URL('./fixtures/embedded-owner-runtime-identity.json',import.meta.url));
- const receipt=JSON.parse(identityBytes);
+ const payload=JSON.parse(readFileSync(new URL('./fixtures/embedded-owner-runtime-identity.json',import.meta.url)));
+ const receipt=createRuntimeIdentityReceipt({
+  sourceSha:pins.source_sha, packageFilename:pins.package_filename, packageVersion:pins.package_version,
+  packageBytes:pins.package_bytes, packageFileCount:kitPins.package_file_count, packageSha256:pins.package_sha256,
+  identityScheme:payload.identity_scheme, runtimePayloadSha256:payload.runtime_payload_sha256,
+ });
+ const identityBytes=runtimeIdentityReceiptBytes(receipt);
+ assert.equal(identityBytes.length,pins.identity_bytes);
+ assert.equal(createHash('sha256').update(identityBytes).digest('hex'),pins.identity_sha256);
  const start=renderOwnerStart(fixture('start.ps1'),{
-  packageName:receipt.package_filename,identityName:'brain-installer-0.4.48-runtime-identity.json',identityBytes,receipt,
+  packageName:receipt.package_filename,identityName:pins.identity_filename,identityBytes,receipt,
  }).bytes;
  const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':start,'steps.ps1':fixture('steps.ps1')};
  const hooks=plan();
@@ -49,7 +60,7 @@ test('all embedded hook sources and the reviewed Route A anchors are validated w
   assert.equal(verifyHooks(files,plan()),60,'green after each reached source check');
  }
 });
-test('real CLI reaches the frozen source ZIP pin after 0.4.48 validation and rejects a nonempty synthetic ZIP without output',
+test('real CLI reaches the frozen source ZIP pin after runtime validation and rejects a nonempty synthetic ZIP without output',
  {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{
  const {writeOwnerZip}=await load(),dir=mkdtempSync(join(tmpdir(),'owner-kit-source-')),out=join(dir,'kit');
  try{
@@ -59,12 +70,12 @@ test('real CLI reaches the frozen source ZIP pin after 0.4.48 validation and rej
   assert.equal(result.archiveVerified,true,'archive and source-pin decisions were reached');assert.equal(result.packageFileCount,1547);assert.equal(existsSync(out),false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
-test('OWNER start derives runtime pins, file counts, source, payload and the executable version check from 0.4.48',
+test('OWNER start derives runtime pins, file counts, source, payload and the executable version check from the frozen release',
  {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{
  const {renderOwnerStart,reverseOwnerStart}=await load();const original=readFileSync(join(source,'owner-kit-source/start.ps1')),value=await derived();
  const rendered=renderOwnerStart(original,value),text=rendered.bytes.toString();
  for(const token of [value.packageName,value.identityName,value.receipt.source_sha,value.receipt.runtime_payload_sha256,
-  '$members.Count -ne 1547','$details.Count -ne 1547',".Trim() -cne '0.4.48'",'pinned to version 0.4.48.'])assert.ok(text.includes(token),token);
+  '$members.Count -ne 1547','$details.Count -ne 1547',`.Trim() -cne '${pins.package_version}'`,`pinned to version ${pins.package_version}.`])assert.ok(text.includes(token),token);
  assert.ok(!text.includes(".Trim() -cne '0.4.36'"));
  assert.deepEqual(reverseOwnerStart(rendered),original,'every unrelated byte, including CRLF, survives');
  const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':rendered.bytes,'steps.ps1':fixture('steps.ps1')};
