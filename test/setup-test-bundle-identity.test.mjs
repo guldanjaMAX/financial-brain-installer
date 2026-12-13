@@ -114,6 +114,13 @@ for(const index of [1,2])test(`archive-derived TEST identity fixture ${index}`,a
  for(const hook of overlay.files['setup.ps1'])assert.equal(readFileSync(join(f.setup,'visual/source/setup-exe/engine/setup.ps1'),'utf8').replaceAll('\r\n','\n').split(hook.anchor).length-1,hook.count);
  assert.equal(overlay.files['setup.ps1'].filter(h=>h.id==='test-bundle-source').length,1,'local-copy TEST hook mandatory');
  assert.match(overlay.files['setup.ps1'].find(h=>h.id==='test-bundle-source').code,/TEST_BUNDLE_MISSING/);
+ const ownerGuard="    if ($env:BRAIN_SETUP_REQUIRE_EMBEDDED_OWNER -ceq '1') {";
+ const endGuard="    } else {";
+ const embeddedBranch=text=>text.slice(text.indexOf(ownerGuard),text.indexOf(endGuard,text.indexOf(ownerGuard)));
+ const originalEngine=readFileSync(join(f.setup,'visual/source/setup-exe/engine/setup.ps1'),'utf8').replaceAll('\r\n','\n');
+ assert.match(embeddedBranch(originalEngine),/OWNER_BUNDLE_MISSING[\s\S]*DOWNLOAD_SIZE[\s\S]*DOWNLOAD_HASH[\s\S]*\$zip=\$embedded/);
+ assert.equal(embeddedBranch(effectiveEngine),embeddedBranch(originalEngine),'owner branch and all its verification bytes survive the TEST overlay');
+ assert.ok(effectiveEngine.includes(endGuard+"\n        if (-not $env:BRAIN_SETUP_TEST_BUNDLE)"),'only the fallback consumes the local TEST bundle');
  const bad=Buffer.from(f.identity);bad[bad.indexOf(f.receipt.source_sha)] = 120;
  const failed=run('machine-prep/setup-exe/make-test-bundle.mjs','bad',bad);
  assert.notEqual(failed.status,0);assert.match(failed.stderr,/RUNTIME_IDENTITY_SOURCE_SHA_INVALID/,'reached receipt validation');

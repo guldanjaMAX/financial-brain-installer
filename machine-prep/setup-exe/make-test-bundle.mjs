@@ -109,6 +109,9 @@ export async function makeTestBundle(argv) {
  // The product filename must match the separately approved owner archive.
  // A TEST build may change runtime bytes, never silently switch product versions.
  if(!engine.includes(`$script:RuntimePackageFilename = '${derived.packageName}'`))fail('TEST_OWNER_VERSION_MISMATCH');
+ const download=line(/^ {8}Get-VerifiedDownload \$script:BundleUrl \$zip \$script:BundleSha256 \$script:BundleBytes @\('financialbrain\.ai'\)$/,'DOWNLOAD');
+ const fallback=["        $zip=$embedded","    } else {",download,"    }"].join('\n');
+ if(engine.split(fallback).length!==2)fail('ANCHOR_DOWNLOAD');
  const overlay={schema:1,kind:'financial-brain-setup-test-overlay',
  expectedSha256:{'setup.ps1':plan.files['setup.ps1'].sha256,'start.ps1':plan.files['start.ps1'].sha256},
  generatedSha256:{'start.ps1':sha(rendered.bytes)},files:{'setup.ps1':[
@@ -116,10 +119,11 @@ export async function makeTestBundle(argv) {
  hook('bundle-bytes',line(/^\$script:BundleBytes = \d+$/,'BUNDLE_BYTES'),`$script:BundleBytes = ${testZip.length}`),
  hook('runtime-sha', runtimeShaLine,`$script:RuntimePackageSha256 = '${identity.package_sha256}'`),
  hook('runtime-bytes', runtimeBytesLine+'\n'+runtimeTagLine,`$script:RuntimePackageBytes = ${archive.length}\n$script:RuntimeBuildTag = '${identity.source_sha}'`),
- hook('bundle-source',line(/^ {4}Get-VerifiedDownload \$script:BundleUrl \$zip \$script:BundleSha256 \$script:BundleBytes @\('financialbrain\.ai'\)$/,'DOWNLOAD'),
- "    if (-not $env:BRAIN_SETUP_TEST_BUNDLE) { throw 'TEST_BUNDLE_MISSING' }\n"+
- "    Copy-Item -LiteralPath $env:BRAIN_SETUP_TEST_BUNDLE -Destination $zip\n"+
- "    if ((Get-Item -LiteralPath $zip).Length -ne $script:BundleBytes -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $script:BundleSha256) { throw 'DOWNLOAD_HASH' }")], 'start.ps1':[]}};
+ hook('bundle-source',fallback, fallback.replace(download, [
+   "        if (-not $env:BRAIN_SETUP_TEST_BUNDLE) { throw 'TEST_BUNDLE_MISSING' }",
+   "        Copy-Item -LiteralPath $env:BRAIN_SETUP_TEST_BUNDLE -Destination $zip",
+   "        if ((Get-Item -LiteralPath $zip).Length -ne $script:BundleBytes -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $script:BundleSha256) { throw 'DOWNLOAD_HASH' }",
+ ].join('\n')))], 'start.ps1':[]}};
  const summary={schema:1,verifiedHooks,ownerZipSha256:sha(ownerZipBytes),testZipSha256:sha(testZip),testZipBytes:testZip.length,testPackageSha256:identity.package_sha256,testPackageBytes:archive.length,testPackageFiles:identity.package_file_count,testIdentitySha256:sha(receipt),testRuntimeSha256:identity.runtime_payload_sha256,testSourceSha:identity.source_sha,startSha256:sha(rendered.bytes)};
  mkdirSync(out,{recursive:true});
  for(const [name,bytes] of [['test-client.zip',testZip],['engine-hooks.test-overlay.json',JSON.stringify(overlay,null,2)+'\n'],['test-bundle.json',JSON.stringify(summary,null,2)+'\n']])writeFileSync(join(out,name),bytes,{flag:'wx'});
