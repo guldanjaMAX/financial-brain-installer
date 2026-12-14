@@ -3,6 +3,10 @@ import { isGmailItemFailure } from "./gmail-batch-window.mjs";
 export const gmailDeadlineError = () => Object.assign(new Error("Gmail daily deadline reached; the saved window remains pending"),
   { name: "TimeoutError", reason: "requestDeadline" });
 
+// Printed when a Gmail run outside the daily ends its window early because the
+// daily check is waiting for the lifecycle lock. It is not an error.
+export const GMAIL_YIELD_NOTE = "Gmail is catching up and will continue. It stepped aside so the daily check can run; every message sent so far is saved.";
+
 export function gmailDeadlineSleep(sleep, deadlineAt, now) {
   if (!Number.isFinite(deadlineAt)) return sleep;
   const pause = sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));

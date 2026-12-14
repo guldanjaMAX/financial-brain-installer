@@ -350,6 +350,37 @@ function ownerAlive(pid) {
   }
 }
 
+// A daily check that finds an ordinary ingest holding the slot leaves this note
+// beside it (never inside: an extra entry would block stale-owner recovery).
+// It is a request, not a lease: only a Gmail run outside the daily reads it, at
+// its saved message boundary, and the daily still takes the slot the usual way.
+// The note is live only while the daily keeps polling, so a run that starts
+// between the release and the daily's next poll steps aside as well, and a note
+// left by a daily that gave up stops mattering a minute later.
+const YIELD_REQUEST_LIVE_MS = 60_000;
+const yieldRequestPath = (path) => `${path}.daily-waiting`;
+function requestYield(path, at) {
+  const request = yieldRequestPath(path);
+  // Remove, then create exclusively: the POSIX root is shared, and an exclusive
+  // create never writes through another user's link.
+  try {
+    rmSync(request, { force: true });
+    writeFileSync(request, JSON.stringify({ schema_version: 1, requested_at: at.toISOString() }), { flag: "wx", mode: 0o600 });
+  } catch {}
+}
+function clearYieldRequest(path) {
+  try { rmSync(yieldRequestPath(path), { force: true }); } catch {}
+}
+function yieldRequestLive(path, nowMs) {
+  try {
+    const request = yieldRequestPath(path);
+    const state = lstatSync(request);
+    if (!state.isFile() || (typeof process.getuid === "function" && state.uid !== process.getuid())) return false;
+    const at = Date.parse(JSON.parse(readFileSync(request, "utf8")).requested_at);
+    return Number.isFinite(at) && Math.abs(nowMs - at) <= YIELD_REQUEST_LIVE_MS;
+  } catch { return false; }
+}
+
 function releaseOwner(path, token, platform, { removeDirectory, waitSync }) {
   const owner = readOwner(path, platform);
   if (!owner || owner.token !== token) return false;
@@ -580,6 +611,7 @@ function acquireLifecycleSlot({
         : live
           ? `${holderStatus} Wait for it to finish, ${busyRetryInstruction(retryCommand)}`
           : `${holderStatus} Wait for the recovery window to end, ${busyRetryInstruction(retryCommand)}`;
+      if (operation === "daily-refresh" && live && owner.operation === "ingest") requestYield(path, observedAt);
       throw failure(
         "brain_lifecycle_busy",
         `the Brain lifecycle lock is held by ${owner.operation} since ${owner.created_at}. ` +
@@ -594,6 +626,8 @@ function acquireLifecycleSlot({
     }
   }
 
+  // The daily is in; nothing is waiting on this slot any more.
+  if (operation === "daily-refresh") clearYieldRequest(path);
   return ownedLifecycleLock({ path, token, operation, platform, staleAfter, removeDirectory, waitSync, log, ...coordinates });
 }
 
@@ -603,6 +637,7 @@ function together(data, account, legacy) {
   return Object.freeze({ ...data, ...(account ? { accountPath: account.path } : {}), ...(legacy ? { legacyPath: legacy.path } : {}),
     assertOwned() { for (const slot of slots) slot.assertOwned(); return true; },
     release() { return slots.map(slot => slot.release()).every(Boolean); },
+    yieldRequested() { return slots.some(slot => slot.yieldRequested()); },
     childDelegation() { return { ...data.childDelegation(),
       ...(account && account !== data ? { account: account.childDelegation() } : {}),
       ...(legacy && legacy !== data && legacy !== account ? { legacy: legacy.childDelegation() } : {}) }; },
@@ -698,7 +733,8 @@ function ownedLifecycleLock({ path, token, operation, platform, staleAfter, remo
     return { schema_version: 1, pid: process.pid, token, process_instance: CURRENT_PROCESS_INSTANCE,
       coordinates: { root, rootKind, identity } };
   };
-  return Object.freeze({ path, root, rootKind, identity, operation: String(operation), assertOwned, release, childDelegation });
+  const yieldRequested = () => !released && yieldRequestLive(path, Date.now());
+  return Object.freeze({ path, root, rootKind, identity, operation: String(operation), assertOwned, release, childDelegation, yieldRequested });
 }
 
 /** Transfer the occupied slot without ever releasing the writer boundary. The

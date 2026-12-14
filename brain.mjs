@@ -23,7 +23,7 @@ import { commitMissingDomain, saveMissingDomain } from "./operations/brain-domai
 import { calendarDeliveryDigest, sendCalendarWindows } from "./connectors/calendar-delivery.mjs";
 import { providerAuthCode } from './worker/src/lib/provider-signin.js';
 import { markCalendarCancellations, pendingCalendarCancellations } from './operations/calendar-cancellations.mjs';
-import { processGmailEntries, gmailDeadlineError, gmailDeadlineSleep } from "./operations/gmail-entry.mjs";
+import { processGmailEntries, gmailDeadlineError, gmailDeadlineSleep, GMAIL_YIELD_NOTE } from "./operations/gmail-entry.mjs";
 import { createGmailQuota, GMAIL_QUOTA_EXHAUSTED, GMAIL_QUOTA_PAUSE } from "./operations/gmail-quota.mjs";
 import { gmailFailureMessage, GMAIL_REVIEW_ACTION } from "./operations/gmail-failure.mjs";
 import { planGmailParts, acceptGmailPart, clearGmailParts } from "./operations/gmail-part-progress.mjs";
@@ -14826,7 +14826,8 @@ async function cmdIngestUnlocked(manifestPath, options = {}) {
     return cmdIngestProvider(m, manifestPath, flags);
   }
   if (flags.from) {
-    const result = await cmdIngestRemote(m, manifestPath, flags);
+    const result = await (options.ingestRemote || cmdIngestRemote)(m, manifestPath, flags, String(flags.from).toLowerCase() === "gmail" &&
+      options.lifecycleYieldRequested ? { lifecycleYieldRequested: options.lifecycleYieldRequested } : undefined);
     // Finish bounded independent work and its receipt before signalling the
     // scheduler. A durable retry gap must not look like a green scheduled run.
     if (String(flags.from).toLowerCase() === 'drive' && !flags.status) {
@@ -14907,7 +14908,9 @@ export async function cmdIngest(manifestPath, options = {}) {
     manifestPath,
     operation: "ingest",
     ...(options.lifecycleLockOptions || {}),
-  }, lease => cmdIngestUnlocked(manifestPath, { ...options, lifecycleLockHeld: true, assertOwned: () => lease.assertOwned() }));
+  }, lease => cmdIngestUnlocked(manifestPath, { ...options, lifecycleLockHeld: true, assertOwned: () => lease.assertOwned(),
+    // Only this command owns its lease, so only it may be asked to step aside.
+    lifecycleYieldRequested: () => lease.lock?.yieldRequested?.() === true }));
 }
 
 /**
@@ -20113,6 +20116,8 @@ const cmdIngestRemoteRun = async (
   let gmailMoreHistory = false;
   let gmailWindowPaused = false;
   let gmailQuotaPaused = false;
+  // A Gmail run outside the daily saw the daily waiting for the lifecycle lock.
+  let gmailYielded = false;
   let imapSnapshotGaps = 0;
   const storedDriveRemovalReview = which === "drive" &&
     state.drive_removal_review?.issue_code === "SAFETY_REVIEW_REQUIRED"
@@ -21259,7 +21264,11 @@ const cmdIngestRemoteRun = async (
       now: gmailNow, sleep: options.gmailQuotaSleep, random: options.gmailQuotaRandom,
     });
     const gmailBudgetExpired = () => {
-      if (!Number.isFinite(options.ingestDeadlineAt) || gmailNow() < options.ingestDeadlineAt) return false;
+      // A waiting daily ends the window exactly as the daily's own deadline
+      // does: at these boundaries only, never inside a send, so the message in
+      // hand is saved first and the saved window resumes with nothing resent.
+      if (!gmailYielded && options.lifecycleYieldRequested?.() === true) gmailYielded = true;
+      if (!gmailYielded && (!Number.isFinite(options.ingestDeadlineAt) || gmailNow() < options.ingestDeadlineAt)) return false;
       gmailWindowPaused = true; gmailMoreHistory = true; return true;
     };
     const gmailRead = async task => {
@@ -22519,7 +22528,7 @@ const cmdIngestRemoteRun = async (
       for (const key of pendingCursor.deleteKeysOnScannerCommit || []) delete state[key];
     }
     saveState(statePath, state);
-  } else if (pendingCursor && !gmailQuotaPaused) {
+  } else if (pendingCursor && !gmailQuotaPaused && !(gmailYielded && !gmailLabelGaps && !gmailHistoryMarkerMissing && !tally.failed)) {
     const reason = which === "gmail" &&
       (gmailLabelGaps || gmailHistoryMarkerMissing)
       ? `${gmailLabelGaps} message(s) lacked label evidence, ${gmailHistoryMarkerMissing} pre-sweep history marker(s) were unavailable`
@@ -22592,7 +22601,13 @@ const cmdIngestRemoteRun = async (
     !gmailReviewCount && !gmailRetryBacklog && !coverageGaps && !tally.failed &&
     (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit);
   const gmailProofCause = gmailOperationalFailure ? gmailIngestFailureCause(gmailOperationalFailure) : null;
-  const finalStatus = gmailProofCause || (hasRemoteGap && !gmailHealthyContinuation &&
+  // Stepping aside for the daily is not a failure. With nothing else wrong the
+  // window closes as catching up, and walk_complete, complete_sweep and
+  // provider_check_complete below stay false, so it can never read as current.
+  const gmailYieldedCalmly = which === "gmail" && gmailYielded && !itemGap && !gmailReviewCount && !gmailRetryBacklog &&
+    !tally.failed && !coverageGaps && !gmailLabelGaps && !gmailHistoryMarkerMissing && !gmailMeasuredFailure &&
+    (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit);
+  const finalStatus = gmailProofCause || (hasRemoteGap && !gmailHealthyContinuation && !gmailYieldedCalmly &&
     !(gmailOnlyProofDeferred && gmailProofAdvanced)) ? "error" : "ready";
   assertLockOwned?.();
   await recordSourceReceipt({
@@ -22630,11 +22645,11 @@ const cmdIngestRemoteRun = async (
             : {}),
         }
       : {
-          detail: `${which} ${lane} ${gmailOnlyProofDeferred ? "saved mail check pending" : gmailHealthyContinuation ? "catching up" : "sync completed"}; skipped=${skips.length}; ` +
+          detail: `${which} ${lane} ${gmailOnlyProofDeferred ? "saved mail check pending" : gmailHealthyContinuation || gmailYieldedCalmly ? "catching up" : "sync completed"}; skipped=${skips.length}; ` +
             `policy_skipped=${policySkipped}; coverage_gaps=${coverageGaps}; ` +
             `source_resolved=${sourceResolvedSkipped}; adjudicated_skips=${adjudicatedSkipped}` +
             (which === "imap" ? `; folder_policy_skipped=${folderPolicySkipped}` : "") +
-            (which === "gmail" ? `; unreadable=${gmailUnreadableCount}${gmailHealthyContinuation ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}${gmailOnlyProofDeferred ? "; saved_mail_check=1" : ""}` : ""),
+            (which === "gmail" ? `; unreadable=${gmailUnreadableCount}${gmailHealthyContinuation || gmailYieldedCalmly ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}${gmailOnlyProofDeferred ? "; saved_mail_check=1" : ""}` : ""),
         }),
   });
   runClosed = true;
@@ -22648,6 +22663,7 @@ const cmdIngestRemoteRun = async (
   if (gmailRetryBacklog) info(`${gmailRetryBacklog} held for retry; ${gmailNewRetryFailures} newly held. This ingest remains incomplete.`);
   if (which === "gmail" && state.gmail_last_batch_at) info(`Last successful Gmail batch: ${state.gmail_last_batch_at}`);
   if (gmailQuotaPaused) info(GMAIL_QUOTA_PAUSE);
+  else if (gmailYielded) info(GMAIL_YIELD_NOTE);
   else if (gmailMoreHistory) info("The bounded Gmail window was saved; more history remains for the next run.");
   if (totalRefused) {
     if (which === "gmail") {
@@ -22758,6 +22774,7 @@ const cmdIngestRemoteRun = async (
       gmail_window_stalled: gmailStalled,
       complete: !hasRemoteGap && !gmailMoreHistory, more_history: gmailMoreHistory,
       ...(gmailQuotaPaused ? { gmail_quota_paused: true } : {}),
+      ...(gmailYielded ? { gmail_yielded_to_daily: true } : {}),
       last_batch_at: state.gmail_last_batch_at || null, pending_removals: gmailOwnerPending } : {}),
   };
   } catch (error) {

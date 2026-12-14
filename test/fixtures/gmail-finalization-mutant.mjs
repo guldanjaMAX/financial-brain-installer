@@ -32,7 +32,7 @@ export const mutations = {
   held_count: ["brain", "gmailPreviouslyHeldFailures += failedParts;", "gmailPreviouslyHeldFailures += 0;"],
   split_count: ["brain", "(rejectedFamilyParts.get(plan.stateKey) || statuses)", "statuses"],
   held_exit: ["brain", "failed: tally.failed - gmailPreviouslyHeldFailures,", "failed: tally.failed,"],
-  held_receipt: ["brain", 'const finalStatus = gmailProofCause || (hasRemoteGap && !gmailHealthyContinuation &&\n    !(gmailOnlyProofDeferred && gmailProofAdvanced)) ? "error" : "ready";', 'const finalStatus = "ready";'],
+  held_receipt: ["brain", 'const finalStatus = gmailProofCause || (hasRemoteGap && !gmailHealthyContinuation && !gmailYieldedCalmly &&\n    !(gmailOnlyProofDeferred && gmailProofAdvanced)) ? "error" : "ready";', 'const finalStatus = "ready";'],
   held_summary: ["brain", "if (gmailRetryBacklog) info(", "if (false) info("],
   completion: ["brain", "complete: !hasRemoteGap && !gmailMoreHistory", "complete: true"],
   retry_first: ["window", "[...new Set([...retryIds, ...history.ids])]", "[...new Set([...history.ids, ...retryIds])]"],
