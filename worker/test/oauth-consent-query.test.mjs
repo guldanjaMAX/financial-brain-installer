@@ -39,12 +39,12 @@ test('MJ3 every remote profile discloses its actual bank capability before owner
     for (const scope of ['librarian','structured-contributor','technician','break-glass']) {
       const {html} = await consentPage(fixture, {clientName:'Owner connector',scope});
       if (['librarian','structured-contributor'].includes(scope)) {
-        assert.match(html,/bank and card transactions/);
+        assert.match(html,/See bank and card transactions and balances/);
         assert.match(html,/balances, account names with last 4 digits, and money records/);
         assert.match(html,/read-only money tools/);
       } else {
         assert.match(html,/cannot read bank or card transactions/);
-        assert.doesNotMatch(html,/It can also read your bank/);
+        assert.doesNotMatch(html,/See bank and card transactions|It can also read your bank/);
       }
     }
   } finally { fixture.close(); }
@@ -241,16 +241,16 @@ test("the consent page hands its script a parseable query, not HTML-escaped text
     const { registered, html } = await consentPage(fixture, { state: "st&ate=1" });
     const q = consentQuery(html);
 
-    assert.match(html, />\s*Approve access\s*</,
+    assert.match(html, /<button id="approve"[^>]*>\s*Approve with passkey\s*<\/button>/,
       "the approval control must use platform-neutral language");
     assert.match(html, /If you need to sign in, approving will open your device's normal passkey\s+window/i,
       "the owner must be told what may open before choosing approval");
     assert.match(html, /Answer that system prompt yourself/i);
     assert.match(html, /biometric data and device\s+PIN stay on your device/i);
     assert.doesNotMatch(html, /Approve with Face ID/i);
-    assert.match(html, /Access &gt; Connected AI/,
+    assert.match(html, /Disconnect any time in Access › Connected AI\./,
       "revocation guidance must point to the owner page that contains the connection");
-    assert.match(html, /The passkey window was closed\. Nothing was connected\. Choose Approve access to try again\./);
+    assert.match(html, /The passkey window was closed\. Nothing was connected\. Choose Approve with passkey to try again\./);
     assert.match(html, /This device doesn't have a passkey for this Brain\./);
     assert.match(html, /That took longer than 5 minutes, so the sign-in expired\./);
     assert.match(html, /This browser is signed in with shared-document access, not as the owner\./);
@@ -330,7 +330,7 @@ test("Approve completes end to end using only what the page gave the browser", a
     const { registered, verifier, html } = await consentPage(fixture, {
       state: "st&ate=1", scope: "technician break-glass",
     });
-    assert.match(html, /requesting the Librarian profile/,
+    assert.match(html, /<dt>Profile<\/dt><dd>Librarian with saving off/,
       "the consent screen must name the profile it will actually grant");
     const q = consentQuery(html);
     assert.equal(new URLSearchParams(q).get("scope"), "librarian");
@@ -373,9 +373,9 @@ test("a remote connector cannot request the local Owner assistant profile", asyn
   const fixture = await createProductFixture();
   try {
     const { html } = await consentPage(fixture, { scope: "owner-assistant" });
-    assert.match(html, /requesting the Librarian profile/,
+    assert.match(html, /<dt>Profile<\/dt><dd>Librarian with saving off/,
       "a local machine profile must fail closed before the remote consent page renders");
-    assert.doesNotMatch(html, /requesting the Owner assistant profile/);
+    assert.doesNotMatch(html, /Owner assistant/i);
     assert.equal(new URLSearchParams(consentQuery(html)).get("scope"), "librarian");
   } finally {
     fixture.close();

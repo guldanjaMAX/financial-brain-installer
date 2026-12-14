@@ -512,6 +512,9 @@ test('consent page offers the requested default-off owner save choice', async t 
     assert.match(page.html, /automatic chat summaries to my Brain.*without asking each time, never transcripts/s);
     assert.match(page.html, /Other notes still need my approval each time/);
     assert.match(page.html, /saveNotes\?\.checked === true \? \{ save_notes: true, automatic_chat_summaries: true \} : null/);
+    assert.match(page.html, /Let Synthetic connector save notes and automatic chat summaries to my Brain<\/b>\s*<span>While Save chat summaries is on/);
+    assert.match(page.html, /You approve each note first.*short summaries automatically/s);
+    assert.doesNotMatch(page.html, /Each save shows you the exact text first|You approve each save first/i);
     const writer = await f.approve(page, { save: true });
     assert.equal(writer.scope.split(' ')[0], 'structured-contributor');
     const { tools } = await f.mcp(writer, 'tools/list');

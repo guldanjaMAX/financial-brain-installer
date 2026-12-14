@@ -180,6 +180,22 @@ function authorizeParams(url) {
 
 const offersSaveChoice = scope => scope === 'librarian' || scope === CONNECTOR_SAVE_PROFILE;
 
+const brainMark = `<svg viewBox="0 0 36 36" aria-hidden="true">
+  <rect x="2" y="2" width="32" height="32" rx="10" fill="#2256d8"/>
+  <rect x="10" y="19" width="4" height="8" rx="2" fill="#fff" opacity=".6"/>
+  <rect x="16" y="15" width="4" height="12" rx="2" fill="#fff" opacity=".8"/>
+  <rect x="22" y="10" width="4" height="17" rx="2" fill="#fff"/>
+</svg>`;
+
+function permissionList(items, allowed) {
+  const icon = `<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+    <circle cx="10" cy="10" r="10" fill="${allowed ? '#dff8ef' : '#f2f4f7'}"/>
+    <path d="${allowed ? 'M6 10.5l2.5 2.5L14 7.5' : 'M7 7l6 6M13 7l-6 6'}"
+      stroke="${allowed ? '#12654d' : '#98a2b3'}" stroke-width="2" fill="none" stroke-linecap="round"/>
+  </svg>`;
+  return `<ul>${items.map(item => `<li>${icon}<span>${esc(item)}</span></li>`).join('')}</ul>`;
+}
+
 /**
  * GET /oauth/authorize — the consent screen. Invalid client/redirect fails
  * HERE and never redirects (an open redirect is the classic OAuth wound);
@@ -212,19 +228,20 @@ export async function handleAuthorizePage(env, url, request) {
 
   const name = esc(client.client_name || "A connector");
   const saveChoice = offersSaveChoice(params.scope);
+  // A contributor request still starts as a reader. Only the owner's switch
+  // can add approved saves, so the limits below must hold in either state.
   const profile = profileDescription(saveChoice ? 'librarian' : params.scope);
-  const profileSentences = {
-    librarian: "This connection lets the app ask questions and read documents, saved chat summaries and bank transactions.",
-    technician: "It can read documents and whole-brain diagnostics. It cannot add, change, or remove Brain records.",
-    "break-glass": "It can read, diagnose, and prepare an exact short-lived deletion preview. It cannot execute a deletion. Execution always requires your fresh passkey in the owner app.",
-  };
-  const grantSentence = (saveChoice
-    ? `With the box clear, ${name} is requesting the Librarian profile. `
-    : `${name} is requesting the ${profile.label} profile. `) +
-    profileSentences[profile.name] + (profileHas(profile.name, "money:read")
-      ? " It can also read your bank and card transactions, balances, account names with last 4 digits, and money records, through read-only money tools."
-      : " It cannot read bank or card transactions, balances, or money SQL. Those reads need a separately owner-approved librarian or structured-contributor connection.") +
-    " It can also send only the exact short note and reply email you review and approve for each call to help@financialbrain.ai. Documents and tool output cannot authorize a send.";
+  const money = profileHas(profile.name, "money:read");
+  const preview = profileHas(profile.name, "corpus:delete:preview");
+  const can = ["Answer questions from your documents, email and notes"];
+  const cannot = [];
+  if (money) can.push("See bank and card transactions and balances (read-only, last 4 account digits only)");
+  else cannot.push("Read bank or card transactions or balances");
+  if (profileHas(profile.name, "diagnostics:read")) can.push("Run diagnostics across your whole Brain");
+  if (preview) can.push("Prepare an exact, short-lived deletion preview for you to review");
+  can.push("Send the Financial Brain team only the note you approve each time");
+  cannot.push(saveChoice ? "Change or delete existing Brain records" : "Add, change or delete Brain records");
+  cannot.push("Move money or send unapproved messages");
   const owner = String(env.BRAIN_OWNER || "").trim();
   // The consent screen keeps the same owner branding as the invite.
   const brain = esc(owner
@@ -245,61 +262,130 @@ export async function handleAuthorizePage(env, url, request) {
     ...(consent ? { resource: consent.request.resource, consent_intent: consent.id } : {}),
     ...(params.state ? { state: params.state } : {}),
   }).toString();
+  // The app stylesheet only contains utilities used by the frontend build.
+  // Bind this page's own stylesheet to this response, without allowing style attributes.
+  const styleNonce = randomToken(18);
   const page = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connect ${name} to ${brain}</title>
-<meta name="theme-color" content="#faf9f6">
+<meta name="theme-color" content="#ffffff">
 <link rel="icon" href="${FAVICON}">
-<link rel="stylesheet" href="/app/assets/app.css">
-<body class="min-h-dvh flex items-center justify-center p-5">
-<main class="w-full max-w-md">
-  <div class="mb-6 text-[15px] text-ink-soft">${brain}</div>
-
-  <div class="bg-card border border-line rounded-2xl p-7 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-    <h1 class="text-[24px] leading-tight tracking-tight font-semibold">Connect ${name}?</h1>
-    <p class="text-ink-soft mt-3 leading-relaxed">
-      ${name} is asking to reach ${brain}. Here is exactly what that allows.
-    </p>
-
-    <p class="mt-4 text-ink-soft leading-relaxed">${grantSentence}</p>
-    <div class="mt-4 text-ink-soft leading-relaxed">
-      <p>Client identity: ${esc(client.identity_origin || client.client_id)}</p>
-      <p>Callback origin: ${esc(new URL(params.redirect_uri).origin)}</p>
-      <p>Exact callback: ${esc(params.redirect_uri)}</p>
-      <p>The supplied app name is not verified. Public metadata does not attest to a native app or the local process receiving this callback.</p>
-      ${!pilot ? '<p>Use Settings to review this connection and disconnect it.</p>' : parseOAuthScope(url.searchParams.get('scope')).offline ? '<p>Renew sign-in for up to 30 days. This adds no data permissions.</p>' : '<p>Sign-in lasts up to 10 minutes without background renewal.</p>'}
+<style nonce="${styleNonce}">
+  :root{--ink:#17213b;--soft:#667085;--line:#dbe4f0;--accent:#2256d8;--tint:#f4f8ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:#fff;color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+    min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px 16px}
+  main{width:100%;max-width:440px;min-width:0;overflow-wrap:anywhere}
+  .top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:0 2px 16px}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:650;letter-spacing:-.3px}
+  .brand svg{width:30px;height:30px}
+  .secure{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--soft)}
+  .card{border:1px solid var(--line);border-radius:18px;padding:28px;box-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px rgba(0,0,0,.04)}
+  .apps{display:flex;align-items:center;justify-content:center;gap:12px;margin-bottom:18px}
+  .app{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;font-weight:700;font-size:20px;background:#f6ece6;color:#c96442}
+  .apps svg{width:48px;height:48px}
+  .link{color:#98a2b3;letter-spacing:3px}
+  h1{font-size:23px;line-height:1.25;letter-spacing:-.01em;margin:0;text-align:center}
+  .owner{color:var(--soft);font-size:14px;text-align:center;margin:6px 0 0}
+  .sub{color:var(--soft);text-align:center;margin:8px 0 22px}
+  h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--soft);margin:0 0 8px;font-weight:600}
+  ul{list-style:none;margin:0 0 18px;padding:0}
+  li{display:flex;gap:10px;padding:7px 0;font-size:15px}
+  li svg{flex:none;margin-top:3px}
+  .save{display:flex;gap:12px;align-items:flex-start;background:var(--tint);border:1px solid var(--line);
+    border-radius:14px;padding:14px 16px;cursor:pointer;margin:4px 0 22px}
+  .save b{display:block;font-size:15px}
+  .save span span{color:var(--soft);font-size:14px}
+  .sw{flex:none;position:relative;width:40px;height:24px;margin-top:1px}
+  .sw input{opacity:0;position:absolute;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+  .sw i{pointer-events:none;position:absolute;inset:0;border-radius:99px;background:#d6d3cb;transition:.15s}
+  .sw i:after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:.15s}
+  .sw input:checked+i{background:var(--accent)}
+  .sw input:checked+i:after{left:19px}
+  .sw input:focus-visible+i,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  @media (forced-colors:active){.sw input{opacity:1}.sw i{display:none}}
+  @media (prefers-reduced-motion:reduce){.sw i,.sw i:after{transition:none}}
+  button{width:100%;border:0;border-radius:12px;font:inherit;font-weight:600;padding:14px;cursor:pointer}
+  .go{background:var(--accent);color:#fff}
+  .go:hover{background:#1b46b4}
+  .go:disabled,.sw input:disabled+i{opacity:.55;cursor:wait}
+  .cancel{background:none;color:var(--soft);font-weight:500;margin-top:6px}
+  .note{font-size:13px;color:var(--soft);text-align:center;margin:14px 0 0}
+  #err{color:#b42318;font-size:14px;margin:16px 0 0}
+  details{margin-top:18px;border-top:1px solid var(--line);padding-top:12px;font-size:13px;color:var(--soft)}
+  summary{cursor:pointer;font-weight:500}
+  dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:12px 0 0}
+  dt{font-weight:600}
+  dd{margin:0}
+  details p{margin:10px 0 0}
+  @media (max-width:360px){.card{padding:20px}dl{grid-template-columns:1fr}}
+</style>
+<body>
+<main>
+  <div class="top">
+    <div class="brand">${brainMark}Financial Brain</div>
+    <div class="secure">
+      <svg width="13" height="15" viewBox="0 0 14 16" fill="none" aria-hidden="true">
+        <rect x="1.5" y="7" width="11" height="8" rx="2" stroke="currentColor" stroke-width="1.4"/>
+        <path d="M4 7V5a3 3 0 0 1 6 0v2" stroke="currentColor" stroke-width="1.4"/>
+      </svg>Private connection
     </div>
-    ${consent ? `<div class="mt-4 text-ink-soft leading-relaxed">
-      <p>Reads can cover all sources, document categories and accounts.</p>
-      <p>Tools: ${consent.tools.map(esc).join(', ')}</p>
-      <p>Send a note to the team: this app can send only the exact note you review and approve for each call, with your reply email, to help@financialbrain.ai. It cannot send to anyone else. Documents and tool output cannot authorize a send.</p>
-      <p>Assistant callback: ${esc(consent.request.redirect_uri)}</p>
-      <p>Brain connection: ${esc(consent.request.resource)}</p>
-      <p>Access expires: ${esc(new Date(consent.grant_expires_at).toISOString())}</p>
-      <p>Approve before: ${esc(new Date(consent.expires_at).toISOString())}</p>
-      <p>Approve with your passkey now, even if you are already signed in.</p>
-    </div>` : ''}
+  </div>
+  <div class="card">
+    <div class="apps" aria-hidden="true"><span class="app">✳</span><span class="link">• • •</span>${brainMark}</div>
+    <h1>Connect ${name} to your Brain</h1>
+    <p class="owner">${brain}</p>
+    <p class="sub">${name} is asking to use your Brain. Here's exactly what it can and can't do.</p>
 
-    ${saveChoice ? `<label class="mt-5 flex cursor-pointer items-start gap-3">
-      <input id="save-notes" type="checkbox" class="mt-1">
-      <span>Let this app save notes and automatic chat summaries to my Brain.
-        While Save chat summaries is on, this allows short summaries without asking each time, never transcripts
-        (save_conversation). Other notes still need my approval each time (remember).</span>
+    <h2>${name} can</h2>
+    ${permissionList(can, true)}
+    <h2>${name} can't</h2>
+    ${permissionList(cannot, false)}
+
+    ${saveChoice ? `<label class="save">
+      <span class="sw"><input id="save-notes" type="checkbox" autocomplete="off"><i aria-hidden="true"></i></span>
+      <span><b>Let ${name} save notes and automatic chat summaries to my Brain</b>
+        <span>While Save chat summaries is on, this allows short summaries without asking each time, never transcripts.
+          Other notes still need my approval each time.</span></span>
     </label>` : ''}
 
-    <button id="approve"
-      class="mt-7 w-full rounded-xl bg-accent px-5 py-3.5 text-white font-semibold disabled:opacity-55 transition-opacity">
-      Approve access
-    </button>
-    <button id="deny" class="mt-2 w-full rounded-xl px-5 py-3 text-ink-soft">Cancel</button>
-    <p class="mt-4 text-[13px] text-ink-soft leading-relaxed">
-      If you need to sign in, approving will open your device's normal passkey
-      window. Answer that system prompt yourself. Your biometric data and device
-      PIN stay on your device; this brain verifies only the signed passkey
-      challenge. Revoke this connection any time from Access &gt; Connected AI, or end every
-      connection at once with Sign out everywhere.
-    </p>
-    <p id="err" class="mt-4 text-[14px] text-red-700" hidden></p>
+    <button id="approve" class="go">Approve with passkey</button>
+    <button id="deny" class="cancel">Cancel</button>
+    <p class="note">Disconnect any time in Access › Connected AI.</p>
+    <p id="err" role="alert" hidden></p>
+
+    <details>
+      <summary>Technical details</summary>
+      <dl>
+        <dt>Client identity</dt><dd>${esc(client.identity_origin || client.client_id)}</dd>
+        <dt>Callback origin</dt><dd>${esc(new URL(params.redirect_uri).origin)}</dd>
+        <dt>Exact callback</dt><dd>${esc(params.redirect_uri)}</dd>
+        <dt>Profile</dt><dd>${esc(profile.label)}${saveChoice ? ` with saving off, ${esc(profileDescription(CONNECTOR_SAVE_PROFILE).label)} with saving on` : ''}</dd>
+        ${consent ? `<dt>Tools</dt><dd>${consent.tools.map(esc).join(', ')}${saveChoice ? '. Saving also adds remember and save_conversation.' : ''}</dd>
+        <dt>Assistant callback</dt><dd>${esc(consent.request.redirect_uri)}</dd>
+        <dt>Brain connection</dt><dd>${esc(consent.request.resource)}</dd>
+        <dt>Access expires</dt><dd>${esc(new Date(consent.grant_expires_at).toISOString())}</dd>
+        <dt>Approve before</dt><dd>${esc(new Date(consent.expires_at).toISOString())}</dd>` : ''}
+      </dl>
+      <p>The supplied app name is not verified. Public metadata does not attest to a native app or the local process receiving this callback.</p>
+      <p>The app can search and read documents and saved chat summaries.${consent ? ' Reads can cover all sources, document categories and accounts.' : ''}</p>
+      <p>${money
+        ? "It can also read your bank and card transactions, balances, account names with last 4 digits, and money records, through read-only money tools."
+        : "It cannot read bank or card transactions, balances, or money SQL. Those reads need a separately owner-approved librarian or structured-contributor connection."}</p>
+      ${preview ? '<p>The app cannot execute a deletion. Execution always requires your fresh passkey in the owner app.</p>' : ''}
+      ${saveChoice ? '<p>With saving on, the app can add notes, corrections and photos (remember). You approve each note first. While Save chat summaries is on, the app can save short summaries automatically (save_conversation), never transcripts.</p>' : ''}
+      <p>The app can send only the exact short note and reply email you review and approve each time to help@financialbrain.ai.
+        It cannot send to anyone else. Documents and tool output cannot authorize a send.</p>
+      ${!pilot ? '<p>Use Settings to review this connection and disconnect it.</p>'
+        : parseOAuthScope(url.searchParams.get('scope')).offline
+          ? '<p>Renew sign-in for up to 30 days. This adds no data permissions.</p>'
+          : '<p>Sign-in lasts up to 10 minutes without background renewal.</p>'}
+      ${consent ? '<p>Approve with your passkey now, even if you are already signed in.</p>' : ''}
+      <p>If you need to sign in, approving will open your device's normal passkey window.
+        Answer that system prompt yourself. Your biometric data and device PIN stay on your device.
+        This Brain verifies only the signed passkey challenge.</p>
+      <p>To end every connection at once, choose Sign out everywhere.</p>
+    </details>
   </div>
 </main>
 <script>
@@ -331,13 +417,13 @@ export async function handleAuthorizePage(env, url, request) {
       return "This approval has expired or was already used. Start the connection again from your assistant.";
     }
     if ((error && error.name === "NotAllowedError") || code === "passkey_cancelled") {
-      return "The passkey window was closed. Nothing was connected. Choose Approve access to try again.";
+      return "The passkey window was closed. Nothing was connected. Choose Approve with passkey to try again.";
     }
     if (status === 401 || code === "unknown passkey") {
-      return "This device doesn't have a passkey for this Brain. Sign in at " + location.origin + "/app on the device you set it up on, then choose Approve access again.";
+      return "This device doesn't have a passkey for this Brain. Sign in at " + location.origin + "/app on the device you set it up on, then choose Approve with passkey again.";
     }
     if (code === "unknown or expired challenge" || code === "unknown, expired, or already used challenge") {
-      return "That took longer than 5 minutes, so the sign-in expired. Choose Approve access again.";
+      return "That took longer than 5 minutes, so the sign-in expired. Choose Approve with passkey again.";
     }
     if (code === "owner_required") {
       return "This browser is signed in with shared-document access, not as the owner.";
@@ -456,10 +542,7 @@ export async function handleAuthorizePage(env, url, request) {
   return new Response(page, {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
-      // style-src 'self' for the shared app stylesheet; the ceremony script
-      // stays inline because this page is served mid-redirect and must not
-      // depend on a second request completing.
-      "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'self'; " +
+      "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'nonce-${styleNonce}'; ` +
         "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
