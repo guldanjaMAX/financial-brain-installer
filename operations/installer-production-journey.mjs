@@ -282,7 +282,8 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
 export async function checkProductionInstallerFinish({ manifest, identity, hostname, input, session, health, answer, drain,
   daily, assertSameBrain, setupUpdate, connection, clock = () => performance.now(), sleep = wait,
   cancelled }) {
-  const deadline = clock() + 600_000;
+  const firstAnswerDeadline = clock() + 600_000;
+  const backgroundDeadline = firstAnswerDeadline + 1_200_000;
   const saved = input.finishCheck;
   if (!saved || !/^[a-f0-9]{32}$/.test(saved.operation) ||
       !['skipped', 'empty', 'indexed', 'loading', 'partial', 'unconfirmed'].includes(saved.files) ||
@@ -350,11 +351,25 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
       ...(!note && !finish.answerReceipt ? { noteUnconfirmed: true } : {}),
       ...(dailyState.state !== 'absent' ? { daily: dailyState } : {}) });
   };
-  // Small cancellation slices release optional actions and Close promptly.
-  for (let attempt = 0; attempt < 60 && clock() < deadline && !stopped(); attempt++) {
+  let pendingNote = null;
+  let checks = 'checking';
+  let deadline = firstAnswerDeadline;
+  // Keep the same cancellable owner session for a late review. Only authenticated
+  // indexing of a bound note earns this read-only wait after the ordinary window.
+  while (!stopped()) {
+    if (clock() >= deadline) {
+      if (checks === 'background' || !pendingNote || clock() >= backgroundDeadline) break;
+      note = readReceipt(manifest, identity, 'NOTE', noteValid);
+      if (note?.receiptId !== pendingNote) break;
+      checks = 'background';
+      deadline = backgroundDeadline;
+      retriesLeft = 0;
+      publish(checks);
+    }
     const next = Math.min(clock() + 10_000, deadline);
     while (clock() < next && !stopped()) await sleep(Math.min(250, next - clock()));
-    if (stopped() || clock() >= deadline) break;
+    if (stopped()) break;
+    if (clock() >= deadline) continue;
     assertSameBrain();
     let brain = null;
     observe({ phase: 'health', healthCalls: diagnostic.healthCalls + 1 });
@@ -362,10 +377,18 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
     observe({ phase: 'receipt', healthReachable: observedBoolean(brain?.reachable),
       projectionReady: observedBoolean(brain?.projectionReady), firstFilesStored: observedBoolean(brain?.firstFilesStored) });
     assertSameBrain();
-    if (stopped() || clock() >= deadline) break;
+    if (stopped()) break;
     const files = fileScope && readReceipt(manifest, identity, 'FILES', proof => proof?.scopeDigest === fileScope && filesValid(proof));
     note = readReceipt(manifest, identity, 'NOTE', noteValid);
     observe({ noteValid: Boolean(note) });
+    const canReviewNote = !finish.answerReceipt && finish.connection === 'verified' && note && brain?.reachable === true;
+    const answerReady = canReviewNote && (note.proof.vector_remaining === 0 || brain.projectionReady === true);
+    if (checks === 'checking' && !answerReady) {
+      pendingNote = canReviewNote && brain.projectionPending === true ? note.receiptId : null;
+    }
+    if (checks === 'background' && (note?.receiptId !== pendingNote || !canReviewNote ||
+        (!answerReady && brain.projectionPending !== true))) break;
+    if (clock() >= deadline) continue;
     const knownSource = note || files?.proof.accepted > 0;
     if (retriesLeft && knownSource && brain?.reachable === true && !brain.projectionReady) {
       retriesLeft--;
@@ -386,18 +409,19 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
         finish.files = 'indexed'; fileCount = accepted;
       }
     }
-    if (!finish.answerReceipt && finish.connection === 'verified' && brain?.reachable === true && note &&
-        (note.proof.vector_remaining === 0 || brain.projectionReady === true) && !bankEntryOpen()) {
+    if (answerReady && !bankEntryOpen()) {
       observe({ answerCalls: diagnostic.answerCalls + 1 });
       finish.answerReceipt = await checkAnswer({ manifest, identity, input, session, note, answer, assertSameBrain, observe,
         cancelled: () => stopped() || bankEntryOpen() || clock() >= deadline });
+      if (!bankEntryOpen() && clock() < deadline) pendingNote = null;
     }
     if (stopped()) break;
     if (!needsFinishCheck(finish)) {
       publish(finish.answerReceipt ? 'done' : 'waiting');
       return finishResult(finish, identity.manifestIdentity, remainingFiles);
     }
-    publish('checking');
+    if (checks === 'background' && (!pendingNote || finish.answerReceipt)) break;
+    publish(checks);
   }
   publish('timeout');
   return finishResult(finish, identity.manifestIdentity, remainingFiles);

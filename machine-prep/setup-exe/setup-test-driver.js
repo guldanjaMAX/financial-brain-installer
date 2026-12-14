@@ -96,7 +96,7 @@
       else if (message?.type === 'installation-finish') {
         finishState = 'connection-' + code(message.connection) + ':files-' + code(message.files);
         // "Setup saved; checks remain": Setup is still checking and may still show the answer card.
-        if (message.checks === 'checking' && !message.answerReceipt) {
+        if ((message.checks === 'checking' || message.checks === 'background') && !message.answerReceipt) {
           if (!finishWaitUntil) finishWaitUntil = api.Date.now() + FINISH_CHECK_WAIT_MS;
         } else if (message.checks === 'timeout') finish(false, 'finish-checks-timeout:' + finishState); // Setup gave up
         else finish(false, 'finish-without-answer:' + finishState);

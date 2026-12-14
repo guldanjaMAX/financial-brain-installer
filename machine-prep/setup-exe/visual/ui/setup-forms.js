@@ -675,11 +675,12 @@
           ...(Object.hasOwn(message, 'noteUnconfirmed') ? { noteUnconfirmed: oneOf(true) } : {}),
           ...(Object.hasOwn(message, 'daily') ? { daily: dailyProof } : {}),
           ...(Object.hasOwn(message, 'checks') || Object.hasOwn(message, 'fileCount') ? {
-            checks: oneOf('checking', 'done', 'waiting', 'timeout'), fileCount: nullable(tick) } : {}),
+            checks: oneOf('checking', 'background', 'done', 'waiting', 'timeout'), fileCount: nullable(tick) } : {}),
           ...(Object.hasOwn(message, 'google') ? { google: oneOf('verified', 'pending') } : {}),
           ...(Object.hasOwn(message, 'claudeAction') ? { claudeAction: oneOf('sign-in', 'connect') } : {}) }) ||
           (Object.hasOwn(message, 'claudeAction') && (message.connection !== 'loading' || !message.google))) return pause(state);
         if ((message.noteUnconfirmed && message.answerReceipt !== null) ||
+            (message.checks === 'background' && (message.noteUnconfirmed || message.answerReceipt !== null || message.connection !== 'verified')) ||
             (message.fileCount !== undefined && message.fileCount !== null &&
               (message.files !== 'indexed' || message.fileCount < 1)) ||
             (message.checks === 'done' && (!message.answerReceipt || ['loading', 'unconfirmed'].includes(message.files)))) return pause(state);
@@ -1512,6 +1513,7 @@
   }
   function finishCheckNote(checks) {
     if (checks === 'checking') return text('Setup checks the first answer about every 10 seconds for up to 10 minutes. Your files can keep loading in the background.', 'detail');
+    if (checks === 'background') return text('Your setup is saved. Leave Setup open to review the first answer when it is ready, or close Setup and reopen it later.', 'detail');
     if (checks === 'timeout') return text('Your setup is saved and you can close Setup.', 'detail');
     return '';
   }

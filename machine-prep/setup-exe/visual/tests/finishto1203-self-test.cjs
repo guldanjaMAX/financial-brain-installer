@@ -90,12 +90,12 @@ async function fixture(options = {}) {
     cleanup() { fs.rmSync(directory, { recursive: true, force: true }); } };
 }
 
-for (const readyAt of [90_000, 590_000]) test('healthy first indexing reaches the bound five-part card at ' + readyAt, async () => {
+for (const readyAt of [90_000, 590_000, 610_000]) test('healthy first indexing reaches the bound five-part card at ' + readyAt, async () => {
   const f = await fixture({ readyAt });
   try {
     await f.check();
     assert.equal(f.now, readyAt);
-    assert.equal(f.calls.health - f.before, readyAt / 10_000);
+    assert.equal(f.calls.health - f.before, readyAt / 10_000 - (readyAt > 600_000 ? 1 : 0));
     assert.equal(f.calls.answer, 1); assert.equal(f.calls.review, 1);
     assert.equal(f.calls.drain, 1, 'follow-up did not restart loading');
     assert.equal(f.frames.at(-1).checks, 'done');
@@ -142,8 +142,9 @@ test('a healthy but permanently queued load remains bounded and explicitly uncon
   const f = await fixture({ readyAt: 1_900_000 });
   try {
     await f.check();
-    assert.equal(f.now, 600_000);
-    assert.equal(f.calls.health - f.before, 59, 'no new request at the deadline');
+    assert.equal(f.frames.filter(frame => frame.checks === 'background')[0]?.answerReceipt, null);
+    assert.equal(f.now, 1_800_000);
+    assert.equal(f.calls.health - f.before, 178, 'no request at the handoff or the final deadline');
     assert.equal(f.frames.at(-1).checks, 'timeout');
     assert.equal(f.calls.answer, 0); assert.equal(f.calls.review, 0);
     assert.equal(f.driver.messages[0]?.pass, false);
@@ -181,6 +182,10 @@ test('finish copy describes the ten-minute wait and background continuation', ()
   assert.equal(forms.viewKey(state), 'finish', 'real reducer accepted pending finish');
   const html = forms.render(state, flow.solo);
   assert.match(html, /up to 10 minutes/); assert.match(html, /background/);
+  const { kind, ...frame } = state.proof;
+  const background = forms.reduce(state, { ...frame, checks: 'background' });
+  assert.equal(background.proof.checks, 'background');
+  assert.match(forms.render(background, flow.solo), /Leave Setup open to review the first answer/);
   assert.doesNotMatch(html, /First answer checked|\b(?:high|medium|low) confidence\b|\d+%/i);
 });
 

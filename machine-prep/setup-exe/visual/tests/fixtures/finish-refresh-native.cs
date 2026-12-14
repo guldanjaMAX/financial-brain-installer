@@ -78,10 +78,15 @@ public sealed class FinishRefreshNativeProbe {
         probe.Reject(frame); // An unconfirmed note and a checked answer cannot coexist.
         frame.Remove("noteUnconfirmed");
         probe.checkedAnswer = null;
+        var background = new Dictionary<string,object>(frame);
+        background["checks"] = "background"; background["answerReceipt"] = null;
+        probe.Receive(background);
+        Check(Object.Equals(probe.projected.Last()["checks"], "background"), "late_review_pending");
+        background["noteUnconfirmed"] = true; probe.Reject(background);
         probe.Reject(frame); // Genuine projection reached, but no owner approval.
         probe.checkedAnswer = new string('3',32);
         probe.Receive(frame);
-        Check(probe.projected.Count == 4, "checked_answer_updates");
+        Check(probe.projected.Count == 5, "checked_answer_updates");
         var stale = new Dictionary<string,object>(frame); stale["operation"] = new string('4',32); probe.Reject(stale);
         stale = new Dictionary<string,object>(frame); stale["hostname"] = "other.example.invalid"; probe.Reject(stale);
         stale = new Dictionary<string,object>(frame); stale["answerReceipt"] = null; stale["checks"] = "timeout"; probe.Reject(stale);
@@ -93,7 +98,7 @@ public sealed class FinishRefreshNativeProbe {
         var legacy = new FinishRefreshNativeProbe();
         frame = legacy.Finish(); frame.Remove("checks"); frame.Remove("fileCount"); legacy.Receive(frame);
         Check(legacy.projected.Count == 2, "legacy_receipt_remains_valid");
-        return 16;
+        return 18;
     }
     public static int RunRouteA() {
         var probe = new FinishRefreshNativeProbe { requireUpdateProof = true };

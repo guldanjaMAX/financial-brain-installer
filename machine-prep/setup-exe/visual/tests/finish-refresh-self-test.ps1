@@ -28,7 +28,7 @@ Add-Type -TypeDefinition $native
 $brokerChecks=[FinishRefreshNativeProbe]::RunBroker()
 $routeAChecks=[FinishRefreshNativeProbe]::RunRouteA()
 $stopChecks=[FinishStopNativeProbe]::Run($Output)
-if ($brokerChecks -ne 16 -or $stopChecks -ne 5 -or $routeAChecks -ne 6) { throw 'FINISH_REFRESH_NATIVE_COUNT' }
+if ($brokerChecks -ne 18 -or $stopChecks -ne 5 -or $routeAChecks -ne 6) { throw 'FINISH_REFRESH_NATIVE_COUNT' }
 
 # Execute the actual kit follow-up adapter with an inert product boundary.
 $source=[IO.File]::ReadAllText((Join-Path $Kit 'steps.ps1'))
@@ -50,5 +50,5 @@ if ($script:ProductCalls -ne 1 -or $script:Reached.Count -ne 1 -or $script:Reach
 $pins=Get-Content -LiteralPath (Join-Path $Root 'source/setup-exe/engine-hooks.json') -Raw | ConvertFrom-Json
 if ((Get-FileHash -LiteralPath (Join-Path $Kit 'steps.ps1') -Algorithm SHA256).Hash.ToLowerInvariant() -cne
     $pins.files.'steps.ps1'.sha256) { throw 'FINISH_REFRESH_KIT_PIN' }
-Write-Host ('SUMMARY 24/24 offline decisions; broker 16, stop 5, kit/pin 3; no external process')
+Write-Host ('SUMMARY 26/26 offline decisions; broker 18, stop 5, kit/pin 3; no external process')
 Write-Host ('SUMMARY 6/6 Route A Finish decisions; current lease, exact target and existing journey gates')

@@ -1167,7 +1167,7 @@ public sealed class VisualHost : Form
                     finishOperation = (string)frame["operation"];
                     object google;
                     object checks;
-                    finishChecksActive = frame.TryGetValue("checks", out checks) && ControlJson.Enum(checks, "checking");
+                    finishChecksActive = frame.TryGetValue("checks", out checks) && ControlJson.Enum(checks, "checking", "background");
                     finishClaudePending = ControlJson.Enum(frame["type"], "installation-finish") &&
                         ControlJson.Enum(frame["connection"], "loading");
                     finishGooglePending = frame.TryGetValue("google", out google) && ControlJson.Enum(google, "pending");

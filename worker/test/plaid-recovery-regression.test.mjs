@@ -80,7 +80,8 @@ test("clean tab control completes the actual owner exchange route", async () => 
     assert.equal(page.opened.length, 1);
     await page.finish();
     assert.equal(page.responses.at(-1).item_ref, "item-1");
-    assert.match(page.nodes.get("status").textContent, /^Connected\./);
+    assert.equal(page.nodes.get("status").textContent, "Bank sign-in complete.");
+    assert.equal(page.nodes.get("status").className, "ok");
     assert.equal(p.calls.filter(path => path === "/item/public_token/exchange").length, 1);
   } finally { f.close(); }
 });
@@ -128,7 +129,8 @@ for (const arm of ["duplicate", "review-error", "restored-stale"]) test(`same-ta
     assert.notEqual(page.requests.at(-1).body.request_id, first, "next Connect gets a fresh session in the same tab");
     await page.finish("separate-bank");
     assert.equal(page.responses.at(-1).item_ref, "item-2");
-    assert.match(page.nodes.get("status").textContent, /^Connected\./);
+    assert.equal(page.nodes.get("status").textContent, "Bank sign-in complete.");
+    assert.equal(page.nodes.get("status").className, "ok");
     assert.equal(p.calls.filter(path => path === "/item/public_token/exchange").length, 2);
   } finally { f.close(); }
 });

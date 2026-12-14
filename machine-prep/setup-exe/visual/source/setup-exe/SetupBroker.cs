@@ -1240,7 +1240,9 @@ internal sealed class SetupBroker : IDisposable
                     }
                     if (payload.ContainsKey("checks") || payload.ContainsKey("fileCount")) {
                         ControlJson.Require(payload.ContainsKey("checks") && payload.ContainsKey("fileCount") &&
-                            ControlJson.Enum(payload["checks"], "checking", "done", "waiting", "timeout") &&
+                            ControlJson.Enum(payload["checks"], "checking", "background", "done", "waiting", "timeout") &&
+                            (!ControlJson.Enum(payload["checks"], "background") || payload["answerReceipt"] == null &&
+                                ControlJson.Enum(payload["connection"], "verified") && !payload.ContainsKey("noteUnconfirmed")) &&
                             (payload["fileCount"] == null || ControlJson.Enum(payload["files"], "indexed") &&
                                 ControlJson.Integer(payload["fileCount"], 1, 9007199254740991L)) &&
                             (!ControlJson.Enum(payload["checks"], "done") || payload["answerReceipt"] != null &&

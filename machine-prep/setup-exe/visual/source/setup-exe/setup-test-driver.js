@@ -116,7 +116,7 @@
         if (journey && journey.matched) { if(keepGoing===true)finishWaitUntil=0;journey.finish(message); return; }
         finishState = 'connection-' + code(message.connection) + ':files-' + code(message.files);
         // "Setup saved; checks remain": Setup is still checking and may still show the answer card.
-        if (message.checks === 'checking' && !message.answerReceipt) {
+        if ((message.checks === 'checking' || message.checks === 'background') && !message.answerReceipt) {
           if (!finishWaitUntil) finishWaitUntil = api.Date.now() + FINISH_CHECK_WAIT_MS;
           if(keepGoing===true&&journey)journey.finish(message);
         } else if(keepGoing===true&&journey) {
