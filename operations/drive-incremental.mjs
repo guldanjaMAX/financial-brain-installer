@@ -446,7 +446,9 @@ export async function runDriveIncremental({
       delete state.drive_restore_pending[uid];
       return { prepared: true };
     } catch (error) {
+      // A timed-out Brain readback must keep the item retryable even after the first-load budget expires.
       if (error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' ||
+          !error.driveRequestTimeout &&
           firstLoad && (error.reason === 'requestDeadline' || now() >= deadlineAt)) throw error;
       const permanent = drive.isPermanentFileFailure(error);
       if (permanent && !firstLoad) {
@@ -504,7 +506,7 @@ export async function runDriveIncremental({
           deadlineAt:end,maxFiles,maxPages:budget.maxPages});
       } catch (error) {
         if (error.reason === 'requestDeadline' || now() >= end && ['AbortError','TimeoutError'].includes(error.name)) return;
-        if (error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' || result.seeded) throw error;
+        if (error.driveRequestTimeout || error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' || result.seeded) throw error;
         result.first_load_error = display(error.message || 'Drive could not finish checking an approved folder.');
       }
     };
@@ -726,6 +728,14 @@ export async function runDriveIncremental({
     if (result.feed_caught_up) result.complete = canComplete();
     return result;
   } catch (error) {
+    // A token alone proves no work. Keep the interrupted offset and let the
+    // final checkpoint save and the usual recovery vetoes decide continuation.
+    if (error.driveRequestTimeout && !error.checkpointFailure && state.sync_token &&
+        (result.pages || state.drive_change_page?.offset || driveFirstLoadProgress(state)?.checked ||
+          Object.keys(state.drive_accepted_parts || {}).length)) {
+      result.cause = { stage: "brain_request_timeout", issue_code: "NETWORK_UNREACHABLE" };
+      return result;
+    }
     windowFailed = true;
     state.drive_incremental_error = display(error?.status === 410
       ? "Saved Drive change token expired; additions before a replacement token require owner-reviewed recovery. No full walk or reseed was attempted."

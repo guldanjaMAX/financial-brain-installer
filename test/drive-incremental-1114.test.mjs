@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, symlinkSync, lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cmdIngestRemote, cmdLoad, credentialScannerFingerprint, describeLoadResult } from "../brain.mjs";
+import { cmdIngestRemote, cmdLoad, credentialScannerFingerprint, dailyFreshnessRows, describeLoadResult } from "../brain.mjs";
 import { planDailyRefresh } from "../operations/daily-refresh-plan.mjs";
 import { recordUnreadInput } from "../ingest/unread-inputs.mjs";
 import { runDailyRefresh } from "../operations/daily-refresh-run.mjs";
@@ -15,6 +15,7 @@ import { renderDriveIncrementalStatus, verifyDriveIncrementalWorker } from "../o
 import { scanPdf, textPdf } from "./fixtures/scan-pdf.mjs";
 import { batchStream, splitOversized, prefetch, loadState as realLoadState, saveState as realSaveState } from "../ingest/run.mjs";
 import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
+import { ownerSourceStatus } from "../worker/src/lib/owner-source-status.js";
 
 globalThis.fetch = async () => { throw new Error("unexpected network attempt"); };
 const stamp = "2026-11-01T00:00:00.000Z";
@@ -91,7 +92,8 @@ function harness({ state = {}, pages = {}, entries = [], fault = null, compactSa
 async function dailyDrive(h, now = () => Date.parse(stamp), laterSources = []) {
   const prior = "2026-10-01T00:00:00.000Z";
   return runDailyRefresh({
-    plan: { ready: true, enabled: true, identity: { id: "v1-drivecatchup" }, max_runtime_minutes: 45,
+    scheduledInvocation: h.scheduledInvocation,
+    plan: { ready: true, enabled: true, identity: { id: "v1-drivecatchup" }, max_runtime_minutes: 45, manifest_path: h.manifestPath,
       sources: [{ key: "google_drive", source_names: ["drive"], run_key: "google_drive",
         class: "machine-pull", owner: "daily-task", status: "ready" }, ...laterSources] },
     acquireLock: () => ({ assertOwned() {}, release() {} }),
@@ -289,6 +291,165 @@ test("daily Drive runtime budget saves the page and stops between files", async 
   assert.deepEqual(next.sent.map(doc => doc.source_id), expected.slice(57));
   assert.equal(next.saves.at(-1).sync_token, "caught-up");
 });
+
+function timeOutFamilyReadback(t, h) {
+  h.scheduledInvocation = true;
+  h.options.listOwnerRemovedFamilies = async () => new Set();
+  delete h.options.readDriveFamily; // Real family readback and HTTP timeout translation.
+  let clock = Date.parse(stamp);
+  const reads = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, "https://owner.invalid/api/admin/brain/drive-family");
+    const { file_id: id } = JSON.parse(init.body);
+    reads.push(id);
+    if (id === "window-one") clock += 45 * 60_000 - 113_448;
+    if (id === "retry") {
+      clock += 60_000;
+      throw new DOMException("synthetic timeout", "TimeoutError");
+    }
+    return Response.json({ source: "drive", file_id: id, base_doc_uid: "drive:" + id, same_identity_single_part: true });
+  });
+  return { reads, now: () => clock };
+}
+
+test("daily Drive defers a Brain request timeout at the saved offset and resumes on the next run", async t => {
+  const changes = (...ids) => ids.map(id => ({ fileId: id, file: file(id) }));
+  const pages = {
+    start: { changes: changes("window-one"), nextPageToken: "middle" },
+    middle: { changes: changes("second", "retry", "last"), newStartPageToken: "end" },
+  };
+  const h = harness({ state: { sync_token: "start" }, pages });
+  const path = join(h.manifestPath, "..", ".brain-ingest-drive.json");
+  writeFileSync(path, JSON.stringify(h.state));
+  const lib = await h.options.ingestLib();
+  h.options.ingestLib = async () => ({ ...lib, saveState: () => writeFileSync(path, JSON.stringify(h.state)) });
+  h.options.driveLimits = { maxPages: 1 };
+  const { reads, now } = timeOutFamilyReadback(t, h);
+  const daily = await dailyDrive(h, now);
+  const clock = now();
+  const [source] = daily.sources;
+  assert.deepEqual(reads, ["window-one", "second", "retry"]);
+  assert.equal(h.receipts.filter(row => row.status === "indexing").length, 2);
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(saved.sync_token, "middle");
+  assert.equal(saved.drive_change_page.offset, 1);
+  assert.equal(source.progress.reason_code, "progress");
+  assert.equal(source.progress.last_provider_check_at, null);
+  assert.equal(source.status, "deferred", source.issue_code);
+  assert.equal(daily.status, "partial");
+  assert.equal(source.windows_completed, 2);
+  assert.equal(source.reason_code, "brain_request_timeout");
+  assert.equal(source.retry_policy, "next_scheduled_daily_run");
+  assert.equal(source.more_history, true);
+  assert.equal(source.freshness_advanced, false);
+  assert.equal(source.check_verified, false);
+  assert.equal(saved.drive_incremental_last_run.complete, false);
+  assert.equal(saved.drive_incremental_last_run.drive_feed_checked, false);
+  assert.equal(h.receipts.at(-1).checkpoint_pending, true);
+  assert.equal(h.receipts.at(-1).provider_check_complete, false);
+  assert.equal(h.receipts.at(-1).walk_complete, false);
+  assert.doesNotMatch(JSON.stringify(daily), /owner\.invalid|UNKNOWN|failed/i);
+  assert.match(daily.schedule_attention.join(" "), /still loading/i);
+  const owner = ownerSourceStatus({ ...source, kind: "drive" }, { now: clock, scheduled: true });
+  assert.equal(owner.tier, "catching_up");
+  assert.match(owner.sentence, /still loading/i);
+
+  // The schedule display reads the Worker's stored receipt separately.
+  t.mock.timers.enable({ apis: ["Date"], now: clock });
+  const fixture = await createProductFixture();
+  t.after(() => fixture.close());
+  const post = async (path, body) => {
+    const response = await fixture.post(path, body, { "X-Admin-Key": fixture.env.ADMIN_KEY });
+    assert.equal(response.status, 200, path);
+    return response.json();
+  };
+  await post("/api/admin/brain/source-expectation", { source: "drive", kind: "drive", expected_refresh_seconds: 86400 });
+  await post("/api/admin/brain/source-receipt", h.receipts.at(-1));
+  const inventory = await post("/api/admin/brain/sources", { mode: "freshness" });
+  const status = snapshot => dailyFreshnessRows({ sources: [{ key: "google_drive", source_names: ["drive"],
+    status: "ready", owner: "daily-task" }] }, snapshot, { installed: true, enabled: true, verified: true })[0];
+  const row = status(inventory);
+  assert.equal(row.current_state, "stale");
+  assert.equal(row.last_check_at, null);
+  assert.equal(row.owner_status.tier, "catching_up", row.owner_status.sentence);
+  assert.match(row.owner_status.sentence, /still loading/i);
+  assert.equal(status({ ...inventory, as_of: new Date(clock + 3 * 86_400_000).toISOString() }).owner_status.tier, "needs_you");
+  const driveRow = inventory.sources.find(entry => entry.name === "drive");
+  assert.equal(status({ ...inventory, sources: [{ ...driveRow, receipt: { ...driveRow.receipt, status: "error" } }] })
+    .owner_status.tier, "needs_you");
+
+  const next = harness({ state: saved, pages });
+  next.options.listOwnerRemovedFamilies = async () => new Set();
+  const verified = [];
+  next.options.readDriveFamily = async ({ id }) => { verified.push(id); return true; };
+  const resumed = await dailyDrive(next, () => clock + 86_400_000);
+  assert.deepEqual(verified, ["retry", "last"]);
+  assert.deepEqual(next.sent.map(doc => doc.source_id), ["last"]);
+  assert.equal(next.saves.at(-1).sync_token, "end");
+  assert.equal(resumed.status, "complete");
+});
+
+test("daily Drive keeps the first-load offset when the Brain readback times out", async t => {
+  const entries = [file("first"), file("retry"), file("last")];
+  const setup = state => {
+    const h = harness({ state, entries, pages: { start: { changes: [], newStartPageToken: "end" } } });
+    h.options.drive = { ...h.options.drive, listFolderPage: () => ({ files: entries, nextToken: null }) };
+    h.options.listOwnerRemovedFamilies = async () => new Set();
+    h.options.listStoredSourceFamilies = async () => new Set();
+    return h;
+  };
+  const h = setup({ sync_token: "start" });
+  const { reads, now } = timeOutFamilyReadback(t, h);
+  const [source] = (await dailyDrive(h, now)).sources;
+  assert.deepEqual(reads, ["first", "retry"]);
+  const saved = h.saves.at(-1);
+  assert.equal(saved.drive_first_load[0].walk.page.offset, 1);
+  assert.equal(source.status, "deferred", source.issue_code);
+  assert.equal(saved.drive_failures["drive:retry"].retryable, true);
+  assert.equal(source.reason_code, "brain_request_timeout");
+  assert.equal(h.receipts.at(-1).checkpoint_pending, true);
+  const next = setup(saved);
+  const resumed = await dailyDrive(next, () => now() + 86_400_000);
+  assert.equal(resumed.status, "complete");
+  assert.deepEqual(next.sent.map(doc => doc.source_id), ["last"]);
+});
+
+for (const fault of ["provider timeout", "no saved progress", "checkpoint write failure"]) {
+  test(`daily Drive keeps a hard failure for ${fault}`, async t => {
+    const changes = ["first", "second"].map(id => ({ fileId: id, file: file(id) }));
+    const h = harness({ state: { sync_token: "before" }, pages: {
+      before: { changes, newStartPageToken: "after" },
+    } });
+    let timeouts = 0, failedWrites = 0;
+    const timeout = () => { timeouts++; throw new DOMException("synthetic timeout", "TimeoutError"); };
+    h.options.listOwnerRemovedFamilies = async () => new Set();
+    if (fault === "provider timeout") {
+      const get = h.options.drive.getFileMetadata;
+      h.options.drive = { ...h.options.drive, getFileMetadata: (token, id, opts) =>
+        id === "second" ? timeout() : get(token, id, opts) };
+    } else {
+      // The first batch lacks readback, so no file has been confirmed yet.
+      if (fault === "no saved progress") delete h.options.readCurrentIngestParts;
+      else {
+        delete h.options.readDriveFamily;
+        const lib = await h.options.ingestLib();
+        h.options.ingestLib = async () => ({ ...lib, saveState: (...args) => {
+          if (timeouts && h.state.drive_incremental_last_run) { failedWrites++; throw new Error("checkpoint unavailable"); }
+          lib.saveState(...args);
+        } });
+      }
+      t.mock.method(globalThis, "fetch", timeout);
+    }
+    const [source] = (await dailyDrive(h)).sources;
+    assert.equal(timeouts, 1);
+    assert.equal(failedWrites, fault === "checkpoint write failure" ? 1 : 0);
+    assert.equal(h.state.drive_change_page.offset, fault === "provider timeout" ? 1 : 0);
+    assert.equal(h.state.sync_token, "before");
+    assert.equal(source.status, "failed");
+    assert.equal(source.freshness_advanced, false);
+    assert.equal(h.receipts.at(-1).status, "error");
+  });
+}
 
 test("daily Drive with 13 of 100 changes accepted reports catching up until exact resume", async t => {
   const fixture = await createProductFixture();

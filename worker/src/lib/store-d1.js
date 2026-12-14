@@ -66,7 +66,7 @@ import {
   PUBLIC_INSTALL_SMOKE_TITLE,
   publicInstallSmokeContentHash,
 } from "./install-smoke.js";
-import { driveFileAttentionPresentation, gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, sourceCheckpointPending, DROPBOX_CHECKPOINT_PENDING, DRIVE_FOLDER_REVIEW_PENDING, gmailSetAsideFields, gmailSetAsideSql, parseGmailSetAside, GOOGLE_REFRESH_KINDS, googleRefreshRecovery, normalizeSourceReceiptIssueCode, SOURCE_RECEIPT_ISSUE_CODES } from "./source-receipt.js";
+import { driveFileAttentionPresentation, gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, sourceCheckpointPending, DRIVE_CHECKPOINT_PENDING, DROPBOX_CHECKPOINT_PENDING, DRIVE_FOLDER_REVIEW_PENDING, gmailSetAsideFields, gmailSetAsideSql, parseGmailSetAside, GOOGLE_REFRESH_KINDS, googleRefreshRecovery, normalizeSourceReceiptIssueCode, SOURCE_RECEIPT_ISSUE_CODES } from "./source-receipt.js";
 import { helpProviderForSource, parseStoredHelpProvider } from "./help-provider-diagnostics.js";
 import { parseLocalCloudWaiting, localCloudWaitingFields } from "./local-cloud-waiting.js";
 import { sourceCoverageFromEvidence } from "./source-coverage.js";
@@ -5904,6 +5904,8 @@ export async function sourceInventorySlice(env, {
     const repairAction = googleRefreshRecovery(row.kind, state, refreshFailure || row.stale_reason, lastFailure);
     const freshness = {
       ...(row.stale_reason===GOOGLE_CONTENT_PENDING?{content_pending_count:row.content_pending_count,continuation:"catching_up"}:{}),
+      ...(row.kind === "drive" && row.status === "ready" && state === "stale" &&
+        row.stale_reason === DRIVE_CHECKPOINT_PENDING ? { reason_code: DRIVE_CHECKPOINT_PENDING } : {}),
       state,
       reason,
       ...(repairAction ? { repair_action: repairAction, reason_code: refreshFailure || normalizeSourceReceiptIssueCode(row.stale_reason) } : {}),

@@ -1,5 +1,5 @@
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
-import { normalizeGmailSetAside, normalizeProviderWithheldReasons, normalizeSourceFailureDetail, providerSetAsideOwnerCopy,
+import { DRIVE_CHECKPOINT_PENDING, normalizeGmailSetAside, normalizeProviderWithheldReasons, normalizeSourceFailureDetail, providerSetAsideOwnerCopy,
   providerNoChangeCheckAt, providerWithheldCheckAt, driveFileAttentionPresentation } from "./source-receipt.js";
 
 // Presentation only. Never feed these tiers back into ingest, acceptance,
@@ -62,8 +62,12 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   scheduled = Number(source.expected_every_days) > 0 } = {}) {
   scheduled = scheduled === true;
   const make = (tier, sentence) => ({ tier, label: { ok: "OK", catching_up: "Catching up", needs_you: "Needs you" }[tier], sentence });
-  if (source.status === "deferred" && source.reason_code === "source_continuation_budget" && source.budget_continuation) {
-    const { files_loaded: loaded, files_total: total } = source.budget_continuation;
+  const drivePending = source.kind === "drive" && !source.issue_code && (
+    (source.status === "deferred" && source.reason_code === "brain_request_timeout") ||
+    (source.source_status === "ready" && source.state === "stale" && source.reason_code === DRIVE_CHECKPOINT_PENDING &&
+      scheduled && now - (time(source.last_good_run_at, now) ?? -Infinity) <= MAX_IDLE_MS));
+  if (drivePending || (source.status === "deferred" && source.reason_code === "source_continuation_budget" && source.budget_continuation)) {
+    const { files_loaded: loaded, files_total: total } = source.budget_continuation ?? {};
     const count = Number.isSafeInteger(loaded) && loaded > 0
       ? `${loaded.toLocaleString("en-US")}${Number.isSafeInteger(total) && total >= loaded ? ` of ${total.toLocaleString("en-US")}` : ""} ${loaded === 1 && !total ? "file" : "files"} loaded.`
       : "Progress was saved.";

@@ -20065,7 +20065,12 @@ const cmdIngestRemoteRun = async (
         now: options.driveNow ?? Date.now, deadlineAt: options.ingestDeadlineAt, limits: options.driveLimits,
         bootstrapLimit: options.installerGoogleSample === true ? Math.min(limit,3) : 0,
         maxMinutes: driveMaxMinutes,
-        readDriveFamily: options.readDriveFamily, readCurrentParts: options.readCurrentIngestParts, request: http,
+        readDriveFamily: options.readDriveFamily, readCurrentParts: options.readCurrentIngestParts,
+        // Mark only the daily Drive worker readbacks, before the loader wraps the error.
+        request: (...args) => http(...args).catch(error => {
+          if (options.allowPartialRefresh === true && error.transport === "timeout" && error.retryable === true) error.driveRequestTimeout = true;
+          throw error;
+        }),
         readStoredFamilies, firstLoadInventory:readStoredFamilies,
         readStoredPage: pageCursor => listPreparedSourceFamilies({base,adminKey,source:sourceName,
           requireIndexed:true,singlePage:true,pageCursor,deadlineAt:options.ingestDeadlineAt,now:options.driveNow ?? Date.now}),
