@@ -11,6 +11,7 @@ export const ANSWER_SELFCHECK_REASONS = Object.freeze({
   balance_observation_missing: 'A dated balance observation needed for this check is missing.',
   input_incomplete: 'The money check returned an incomplete snapshot.',
   result_truncated: 'The money check returned only part of its result.',
+  movement_unsettled: 'The independent comparison could not settle how a movement between accounts is counted.',
   figure_unavailable: 'A figure needed for the comparison is unavailable.',
   confidence_unavailable: 'The check could not read the confidence evidence.',
   no_records: 'There are no records for this check in the selected period.',

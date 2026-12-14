@@ -37,8 +37,18 @@ async function boundedRead(action, ms = 10000) {
 // This oracle deliberately has no dependency on txn or the engine's movement
 // classifier. Require a unique same-currency counterpart and explicit transfer
 // or repayment wording before excluding movement. Ambiguous rules can disagree.
-const raw = environment => `WITH posted AS MATERIALIZED (
-  SELECT t.id,t.account_slug,t.posted_on,t.amount_minor,t.direction,t.currency,t.description,
+//
+// The second reading (open=true) is consulted only after the first one
+// disagrees with the engine. It marks every unpaired posting that the bank
+// records themselves show may be the owner's own movement: an equal opposite
+// posting in another account within three days, or transfer, repayment or
+// returned-money wording. It still never reads txn or the engine's classifier.
+const openWords = ['transfer', 'loan payment', 'card payment', 'credit card', 'payment thank you'];
+const returnedWords = ['refund', 'reversal', 'return'];
+const worded = words => words.map(word => `p.wording LIKE '%${word}%'`).join(' OR ');
+const raw = (environment, open = false) => `WITH posted AS MATERIALIZED (
+  SELECT t.id,t.account_slug,t.posted_on,t.amount_minor,t.direction,t.currency,t.description,${open ? `
+    lower(replace(coalesce(t.category,'') || ' ' || coalesce(t.description,''),'_',' ')) AS wording,` : ''}
     a.account_kind,a.entity_slug,a.mask,
     lower(trim(coalesce(nullif(trim(t.payee),''),t.description,t.payee))) AS payer
   FROM fin_transactions t JOIN fin_accounts a USING (tenant_id,account_slug)
@@ -65,16 +75,32 @@ const raw = environment => `WITH posted AS MATERIALIZED (
       AND lower(coalesce(i.description,'')) LIKE '%transfer%')
 ), paired AS (
   SELECT * FROM candidates WHERE debit_matches=1 AND credit_matches=1
-), activity AS (
+), ${open ? `mirrored AS MATERIALIZED (
+  SELECT o.id AS debit, i.id AS credit
+  FROM posted o JOIN posted i ON o.amount_minor=i.amount_minor AND o.currency=i.currency
+    AND o.account_slug<>i.account_slug AND abs(julianday(o.posted_on)-julianday(i.posted_on))<=3
+  WHERE (SELECT count(*) FROM posted)<=10000 AND o.direction='outflow' AND i.direction='inflow' AND o.amount_minor>0
+    AND o.account_kind IN (${cash})
+), mirror AS MATERIALIZED (
+  SELECT debit AS id FROM mirrored UNION SELECT credit FROM mirrored
+), strict AS (` : 'activity AS ('}
   SELECT p.*,
     CASE WHEN p.direction='inflow' AND p.account_kind NOT IN (${liabilities}) AND incoming.credit IS NULL
       THEN p.amount_minor ELSE 0 END AS received,
     CASE WHEN p.direction='outflow' AND outgoing.debit IS NULL THEN p.amount_minor ELSE 0 END AS spent,
-    CASE WHEN outgoing.destination IN (${cash}) THEN p.amount_minor ELSE 0 END AS moved
+    CASE WHEN outgoing.destination IN (${cash}) THEN p.amount_minor ELSE 0 END AS moved${open ? `,
+    (outgoing.debit IS NULL AND incoming.credit IS NULL AND (mirror.id IS NOT NULL OR ${worded(openWords)}
+      OR p.direction='inflow' AND (${worded(returnedWords)}))) AS unsettled` : ''}
   FROM posted p LEFT JOIN paired outgoing ON outgoing.debit=p.id
-  LEFT JOIN paired incoming ON incoming.credit=p.id
+  LEFT JOIN paired incoming ON incoming.credit=p.id${open ? `
+  LEFT JOIN mirror ON mirror.id=p.id` : ''}
   WHERE p.posted_on BETWEEN ? AND ?
-)`;
+)${open ? `, activity AS (
+  SELECT s.*, CASE WHEN s.unsettled THEN 0 ELSE s.received END AS received_open,
+    CASE WHEN s.unsettled THEN 0 ELSE s.spent END AS spent_open,
+    s.moved + CASE WHEN s.unsettled AND s.direction='outflow' AND s.account_kind IN (${cash}) THEN s.amount_minor ELSE 0 END AS moved_open
+  FROM strict s
+)` : ''}`;
 
 const grouped = (measure, table, where = '') =>
   `SELECT currency, ${measure} AS figure, count(*) AS evidence FROM ${table} ${where} GROUP BY currency ORDER BY currency`;
@@ -132,35 +158,41 @@ function questions(today, tenant, environment) {
   const [history, earlierEnd] = month(today, -3);
   const filter = (start, end) => `tenant_id=${tenant} AND posted_on BETWEEN '${start}' AND '${end}'`;
   const current = filter(from, to);
-  const rawQuery = (sql, start = from, end = to) => {
+  const rawQuery = (sql, start = from, end = to, open = false) => {
     // The left join emits a sentinel even when the query has no evidence.
     // That distinguishes a genuinely empty period from a capped scan.
-    return [`${raw(environment)}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
+    return [`${raw(environment, open)}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
       SELECT report.*,cap.overflow FROM cap LEFT JOIN report ON NOT cap.overflow`,
     [start, end, start, end]];
   };
   const sums = (engine, oracle, start = from, end = to) => [
     grouped(engine, 'txn', `WHERE ${filter(start, end)}`),
-    rawQuery(grouped(oracle, 'activity'), start, end),
+    rawQuery(grouped(`sum(${oracle})`, 'activity'), start, end),
     { from: start, through: end },
+    // Second reading: the far bound, plus each posting that separates it from the first.
+    rawQuery(`SELECT currency, sum(${oracle}_open) AS figure, count(*) AS evidence,
+      json_group_array(abs(${oracle}_open-${oracle})) FILTER (WHERE ${oracle}_open<>${oracle}) AS parts
+      FROM activity GROUP BY currency ORDER BY currency`, start, end, true),
   ];
+  const outsidePayer = `coalesce(payer,'') NOT LIKE 'stripe%' AND coalesce(payer,'') NOT LIKE 'paypal%'
+         AND coalesce(payer,'') NOT LIKE 'square%' AND coalesce(payer,'') NOT LIKE 'shopify%'`;
   const balance = (kind, date) => [balances(kind, date, tenant, true), [balances(kind, date, '?', false, environment)]];
   // Owner rehearsal order. The affordability question checks its opening cash
   // figure. The recurring-pay question checks the observed deposit pattern.
   return [
-    sums('SUM(income_minor)', 'sum(received)'),
-    sums('sum(expense_minor+interest_expense_minor)', 'sum(spent)'),
+    sums('SUM(income_minor)', 'received'),
+    sums('sum(expense_minor+interest_expense_minor)', 'spent'),
     balance("'checking'", today),
     balance("'savings'", to),
     [largestPayer('txn', 'payer_group', 'income_minor', `${current} AND processor IS NULL`),
-      rawQuery(largestPayer('activity', 'payer', 'received',
-        `coalesce(payer,'') NOT LIKE 'stripe%' AND coalesce(payer,'') NOT LIKE 'paypal%'
-         AND coalesce(payer,'') NOT LIKE 'square%' AND coalesce(payer,'') NOT LIKE 'shopify%'`)), { from, through: to }],
-    sums("sum(CASE WHEN money_kind='own_transfer' AND direction='outflow' THEN amount_minor ELSE 0 END)", 'sum(moved)'),
+      rawQuery(largestPayer('activity', 'payer', 'received', outsidePayer)), { from, through: to },
+      rawQuery(largestPayer('activity', 'payer', 'received_open', outsidePayer), from, to, true)],
+    sums("sum(CASE WHEN money_kind='own_transfer' AND direction='outflow' THEN amount_minor ELSE 0 END)", 'moved'),
     [overlap('txn', `WHERE ${current}`, true), rawQuery(overlap('activity', '', false)), { from, through: to }],
     [repeating('txn', 'payer_group', 'income_minor', `${filter(history, to)} AND processor IS NULL`, from),
-      rawQuery(repeating('activity', 'payer', 'received', '1=1', from), history, to), { from: history, through: to }],
-    sums('SUM(income_minor)', 'sum(received)', history, earlierEnd),
+      rawQuery(repeating('activity', 'payer', 'received', '1=1', from), history, to), { from: history, through: to },
+      rawQuery(repeating('activity', 'payer', 'received_open', '1=1', from), history, to, true)],
+    sums('SUM(income_minor)', 'received', history, earlierEnd),
     balance(cash, today),
   ];
 }
@@ -195,6 +227,45 @@ function verdict(result, truth, question) {
     difference: difference === 0 ? 'none' : difference < 100 ? 'small' : 'large',
     confidence, coverage, ...(coverage === 'no_records' && question !== 9 ? { reason: 'no_records' } : {}),
     reason_code: difference ? 'FIGURE_MISMATCH' : coverage === 'no_records' && question !== 9 ? 'NO_RECORDS' : 'CHECK_OK' };
+}
+
+// Whole unsettled postings must account for the entire gap. A range alone
+// would let a dropped or doubled posting hide behind a larger transfer.
+function explains(gap, parts) {
+  if (!Array.isArray(parts) || parts.length > 40 || parts.some(part => !Number.isSafeInteger(part) || part <= 0)) return false;
+  let sums = new Set([0]);
+  for (const part of parts) {
+    const next = new Set(sums);
+    for (const sum of sums) if (sum + part <= gap) next.add(sum + part);
+    if (next.size > 50000) return false;
+    sums = next;
+  }
+  return sums.has(gap);
+}
+
+// True only when the bank records alone account for the disagreement as
+// movement the first reading could not pair. The caller then reports the
+// question as not settled: never as passed, and no longer as a wrong figure.
+function unsettledMovement(result, truth, open, question) {
+  const key = row => JSON.stringify([row.currency, row.label ?? null]);
+  const keyed = rows => new Map(rows.map(row => [key(row), row]));
+  const engine = keyed(result.rows), first = keyed(truth), second = keyed(open);
+  if (engine.size !== result.rows.length || second.size !== open.length || first.size !== truth.length ||
+      open.some(row => !Number.isSafeInteger(row.figure))) return false;
+  if ([5, 8].includes(question))
+    return engine.size === second.size && [...engine].every(([name, row]) => second.get(name)?.figure === row.figure);
+  if (engine.size !== first.size || engine.size !== second.size) return false;
+  for (const [name, row] of engine) {
+    const near = first.get(name), far = second.get(name);
+    if (!near || !far) return false;
+    const gap = row.figure - near.figure;
+    // Agreement with either whole reading needs no search.
+    if (gap === 0 || row.figure === far.figure) continue;
+    let parts;
+    try { parts = JSON.parse(far.parts); } catch { return false; }
+    if (Math.sign(gap) !== Math.sign(far.figure - near.figure) || !explains(Math.abs(gap), parts)) return false;
+  }
+  return true;
 }
 
 async function newestCitation(env, retrieve) {
@@ -234,7 +305,7 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
   const queryOptions = { now: () => started, timeoutMs: 10000,
     cooldown: { get: async () => 0, set: async () => {} } };
   const tenantLiteral = "'" + tenant.replaceAll("'", "''") + "'";
-  for (const [index, [sql, [truthSql, binds = []], window]] of questions(today, tenantLiteral, moneyPlaidEnvironment(env)).entries()) {
+  for (const [index, [sql, [truthSql, binds = []], window, second]] of questions(today, tenantLiteral, moneyPlaidEnvironment(env)).entries()) {
     const question = index + 1;
     if (selected !== undefined && selected !== question) continue;
     let truth;
@@ -250,7 +321,17 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
       // Literal SQL dates alone do not bound the frozen clean-money snapshot
       // below its overflow threshold. Use the supported explicit period too.
       const result = await query(env, { sql, max_rows: 100, ...window }, queryOptions);
-      money.push({ question, ...verdict(result, truth, question) });
+      let decided = verdict(result, truth, question);
+      if (second && ['FIGURE_MISMATCH', 'RESULT_KEYS_MISMATCH'].includes(decided.reason_code)) {
+        try {
+          const open = (await boundedRead(() => read(env, second[0], tenant, ...second[1])))
+            .filter(row => row.evidence !== null || row.overflow);
+          if (!open.some(row => row.overflow) && unsettledMovement(result, truth, open, question))
+            decided = { pass: false, difference: 'unknown', confidence: decided.confidence, coverage: 'incomplete',
+              reason: 'movement_unsettled', reason_code: 'FIGURE_UNAVAILABLE' };
+        } catch { /* The first reading's disagreement stands. */ }
+      }
+      money.push({ question, ...decided });
     } catch (error) {
       money.push({ question, ...verdict(null, [], question), reason: answerSelfcheckErrorReason(error), reason_code: 'SELFCHECK_QUERY_FAILED' });
     }

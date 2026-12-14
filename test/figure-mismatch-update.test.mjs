@@ -38,6 +38,24 @@ test('the paired-transfer mismatch can finish an update while the answer check s
   assert.deepEqual(result.diagnostics.filter(row => row.status === 'fail').map(row => row.reason_code), Array(4).fill('FIGURE_MISMATCH'));
 });
 
+test('a movement the comparison could not settle leaves the check pending with no review line or support mismatch', async () => {
+  const unsettled = { pass: false, difference: 'unknown', confidence: 'Low', coverage: 'incomplete',
+    reason: 'movement_unsettled', reason_code: 'FIGURE_UNAVAILABLE' };
+  const result = await check({ overrides: Object.fromEntries([1, 2, 5, 6, 8, 9].map(question => [question, unsettled])) });
+  assert.equal(result.state, 'not_finished');
+  assert.equal(result.passed, false);
+  assert.notEqual(result.figureMismatchOnly, true);
+  assert.deepEqual(result.lines, ['Some answer checks are not complete yet. A local support note has been saved. ' +
+    'The independent comparison could not settle how a movement between accounts is counted. ' +
+    'Run doctor after the next daily refresh; a pending automatic repair retries this check itself.']);
+  assert.deepEqual(result.diagnostics.filter(row => row.status === 'fail'), []);
+  assert.deepEqual(result.diagnostics.filter(row => row.status === 'not-checked').map(row => row.reason_code), Array(6).fill('FIGURE_UNAVAILABLE'));
+  // One real difference beside it still wins.
+  const mixed = await check({ overrides: { 1: unsettled, 2: figure } });
+  assert.equal(mixed.state, 'mismatch');
+  assert.deepEqual(mixed.lines, ['A money check needs an installer review. A local support note has been saved.']);
+});
+
 test('the clean receipt still fully passes', async () => {
   const result = await check();
   assert.equal(result.passed, true);
