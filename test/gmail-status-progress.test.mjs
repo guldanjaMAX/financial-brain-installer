@@ -204,19 +204,24 @@ test("accepted work in a ready, incomplete Gmail window cannot cover the daily s
     start, Date.parse(run.finished_at)), false);
 });
 
-for (const [cause, count, label, pendingFamily = false] of [
+for (const [cause, count, label, pendingFamily = false, unreadableCount = 0] of [
   ["blank_or_quality", 5, "Catching up"],
+  ["blank_or_quality", 5, "Catching up", false, 368],
   ["explicit_deletion", 1, "Needs you"],
   ["unknown", 1, "Needs you"],
   ["blank_or_quality", 5, "Needs you", true],
 ]) {
-  test(`budget pause with ${count} retained ${cause} reviews${pendingFamily ? " and a pending family" : ""} shows ${label}`, async t => gmailBatchFixture(async f => {
+  test(`budget pause with ${count} retained ${cause} reviews${unreadableCount ? ` and ${unreadableCount} unreadable messages` : ""}${pendingFamily ? " and a pending family" : ""} shows ${label}`, async t => gmailBatchFixture(async f => {
     t.mock.timers.enable({ apis: ["Date"], now: start });
     const product = await createProductFixture();
     t.after(() => product.close());
     const reviews = Object.fromEntries(Array.from({ length: count }, (_, i) => [`gmail:held-${i}`, cause]));
     const state = f.state();
     state.gmail_owner_removals = reviews;
+    if (unreadableCount) {
+      state.gmail_unreadable = Object.fromEntries(Array.from({ length: unreadableCount }, (_, i) => [`gmail:unreadable-${i}`, true]));
+      state.ingest_pending_families = {};
+    }
     if (pendingFamily) {
       const uid = "gmail:multipart";
       state.ingest_pending_families = { [uid]: { stateKey: uid, hash: "revision", family: {
@@ -256,5 +261,17 @@ for (const [cause, count, label, pendingFamily = false] of [
     assert.equal(receiptRows.rows[0].receipt.latest_run.outcome, "failed");
     assert.equal(row.owner_status.label, label);
     assert.equal(f.loadLeg.gmail_budget_state, label === "Catching up" ? "progress" : undefined);
+    if (unreadableCount) {
+      assert.deepEqual(f.state().gmail_unreadable, state.gmail_unreadable);
+      assert.equal(f.loadLeg.gmail_unreadable_count, unreadableCount);
+      assert.equal(daily.sources[0].gmail_unreadable_count, unreadableCount);
+      assert.equal(daily.sources[0].gmail_run_id, f.loadLeg.gmail_run_id);
+      const dailyOwner = ownerSourceStatus({ ...daily.sources[0], kind: "gmail" }, { now: Date.now(), scheduled: true });
+      assert.equal(dailyOwner.label, label);
+      assert.match(dailyOwner.sentence, /368 emails couldn't be read/);
+      assert.equal(receiptRows.rows[0].receipt.latest_run.walk_complete, false);
+      t.diagnostic(`Daily run — ${dailyOwner.label}: ${dailyOwner.sentence}`);
+      t.diagnostic(`Daily status — ${row.owner_status.label}: ${row.owner_status.sentence}`);
+    }
   }));
 }
