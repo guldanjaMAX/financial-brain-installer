@@ -34,6 +34,7 @@
 // refuse.
 
 import { jsonResponse, validateAdminKey, callLLM, llmText } from "./core.js";
+import { SAVE_IMAGE_BASE64_CHARS } from "./save-anything-schema.js";
 import {
   OCR_REQUEST_ID,
   OCR_REPLAY_KEY,
@@ -93,12 +94,14 @@ export function ocrEnabled(env) {
  * keeps every page inside the cap check, inside the log, and inside a request
  * size that cannot be argued about.
  */
-export async function handleOcr(env, request, { now = () => new Date() } = {}) {
+export async function handleOcr(env, request, { now = () => new Date(), savedPhotoBody } = {}) {
   if (!validateAdminKey(request, env)) return jsonResponse({ error: "unauthorized" }, 401);
 
   let body;
   try {
-    body = await request.json();
+    // Only the internal owner-save extractor can supply this option. The
+    // public page route keeps its original bound even for a forged body flag.
+    body = savedPhotoBody ?? await request.json();
   } catch {
     return jsonResponse({ error: "invalid JSON body" }, 400);
   }
@@ -129,9 +132,10 @@ export async function handleOcr(env, request, { now = () => new Date() } = {}) {
 
   const image = typeof body?.image_base64 === "string" ? body.image_base64 : "";
   if (!image) return jsonResponse({ error: "image_base64 is required" }, 400);
-  if (image.length > MAX_IMAGE_BASE64_BYTES) {
+  const limit = savedPhotoBody ? SAVE_IMAGE_BASE64_CHARS : MAX_IMAGE_BASE64_BYTES;
+  if (image.length > limit) {
     return jsonResponse({
-      error: `the page image is ${image.length} base64 bytes, over the ${MAX_IMAGE_BASE64_BYTES} limit`,
+      error: `the page image is ${image.length} base64 bytes, over the ${limit} limit`,
       detail: "Downscale the page before sending it. The installer renders at 1600px on the longest side, which is well inside this.",
     }, 413);
   }
@@ -229,6 +233,7 @@ export async function handleOcr(env, request, { now = () => new Date() } = {}) {
       system: prompt,
       messages: [{ role: "user", content: "Transcribe this page." }],
       image,
+      imageMediaType: savedPhotoBody?.image_media_type,
       max_tokens: MAX_OUTPUT_TOKENS,
       // Its own label so OCR spend is separable from answering in llm_call_log.
       label: "ocr",

@@ -839,7 +839,7 @@ function unsupportedMedia(mediaType, reason) {
   }, 415);
 }
 
-export async function uploadOwnerFile(env, body, ingestEnvelope, afterIngest, extractUpload = extractOwnerUpload, { allowUnassigned = false } = {}) {
+export async function uploadOwnerFile(env, body, ingestEnvelope, afterIngest, extractUpload = extractOwnerUpload, { allowUnassigned = false, verifiedPhoto } = {}) {
   const requestId = requestIdOf(body);
   if (!requestId) return invalid("invalid_request_id", "request_id");
   const entitySlug = String(body.entity_slug || "");
@@ -847,10 +847,10 @@ export async function uploadOwnerFile(env, body, ingestEnvelope, afterIngest, ex
   const documentId = String(body.document_id || "");
   if (!LOGICAL_ID.test(documentId)) return invalid("invalid_document_id", "document_id");
   const mediaType = typeof body.media_type === "string" ? body.media_type.trim().toLowerCase() : "";
-  if (!MEDIA_TYPE_EXTENSIONS[mediaType]) {
+  if (!MEDIA_TYPE_EXTENSIONS[mediaType] && !(verifiedPhoto && mediaType === "image/heic")) {
     return unsupportedMedia(mediaType, "This media type is not accepted by owner upload.");
   }
-  const binaryUpload = Object.hasOwn(OWNER_BINARY_MEDIA, mediaType);
+  const binaryUpload = !!verifiedPhoto || Object.hasOwn(OWNER_BINARY_MEDIA, mediaType);
   let fileName = null;
   if (body.file_name !== undefined && body.file_name !== null) {
     if (typeof body.file_name !== "string" || !body.file_name.trim() || body.file_name.length > 255 || /[\\/]/.test(body.file_name)) {
@@ -882,7 +882,9 @@ export async function uploadOwnerFile(env, body, ingestEnvelope, afterIngest, ex
   let binaryHash = null;
   if (binaryUpload) {
     if (Object.hasOwn(envelope, "content")) return invalid("binary_content_must_be_base64", "envelope.content");
-    try { binaryBytes = decodeUploadBase64(body.content_base64); }
+    // Only the internal save tool supplies verifiedPhoto. Never take the
+    // hash, extra size allowance or trusted bytes from an HTTP body field.
+    try { binaryBytes = verifiedPhoto?.bytes ?? decodeUploadBase64(body.content_base64); }
     catch (error) {
       if (error?.too_large) return respond({
         uploaded: false, error: "document too large", code: "upload_too_large",
@@ -890,7 +892,7 @@ export async function uploadOwnerFile(env, body, ingestEnvelope, afterIngest, ex
       }, 413);
       return invalid("invalid_upload_base64", "content_base64");
     }
-    binaryHash = await sha256Bytes(binaryBytes);
+    binaryHash = verifiedPhoto?.sha256 ?? await sha256Bytes(binaryBytes);
   } else {
     if (body.content_base64 !== undefined) return invalid("text_content_must_be_utf8", "content_base64");
     if (typeof envelope.content !== "string") return invalid("invalid_upload_content", "envelope.content");
@@ -992,6 +994,7 @@ export async function uploadOwnerFile(env, body, ingestEnvelope, afterIngest, ex
           fileName,
           source: "upload",
           sourceItemId: `owner:${entitySlug}:${documentId}`,
+          ...(verifiedPhoto ? { savedPhotoBase64: body.content_base64 } : {}),
         });
       } catch (error) {
         if (error?.too_large) return respond({

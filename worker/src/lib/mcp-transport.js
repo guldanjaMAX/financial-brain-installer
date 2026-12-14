@@ -1,9 +1,11 @@
+import { SAVE_IMAGE_BASE64_CHARS, SAVE_IMAGE_LIMIT_NOTE } from './save-anything-schema.js';
+
 // One URL serves the initialization era and the per-request-metadata era.
 // Validation precedes authentication bookkeeping and every protected read.
 export const MCP_CURRENT = '2026-07-28';
 export const MCP_LEGACY = Object.freeze(['2025-03-26', '2025-06-18', '2025-11-25']);
 export const MCP_BODY_BYTES = 65_536;
-const MCP_PHOTO_BODY_BYTES = 786_432;
+const MCP_PHOTO_BODY_BYTES = SAVE_IMAGE_BASE64_CHARS + MCP_BODY_BYTES;
 export const mcpPilot = env => env.MCP_DUAL_ERA_PILOT === '1' ||
   env.BRAIN_CONNECTOR_CONSENT_PILOT === '1' || env.CONNECTOR_RENEWAL_PILOT === '1';
 export const mcpVersions = env => mcpPilot(env) ? [MCP_CURRENT, ...MCP_LEGACY] : [...MCP_LEGACY, '2024-11-05'];
@@ -31,7 +33,7 @@ function originAllowed(request, url, env) {
 
 async function readBoundedMessage(request) {
   const declared = request.headers.get('Content-Length');
-  if (declared && (!/^\d+$/.test(declared) || Number(declared) > MCP_PHOTO_BODY_BYTES)) return { tooLarge: true };
+  if (declared && (!/^\d+$/.test(declared) || Number(declared) > MCP_PHOTO_BODY_BYTES)) return { tooLarge: true, overPhotoLimit: true };
   const reader = request.body?.getReader();
   if (!reader) return { invalid: true };
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -43,14 +45,16 @@ async function readBoundedMessage(request) {
       size += value.byteLength;
       if (size > MCP_PHOTO_BODY_BYTES) {
         await reader.cancel();
-        return { tooLarge: true };
+        return { tooLarge: true, overPhotoLimit: true };
       }
       body += decoder.decode(value, { stream: true });
     }
     body += decoder.decode();
     const message = JSON.parse(body);
     const photoSave = message?.method === 'tools/call' && message.params?.name === 'remember' && message.params?.arguments?.kind === 'photo';
-    if (size > MCP_BODY_BYTES && !photoSave) return { tooLarge: true };
+    const image = message?.params?.arguments?.content_base64;
+    if (size > MCP_BODY_BYTES && (!photoSave || typeof image !== 'string' ||
+        size - image.length > MCP_BODY_BYTES)) return { tooLarge: true };
     return { message };
   } catch { return { invalid: true }; }
   finally { reader.releaseLock(); }
@@ -76,7 +80,8 @@ export async function prepareMcpRequest(env, request, url) {
   if (!originAllowed(request, url, env)) return fail(undefined, -32600, 'Invalid request origin', 403, { code: 'MCP_ORIGIN_INVALID' });
   if (request.method !== 'POST') return fail(undefined, -32600, 'Use POST for MCP messages', 405, undefined, { Allow: 'POST' });
   const parsed = await readBoundedMessage(request);
-  if (parsed.tooLarge) return fail(undefined, -32600, 'MCP request body exceeds the byte limit', 413, { code: 'MCP_BODY_TOO_LARGE' });
+  if (parsed.tooLarge) return fail(undefined, -32600, 'MCP request body exceeds the byte limit' +
+    (parsed.overPhotoLimit ? '. ' + SAVE_IMAGE_LIMIT_NOTE : ''), 413, { code: 'MCP_BODY_TOO_LARGE' });
   if (parsed.invalid) return fail(undefined, -32700, 'Request body must be UTF-8 JSON', 400);
   const m = parsed.message;
   if (!object(m) || m.jsonrpc !== '2.0' || typeof m.method !== 'string' || !m.method ||

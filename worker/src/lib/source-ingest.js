@@ -37,7 +37,7 @@ export async function sourceIngestPriorAllowed(env, docs, binding) {
 }
 
 /** Bound the actual stream, including metadata and titles, before JSON parsing. */
-export async function readSourceIngestBody(request) {
+export async function readSourceIngestBody(request, photoAllowance = 0) {
   const reader = request.body?.getReader();
   if (!reader) return { status: 400 };
   const chunks = []; let bytes = 0;
@@ -45,12 +45,15 @@ export async function readSourceIngestBody(request) {
     while (true) {
       const { done, value } = await reader.read(); if (done) break;
       bytes += value.byteLength;
-      if (bytes > SOURCE_INGEST_MAX_BODY_BYTES) { await reader.cancel(); return { status: 413 }; }
+      if (bytes > SOURCE_INGEST_MAX_BODY_BYTES + photoAllowance) { await reader.cancel(); return { status: 413 }; }
       chunks.push(value);
     }
     const buffer = new Uint8Array(bytes); let offset = 0;
     for (const chunk of chunks) { buffer.set(chunk, offset); offset += chunk.byteLength; }
-    return { body: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer)) };
+    const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
+    if (bytes > SOURCE_INGEST_MAX_BODY_BYTES && (body?.kind !== 'photo' ||
+        typeof body.content_base64 !== 'string' || bytes - body.content_base64.length > SOURCE_INGEST_MAX_BODY_BYTES)) return { status: 413 };
+    return { body };
   } catch { return { status: 400 }; }
 }
 

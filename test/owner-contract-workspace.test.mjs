@@ -49,7 +49,7 @@ const ACCOUNTS = ["- ****0001 = business checking", "- ****0002 = personal card"
 const ACCOUNT_HEADING = "## My accounts (fill in once, after the owner confirms)";
 const SAVE_HEADING = "## Financial Brain: at the end of a working session";
 const hashes = {
-  "answer-contract-v1.md": "07089a11cddcdf0d4b30bd8ee0960c92ea4b1baf42a61067a8f3777a4d04fb69",
+  "answer-contract-v1.md": "cb68374f2e66b546b7c1530468f6c88af28399f32d5e333e6a8408e85bd8dae7",
   "money-rules-v3.md": "9a6275e3986b868f5ecc3dd907bde01d9df60e3c7d3120eec2bb01791bfa3a18",
   "money-rules-v3-windows.md": "9a6275e3986b868f5ecc3dd907bde01d9df60e3c7d3120eec2bb01791bfa3a18",
 };

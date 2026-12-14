@@ -100,7 +100,7 @@ export function rememberInputSchema() {
   return {
     type: "object",
     description:
-      "Use kind=correction for a dated corrected figure, or kind=photo for actual PNG/JPEG bytes. Ordinary text notes use one record with title, body, and confidence, or records for one owner-approved batch. Never mix forms.",
+      "Use kind=correction for a dated corrected figure, or kind=photo for actual PNG/JPEG/HEIC bytes. Ordinary text notes use one record with title, body, and confidence, or records for one owner-approved batch. Never mix forms.",
     properties: {
       ...recordProperties,
       ...Object.assign({}, ...ownerSaveSchema().map(s => s.properties)),

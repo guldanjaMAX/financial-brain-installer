@@ -375,8 +375,8 @@ function anthropicInputCharacterCount(system, messages) {
  * own error verbatim, so a wrong guess costs one call and one variable rather
  * than a debugging session.
  */
-export function visionMessages(system, messages, image, env = {}) {
-  const mediaType = image.startsWith("/9j/") ? "image/jpeg" : "image/png";
+export function visionMessages(system, messages, image, env = {}, imageMediaType) {
+  const mediaType = imageMediaType === "image/heic" ? "image/heic" : image.startsWith("/9j/") ? "image/jpeg" : "image/png";
   const dataUrl = `data:${mediaType};base64,${image}`;
   const text = (messages || []).map((m) => m?.content).filter((c) => typeof c === "string").join("\n\n");
 
@@ -412,6 +412,7 @@ async function callLLMImpl(env, {
   label,
   timeoutMs,
   image,
+  imageMediaType,
   timing = null,
   timingStage,
 }) {
@@ -493,7 +494,7 @@ async function callLLMImpl(env, {
       const data = await measureQueryModel(timing, timingStage, "cloudflare-workers-ai", workersModel, () => env.AI.run(workersModel, {
         messages: image === undefined
           ? [{ role: "system", content: system }, ...(messages || [])]
-          : visionMessages(system, messages, image, env),
+          : visionMessages(system, messages, image, env, imageMediaType),
         max_tokens: max_tokens || 1000,
         temperature: 0,
       }));

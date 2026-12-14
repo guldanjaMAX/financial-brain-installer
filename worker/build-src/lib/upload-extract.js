@@ -198,11 +198,12 @@ async function imageOcr(env, bytes, mediaType, {
   sourceItemId,
   now = () => new Date(),
   handleOcrImpl = handleOcr,
+  savedPhotoBase64,
 } = {}) {
-  if (bytes.byteLength > OWNER_IMAGE_UPLOAD_MAX_BYTES) {
+  if (!savedPhotoBase64 && bytes.byteLength > OWNER_IMAGE_UPLOAD_MAX_BYTES) {
     throw extractionError("the image is over the private OCR request limit", "upload_too_large", { too_large: true });
   }
-  const imageBase64 = bytesToBase64(bytes);
+  const imageBase64 = savedPhotoBase64 || bytesToBase64(bytes);
   const prompt = "Transcribe every readable word exactly. Preserve headings, line order, table labels, values, and dates. Do not summarize or infer missing text.";
   const page = 1;
   const pageIdentity = {
@@ -213,23 +214,20 @@ async function imageOcr(env, bytes, mediaType, {
     sourceItemId,
     page,
   };
-  const [requestId, replayKey] = await Promise.all([
-    ocrPageRequestId(pageIdentity),
-    ocrPageReplayKey(pageIdentity),
-  ]);
+  // Keep the two full-image hashes sequential, and avoid a second wire copy
+  // for a photo already decoded, signature-checked and hashed by owner save.
+  const requestId = await ocrPageRequestId(pageIdentity);
+  const replayKey = await ocrPageReplayKey(pageIdentity);
+  const body = {
+    image_base64: imageBase64, image_media_type: mediaType, prompt, page,
+    request_id: requestId, replay_key: replayKey,
+  };
   const request = new Request("https://brain.invalid/api/admin/brain/ocr", {
     method: "POST",
     headers: { "content-type": "application/json", "x-admin-key": env.ADMIN_KEY || "" },
-    body: JSON.stringify({
-      image_base64: imageBase64,
-      image_media_type: mediaType,
-      prompt,
-      page,
-      request_id: requestId,
-      replay_key: replayKey,
-    }),
+    body: savedPhotoBase64 ? undefined : JSON.stringify(body),
   });
-  const response = await handleOcrImpl(env, request, { now });
+  const response = await handleOcrImpl(env, request, { now, savedPhotoBody: savedPhotoBase64 ? body : undefined });
   let result;
   try { result = await response.json(); } catch { result = {}; }
   if (!response.ok) {
@@ -271,6 +269,7 @@ export async function extractOwnerUpload(
     sourceItemId = null,
     now = () => new Date(),
     handleOcrImpl = handleOcr,
+    savedPhotoBase64,
   } = {},
 ) {
   assertMediaSignature(mediaType, bytes);
@@ -305,8 +304,8 @@ export async function extractOwnerUpload(
     text = result.text;
     title = result.title;
     occurredAt = result.occurredAt;
-  } else if (mediaType === "image/png" || mediaType === "image/jpeg") {
-    const result = await imageOcr(env, bytes, mediaType, { source, sourceItemId, now, handleOcrImpl });
+  } else if (mediaType === "image/png" || mediaType === "image/jpeg" || (savedPhotoBase64 && mediaType === "image/heic")) {
+    const result = await imageOcr(env, bytes, mediaType, { source, sourceItemId, now, handleOcrImpl, savedPhotoBase64 });
     text = result.text;
     extractionMethod = "ocr";
     ocrRequestId = result.requestId;

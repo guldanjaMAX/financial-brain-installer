@@ -1,14 +1,15 @@
 /** Structured owner statements and photos share the existing curated-save authority. */
 import {withFirstPartySourceProvenance} from './provenance-receipt.js';
 import {ownerNoteWriteProvenance,OWNER_NOTES_SOURCE} from './owner-note-contract.js';
-import {decodeUploadBase64} from './upload-extract.js';
+import {decodePhoto,retainFolderPhoto} from './folder-photo-original.js';
+import {photoMatchesType} from './folder-photo-format.js';
 import {uploadOwnerFile,validateOwnedEntityScope} from './owner-actions.js';
 import {currentMemorySql} from './memory-supersession.js';
 import {activeChunkSql} from './retained-ingest.js';
 import {limitMoneyConfidence} from './money-confidence.js';
 
 export const OWNER_SAVE_ROUTE='/api/admin/brain/owner-save';
-import {SAVE_IMAGE_MAX_BYTES,ownerSaveSchema} from './save-anything-schema.js';
+import {SAVE_IMAGE_MAX_BYTES,SAVE_IMAGE_MEDIA,SAVE_IMAGE_LIMIT_NOTE,ownerSaveSchema} from './save-anything-schema.js';
 const fail=code=>({saved:false,code,note:'This save is not confirmed. Keep the original statement or attachment and retry the same save.'});
 const digest=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
 const encode=value=>new TextEncoder().encode(value);
@@ -44,11 +45,15 @@ export async function saveOwnerInput(env,args,{channel,write,ingestEnvelope,now=
   if(receipt?.confirmed!==true||receipt.doc_uid!==doc_uid)return fail('OWNER_CORRECTION_UNCONFIRMED');
   return {saved:true,kind:'correction',doc_uid,as_of:args.as_of,previous_value:args.previous_value||null,corrected_value:args.corrected_value,note:'Saved your dated correction. The original record remains available; later readings must cite both figures until reconciled.'};
  }
- if(!['image/png','image/jpeg'].includes(args.media_type)||args.title!==undefined&&!bounded(args.title,200))return fail('OWNER_PHOTO_INVALID');
- if(typeof args.content_base64!=='string'||args.content_base64!==args.content_base64.trim())return fail('OWNER_PHOTO_BYTES_INVALID');
- let bytes;try{bytes=decodeUploadBase64(args.content_base64,{maxBytes:SAVE_IMAGE_MAX_BYTES});}catch{return fail('OWNER_PHOTO_BYTES_INVALID');}
- const signature=args.media_type==='image/png'?[137,80,78,71,13,10,26,10]:[255,216,255];
- if(!signature.every((v,i)=>bytes[i]===v))return fail('OWNER_PHOTO_MEDIA_MISMATCH');
+ if(!SAVE_IMAGE_MEDIA.includes(args.media_type)||args.title!==undefined&&!bounded(args.title,200))return fail('OWNER_PHOTO_INVALID');
+ let bytes;
+ try { bytes=decodePhoto(args.content_base64,SAVE_IMAGE_MAX_BYTES); }
+ catch (error) {
+  if(error?.too_large)return {saved:false,code:'OWNER_PHOTO_TOO_LARGE',note:SAVE_IMAGE_LIMIT_NOTE};
+  return fail('OWNER_PHOTO_BYTES_INVALID');
+ }
+ if(!bytes)return fail('OWNER_PHOTO_BYTES_INVALID');
+ if(!photoMatchesType(bytes,args.media_type))return fail('OWNER_PHOTO_MEDIA_MISMATCH');
  let entity=args.entity_slug;
  if(entity!==undefined&&!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(entity))return fail('OWNER_PHOTO_ENTITY_INVALID');
  // An unassigned upload does not infer ownership or create a financial-map entity.
@@ -58,17 +63,67 @@ export async function saveOwnerInput(env,args,{channel,write,ingestEnvelope,now=
  }
  entity??='unassigned';
  const sha=await digest(bytes),id='image-'+sha,doc_uid=`upload:owner:${entity}:${id}`;
- await env.DB.prepare(`INSERT OR IGNORE INTO owner_saved_images(doc_uid,media_type,sha256,content_base64,recorded_at) VALUES (?,?,?,?,?)`).bind(doc_uid,args.media_type,sha,args.content_base64,now().toISOString()).run();
- const original=await env.DB.prepare('SELECT sha256,content_base64,media_type FROM owner_saved_images WHERE doc_uid=?').bind(doc_uid).first();
- if(original?.sha256!==sha||original.content_base64!==args.content_base64||original.media_type!==args.media_type)return fail('OWNER_PHOTO_ORIGINAL_UNCONFIRMED');
- const requestHash=await digest(encode(JSON.stringify([sha,entity,args.title||'Owner photo',channel])));
- const response=await uploadOwnerFile(env,{request_id:'save-'+requestHash,entity_slug:entity,document_id:id,media_type:args.media_type,content_base64:args.content_base64,envelope:{title:args.title||'Owner photo',metadata:{saved_via:channel,owner_saved_original:true}}},ingestEnvelope,undefined,undefined,{allowUnassigned:true});
- const receipt=await response.json();
- if(!response.ok||receipt.uploaded!==true)return {...fail(receipt.code||'OWNER_PHOTO_UNCONFIRMED'),retry_after_seconds:receipt.retry_after_seconds};
- if(receipt.document?.doc_uid!==doc_uid)return fail('OWNER_PHOTO_RECEIPT_MISMATCH');
- const live=await env.DB.prepare(`SELECT d.meta,(SELECT COUNT(*) FROM chunks c WHERE c.doc_uid=d.doc_uid) AS chunks FROM documents d WHERE d.doc_uid=? AND d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%'`).bind(doc_uid).first();
- if(!live||Number(live.chunks)<1||JSON.parse(live.meta||'{}').original_binary_sha256!==sha)return fail('OWNER_PHOTO_READBACK_UNCONFIRMED');
- return {saved:true,kind:'photo',doc_uid,original_sha256:sha,media_type:args.media_type,extraction:receipt.extraction,note:'Saved the original photo and its OCR text. Cite this record; OCR text may contain transcription errors.'};
+ // Schema 104 has a hard 699052-character check and supports only PNG/JPEG.
+ // Use schema 106's recovery-exported, revision-bound parts for larger originals.
+ const multipart=bytes.length>512*1024||args.media_type==='image/heic';
+ if(multipart&&!await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='folder_photo_originals'").first()){
+  return {...fail('OWNER_PHOTO_STORAGE_UNAVAILABLE'),note:'This Brain needs an update to keep this photo. Keep the original and retry after the update.'};
+ }
+ const title=args.title||'Owner photo';
+ const requestHash=await digest(encode(JSON.stringify([sha,entity,title,channel])));
+ const metadata={saved_via:channel,owner_saved_original:true,...(multipart?{ocr:{original_binary_sha256:sha}}:{})};
+ const upload=async (prefix,extract)=>{
+  const response=await uploadOwnerFile(env,{
+   request_id:prefix+requestHash,entity_slug:entity,document_id:id,media_type:args.media_type,
+   content_base64:args.content_base64,envelope:{title,metadata},
+  },ingestEnvelope,undefined,extract,{allowUnassigned:true,verifiedPhoto:{bytes,sha256:sha}});
+  const receipt=await response.json();
+  return {...receipt,uploaded:response.ok&&receipt.uploaded===true};
+ };
+ let receipt=await upload('save-');
+ let note='Saved the original photo and its searchable text. Check the original for transcription errors.';
+ let existing=false;
+ if(!receipt.uploaded&&['owner_upload_ocr_disabled','owner_upload_ocr_spend_cap','owner_upload_ocr_retry_later','owner_upload_ocr_unavailable','unreadable_upload'].includes(receipt.code)){
+  // A pending receipt must never replay as a completed transcription. A fresh
+  // approved save can retry OCR, but cannot downgrade an already read record.
+  const prior=await env.DB.prepare("SELECT text_source FROM documents WHERE doc_uid=? AND deleted_at IS NULL").bind(doc_uid).first();
+  existing=prior?.text_source==='ocr';
+  if(existing){
+   note='This photo is already saved with its earlier transcription.';
+  }else{
+   note=receipt.code==='owner_upload_ocr_disabled'?'Saved the original photo, but reading is off.':
+    receipt.code==='owner_upload_ocr_spend_cap'?'Saved the original photo, but reading is pending because the daily limit was reached.':
+    'Saved the original photo, but reading is pending.';
+   receipt=await upload('save-unread-',async()=>({
+    content:'Owner photo saved without a transcription.',textSource:'unknown',textReliable:false,
+    metadata:{extracted_as:args.media_type,extraction_method:'pending',original_bytes:bytes.length,extracted_text_bytes:0},
+   }));
+  }
+ }
+ if(!existing){
+  if(!receipt.uploaded)return {...fail(receipt.code||'OWNER_PHOTO_UNCONFIRMED'),retry_after_seconds:receipt.retry_after_seconds};
+  if(receipt.document?.doc_uid!==doc_uid)return fail('OWNER_PHOTO_RECEIPT_MISMATCH');
+ }
+ const live=await env.DB.prepare(`SELECT d.meta,d.text_source,d.text_reliable FROM documents d
+  WHERE d.doc_uid=? AND d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%'
+  AND EXISTS(SELECT 1 FROM chunks c WHERE c.doc_uid=d.doc_uid ${activeChunkSql('c','d')})`).bind(doc_uid).first();
+ const meta=JSON.parse(live?.meta||'{}');
+ if(!live||live.text_source!==(existing?'ocr':receipt.extraction?.text_source)||live.text_reliable!==0||
+    !meta.owner_saved_original||meta.original_binary_sha256!==sha||meta.extracted_as!==args.media_type||
+    meta.original_bytes!==bytes.length)return fail('OWNER_PHOTO_READBACK_UNCONFIRMED');
+ const extraction={method:meta.extraction_method,text_source:live.text_source,text_reliable:false,
+  original_bytes:meta.original_bytes,extracted_text_bytes:meta.extracted_text_bytes};
+ if(multipart){
+  const kept=await retainFolderPhoto(env.DB,doc_uid,{sha256:sha,media_type:args.media_type,content_base64:args.content_base64},{verifyBytes:true});
+  if(!kept)return fail('OWNER_PHOTO_ORIGINAL_UNCONFIRMED');
+ }else{
+  await env.DB.prepare(`INSERT OR IGNORE INTO owner_saved_images(doc_uid,media_type,sha256,content_base64,recorded_at)
+   SELECT doc_uid,?,?,?,? FROM documents WHERE doc_uid=? AND deleted_at IS NULL AND content_hash NOT LIKE 'pending:%'
+   AND json_extract(meta,'$.original_binary_sha256')=?`).bind(args.media_type,sha,args.content_base64,now().toISOString(),doc_uid,sha).run();
+  const original=await env.DB.prepare('SELECT sha256,content_base64,media_type FROM owner_saved_images WHERE doc_uid=?').bind(doc_uid).first();
+  if(original?.sha256!==sha||original.content_base64!==args.content_base64||original.media_type!==args.media_type)return fail('OWNER_PHOTO_ORIGINAL_UNCONFIRMED');
+ }
+ return {saved:true,kind:'photo',doc_uid,original_sha256:sha,media_type:args.media_type,extraction,note};
 }
 
 /** Exact source identities from the authorized reading, never guessed from a title. */

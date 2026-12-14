@@ -1,6 +1,6 @@
 # Architecture
 
-## Explicit owner correction and photo saves (schema 104, offline candidate)
+## Explicit owner correction and photo saves (schemas 104 and 106, offline candidate)
 
 The existing curated-save permission and MCP tool accept structured correction
 and photo variants. The owner's explicit save request authorizes that exact
@@ -13,14 +13,19 @@ include bounded correction citations beside the original figures and lower
 internal confidence when reconciliation or the correction read is incomplete.
 Older schemas keep their prior reading behavior and cannot accept these saves.
 
-PNG/JPEG saves accept at most 512 KiB decoded, retain and verify original bytes
-in `owner_saved_images`, then call the existing owner-actions upload/OCR intake.
-Receipts require a current readable corpus record and matching original hash;
-a stale upload receipt alone cannot certify a save. Original bytes join current
-recovery exports and follow document deletion. Missing business scope is stored
-as unassigned without inventing an owned entity. The larger MCP body allowance
-applies only to photo saves; ordinary requests retain their existing bound.
-Host access to attachment bytes and enabled private OCR remain prerequisites.
+Owner photo saves accept up to 10 MiB decoded. PNG and JPEG up to 512 KiB
+still use schema 104's single row. Larger photos and HEIC use schema 106's
+revision-bound `folder_photo_originals` in 512 KiB base64 parts. Both stores
+participate in recovery and deletion. A successful save requires a live chunk,
+matching original hash and exact original readback. Photos without a known
+business remain unassigned.
+
+The installed and remote MCP tools share the private owner upload, OCR
+idempotency and daily spending guard. Only a validated photo save gets the
+additional base64 allowance. The public page OCR limit stays unchanged.
+An off, blocked or unavailable reader leaves a record with unknown text source
+and no reliable text. A fresh approved save can finish transcription under the
+same document ID. There is no automatic retry. The host must supply the bytes.
 Synthetic tool-path tests do not establish live host attachment support.
 
 ## Provider sign-in state (schema 92, next-update candidate)

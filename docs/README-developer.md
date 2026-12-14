@@ -6034,7 +6034,9 @@ requests retain the 2025-03-26 compatibility path. This POST-only server does
 not advertise the 2024-11-05 HTTP+SSE transport. GET/DELETE return 405 for
 an authenticated connector; no session or standalone stream is created.
 
-Bodies are limited to 65,536 UTF-8 bytes, including chunked requests. An absent
+Bodies are limited to 65,536 UTF-8 bytes, including chunked requests.
+Only a `remember` photo can add up to 13,981,016 base64 characters for
+a 10 MiB original. The server checks decoded size separately. An absent
 Origin is valid for native/cloud clients. A present Origin must be the exact
 HTTPS endpoint origin or an exact entry in the deployment-controlled JSON array
 `MCP_ALLOWED_ORIGINS`. Invalid, opaque, or path-bearing origins are rejected.

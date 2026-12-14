@@ -305,3 +305,179 @@ for (const result of [{success:false,results:[]},{success:true},null]) {
   assert.match(answer.answer,/\$120/,'the ledger figure remains answerable');
  });
 }
+
+const MiB = 1024 * 1024;
+function phonePhoto(size, media_type = 'image/jpeg') {
+  const bytes = Buffer.alloc(size, 0x51);
+  if (media_type === 'image/heic') bytes.write('\0\0\0\x18ftypheic', 'latin1');
+  else if (media_type === 'image/png') Buffer.from(photo.content_base64, 'base64').copy(bytes);
+  else bytes.set([255,216,255,224]);
+  return { kind:'photo', media_type, content_base64:bytes.toString('base64') };
+}
+
+function verifyOriginal(f, input, receipt) {
+  const parts = f.rows('SELECT part,media_type,content_base64 FROM folder_photo_originals WHERE doc_uid=? ORDER BY part', receipt.doc_uid);
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((p,i) => p.part === i && p.media_type === input.media_type && p.content_base64.length <= 524288));
+  assert.ok(parts.map(p => p.content_base64).join('') === input.content_base64, 'every original byte survives');
+  assert.equal(receipt.original_sha256, createHash('sha256').update(input.content_base64,'base64').digest('hex'));
+}
+
+for (const [surface,size,type] of [
+  ['remote',600*1024,'image/png'], ['remote',3*MiB,'image/jpeg'],
+  ['remote',10*MiB,'image/jpeg'], ['remote',2*MiB,'image/heic'], ['local',3*MiB,'image/jpeg'],
+]) test(surface+' saves and finds OCR for '+size+' bytes of '+type, async t => {
+  const f = await setup(t,surface);
+  f.env.MCP_DUAL_ERA_PILOT = '1';
+  const input = phonePhoto(size,type);
+  let calls = 0, exactImage = false;
+  const run = f.env.AI.run;
+  f.env.AI.run = async (model,body) => {
+    if (model !== DEFAULT_OCR_MODEL) return run(model,body);
+    calls++;
+    exactImage = body.messages[1].content.find(c => c.type === 'image_url')?.image_url.url === 'data:'+type+';base64,'+input.content_base64;
+    return {response:'Test receipt\nOrchardquartz\nTotal $12.34'};
+  };
+  const saved = await f.invoke('remember',input);
+  assert.equal(saved.saved,true,JSON.stringify(saved));
+  assert.equal(calls,1);
+  assert.ok(exactImage,'the private model received the same photo with its correct type');
+  verifyOriginal(f,input,saved);
+  assert.equal(saved.extraction.text_reliable,false);
+  assert.equal(saved.extraction.text_source,'ocr');
+  if (surface === 'remote') {
+    const search = await f.invoke('search',{query:'Orchardquartz'});
+    const hit = search.results.find(r => r.id === saved.doc_uid);
+    assert.ok(hit,'an OCR-only word finds the cited record');
+    assert.match(hit.snippet,/Orchardquartz/);
+    assert.equal(hit.text_reliable,false);
+  }
+  const repeated = await f.invoke('remember',input);
+  assert.equal(repeated.doc_uid,saved.doc_uid);
+  assert.equal(calls,1,'no second charge on retry');
+  f.raw('UPDATE documents SET deleted_at=? WHERE doc_uid=?',at,saved.doc_uid);
+  assert.equal(f.first('SELECT count(*) n FROM folder_photo_originals WHERE doc_uid=?',saved.doc_uid).n,0);
+});
+
+test('remote photo cap plus one is stopped at the decoded size check',async t => {
+  const f = await setup(t,'remote');
+  f.env.MCP_DUAL_ERA_PILOT = '1';
+  const start = f.seen.sql.length;
+  const receipt = await f.invoke('remember',phonePhoto(10*MiB+1));
+  assert.equal(receipt.saved,false);
+  assert.equal(receipt.code,'OWNER_PHOTO_TOO_LARGE');
+  assert.match(receipt.note,/10 MiB.*2000/i);
+  assert.ok(f.seen.sql.slice(start).some(s => /sqlite_schema.*owner_saved_images/.test(s)));
+  assert.equal(f.ocr(),0);
+  assert.equal(f.first('SELECT count(*) n FROM folder_photo_originals').n,0);
+  assert.equal(f.first('SELECT count(*) n FROM owner_saved_images').n,0);
+});
+
+for (const reason of ['off','daily limit']) test('remote saves original with reading '+reason+' and can finish on a new save', async t => {
+  const f = await setup(t,'remote');
+  const input = phonePhoto(600*1024);
+  if (reason === 'off') f.env.OCR_ENABLED = '0';
+  else f.env.DAILY_LLM_CAP_USD = '0';
+  const receipt = await f.invoke('remember',input);
+  assert.equal(receipt.saved,true,JSON.stringify(receipt));
+  verifyOriginal(f,input,receipt);
+  assert.match(receipt.note,reason === 'off' ? /reading.*off/i : /reading.*pending.*daily/i);
+  assert.equal(receipt.extraction.text_reliable,false);
+  assert.equal(receipt.extraction.extracted_text_bytes,0);
+  assert.equal(f.ocr(),0);
+  if (reason !== 'off') assert.equal(f.first("SELECT count(*) n FROM llm_call_log WHERE label='ocr' AND status='blocked'").n,1);
+  const doc = f.first('SELECT text_source,text_reliable FROM documents WHERE doc_uid=?',receipt.doc_uid);
+  assert.equal(doc.text_source,'unknown');
+  assert.equal(doc.text_reliable,0);
+  f.env.OCR_ENABLED = '1';
+  f.env.DAILY_LLM_CAP_USD = '10';
+  const retried = await f.invoke('remember',input);
+  assert.equal(retried.doc_uid,receipt.doc_uid);
+  assert.equal(retried.extraction.text_source,'ocr');
+  assert.equal(f.ocr(),1);
+  assert.match((await f.invoke('fetch',{id:receipt.doc_uid})).text,/Reserve receipt/);
+});
+
+for (const reason of ['off','daily limit','unavailable']) test('small approved photo is kept when reading is '+reason,async t => {
+  const f = await setup(t,'remote');
+  if (reason === 'off') f.env.OCR_ENABLED = '0';
+  if (reason === 'daily limit') f.env.DAILY_LLM_CAP_USD = '0';
+  if (reason === 'unavailable') f.env.AI.run = async () => {throw new Error('temporary synthetic fault');};
+  const receipt = await f.invoke('remember',photo);
+  assert.equal(f.first('SELECT count(*) n FROM owner_saved_images').n,1);
+  if (reason === 'daily limit') assert.equal(f.first("SELECT count(*) n FROM llm_call_log WHERE label='ocr' AND status='blocked'").n,1);
+  if (reason === 'unavailable') assert.equal(f.first("SELECT count(*) n FROM llm_call_log WHERE label='ocr' AND status='error'").n,1);
+  assert.equal(receipt.saved,true,JSON.stringify(receipt));
+  assert.match(receipt.note,reason === 'off' ? /reading.*off/i : /reading.*pending/i);
+  assert.doesNotMatch(receipt.note,/confidence|%|saved.*OCR text/i);
+  assert.equal(receipt.extraction.text_source,'unknown');
+});
+
+test('an unread retry with another title cannot erase a completed photo',async t => {
+  const f = await setup(t,'remote');
+  const input = phonePhoto(600*1024);
+  const saved = await f.invoke('remember',input);
+  assert.equal(saved.saved,true);
+  f.env.OCR_ENABLED='0';
+  const again = await f.invoke('remember',{...input,title:'Another label'});
+  assert.equal(again.saved,true);
+  assert.equal(again.doc_uid,saved.doc_uid);
+  assert.equal(f.ocr(),1);
+  assert.equal(again.extraction.text_source,'ocr');
+  assert.match((await f.invoke('fetch',{id:saved.doc_uid})).text,/Reserve receipt/);
+});
+
+test('same-length corruption of a stored part cannot confirm an original',async t => {
+  const f = await setup(t,'remote');
+  f.raw(`CREATE TRIGGER corrupt_part AFTER INSERT ON folder_photo_originals WHEN NEW.part=1 BEGIN
+    UPDATE folder_photo_originals SET content_base64='!!!!'||substr(NEW.content_base64,5) WHERE doc_uid=NEW.doc_uid AND part=1;
+  END`);
+  const input = phonePhoto(600*1024);
+  const r = await f.invoke('remember',input);
+  assert.equal(f.first("SELECT count(*) n FROM folder_photo_originals WHERE content_base64 LIKE '!!!!%'").n,1);
+  assert.equal(r.saved,false);
+  assert.equal(r.code,'OWNER_PHOTO_ORIGINAL_UNCONFIRMED');
+  f.raw('DROP TRIGGER corrupt_part');
+  const retry = await f.invoke('remember',input);
+  assert.equal(retry.saved,true);
+  verifyOriginal(f,input,retry);
+  assert.equal(f.ocr(),1);
+});
+
+test('larger support stays inside the approved save tool',async t => {
+  const f = await setup(t,'remote',{save:false});
+  f.env.MCP_DUAL_ERA_PILOT = '1';
+  const before = f.seen.sql.length;
+  const r = await f.invoke('remember',phonePhoto(3*MiB));
+  assert.ok(f.seen.sql.slice(before).some(sql => /oauth_tokens/.test(sql)));
+  assert.equal(r.saved,false);
+  assert.equal(f.first('SELECT count(*) n FROM folder_photo_originals').n,0);
+  const page = await f.post('/api/admin/brain/ocr',{
+    image_base64:'A'.repeat(4_000_004),prompt:'Transcribe',savedPhotoBody:true,
+  },{'X-Admin-Key':f.env.ADMIN_KEY});
+  assert.equal(page.status,413);
+  assert.match((await page.json()).error,/4000000 limit/);
+  assert.equal(f.ocr(),0);
+});
+
+test('oversized photo streams explain the size and resizing option before authentication',async t => {
+  const f = await setup(t,'remote');
+  f.env.MCP_DUAL_ERA_PILOT = '1';
+  const before = f.seen.sql.length;
+  const r = await f.post('/mcp',{jsonrpc:'2.0',method:'tools/call',id:2,
+    params:{name:'remember',arguments:phonePhoto(11*MiB)}});
+  assert.equal(r.status,413);
+  const {error} = await r.json();
+  assert.equal(error.data.code,'MCP_BODY_TOO_LARGE');
+  assert.match(error.message,/10 MiB.*2000/i);
+  assert.equal(f.seen.sql.length,before);
+});
+
+test('the shared tool describes the decoded limit, resize advice and unchanged approval',async () => {
+  const {OWNER_SAVE_DESCRIPTION,ownerSaveSchema} = await import('../src/lib/save-anything-schema.js');
+  const {properties} = ownerSaveSchema().find(s => s.properties.kind.const === 'photo');
+  assert.equal(properties.content_base64.maxLength,4*Math.ceil(10*MiB/3));
+  assert.deepEqual(properties.media_type.enum,['image/png','image/jpeg','image/heic']);
+  assert.match(OWNER_SAVE_DESCRIPTION,/10 MiB decoded.*2000 px.*long side/);
+  assert.match(OWNER_SAVE_DESCRIPTION,/Keep the host's normal tool approval/);
+});

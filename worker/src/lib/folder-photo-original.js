@@ -3,26 +3,38 @@ import { FOLDER_PHOTO_MAX_BYTES, photoMatchesType } from "./folder-photo-format.
 
 const PART_CHARS = 512 * 1024;
 
+// Decode in aligned blocks so the canonical base64 check never allocates
+// a full phone photo's worth of intermediate JS characters or numbers.
+export function decodePhoto(encoded, maxBytes) {
+  if (typeof encoded !== "string" || !encoded.length || encoded.length % 4 ||
+      encoded !== encoded.trim() || encoded.slice(0,-2).includes("=")) return null;
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+  const size = encoded.length/4*3-padding;
+  if (size > maxBytes) throw Object.assign(new Error("Photo too large"), { too_large: true });
+  const bytes = new Uint8Array(size);
+  const block = 32 * 1024;
+  for (let start=0; start<encoded.length; start+=block) {
+    const part = encoded.slice(start,start+block);
+    if (part !== part.trim()) return null;
+    bytes.set(decodeUploadBase64(part,{maxBytes:block}),start/4*3);
+  }
+  return bytes;
+}
+
 export async function validateFolderPhoto(original, envelope) {
   if (envelope.text_source !== "ocr" || envelope.text_reliable !== false ||
       !/^[a-f0-9]{64}$/.test(original?.sha256) || envelope.metadata?.ocr?.original_binary_sha256 !== original.sha256) return false;
-  const encoded=original.content_base64;
-  if (typeof encoded !== "string" || !encoded.length || encoded.length > 4*Math.ceil(FOLDER_PHOTO_MAX_BYTES/3) ||
-      encoded.length % 4 || encoded.slice(0,-2).includes("=")) return false;
-  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
-  const bytes = new Uint8Array(encoded.length/4*3-padding);
-  if (bytes.length > FOLDER_PHOTO_MAX_BYTES) return false;
-  for (let start=0; start<encoded.length; start+=PART_CHARS) {
-    bytes.set(decodeUploadBase64(encoded.slice(start,start+PART_CHARS),{maxBytes:PART_CHARS}),start/4*3);
-  }
-  if (!photoMatchesType(bytes,original.media_type)) return false;
+  let bytes;
+  try { bytes = decodePhoto(original.content_base64,FOLDER_PHOTO_MAX_BYTES); }
+  catch { return false; }
+  if (!bytes || !photoMatchesType(bytes,original.media_type)) return false;
   const digest = await crypto.subtle.digest("SHA-256",bytes);
   return [...new Uint8Array(digest)].map(v => v.toString(16).padStart(2,"0")).join("") === original.sha256;
 }
 
 // All parts and their readback share a D1 transaction. A competing revision,
 // tombstone or interrupted request cannot publish a mixture of two originals.
-export async function retainFolderPhoto(db, uid, original) {
+export async function retainFolderPhoto(db, uid, original, { verifyBytes = false } = {}) {
   const {sha256,media_type,content_base64} = original;
   const live = "doc_uid=? AND deleted_at IS NULL AND content_hash NOT LIKE 'pending:%' AND json_extract(meta,'$.ocr.original_binary_sha256')=?";
   const insert = db.prepare(`INSERT OR REPLACE INTO folder_photo_originals(doc_uid,sha256,media_type,part,content_base64)
@@ -37,5 +49,20 @@ export async function retainFolderPhoto(db, uid, original) {
     HAVING COUNT(*)=? AND MIN(part)=0 AND MAX(part)=? AND SUM(length(content_base64))=?`)
     .bind(uid,sha256,media_type,uid,sha256,parts,parts-1,content_base64.length));
   const result = await db.batch(statements);
-  return result.at(-1)?.results?.[0]?.confirmed === 1;
+  if (result.at(-1)?.results?.[0]?.confirmed !== 1) return false;
+  if (!verifyBytes) return true;
+  // Keep owner-save readback exact without loading a second full-size image.
+  // Up to three 512 KiB rows per read, in the same live revision.
+  for (let i=0; i<parts; i+=3) {
+    const page = await db.prepare(`SELECT part,content_base64 FROM folder_photo_originals
+      WHERE doc_uid=? AND sha256=? AND media_type=? AND part>=? AND part<?
+      AND EXISTS(SELECT 1 FROM documents WHERE ${live}) ORDER BY part`)
+      .bind(uid,sha256,media_type,i,i+3,uid,sha256).all();
+    if (page?.success === false || page?.results?.length !== Math.min(3,parts-i)) return false;
+    for (const [index,row] of page.results.entries()) {
+      const start = (i+index)*PART_CHARS;
+      if (row.part !== i+index || row.content_base64 !== content_base64.slice(start,start+PART_CHARS)) return false;
+    }
+  }
+  return true;
 }

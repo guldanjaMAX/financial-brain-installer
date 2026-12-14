@@ -1,4 +1,5 @@
 import { FOLDER_PHOTO_MAX_BYTES } from "./lib/folder-photo-format.js";
+import { SAVE_IMAGE_BASE64_CHARS } from "./lib/save-anything-schema.js";
 import { validateFolderPhoto, retainFolderPhoto } from "./lib/folder-photo-original.js";
 import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
@@ -4698,7 +4699,7 @@ return {
       }
       if (path === OWNER_SAVE_ROUTE && request.method === 'POST') {
         if (!ownerKeyAuthorized || !scopeIsUnrestricted(scope) || backendOf(env) !== D1) return privateNoStore(jsonResponse({saved:false,code:'OWNER_SAVE_AUTH_REQUIRED'},403));
-        const {body,status} = await readSourceIngestBody(request);
+        const {body,status} = await readSourceIngestBody(request, SAVE_IMAGE_BASE64_CHARS);
         if (status) return privateNoStore(jsonResponse({saved:false,code:'OWNER_SAVE_INVALID'},status));
         try {
           const result=await saveOwnerInput(env,body,{
