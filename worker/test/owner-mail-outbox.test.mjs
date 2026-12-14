@@ -501,7 +501,7 @@ test("the new suite joins the explicit graph and the two shipped files join the 
 
 test("schema 82 inventories mail state but never exports live mailbox authority or recipient snapshots", () => {
   const files = readdirSync(join(ROOT, "migrations/d1")).filter(name => /^\d{4}_.+\.sql$/.test(name)).sort();
-  assert.equal(files.length, 104);
+  assert.equal(files.length, 105);
   assert.equal(files[81], "0082_owner_mail_outbox.sql");
   assert.equal(files[82], "0083_connector_limits.sql");
   assert.equal(files[83], "0084_passkey_recovery.sql");
@@ -525,6 +525,7 @@ test("schema 82 inventories mail state but never exports live mailbox authority 
     "0102_conversation_summaries.sql",
     "0103_conversation_summaries_on_request.sql",
     "0104_owner_saved_images.sql",
+    "0105_feed_replaces_import.sql",
   ]);
   const mailTables = ["owner_mail_addresses", "owner_mail_address_changes", "owner_mail_receipts",
     "owner_mail_events", "owner_mail_outbox"];

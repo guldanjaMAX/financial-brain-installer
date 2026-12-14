@@ -73,7 +73,9 @@ export function moneySummaryReply(summary, result, example) {
   const disclosures = [...(caveats ?? [])];
   if (missing.length) disclosures.push({ code: 'requested_accounts_unverified',
     why: 'Some requested accounts could not be verified. Their dollar impact is unknown.' });
-  return { preset: 'summary', measure: summary.measure, period: summary.period,
+  return { preset: 'summary',
+    ...(confidence.caveats?.some(c=>c.code==='feed_replaces_import') && {feed_replacement_notes:confidence.caveats.filter(c=>c.code==='feed_replaces_import').map(c=>c.why)}),
+    measure: summary.measure, period: summary.period,
     as_of: { local_date: as_of.local_date, time_zone: as_of.time_zone },
     ...(data_label && { data_label }),
     rows, row_count: rows.length, complete, truncated,

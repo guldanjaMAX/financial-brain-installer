@@ -105,7 +105,7 @@ test("schema 88 keeps its receipts and saved reports through the combined migrat
     "0089_plaid_transfer_evidence", "0090_monthly_report_packs", "0091_source_progress",
     "0092_provider_signin", "0093_bank_balance_checks", "0094_drive_account_identity",
     "0095_answer_selfcheck_newest", "0096_connector_save_consent", "0097_answer_selfcheck_citation_index",
-    "0098_plaid_refresh_owner", "0099_microsoft_cloud", "0100_cloud_sync_status", "0101_history_load", "0102_conversation_summaries", "0103_conversation_summaries_on_request", "0104_owner_saved_images",
+    "0098_plaid_refresh_owner", "0099_microsoft_cloud", "0100_cloud_sync_status", "0101_history_load", "0102_conversation_summaries", "0103_conversation_summaries_on_request", "0104_owner_saved_images", "0105_feed_replaces_import",
   ];
   assert.deepEqual(plan.pending.map(({ name }) => name), expected);
   assert.equal((await migrate(db, log)).applied, expected.length);
@@ -113,7 +113,7 @@ test("schema 88 keeps its receipts and saved reports through the combined migrat
     expected.map((name, index) => [89 + index, name]));
   assert.deepEqual(rows(db, "schema_migrations").filter(row => row.version <= 88), snapshots.schema_migrations);
   for (const table of preserved.slice(1)) assert.deepEqual(rows(db, table), snapshots[table]);
-  assert.equal(rows(db, "install_state")[0].schema_version, 104);
+  assert.equal(rows(db, "install_state")[0].schema_version, 105);
   assert.deepEqual(rows(db, "fin_plaid_transaction_evidence"), []);
   assert.deepEqual(rows(db, "qbd_monthly_report_revisions"), []);
   assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_documents_answer_selfcheck_newest'").get());
@@ -124,10 +124,10 @@ test("schema 88 keeps its receipts and saved reports through the combined migrat
 });
 
 for (const [through, expected] of [
-  [91, [92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104]],
-  [97, [98, 99, 100, 101, 102, 103, 104]],
-  [101, [102, 103, 104]],
-]) test(`schema ${through} walks to 104 once without changing retained data`, async t => {
+  [91, [92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105]],
+  [97, [98, 99, 100, 101, 102, 103, 104, 105]],
+  [101, [102, 103, 104, 105]],
+]) test(`schema ${through} walks to 105 once without changing retained data`, async t => {
   const migrate = fixture(t), db = setupDB({ product: true, through });
   t.after(() => db.close());
   const originVersion = through === 101 ? "0.4.45" : "0.4.36";
@@ -142,13 +142,13 @@ for (const [through, expected] of [
   const plan = await readMigrationLedger({ migrations, query: adapter(db, log) });
   assert.deepEqual(plan.pending.map(m => m.version), expected, "nonempty upgrade decision reached");
   assert.equal(writes(log).length, 0, "ledger planning never writes");
-  assert.deepEqual(await migrate(db, log), { applied: 104 - through, schemaVersion: 104 });
+  assert.deepEqual(await migrate(db, log), { applied: 105 - through, schemaVersion: 105 });
   assert.deepEqual(rows(db, "schema_migrations").filter(row => row.version <= through), saved.schema_migrations);
   for (const table of preserved.slice(1)) assert.deepEqual(rows(db, table), saved[table]);
   assert.equal(rows(db, "fin_transactions")[0].amount_minor, 12345);
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   const after = rows(db, "schema_migrations"), repeat = [];
-  assert.deepEqual(await migrate(db, repeat), { applied: 0, schemaVersion: 104 });
+  assert.deepEqual(await migrate(db, repeat), { applied: 0, schemaVersion: 105 });
   assert.deepEqual(ledgerInsertions(repeat), []);
   assert.ok(!writes(repeat).some(({ sql }) => /^\s*(CREATE|ALTER|DROP)\b/i.test(sql)));
   assert.deepEqual(rows(db, "schema_migrations"), after);
@@ -164,13 +164,13 @@ test("a populated marker-only schema 95 receives the citation index on ordinary 
   assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_documents_answer_selfcheck_newest'").get(), undefined);
   const log = [];
   const plan = await readMigrationLedger({ migrations, query: adapter(db, log) });
-  assert.deepEqual(plan.pending.map(m => m.version), [96, 97, 98, 99, 100, 101, 102, 103, 104], "ordinary upgrade decision reached");
-  assert.deepEqual(await migrate(db, log), { applied: 9, schemaVersion: 104 });
+  assert.deepEqual(plan.pending.map(m => m.version), [96, 97, 98, 99, 100, 101, 102, 103, 104, 105], "ordinary upgrade decision reached");
+  assert.deepEqual(await migrate(db, log), { applied: 10, schemaVersion: 105 });
   assert.deepEqual(rows(db, "schema_migrations").filter(row => row.version <= 95), before);
   assert.deepEqual(rows(db, "documents"), documents);
   assert.deepEqual(rows(db, "fin_transactions"), transactions);
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_documents_answer_selfcheck_newest'").get());
-  assert.deepEqual(await migrate(db), { applied: 0, schemaVersion: 104 });
+  assert.deepEqual(await migrate(db), { applied: 0, schemaVersion: 105 });
 });
 
 test("the exact original 0095 receipt stays applied and verified recovery retains its SQL", async t => {
@@ -184,15 +184,15 @@ test("the exact original 0095 receipt stays applied and verified recovery retain
   record(db, original);
   const before = rows(db, "schema_migrations");
   assert.deepEqual(validateMigrationContract(before).at(-1), original);
-  assert.deepEqual(await migrate(db), { applied: 9, schemaVersion: 104 });
+  assert.deepEqual(await migrate(db), { applied: 10, schemaVersion: 105 });
   assert.deepEqual(rows(db, "schema_migrations").filter(row => row.version <= 95), before);
-  assert.equal(rows(db, "schema_migrations").at(-1).version, 104);
+  assert.equal(rows(db, "schema_migrations").at(-1).version, 105);
   assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_documents_answer_selfcheck_newest'").get());
   db.exec("UPDATE schema_migrations SET checksum='unrecognized' WHERE version=95");
   await assert.rejects(migrate(db), /was already applied but its content has changed/);
 });
 
-test("an existing SAVEBUILD receipt keeps its exact 0096 SQL and applies 0097 through 0104", async t => {
+test("an existing SAVEBUILD receipt keeps its exact 0096 SQL and applies 0097 through 0105", async t => {
   const migrate = fixture(t), db = setupDB({ product: true, through: 95 });
   t.after(() => db.close());
   const original = legacyProductMigration(migrations.find(m => m.version === 96), "364d43fe6a6edece");
@@ -203,11 +203,11 @@ test("an existing SAVEBUILD receipt keeps its exact 0096 SQL and applies 0097 th
   db.exec("UPDATE install_state SET schema_version=96");
   const before = rows(db, "schema_migrations");
   assert.deepEqual(validateMigrationContract(before).at(-1), original);
-  assert.deepEqual(await migrate(db), { applied: 8, schemaVersion: 104 });
+  assert.deepEqual(await migrate(db), { applied: 9, schemaVersion: 105 });
   assert.deepEqual(rows(db, "schema_migrations").slice(0, 96), before);
   assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='drive_folder_work'").get());
   assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_documents_answer_selfcheck_newest'").get());
-  assert.deepEqual(await migrate(db), { applied: 0, schemaVersion: 104 });
+  assert.deepEqual(await migrate(db), { applied: 0, schemaVersion: 105 });
   db.exec("UPDATE schema_migrations SET checksum='unrecognized' WHERE version=96");
   await assert.rejects(migrate(db), /was already applied but its content has changed/);
 });
@@ -234,7 +234,7 @@ test("persistent 7429 exhausts backoff, leaves ALTER unrecorded and permits a no
   assert.equal(attempts, 4);
   assert.deepEqual(sleeps, [10_000, 20_000, 30_000]);
   assert.deepEqual(rows(db, "schema_migrations"), before);
-  assert.deepEqual(await migrate(db), { applied: 16, schemaVersion: 104 });
+  assert.deepEqual(await migrate(db), { applied: 17, schemaVersion: 105 });
 });
 
 function assertUpgraded(db, expectedSchema, saved) {
@@ -263,7 +263,7 @@ for (const namespaced of [false, true]) {
     const saved = { documents: rows(db, "documents"), attempts: rows(db, "installer_auth_attempts"), transactions: rows(db, "fin_transactions") };
     const log = [];
     const plan = await readMigrationLedger({ migrations, query: adapter(db, log) });
-    assert.deepEqual(plan.pending.map(m => m.version), [73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104]);
+    assert.deepEqual(plan.pending.map(m => m.version), [73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105]);
     assert.equal(writes(log).length, 0, "update preflight recognizes the row without writes");
     const result = await migrate(db, log);
     assert.equal(result.applied, plan.pending.length);
@@ -288,7 +288,7 @@ test("cmdMigrate preserves a populated product-75 ledger through the joined sche
     receipts: rows(db, "schema_migrations"), ownerKey: rows(db, "owner_financial_map_key_state"),
     originalKey: rows(db, "source_original_id_key_state") };
   const log = [];
-  assert.equal((await migrate(db, log)).applied, 104 - 75);
+  assert.equal((await migrate(db, log)).applied, 105 - 75);
   assert.deepEqual(ledgerInsertions(log).map(({ params }) => [params[0], params[1], params[3]]),
     migrations.slice(75).map(({ version, name, checksum }) => [version, name, checksum]));
   assert.ok(log.some(({ sql }) => /SELECT version, checksum, name, applied_at/.test(sql)), "product ledger decision reached");
@@ -297,8 +297,8 @@ test("cmdMigrate preserves a populated product-75 ledger through the joined sche
   assert.deepEqual(rows(db, "documents"), saved.documents);
   assert.deepEqual(rows(db, "fin_transactions"), saved.transactions);
   assert.deepEqual(rows(db, "schema_migrations").filter(row => row.version <= 75), saved.receipts);
-  assert.equal(rows(db, "schema_migrations").length, 104);
-  assert.equal(rows(db, "install_state")[0].schema_version, 104);
+  assert.equal(rows(db, "schema_migrations").length, 105);
+  assert.equal(rows(db, "install_state")[0].schema_version, 105);
   assert.equal(rows(db, "install_state")[0].product_version, "0.4.39", "only verified update advances the product version");
   assert.deepEqual(rows(db, "owner_financial_map_key_state"), saved.ownerKey);
   assert.deepEqual(rows(db, "source_original_id_key_state"), saved.originalKey);

@@ -190,6 +190,9 @@ test('populated schema 48 survives the candidate migration and approved money ma
     assert.deepEqual(pending.slice(0, 7).map(m => m.version), [49, 50, 51, 52, 53, 54, 55]);
     const receipt = await migrate();
     assert.equal(receipt.applied, pending.length); assert.equal(receipt.schemaVersion, migrations.at(-1).version);
+    assert.deepEqual(f.rows("PRAGMA table_info(fin_account_links)").filter(c => c.name.startsWith('feed_replaces_'))
+      .map(c => [c.name, c.notnull, c.dflt_value]), ['import_from','import_through','decided_at','decided_by']
+      .map(name => ['feed_replaces_' + name, 0, null]));
     // 0061 adds nullable evidence without changing any pre-existing field.
     // Extend the independent expected record, retaining exact full-row equality.
     const expected = JSON.parse(baseline);

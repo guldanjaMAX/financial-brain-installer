@@ -1,3 +1,4 @@
+import { decideFeedReplacement } from './feed-replaces-import.js';
 /**
  * fin-upload — the way a downloaded bank export actually reaches the ledger.
  *
@@ -232,6 +233,14 @@ export async function handleBankExportImport(env, request) {
   }
 
   // Reuse the import route's exact admin-key and upgrade-pause boundaries.
+  if (body?.action === 'feed-replaces') {
+    try {
+      return jsonResponse(await decideFeedReplacement(env,{selector:body.account,undo:body.undo}));
+    } catch (error) {
+      const known=['Invalid account choice.','Select one current account link.','No overlapping spending was found.'];
+      return jsonResponse({reason:known.includes(error.message) ? error.message : 'The account choice could not be verified.'},409);
+    }
+  }
   if (body?.action === 'account-kind') {
     if (typeof body.dry_run !== 'boolean' || typeof body.revoke !== 'boolean') {
       return jsonResponse({ reason: 'Preview the account review before applying.' }, 400);

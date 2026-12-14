@@ -4,7 +4,7 @@ import { queryMeasureRisks, queryContextRisks, moneyRiskMateriality, questionMon
 import { certifyMoneyQuery } from './money-query-certificate.js';
 import { headlineCertificate, checkHeadlineSupport } from './money-headline-support.js';
 import { moneyTypeCertificate } from './money-type-certificate.js';
-import { moneyQueryAccountSlugs } from './money-query-account-scope.js';
+import { moneyQueryScopedAccounts } from './money-query-account-scope.js';
 import { moneyMovementExclusions } from './money-query-exclusions.js';
 import { PENDING_LEAD_DAYS } from './money-pending.js';
 import { moneyMinorText } from './money-format.js';
@@ -13,6 +13,7 @@ import { moneyBankFreshness } from './bank-feed-health.js';
 import { moneyQueryQuality } from './money-query-quality.js';
 import { PROCESSOR_SWEEP_LOOKBACK_DAYS } from './clean-money-transfers.js';
 import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor, boundMoneyQueryReply, MONEY_QUERY_OFFSET_MAX, moneyQueryPage, MONEY_MCP_PAGE_HEADER, MONEY_QUERY_PAGE_ROWS, MONEY_QUERY_DEFAULT_ROWS } from './money-query-contract.js';
+import { feedReplacementNotes } from './feed-replaces-import.js';
 import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, cleanMoneySnapshotSql, CLEAN_MONEY_DUPLICATE_ROWS_SQL, EMPTY_MONEY_MEMBERSHIP_CTE, classifiedMoneyCtes, moneyMembershipDecisions, MoneySnapshotLimitError } from './clean-money.js';
 import { missingPlaidTransferEvidence, readWithOptionalPlaidTransferEvidence } from './transfer-group-label.js';
 import { taxPaymentRows, taxPaymentPage } from './money-tax-payments.js';
@@ -275,7 +276,7 @@ function databaseCooldown(db, body) {
 }
 
 function snapshotOf(rows) {
-  const snapshot = { rows: [], accounts: [], entities: [], pairs: [], coverage: [], pending: [], missing: [], excluded: [], quality: [], conflicts: [], confidence_accounts: [], confidence_pending: [], confidence_unassigned: [], unreadable: [], settled: [], simplefin_minor_units: [], duplicate_rows: [] };
+  const snapshot = { feed_imports: [], rows: [], accounts: [], entities: [], pairs: [], coverage: [], pending: [], missing: [], excluded: [], quality: [], conflicts: [], confidence_accounts: [], confidence_pending: [], confidence_unassigned: [], unreadable: [], settled: [], simplefin_minor_units: [], duplicate_rows: [] };
   for (const row of rows) snapshot[row.snapshot_kind].push({...JSON.parse(row.value),...(row.value2?JSON.parse(row.value2):{})});
   return snapshot;
 }
@@ -284,7 +285,7 @@ function sameFinancialSnapshot(left, right) {
   // Compare complete records, order independently, never log or persist them.
   // A second read may certify old amounts only when all their evidence agrees.
   const canonical = rows => JSON.stringify(rows.map(row => JSON.stringify(row)).sort());
-  return ['rows', 'accounts', 'entities', 'pairs', 'coverage', 'pending', 'quality', 'excluded', 'conflicts', 'unreadable', 'settled', 'simplefin_minor_units'].every(kind => canonical(left[kind] ?? []) === canonical(right[kind] ?? []));
+  return ['rows', 'accounts', 'entities', 'pairs', 'coverage', 'pending', 'quality', 'excluded', 'conflicts', 'unreadable', 'settled', 'simplefin_minor_units','feed_imports'].every(kind => canonical(left[kind] ?? []) === canonical(right[kind] ?? []));
 }
 
 const YEAR_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
@@ -647,7 +648,9 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${c
             ? unknownMoneyConfidence('The tax-payment list uses an incomplete transaction snapshot.', 'Additional dated bank rows and their tax payment records.')
             : limitMoneyConfidence(moneyQueryConfidence({ snapshot, decisions, period, asOf, evidence, truncated }), 'Some tax payments may remain unidentified in the bank records.',
                 'Tax payment receipts showing the type and applied tax period.', 89);
+          const feedNotes=feedReplacementNotes(snapshot.feed_imports,period,null);
           return boundMoneyQueryReply(taxPaymentPage({
+            ...(feedNotes.length && {feed_replacement_notes:feedNotes}),
             ...dataLabel, preset: 'tax_payments', year: taxYear, rows, complete: !partial && !truncated, truncated,
             truncated_reason: truncated ? 'row_limit' : null,
             as_of, window: { from: period.from, through: period.to }, evidence, confidence, confidence_text: confidenceText(confidence), ms: now() - started,
@@ -870,7 +873,8 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     const explicitPosted=assessmentSnapshot!==periodEvidenceSnapshot;
     const completeRanking=explicitPosted && requestedMoneyRanking(checked.tokens,measure,body.rank_limit);
     const questionMeasure=explicitPosted || !['net_receipts','posted_spending'].includes(measure)?measure:null;
-    const askedSlugs=snapshot ? moneyQueryAccountSlugs(checked,snapshot.coverage,accountSlugs) : accountSlugs;
+    const explicitAccounts=snapshot ? moneyQueryScopedAccounts(checked,snapshot.coverage,accountSlugs) : null;
+    const askedSlugs=explicitAccounts?.map(c=>c.account_slug) ?? accountSlugs;
     const evidenceSlugs=assessedScope && snapshot ? snapshot.coverage.filter(c=>
       (!askedSlugs || askedSlugs.includes(c.account_slug)) &&
       ['account_slug','account_identity','account','tenant_id','side','currency','entity'].every(k=>!assessedScope.filters?.[k] || c[k]===assessedScope.filters[k])).map(c=>c.account_slug) : askedSlugs;
@@ -1153,7 +1157,12 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       confidence.caveats ||= [];
       confidence.caveats.push({code:'declared_period_differs',why:`Declared ${period.from} through ${period.to}; SQL ${sqlPeriod.from} through ${sqlPeriod.to}. The figure follows SQL; read ${readPeriod.from} through ${readPeriod.to}.`});
     }
-    const result = { ...dataLabel, bank_tie_out:moneyBankBalanceChecks(bankTieOut), complete:!partial, evidence, rows: kept, row_count: kept.length, truncated, truncated_reason, note, as_of, ms: now() - started,
+    const noteAccounts = (explicitAccounts ?? snapshot?.coverage ?? []).filter(c =>
+      (!askedSlugs || askedSlugs.includes(c.account_slug)) &&
+      ['tenant_id','entity','side','account','account_identity'].every(k => !assessedScope?.filters?.[k] || c[k] === assessedScope.filters[k]));
+    const replacementNotes = feedReplacementNotes(snapshot?.feed_imports,assessmentPeriod,noteAccounts,assessedScope?.filters?.currency);
+    for (const why of replacementNotes) confidence.caveats.push({code:'feed_replaces_import',why});
+    const result = { ...dataLabel, ...(replacementNotes.length && {feed_replacement_notes:replacementNotes}), bank_tie_out:moneyBankBalanceChecks(bankTieOut), complete:!partial, evidence, rows: kept, row_count: kept.length, truncated, truncated_reason, note, as_of, ms: now() - started,
       confidence: confidenceScope ? confidence : { ...confidence, band: confidence.level }, confidence_text: confidenceText(confidence), window:window?(usesTo || !requestedWindow ? {from:window.from,to:window.through,margin_days:6} : {from:window.from,through:window.through}):null };
     if (!confidenceScope && !summary) {
       const bankHistory = moneyQueryBankHistory({ evidence, snapshot:assessmentSnapshot, from:freshnessScope?.from || assessmentPeriod?.from,

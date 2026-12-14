@@ -1,6 +1,9 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // Confirmed spending choices use only the linked feed in its approved interval.
+  ['b6f65dd7c09978ab285458008e8eaa2707ce6d06f4fa0729c79afecfb5520fb6', 'transactions'],
+  ['eec25afccb581b47c07cd97c60117c4f3818a153d2b7bbd0817dda21e9d26466', 'transactions'],
   // Production money reads scope retained feed rows and account evidence by
   // the stored Plaid Item environment before coverage, pairing and ranking.
   ['66e93448a8cadde14cfd4061acf6880c7acc1dc7e760118b2851655f8563d0d1', 'inventory'],

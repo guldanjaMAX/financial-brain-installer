@@ -1,3 +1,4 @@
+import { decisionLinkTable, feedImportCtes } from './feed-replaces-import.js';
 import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { DEFAULT_TENANT } from "./fin-d1.js";
 import { ledgerDay, shiftLedgerDay } from "./ledger-question.js";
@@ -323,7 +324,12 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
       AND t.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.pending=0
       AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
       AND t.posted_on BETWEEN date(?3,'-6 days') AND date(?4,'+6 days')
-  ), ${linkedPostingMatchCtes('mq_linked_posted')} ` : '';
+  ), ${linkedPostingMatchCtes('mq_linked_posted')}, mq_decided_links AS MATERIALIZED (
+    SELECT l.*,NULL AS label,NULL AS mask FROM json_each(?1) m JOIN ${decisionLinkTable} l
+      ON l.tenant_id=?2 AND l.manual_account_slug=json_extract(m.value,'$.slug')
+      AND l.live_account_slug=json_extract(m.value,'$.effective')
+    WHERE json_extract(m.value,'$.linked')=1 AND l.unlinked_at IS NULL AND l.feed_replaces_import_from IS NOT NULL
+  ), ${feedImportCtes('mq_decided_links','mq_linked_posted',environment)} ` : '';
   const select = plaidEvidence => `SELECT t.id,t.account_slug AS source_account_slug,
       json_extract(m.value,'$.effective') AS effective_account_slug,
       json_extract(m.value,'$.last_synced_at') AS last_synced_at,
@@ -343,7 +349,9 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
       AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}${plaidOnly ? `
       AND t.source_provider='plaid' AND t.source_feed=json_extract(m.value,'$.source_feed')` : ''}
 ${matchPostings ? `      AND NOT EXISTS (SELECT 1 FROM mq_source_matches p
-        WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1)` : ''}
+        WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1
+          AND NOT EXISTS (SELECT 1 FROM mq_feed_imports f WHERE f.id=t.id AND f.decided))
+      AND NOT EXISTS (SELECT 1 FROM mq_feed_imports f WHERE f.id=t.id AND f.decided AND f.twin)` : ''}
 ${pendingOnly ? "" : `      AND (json_extract(m.value,'$.opened_on') IS NULL OR t.posted_on IS NULL OR t.posted_on>=json_extract(m.value,'$.opened_on'))
       AND (json_extract(m.value,'$.closed_on') IS NULL OR t.posted_on IS NULL OR t.posted_on<=json_extract(m.value,'$.closed_on'))
       AND (COALESCE(json_extract(m.value,'$.status'),'open')<>'closed' OR json_extract(m.value,'$.closed_on') IS NOT NULL)`}

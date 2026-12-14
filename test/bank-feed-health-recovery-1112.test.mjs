@@ -61,7 +61,7 @@ const bankSource = db => ({ ...db.prepare(
   "SELECT last_ingest_at,expected_refresh_seconds FROM sources WHERE name='bank_activity'").get() });
 
 test('schema 63 inventory carries bank_feed_health without widening older inventories', () => {
-  assert.equal(MIGRATIONS.at(-1).version, 104);
+  assert.equal(MIGRATIONS.at(-1).version, 105);
   for (const table of ['conversation_summary_policy', 'conversation_summaries', 'owner_saved_images']) {
     assert.equal(recoveryExportTables(MIGRATIONS).includes(table), true, `${table} belongs to current recovery`);
     assert.equal(recoveryExportTables(MIGRATIONS.slice(0, 101)).includes(table), false, `${table} must not widen schema 101 recovery`);

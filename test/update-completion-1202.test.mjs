@@ -197,7 +197,7 @@ test('update finishes local work and says Done with one note when the source rec
   assert.match(completion.at(-1).message, /^Done\./);
 });
 
-for (const throughSchema of [88, 94, 95, 96, 97]) test(`ledger ${throughSchema} update reaches schema 104 once and says Done after the Worker answer checks`, async t => {
+for (const throughSchema of [88, 94, 95, 96, 97]) test(`ledger ${throughSchema} update reaches schema 105 once and says Done after the Worker answer checks`, async t => {
   const resume = throughSchema === 94;
   const f = updateFixture(t, { throughSchema, recordedSchema: 88, resume,
     ...(resume ? { installedVersion: VERSION } : {}),
@@ -292,7 +292,7 @@ for (const throughSchema of [88, 94, 95, 96, 97]) test(`ledger ${throughSchema} 
   f.options.selfcheckCheckpointOptions = { directory: f.root + '/selfcheck', macAcl() {}, windowsAcl() {} };
   const receipts = [];
   f.options.answerSelfcheckOptions = { resolveKey: () => KEY, request: async (url, init) => {
-    assert.equal(await schema(), 104);
+    assert.equal(await schema(), 105);
     assert.equal((await query(citationIndex)).results.length, 1);
     const clock = t.mock.method(Date, 'now', () => Date.parse('2026-12-05T19:00:00Z'));
     try {
@@ -304,20 +304,20 @@ for (const throughSchema of [88, 94, 95, 96, 97]) test(`ledger ${throughSchema} 
   const output = [];
   t.mock.method(console, 'log', (...args) => output.push(args.join(' ')));
   await f.run();
-  assert.deepEqual(outcomes, [{ applied: 104 - throughSchema, schemaVersion: 104 }]);
+  assert.deepEqual(outcomes, [{ applied: 105 - throughSchema, schemaVersion: 105 }]);
   const after = await ledger();
   assert.deepEqual(after.slice(0, throughSchema), before);
   assert.deepEqual(after.slice(throughSchema).map(row => row.version),
-    Array.from({ length: 104 - throughSchema }, (_, i) => throughSchema + i + 1));
+    Array.from({ length: 105 - throughSchema }, (_, i) => throughSchema + i + 1));
   assert.equal(after[94].name, '0095_answer_selfcheck_newest');
   assert.equal(after[96].name, '0097_answer_selfcheck_citation_index');
-  assert.equal(after.at(-1).name, '0104_owner_saved_images');
+  assert.equal(after.at(-1).name, '0105_feed_replaces_import');
   assert.deepEqual(sleeps, resume ? [10_000] : []);
   assert.equal(overloads, resume ? 1 : 0);
   assert.equal(statements.filter(sql => sql === 'SELECT 1').length, throughSchema >= 95 ? 0 : resume ? 2 : 1);
   assert.equal(statements.filter(sql => /CREATE INDEX.*idx_documents_answer_selfcheck_newest/iu.test(sql)).length, throughSchema < 97 ? 1 : 0,
     'migration 97 must actually create the ordering index');
-  assert.deepEqual(await migrate(f.manifestPath), { applied: 0, schemaVersion: 104 });
+  assert.deepEqual(await migrate(f.manifestPath), { applied: 0, schemaVersion: 105 });
   assert.deepEqual(await ledger(), after);
   assert.deepEqual(await countCorpus(), corpus);
   assert.equal(f.state().enabled, true);

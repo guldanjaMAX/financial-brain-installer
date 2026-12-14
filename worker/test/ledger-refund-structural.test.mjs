@@ -277,8 +277,8 @@ test('unconfirmed expense membership cannot hide a possible category refund', as
 test('schema 62 adds expectations without a provider-type migration', t => {
   const f = setup(t);
   // Schema 65 retains document revisions and schemas 66 through 70 retain
-  // unreadable-bank replacement evidence; schemas 62 through 104 add no provider type.
-  const schemaVersion = 104;
+  // unreadable-bank replacement evidence; schemas 62 through 105 add no provider type.
+  const schemaVersion = 105;
   assert.equal(f.first('SELECT schema_version FROM install_state').schema_version, schemaVersion);
   const files = readdirSync(new URL('../../migrations/d1/', import.meta.url)).filter(f => f.endsWith('.sql'));
   assert.equal(Math.max(...files.map(f => Number(f.slice(0, 4)))), schemaVersion);

@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { fixture, account, transaction, NOW } from './fixtures/money-fix/fixture.mjs';
 import { maintainAccountLink } from '../src/lib/fin-account-links.js';
 import worker from '../src/index.js';
+import './clean-money-feed-replaces.mjs';
 
 test('owner answer retains an observed source figure when same-account approval is missing', async t => {
   t.mock.method(Date, 'now', () => Date.parse(NOW));

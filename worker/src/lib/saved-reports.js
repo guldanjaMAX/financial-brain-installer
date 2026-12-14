@@ -114,7 +114,7 @@ async function moneyLine(env, line, recipe, window, now) {
     sources: [{ kind: 'money', account_slug: s.account_slug, ending: a.mask || 'unavailable', entity: a.entity_slug,
       from: s.measure === 'balance' ? window.asOf : window.from, through: window.asOf, measure: s.measure,
       ...(s.measure === 'balance' ? { observation_id: amounts[0].id } : { supporting_rows: amounts[0].supporting_rows }) }],
-    missing, notes: [safe(result.data_label || ''), ...(s.measure === 'balance' ? ['Dated balance observation; verify against the statement.']
+    missing, notes: [safe(result.data_label || ''), ...(result.feed_replacement_notes || []), ...(s.measure === 'balance' ? ['Dated balance observation; verify against the statement.']
       : [['net_receipts', 'posted_spending'].includes(s.measure)
         ? 'Signed receipts or separately posted spending from the money tools; repayments and unrecorded processor fees are separate. This does not establish profit.'
         : 'Gross posted bank movement, including own transfers and card or loan payments. This does not establish profit, income, loan principal or interest.'])].filter(Boolean), internal_percent: result.complete === true ? percent : 0 };

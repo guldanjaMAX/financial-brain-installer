@@ -1,3 +1,4 @@
+import { currentMoneyLinksSql, feedImportCtes } from './feed-replaces-import.js';
 import { linkedPostingMatchCtes } from './ledger-reader.js';
 import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { moneyMinorSql } from './money-format.js';
@@ -18,10 +19,6 @@ import { transferGroupMemo } from './transfer-group-label.js';
 // SQL readers. Nothing creates a stored view or changes owner truth.
 export const CLEAN_MONEY_VIEWS = Object.freeze(['txn', 'coverage', 'transfer_pairs']);
 
-// Must match accountLinkIdentity in fin-account-links.js. The parity fixture
-// constructs approvals through that function, including all nullable fields.
-const snapshot = a => `json_array(${['id', 'account_slug', 'entity_slug', 'mask', 'account_kind',
-  'institution', 'currency', 'balance_role', 'feed_mode', 'external_ref', 'source_feed'].map(k => `${a}.${k}`).join(',')})`;
 const validCoverage = `c.coverage_status='complete' AND c.basis_state='confirmed'
   AND c.covered_from IS NOT NULL AND c.covered_to IS NOT NULL
   AND date(c.covered_from,'+0 days')=c.covered_from AND date(c.covered_to,'+0 days')=c.covered_to
@@ -84,16 +81,7 @@ export function cleanMoneyCtes(window = null, frozenMembership = false, environm
     AND e.entity_slug=a.entity_slug AND e.superseded_by_id IS NULL
   WHERE a.superseded_by_id IS NULL AND ${scope('fin_accounts', 'a')}
 ), mq_links AS MATERIALIZED (
-  SELECT l.tenant_id,l.manual_account_slug,l.live_account_slug,json_array(v.tenant_id,'account',v.account_slug) AS account_identity
-  FROM fin_account_links l JOIN mq_base_accounts m ON m.tenant_id=l.tenant_id AND m.account_slug=l.manual_account_slug
-  JOIN mq_base_accounts v ON v.tenant_id=l.tenant_id AND v.account_slug=l.live_account_slug
-  JOIN fin_entities e ON e.tenant_id=m.tenant_id AND e.entity_slug=m.entity_slug AND e.superseded_by_id IS NULL
-  WHERE l.unlinked_at IS NULL AND m.feed_mode='manual' AND v.feed_mode='live'
-    AND m.superseded_by_id IS NULL AND v.superseded_by_id IS NULL
-    AND m.basis_state='confirmed' AND v.basis_state='confirmed'
-    AND e.relationship='owned' AND e.basis_state='confirmed'
-    AND m.currency=v.currency AND m.entity_slug=v.entity_slug AND m.balance_role=v.balance_role
-    AND l.identity_json=json_array(${snapshot('m')},${snapshot('v')})
+  ${currentMoneyLinksSql}
 ), mq_accounts AS MATERIALIZED (
   SELECT a.*,COALESCE(l.account_identity,a.base_identity) AS account_identity,
     CASE WHEN l.account_identity IS NOT NULL THEN 'owner_link'
@@ -151,22 +139,25 @@ export function cleanMoneyCtes(window = null, frozenMembership = false, environm
   FROM mq_posted
   WHERE posted_on IS NOT NULL AND amount_minor IS NOT NULL AND direction IS NOT NULL AND currency IS NOT NULL
   WINDOW duplicates AS (PARTITION BY tenant_id,posted_on,amount_minor,direction,currency)
-), ${linkedPostingMatchCtes('mq_posted')}, mq_decisions AS MATERIALIZED (
+), ${linkedPostingMatchCtes('mq_posted')}, ${feedImportCtes('mq_links','mq_posted',environment)}, mq_decisions AS MATERIALIZED (
   SELECT t.*,own.first_posted AS effective_from,own.last_posted AS effective_to,own.verified AS coverage_verified,
-    (SELECT json_object('source_duplicate',EXISTS(SELECT 1 FROM mq_source_matches p
+    coalesce(f.decided AND f.twin,0) AS owner_replaced,
+    (SELECT json_object('source_duplicate',(f.decided IS NOT 1) AND EXISTS(SELECT 1 FROM mq_source_matches p
       WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1))
     ) AS precedence
   FROM mq_posted t JOIN mq_ranges own ON own.tenant_id=t.tenant_id AND own.account_slug=t.account_slug
+  LEFT JOIN mq_feed_imports f ON f.id=t.id
 ), mq_row_status AS MATERIALIZED (
   -- Keep the dollars behind every lifecycle/coverage refusal. A smaller clean
   -- total is not evidence that those posted rows had no financial impact.
-  SELECT t.*,CASE WHEN json_extract(t.precedence,'$.source_duplicate')=1 THEN 'duplicate_feed'
+  SELECT t.*,CASE WHEN t.owner_replaced THEN 'owner_replaced_by_feed'
+    WHEN json_extract(t.precedence,'$.source_duplicate')=1 THEN 'duplicate_feed'
     WHEN t.opened_on IS NOT NULL AND t.posted_on<t.opened_on THEN 'before_opened'
     WHEN t.closed_on IS NOT NULL AND t.posted_on>t.closed_on THEN 'after_closed'
     WHEN t.account_status='closed' AND t.closed_on IS NULL THEN 'closed_without_date'
     WHEN t.feed_mode='live' AND t.posted_on NOT BETWEEN t.effective_from AND t.effective_to THEN 'outside_confirmed_coverage'
     END AS reason,
-    CASE WHEN json_extract(t.precedence,'$.source_duplicate')=0
+    CASE WHEN NOT t.owner_replaced AND json_extract(t.precedence,'$.source_duplicate')=0
     THEN 1 ELSE 0 END AS kept
   FROM mq_decisions t
   WHERE t.amount_minor IS NOT NULL AND t.direction IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on
@@ -242,10 +233,10 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
   FROM mq_pending GROUP BY tenant_id,account_slug
 ), mq_coverage_excluded AS MATERIALIZED (
   SELECT t.tenant_id,t.account_slug,
-    count(CASE WHEN t.reason='duplicate_feed' AND ${within('t')} THEN 1 END) AS duplicate_rows_removed,
-    count(CASE WHEN t.reason<>'duplicate_feed' THEN 1 END) AS excluded_rows,
-    sum(CASE WHEN t.reason<>'duplicate_feed' AND t.direction='inflow' THEN t.amount_minor END) AS excluded_inflow_minor,
-    sum(CASE WHEN t.reason<>'duplicate_feed' AND t.direction='outflow' THEN t.amount_minor END) AS excluded_outflow_minor
+    count(CASE WHEN t.reason IN ('duplicate_feed','owner_replaced_by_feed') AND ${within('t')} THEN 1 END) AS duplicate_rows_removed,
+    count(CASE WHEN t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') THEN 1 END) AS excluded_rows,
+    sum(CASE WHEN t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') AND t.direction='inflow' THEN t.amount_minor END) AS excluded_inflow_minor,
+    sum(CASE WHEN t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') AND t.direction='outflow' THEN t.amount_minor END) AS excluded_outflow_minor
   FROM mq_row_status t WHERE t.reason IS NOT NULL AND NOT t.kept GROUP BY t.tenant_id,t.account_slug
 ), mq_tagged AS MATERIALIZED (
   SELECT t.*,
@@ -372,6 +363,10 @@ const snapshotSelections = (environment, plaidEvidence) => [snapshotRows('rows',
       AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
       AND ${moneyLedgerScopeSql('fin_transactions', 'p', environment)})`,
     ['tenant_id','account_slug','account','pending_on','posted_on','amount_minor','direction','currency','side','entity','account_identity']),
+  snapshotRows('feed_imports',`(SELECT tenant_id,manual_account_slug,live_account_slug,mask,label,currency,posted_on,
+    first_day,last_day,decided,twin,count(*) AS n,CAST(sum(amount_minor) AS TEXT) AS minor FROM mq_feed_imports
+    GROUP BY tenant_id,live_account_slug,posted_on,currency,twin ORDER BY tenant_id,live_account_slug,posted_on,currency,twin)`,
+    ['tenant_id','manual_account_slug','live_account_slug','mask','label','currency','posted_on','first_day','last_day','decided','twin','n','minor']),
   snapshotRows('pending','mq_pending',['id','tenant_id','account_slug','posted_on','amount_minor','direction','currency']),
   `SELECT 'quality' AS snapshot_kind,json_object('tenant_id',tenant_id,'account_slug',account_slug,'posted_on',posted_on,'currency',currency,'direction',direction,'amount_minor',sum(amount_minor),'unreadable_rows',count(*)) AS value,NULL AS value2 FROM mq_posted WHERE amount_minor IS NULL OR direction IS NULL OR date(posted_on,'+0 days') IS NOT posted_on OR posted_on IS NULL GROUP BY tenant_id,account_slug,posted_on,currency,direction`,
   `SELECT CASE WHEN kept THEN 'conflicts' ELSE 'excluded' END AS snapshot_kind,json_object('tenant_id',tenant_id,'account_slug',account_slug,'posted_on',posted_on,'currency',currency,'direction',direction,'reason',reason,'row_count',count(*),'amount_minor',sum(amount_minor)) AS value,NULL AS value2 FROM mq_row_status WHERE reason IS NOT NULL GROUP BY tenant_id,account_slug,posted_on,currency,direction,reason,kept`,
@@ -394,8 +389,8 @@ export const CLEAN_MONEY_SNAPSHOT_SQL = cleanMoneySnapshotSql();
 
 // The preset names individual copies already suppressed by feed precedence.
 export const CLEAN_MONEY_DUPLICATE_ROWS_SQL = snapshotRows('duplicate_rows',
-  "mq_row_status WHERE kept=0 AND reason='duplicate_feed' AND direction='outflow'",
-  ['id','tenant_id','txn_uid','account_slug','posted_on','amount_minor','direction','currency','payee','description','category','category_basis_state','account']);
+  "mq_row_status WHERE kept=0 AND reason IN ('duplicate_feed','owner_replaced_by_feed') AND direction='outflow'",
+  ['id','tenant_id','txn_uid','account_slug','posted_on','amount_minor','direction','currency','payee','description','category','category_basis_state','account','reason']);
 
 export class MoneySnapshotLimitError extends Error {
   constructor() { super('Money snapshot exceeds the bounded input.'); this.code='MONEY_QUERY_SCAN_LIMIT'; }

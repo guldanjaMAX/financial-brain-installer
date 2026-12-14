@@ -275,7 +275,7 @@ export function moneyQueryConfidence({ snapshot, decisions = [], raw = false, tr
       if (!allAccounts.length) add('No posted transaction rows or account inventory were available.','The expected accounts and dated rows for the requested period.');
     }
     for(const a of allAccounts)for(const e of a.lifecycle_conflicts || []){percent=Math.min(percent,60);add(`${name(a)}: ${dollars(e.inflow_minor,e.currency)} inflow and ${dollars(e.outflow_minor,e.currency)} outflow remain counted despite ${e.reason} from ${e.first_row} through ${e.last_row}.`,`${name(a)}: corrected account dates or statements resolving the counted conflict.`);}
-    for (const a of allAccounts) for (const e of a.excluded.filter(e=>e.reason!=='duplicate_feed')) {
+    for (const a of allAccounts) for (const e of a.excluded.filter(e=>!['duplicate_feed','owner_replaced_by_feed'].includes(e.reason))) {
       percent=Math.min(percent,60);
       add(`${name(a)}: ${dollars(e.inflow_minor,e.currency)} inflow and ${dollars(e.outflow_minor,e.currency)} outflow excluded (${e.reason}) from ${e.first_row} through ${e.last_row}.`,`${name(a)}: account lifecycle or coverage evidence resolving the excluded rows for ${span}.`);
     }

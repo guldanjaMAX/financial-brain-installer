@@ -745,7 +745,7 @@ export function supportSourceForCommand(command = "") {
   if (command === "ocr-preflight" || command === "provenance-assess" ||
       command === "ingest-file-preview") return "local";
   if (command === "update-preview" || command === "ingest-file-apply") return "brain-data-plane";
-  if (["financial-picture", "machine-continuity", "ledger", "content"].includes(command)) return "brain-data-plane";
+  if (["financial-picture", "machine-continuity", "ledger", "money", "content"].includes(command)) return "brain-data-plane";
   if (command === "ingest") {
     const index = process.argv.indexOf("--from");
     const remote = index >= 0 ? process.argv[index + 1] : null;
@@ -41119,6 +41119,27 @@ export async function cmdContent(argv, options = {}) {
     fetchImpl: options.fetchImpl ?? fetch, write: options.write ?? console.log });
 }
 
+export async function cmdMoney(argv, options = {}) {
+  assertNotInRepair('cmdMoney');
+  const [action, manifestPath, ...flags] = argv;
+  const yes = flags.includes('--yes'), undo = flags.includes('--undo');
+  const offset = flags.indexOf('--account'), selector = flags[offset+1];
+  if (action !== 'feed-replaces' || !manifestPath || manifestPath.startsWith('-') ||
+      flags.length !== 3 || offset < 0 || yes === undo || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(selector ?? ''))
+    throw Error(renderCliCommands('Use brain money feed-replaces <manifest> --account <link> --yes|--undo.'));
+  const { requestMaintenance } = await import('./operations/ledger-rekey.mjs');
+  const { m } = (options.loadManifest ?? loadManifest)(manifestPath);
+  const receipt = await requestMaintenance({action,account:selector,undo}, {manifest:m,
+    credential:()=>(options.resolveAdminKey ?? resolveAdminKey)(manifestPath),fetchImpl:options.fetchImpl ?? fetch});
+  if (receipt?.action !== action || receipt.account !== selector ||
+      (undo ? [receipt.from,receipt.through,receipt.decided_at,receipt.decided_by].some(v=>v!==null)
+        : ![receipt.from,receipt.through].every(v=>typeof v==='string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) ||
+          receipt.from>receipt.through || !Number.isFinite(Date.parse(receipt.decided_at)) || receipt.decided_by!=='owner'))
+    throw Error('The saved account choice could not be verified.');
+  (options.write ?? console.log)(JSON.stringify(receipt));
+  return receipt;
+}
+
 export async function cmdLedger(argv, options = {}) {
   if (argv[0] === "guide") {
     const { moneyGuideFor } = await import("./worker/src/lib/money-query-contract.js");
@@ -41261,6 +41282,7 @@ const commands = {
     boundaryCommand: cliBoundaryCommand,
   }),
   import: cmdImport,
+  money: () => cmdMoney(process.argv.slice(3)),
   ledger: () => cmdLedger(process.argv.slice(3)),
   content: () => cmdContent(process.argv.slice(3)),
   "custom-api": cmdCustomApi,
@@ -41343,6 +41365,7 @@ const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
   "setup",
   "update-private-offer",
   "content",
+  "money",
   "ledger",
   "quickbooks-desktop-data",
   "google-connection",
@@ -41376,7 +41399,7 @@ const WRANGLER_SESSION_EXEMPT_WITH_SAVED_DOMAIN = new Set(["health", "mcp-config
 
 const REPAIR_GUARDED_COMMANDS = new Set([
   "forget", "rollback", "secrets", "connect", "disconnect", "grant", "grants",
-  "zone", "invite", "devices", "token", "bank", "bank-provider", "ledger",
+  "zone", "invite", "devices", "token", "bank", "bank-provider", "money", "ledger",
   "quickbooks", "quickbooks-run", "custom-api", "clean", "recover-passkey", "cloud-refresh", "chat-summaries",
 ]);
 
@@ -41466,6 +41489,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain ask        <manifest>            ask a private question in this terminal
     brain content refresh-dates <manifest> --preview [--limit N] [--cursor C]
     brain content refresh-dates <manifest> --apply --approve <hash> [--cursor C] [--queue-budget N]
+    brain money feed-replaces <manifest> --account <link> --yes|--undo
     brain ledger guide [basics|evidence|examples|reference]  read the money guide without a connection
     brain ledger rekey <manifest> --account <account> --preview
     brain ledger link-accounts <manifest> --manual <account> --live <account> --preview

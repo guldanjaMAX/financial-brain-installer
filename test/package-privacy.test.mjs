@@ -1105,6 +1105,7 @@ const expected = [
   "migrations/d1/0102_conversation_summaries.sql",
   "migrations/d1/0103_conversation_summaries_on_request.sql",
   "migrations/d1/0104_owner_saved_images.sql",
+  "migrations/d1/0105_feed_replaces_import.sql",
   "worker/src/lib/saved-report-contract.js",
   "worker/src/lib/saved-reports.js",
   "operations/technician-setup.mjs",
@@ -1290,6 +1291,7 @@ const expected = [
   // inference, mutation, or instance defaults.
   "worker/src/lib/financial-picture.js",
   "worker/src/lib/fin-account-links.js",
+  "worker/src/lib/feed-replaces-import.js",
   "worker/src/lib/fin-account-kinds.js",
   "worker/src/lib/fin-d1.js",
   "worker/src/lib/ledger-question.js",

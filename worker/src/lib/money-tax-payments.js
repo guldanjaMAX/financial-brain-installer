@@ -41,7 +41,7 @@ export function taxPaymentRows(snapshot, decisions, { from, to }, possibleTaxYea
       item.tax_type = null;
     } else if (type) item.confirmed_category = row.category;
 
-    if (!decision) excluded.push({ ...item, exclusion_reason: 'duplicate', exclusion_basis: 'duplicate_feed' });
+    if (!decision) excluded.push({ ...item, exclusion_reason: 'duplicate', exclusion_basis: row.reason ?? 'duplicate_feed' });
     else if (decision.money_kind === 'likely_duplicate') excluded.push({ ...item, exclusion_reason: 'duplicate', exclusion_basis: decision.estimate_reason });
     else if (decision.money_kind === 'own_transfer' && (!decision.estimated || decision.kind_proof === 'pair'))
       excluded.push({ ...item, exclusion_reason: 'own_transfer' });

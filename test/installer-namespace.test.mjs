@@ -9,7 +9,7 @@ const root = process.env.BRAIN_JOIN_PRODUCT_ROOT
   ? pathToFileURL(resolve(process.env.BRAIN_JOIN_PRODUCT_ROOT) + '/') : new URL('../', import.meta.url);
 const {cmdMigrate} = await import(new URL('brain.mjs',root));
 const stamp = '2026-01-01T00:00:00.000Z';
-const productSchema = 104;
+const productSchema = 105;
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(),'installer-namespace-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));

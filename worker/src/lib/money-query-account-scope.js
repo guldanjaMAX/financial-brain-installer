@@ -1,15 +1,15 @@
 // Evidence-only scope, never an amount or confidence certificate. Recognize
 // literal conjunctions including account IN lists without guessing the account
 // population from result rows (an empty requested account still needs coverage).
-export function moneyQueryAccountSlugs({tokens}, coverage, requested) {
+export function moneyQueryScopedAccounts({tokens}, coverage, requested) {
   const words=tokens.filter(t=>t.kind==='word').map(t=>t.v);
   if(tokens[0]?.v!=='select' || words.filter(w=>w==='select').length!==1 ||
       words.filter(w=>w==='from').length!==1 ||
-      words.some(w=>['join','union','except','intersect','or','not'].includes(w)))return requested;
+      words.some(w=>['join','union','except','intersect','or','not'].includes(w)))return null;
   const from=tokens.findIndex(t=>t.kind==='word' && t.v==='from');
-  if(!['txn','coverage'].includes(tokens[from+1]?.v))return requested;
+  if(!['txn','coverage'].includes(tokens[from+1]?.v))return null;
   const start=tokens.findIndex((t,i)=>i>from && t.kind==='word' && t.v==='where');
-  if(start<0)return requested;
+  if(start<0)return null;
   const predicates=[];let atom=[],depth=0,between=false;
   for(const token of tokens.slice(start+1)) {
     if(!depth && token.kind==='word' && ['group','order','limit','having','window'].includes(token.v))break;
@@ -39,7 +39,7 @@ export function moneyQueryAccountSlugs({tokens}, coverage, requested) {
     }
     if(values)filters.push([field.v,values.map(t=>t.raw.slice(1,-1).replaceAll("''", "'"))]);
   }
-  if(!filters.length)return requested;
+  if(!filters.length)return null;
   return coverage.filter(c=>(!requested || requested.includes(c.account_slug)) &&
-    filters.every(([field,values])=>values.includes(c[field]))).map(c=>c.account_slug);
+    filters.every(([field,values])=>values.includes(c[field])));
 }
