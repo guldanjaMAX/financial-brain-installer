@@ -14,7 +14,7 @@ import { moneyQueryQuality } from './money-query-quality.js';
 import { PROCESSOR_SWEEP_LOOKBACK_DAYS } from './clean-money-transfers.js';
 import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor, boundMoneyQueryReply, MONEY_QUERY_OFFSET_MAX, moneyQueryPage, MONEY_MCP_PAGE_HEADER, MONEY_QUERY_PAGE_ROWS, MONEY_QUERY_DEFAULT_ROWS } from './money-query-contract.js';
 import { feedReplacementNotes } from './feed-replaces-import.js';
-import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, cleanMoneySnapshotSql, CLEAN_MONEY_DUPLICATE_ROWS_SQL, EMPTY_MONEY_MEMBERSHIP_CTE, classifiedMoneyCtes, moneyMembershipDecisions, MoneySnapshotLimitError } from './clean-money.js';
+import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, cleanMoneySnapshotSql, stagedMoneySnapshot, CLEAN_MONEY_DUPLICATE_ROWS_SQL, EMPTY_MONEY_MEMBERSHIP_CTE, classifiedMoneyCtes, moneyMembershipDecisions, MoneySnapshotLimitError } from './clean-money.js';
 import { missingPlaidTransferEvidence, readWithOptionalPlaidTransferEvidence } from './transfer-group-label.js';
 import { taxPaymentRows, taxPaymentPage } from './money-tax-payments.js';
 import { moneySummaryReply, prepareMoneySummary, unavailableMoneySummary } from './money-query-summary.js';
@@ -489,10 +489,10 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
       }
     }
   };
-  const readCount = async sql => {
-    const rows = await read(sql);
+  const readCount = async (sql, withVersion = false) => {
+    const rows = await read(withVersion ? `SELECT n,sqlite_version() AS version FROM (${sql})` : sql);
     if (rows.length !== 1 || !Number.isSafeInteger(rows[0]?.n) || rows[0].n < 0) throw error('MONEY_QUERY_UNAVAILABLE');
-    return rows[0].n;
+    return withVersion ? rows[0] : rows[0].n;
   };
   try {
     if (body?.preset === 'year_coverage') return await withOwnerCorrections(env,
@@ -580,7 +580,7 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
       return rows;
     };
     let ctes = '';
-    let snapshot, decisions, baseSnapshotSql;
+    let snapshot, decisions, baseSnapshotSql, staged;
     const binds = [];
     let budgetGuard = '';
     const knownCounts = {};
@@ -623,20 +623,43 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
     }
     if (usesClean) {
       for(;;) {
-        const pairProbe=pairingWorkProbe(input.ctes),pairCount=await readCount(pairProbe);
+        // Get the engine version on the existing preflight. Older D1 runtimes
+        // can keep the single statement without an extra bind round trip.
+        const pairProbe=pairingWorkProbe(input.ctes);
+        const {n:pairCount, version} = await readCount(pairProbe, true);
+        const [major,minor] = String(version).split('.').map(Number);
+        const stageSnapshot = major > 3 || major === 3 && minor >= 54;
         const pairLimit=Math.min(maxLoopWork,20000);
         if(pairCount>pairLimit)throw error('MONEY_QUERY_TOO_HEAVY','pairing',pairCount,pairLimit);
         const pairGuard=`SELECT CASE WHEN n>${pairLimit} THEN json_extract('!', '$') ELSE 1 END AS ok FROM (${pairProbe})`;
         const omitted=partial?` UNION ALL SELECT 'missing',json_object('currency',currency,'direction',direction,'n',count(*),'minor',SUM(amount_minor),'first',MIN(posted_on),'last',MAX(posted_on)),NULL
           FROM (${input.base}) WHERE pending=0 ${window?`AND posted_on BETWEEN '${(readPeriod||scored||{from:window.from}).from}' AND '${(readPeriod||scored||{to:window.through}).to}'`:''} AND id NOT IN (SELECT id FROM (${input.base} ORDER BY id LIMIT ${limit})) GROUP BY currency,direction`:'';
         const minorUnitSnapshot = simpleFinMinorUnitSnapshotSql(environment);
-        const extraSnapshot = taxYear ? `SELECT * FROM (${minorUnitSnapshot} UNION ALL ${CLEAN_MONEY_DUPLICATE_ROWS_SQL})` : minorUnitSnapshot;
-        snapshot=snapshotOf(await readWithOptionalPlaidTransferEvidence(plaidEvidence => {
-          baseSnapshotSql=`WITH ${input.ctes},${EMPTY_MONEY_MEMBERSHIP_CTE},${cleanMoneyCtes(window, false, environment, started)},mq_read_guard AS MATERIALIZED (${budgetGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
-SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${cleanMoneySnapshotSql(environment, plaidEvidence)}${omitted} UNION ALL ${extraSnapshot}) AS mq_snapshot WHERE mq_read_guard.ok AND mq_pair_guard.ok`;
+        const records = await readWithOptionalPlaidTransferEvidence(plaidEvidence => {
+          staged = stageSnapshot ? stagedMoneySnapshot(window, environment, started, plaidEvidence, taxYear, maxBinds) : null;
+          const extra = taxYear && !staged ? `SELECT * FROM (${minorUnitSnapshot} UNION ALL ${CLEAN_MONEY_DUPLICATE_ROWS_SQL})` : minorUnitSnapshot;
+          // mq_read_guard already checks the same scan limit in this statement.
+          // Avoid expanding a second copy of the scan per input reference.
+          const source = staged && !partial ? `fin_transactions AS MATERIALIZED (${input.base} LIMIT ${limit + 1})` : input.ctes;
+          baseSnapshotSql=`WITH ${source},${EMPTY_MONEY_MEMBERSHIP_CTE},${staged?.ctes ?? cleanMoneyCtes(window, false, environment, started)},mq_read_guard AS MATERIALIZED (${budgetGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
+SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${staged?.sql ?? cleanMoneySnapshotSql(environment, plaidEvidence)}${omitted} UNION ALL ${extra}) AS mq_snapshot WHERE mq_read_guard.ok AND mq_pair_guard.ok`;
           return read(baseSnapshotSql);
-        }));snapshot.partial=partial;snapshot.readFrom=window?.scanFrom ?? null;
-        decisions=moneyMembershipDecisions(snapshot);
+        });
+        try {
+          snapshot=snapshotOf(staged ? await staged.finish(records, read) : records);
+          snapshot.partial=partial;snapshot.readFrom=window?.scanFrom ?? null;
+          decisions=moneyMembershipDecisions(snapshot);
+          binds.length=0;
+          if (!taxYear) ctes=classifiedMoneyCtes(snapshot,binds,window,decisions,{maxBinds,period:readPeriod,accountSlugs,coveragePeriod:scored?.from?scored:null,asOf:asOf.date});
+        } catch(e) {
+          if(!e.snapshotTooLarge)throw e;
+          if(!window && inferredWindow)window=parseMoneyWindow({from:inferredWindow.from,through:inferredWindow.to});
+          else {if(limit===1)throw e;partial=true;limit=Math.max(1,Math.min(limit-1,Math.floor(limit*maxBinds/e.snapshotTooLarge*0.8)));}
+          input=transactionInput(checked,limit,window,false,{clean:true,partial,environment});
+          budgetGuard=partial?'SELECT 1 AS ok':`SELECT CASE WHEN n>${limit} THEN json_extract('!', '$') ELSE 1 END AS ok FROM (${input.probe})`;
+          if(window)budgetGuard=`SELECT CASE WHEN n>200000 THEN json_extract('{}', 'mq_history_limit') ELSE ok END AS ok FROM (${historyProbe}) CROSS JOIN (${budgetGuard})`;
+          continue;
+        }
         if (taxYear) {
           const period = { from: window.from, to: window.through };
           const posted = taxPaymentRows(snapshot, decisions, period);
@@ -656,17 +679,6 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${c
             as_of, window: { from: period.from, through: period.to }, evidence, confidence, confidence_text: confidenceText(confidence), ms: now() - started,
             note: `${partial ? 'The transaction snapshot is incomplete. ' : ''}${truncated ? 'This list is partial. Increase max_rows for a larger list, up to 1,000 rows. ' : ''}Subtotals cover the listed posting-year rows only. ${taxJanuary ? 'The following January was searched for tax-payment candidates with memos naming the selected year. Receipts are needed to establish the applied tax period. ' : ''}Transaction tagging is unavailable in this version.`,
           }));
-        }
-        binds.length=0;
-        try { ctes=classifiedMoneyCtes(snapshot,binds,window,decisions,{maxBinds,period:readPeriod,accountSlugs,coveragePeriod:scored?.from?scored:null,asOf:asOf.date}); }
-        catch(e) {
-          if(!e.snapshotTooLarge)throw e;
-          if(!window && inferredWindow)window=parseMoneyWindow({from:inferredWindow.from,through:inferredWindow.to});
-          else {if(limit===1)throw e;partial=true;limit=Math.max(1,Math.min(limit-1,Math.floor(limit*maxBinds/e.snapshotTooLarge*0.8)));}
-          input=transactionInput(checked,limit,window,false,{clean:true,partial,environment});
-          budgetGuard=partial?'SELECT 1 AS ok':`SELECT CASE WHEN n>${limit} THEN json_extract('!', '$') ELSE 1 END AS ok FROM (${input.probe})`;
-          if(window)budgetGuard=`SELECT CASE WHEN n>200000 THEN json_extract('{}', 'mq_history_limit') ELSE ok END AS ok FROM (${historyProbe}) CROSS JOIN (${budgetGuard})`;
-          continue;
         }
         knownCounts.txn=snapshot.rows.length;knownCounts.coverage=snapshot.coverage.length;knownCounts.transfer_pairs=snapshot.pairs.length;
         break;
@@ -957,7 +969,8 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       };
       if (snapshot && scope) {
         if (!confidenceScope && scope.currenciesSeparated && !rows.every(row => typeof row.currency === 'string' && /^[A-Z]{3}$/.test(row.currency))) scope.currenciesSeparated = false;
-        const evidence = snapshotOf(await read([baseSnapshotSql, moneyConfidenceSnapshotSql(checked.replacementTables,checked.occurrenceTables,environment,started)]));
+        const records = await read([baseSnapshotSql, moneyConfidenceSnapshotSql(checked.replacementTables,checked.occurrenceTables,environment,started)]);
+        const evidence = snapshotOf(staged ? await staged.finish(records, read) : records);
         // Unmapped discoveries can matter to an entity/whole-book question,
         // but cannot enlarge an explicit set of asked account identities.
         const discovery = accountSlugs || ['account_slug','account_identity','account'].some(k=>scope.filters?.[k])
