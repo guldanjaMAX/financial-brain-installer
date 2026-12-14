@@ -1558,7 +1558,7 @@ password or security codes. This connection reads your accounts and transactions
 <button id="check-arrival" class="secondary" type="button" hidden>Check again</button>
 <details class="panel card" id="account-step" aria-labelledby="accounts-heading" hidden>
   <summary id="accounts-heading">STEP 2 of 3 · Whose accounts are these?</summary>
-  <p class="note">Your bank may return personal and business accounts together. Choose the person, household, or business that owns each account. Transactions stay waiting until every account has a choice.</p>
+  <p class="note" id="owner-instruction">Your bank may return personal and business accounts together. Choose the person, household, or business that owns each account. Transactions stay waiting until every account has a choice.</p>
   <p class="note">Each account belongs to one choice. If you use one account for both personal and business spending, those transactions are not automatically split between them.</p>
   <details id="entity-details"${addOwnerOpen}>
     <summary>Add a person, household, or business</summary>
@@ -1580,6 +1580,7 @@ password or security codes. This connection reads your accounts and transactions
 <section class="panel card" id="sync-step" aria-labelledby="sync-heading" hidden>
   <h2 id="sync-heading">STEP 3 of 3 · Loading your transactions</h2>
   <p id="sync-status" role="status" aria-live="polite"></p>
+  <p class="note" id="return-to-setup" hidden>You can go back to Setup.</p>
   <button id="another" class="secondary" type="button" hidden>Connect another bank</button>
 </section>
 <section class="panel card" id="saved-connections" aria-labelledby="connections-heading" hidden>
@@ -2332,6 +2333,7 @@ let repairRequested = repairParams.get("mode") === "reauthorise";
 let repairSyncAt;
 let repairSignInFinished = false;
 let repairFinished = false;
+const needsAccountOwner = accounts => accounts.some(account => account.assignment?.state !== "assigned");
 function renderBankSteps() {
   const accounts = stepAccounts;
   const connected = !addingBank && !(repairRequested && !repairSignInFinished && !repairFinished) && (stepConnections.length > 0 || (accounts && accounts.length > 0));
@@ -2340,8 +2342,8 @@ function renderBankSteps() {
   const hasAccounts = !addingBank && accounts && accounts.length > 0;
   // A successful connection is not proof of an account owner or a completed
   // download. Require both readbacks before collapsing the later steps.
-  const ownersDone = connected && hasAccounts && accounts.every((account) => account.assignment?.state === "assigned") &&
-    stepConnections.length > 0 && stepConnections.every((bank) => Number(bank.accounts_needing_owner) === 0);
+  const ownersDone = connected && hasAccounts && !needsAccountOwner(accounts) &&
+    stepConnections.length > 0 && stepConnections.every((bank) => bank.accounts_needing_owner === 0);
   const outcomes = stepConnections.map((bank) => bankRowOutcome(bank, Date.now()));
   const current = ownersDone && (!repairRequested || repairFinished) && outcomes.every((outcome) => outcome.kind === "current");
   el("connect-heading").textContent = connected ? "✓ STEP 1 of 3 · Bank connected" : "STEP 1 of 3 · Connect your bank";
@@ -2352,6 +2354,7 @@ function renderBankSteps() {
   stepOwnersDone = Boolean(ownersDone);
   el("accounts-heading").textContent = ownersDone ? "✓ STEP 2 of 3 · Every account has an owner" : "STEP 2 of 3 · Whose accounts are these?";
   el("accounts-heading").className = ownersDone ? "ok" : "";
+  el("owner-instruction").hidden = Boolean(ownersDone);
   if (hasAccounts && location.hash === "#accounts") el("account-step").open = true;
   el("arrival-status").hidden = !connected || Boolean(hasAccounts);
   const problem = outcomes.find((outcome) => outcome.kind === "problem");
@@ -2370,7 +2373,8 @@ function renderBankSteps() {
   el("sync-heading").textContent = current ? "STEP 3 of 3 · Done ✓" : "STEP 3 of 3 · Loading your transactions";
   el("sync-heading").className = current ? "ok" : "";
   el("sync-status").textContent = current ? "Transactions are in." : problem ? problem.line :
-    "○ Working on it · Loading your transactions. ⏱ The last 30 days usually come first; older history keeps loading in the background. You can close this page. We check for up to 30 minutes; then use Check again.";
+    "○ Working on it · Loading your transactions. ⏱ The last 30 days usually come first; older history keeps loading in the background. We check for up to 30 minutes; then use Check again.";
+  el("return-to-setup").hidden = !ownersDone || Boolean(problem) || (repairRequested && !repairFinished);
   el("sync-status").className = problem && !current ? "err" : "note";
   el("another").hidden = !current;
 }
@@ -2423,7 +2427,7 @@ async function loadConnections() {
       if (connection.health?.cloud_sync_line) row.append(make("p", connection.health.cloud_sync_line, "note"));
       if (connection.refresh_status_line) {
         row.append(make("p", connection.refresh_status_line, "note"));
-        const ownership = make("button", connection.refresh_owner === "cloud" ? "Use my computer for bank refresh" : "Refresh banks in my cloud");
+        const ownership = make("button", connection.refresh_owner === "cloud" ? "Switch bank refresh to my computer" : "Switch bank refresh to my cloud");
         ownership.type = "button";
         ownership.addEventListener("click", async () => {
           ownership.disabled = true;
@@ -2451,12 +2455,13 @@ async function loadConnections() {
     }
     const progress = await get("/api/bank-feed/accounts");
     if (!Array.isArray(progress.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
+    const ownershipChanged = needsAccountOwner(stepAccounts || []) !== needsAccountOwner(progress.accounts);
     stepAccounts = progress.accounts;
     const now = Date.now();
     updateAccountArrival(stepAccounts.length === 0 && stepConnections.some((bank) => bankMayBeAwaitingAccounts(bank, now)));
-    // Only reload the existing owner UI when the account inventory changes.
+    // Refresh the choices when assignment finishes, even if the count stays the same.
     // Status polling must not reset an owner's unsaved per-account choices.
-    if (el("accounts").querySelectorAll("article").length !== stepAccounts.length) await loadAccounts({ quiet: true });
+    if (ownershipChanged || el("accounts").querySelectorAll("article").length !== stepAccounts.length) await loadAccounts({ quiet: true });
     renderBankSteps();
   } catch (error) {
     stepAccounts = null;
@@ -2542,7 +2547,7 @@ async function start(existing) {
             done.item_ref === params.get("item_ref")) repairSignInFinished = true;
         say(requestedMode === "reauthorise"
           ? "Your bank sign-in is repaired. We’re checking for updates. Your saved history stays in place."
-          : "Connected. We’re finding your accounts now. Choose who owns each one before its transactions are added.");
+          : "Bank sign-in complete.");
         progressStartedAt = Date.now();
         updateAccountArrival(false);
         loadConnections();

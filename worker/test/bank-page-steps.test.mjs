@@ -386,11 +386,38 @@ test("normal first connect still reaches an explicit owner pick and verified Don
     return { item_ref: "fixture-bank", exchanged: true };
   } });
   await completeLink(p, "connect");
+  const visibleCopy = () => p.root.querySelectorAll("p").filter(visible).map(node => node.textContent).join("\n");
+  const returnLines = () => visibleCopy().match(/go back to Setup/gi) || [];
+  assert.match(visibleCopy(), /Choose the person, household, or business that owns each account/);
+  assert.equal(returnLines().length, 0);
   await chooseAccountOwner(p);
+  p.nodes.get("account-step").open = true;
+  assert.match(p.nodes.get("accounts-heading").textContent, /Every account has an owner/);
+  assert.doesNotMatch(visibleCopy(), /Choose who owns each one|Choose the person, household, or business that owns each account/);
+  assert.equal(returnLines().length, 1);
   assert.equal(visible(p.nodes.get("sync-step")), true);
   assert.ok(!p.nodes.get("sync-heading").textContent.includes("Done ✓"));
   p.state.connections = [currentBank()]; await p.reload();
   assert.equal(visible(p.nodes.get("another")), true);
+  assert.equal(returnLines().length, 1);
+  p.state.connections = [bank({ status: "reauth_required" })]; await p.reload();
+  assert.equal(returnLines().length, 0, "a bank problem still needs attention here");
+});
+
+test("an ownership readback updates the open accounts panel even when its count stays the same", async () => {
+  const p = await run({ accounts: [account()], connections: [bank({ accounts_needing_owner: 1 })],
+    entities: [ownedEntity], hash: "#accounts" });
+  p.state.accounts = [account(true)];
+  p.state.connections = [bank()];
+  await p.reload();
+  assert.equal(p.nodes.get("account-step").open, true);
+  assert.match(p.nodes.get("accounts-heading").textContent, /Every account has an owner/);
+  assert.doesNotMatch(p.nodes.get("account-status").textContent, /needs an owner/);
+  assert.equal(visible(p.nodes.get("owner-instruction")), false);
+  assert.equal(visible(p.nodes.get("return-to-setup")), true);
+  p.state.connections = [bank({ accounts_needing_owner: null })];
+  await p.reload();
+  assert.equal(visible(p.nodes.get("return-to-setup")), false);
 });
 
 test("normal repair of assigned accounts still requires a fresh sync for Done (green control)", async () => {
