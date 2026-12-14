@@ -26,7 +26,7 @@ test('bank keys remain visible until saved and a correlated native browser openi
  assert.doesNotMatch(f.render(s,flow.solo),/Bank connected/);
 });
 test('new finish keeps the conditional thirty-minute explanation and all five answer fields',()=>{
- const html=f.render(finish(),flow.solo);assert.match(html,/30 minutes/);assert.match(html,/background/);
+ const html=f.render(finish(),flow.solo);assert.match(html,/up to 10 minutes/);assert.match(html,/background/);
  const source=fs.readFileSync(path.join(root,'ui/setup-forms.js'),'utf8');
  for(const field of ['figurePeriod','coverage','gaps','estimates','sourceCheck'])assert.ok(source.includes('proof.'+field));
  assert.doesNotMatch(html,/\b(?:high|medium|low) confidence\b|\d+%/i);

@@ -58,11 +58,11 @@ async function fixture(options = {}) {
       driver.emit(preview); driver.showCard(preview);
       return { action: 'matched', value: true };
     } };
-  const assertSameBrain = () => { calls.assertions++; if (options.changed && now >= 610_000) throw Error('INSTALLER_RECORD_CHANGED'); };
+  const assertSameBrain = () => { calls.assertions++; if (options.changed && now >= 580_000) throw Error('INSTALLER_RECORD_CHANGED'); };
   const health = async () => {
     calls.health++;
-    if (options.offline && now >= 610_000) throw Error('FIXTURE_OFFLINE');
-    if (options.staleNote && now >= 610_000) {
+    if (options.offline && now >= 580_000) throw Error('FIXTURE_OFFLINE');
+    if (options.staleNote && now >= 580_000) {
       const file = path.join(directory, 'SETUP-NOTE-PROOF.json');
       const receipt = JSON.parse(fs.readFileSync(file));
       receipt.brainIdentity = '0'.repeat(64);
@@ -77,41 +77,30 @@ async function fixture(options = {}) {
       contains_customer_data: false, stored_identifiers: false, checked_via: 'deployed_authenticated_ingest' }) });
   const input = { selectedFolder: '', revision: 1, showPendingLinks: true };
   const answer = async () => { calls.answer++; return { cited: options.cited !== false }; };
+  const daily = async () => ({ state: 'absent' });
   const result = await product.runProductionInstallerJourney({ manifest, identity, hostname: 'brain.example.invalid', input,
-    session, health, answer, assertSameBrain, connection: async () => ({ configured: true, ready: true }),
+    session, health, answer, assertSameBrain, daily, connection: async () => ({ configured: true, ready: true }),
     google: async () => ({ status: 'pending' }), drain: async () => { calls.drain++; } });
   assert.equal(frames[0].checks, 'checking', 'reached the production pending finish');
   const before = calls.health;
   return { calls, frames, driver, before, get now() { return now; },
     check: extra => product.checkProductionInstallerFinish({ manifest, identity, hostname: 'brain.example.invalid',
-      input: { ...input, finishCheck: result.finishCheck }, session, health, answer, assertSameBrain,
+      input: { ...input, finishCheck: result.finishCheck }, session, health, answer, assertSameBrain, daily,
       clock: () => now, sleep: async ms => { now += ms; driver.setTime(now); }, cancelled: () => false, ...extra }),
     cleanup() { fs.rmSync(directory, { recursive: true, force: true }); } };
 }
 
-test('healthy first indexing beyond ten minutes reaches the actual bound five-part card', async () => {
-  const f = await fixture();
+for (const readyAt of [90_000, 590_000]) test('healthy first indexing reaches the bound five-part card at ' + readyAt, async () => {
+  const f = await fixture({ readyAt });
   try {
     await f.check();
-    assert.equal(f.now, 660_000, 'the real checker must reach readiness at eleven minutes');
-    assert.ok(f.calls.health - f.before >= 66, 'post-deadline health decision reached');
+    assert.equal(f.now, readyAt);
+    assert.equal(f.calls.health - f.before, readyAt / 10_000);
     assert.equal(f.calls.answer, 1); assert.equal(f.calls.review, 1);
     assert.equal(f.calls.drain, 1, 'follow-up did not restart loading');
     assert.equal(f.frames.at(-1).checks, 'done');
     assert.equal(f.driver.messages[0]?.pass, true, 'real driver only passes the visible card');
     assert.equal(f.frames[0].files, 'skipped', 'optional folder skip never skips the public note');
-  } finally { f.cleanup(); }
-});
-
-for (const readyAt of [1_320_000, 1_790_000]) test('healthy indexing reaches the card near the extended limit: ' + readyAt, async () => {
-  const f = await fixture({ readyAt });
-  try {
-    await f.check();
-    assert.equal(f.now, readyAt, 'late authenticated readiness was reached');
-    assert.ok(f.calls.health - f.before > 60);
-    assert.equal(f.calls.review, 1); assert.equal(f.calls.answer, 1);
-    assert.equal(f.frames.at(-1).checks, 'done');
-    assert.equal(f.driver.messages[0]?.pass, true, 'unchanged answer contract passes beyond the old driver window');
   } finally { f.cleanup(); }
 });
 
@@ -134,7 +123,7 @@ test('driver allows the final health request its full transport budget', () => {
 
 for (const options of [{ pending: false }, { note: false }, { note: false, pending: false }, { offline: true }, { staleNote: true }, { cited: false }]) {
   test('no false answer or hidden failure after reaching checker: ' + JSON.stringify(options), async () => {
-    const f = await fixture(options);
+    const f = await fixture({ ...options, readyAt: options.pending === false ? 610_000 : 590_000 });
     try {
       const result = await f.check();
       assert.ok(f.calls.health > f.before, 'authenticated checking decision reached');
@@ -142,7 +131,7 @@ for (const options of [{ pending: false }, { note: false }, { note: false, pendi
       assert.equal(f.frames.at(-1).checks, 'timeout');
       assert.equal(f.frames.at(-1).answerReceipt, null);
       assert.ok(result.pendingItems.includes('first-answer'));
-      assert.equal(f.now, options.offline || options.staleNote ? 610_000 : options.cited === false ? 660_000 : 600_000);
+      assert.equal(f.now, 600_000);
       assert.equal(f.calls.answer, options.cited === false ? 1 : 0, 'only a ready bound note can be asked');
       assert.equal(f.driver.messages[0]?.pass, false, 'pending never passes the real driver');
     } finally { f.cleanup(); }
@@ -153,35 +142,35 @@ test('a healthy but permanently queued load remains bounded and explicitly uncon
   const f = await fixture({ readyAt: 1_900_000 });
   try {
     await f.check();
-    assert.equal(f.now, 1_800_000);
-    assert.ok(f.calls.health - f.before > 60 && f.calls.health - f.before <= 180, 'extended polls really ran');
+    assert.equal(f.now, 600_000);
+    assert.equal(f.calls.health - f.before, 59, 'no new request at the deadline');
     assert.equal(f.frames.at(-1).checks, 'timeout');
     assert.equal(f.calls.answer, 0); assert.equal(f.calls.review, 0);
     assert.equal(f.driver.messages[0]?.pass, false);
   } finally { f.cleanup(); }
 });
 
-test('identity changes during the extended wait stop before any late proof', async () => {
+test('identity changes during the wait stop before any late proof', async () => {
   const f = await fixture({ changed: true });
   try {
     await assert.rejects(() => f.check(), /INSTALLER_RECORD_CHANGED/);
-    assert.equal(f.now, 610_000, 'extended identity decision reached');
+    assert.equal(f.now, 580_000);
     assert.equal(f.calls.review, 0); assert.equal(f.calls.answer, 0);
     assert.ok(f.frames.every(frame => frame.answerReceipt === null));
   } finally { f.cleanup(); }
 });
 
-test('closing during the extended wait releases promptly without another request', async () => {
+test('closing near the deadline releases promptly without another request', async () => {
   const f = await fixture();
   try {
-    await f.check({ cancelled: () => f.now >= 610_250 });
-    assert.equal(f.now, 610_250, 'cancellation slice reached beyond the original deadline');
-    assert.equal(f.calls.health - f.before, 61, 'no request after cancellation');
+    await f.check({ cancelled: () => f.now >= 580_250 });
+    assert.equal(f.now, 580_250);
+    assert.equal(f.calls.health - f.before, 58, 'no request after cancellation');
     assert.equal(f.calls.review, 0); assert.equal(f.frames.at(-1).checks, 'timeout');
   } finally { f.cleanup(); }
 });
 
-test('finish copy describes the longer bounded wait and background continuation', () => {
+test('finish copy describes the ten-minute wait and background continuation', () => {
   const state = forms.reduce(forms.reduce(forms.initial(), { type: 'boot', run, build: 'fixture', catalog: 'c'.repeat(64),
     catalogue: { promptKeys: ['setup.welcome'], disclosures: [], doctorStates: [], reasons: [] },
     allowedOperations: [{ operation: '2'.repeat(32), view: 'finish', provider: 'brain', mode: 'browser' }],
@@ -191,7 +180,7 @@ test('finish copy describes the longer bounded wait and background continuation'
     connection: 'verified', files: 'loading', answerReceipt: null, checks: 'checking', fileCount: null });
   assert.equal(forms.viewKey(state), 'finish', 'real reducer accepted pending finish');
   const html = forms.render(state, flow.solo);
-  assert.match(html, /30 minutes/); assert.match(html, /background/);
+  assert.match(html, /up to 10 minutes/); assert.match(html, /background/);
   assert.doesNotMatch(html, /First answer checked|\b(?:high|medium|low) confidence\b|\d+%/i);
 });
 

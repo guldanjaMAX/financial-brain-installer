@@ -118,13 +118,14 @@ using System.Threading.Tasks;
 public sealed class BankSaveNativeProbe {
     string root="unused",bankScreenOperation="fixture-operation";
     Uri finishAddress=new Uri("https://brain.example.invalid/");
-    bool bankSaving,IsDisposed=false,recovering=false;
+    bool finishChecksActive=true,bankSaving,IsDisposed=false,recovering=false;
     CancellationTokenSource closed=new CancellationTokenSource();
-    Task engineCycle=Task.FromResult(true);
+    Task engineCycle=new TaskCompletionSource<bool>().Task;
     int results;
     bool CanUseFinishedAddress(string operation){return operation==bankScreenOperation&&!bankSaving;}
     void Send(object value){if(value.GetType().GetProperty("outcome")!=null)results++;}
-    void RequestFinishCheckStop(){}
+    void EndBankEntry(){bankScreenOperation=null;}
+    void RequestFinishCheckStop(){throw new Exception("BANK_CANCELLED_FIRST_ANSWER_CHECK");}
     void OpenFinishedBank(string operation){throw new Exception("NO_BROWSER_ALLOWED");}
     void BeginInvoke(Action action){action();}
     static class Clipboard {internal static bool ContainsText(){return false;}internal static string GetText(){throw new Exception("NO_CLIPBOARD");}internal static void Clear(){throw new Exception("NO_CLIPBOARD");}}

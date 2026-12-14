@@ -87,7 +87,7 @@ async function fixture(options = {}) {
   const health = async () => {
     calls.health++;
     if (options.offline && now > 0) throw Error('FIXTURE_OFFLINE');
-    return { reachable: true, projectionReady: now >= (options.readyAt ?? 20_000),
+    return { reachable: true, projectionReady: (!options.failIndex || calls.drain > options.failIndex) && now >= (options.readyAt ?? 20_000),
       firstFilesStored: !!folder && now >= (options.readyAt ?? 20_000) };
   };
   const answer = async () => { calls.answer++; options.onAnswer?.(); return { cited: options.cited !== false }; };
@@ -95,22 +95,76 @@ async function fixture(options = {}) {
   if (options.note !== false) await product.recordInstallerPublicNote({ manifest, identity, assertSameBrain,
     smoke: async () => ({ document_status: 'created', source_status: 'ready', vector_remaining: null,
       contains_customer_data: false, stored_identifiers: false, checked_via: 'deployed_authenticated_ingest' }) });
+  const drain = async () => {
+    if (++calls.drain <= (options.failIndex || 0)) throw Error('fixture index timeout');
+  };
   const result = await product.runProductionInstallerJourney({ manifest, identity, hostname: pendingFinish.hostname, input, session,
     health, answer, assertSameBrain, daily,
     connection: async () => { calls.connection++; return { configured: !options.deferred, ready: !options.deferred }; },
     google: async () => { calls.google++; return { status: 'pending' }; },
-    ingest: async () => { calls.ingest++; return { created: 2, updated: 0, unchanged: 0, skipped: 0, docs_refused: 0,
+    ingest: async () => { if (++calls.ingest <= (options.failRead || 0)) throw Error('fixture read timeout');
+      return { created: 2, updated: 0, unchanged: 0, skipped: 0, docs_refused: 0,
       installerFilesRemaining: options.remaining ? 4 : 0 }; },
-    drain: async () => { calls.drain++; },
+    drain, retrySleep: async () => {},
   });
   assert.equal(frames.length, 1, 'initial Finish was published before follow-up checking');
   const before = { ...calls };
   return { product, directory, manifest, result, calls, frames, before, input, get state() { return state; }, get now() { return now; },
     args: { manifest, identity, hostname: pendingFinish.hostname, input: { ...input, finishCheck: result.finishCheck }, session,
-       health, answer, assertSameBrain, daily, clock: () => now,
+       health, answer, assertSameBrain, daily, drain, clock: () => now,
       sleep: async ms => { now += ms; options.onSleep?.(now); } },
     cleanup() { fs.rmSync(directory, { recursive: true }); } };
 }
+
+for (const failures of [1, 3]) test('a failed search load is retried after Finish, ' + failures + ' failures', async () => {
+  const f = await fixture({ folder: true, failRead: 1, failIndex: failures });
+  try {
+    assert.equal(f.before.drain, 1, 'the first search attempt ran before Finish');
+    assert.equal(f.frames[0].checks, 'checking');
+    assert.doesNotMatch(forms.render(f.state, flow.solo), /reopen setup/i);
+    await f.product.checkProductionInstallerFinish(f.args);
+    assert.equal(f.calls.source, 1);
+    assert.equal(f.calls.ingest, 2, 'the approved read recovered');
+    assert.equal(f.calls.drain, failures === 1 ? 2 : 3);
+    const timings = fs.readFileSync(path.join(f.directory, 'SETUP-TIMINGS.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(timings.filter(row => row.step === 'first-index' && row.status === 'running').length, f.calls.drain);
+    assert.equal(f.frames.at(-1).checks, failures === 1 ? 'done' : 'timeout');
+    assert.equal(f.calls.review, failures === 1 ? 1 : 0);
+    const html = forms.render(f.state, flow.solo);
+    assert.doesNotMatch(html, /reopen setup/i);
+    if (failures === 1) assert.match(html, /First answer checked, with sources/);
+    else {
+      assert.equal(f.now, 600_000);
+      assert.match(html, /could not confirm.*searchable/i);
+      assert.match(html, /Get help/);
+    }
+  } finally { f.cleanup(); }
+});
+
+test('bank entry keeps its window while search recovers and releases the answer review on return', async () => {
+  const f = await fixture({ folder: true, failIndex: 1 });
+  const previous = process.env.BRAIN_SETUP_SESSION;
+  const marker = path.join(f.directory, 'finish-bank-entry.txt');
+  try {
+    process.env.BRAIN_SETUP_SESSION = f.directory;
+    fs.writeFileSync(marker, f.result.finishCheck.operation);
+    await f.product.checkProductionInstallerFinish({ ...f.args, sleep: async ms => {
+      await f.args.sleep(ms);
+      if (f.now === 580_000) {
+        assert.equal(f.calls.drain, 2, 'search recovered in the background');
+        assert.equal(f.calls.answer, 0, 'bank entry still owns the window');
+        fs.unlinkSync(marker);
+      }
+    } });
+    assert.equal(f.now, 580_000);
+    assert.equal(f.calls.review, 1);
+    assert.equal(f.frames.at(-1).checks, 'done');
+  } finally {
+    if (previous === undefined) delete process.env.BRAIN_SETUP_SESSION;
+    else process.env.BRAIN_SETUP_SESSION = previous;
+    f.cleanup();
+  }
+});
 
 test('a late receipt refresh changes the real Finish screen and gives an honest deadline', () => {
   let state = forms.reduce(forms.reduce(forms.initial(), boot), pendingFinish);
@@ -352,7 +406,8 @@ test('the new visible copy inherits the 16px floor and phone wrapping without a 
   assert.match(css, /@media \(max-width: 36rem\)/);
   const state = forms.reduce(forms.reduce(forms.initial(), boot), { ...pendingFinish, checks: 'timeout', fileCount: null });
   const html = forms.render(state, flow.solo);
-  assert.match(html, /Automatic checks have stopped/);
+  assert.match(html, /could not confirm the first answer/i);
+  assert.doesNotMatch(html, /reopen setup/i);
   assert.doesNotMatch(html, /style=|<table|<pre|nowrap/);
   assert.deepEqual(require('./check-font-sizes.cjs').check().findings, []);
 });

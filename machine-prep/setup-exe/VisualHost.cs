@@ -696,7 +696,7 @@ public sealed class VisualHost : Form
                     break;
                 case "bank-keys-later":
                     ControlJson.Fields(message, "type", "operation");
-                    if (!bankSaving && Object.Equals(bankScreenOperation, message["operation"])) bankScreenOperation = null;
+                    if (!bankSaving && Object.Equals(bankScreenOperation, message["operation"])) EndBankEntry();
                     break;
                 case "bank-keys-save":
                     await SaveBankKeys(message);
@@ -920,10 +920,21 @@ public sealed class VisualHost : Form
         if (!CanUseFinishedAddress(operation) || bankSaving) return;
         try {
             var config = SetupBankKeys.ReadConfiguration(finishAddress.IdnHost);
+            // Allow background loading while the owner types. The answer review
+            // can use the window again after the bank form releases it.
+            File.WriteAllText(Path.Combine(root, "finish-bank-entry.txt"), operation, new UTF8Encoding(false));
             bankScreenOperation = operation;
             Send(new { type = "bank-keys-ready", operation, environment = config["environment"],
                 environmentLocked = config["environmentLocked"], registered = config["registered"] });
         } catch { Send(new { type = "bank-keys-result", operation, outcome = "unavailable" }); }
+    }
+
+    private void EndBankEntry()
+    {
+        bankScreenOperation = null;
+        try { File.Delete(Path.Combine(root, "finish-bank-entry.txt")); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private async Task SaveBankKeys(Dictionary<string, object> message)
@@ -947,8 +958,7 @@ public sealed class VisualHost : Form
             catch (System.Runtime.InteropServices.ExternalException) { }
             bankSaving = true; ownsSave = true;
             Send(new { type = "bank-keys-progress", operation, stage = "configuring" });
-            RequestFinishCheckStop();
-            if (engineCycle != null) await engineCycle;
+            if (!finishChecksActive && engineCycle != null) await engineCycle;
             if (IsDisposed || recovering || closed.IsCancellationRequested) return;
             string idValue = clientId, secretValue = secret;
             clientId = secret = null;
@@ -963,10 +973,10 @@ public sealed class VisualHost : Form
             Send(new { type = "bank-keys-result", operation, outcome, daily=receipt.Daily });
             bankSaving = false;
             if (outcome == "saved") {
-                bankScreenOperation = null;
                 // Let the green saved receipt render before browser handoff.
                 await Task.Delay(350);
                 if (!IsDisposed && !closed.IsCancellationRequested) OpenFinishedBank(operation);
+                EndBankEntry();
             }
         } finally { clientId = secret = null; message["clientId"] = message["secret"] = null; if (ownsSave) bankSaving = false; }
     }

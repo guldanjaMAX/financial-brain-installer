@@ -33517,11 +33517,11 @@ function productionNumberedProofs(current, options = {}) {
     ingest: options.ingest ?? ((manifest, folder, limit) => cmdIngest(manifest, {
       installerFirstFiles: true, flags: { path: folder, source: 'documents', limit },
     })),
-    drain: manifest => cmdDrain(manifest, {
+    drain: (manifest, remainingMs = 150_000) => cmdDrain(manifest, {
       // The first Worker cron may still be propagating. Use its leased drain now.
       ...options.drainOptions,
       loadManifest: path => ({ m: numberedManifest(path, current).m }),
-      maxDurationMs: 150_000,
+      maxDurationMs: Math.min(150_000, Math.floor(remainingMs)),
       http: options.drainOptions?.http ?? request,
       resolveAdminKey: path => (options.drainOptions?.resolveAdminKey ?? resolveAdminKey)(path, { ignoreEnvironment: true }),
     }),

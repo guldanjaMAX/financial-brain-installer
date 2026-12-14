@@ -150,9 +150,13 @@
     const visible = [...finished.slice(-Math.max(1, 4 - shown.length)), ...shown].slice(-4);
     return '<ul class="work-tasks creation-timings" aria-label="Measured setup steps">' + visible.map(step => {
       const entries = rows.filter(row => row.step === step);
-      const running = entries.some(row => row.status === 'running'), failed = entries.some(row => row.status === 'failed');
+      const loading = step === 'first-files-load' || step === 'first-index';
+      const latest = entries[entries.length - 1];
+      const running = entries.some(row => row.status === 'running');
+      const failed = loading ? latest.status === 'failed' : entries.some(row => row.status === 'failed');
       const elapsed = entries.reduce((sum, row) => sum + (row.elapsedMs ?? 0), 0);
-      const text = failed && step === 'first-files-load' ? "Setup couldn't confirm the first read. Reopen Setup to check again." :
+      const text = failed && loading ? entries.length < 3 ? 'Setup will try again in the background.' :
+        'Setup could not finish this step. Choose Get help.' :
         running ? 'in progress' : `${failed ? 'stopped after' : 'done in'} ${duration(elapsed)}`;
       return `<li class="work-task${running ? ' now' : ''}"><span class="work-dot" aria-hidden="true">${running ? '' : failed ? '!' : '✓'}</span>` +
         `<span>${escape(timingLabels[step])} — ${text}</span></li>`;
@@ -1506,6 +1510,11 @@
       `<div><span class="sr-only">${prefix}</span>${escape(title)}` +
       (detail ? `<p class="detail">${escape(detail)}</p>` : '') + action + '</div></li>';
   }
+  function finishCheckNote(checks) {
+    if (checks === 'checking') return text('Setup checks the first answer about every 10 seconds for up to 10 minutes. Your files can keep loading in the background.', 'detail');
+    if (checks === 'timeout') return text('Your setup is saved and you can close Setup.', 'detail');
+    return '';
+  }
   function finishContent(state) {
     const proof = state.proof, busy = !!(state.openRequested || state.reconnect || state.bankRequested);
     const help = button('Review with Get help', 'help-panel', 'quiet', 'button', !state.boot);
@@ -1527,6 +1536,8 @@
       checked.find(item => item.sourceId === 'folder')?.queryVisible;
     const model = state.modelState === 'deferred' ? 'built-in' :
       state.modelState === 'verified' ? 'paid-requested' : state.approvedChoices?.answerModel;
+    const fileProblem = !fileChecked && proof.files === 'unconfirmed' ? 'Setup could not confirm the first read.' :
+      proof.files === 'loading' && proof.checks === 'timeout' ? 'Setup could not confirm that the first files are searchable.' : '';
     const fileLine = fileChecked ? (tick(fileCount) ? `First files loaded: ${fileCount}` : 'First files loaded') : `First files: ${pendingLine}`;
     const rows = [
       finishItem('brain', true, 'Brain created and reachable'),
@@ -1535,7 +1546,7 @@
       finishItem('google', google, google ? 'Gmail, Calendar and Drive connected' : 'Google connection not confirmed by Setup',
         google ? counts : '', pendingConnections(state).includes('google') ?
           button('Connect Google', 'finish-connect-google', 'quiet', 'button', busy) : ''),
-      finishItem('files', fileChecked, fileLine, '', !fileChecked && live.expired ? help : ''),
+      finishItem('files', fileChecked, fileLine, fileProblem, fileProblem || (!fileChecked && live.expired) ? help : ''),
       ...state.sourceStates.filter(item => item.selected).map(item => finishItem('source-' + item.sourceId,
         item.phase === 'checked', sources[item.sourceId], [
           { checked: 'Ready to ask about', loading: 'Loading on its own', partial: 'Partially loaded',
@@ -1555,8 +1566,8 @@
       finishItem('answer', answer, answer ? 'First answer checked, with sources' : 'First answer still needs checking',
         answer ? '' : proof.noteUnconfirmed ? 'Setup could not confirm that the public test note was saved.' :
           !claude ? 'The first answer check is waiting for Claude.' : proof.checks === 'timeout' ?
-          'Setup could not confirm the first answer. Automatic checks have stopped. Reopen Setup to check again.' : 'The first answer check is still loading.',
-        proof.noteUnconfirmed ? help : '')
+          'Setup could not confirm the first answer against the public test note.' : 'The first answer check is still loading.',
+        !answer && (proof.noteUnconfirmed || (claude && proof.checks === 'timeout')) ? help : '')
     ].join('');
     const examples = '<h3>Try one</h3><div class="finish-questions">' + finishQuestions.map((question, index) =>
       `<div class="finish-question"><span>${escape(question)}</span>` +
@@ -1578,9 +1589,7 @@
       '<section class="finish-panel" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">Set up and tested</h2>' +
       '<ul class="finish-checklist">' + rows + '</ul>' +
       button('Connect QuickBooks', 'finish-quickbooks', 'quiet', 'button', busy) +
-      (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') : '') +
-      (proof.checks === 'timeout' ? text(proof.noteUnconfirmed ? 'Automatic checks have stopped. Your setup is saved and you can close Setup.' :
-        'Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '') +
+      finishCheckNote(proof.checks) +
       (model ? text(`Answers: ${modelLabels[model]}` + (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '') +
       (google ? text('Your selected Google email, calendar and files are loading in the background.', 'detail') : '') + '</section>' +
       '<div class="finish-guidance"><section class="finish-panel" aria-labelledby="finish-how-title">' +
@@ -1816,8 +1825,7 @@
         proof.connection !== 'verified' ? 'The first answer check is waiting for Claude.' :
         ended ? 'Setup could not confirm the first answer. Open your Brain to check it.' : 'The first answer check is still loading.',
       ...(proof.connection === 'verified' ? ['The Claude connection was checked.'] : []),
-    ]) + (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') :
-      ended ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '');
+    ]) + finishCheckNote(proof.checks);
   }
 
   function promptBody(state, screen) {

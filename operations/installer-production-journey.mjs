@@ -10,6 +10,8 @@ const id = () => randomBytes(16).toString('hex');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const loadLimit = '3';
+const loadingRetries = 2;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const noteValid = note => ['created', 'updated', 'unchanged'].includes(note?.document_status) &&
   note.source_status === 'ready' && [null, 0].includes(note.vector_remaining) &&
   note.contains_customer_data === false && note.stored_identifiers === false &&
@@ -138,7 +140,7 @@ export async function recordInstallerPublicNote({ manifest, identity, smoke, ass
   finally { if (diagnosticsEnabled) recordNoteOutcome(manifest, status, check, http, failure); }
 }
 
-async function readFirstFiles({ manifest, identity, input, session, ingest, assertSameBrain }) {
+async function readFirstFiles({ manifest, identity, input, session, ingest, assertSameBrain, retrySleep }) {
   if (!input.selectedFolder) return { state: 'skipped' };
   const saved = JSON.parse(readFileSync(join(dirname(manifest), 'CREATE-STARTED.json'), 'utf8'));
   if (saved.schema !== 2 || saved.identity?.manifestIdentity !== identity.manifestIdentity ||
@@ -166,10 +168,22 @@ async function readFirstFiles({ manifest, identity, input, session, ingest, asse
     saveReceipt(manifest, identity, 'FOLDER', { scopeDigest });
   }
   let result;
-  try { result = await setupTimingStep('first-files-load', null,
-    () => ingest(manifest, input.selectedFolder, loadLimit),
-    value => value.created + value.updated + value.unchanged); }
-  catch { return { state: 'unconfirmed', approved: true }; }
+  for (let attempt = 0; attempt <= loadingRetries; attempt++) {
+    if (attempt) {
+      await retrySleep(attempt * 2_000);
+      assertSameBrain();
+      if (!readReceipt(manifest, identity, 'FOLDER', value => value?.scopeDigest === scopeDigest)) {
+        throw new Error('INSTALLER_FOLDER_CHANGED');
+      }
+    }
+    try {
+      result = await setupTimingStep('first-files-load', null, () => ingest(manifest, input.selectedFolder, loadLimit),
+        value => value.created + value.updated + value.unchanged);
+      break;
+    } catch {
+      if (attempt === loadingRetries) return { state: 'unconfirmed', approved: true };
+    }
+  }
   assertSameBrain();
   const fields = ['created', 'updated', 'unchanged', 'skipped', 'docs_refused', 'installerFilesRemaining'];
   if (!fields.every(field => count(result?.[field]))) return { state: 'unconfirmed', approved: true };
@@ -199,7 +213,7 @@ function presentSetupUpdate({ setupUpdate, brain, dailyState, connectionState, s
 }
 
 async function runProductionInstallerJourneyTimed({ manifest, identity, hostname, input, session, health, connection, google,
-  ingest, drain, answer, daily, assertSameBrain, setupUpdate }) {
+  ingest, drain, answer, daily, assertSameBrain, setupUpdate, retrySleep = wait }) {
   const { manifestIdentity } = identity;
   const unavailable = { status: 'pending', manifestIdentity, reason: 'brain-unreachable' };
   let brain = await setupTimingStep('readiness', 1, () => health(manifest));
@@ -207,14 +221,15 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
   assertSameBrain();
   if (setupUpdate && brain.version !== setupUpdate.version) throw new Error('APPROVED_RELEASE_READBACK');
   setupUpdate?.assertRuntime();
-  const folder = await readFirstFiles({ manifest, identity, input, session, ingest, assertSameBrain });
+  const folder = await readFirstFiles({ manifest, identity, input, session, ingest, assertSameBrain, retrySleep });
   const note = readReceipt(manifest, identity, 'NOTE', noteValid);
   const loadedFiles = folder.proof?.accepted > 0;
   const filesPending = loadedFiles && (folder.loaded || !brain.projectionReady || !brain.firstFilesStored);
   const notePending = note?.proof.vector_remaining === null && !brain.projectionReady;
+  let indexStopped = false;
   if (filesPending || notePending) {
     try { await setupTimingStep('first-index', null, () => drain(manifest), result => result?.confirmed_this_run); }
-    catch { /* Authenticated health below determines whether projection is ready. */ }
+    catch { indexStopped = true; }
     assertSameBrain();
   }
   if (filesPending || notePending || (input.selectedFolder && folder.state !== 'skipped')) {
@@ -258,15 +273,16 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
     ...(dailyState.state !== 'absent' ? { daily: dailyState } : {}) });
   return { ...finishResult({ ...finish, google: googleState }, manifestIdentity, remainingFiles),
     daily: dailyState,
-    ...(checking ? { finishCheck: { ...finish, fileScope: folder.proof?.scopeDigest ?? null } } : {}) };
+    ...(checking ? { finishCheck: { ...finish, fileScope: folder.proof?.scopeDigest ?? null,
+      ...(indexStopped && !brain.projectionReady ? { retryIndex: true } : {}) } } : {}) };
 }
 
 // The kit starts its already-approved remaining-files worker before entering this
-// separate lease. Only existing receipts, health and the cited-answer proof are
-// checked here. Never repeat source approval, ingest, drain or a deferred sign-in.
-export async function checkProductionInstallerFinish({ manifest, identity, hostname, input, session, health, answer,
-  daily, assertSameBrain, setupUpdate, connection, clock = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+// separate lease. Only a stopped drain with a bound source receipt can be retried.
+export async function checkProductionInstallerFinish({ manifest, identity, hostname, input, session, health, answer, drain,
+  daily, assertSameBrain, setupUpdate, connection, clock = () => performance.now(), sleep = wait,
   cancelled }) {
+  const deadline = clock() + 600_000;
   const saved = input.finishCheck;
   if (!saved || !/^[a-f0-9]{32}$/.test(saved.operation) ||
       !['skipped', 'empty', 'indexed', 'loading', 'partial', 'unconfirmed'].includes(saved.files) ||
@@ -276,10 +292,12 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
       !(saved.fileScope === null || digest(saved.fileScope)) ||
       (saved.google !== undefined && !['verified', 'pending'].includes(saved.google)) ||
       (saved.claudeAction !== undefined && (saved.connection !== 'loading' || !['sign-in', 'connect'].includes(saved.claudeAction))) ||
-      Object.keys(saved).some(key => !['operation','files','connection','answerReceipt','fileScope','google','claudeAction'].includes(key))) {
+      (saved.retryIndex !== undefined && saved.retryIndex !== true) ||
+      Object.keys(saved).some(key => !['operation','files','connection','answerReceipt','fileScope','google','claudeAction','retryIndex'].includes(key))) {
     throw new Error('INSTALLER_FINISH_INVALID');
   }
-  const { fileScope, ...finish } = saved;
+  const { fileScope, retryIndex, ...finish } = saved;
+  let retriesLeft = retryIndex ? loadingRetries : 0;
   // Explicitly opt in for one diagnostic run. Never authorize Finish from these
   // payload-free, best-effort breadcrumbs or expose the cancellation operation.
   const diagnosticsEnabled = process.env.BRAIN_SETUP_FINISH_DIAGNOSTICS === '1';
@@ -302,14 +320,16 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
   };
   const observedBoolean = value => typeof value === 'boolean' ? value : null;
   observe({});
-  const stopped = cancelled ?? (() => {
+  const signalled = name => {
     if (!process.env.BRAIN_SETUP_SESSION) return false;
     try {
-      const file = join(process.env.BRAIN_SETUP_SESSION, 'finish-checks-stop.txt');
+      const file = join(process.env.BRAIN_SETUP_SESSION, name);
       const stat = lstatSync(file);
       return stat.isFile() && stat.size === 32 && readFileSync(file, 'utf8') === finish.operation;
     } catch { return false; }
-  });
+  };
+  const stopped = cancelled ?? (() => signalled('finish-checks-stop.txt'));
+  const bankEntryOpen = () => signalled('finish-bank-entry.txt');
   const knownFiles = fileScope && readReceipt(manifest, identity, 'FILES', proof => proof?.scopeDigest === fileScope && filesValid(proof));
   let fileCount = finish.files === 'indexed' && knownFiles?.proof.accepted > 0 ? knownFiles.proof.accepted : null;
   let remainingFiles = knownFiles?.proof.remaining > 0;
@@ -330,15 +350,11 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
       ...(!note && !finish.answerReceipt ? { noteUnconfirmed: true } : {}),
       ...(dailyState.state !== 'absent' ? { daily: dailyState } : {}) });
   };
-  const ordinaryDeadline = clock() + 600_000;
-  const hardDeadline = ordinaryDeadline + 1_200_000;
-  let deadline = ordinaryDeadline;
-  // Only authenticated background work for a known receipt earns more time.
   // Small cancellation slices release optional actions and Close promptly.
-  for (let attempt = 0; attempt < 180 && clock() < deadline && !stopped(); attempt++) {
+  for (let attempt = 0; attempt < 60 && clock() < deadline && !stopped(); attempt++) {
     const next = Math.min(clock() + 10_000, deadline);
     while (clock() < next && !stopped()) await sleep(Math.min(250, next - clock()));
-    if (stopped() || clock() >= hardDeadline) break;
+    if (stopped() || clock() >= deadline) break;
     assertSameBrain();
     let brain = null;
     observe({ phase: 'health', healthCalls: diagnostic.healthCalls + 1 });
@@ -346,13 +362,21 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
     observe({ phase: 'receipt', healthReachable: observedBoolean(brain?.reachable),
       projectionReady: observedBoolean(brain?.projectionReady), firstFilesStored: observedBoolean(brain?.firstFilesStored) });
     assertSameBrain();
-    if (stopped() || clock() >= hardDeadline) break;
+    if (stopped() || clock() >= deadline) break;
     const files = fileScope && readReceipt(manifest, identity, 'FILES', proof => proof?.scopeDigest === fileScope && filesValid(proof));
     note = readReceipt(manifest, identity, 'NOTE', noteValid);
     observe({ noteValid: Boolean(note) });
     const knownSource = note || files?.proof.accepted > 0;
-    const projecting = knownSource && brain?.reachable === true && brain.projectionPending === true;
-    if (projecting) deadline = hardDeadline;
+    if (retriesLeft && knownSource && brain?.reachable === true && !brain.projectionReady) {
+      retriesLeft--;
+      setupUpdate?.assertRuntime();
+      try {
+        await withSetupTimings(dirname(manifest), () => setupTimingStep('first-index', null,
+          () => drain(manifest, deadline - clock()), result => result?.confirmed_this_run));
+        retriesLeft = 0;
+      } catch { /* The next health read determines whether more work is needed. */ }
+      continue;
+    }
     if (files) {
       const { accepted, complete, skipped, refused, remaining } = files.proof;
       remainingFiles = remaining > 0;
@@ -363,17 +387,16 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
       }
     }
     if (!finish.answerReceipt && finish.connection === 'verified' && brain?.reachable === true && note &&
-        (note.proof.vector_remaining === 0 || brain.projectionReady === true)) {
+        (note.proof.vector_remaining === 0 || brain.projectionReady === true) && !bankEntryOpen()) {
       observe({ answerCalls: diagnostic.answerCalls + 1 });
       finish.answerReceipt = await checkAnswer({ manifest, identity, input, session, note, answer, assertSameBrain, observe,
-        cancelled: () => stopped() || clock() >= hardDeadline });
+        cancelled: () => stopped() || bankEntryOpen() || clock() >= deadline });
     }
     if (stopped()) break;
     if (!needsFinishCheck(finish)) {
       publish(finish.answerReceipt ? 'done' : 'waiting');
       return finishResult(finish, identity.manifestIdentity, remainingFiles);
     }
-    if (clock() >= ordinaryDeadline && !projecting) break;
     publish('checking');
   }
   publish('timeout');
