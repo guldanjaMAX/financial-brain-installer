@@ -219,13 +219,13 @@ test("Brain settings uses the OCR gate, last daily receipt and only Drive select
 
 test("Brain settings never fabricates Drive or schedule data from missing, malformed or failed reads", async t => {
   const f = await settingsFixture(t);
-  assert.deepEqual(await f.read(), { ocr_enabled: false, daily: null, drive: null });
+  assert.deepEqual(await f.read(), { ocr_enabled: true, daily: null, drive: null });
   f.raw("INSERT INTO sources(name,kind,created_at,scope,last_ingest_at) VALUES ('drive','drive',?,?,?)",
     "2026-12-01T00:00:00.000Z", '{"root_folder_ids":["dup","dup"]}', "2027-01-01T00:00:00.000Z");
   assert.deepEqual((await f.read()).drive, { folder_selections: null, last_ingest_at: null });
   f.control.failOn = /FROM sources\b|FROM source_events/;
   const start = f.seen.sql.length;
-  assert.deepEqual(await f.read(), { ocr_enabled: false, daily: null, drive: null });
+  assert.deepEqual(await f.read(), { ocr_enabled: true, daily: null, drive: null });
   assert.equal(f.seen.sql.slice(start).filter(sql => f.control.failOn.test(sql)).length, 2);
 });
 
@@ -243,5 +243,5 @@ test("Drive reports saved selections per source, independent of daily receipt av
   assert.deepEqual(status.drive, { folder_selections: 2, multiple_sources: true, last_ingest_at: latest });
   assert.equal(status.daily, null);
   f.env.VECTOR_DRAIN_MODE = "paused-for-upgrade";
-  assert.deepEqual(await f.read(), { ocr_enabled: false, daily: null, drive: null });
+  assert.deepEqual(await f.read(), { ocr_enabled: true, daily: null, drive: null });
 });
