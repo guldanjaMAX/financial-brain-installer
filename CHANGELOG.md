@@ -4,7 +4,7 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
-## 0.4.49 (2026-12-11)
+## 0.4.52 (2026-12-11)
 
 - Run `brain update --dry-run` to check this computer's update readiness and see which step needs attention.
 
