@@ -5,7 +5,7 @@ const BASE='https://brain.invalid',PREFIX='/api/oauth/google';
 const epoch=Date.parse('2026-12-03T12:00:00Z');
 const plan={gmail:{mailbox:'fixture@example.invalid',history_id:'123',baseline_reviewed:true,writers_quiescent:true},
  drive:{scope:{root_folder_ids:['approved'],exclude_file_ids:['excluded']},writers_quiescent:true}};
-async function fixture(t){
+async function fixture(t,beforeConsent=()=>{}){
  t.mock.method(Date,'now',()=>epoch);
  const f=await createProductFixture({env:{CLOUD_GOOGLE_ENABLED:'1',GOOGLE_OAUTH_OBSERVABILITY_REVIEWED:'1',
  GOOGLE_CLIENT_ID:'fixture-client',GOOGLE_CLIENT_SECRET:'fixture-secret',GOOGLE_TOKEN_SEAL_KEY:Buffer.alloc(32,7).toString('base64'),
@@ -17,6 +17,7 @@ async function fixture(t){
  t.mock.method(globalThis,'fetch',async url=>{if(new URL(url).pathname.endsWith('/profile'))return Response.json({emailAddress:plan.gmail.mailbox,historyId:'456'});if(new URL(url).pathname==='/drive/v3/about')return Response.json({user:{permissionId:account}});provider++;return Response.json({access_token:'fixture-access',refresh_token:'fixture-refresh',
   token_type:'Bearer',scope:'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly',expires_in:3600});});
  const call=(path,{method='GET',headers=owner}={})=>f.worker.fetch(new Request(BASE+PREFIX+path,{method,headers}),f.env,{});
+ beforeConsent(f);
  const started=await call('/start',{method:'POST'});assert.equal(started.status,200,'consent start reached');
  const state=new URL((await started.json()).authorization_url).searchParams.get('state');
  await call('/callback?state='+state+'&code=fixture-code',{headers:{Cookie:started.headers.get('Set-Cookie').split(';')[0]}});
@@ -285,4 +286,68 @@ test('cloud Drive enrollment and two same-account reconnects ignore an existing 
  assert.equal(f.provider(),3,'both new grants exercised real consent publication');
  assert.equal(f.first("SELECT grant_generation FROM drive_source_accounts WHERE source='drive'").grant_generation,3);
  for(const receipt of receipts)assert.ok(f.rows('SELECT * FROM commit_receipts').some(r=>r.idempotency_key===receipt.idempotency_key && r.revision_key===receipt.revision_key));
+});
+
+const retainedAccount='00000000000000000001';
+async function localBeforeConsent(t,{status='error',scoped=false}={}) {
+ const f=await fixture(t,brain=>{
+  brain.raw("INSERT INTO sources(name,kind,status,created_at,sync_cursor,scope) VALUES('drive','drive',?,'2026-12-01','retained',?)",
+   status,scoped?JSON.stringify(plan.drive.scope):null);
+  brain.raw("INSERT INTO drive_source_accounts VALUES('drive',?,1)",retainedAccount);
+ });
+ assert.equal(f.first("SELECT grant_generation FROM google_cloud_connections").grant_generation,2);
+ const account=()=>f.first("SELECT grant_generation FROM drive_source_accounts WHERE source='drive'").grant_generation;
+ const local=()=>f.post('/api/admin/brain/drive-account',{source:'drive',account_id:retainedAccount,grant_generation:1},{'X-Admin-Key':f.env.ADMIN_KEY});
+ const history=(generation=1)=>f.post('/api/admin/brain/refresh-owner',{source:'drive',action:'history-start',
+  input:{accountId:retainedAccount,scope:plan.drive.scope,writersQuiescent:true,reconcileExisting:true,
+   localDrivePolicy:{account_id:retainedAccount,grant_generation:generation,policy_fingerprint:'a'.repeat(64),scope:plan.drive.scope}}},
+  {'X-Admin-Key':f.env.ADMIN_KEY});
+ return {...f,account,local,history};
+}
+for(const status of ['error','ready'])test('first consent admits retained NULL scope from the original '+status+' laptop proof',async t=>{
+ const f=await localBeforeConsent(t,{status});
+ const res=await f.history();assert.equal(res.status,200);
+ assert.equal((await res.json()).mode,'laptop');assert.equal(f.account(),2);
+ assert.equal(f.first("SELECT sync_cursor FROM sources WHERE name='drive'").sync_cursor,'retained');
+ assert.equal(f.first("SELECT count(*) n FROM refresh_history_loads").n,1);
+});
+test('a rejected NULL scope proof and disconnect leave the original laptop usable',async t=>{
+ const f=await localBeforeConsent(t);
+ const before=f.seen.sql.length;
+ assert.equal((await f.history(2)).ok,false);
+ assert.ok(f.seen.sql.slice(before).some(q=>q.includes('FROM drive_source_accounts')));
+ assert.equal(f.first("SELECT count(*) n FROM refresh_sources").n,0);
+ assert.equal((await f.call('/disconnect',{method:'POST'})).status,200);
+ assert.equal((await f.local()).status,200);assert.equal(f.account(),1);
+});
+test('an existing reviewed scope also defers account handoff until the guarded history start',async t=>{
+ const f=await localBeforeConsent(t,{scoped:true});
+ assert.equal((await f.local()).status,200);assert.equal(f.account(),1);
+ assert.equal((await f.history()).status,200);assert.equal(f.account(),2);
+});
+for(const race of ['generation','source','grant','abort'])test('retained Drive admission preserves the laptop on '+race+' conflict',async t=>{
+ const f=await localBeforeConsent(t);
+ const batch=f.env.DB.batch.bind(f.env.DB);let reached=0;
+ f.env.DB.batch=async statements=>{
+  if(statements.some(s=>s.sql.includes('INSERT INTO refresh_history_loads'))) {
+   reached++;
+   if(race==='generation')f.raw("UPDATE drive_source_accounts SET grant_generation=3 WHERE source='drive'");
+   if(race==='source')f.raw("UPDATE sources SET sync_cursor='moved' WHERE name='drive'");
+   if(race==='grant')f.raw('DELETE FROM google_cloud_connections');
+   if(race==='abort')f.sqlite.exec("CREATE TRIGGER abort_job BEFORE INSERT ON refresh_history_loads BEGIN SELECT RAISE(ABORT,'stop'); END");
+  }
+  return batch(statements);
+ };
+ assert.equal((await f.history()).ok,false);assert.equal(reached,1);
+ assert.equal(f.account(),race==='generation'?3:1);
+ assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,null);
+ assert.equal(f.first("SELECT count(*) n FROM refresh_sources").n,0);
+ assert.equal(f.first("SELECT count(*) n FROM refresh_history_loads").n,0);
+});
+test('a cloud grant cannot lower an already newer local generation',async t=>{
+ const f=await localBeforeConsent(t);
+ f.raw("UPDATE drive_source_accounts SET grant_generation=3 WHERE source='drive'");
+ const before=f.seen.sql.length;assert.equal((await f.history(3)).ok,false);
+ assert.ok(f.seen.sql.slice(before).some(q=>q.includes('FROM drive_source_accounts')));
+ assert.equal(f.account(),3);assert.equal(f.first("SELECT count(*) n FROM refresh_sources").n,0);
 });

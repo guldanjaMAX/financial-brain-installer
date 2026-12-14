@@ -3772,9 +3772,12 @@ a later provider outage. Recovery retains the opening checkpoint with the ledger
 `drive_source_accounts` retains a source's immutable Drive user permission ID and
 accepted grant generation independently of the sealed Google connection. Google
 consent verifies `about.user.permissionId` using the existing Drive read-only
-scope before publishing a grant. Same-user replacement advances the generation
-with source bindings in one guarded batch; source checkpoints and folder scopes
-stay intact. A failed batch retains the earlier grant and generation together.
+scope before publishing a grant. Same-user replacement advances managed bindings
+in the publication batch. An existing unmanaged standard Drive keeps its laptop
+generation until history admission. For a NULL scope, its original policy proof
+must match that account generation. Admission checks the unchanged source,
+account and cloud grant together and advances the account generation with the
+history job. Source checkpoints and folder selections stay intact. A failed batch retains the earlier grant and generation together.
 Legacy bindings upgrade only from the verified original grant, with exact scope
 and checkpoint guards. A different user or unverified original identity leaves
 that Drive unattached and produces a plain owner message.

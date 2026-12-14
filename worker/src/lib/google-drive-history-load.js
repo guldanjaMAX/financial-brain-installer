@@ -39,24 +39,29 @@ export async function startDriveHistory(env,{source,accountId,scope:input,writer
  }
  const saved=await env.DB.prepare("SELECT kind,status,sync_cursor,scope,stale_reason FROM sources WHERE name='drive'").first();
  const adopting=saved?.scope===null && reconcileExisting;
+ // Compare the original proof to the laptop record, then fence both that
+ // snapshot and the independently authenticated cloud generation at commit.
+ const account=saved && reconcileExisting ? await env.DB.prepare("SELECT account_id,grant_generation FROM drive_source_accounts WHERE source='drive'").first() : null;
+ if(account && (account.account_id!==accountId || !Number.isSafeInteger(account.grant_generation) ||
+ account.grant_generation<1 || account.grant_generation>current.grant_generation))throw driveHistoryError();
  if(adopting) {
- const proof=normalizeLocalDriveScope(localDrivePolicy),account=await env.DB.prepare("SELECT account_id,grant_generation FROM drive_source_accounts WHERE source='drive'").first();
- if(proof.account_id!==accountId || proof.grant_generation!==current.grant_generation || account?.account_id!==accountId ||
+ const proof=normalizeLocalDriveScope(localDrivePolicy);
+ if(proof.account_id!==accountId ||
  account?.grant_generation!==proof.grant_generation || !sameDriveScope(proof.scope,scope))throw driveHistoryError();
  }
  if(saved&&(saved.kind!=='drive'||!adopting&&!sameDriveScope(saved.scope,scope)||!reconcileExisting&&(saved.status!=='pending'||saved.sync_cursor!==null||saved.stale_reason!==null)))throw driveHistoryError();
  const guards=[guard(`NOT EXISTS(SELECT 1 FROM refresh_sources WHERE source='drive') AND (?1 OR NOT EXISTS(SELECT 1 FROM documents WHERE source='drive'))
- AND (NOT EXISTS(SELECT 1 FROM sources WHERE name='drive') OR EXISTS(SELECT 1 FROM sources WHERE name='drive' AND kind='drive' AND scope IS ?2 AND status IS ?3 AND sync_cursor IS ?4 AND stale_reason IS ?5))
+ AND ((?3 IS NULL AND NOT EXISTS(SELECT 1 FROM sources WHERE name='drive')) OR EXISTS(SELECT 1 FROM sources WHERE name='drive' AND kind='drive' AND scope IS ?2 AND status IS ?3 AND sync_cursor IS ?4 AND stale_reason IS ?5))
  AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND client_slug=?6 AND installed_at=?7)
  AND EXISTS(SELECT 1 FROM google_cloud_connections WHERE tenant_id='primary' AND state_hash=?8 AND token_sealed IS NOT NULL AND scopes=?9 AND client_id=?10 AND redirect_uri=?11
  AND drive_account_id=?12 AND grant_generation=?13)
- AND NOT EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND (account_id<>?12 OR grant_generation<>?13))
- AND (?14=0 OR EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND account_id=?12 AND grant_generation=?13))`,
- Number(reconcileExisting),saved?.scope??null,saved?.status??null,saved?.sync_cursor??null,saved?.stale_reason??null,current.client_slug,current.installed_at,current.state_hash,current.scopes,env.GOOGLE_CLIENT_ID,env.GOOGLE_OAUTH_REDIRECT_URI,accountId,current.grant_generation,Number(adopting)),
+ AND ((?14 IS NULL AND NOT EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive'))
+   OR EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND account_id=?12 AND grant_generation=COALESCE(?14,?13)))`,
+ Number(reconcileExisting),saved?.scope??null,saved?.status??null,saved?.sync_cursor??null,saved?.stale_reason??null,current.client_slug,current.installed_at,current.state_hash,current.scopes,env.GOOGLE_CLIENT_ID,env.GOOGLE_OAUTH_REDIRECT_URI,accountId,current.grant_generation,account?.grant_generation??null),
  prepare(`INSERT INTO sources(name,kind,status,created_at,scope,stale_reason) VALUES('drive','drive','error',strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch'),?,'DRIVE_CHECKPOINT_PENDING')
  ON CONFLICT(name) DO UPDATE SET status='error',stale_reason='DRIVE_CHECKPOINT_PENDING',scope=excluded.scope`).bind(JSON.stringify(scope))];
  await enrollRefreshSources(env,[{source,kind:'drive',binding,cursorFormat:DRIVE_HISTORY_FORMAT,bridgeVersion:DRIVE_HISTORY_BRIDGE,cursor:initialDriveHistoryCursor(),mode:'laptop'}],guards,[],
- [prepare("INSERT INTO drive_source_accounts(source,account_id,grant_generation) VALUES('drive',?,?) ON CONFLICT(source) DO NOTHING").bind(accountId,current.grant_generation),
+ [prepare("INSERT INTO drive_source_accounts(source,account_id,grant_generation) VALUES('drive',?,?) ON CONFLICT(source) DO UPDATE SET grant_generation=excluded.grant_generation").bind(accountId,current.grant_generation),
  prepare("INSERT INTO refresh_history_loads(source,job_id,binding,started_at) VALUES('drive',?,?,?)").bind(crypto.randomUUID(),binding,Date.now()),
  prepare("INSERT INTO refresh_history_items(source,item_id,epoch,state,obligation) SELECT 'drive',source_id,0,'blocked','DRIVE_HISTORY_RECONCILE_PENDING' FROM documents WHERE source='drive' AND deleted_at IS NULL GROUP BY source_id")]);
  return driveHistoryProgress(env,source);

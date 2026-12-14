@@ -337,7 +337,12 @@ async function acceptCallback(env, request, url, db, config, epoch, fetchImpl) {
       drive_account_id=?, grant_generation=?, state_hash=?, connection_issue=NULL, last_auth_code=NULL
       WHERE tenant_id = ? AND state_hash = ? AND claimed = 1 AND expires_at > ? AND token_sealed IS ? AND ${consentAdmission}`)
       .bind(sealed,token.scope,Date.now(),accountId,generation,grantState,TENANT,stateHash,Date.now(),previousSealed,epoch),
-    db.prepare(`UPDATE drive_source_accounts SET grant_generation=? WHERE account_id=? AND EXISTS
+    // Consent alone cannot replace a retained laptop's proof. History start
+    // accepts the new generation in the transaction that takes custody.
+    db.prepare(`UPDATE drive_source_accounts SET grant_generation=? WHERE account_id=?
+      AND (source<>'drive' OR NOT EXISTS(SELECT 1 FROM sources WHERE name='drive' AND kind='drive')
+        OR EXISTS(SELECT 1 FROM refresh_sources WHERE source='drive'))
+      AND EXISTS
       (SELECT 1 FROM google_cloud_connections WHERE tenant_id=? AND token_sealed=? AND ${consentAdmission})`)
       .bind(generation,accountId,TENANT,sealed,epoch),
     ...upgrades,
