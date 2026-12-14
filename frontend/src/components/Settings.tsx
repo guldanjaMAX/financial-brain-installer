@@ -282,7 +282,7 @@ export function AddPasskeyContext({ busy, hostname, onContinue, onCancel }: {
   );
 }
 
-function ChatSummarySetting() {
+export function ChatSummarySetting() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -338,7 +338,9 @@ function ChatSummarySetting() {
 }
 
 // Keep access management available even when the separate bank inventory is unreadable.
-export function Settings({ devices, connections, onChange, onBanks, workspace = false, microsoftCloudEnabled = false }: {
+export function Settings({ devices, connections, onChange, onBanks, workspace = false, microsoftCloudEnabled = false, signInOnly = false, intro }: {
+  intro?: ReactNode;
+  signInOnly?: boolean;
   workspace?: boolean;
   microsoftCloudEnabled?: boolean;
   devices: Device[];
@@ -399,10 +401,10 @@ export function Settings({ devices, connections, onChange, onBanks, workspace = 
   return (
     <div className="mx-auto max-w-5xl">
       <header className="mb-6 max-w-2xl">
-        <h1 className="page-title">Access</h1>
-        <p className="page-intro">
+        <h1 className="page-title">{signInOnly ? "Sign-in & Claude." : "Access"}</h1>
+        {intro || <p className="page-intro">
           Manage who and what can open your Brain.
-        </p>
+        </p>}
       </header>
       {!workspace && isOwnerAccessRehearsalPage() && (
         <section role="note" aria-labelledby="guest-access-rehearsal-title" className="mb-6 max-w-3xl rounded-2xl border border-amber-300 bg-amber-50 px-4 py-4 text-amber-950 sm:px-5">
@@ -424,11 +426,11 @@ export function Settings({ devices, connections, onChange, onBanks, workspace = 
           </p>
         </section>
       )}
-      {microsoftCloudEnabled && <Section title="Microsoft" headerInCard children={null}
+      {!signInOnly && microsoftCloudEnabled && <Section title="Microsoft" headerInCard children={null}
         blurb="Read your Outlook email and calendar. Your Brain never sends, changes or deletes anything."
         action={<a className={BANK_BUTTON} href="/app/connect/microsoft">Connect Microsoft</a>}
       />}
-      <div className="grid gap-4 md:grid-cols-2 [&>section]:mt-0">
+      <div id={signInOnly ? "passkeys" : undefined} className={signInOnly ? "grid gap-4" : "grid gap-4 md:grid-cols-2 [&>section]:mt-0"}>
       <Section
         title="Your passkeys"
         headerInCard
@@ -506,12 +508,13 @@ export function Settings({ devices, connections, onChange, onBanks, workspace = 
         headerInCard
         blurb="Apps you’ve approved to use your Brain."
       >
-        <ChatSummarySetting />
+        {!signInOnly && <ChatSummarySetting />}
         {areaError("apps")}
-        <details className="border-b border-line px-4 text-[13px] leading-relaxed text-ink-soft">
+        <details id={signInOnly ? "connector" : undefined} open={signInOnly || undefined} className="border-b border-line px-4 text-[13px] leading-relaxed text-ink-soft">
           <summary className="min-h-11 cursor-pointer content-center font-semibold text-accent">Connect an app</summary>
           <div className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2">
-            <code className="min-w-0 flex-1 break-all text-ink">{connectorAddress}</code>
+            {signInOnly ? <input readOnly aria-label="Claude connection address" value={connectorAddress} onFocus={e => e.target.select()} className="min-w-0 flex-1 text-ink" /> :
+              <code className="min-w-0 flex-1 break-all text-ink">{connectorAddress}</code>}
             <button
               type="button"
               className="shrink-0 text-accent font-medium"
@@ -572,24 +575,24 @@ export function Settings({ devices, connections, onChange, onBanks, workspace = 
         ))}
       </Section>
 
-        <div className="md:col-span-2"><DocumentAccess compact /></div>
+        {!signInOnly && <div className="md:col-span-2"><DocumentAccess compact /></div>}
       </div>
 
-      <section className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-card px-4 py-3.5">
+      {!signInOnly && <section className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-card px-4 py-3.5">
         <div><h2 className="font-semibold">Bank connections</h2><p className="text-sm text-ink-soft">Review your linked banks and last sync times.</p></div>
         <a className={BANK_BUTTON} href="/app?view=banks" onClick={onBanks ? (event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
           onBanks();
         } : undefined}>Manage banks</a>
-      </section>
+      </section>}
 
       <div className="mt-5 divide-y divide-line rounded-2xl border border-line bg-card">
-        <details className="px-4">
+        {!signInOnly && <details className="px-4">
           <summary className="min-h-11 cursor-pointer content-center text-[14px] font-semibold">Preferences</summary>
           <div className="pb-4"><OwnerPreferences /></div>
-        </details>
-        <details className="px-4">
+        </details>}
+        <details id={signInOnly ? "signout" : undefined} className="px-4">
           <summary className="min-h-11 cursor-pointer content-center text-[14px] font-semibold">Sign out</summary>
           <div className="pb-4">
       <Section

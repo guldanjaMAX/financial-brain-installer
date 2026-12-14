@@ -7,7 +7,7 @@ export const DISCONNECT_BANK_QUESTION = "Disconnect this bank? New transactions 
 export const BANK_BUTTON = "inline-flex min-h-11 max-w-full items-center justify-center gap-2 rounded-[10px] border border-line-strong bg-card px-4 py-2 text-center text-[14px] font-semibold leading-snug text-accent hover:bg-accent-soft disabled:opacity-50";
 export type BankInventory = { state: "loading" | "ready" | "unavailable"; accounts: BankAccount[] };
 
-function bankAction(bank: BankConnection, provider: BankStatus["provider"]) {
+export function bankAction(bank: BankConnection, provider: BankStatus["provider"]) {
   if (bank.action !== undefined) return bank.action;
   // Older Worker responses omit action eligibility.
   if (bank.status === "removed" || bankRevocationPending(bank)) return null;

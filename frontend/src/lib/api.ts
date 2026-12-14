@@ -100,13 +100,14 @@ async function decodeApiResponse<T>(response: Response): Promise<T> {
   return data as T;
 }
 
-export async function api<T = unknown>(path: string, body?: unknown): Promise<T> {
+export async function api<T = unknown>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Brain-App": "1" },
     body: JSON.stringify(body ?? {}),
+    ...(signal ? { signal } : {}),
   });
-  announceSignedOut(path, response);
+  if (!signal?.aborted) announceSignedOut(path, response);
   return decodeApiResponse<T>(response);
 }
 
@@ -310,9 +311,11 @@ export type BankStatus = {
 };
 export type BankAccount = {
   account_ref: string;
+  account_slug?: string | null;
   connection_ref?: string;
+  institution_label?: string | null;
   masked_identifier: string;
-  assignment?: { entity_label?: string | null };
+  assignment?: { state?: string; entity_label?: string | null };
   history?: { partial?: boolean };
   coverage?: {
     state?: string; status?: string | null;
@@ -340,6 +343,9 @@ export type SourceCoverageDetail = {
   waiting_on_owner_machine: boolean;
 };
 export type SourceRow = {
+  reconnect_url?: string;
+  repair_action?: string;
+  refresh_mode?: string;
   owner_status?: { tier: "ok" | "catching_up" | "needs_you" | null; label: string; sentence: string };
   label: string; kind: string; state: string; documents: number;
   days_since_ingest: number | null; reason: string | null; automatable: boolean;

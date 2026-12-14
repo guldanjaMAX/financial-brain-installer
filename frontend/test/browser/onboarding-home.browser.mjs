@@ -27,7 +27,7 @@ try {
     return url.origin === origin ? route.continue() : route.abort();
   });
 
-  await page.goto(`${origin}/app?state=zero-entities`, { waitUntil: "networkidle" });
+  await page.goto(`${origin}/app?classic=1&state=zero-entities`, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Add your first person or business", exact: true }).waitFor();
   const zeroEntityHome = await page.locator("body").innerText();
   assert.doesNotMatch(zeroEntityHome, /No financial record is loaded for No financial entity selected/i);
@@ -35,7 +35,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto(`${origin}/app?state=populated`, { waitUntil: "networkidle" });
+  await page.goto(`${origin}/app?classic=1&state=populated`, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Sources", exact: true }).click();
   await page.getByRole("button", { name: "Whole Brain", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Whole Brain", exact: true }).count(), 1);

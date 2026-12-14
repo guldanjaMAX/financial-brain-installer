@@ -686,7 +686,7 @@ export function SourceChip({ state }: { state: string }) {
   return null;
 }
 
-const dayPhrase = (days: number) =>
+export const dayPhrase = (days: number) =>
   days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
 
 function humanize(value: string) {

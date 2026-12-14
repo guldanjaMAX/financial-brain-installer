@@ -236,9 +236,12 @@ export function TaxEvidenceControl({ owner, scope, year, busy, onYear, onCheck }
   );
 }
 
-export function Ask({ owner = false, showTax = true, taxOnly = false }: { owner?: boolean; showTax?: boolean; taxOnly?: boolean }) {
+export function Ask({ owner = false, showTax = true, taxOnly = false, draft, onDraftApplied }: {
+  owner?: boolean; showTax?: boolean; taxOnly?: boolean; draft?: { words: string } | null; onDraftApplied?: () => void;
+}) {
   const { activeLabel, scope } = useFinanceScope();
-  const [question, setQuestion] = useState(readAskDraft);
+  const [typedQuestion, setQuestion] = useState(readAskDraft);
+  const question = draft?.words ?? typedQuestion;
   const [taxYear, setTaxYear] = useState("");
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [busy, setBusy] = useState(false);
@@ -301,6 +304,7 @@ export function Ask({ owner = false, showTax = true, taxOnly = false }: { owner?
         value={question}
         onChange={(e) => {
           setQuestion(e.target.value);
+          if (draft) onDraftApplied?.();
           writeAskDraft(e.target.value);
         }}
         onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) ask(); }}

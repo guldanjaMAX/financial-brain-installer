@@ -46,7 +46,7 @@ try {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, name);
       await page.screenshot({ path: join(screenshots, name + "-" + width + ".png"), fullPage: true });
     };
-    await page.goto(harness.origin);
+    await page.goto(harness.origin + "/?classic=1");
     const nav = page.getByRole("navigation", { name: "Primary" });
     await nav.getByRole("button", { name: "Banks", exact: true }).waitFor();
     assert.deepEqual(await nav.getByRole("button").allTextContents(), ["Home", "Banks", "Access", "Sources", "Help", "More"]);

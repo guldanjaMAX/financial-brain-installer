@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ApiError } from "../lib/api";
 import { enroll, signIn, passkeysSupported, PasskeyPromptError } from "../lib/passkey";
 import { BrandLogo } from "./BrandLogo";
+import { HelpDraft } from "./HelpDraft";
 
 export type EnrollmentKind = "owner" | "document";
 
@@ -338,6 +339,11 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
             <div className="mt-5 text-sm leading-relaxed text-[#52647d]">
               <p><strong className="font-semibold text-[#0b1f3a]">Trouble signing in?</strong></p>
               <p className="mt-1">New computer? In the passkey window choose to use your phone, then scan the code with the phone you set up. Lost your phone? Ask for a new setup link.</p>
+              <details className="owner-slice mt-2">
+                <summary className="cursor-pointer py-3 font-medium">Can't sign in?</summary>
+                <p>Describe what happened for your installer. If you received a private recovery link, open it on this device.</p>
+                <HelpDraft signedOut />
+              </details>
               <p className="mt-4 border-t border-[#dbe4f0] pt-4 text-[13px]">Financial Brain never receives your biometric data or device PIN.</p>
             </div>
           )}

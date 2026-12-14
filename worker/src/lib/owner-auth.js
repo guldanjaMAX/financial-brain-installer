@@ -18,7 +18,7 @@ import { APP_CONVERSATION_POLICY_PATH } from "./conversation-memory-contract.js"
 import { handleConversationPolicy } from "./conversation-memory.js";
 import { listConnections, revokeConnection } from "./connections.js";
 import { parseSourceIngest, sourceIngestSourceAllowed } from './source-ingest.js';
-import { ownerSystemStatus } from "./system-status.js";
+import { ownerBrainSettings, ownerSystemStatus } from "./system-status.js";
 import { ownerBankCloudChecks } from "./bank-feed-health.js";
 import { cloudSyncLine, outlookCloudSync } from "./cloud-sync-status.js";
 import { diagnose, freshnessReport, vectorReadiness } from "./store-d1.js";
@@ -994,6 +994,15 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
   // A scoped session may read only its exact granted documents and its own
   // minimal identity above. Unlisted future routes therefore fail owner-only.
   if (!ownerRequired(principal)) return scopedForbidden();
+
+  if (path === "/api/app/brain-settings") {
+    if (request.headers.has("Origin") && request.headers.get("Origin") !== url.origin) return scopedForbidden();
+    const payload = await body(request);
+    if (!payload || typeof payload !== "object" || Array.isArray(payload) || Object.keys(payload).length) {
+      return jsonResponse({ error: "These settings are read-only." }, 400);
+    }
+    return jsonResponse(await ownerBrainSettings(env));
+  }
 
   if (path === APP_CONVERSATION_POLICY_PATH) {
     if (request.headers.has("Origin") && request.headers.get("Origin") !== url.origin) return scopedForbidden();

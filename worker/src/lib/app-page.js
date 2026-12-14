@@ -82,7 +82,7 @@ export function appPageHtml(env, origin = "", signInNotice = '') {
 <meta name="twitter:description" content="${description}">
 <meta name="twitter:image" content="${origin}/brand/og.svg">
 <link rel="stylesheet" href="/app/assets/app.css?v=${APP_BUNDLE_ID}">
-<body>${signInNotice}${env.CLOUD_MICROSOFT_ENABLED === "1" ? '<nav aria-label="Microsoft connection"><a href="/app/connect/microsoft">Access &gt; Microsoft</a></nav>' : ""}${env.CLOUD_GOOGLE_ENABLED === "1" && !signInNotice ? '<nav aria-label="Connection settings" class="px-4 py-3"><a class="text-accent font-semibold" href="/app?view=access&amp;google=manage">Access &gt; Google</a></nav>' : ""}<div id="root" data-microsoft-cloud="${env.CLOUD_MICROSOFT_ENABLED === "1" ? "1" : "0"}" data-owner="${owner}" data-brain="${brainName}"></div>
+<body>${signInNotice}${env.CLOUD_MICROSOFT_ENABLED === "1" ? '<nav aria-label="Microsoft connection"><a href="/app/connect/microsoft">Access &gt; Microsoft</a></nav>' : ""}${env.CLOUD_GOOGLE_ENABLED === "1" && !signInNotice ? '<nav aria-label="Connection settings" class="px-4 py-3"><a class="text-accent font-semibold" href="/app?view=access&amp;google=manage">Access &gt; Google</a></nav>' : ""}<div id="root" data-google-cloud="${env.CLOUD_GOOGLE_ENABLED === "1" ? "1" : "0"}" data-microsoft-cloud="${env.CLOUD_MICROSOFT_ENABLED === "1" ? "1" : "0"}" data-owner="${owner}" data-brain="${brainName}"></div>
 <script type="module" src="/app/assets/app.js?v=${APP_BUNDLE_ID}"></script>
 </html>`;
 }

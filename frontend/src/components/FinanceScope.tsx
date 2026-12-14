@@ -159,10 +159,11 @@ export function matchingEntityCreateReceipt(
 }
 
 export function FirstEntitySetup({
-  refresh, select,
+  refresh, select, heading = "Add your first person or business",
 }: {
   refresh: (options?: { quiet?: boolean }) => Promise<FinEntity[] | null>;
   select: (scope: string) => void;
+  heading?: string;
 }) {
   const [legalName, setLegalName] = useState("");
   const [kind, setKind] = useState<FirstEntityKind | "">("");
@@ -239,7 +240,7 @@ export function FirstEntitySetup({
       <p className={`text-[12.5px] font-semibold ${review ? "text-good" : "text-accent"}`}>
         {review ? "✓ STEP 1 of 2 · Name and type confirmed" : "STEP 1 of 2"}
       </p>
-      {!review && <p className="mt-1 text-[20px] font-semibold">Add your first person or business</p>}
+      {!review && <p className="mt-1 text-[20px] font-semibold">{heading}</p>}
       {!review && <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-soft">
         Enter one exact person, household, business, trust,
         property, or investment so Financial Brain knows where future records belong. This does not

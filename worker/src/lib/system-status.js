@@ -30,6 +30,10 @@
  * itself in `unavailable` and its keys are ABSENT.
  */
 
+import { ocrEnabled } from "./ocr.js";
+import { dailyHealthCauses } from "./health-causes.js";
+import { reviewedDriveScope } from "./drive-history-protocol.js";
+import { backendOf, D1 } from "./store.js";
 import { ownerSourceStatus } from "./owner-source-status.js";
 import { settleMeaningSearch, sourceCoverageFromEvidence } from "./source-coverage.js";
 import { CUSTOM_API_CONFIG_REASONS } from "./custom-api-visibility.js";
@@ -190,6 +194,45 @@ function completeDiagnoseProjection(report) {
     ["crit", "warn", "info", "ok", "unavailable"].every((key) =>
       exactNonnegativeCount(report.summary?.[key])) &&
     report.summary.unavailable === 0;
+}
+
+// Scope describes the last recorded selection, not proof of coverage. Count
+// selections per source. Never send identifiers or paths to the browser.
+async function driveSettings(env, now) {
+  const { results } = await env.DB.prepare(
+    "SELECT scope, last_ingest_at FROM sources WHERE kind='drive' LIMIT 101"
+  ).all();
+  if (!results?.length || results.length > 100) return null;
+  let selections = 0;
+  let latest = null;
+  for (const row of results) {
+    if (selections !== null) {
+      try { selections += reviewedDriveScope(row.scope).root_folder_ids.length; }
+      catch { selections = null; }
+    }
+    const stamp = row.last_ingest_at;
+    const at = typeof stamp === "string" ? Date.parse(stamp) : NaN;
+    if (Number.isFinite(at) && at <= now && new Date(at).toISOString() === stamp &&
+        (latest === null || stamp > latest)) latest = stamp;
+  }
+  return { folder_selections: selections, last_ingest_at: latest,
+    ...(results.length > 1 ? { multiple_sources: true } : {}) };
+}
+
+// A daily receipt records a past attempt. It cannot attest to the current
+// machine scheduler, or a next run. The OCR gate is the deployed policy.
+export async function ownerBrainSettings(env, now = Date.now()) {
+  const active = backendOf(env) === D1 && env.VECTOR_DRAIN_MODE !== "paused-for-upgrade";
+  const [receipt, drive] = await Promise.all([
+    dailyHealthCauses(env, active, now),
+    active ? driveSettings(env, now).catch(() => null) : null,
+  ]);
+  const age = receipt.daily_last_run_age_h;
+  return {
+    ocr_enabled: ocrEnabled(env),
+    daily: Number.isSafeInteger(age) ? { age_hours: age, result: receipt.daily_last_result } : null,
+    drive,
+  };
 }
 
 export async function ownerSystemStatus(env, deps, { now = Date.now() } = {}) {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, OWNER_SIGNED_OUT_EVENT, api, type Me } from "./lib/api";
 import { Gate, type EnrollmentKind } from "./components/Gate";
-import { Ask, ScopedAsk } from "./components/Ask";
+import { Ask, ScopedAsk, writeAskDraft } from "./components/Ask";
 import { Settings, isLocalRehearsalPage } from "./components/Settings";
 import { Banks } from "./components/Banks";
 import { BrandLogo } from "./components/BrandLogo";
@@ -16,6 +16,9 @@ import { ScopedDocuments } from "./components/ScopedDocuments";
 import { FinancialMap } from "./components/FinancialMap";
 import { Attention } from "./components/ui";
 import { grantWorkspaceConfirmed } from "./lib/security";
+import { isClassicView, NEW_OWNER_VIEWS, type NewOwnerView } from "./lib/owner-screens";
+import { OwnerScreens, OwnerTabs } from "./components/OwnerScreens";
+import "./owner-screens.css";
 
 export type EnrollmentInvite = Readonly<{ code: string; kind: EnrollmentKind }>;
 export const SIGNED_OUT_NOTICE = "Your sign-in ended. Sign in again to pick up where you left off.";
@@ -46,13 +49,14 @@ export function enrollmentInviteFromHash(hash: string): EnrollmentInvite | null 
 const root = typeof document === "undefined" ? null : document.getElementById("root");
 const shellOwner = root?.dataset.owner || "";
 
-export type View = "home" | "banks" | "access" | "sources" | "help" | "advanced" | "year" | "financial-map" | "documents" | "ask" | "review" | "tax" | "history" | "setup";
+export type View = "home" | "banks" | "access" | "sources" | "help" | "advanced" | "year" | "financial-map" | "documents" | "ask" | "review" | "tax" | "history" | "setup" | NewOwnerView;
 const MORE_VIEWS = [
   ["ask", "Ask & Explore"], ["documents", "Documents"], ["year", "This Year"], ["review", "Add & Review"],
   ["financial-map", "Financial Map"], ["tax", "Tax evidence"], ["history", "Activity & summaries"], ["setup", "Set up your financial list"],
 ] as const;
 export const OWNER_VIEWS: readonly View[] = ["home", "banks", "access", "sources", "help", "advanced", ...MORE_VIEWS.map(([view]) => view)];
 export const GRANT_VIEWS: readonly View[] = ["documents", "ask"];
+const ALL_OWNER_VIEWS = [...OWNER_VIEWS, ...NEW_OWNER_VIEWS];
 const ENTITY_REQUIRED_VIEWS: readonly View[] = ["year", "review"];
 const SCOPE_CHOICE_VIEWS: readonly View[] = ["documents", "sources", "ask", "history", "tax"];
 
@@ -92,11 +96,11 @@ export function scopeGateRequiresEntity(scopeGate: ReturnType<typeof ownerViewSc
 export function initialOwnerView(): View {
   if (typeof location === "undefined") return "home";
   const requested = new URLSearchParams(location.search).get("view") as View | null;
-  return requested && OWNER_VIEWS.includes(requested) ? requested : "home";
+  return requested && ALL_OWNER_VIEWS.includes(requested) ? requested : "home";
 }
 
 export function visibleView(kind: "owner" | "grant", requested: View): View {
-  const allowed = kind === "grant" ? GRANT_VIEWS : OWNER_VIEWS;
+  const allowed = kind === "grant" ? GRANT_VIEWS : ALL_OWNER_VIEWS;
   return allowed.includes(requested) ? requested : allowed[0];
 }
 
@@ -238,16 +242,27 @@ export function OwnerWorkspace({ owner, me, view, setView, refresh, notice }: {
   const guardedTitle = MORE_VIEWS.find(([id]) => view === id)?.[1] || "Home";
   const showingAsk = (view === "ask" || view === "tax") && scopeGate === null;
   const ownerPasskey = me.principal?.kind === "owner" && me.principal.grant_id === null;
+  const classic = typeof location !== "undefined" && isClassicView(location.search);
+  const slice = (view === "home" && !classic) || NEW_OWNER_VIEWS.some(id => id === view);
+  const [questionDraft, setQuestionDraft] = useState<{ words: string } | null>(null);
 
   return (
-    <div className={`min-h-dvh bg-white${["banks", "access", "advanced"].includes(view) ? " owner-settings" : ""}`}>
-      <OwnerHeader owner={owner} now={view} go={setView} />
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9 pb-24">
+    <div className={`min-h-dvh bg-white${slice ? " owner-slice" : ["banks", "access", "advanced"].includes(view) ? " owner-settings" : ""}`}
+      onClick={slice ? event => {
+        if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const href = (event.target as Element).closest("a")?.getAttribute("href");
+        const target = href?.match(/^\?view=([a-z-]+)$/)?.[1] as View | undefined;
+        if (target && ALL_OWNER_VIEWS.includes(target)) { event.preventDefault(); setView(target); }
+      } : undefined}>
+      {slice ? <OwnerTabs view={view} goHome={() => setView("home")} /> : <OwnerHeader owner={owner} now={view} go={setView} />}
+      <main className={slice ? "slice-main" : "max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9 pb-24"}>
         {view === "home" && notice && (
           <p role="status" className="mb-6 max-w-2xl rounded-xl border border-good-line bg-good-bg px-4 py-3 text-sm leading-relaxed text-good">{notice}</p>
         )}
         {view === "sources" && <SourcesStatus />}
-        {scopeGate ? (
+        {slice ? <OwnerScreens key={view} view={view} me={me} refresh={refresh} ask={words => {
+          writeAskDraft(words); setQuestionDraft({ words }); setView("ask");
+        }} /> : scopeGate ? (
           <section className="max-w-2xl" aria-labelledby={view === "sources" ? undefined : "scope-required-title"}>
             {view !== "sources" && <h1 id="scope-required-title" className="page-title">
               {guardedTitle}
@@ -289,10 +304,12 @@ export function OwnerWorkspace({ owner, me, view, setView, refresh, notice }: {
             including a page waiting for a financial-entity choice. */}
         {(scopeChoiceMade || showingAsk) && (
           <div className={showingAsk ? "" : "hidden"}>
-            <Ask owner={ownerPasskey} showTax={view === "tax"} taxOnly={view === "tax"} />
+            <Ask owner={ownerPasskey} showTax={view === "tax"} taxOnly={view === "tax"}
+              draft={questionDraft} onDraftApplied={() => setQuestionDraft(null)} />
           </div>
         )}
       </main>
+      {!slice && <footer className="mx-auto max-w-5xl px-4 py-4"><a className="text-sm text-accent" href="?view=home">Owner Home</a></footer>}
     </div>
   );
 }

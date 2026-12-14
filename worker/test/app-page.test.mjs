@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { createProductFixture } from "./product-contract-fixture.mjs";
 import worker from "../src/index.js";
 import { appPageHtml, brandOgSvg } from "../src/lib/app-page.js";
 import { APP_JS } from "../src/lib/app-assets.js";
@@ -148,4 +149,99 @@ test("fetching the page never consumes an enrollment code", async () => {
   const response = await worker.fetch(new Request(`${ORIGIN}/app#enroll=whatever`), dbEnv);
   assert.equal(response.status, 200);
   assert.equal(wrote, false, "GET /app must not touch enrollment state");
+});
+
+test("owner shell advertises only the setup routes enabled on this install", () => {
+  for (const google of ["0", "1"]) for (const microsoft of ["0", "1"]) {
+    const html = appPageHtml({ CLOUD_GOOGLE_ENABLED: google, CLOUD_MICROSOFT_ENABLED: microsoft }, ORIGIN);
+    const root = html.match(/<div id="root"[^>]+>/)?.[0];
+    assert.ok(root);
+    assert.ok(root.includes(`data-google-cloud="${google}"`));
+    assert.ok(root.includes(`data-microsoft-cloud="${microsoft}"`));
+  }
+});
+
+const settingsPath = "/api/app/brain-settings";
+const settingsNow = Date.parse("2026-12-14T12:00:00Z");
+async function settingsFixture(t) {
+  t.mock.timers.enable({ apis: ["Date"], now: settingsNow });
+  t.mock.method(globalThis, "fetch", () => assert.fail("external request"));
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  const owner = await f.ownerHeaders();
+  const read = async () => {
+    const reply = await f.post(settingsPath, {}, owner);
+    assert.equal(reply.status, 200);
+    assert.match(reply.headers.get("cache-control"), /no-store/);
+    return reply.json();
+  };
+  return { ...f, owner, read };
+}
+
+test("Brain settings requires a live full owner and refuses setting writes", async t => {
+  const f = await settingsFixture(t);
+  f.raw(`INSERT INTO grants (grant_id,display_name,capabilities,created_at,created_by,scope_include,scope_exclude)
+    VALUES ('g_settings','Reviewer','["administer"]',?,'owner','{"all":true}','[]')`, settingsNow);
+  const guest = await f.ownerHeaders({ grantId: "g_settings" });
+  assert.equal((await (await f.post("/api/app/me", {}, guest)).json()).principal.kind, "grant");
+  f.env.OCR_ENABLED = "0";
+  assert.equal((await f.read()).ocr_enabled, false);
+  const start = f.seen.sql.length;
+  for (const [headers, status] of [[{}, 401], [{ Cookie: f.owner.Cookie }, 401],
+    [{ "X-Admin-Key": f.env.ADMIN_KEY }, 401], [guest, 403], [{ ...f.owner, Origin: "https://other.invalid" }, 403]]) {
+    assert.equal((await f.post(settingsPath, {}, headers)).status, status);
+  }
+  assert.equal((await f.post(settingsPath, { ocr_enabled: true }, f.owner)).status, 400);
+  assert.equal(f.seen.sql.slice(start).some(sql => /FROM sources\b|FROM source_events/.test(sql)), false);
+  assert.equal((await f.read()).ocr_enabled, false);
+});
+
+test("Brain settings uses the OCR gate, last daily receipt and only Drive selections", async t => {
+  const f = await settingsFixture(t);
+  f.env.OCR_ENABLED = "1";
+  const loaded = "2026-12-12T08:20:00.000Z";
+  f.raw(`INSERT INTO sources(name, kind, status, created_at, last_ingest_at, scope)
+    VALUES ('private-drive','drive','ready',?1,?1,?2),('other','upload','ready',?1,?3,NULL)`,
+    loaded, JSON.stringify({ root_folder_ids: ["private-a","private-b"], exclude_file_ids: ["skip"] }), new Date(settingsNow).toISOString());
+  f.raw(`INSERT INTO source_events(source_name,event,at,detail) VALUES ('health:daily:v1','health_daily_v1',?,?)`,
+    "2026-12-14T09:15:00.000Z", JSON.stringify({ result: "partial", local_version: "0.4.52" }));
+  assert.deepEqual(await f.read(), {
+    ocr_enabled: true, daily: { age_hours: 2, result: "partial" },
+    drive: { folder_selections: 2, last_ingest_at: loaded },
+  });
+  f.env.OCR_ENABLED = "0";
+  f.env.HEALTH_CAUSES_ENABLED = "0";
+  f.raw("INSERT INTO sources(name,kind,created_at,scope) VALUES ('incomplete','drive',?,NULL)", loaded);
+  assert.deepEqual(await f.read(), {
+    ocr_enabled: false, daily: null, drive: { folder_selections: null, last_ingest_at: loaded, multiple_sources: true },
+  });
+});
+
+test("Brain settings never fabricates Drive or schedule data from missing, malformed or failed reads", async t => {
+  const f = await settingsFixture(t);
+  assert.deepEqual(await f.read(), { ocr_enabled: false, daily: null, drive: null });
+  f.raw("INSERT INTO sources(name,kind,created_at,scope,last_ingest_at) VALUES ('drive','drive',?,?,?)",
+    "2026-12-01T00:00:00.000Z", '{"root_folder_ids":["dup","dup"]}', "2027-01-01T00:00:00.000Z");
+  assert.deepEqual((await f.read()).drive, { folder_selections: null, last_ingest_at: null });
+  f.control.failOn = /FROM sources\b|FROM source_events/;
+  const start = f.seen.sql.length;
+  assert.deepEqual(await f.read(), { ocr_enabled: false, daily: null, drive: null });
+  assert.equal(f.seen.sql.slice(start).filter(sql => f.control.failOn.test(sql)).length, 2);
+});
+
+test("Drive reports saved selections per source, independent of daily receipt availability", async t => {
+  const f = await settingsFixture(t);
+  const latest = "2026-12-14T10:00:00.000Z";
+  for (const [name, stamp] of [["first", latest], ["second", "2026-12-13T10:00:00.000Z"]]) {
+    f.raw("INSERT INTO sources(name,kind,created_at,scope,last_ingest_at) VALUES (?,'drive',?,?,?)",
+      name, stamp, JSON.stringify({ root_folder_ids: ["shared"] }), stamp);
+  }
+  f.control.failOn = /FROM source_events/;
+  const start = f.seen.sql.length;
+  const status = await f.read();
+  assert.ok(f.seen.sql.slice(start).some(sql => f.control.failOn.test(sql)));
+  assert.deepEqual(status.drive, { folder_selections: 2, multiple_sources: true, last_ingest_at: latest });
+  assert.equal(status.daily, null);
+  f.env.VECTOR_DRAIN_MODE = "paused-for-upgrade";
+  assert.deepEqual(await f.read(), { ocr_enabled: false, daily: null, drive: null });
 });
