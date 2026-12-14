@@ -20511,9 +20511,19 @@ const cmdIngestRemoteRun = async (
     }
     let pacedChunks = 0;
     let paceReceiptError = null;
+    // A one-part Gmail message is sent, read back and settled inside this one
+    // call, and the checkpoint is rewritten whole on every save. Fold the
+    // saves that nothing can observe into the settlement save below. A throw
+    // still writes what the earlier saves would have written, unless the
+    // lease is lost; then the accepted part is sent again and found
+    // unchanged. Split messages keep every save.
+    const gmailOnePart = which === "gmail" && group.every(item => item.familyPlan?.expectedParts === 1);
+    let gmailSaveOwed = false;
+    const persistGroup = () => { gmailSaveOwed = false; saveState(statePath, state); };
+    try {
     const part = await sendPreparedBatches({
       base, adminKey, groups: group.length ? [group] : [], state, statePath, skips, quiet: true,
-      saveState, assertOwned: assertLockOwned,
+      saveState: gmailOnePart ? () => { gmailSaveOwed = true; } : saveState, assertOwned: assertLockOwned,
       retryFinalization: which === "gmail", retrySleep: options.ingestRetrySleep,
       retryBudget: finalizationRetryBudget,
       ...(which === "gmail" ? { deadlineAt: options.ingestDeadlineAt, now: options.ingestNowMs || Date.now } : {}),
@@ -20522,7 +20532,10 @@ const cmdIngestRemoteRun = async (
         if (acceptGmailPart(state, item.stateKey, item.familyPlan.gmailParts, item.envelope)) {
           // Save before any next dispatch, retry sleep, settlement or deadline
           // check. Logical done and family cleanup still require every part.
-          saveState(statePath, state);
+          // A one-part message has no next dispatch or retry: its settlement
+          // save follows in this same call.
+          gmailSaveOwed = true;
+          if (!gmailOnePart) persistGroup();
         }
       },
       onResult: (item, result, httpStatus, kept) => {
@@ -20648,7 +20661,12 @@ const cmdIngestRemoteRun = async (
     if (which === "gmail" && outcome.completed.length) {
       checkpointGmailBatch(state, outcome.completed.map(plan => plan.stateKey), sourceName, options.gmailBatchNow);
     }
-    if (outcome.completed.length || outcome.incomplete.length) saveState(statePath, state);
+    if (outcome.completed.length || outcome.incomplete.length || gmailSaveOwed) persistGroup();
+    } catch (error) {
+      // Never write the checkpoint after the lease is known to be lost.
+      if (gmailSaveOwed && !String(error?.code || "").startsWith("source_ingest_lock_")) persistGroup();
+      throw error;
+    }
     if (paceReceiptError) {
       die(
         `${paceReceiptError}, so the requested vector pace cannot be proved.\n` +
@@ -21255,12 +21273,17 @@ const cmdIngestRemoteRun = async (
         gmailWindowPaused = true; gmailMoreHistory = true; return null;
       }
     };
+    // Checkpoint changes that the next durable save must carry. Declared
+    // before the first saved-window check below can run.
+    let resolvedSinceSave = 0;
     const verifyGmailAccepted = async (key, version) => {
       const saved = state.gmail_accepted_parts?.[key];
       if (!saved || saved.revision !== version || saved.policy_fingerprint !== policyFingerprint) {
         delete state.done[key];
         if (state.gmail_accepted_parts) delete state.gmail_accepted_parts[key];
-        if (!dry) saveState(statePath,state);
+        // No full rewrite here: a stop before the next save leaves the same
+        // local acceptance on disk, and the same check then repeats.
+        if (!dry) resolvedSinceSave++;
         return false;
       }
       const proof = await gmailRead(opts => (options.readCurrentIngestParts ?? readCurrentIngestParts)({
@@ -21620,7 +21643,6 @@ const cmdIngestRemoteRun = async (
       }
       return { id, policyResult: policy, fetched };
     };
-    let resolvedSinceSave = 0;
     const checkpointResolvedGmail = (key, outcome = null) => {
       const id = key.slice(sourceName.length + 1);
       if (outcome) { window.skip_outcomes ||= {}; window.skip_outcomes[id] = outcome; }

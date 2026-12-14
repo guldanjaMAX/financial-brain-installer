@@ -41,7 +41,7 @@ for (const needle of [
   "recordAcceptedDocumentState(state, plan);",
   "if (which === \"gmail\") clearGmailRetry(state, plan.stateKey, sourceName);",
   "checkpointGmailBatch(state, outcome.completed.map",
-  "if (outcome.completed.length || outcome.incomplete.length) saveState(statePath, state);",
+  "if (outcome.completed.length || outcome.incomplete.length || gmailSaveOwed) persistGroup();",
 ]) brain("const consumeGroup =", needle, "group[0]?.stateKey");
 brain("const consumeGroup =", "recordCredentialScannerProgress(state, scannerFingerprint, plan.stateKey, plan.hash);", "group[0]?.stateKey", "scanner");
 brain("const consumeGroup =", "await paceSleep(delayMilliseconds);", "group[0]?.stateKey", "paced");
@@ -122,7 +122,7 @@ points.at(-1).scope = "deadline";
 
 brain("const prepareGmail =", "const gmailParts = planGmailParts(state,", "id");
 brain("const consumeGroup =", "if (acceptGmailPart(state,", "item.stateKey");
-brain("const consumeGroup =", "saveState(statePath, state);\n        }\n      },", "item.stateKey");
+brain("const consumeGroup =", "if (!gmailOnePart) persistGroup();\n        }\n      },", "item.stateKey");
 points.at(-1).scope = "persistence";
 add("operations/ingest-finalization-retry.mjs", "export async function retryIngestFinalization",
   "await onAccepted?.(", "pending[0].source_id");

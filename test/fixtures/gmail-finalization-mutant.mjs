@@ -27,7 +27,7 @@ export const mutations = {
   load_held_summary: ["brain", "if (heldForRetry) extra.push(", "if (false) extra.push("],
   cursor: ["brain", "Number(tally?.failed || 0) === Number(durableRetryFailures || 0) &&", "Number(tally?.failed || 0) === 0 &&"],
   durable_identity: ["brain", "state.gmail_retry[plan.stateKey] = true;", "void 0;"],
-  durable_before_cursor: ["brain", "if (outcome.completed.length || outcome.incomplete.length) saveState(statePath, state);\n    if (paceReceiptError)", "if (outcome.completed.length && !outcome.incomplete.length) saveState(statePath, state);\n    if (paceReceiptError)"],
+  durable_before_cursor: ["brain", "if (outcome.completed.length || outcome.incomplete.length || gmailSaveOwed) persistGroup();\n    } catch (error) {", "if (outcome.completed.length && !outcome.incomplete.length) persistGroup();\n    } catch (error) {"],
   retry_clear: ["brain", "if (which === \"gmail\") clearGmailRetry(state, plan.stateKey, sourceName);", "void 0;"],
   held_count: ["brain", "gmailPreviouslyHeldFailures += failedParts;", "gmailPreviouslyHeldFailures += 0;"],
   split_count: ["brain", "(rejectedFamilyParts.get(plan.stateKey) || statuses)", "statuses"],
