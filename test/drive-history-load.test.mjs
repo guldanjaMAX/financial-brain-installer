@@ -504,3 +504,63 @@ test('local policy fingerprint and history scope agree for unsorted reviewed fol
  let error;try{await historyLoadMain(adoptionArgs(path),{clientFactory:async()=>f.client,write:()=>{}});}catch(e){error=e;}
  assert.ifError(error);assert.ok(f.requests.includes('history-start'));assert.deepEqual(JSON.parse(f.first("SELECT scope FROM sources WHERE name='drive'").scope),selected);
 });
+
+for(const returned of [false,true])test('unpromoted history after disconnect requires an explicit return: '+returned,async t=>{
+ const f=await fixture(t);await start(f);
+ // Ordinary initial loading still needs cloud consent. An explicit return
+ // transfers only local authority, never a promotion or a coverage receipt.
+ if(returned)await f.client.returnToLaptop('drive');
+ f.raw('DELETE FROM google_cloud_connections');
+ const before=f.row().cursor;
+ const first=await slice(f);
+ assert.ok(f.requests.includes('unit'),'proposal reached the laptop commit decision');
+ assert.ok(f.calls.some(c=>c.path.endsWith('/about')));
+ assert.equal(f.row().mode,'laptop');
+ assert.equal(f.first('SELECT promoted_generation FROM refresh_history_loads').promoted_generation,null);
+ if(!returned) {
+  assert.equal(f.row().cursor,before);assert.equal(first.loaded,0);return;
+ }
+ assert.equal(first.loaded,1);
+ assert.equal(f.first("SELECT count(*) n FROM documents WHERE source='drive'").n,1);
+ f.files.set('f2',{...f.files.get('f1'),id:'f2'});
+ f.delta([{fileId:'f2',file:f.files.get('f2')}],'later');
+ assert.equal((await slice(f,{pollChanges:true})).loaded,2,'the next lease also uses the returned job');
+ assert.equal(f.first("SELECT count(*) n FROM documents WHERE source='drive'").n,2);
+ await assert.rejects(()=>promote(f));assert.ok(f.requests.includes('history-promote'));
+ assert.equal(f.row().mode,'laptop');
+});
+test('unpromoted return preserves unread obligations while another file loads without a cloud grant',async t=>{
+ const f=await fixture(t);await start(f);
+ const {createLocalDriveHistoryReader}=await import('../operations/drive-history-load-run.mjs');
+ const read=createLocalDriveHistoryReader({manifest:{},now:f.clock,readToken:async()=>({access_token:'fixture',
+  scope:'https://www.googleapis.com/auth/drive.readonly',expires_at:f.clock()+3600000}),extract:async()=>({reason:'unsupported_format'})});
+ const prior=await slice(f,{read});assert.equal(prior.blocked,1);
+ await f.client.returnToLaptop('drive');f.raw('DELETE FROM google_cloud_connections');
+ f.files.set('f2',{...f.files.get('f1'),id:'f2'});
+ f.delta([{fileId:'f2',file:f.files.get('f2')}],'later');
+ const after=await slice(f,{pollChanges:true});assert.equal(after.loaded,1);assert.equal(after.blocked,1);
+ assert.equal(after.phase,'coverage_pending');assert.equal(f.row().mode,'laptop');
+ assert.notEqual(f.first("SELECT status FROM sources WHERE name='drive'").status,'ready');
+ assert.equal(f.first("SELECT promoted_generation FROM refresh_history_loads").promoted_generation,null);
+});
+test('explicit return without promotion still fences a replaced job',async t=>{
+ const f=await fixture(t);await start(f);await f.client.returnToLaptop('drive');f.raw('DELETE FROM google_cloud_connections');
+ const before=f.row().cursor,batch=f.env.DB.batch.bind(f.env.DB);let reached=0;
+ f.env.DB.batch=async statements=>{
+  if(statements.some(s=>s.sql.includes('drive-laptop-return'))) {
+   reached++;f.raw("UPDATE refresh_history_loads SET job_id='replacement' WHERE source='drive'");
+  }
+  return batch(statements);
+ };
+ await slice(f);assert.equal(reached,1);assert.equal(f.row().cursor,before);
+ assert.equal(f.first("SELECT count(*) n FROM documents WHERE source='drive'").n,0);
+});
+test('a return before first promotion fences a pending promotion and remains idempotent',async t=>{
+ const f=await fixture(t);await start(f);await slice(f);indexed(f);
+ const prior=await f.client.read('drive');
+ const returned=await f.client.returnToLaptop('drive');
+ await assert.rejects(()=>f.client.promoteHistory('drive',{expected:prior}));
+ assert.ok(f.requests.includes('history-promote'));assert.equal(f.row().mode,'laptop');
+ assert.ok(returned.generation>prior.generation);assert.equal(returned.cursor,prior.cursor);
+ assert.equal((await f.client.returnToLaptop('drive')).generation,returned.generation);
+});

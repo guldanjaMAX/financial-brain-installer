@@ -6232,8 +6232,13 @@ with the PC off. Retry-After survives in D1, including cloud runner failures.
 After an explicit return, a previously promoted history source uses its verified
 local Google account without depending on the cloud grant or OAuth settings.
 The retained promotion, installation, account generation and exact scope remain
-transaction guards. Initial history loading and promotion still require cloud
-authorization; a return never creates a new baseline or clears content debt.
+transaction guards. Before first promotion, an explicit return records the job ID
+in the history ledger at epoch zero under `drive-laptop-return`. It fences pending
+promotion requests and lets that job continue through the same laptop bridge
+after disconnect. Disconnect alone grants no such authority. Unread items remain
+visible and the return does not certify coverage. Stop the history runner before
+returning, since a new run can request promotion again. Initial admission and
+promotion still require cloud authorization.
 Cloud extraction still has the existing format/coverage limits; a PC baseline
 cannot certify a future unsupported cloud edit. Those edits remain visible
 obligations while healthy work continues. Default-off and unenrolled sources

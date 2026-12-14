@@ -251,9 +251,20 @@ export async function releaseSource(env,row,{failed=false,trackProgress=false,ho
 }
 export async function returnRefreshToLaptop(env,source) {
   if(!exactText(source)) throw closed('configuration');
+  // An unfinished Drive job already runs on the laptop. Record the explicit
+  // return durably for this job only. Fence an outstanding first promotion
+  // even when the laptop was idle, without advancing again on replay.
+  const history=source==='drive' && (await sourceState(env,source))?.cursor_format==='drive-history-v1';
+  const unfinished=`SELECT h.job_id FROM refresh_history_loads h JOIN refresh_sources r
+    ON r.source=h.source AND r.binding=h.binding WHERE h.source='drive' AND h.promoted_generation IS NULL
+    AND r.kind='drive' AND r.cursor_format='drive-history-v1' AND r.bridge_version='drive-pc-history-v1'`;
+  const firstReturn=history?`OR EXISTS(${unfinished} AND NOT EXISTS(SELECT 1 FROM refresh_history_pages
+    WHERE source='drive' AND epoch=0 AND phase='drive-laptop-return' AND page_key=h.job_id))`:'';
   await save(env,[guard('EXISTS(SELECT 1 FROM refresh_sources WHERE source=?)',[source]),
-    prepare(`UPDATE refresh_sources SET generation=generation+CASE WHEN mode='cloud' OR lease_id IS NOT NULL THEN 1 ELSE 0 END,
-      mode='laptop',lease_id=NULL,lease_actor=NULL,expires_at=0,outcome='returned' WHERE source=?`).bind(source)]);
+    prepare(`UPDATE refresh_sources SET generation=generation+CASE WHEN mode='cloud' OR lease_id IS NOT NULL ${firstReturn} THEN 1 ELSE 0 END,
+      mode='laptop',lease_id=NULL,lease_actor=NULL,expires_at=0,outcome='returned' WHERE source=?`).bind(source),
+    ...(history?[prepare(`INSERT INTO refresh_history_pages(source,epoch,phase,page_key)
+      SELECT 'drive',0,'drive-laptop-return',job_id FROM (${unfinished}) WHERE 1 ON CONFLICT DO NOTHING`)]:[])]);
   const saved=await sourceState(env,source);
   if(saved?.mode!=='laptop' || saved.lease_id!==null || saved.expires_at!==0) throw closed('readback');
   return saved;

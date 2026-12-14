@@ -25,10 +25,14 @@ export async function driveHistoryAuthority(env,row) {
  env.GOOGLE_CLIENT_ID,env.GOOGLE_OAUTH_REDIRECT_URI,current.drive_account_id,current.grant_generation)};
 }
 async function laptopAuthority(env,row) {
- // Only a previously promoted source has independent rollback authority.
- // Initial history loading and cloud promotion still require cloud consent.
- const job=row.mode==='laptop' && await env.DB.prepare("SELECT binding,promoted_generation FROM refresh_history_loads WHERE source='drive'").first();
- if(!job || job.binding!==row.binding || !Number.isSafeInteger(job.promoted_generation) || job.promoted_generation<1)return driveHistoryAuthority(env,row);
+ // A laptop lease alone is insufficient. Require the prior promotion or
+ // the explicit return of this exact unfinished job, including at commit.
+ const returned=`EXISTS(SELECT 1 FROM refresh_history_pages WHERE source='drive'
+   AND epoch=0 AND phase='drive-laptop-return' AND page_key=h.job_id)`;
+ const job=row.mode==='laptop' && await env.DB.prepare(`SELECT binding,job_id,promoted_generation,
+   ${returned} AS returned FROM refresh_history_loads h WHERE source='drive'`).first();
+ const local=job?.promoted_generation===null && job.returned===1;
+ if(!job || job.binding!==row.binding || !local && (!Number.isSafeInteger(job.promoted_generation) || job.promoted_generation<1))return driveHistoryAuthority(env,row);
  const b=JSON.parse(row.binding),scope=reviewedDriveScope(b.scope),current=await installationAuthority(env);
  const identity=await env.DB.prepare("SELECT account_id,grant_generation FROM drive_source_accounts WHERE source='drive'").first();
  if(b.v!==1 || b.source!=='drive' || row.source!=='drive' || row.kind!=='drive' || b.installation!==current.installation ||
@@ -40,8 +44,9 @@ async function laptopAuthority(env,row) {
  return {scope,guard:guard(`EXISTS(SELECT 1 FROM sources WHERE name='drive' AND kind='drive' AND scope=?)
    AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND client_slug=? AND installed_at=?)
    AND EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND account_id=? AND grant_generation=?)
-   AND EXISTS(SELECT 1 FROM refresh_history_loads WHERE source='drive' AND binding=? AND promoted_generation=?)`,
-   enc(scope),current.client_slug,current.installed_at,identity.account_id,identity.grant_generation,row.binding,job.promoted_generation)};
+   AND EXISTS(SELECT 1 FROM refresh_history_loads h WHERE source='drive' AND binding=? AND
+     ${local?`job_id=? AND promoted_generation IS NULL AND ${returned}`:'promoted_generation=?'})`,
+   enc(scope),current.client_slug,current.installed_at,identity.account_id,identity.grant_generation,row.binding,local?job.job_id:job.promoted_generation)};
 }
 export function createDriveHistoryAdapter({env,row,reader}) {
  async function build(p,state) {
