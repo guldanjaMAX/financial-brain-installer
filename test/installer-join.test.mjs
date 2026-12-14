@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -109,9 +109,9 @@ test('setup dispatch reaches the reviewed choices binding before any resource pa
     assert.ok(log.some(item=>item.type==='hello'),'setup session decision reached');
   } finally {session.close();}
 });
-async function setupRequest(t) {
+async function setupRequest(t, controller) {
   const {installerDigest}=await sessionModule();
-  const {session,log}=await host();
+  const {session,log}=controller ?? await host();
   const directory=mkdtempSync(resolve(tmpdir(),'numbered-setup-'));
   t.after(()=>{session.close();rmSync(directory,{recursive:true,force:true});});
   const manifest=resolve(directory,'brain.manifest.json'), build='join-test';
@@ -214,6 +214,47 @@ test('Mac terminal provider leases accept one Cloudflare operation at a time',as
   const next=await session.openProvider(request);
   await next.start();
   assert.equal((await next.finish('cancelled','cancelled')).result,'cancelled');
+});
+
+test('Mac setup keeps the creation record private on create, resume and slug replacement',
+  {skip:process.platform==='win32'},async t=>{
+  const {createTerminalInstallerSession}=await sessionModule();
+  const prompts=[], modes=[];
+  const session=createTerminalInstallerSession({terminal:{isTTY:true},output:{isTTY:true},
+    askSetup(key){prompts.push(key);return {action:'approve',value:true};}});
+  const {request}=await setupRequest(t,{session});
+  const record=resolve(request.manifest,'..','CREATE-STARTED.json');
+  const mode=()=>statSync(record).mode & 0o777;
+  const previous=process.umask(0o022);
+  try {
+    for (const resume of [false,true]) {
+      await product.runNumberedKitSetup(request,{async setupInteractive(target,options){
+        assert.equal(options.setupOptions.resumeInstallerCreation,resume);
+        await options.authorizeCreation({id:run});
+        modes.push(mode());
+        if (resume) {
+          await options.setupOptions.reviewInstallerSlug('replacement');
+          modes.push(mode());
+        }
+      }});
+    }
+  } finally {process.umask(previous);}
+  assert.deepEqual(prompts,['creation.approve','creation.resume','choices.review']);
+  const saved=JSON.parse(readFileSync(record,'utf8'));
+  assert.equal(saved.choices.slug,'replacement');
+  assert.equal(saved.choices.revision,2);
+  assert.deepEqual(modes,[0o600,0o600,0o600]);
+});
+
+test('numbered setup defers first files unless the host explicitly requests immediate loading',async t=>{
+  const {request}=await setupRequest(t), deferred=[];
+  for (const choice of [undefined,true,false]) {
+    if (choice!==undefined) request.kit.deferFirstFiles=choice;
+    await product.runNumberedKitSetup(request,{setupInteractive(target,{setupOptions}){
+      deferred.push(Object.hasOwn(setupOptions,'cmdIngest'));
+    }});
+  }
+  assert.deepEqual(deferred,[true,true,false]);
 });
 
 test('setup and operation reject missing or forged sessions at the actual dispatch', async () => {

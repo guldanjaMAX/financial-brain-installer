@@ -33933,14 +33933,14 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}, depen
           choicesDigest:binding.digest, folderIdentity:kit.folderIdentity, identity:{accountId:account.id, manifestIdentity:null}};
         if (state) {
           const temporary = sidecar + "." + randomBytes(16).toString("hex");
-          try { writeFileSync(temporary, JSON.stringify(next), {flag:"wx", flush:true}); renameSync(temporary, sidecar); }
+          try { writeFileSync(temporary, JSON.stringify(next), {flag:"wx", flush:true, mode:0o600}); renameSync(temporary, sidecar); }
           finally { if (existsSync(temporary)) unlinkSync(temporary); }
-        } else writeFileSync(sidecar, JSON.stringify(next), {flag:"wx", flush:true});
+        } else writeFileSync(sidecar, JSON.stringify(next), {flag:"wx", flush:true, mode:0o600});
         state = next;
       },
       setupOptions:{
         resumeInstallerCreation: prior !== null,
-        cmdIngest: async () => { /* The later source review owns this load. */ },
+        ...(kit.deferFirstFiles === false ? {} : {cmdIngest: async () => { /* The later source review owns this load. */ }}),
         reviewInstallerSlug: async replacement => {
           const choices = {...state.choices, slug:replacement, revision:state.choices.revision + 1};
           const digest = installerDigest({schema:2, build:state.build, revision:choices.revision, choices, folderIdentity:state.folderIdentity});
@@ -33950,7 +33950,7 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}, depen
           state = {...state, choices, choicesDigest:digest};
           const temporary = sidecar + "." + randomBytes(16).toString("hex");
           try {
-            writeFileSync(temporary, JSON.stringify(state), {flag:"wx", flush:true});
+            writeFileSync(temporary, JSON.stringify(state), {flag:"wx", flush:true, mode:0o600});
             renameSync(temporary, sidecar);
           } finally {
             if (existsSync(temporary)) unlinkSync(temporary);
