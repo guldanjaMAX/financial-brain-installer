@@ -453,6 +453,50 @@ export function assertVerifiedInstallerSession(session) {
   return session;
 }
 
+/** The current user's visible terminal is the host for the same bound prompts.
+ * This adapter grants no unattended approval and adds no creation protocol. */
+export function createTerminalInstallerSession({askSetup:prompt, present=()=>{}, terminal=process.stdin, output=process.stdout}={}) {
+  if(typeof prompt!=='function'||terminal.isTTY!==true||output.isTTY!==true)stop('INSTALLER_DOCTOR_TTY_REQUIRED');
+  let closed=false,pending=false;
+  const run=randomBytes(16).toString('hex');
+  const session=Object.freeze({run,
+    async ready(){if(closed)stop('INSTALLER_PAUSED');sessions.add(session);return session;},
+    async askSetup(key,context,binding) {
+      await verifiedInstallerSession(session);
+      const pin=installerBinding(binding);
+      if(pending)stop('INSTALLER_BUSY');
+      if(!Object.hasOwn(contexts,key)||!contexts[key](context))stop('INSTALLER_PROMPT_INVALID');
+      const snapshot=JSON.parse(JSON.stringify(context));
+      pending=true;
+      try {
+        const reply=await prompt(key,JSON.parse(JSON.stringify(snapshot)),pin);
+        if(!replyAllowed(key,snapshot,reply?.action,reply?.value))stop('INSTALLER_REPLY_INVALID');
+        if(['pause','needs-help','decline','free'].includes(reply.action))stop('INSTALLER_DECLINED');
+        return Object.freeze({action:reply.action,value:reply.value});
+      } finally {pending=false;}
+    },
+    async openProvider(operation) {
+      await verifiedInstallerSession(session);
+      if(pending||operation.provider!=='cloudflare'||operation.mode!=='browser'||!id(operation.operation)||!digest(operation.binding))stop('INSTALLER_OPERATION_INVALID');
+      pending=true;let started=false,finished=false;
+      const controller=new AbortController();
+      return Object.freeze({
+        async start(){if(started||closed)stop('INSTALLER_OPERATION_INVALID');started=true;return {signal:controller.signal};},
+        async finish(result,reason){
+          if(!started||finished||!['verified','cancelled','failed'].includes(result)||
+            !(result==='verified'?reason==='none':result==='cancelled'?reason==='cancelled':
+              ['callback-port-in-use','timed-out','wrong-account','failed'].includes(reason)))stop('INSTALLER_OPERATION_INVALID');
+          finished=true;pending=false;return {result,reason};
+        },
+      });
+    },
+    sendPresentation:present, reportStatus:async()=>{},
+    close(){closed=true;},
+  });
+  created.add(session);active.set(session,()=>!closed);
+  return session;
+}
+
 const CONTROL_ENV = Object.freeze(['BRAIN_SETUP_CONTROL_PIPE','BRAIN_SETUP_CONTROL_RUN','BRAIN_SETUP_CONTROL_BUILD','BRAIN_SETUP_CONTROL_CATALOG']);
 export function installerChildEnvironment(base={}) {
   const present=CONTROL_ENV.filter(k=>base[k]!==undefined);

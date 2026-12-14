@@ -176,6 +176,46 @@ test('changed choices stop before either Mac hook',async t=>{
   assert.deepEqual(calls,[]);
 });
 
+test('Mac terminal setup requires a visible prompt and an exact approval',async()=>{
+  const {createTerminalInstallerSession,verifiedInstallerSession}=await sessionModule();
+  assert.equal(typeof createTerminalInstallerSession,'function');
+  const shown=[], tty={isTTY:true};
+  const askSetup=(key,context,pin)=>{
+    shown.push({key,context,pin});
+    return {action:'approve',value:shown.length===1?'yes':true};
+  };
+  for (const [terminal,output] of [[{},tty],[tty,{}]]) {
+    assert.throws(()=>createTerminalInstallerSession({terminal,output,askSetup}),{code:'INSTALLER_DOCTOR_TTY_REQUIRED'});
+  }
+  const session=createTerminalInstallerSession({terminal:tty,output:tty,askSetup});
+  const context={accountId:run,choicesDigest:catalog,scopeDigest:binding.digest};
+  const ask=()=>session.askSetup('creation.approve',context,binding);
+  await assert.rejects(ask(),{code:'INSTALLER_REPLY_INVALID'});
+  assert.deepEqual(await ask(),{action:'approve',value:true});
+  assert.deepEqual(shown,Array(2).fill({key:'creation.approve',context,pin:binding}));
+  assert.equal(await verifiedInstallerSession(session),session);
+  session.close();
+  await assert.rejects(verifiedInstallerSession(session),{code:'INSTALLER_PAUSED'});
+});
+
+test('Mac terminal provider leases accept one Cloudflare operation at a time',async t=>{
+  const {createTerminalInstallerSession}=await sessionModule();
+  const session=createTerminalInstallerSession({terminal:{isTTY:true},output:{isTTY:true},
+    askSetup:()=>assert.fail('no prompt during sign-in')});
+  t.after(()=>session.close());
+  const request={provider:'cloudflare',operation:lease,mode:'browser',binding:binding.digest};
+  const operation=await session.openProvider(request);
+  assert.equal((await operation.start()).signal.aborted,false);
+  await assert.rejects(operation.start(),{code:'INSTALLER_OPERATION_INVALID'});
+  await assert.rejects(session.openProvider(request),{code:'INSTALLER_OPERATION_INVALID'});
+  await assert.rejects(operation.finish('verified','failed'),{code:'INSTALLER_OPERATION_INVALID'});
+  assert.deepEqual(await operation.finish('verified','none'),{result:'verified',reason:'none'});
+  await assert.rejects(session.openProvider({...request,provider:'google'}),{code:'INSTALLER_OPERATION_INVALID'});
+  const next=await session.openProvider(request);
+  await next.start();
+  assert.equal((await next.finish('cancelled','cancelled')).result,'cancelled');
+});
+
 test('setup and operation reject missing or forged sessions at the actual dispatch', async () => {
   let decisions=0;
   for (const session of [undefined,{ready:()=>{throw new Error('forged callback reached');}}]) {
