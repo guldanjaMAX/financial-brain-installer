@@ -166,21 +166,27 @@ test('an unheld folder waiting for its automatic descendant audit is a continuat
   assert.ok(h.state.drive_pending_removals['drive:folder'],'the decision is retained until descendants are audited');
 });
 
-test('a policy skip observed by the completed repair cannot start the same repair over again',async()=>{
+for (const excludeFolder of [false,true]) test(excludeFolder
+  ? 'a repair checks an excluded folder before listing its children'
+  : 'a policy skip observed by the completed repair cannot start the same repair over again',async()=>{
   const state={sync_token:'saved',done:{}};requestDriveRepair(state,'policy');
   Object.assign(state.drive_repair,{phase:'walk',held_cursor:null,folders:[{id:'reviewed',shallow:false}]});
-  let listing=0,policy=0,inventory=0;
+  let listing=0,inventory=0;const checked=[];
   const result=await runDriveIncremental({state,sourceName:'drive',policy:{rootFolderIds:['reviewed']},policyFingerprint:'policy',
     getToken:()=> 'synthetic',save(){},now:()=>stamp,
     readStoredFamilies:async()=>{inventory++;return new Set();},readStoredPage:()=>assert.fail('completed held audit must not restart'),
     processFile:()=>assert.fail('policy exclusion must precede reading bytes'),
     drive:{FOLDER_MIME:'folder',getFileMetadata:async(_get,id)=>({id,name:id,mimeType:id==='reviewed'?'folder':'text/plain',parents:['reviewed']}),
       changeScope:async()=>({inScope:true,rootIds:['reviewed'],folders:new Map()}),folderPathFor:()=> 'reviewed',
-      exclusionReason:()=>{policy++;return 'configured exclusion';},
+      exclusionReason:file=>{
+        checked.push(file.id);
+        return file.id===(excludeFolder?'reviewed':'excluded')?'configured exclusion':null;
+      },
       listFolderPage:async()=>{listing++;return {files:[{id:'excluded',mimeType:'text/plain',parents:['reviewed']}],nextToken:null};},
       listChangePage:async()=>({changes:[],nextToken:'saved',terminal:true}),isPermanentFileFailure:()=>false},
   });
-  assert.equal(listing,1);assert.equal(policy,1);assert.equal(inventory,1);
+  assert.deepEqual(checked,excludeFolder?['reviewed']:['reviewed','excluded']);
+  assert.equal(listing,excludeFolder?0:1);assert.equal(inventory,excludeFolder?0:1);
   assert.deepEqual(state.drive_pending_removals,{});assert.equal(state.drive_repair.phase,'done');
   assert.equal(result.complete,true);assert.equal(result.more_history,false);
 });
