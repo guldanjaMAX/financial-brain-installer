@@ -33863,7 +33863,7 @@ async function runNumberedGoogleStage(manifest, input, session, binding, options
   }
 }
 
-export async function runNumberedKitSetup({manifest, session, kit, flags}) {
+export async function runNumberedKitSetup({manifest, session, kit, flags}, dependencies = {}) {
   await verifiedInstallerSession(session);
   const binding = {revision: kit.choices.revision, digest: kit.choicesDigest};
   if (installerDigest({schema:2, build:kit.control.build, revision:binding.revision,
@@ -33914,7 +33914,7 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}) {
       if (reply.action !== "approve" || reply.value !== true) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
       unchanged();
     }
-    return await runCliCommandWithCredentialBoundary("setup", () => cmdSetupInteractive(manifest, {
+    return await (dependencies.withCredentialBoundary ?? runCliCommandWithCredentialBoundary)("setup", () => (dependencies.setupInteractive ?? cmdSetupInteractive)(manifest, {
       flags, installerSession:session, installerBinding:binding, installerCostRevision:kit.costRevision,
       folderSelection:kit.choices.folderSelection, ocr:kit.choices.ocr,
       authorizeCreation: async account => {

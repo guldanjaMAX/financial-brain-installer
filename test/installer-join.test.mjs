@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 
@@ -107,6 +109,73 @@ test('setup dispatch reaches the reviewed choices binding before any resource pa
     assert.ok(log.some(item=>item.type==='hello'),'setup session decision reached');
   } finally {session.close();}
 });
+async function setupRequest(t) {
+  const {installerDigest}=await sessionModule();
+  const {session,log}=await host();
+  const directory=mkdtempSync(resolve(tmpdir(),'numbered-setup-'));
+  t.after(()=>{session.close();rmSync(directory,{recursive:true,force:true});});
+  const manifest=resolve(directory,'brain.manifest.json'), build='join-test';
+  const choices={schema:2,revision:1,displayName:'Fixture',slug:'fixture',ocr:false,
+    folderSelection:{mode:'skip'},answerModel:'built-in'};
+  const kit={control:{build},choices,folderIdentity:null,scopeDigest:'1'.repeat(64),costRevision:'2'.repeat(64),
+    arguments:['setup',manifest,'--cloudflare-callback','--cloudflare-account','create'],
+    choicesDigest:installerDigest({schema:2,build,revision:1,choices,folderIdentity:null})};
+  // Omit the callback flag so a missed hook stops at the local installer guard.
+  return {request:{manifest,session,kit,flags:{}},log};
+}
+
+test('numbered setup dispatches both Mac hooks inside the verified choices binding',async t=>{
+  const {request,log}=await setupRequest(t), {manifest,session,kit,flags}=request;
+  const calls=[];
+  const result=await product.runNumberedKitSetup(request,{
+    async withCredentialBoundary(command,task,options) {
+      assert.equal(log.at(-1).type,'hello');
+      assert.equal(command,'setup');
+      assert.deepEqual(options,{manifestPath:manifest});
+      calls.push('enter');
+      const value=await task();
+      calls.push('leave');
+      return value;
+    },
+    async setupInteractive(target,options) {
+      calls.push('setup');
+      assert.equal(target,manifest);
+      assert.equal(options.flags,flags);
+      assert.equal(options.installerSession,session);
+      assert.deepEqual(options.installerBinding,{revision:1,digest:kit.choicesDigest});
+      assert.equal(options.installerCostRevision,kit.costRevision);
+      assert.equal(options.folderSelection,kit.choices.folderSelection);
+      assert.equal(options.ocr,false);
+      assert.equal(options.setupOptions.resumeInstallerCreation,false);
+      return 'completed';
+    },
+  });
+  assert.equal(result,'completed');
+  assert.deepEqual(calls,['enter','setup','leave']);
+});
+
+test('numbered setup retains the one-argument callback guard and defaults each hook independently',async t=>{
+  const {request,log}=await setupRequest(t);
+  await assert.rejects(product.runNumberedKitSetup(request),{code:'INSTALLER_CALLBACK_REQUIRED'});
+  assert.equal(log.filter(row=>row.type==='hello').length,1);
+  const calls=[];
+  await assert.rejects(product.runNumberedKitSetup(request,{
+    withCredentialBoundary(command,task){calls.push(command);return task();},
+  }),{code:'INSTALLER_CALLBACK_REQUIRED'});
+  await product.runNumberedKitSetup(request,{setupInteractive(){calls.push('interactive');}});
+  assert.deepEqual(calls,['setup','interactive']);
+});
+
+test('changed choices stop before either Mac hook',async t=>{
+  const {request,log}=await setupRequest(t), calls=[];
+  request.kit.choices.ocr=true;
+  await assert.rejects(product.runNumberedKitSetup(request,{
+    withCredentialBoundary(){calls.push('boundary');},setupInteractive(){calls.push('setup');},
+  }),{code:'INSTALLER_RECORD_CHANGED'});
+  assert.equal(log.filter(row=>row.type==='hello').length,1);
+  assert.deepEqual(calls,[]);
+});
+
 test('setup and operation reject missing or forged sessions at the actual dispatch', async () => {
   let decisions=0;
   for (const session of [undefined,{ready:()=>{throw new Error('forged callback reached');}}]) {
