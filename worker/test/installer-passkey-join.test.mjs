@@ -88,7 +88,7 @@ for (const audit of [false,true]) test('real page creates and tests the passkey 
     disabled: true, hidden: false, textContent: '', addEventListener(_, fn) { this.click = fn; }
   }]));
   const device = authenticator(), calls = []; let removed = 0;
-  vm.runInNewContext(script, { Uint8Array, URLSearchParams, atob, btoa,
+  vm.runInNewContext(script, { Uint8Array, URLSearchParams, atob, btoa, setTimeout, clearTimeout, AbortController, AbortSignal,
     document: { getElementById: key => nodes.get(key) }, window: { isSecureContext: true, PublicKeyCredential: function() {} },
     location: { hash: started.navigation.hash, pathname: '/installer/passkey', hostname: host },
     history: { replaceState() { removed++; } }, addEventListener() {}, navigator: { credentials: device },
@@ -172,6 +172,57 @@ test('transport rejects another host or a redirected invitation before private o
       openPrivate() { opens++; } }), { code: 'INSTALLER_PASSKEY_BINDING_INVALID' });
   }
   assert.equal(requests, 3, 'all response binding decisions reached'); assert.equal(opens, 0);
+});
+
+// A browser or a password-manager extension can leave the device request
+// unanswered and show nothing (founder's Mac Pro, Chrome + 1Password, 12-13).
+test('a device request that never answers gives the owner a way forward, and the retry enrolls once', async t => {
+  const f = await fixture(t);
+  const started = await f.begin();
+  const html = await installerPasskeyPage().text();
+  const script = html.match(/<script nonce="[^"]+">([\s\S]+?)<\/script>/)[1];
+  const nodes = new Map(['address', 'status', 'continue'].map(key => [key, {
+    disabled: true, hidden: false, textContent: '', addEventListener(_, fn) { this.click = fn; }
+  }]));
+  const real = authenticator(), signals = [], timers = [], cleared = [], fetchSignals = []; let silent = true;
+  const device = { get: real.get, create(options) {
+    signals.push(options.signal);
+    return silent ? new Promise(() => {}) : real.create(options);
+  } };
+  vm.runInNewContext(script, { Uint8Array, URLSearchParams, atob, btoa, AbortController, AbortSignal,
+    setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; }, clearTimeout(id) { cleared.push(id); },
+    document: { getElementById: key => nodes.get(key) }, window: { isSecureContext: true, PublicKeyCredential: function() {} },
+    location: { hash: started.navigation.hash, pathname: '/installer/passkey', hostname: host },
+    history: { replaceState() {} }, addEventListener() {}, navigator: { credentials: device },
+    async fetch(route, init) { fetchSignals.push(init.signal); return f.auth(route, JSON.parse(init.body)); }
+  });
+  const button = nodes.get('continue'), status = nodes.get('status');
+  const first = button.click();
+  for (let turn = 0; turn < 200 && signals.length < 1; turn++) await new Promise(setImmediate);
+  assert.equal(signals.length, 1, 'device request reached');
+  assert.ok(fetchSignals.every(signal => signal instanceof AbortSignal), 'every page request has a time limit');
+  assert.equal(button.disabled, true); assert.equal(status.textContent, '');
+  assert.equal(timers.length, 1); assert.ok(timers[0].ms >= 10_000 && timers[0].ms <= 30_000, 'wait is 10 to 30 seconds');
+  timers[0].fn();
+  assert.equal(button.disabled, false, 'the owner can press the button again');
+  assert.match(status.textContent, /If no passkey window appeared, press the button again/);
+  assert.match(status.textContent, /password manager such as 1Password/);
+  assert.equal(signals[0].aborted, false, 'a slow but real device window is not cancelled by the wait');
+  assert.equal((await readInstallerPasskeyStatus(started.attempt)).enrollment, 'pending');
+  silent = false;
+  await button.click(); await first;
+  assert.equal(signals[0].aborted, true, 'the new press ends the unanswered request');
+  assert.equal(signals.length, 2);
+  assert.equal(button.textContent, 'Test sign-in', status.textContent);
+  assert.equal(button.disabled, false);
+  assert.match(status.textContent, /Your passkey is ready/);
+  assert.deepEqual(cleared, [1, 2], 'both waits were cleared');
+  timers[0].fn(); timers[1].fn();
+  assert.match(status.textContent, /Your passkey is ready/, 'a late timer cannot overwrite the result');
+  assert.equal((await readInstallerPasskeyStatus(started.attempt)).enrollment, 'verified');
+  assert.equal(await peekEnrollmentCode(f.env, started.code), null, 'the invitation was used exactly once');
+  assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM owner_passkeys').get().n, 1);
+  assert.doesNotMatch(html, /sessionStorage|localStorage/, 'the private code is never stored');
 });
 
 test('the actual shipped enrollment page describes creation and retains private headers and the 16px floor', async () => {

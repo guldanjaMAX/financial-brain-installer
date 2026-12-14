@@ -13,7 +13,7 @@ function pageScript() {
   address.textContent = location.hostname;
 
   if (!/^[A-Za-z0-9_-]{24}$/.test(attempt || "") || !/^installer_[A-Za-z0-9_-]{32}$/.test(code || "")) {
-    status.textContent = "Return to Setup to open a private enrollment page.";
+    status.textContent = "This page no longer has its private link (a reload removes it). Return to Setup to open a new private page.";
     return;
   }
   if (!window.isSecureContext || !window.PublicKeyCredential || !navigator.credentials) {
@@ -33,6 +33,7 @@ function pageScript() {
       redirect: "error",
       headers: { "Content-Type": "application/json", "X-Brain-App": "1", "X-Brain-Installer": "1" },
       body: JSON.stringify(data),
+      signal: AbortSignal.timeout?.(30_000),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.code || "ceremony_failed");
@@ -42,6 +43,35 @@ function pageScript() {
   async function signOut() {
     const result = await post("/api/app/signout");
     if (result.signed_out !== true) throw new Error("signout_failed");
+  }
+
+  // A browser or a password-manager extension can leave a device request
+  // unanswered and show nothing. After a short wait the page says so and
+  // lets the owner press the button again; a new press ends the old request.
+  let run = 0;
+  let ceremony = null;
+  async function device(start) {
+    const mine = run;
+    const control = ceremony = new AbortController();
+    let waiting = true;
+    const hint = setTimeout(() => {
+      if (!waiting || mine !== run) return;
+      status.textContent = "Still waiting for your device. If no passkey window appeared, press the button again. " +
+        "If you use a password manager such as 1Password, unlock it first.";
+      button.disabled = false;
+    }, 20_000);
+    try {
+      const credential = await Promise.race([start(control.signal), new Promise((_, reject) => {
+        control.signal.addEventListener("abort", () => reject(new Error("superseded")), { once: true });
+      })]);
+      button.disabled = true;
+      status.textContent = "";
+      return credential;
+    } finally {
+      waiting = false;
+      clearTimeout(hint);
+      if (ceremony === control) ceremony = null;
+    }
   }
 
   let step = "enroll";
@@ -57,7 +87,7 @@ function pageScript() {
       step = "signout";
       return;
     }
-    const credential = await navigator.credentials.create({ publicKey: {
+    const credential = await device((signal) => navigator.credentials.create({ signal, publicKey: {
       challenge: decode(options.challenge),
       rp: options.rp,
       user: { id: decode(attempt), name: "owner", displayName: "Owner" },
@@ -65,7 +95,7 @@ function pageScript() {
       authenticatorSelection: { residentKey: "required", userVerification: "required" },
       attestation: "none",
       timeout: 60_000,
-    } });
+    } }));
     const enrollment = await post("/auth/register/verify", {
       installerAttempt: attempt,
       code,
@@ -80,13 +110,13 @@ function pageScript() {
 
   async function testSignIn() {
     const options = await post("/auth/login/options", { installerAttempt: attempt });
-    const credential = await navigator.credentials.get({ publicKey: {
+    const credential = await device((signal) => navigator.credentials.get({ signal, publicKey: {
       challenge: decode(options.challenge),
       rpId: options.rp_id,
       userVerification: "required",
       timeout: 60_000,
       ...(credentialId ? { allowCredentials: [{ type: "public-key", id: decode(credentialId) }] } : {}),
-    } });
+    } }));
     const signedIn = await post("/auth/login/verify", {
       installerAttempt: attempt,
       credentialId: credential.id,
@@ -101,6 +131,8 @@ function pageScript() {
 
   button.disabled = false;
   button.addEventListener("click", async () => {
+    const mine = ++run;
+    ceremony?.abort();
     button.disabled = true;
     status.textContent = "";
     try {
@@ -119,6 +151,7 @@ function pageScript() {
         status.textContent = "Sign-in verified. Return to Setup to continue.";
       }
     } catch (error) {
+      if (mine !== run) return;
       if (step === "signout" || step === "clear") button.textContent = "Try signing out again";
       status.textContent = error.name === "NotAllowedError" || error.name === "AbortError"
         ? "Device approval did not finish. You can try again."
@@ -126,7 +159,7 @@ function pageScript() {
           ? "This attempt has ended. Return to Setup to check your progress."
           : "This step could not finish. Try again or return to Setup for help.";
     } finally {
-      if (step !== "done") button.disabled = false;
+      if (mine === run && step !== "done") button.disabled = false;
     }
   });
 }

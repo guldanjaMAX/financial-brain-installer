@@ -160,7 +160,7 @@ async function ceremony({ cancel = false, invalid = false } = {}) {
   }]));
   const calls = []; let creates = 0, gets = 0, replaced = 0;
   const bytes = Uint8Array.from([1, 2, 3]).buffer;
-  const scope = { Uint8Array, URLSearchParams, atob, btoa,
+  const scope = { Uint8Array, URLSearchParams, atob, btoa, setTimeout, clearTimeout, AbortController, AbortSignal,
     document: { getElementById: key => nodes.get(key) },
     window: { isSecureContext: true, PublicKeyCredential: function () {} },
     location: { hash: invalid ? '' : '#attempt=' + 'a'.repeat(24) + '&enroll=installer_' + 'b'.repeat(32),
