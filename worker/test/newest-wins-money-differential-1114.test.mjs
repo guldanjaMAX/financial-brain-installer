@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 import { readFileSync } from 'node:fs';
 import { queryMoney } from '../src/lib/money-query.js';
 import { finalizeOwnerLedgerAnswer } from '../src/lib/document-answer.js';
@@ -7,8 +8,7 @@ import { overviewFixture } from './helpers/money-overview-fixture.mjs';
 const NOW=Date.parse('2026-11-12T15:00:00Z');
 const baselineUrl=new URL('./fixtures/newest-wins-money-baseline-1114.json',import.meta.url);
 // Replay existing dates, scores, figures and source bindings byte for byte.
-// Only the three compatibility estimates lines were reviewed for the batch:
-// likely movement classifications and unassessed lifecycle impact stay explicit.
+// The pin includes provisional party classifications and the compatibility footer.
 test('D1: existing money answers and financial provenance are byte-identical to the pinned baseline',async t=>{
   const answers=[];
   for(const mode of ['manual','live']) for(const arm of ['complete','partial','ambiguous','currency','date-mismatch']) {
@@ -21,6 +21,7 @@ test('D1: existing money answers and financial provenance are byte-identical to 
     if(arm==='ambiguous')f.row('possible','operating','2026-10-10',120000,'outflow',{description:'POSSIBLE TRANSFER'});
     if(arm==='currency'){f.account('foreign',mode,'checking','CAD');f.coverage('foreign','2026-01-01','2026-11-12');f.row('foreign','foreign','2026-10-05',30000,'outflow',{currency:'CAD',description:'SUPPLIER PURCHASE'});}
     const sql=arm==='date-mismatch'?"SELECT SUM(expense_minor) AS n FROM txn WHERE posted_on BETWEEN '2026-09-01' AND '2026-09-30'":"SELECT SUM(expense_minor) AS n FROM txn WHERE posted_on BETWEEN '2026-10-01' AND '2026-10-31'";
+    if(mode==='live')await compareFixtureBankBalances(f.db,f.env,NOW,[{itemRef:'operating'}]);
     const answer=await queryMoney(f.env,{sql,period_from:'2026-10-01',period_to:'2026-10-31'},{now:()=>NOW});
     assert.ok(f.calls.some(s=>/fin_transactions/.test(s)),'nonempty ledger decision reached');
     assert.ok(answer.rows?.length,'the comparison covers real amount answers');

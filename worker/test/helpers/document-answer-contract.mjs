@@ -293,10 +293,15 @@ export function assertLedgerAnswer(body, expected) {
     if (row.uncertainty_only) return `${dollars(row.amount_minor)} observed movement candidate; membership in the requested measure is unconfirmed.`;
     return `${dollars(row.amount_minor)}${row.included_in_total ? ' included' : ' not counted as spending'}, possibly ${kind}${endings ? ` to the connected account ${endings}` : ''}${row.destination_unconfirmed && row.included_in_total ? '; up to this amount may be counted twice' : ''}.`;
   });
-  assert.equal(missing, 'Missing or counted twice: ' + body.confidence.missing.join(' ') + ' ' +
-    (paymentLines.length ? paymentLines.join(' ') : Number.isSafeInteger(expected.ledger?.classification_uncertain_minor) ? `${dollars(expected.ledger.classification_uncertain_minor)} may be a card payment (unconfirmed); confirm account types and payment membership with original statements.` : 'Missing or duplicate dollar impact is unknown.'));
+  const unassessed = 'The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements.';
+  const concrete = body.confidence.missing.filter(item => item !== unassessed);
+  const impact = paymentLines.length ? paymentLines.join(' ') : Number.isSafeInteger(expected.ledger?.classification_uncertain_minor)
+    ? `${dollars(expected.ledger.classification_uncertain_minor)} may be a card payment (unconfirmed); confirm account types and payment membership with original statements.` : null;
+  const complete = expected.evidence_gate?.complete === true && !expected.gaps?.length && !concrete.length && !impact;
+  assert.equal(missing, 'Missing or counted twice: ' + (complete ? 'none' :
+    (concrete.length ? concrete.join(' ') : unassessed) + ' ' + (impact || 'Missing or duplicate dollar impact is unknown.')));
   assert.equal(estimates, "Estimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons; completeness remains unverified. Lifecycle exclusion impact is unassessed unless separately checked.");
-  assert.equal(check, 'How to check: Compare the named accounts and period with original statements and complete the money-tool evidence assessment.');
+  assert.equal(check, 'How to check: A supporting-row comparison is unavailable in this reading. I can check the supporting transactions for the named accounts and period against original statements.');
   assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
   assert.equal(body.confidence?.percent, 0, 'a compatibility read cannot invent the missing feed assessment');
   assert.match(body.confidence_text, /Confidence: Low \(0%\).*Why:.*Missing:/s);

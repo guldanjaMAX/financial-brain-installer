@@ -11,7 +11,15 @@ export function overviewFixture(t) {
   t.after(() => db.close());
   const calls = [];
   const env = { STORAGE: 'd1', BRAIN_TIMEZONE: 'America/Los_Angeles', ADMIN_KEY: randomBytes(24).toString('hex'),
-    SESSION_SIGNING_KEY: randomBytes(32).toString('hex'), DB: { prepare(sql) {
+    SESSION_SIGNING_KEY: randomBytes(32).toString('hex'), DB: {
+    // Match D1's atomic evidence batch. Combining both statements with UNION
+    // exceeds SQLite 3.54's cursor budget even with a staged amount snapshot.
+    async batch(statements) {
+      db.exec('SAVEPOINT evidence');
+      try { return await Promise.all(statements.map(s => s.all())); }
+      finally { db.exec('RELEASE evidence'); }
+    },
+    prepare(sql) {
       calls.push(sql);
       const statement = binds => ({ all: async () => ({ success: true, results: db.prepare(sql).all(...binds) }),
         first: async () => db.prepare(sql).get(...binds) ?? null });

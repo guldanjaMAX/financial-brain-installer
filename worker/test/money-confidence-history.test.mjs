@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 import { queryMoney, handleMoneyQuery } from '../src/lib/money-query.js';
 import { overviewMoney } from '../src/lib/money-overview.js';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
@@ -12,7 +13,7 @@ const SQL = "SELECT SUM(amount_minor) AS paid_minor FROM txn WHERE posted_on BET
 const payment = (extra = {}) => ({ source_ref: 'payment-email-fixture', paid_on: '2025-03-14',
   amount_minor: 73500, currency: 'USD', direction: 'outflow', ...extra });
 
-function book(t, { provider = 'plaid', requestedDays = 730, state = 'complete', history = 'HISTORICAL_UPDATE_COMPLETE', opening = null } = {}) {
+async function book(t, { provider = 'plaid', requestedDays = 730, state = 'complete', history = 'HISTORICAL_UPDATE_COMPLETE', opening = null } = {}) {
   const f = overviewFixture(t);
   f.account('deposit', 'live'); f.connection('deposit', provider);
   f.run('UPDATE bank_feed_items SET last_synced_at=?', STAMP);
@@ -25,11 +26,12 @@ function book(t, { provider = 'plaid', requestedDays = 730, state = 'complete', 
   if (opening) f.run('UPDATE fin_accounts SET opened_on=?', opening);
   f.run(`INSERT INTO bank_feed_backfill(item_ref,requested_days,state,queued_at,finished_at,provider_history_state)
     VALUES ('deposit',?,?,?, ?,?)`, requestedDays, state, STAMP, state === 'complete' ? STAMP : null, history);
+  if (provider === 'plaid') await compareFixtureBankBalances(f.db, f.env, NOW, [{ itemRef: 'deposit' }]);
   return { ...f, read: (payment_evidence) => queryMoney(f.env, { sql: SQL, ...(payment_evidence === undefined ? {} : { payment_evidence }) }, { now: () => NOW }) };
 }
 
 test('confirmed explicit account lifetime is a green control through real SQL and overview', async t => {
-  const f = book(t, { opening: '2025-11-18' });
+  const f = await book(t, { opening: '2025-11-18' });
   const result = await f.read();
   assert.equal(result.rows[0].paid_minor, 184500);
   assert.equal(result.confidence.percent, 95);
@@ -40,7 +42,7 @@ test('confirmed explicit account lifetime is a green control through real SQL an
 });
 
 for (const provider of ['plaid', 'simplefin']) test(`${provider}: completed history and opening wording cannot prove the account lifetime`, async t => {
-  const f = book(t, { provider });
+  const f = await book(t, { provider });
   const result = await f.read();
   assert.equal(result.rows[0].paid_minor, 184500, 'real SQL returned the posted amount');
   assert.ok(f.calls.some(sql => sql.includes("'confidence_accounts'")), 'safe history projection was reached');
@@ -61,7 +63,7 @@ for (const provider of ['plaid', 'simplefin']) test(`${provider}: completed hist
 });
 
 test('truncated requested history retains a real gap and its exact start date', async t => {
-  const f = book(t,{opening:'2025-11-18'});
+  const f = await book(t,{opening:'2025-11-18'});
   assert.equal((await f.read()).confidence.percent, 95, 'earlier-window green control');
   f.run('UPDATE fin_accounts SET opened_on=NULL');
   f.run('UPDATE bank_feed_backfill SET requested_days=44'); // Inclusive start equals first posting.
@@ -76,7 +78,7 @@ test('truncated requested history retains a real gap and its exact start date', 
 });
 
 test('an earlier requested window without completed readable history cannot erase a gap', async t => {
-  const f = book(t,{opening:'2025-11-18'});
+  const f = await book(t,{opening:'2025-11-18'});
   assert.equal((await f.read()).confidence.percent, 95, 'completed control');
   f.run('UPDATE fin_accounts SET opened_on=NULL');
   for (const update of ["state='running'", "state='complete',provider_history_state='INITIAL_UPDATE_COMPLETE'",
@@ -90,7 +92,7 @@ test('an earlier requested window without completed readable history cannot eras
 });
 
 test('explicit earlier opening and gaps after the inferred start remain missing history', async t => {
-  const f = book(t,{opening:'2025-11-18'});
+  const f = await book(t,{opening:'2025-11-18'});
   assert.equal((await f.read()).confidence.percent, 95, 'owner-recorded opening green control');
   f.run("UPDATE fin_accounts SET opened_on='2025-01-01'");
   const explicit = await f.read();
@@ -106,7 +108,7 @@ test('explicit earlier opening and gaps after the inferred start remain missing 
 
 test('payment-email example: March document and November account identify an unconnected paying account', async t => {
   t.mock.method(Date, 'now', () => NOW);
-  const f = book(t,{opening:'2025-11-18'});
+  const f = await book(t,{opening:'2025-11-18'});
   const control = await f.read();
   assert.equal(control.confidence.percent, 95);
   const evidence = payment({ account_name: 'Prior card', account_last4: '6789' });
@@ -139,7 +141,7 @@ test('payment-email example: March document and November account identify an unc
 });
 
 test('payment absent during an existing account lifetime names the unknown paying account', async t => {
-  const f = book(t, { opening: '2025-11-18' });
+  const f = await book(t, { opening: '2025-11-18' });
   assert.equal((await f.read()).confidence.percent, 95);
   const result = await f.read([payment({ paid_on: '2025-12-10' })]);
   assert.equal(result.row_count, 1, 'the posted bank aggregate is available');
@@ -150,7 +152,7 @@ test('payment absent during an existing account lifetime names the unknown payin
 });
 
 test('a matching bank candidate prevents the missing-account claim but cannot certify document facts at High', async t => {
-  const f = book(t, { opening: '2025-11-18' });
+  const f = await book(t, { opening: '2025-11-18' });
   const evidence = payment({ paid_on: '2025-11-18', amount_minor: 184500, account_last4: '1234' });
   assert.equal((await f.read()).confidence.percent, 95, 'bank-only control');
   const result = await f.read([evidence]);
@@ -163,7 +165,7 @@ test('a matching bank candidate prevents the missing-account claim but cannot ce
 });
 
 test('pending, removed, wrong-currency and opposite-direction rows cannot corroborate a payment', async t => {
-  const f = book(t, { opening: '2025-11-18' });
+  const f = await book(t, { opening: '2025-11-18' });
   assert.equal((await f.read()).confidence.percent, 95);
   f.row('pending', 'deposit', '2025-12-10', 73500, 'outflow', { pending: true });
   f.row('removed', 'deposit', '2025-12-10', 73500, 'outflow', { removed: true });
@@ -175,7 +177,7 @@ test('pending, removed, wrong-currency and opposite-direction rows cannot corrob
 });
 
 test('pre-opening periods cost no account-days while the document payment remains answerable', async t => {
-  const f = book(t, { opening: '2025-11-18' });
+  const f = await book(t, { opening: '2025-11-18' });
   assert.equal((await f.read()).confidence.percent, 95);
   const result = await queryMoney(f.env, { sql: SQL.replace('2025-01-01', '2025-03-01').replace('2025-12-31', '2025-03-31'),
     payment_evidence: [payment()] }, { now: () => NOW });
@@ -186,7 +188,7 @@ test('pre-opening periods cost no account-days while the document payment remain
 });
 
 test('invalid document evidence lowers confidence without discarding the bank answer', async t => {
-  const f = book(t, { opening: '2025-11-18' });
+  const f = await book(t, { opening: '2025-11-18' });
   assert.equal((await f.read()).confidence.percent, 95);
   const result = await f.read([payment({ paid_on: 'invalid' })]);
   assert.equal(result.rows[0].paid_minor, 184500);
@@ -196,7 +198,7 @@ test('invalid document evidence lowers confidence without discarding the bank an
 });
 
 test('document evidence without a comparable clean snapshot cannot inherit an unrelated score', async t => {
-  const f = book(t,{opening:'2025-11-18'});
+  const f = await book(t,{opening:'2025-11-18'});
   assert.equal((await f.read()).confidence.percent, 95);
   const result = await queryMoney(f.env, { sql: 'SELECT 7 AS available', payment_evidence: [payment()] }, { now: () => NOW });
   assert.equal(result.rows[0].available, 7, 'unsupported scope is still answered');

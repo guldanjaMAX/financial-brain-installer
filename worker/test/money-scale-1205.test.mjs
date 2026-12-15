@@ -28,6 +28,7 @@ for (const [count, environment] of [[2200, 'production'], [20000, 'production'],
     },
   });
   const unlimited = { ...f.env, DB: {
+    batch: f.env.DB.batch,
     prepare: sql => ({ all: async () => ({ success: true, results: f.db.prepare(sql).all() }),
       bind: (...binds) => ({ all: async () => ({ success: true, results: f.db.prepare(sql).all(...binds) }) }) }),
   } };

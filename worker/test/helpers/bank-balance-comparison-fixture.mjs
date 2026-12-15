@@ -10,7 +10,7 @@ export async function compareFixtureBankBalances(db, env, now, comparisons) {
   }) }) } };
   const items = new Map();
   for (const { itemRef, accountSlug = itemRef, positionMinor = 100_000 } of comparisons) {
-    const account = db.prepare(`SELECT a.currency,
+    const account = db.prepare(`SELECT a.currency, sf.connection_id AS connectionId,
       COALESCE(sf.source_account_id, p.provider_account_id) AS providerAccountId,
       CASE WHEN sf.account_ref IS NULL THEN 'plaid' ELSE 'simplefin' END AS provider
       FROM fin_accounts a
@@ -21,7 +21,7 @@ export async function compareFixtureBankBalances(db, env, now, comparisons) {
       WHERE a.account_slug=? AND a.source_feed='bank-feed:'||?`).get(itemRef, itemRef, accountSlug, itemRef);
     assert.ok(account?.providerAccountId, `synthetic bank identity for ${accountSlug}`);
     if (!items.has(itemRef)) items.set(itemRef, { provider: account.provider, positions: [] });
-    items.get(itemRef).positions.push({ providerAccountId: account.providerAccountId, positionMinor, currency: account.currency });
+    items.get(itemRef).positions.push({ connectionId: account.connectionId, providerAccountId: account.providerAccountId, positionMinor, currency: account.currency });
   }
   // Keep both observations on the same UTC day so the posted cut is fixed.
   const startOfDay = Date.parse(new Date(now).toISOString().slice(0, 10));

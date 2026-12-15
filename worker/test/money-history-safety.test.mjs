@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 import { fixture, NOW, STAMP, OCT } from './fixtures/money-history-safety.mjs';
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from '../src/lib/bank-feed-profiles.js';
 import { maintainSimpleFinCoverage } from '../src/lib/simplefin-coverage-review.js';
@@ -41,6 +42,7 @@ async function review(f, ref) {
   const applied = await maintainSimpleFinCoverage(f.env, { ...scope, dryRun: false,
     approve: plan.plan_hash, confirmSourceComparison: true });
   assert.equal(applied.complete, true);
+  await compareFixtureBankBalances(f.db, f.env, NOW, [{ itemRef: 'operating' }]);
 }
 
 async function query(f) {

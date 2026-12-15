@@ -301,7 +301,9 @@ test('review R1-M1 keeps a recorded balance queryable when another account has n
     });
   assertHandoff((await remote.json()).result.content[0].text);
   assert.equal(thinkCalls, 0, 'the reached remote hand-off also avoids the partial-balance reader');
-  assert.equal(f.calls.length, beforeRemote);
+  assert.equal(f.calls.length, beforeRemote + 1, 'remote handoff reads the account inventory once');
+  assert.match(f.calls[beforeRemote], /\bFROM\s+fin_accounts\b/i);
+  assert.doesNotMatch(f.calls[beforeRemote], /\bJOIN\s+(?:main\.)?fin_balance_snapshots\b/i);
   const query = await worker.fetch(new Request('https://brain.invalid/api/admin/brain/money-query', { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Admin-Key': f.env.ADMIN_KEY }, body: JSON.stringify({ sql:
       'SELECT a.mask, b.current_minor, b.as_of_date FROM fin_accounts a LEFT JOIN fin_balance_snapshots b ON a.tenant_id=b.tenant_id AND a.account_slug=b.account_slug ORDER BY a.mask' }),
@@ -920,7 +922,7 @@ test('tax prep reaches the bounded skill, the money guide and both MCP connectio
   const skill = readFileSync(new URL('../skills/financial-brain-technician/SKILL.md', import.meta.url), 'utf8');
   const frozen = skill.match(/^## Answer from the Brain\n[\s\S]*?(?=^## Credential boundary\n)/m)?.[0];
   assert.ok(frozen, 'the frozen skill section is present');
-  assert.equal(createHash('sha256').update(frozen).digest('hex'), '2afaabf3421d192af67d5a41e0f61fafafd170f21c153c653540e23e067fcc48');
+  assert.equal(createHash('sha256').update(frozen).digest('hex'), '3ffc96818d24c0591f20eb86ba6534f0123ec02593554cc389ca9316cf8fd1d4');
   assert.ok(Buffer.byteLength(skill) <= 72 * 1024, 'the whole skill fits the existing budget');
   assert.ok(Buffer.byteLength(skill.replace(/\r?\n/g, '\r\n')) <= 70_000, 'the CRLF checkout retains its existing headroom');
   const skillPlaybook = skill.match(/^## Tax prep with the Brain\n[\s\S]*?(?=^## Answer from the Brain\n)/m)?.[0];

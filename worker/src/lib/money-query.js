@@ -14,7 +14,7 @@ import { moneyQueryQuality } from './money-query-quality.js';
 import { PROCESSOR_SWEEP_LOOKBACK_DAYS } from './clean-money-transfers.js';
 import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor, boundMoneyQueryReply, MONEY_QUERY_OFFSET_MAX, moneyQueryPage, MONEY_MCP_PAGE_HEADER, MONEY_QUERY_PAGE_ROWS, MONEY_QUERY_DEFAULT_ROWS } from './money-query-contract.js';
 import { feedReplacementNotes } from './feed-replaces-import.js';
-import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, cleanMoneySnapshotSql, stagedMoneySnapshot, CLEAN_MONEY_DUPLICATE_ROWS_SQL, EMPTY_MONEY_MEMBERSHIP_CTE, classifiedMoneyCtes, moneyMembershipDecisions, MoneySnapshotLimitError } from './clean-money.js';
+import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, cleanMoneySnapshotSql, stagedMoneySnapshot, EMPTY_MONEY_MEMBERSHIP_CTE, classifiedMoneyCtes, moneyMembershipDecisions, MoneySnapshotLimitError } from './clean-money.js';
 import { missingPlaidTransferEvidence, readWithOptionalPlaidTransferEvidence } from './transfer-group-label.js';
 import { taxPaymentRows, taxPaymentPage } from './money-tax-payments.js';
 import { moneySummaryReply, prepareMoneySummary, unavailableMoneySummary } from './money-query-summary.js';
@@ -489,10 +489,10 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
       }
     }
   };
-  const readCount = async (sql, withVersion = false) => {
-    const rows = await read(withVersion ? `SELECT n,sqlite_version() AS version FROM (${sql})` : sql);
+  const readCount = async sql => {
+    const rows = await read(sql);
     if (rows.length !== 1 || !Number.isSafeInteger(rows[0]?.n) || rows[0].n < 0) throw error('MONEY_QUERY_UNAVAILABLE');
-    return withVersion ? rows[0] : rows[0].n;
+    return rows[0].n;
   };
   try {
     if (body?.preset === 'year_coverage') return await withOwnerCorrections(env,
@@ -623,12 +623,9 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
     }
     if (usesClean) {
       for(;;) {
-        // Get the engine version on the existing preflight. Older D1 runtimes
-        // can keep the single statement without an extra bind round trip.
-        const pairProbe=pairingWorkProbe(input.ctes);
-        const {n:pairCount, version} = await readCount(pairProbe, true);
-        const [major,minor] = String(version).split('.').map(Number);
-        const stageSnapshot = major > 3 || major === 3 && minor >= 54;
+        // D1 forbids sqlite_version(). Stage the guarded inputs on all
+        // engines so SQLite 3.54 never expands the full linked snapshot.
+        const pairProbe=pairingWorkProbe(input.ctes),pairCount=await readCount(pairProbe);
         const pairLimit=Math.min(maxLoopWork,20000);
         if(pairCount>pairLimit)throw error('MONEY_QUERY_TOO_HEAVY','pairing',pairCount,pairLimit);
         const pairGuard=`SELECT CASE WHEN n>${pairLimit} THEN json_extract('!', '$') ELSE 1 END AS ok FROM (${pairProbe})`;
@@ -636,17 +633,16 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
           FROM (${input.base}) WHERE pending=0 ${window?`AND posted_on BETWEEN '${(readPeriod||scored||{from:window.from}).from}' AND '${(readPeriod||scored||{to:window.through}).to}'`:''} AND id NOT IN (SELECT id FROM (${input.base} ORDER BY id LIMIT ${limit})) GROUP BY currency,direction`:'';
         const minorUnitSnapshot = simpleFinMinorUnitSnapshotSql(environment);
         const records = await readWithOptionalPlaidTransferEvidence(plaidEvidence => {
-          staged = stageSnapshot ? stagedMoneySnapshot(window, environment, started, plaidEvidence, taxYear, maxBinds) : null;
-          const extra = taxYear && !staged ? `SELECT * FROM (${minorUnitSnapshot} UNION ALL ${CLEAN_MONEY_DUPLICATE_ROWS_SQL})` : minorUnitSnapshot;
+          staged = stagedMoneySnapshot(window, environment, started, plaidEvidence, taxYear, maxBinds);
           // mq_read_guard already checks the same scan limit in this statement.
           // Avoid expanding a second copy of the scan per input reference.
-          const source = staged && !partial ? `fin_transactions AS MATERIALIZED (${input.base} LIMIT ${limit + 1})` : input.ctes;
-          baseSnapshotSql=`WITH ${source},${EMPTY_MONEY_MEMBERSHIP_CTE},${staged?.ctes ?? cleanMoneyCtes(window, false, environment, started)},mq_read_guard AS MATERIALIZED (${budgetGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
-SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${staged?.sql ?? cleanMoneySnapshotSql(environment, plaidEvidence)}${omitted} UNION ALL ${extra}) AS mq_snapshot WHERE mq_read_guard.ok AND mq_pair_guard.ok`;
+          const source = !partial ? `fin_transactions AS MATERIALIZED (${input.base} LIMIT ${limit + 1})` : input.ctes;
+          baseSnapshotSql=`WITH ${source},${EMPTY_MONEY_MEMBERSHIP_CTE},${staged.ctes},mq_read_guard AS MATERIALIZED (${budgetGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
+SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${staged.sql}${omitted} UNION ALL ${minorUnitSnapshot}) AS mq_snapshot WHERE mq_read_guard.ok AND mq_pair_guard.ok`;
           return read(baseSnapshotSql);
         });
         try {
-          snapshot=snapshotOf(staged ? await staged.finish(records, read) : records);
+          snapshot=snapshotOf(await staged.finish(records, read));
           snapshot.partial=partial;snapshot.readFrom=window?.scanFrom ?? null;
           decisions=moneyMembershipDecisions(snapshot);
           binds.length=0;
@@ -970,7 +966,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       if (snapshot && scope) {
         if (!confidenceScope && scope.currenciesSeparated && !rows.every(row => typeof row.currency === 'string' && /^[A-Z]{3}$/.test(row.currency))) scope.currenciesSeparated = false;
         const records = await read([baseSnapshotSql, moneyConfidenceSnapshotSql(checked.replacementTables,checked.occurrenceTables,environment,started)]);
-        const evidence = snapshotOf(staged ? await staged.finish(records, read) : records);
+        const evidence = snapshotOf(await staged.finish(records, read));
         // Unmapped discoveries can matter to an entity/whole-book question,
         // but cannot enlarge an explicit set of asked account identities.
         const discovery = accountSlugs || ['account_slug','account_identity','account'].some(k=>scope.filters?.[k])
