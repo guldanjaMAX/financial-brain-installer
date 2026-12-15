@@ -308,17 +308,17 @@ const PLAID_NO_AUTOMATIC_RETRY_PATHS = new Set([
   "/item/remove",
 ]);
 
-function providerOptions(fetchImpl, body, path) {
+function providerOptions(fetchImpl, body, path, singleAttempt) {
   return {
     method: "POST",
     body,
     fetchImpl,
-    ...(PLAID_NO_AUTOMATIC_RETRY_PATHS.has(path) ? { maxAttempts: 1 } : {}),
+    ...(singleAttempt || PLAID_NO_AUTOMATIC_RETRY_PATHS.has(path) ? { maxAttempts: 1 } : {}),
     maxResponseBytes: 2 * 1024 * 1024,
   };
 }
 
-export async function callPlaid(env, path, body, { fetchImpl = fetch, now = null, nowImpl = null } = {}) {
+export async function callPlaid(env, path, body, { fetchImpl = fetch, now = null, nowImpl = null, singleAttempt = false } = {}) {
   const config = bankFeedConfig(env);
   if (config.provider !== PROVIDER) throw new Error("the Plaid runtime requires the named Plaid profile");
   const clockStart = Date.now();
@@ -326,7 +326,7 @@ export async function callPlaid(env, path, body, { fetchImpl = fetch, now = null
     client_id: config.clientId,
     secret: config.secret,
     ...body,
-  }, path), ...(nowImpl ? {nowImpl} : now ? {nowImpl:()=>Date.parse(now)+Math.max(0,Date.now()-clockStart)} : {})});
+  }, path, singleAttempt), ...(nowImpl ? {nowImpl} : now ? {nowImpl:()=>Date.parse(now)+Math.max(0,Date.now()-clockStart)} : {})});
   return data || {};
 }
 
@@ -1639,7 +1639,7 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
   }
 }
 
-export async function runPlaidFeedSlice(env, {
+async function syncPlaidFeedSlice(env, {
   maxItems = 3,
   fetchImpl = fetch,
   now = null,
@@ -2148,34 +2148,55 @@ export async function plaidFeedStatus(env, {now=null}={}) {
   };
 }
 
+export async function runPlaidFeedSlice(env, options = {}) {
+  const sync = await syncPlaidFeedSlice(env, options);
+  // The laptop wakes the sync route without draining the revocation queue.
+  if (options.daily && options.actor === 'laptop') await checkPlaidBalances(env, sync, options, { gapsOnly:true });
+  return sync;
+}
+
 export async function runPlaidMaintenance(env, options = {}) {
   const revocations = await drainPlaidRevocations(env, options);
-  const sync = await runPlaidFeedSlice(env, options);
+  const sync = await syncPlaidFeedSlice(env, options);
+  await checkPlaidBalances(env, sync, options);
+  return { revocations, sync };
+}
+
+async function checkPlaidBalances(env, sync, options, { gapsOnly = false } = {}) {
   // One independent live balance read per due Item/day, after terminal sync.
   // /accounts/get remains the routine structural endpoint. This separate read
   // never writes a provider balance back into the money ledger.
   if (!sync.paused) for (const result of sync.items || []) {
     const { tenantId } = tenantReference(env), stamp = nowIso(options.now);
+    const complete = result.ok && !result.partial && !result.has_more;
+    if (gapsOnly && !complete) continue;
+    let reserved = false;
     try {
-      const due = await env.DB.prepare(`SELECT i.access_ciphertext,i.access_iv,i.key_version,i.environment
+      const due = await env.DB.prepare(`SELECT i.access_ciphertext,i.access_iv,i.key_version,i.environment,
+          EXISTS(SELECT 1 FROM bank_balance_checks b WHERE b.tenant_id=i.tenant_id
+            AND b.item_ref=i.item_ref AND b.provider='plaid' AND b.unresolved_gap=1) AS has_gap
         FROM bank_feed_items i WHERE i.tenant_id=? AND i.item_ref=? AND i.removed_at IS NULL`)
         .bind(tenantId,result.item_ref).first();
-      if (!due || !await reserveBankBalanceCheck(env,result.item_ref,stamp)) continue;
+      if (!due || (gapsOnly && !due.has_gap)) continue;
+      // Preserve the open gap and its one live read for a terminal retry.
+      if (due.has_gap && !complete) continue;
+      reserved = await reserveBankBalanceCheck(env,result.item_ref,stamp);
+      if (!reserved) continue;
       let balances = [], observedAt = stamp;
-      if (result.ok && !result.partial && !result.has_more) {
+      if (complete) {
         const accessToken = await decryptAccessReference(env, { ciphertext:due.access_ciphertext,iv:due.access_iv,keyVersion:due.key_version });
-        const payload = await callPlaid(plaidItemEnvironment(env, due), '/accounts/balance/get', { access_token:accessToken }, options);
+        const payload = await callPlaid(plaidItemEnvironment(env, due), '/accounts/balance/get', { access_token:accessToken },
+          due.has_gap ? { ...options, singleAttempt:true } : options);
         observedAt = nowIso(options.now);
         balances = (payload.accounts || []).map(a => ({ providerAccountId:a.account_id,
           currency:a.balances?.iso_currency_code,
           positionMinor:bankPositionMinor(a.balances?.current,a.balances?.iso_currency_code,
             ['credit','loan'].includes(a.type)), asOf:observedAt }));
       }
-      await recordBankBalanceCheck(env, { itemRef:result.item_ref,provider:PROVIDER,now:observedAt,
-        complete:result.ok && !result.partial && !result.has_more,balances });
+      await recordBankBalanceCheck(env, { itemRef:result.item_ref,provider:PROVIDER,now:observedAt,complete,balances });
     } catch {
+      if (gapsOnly && !reserved) continue;
       try { await recordBankBalanceCheck(env, {itemRef:result.item_ref,provider:PROVIDER,now:stamp,complete:false}); } catch {}
     }
   }
-  return { revocations, sync };
 }

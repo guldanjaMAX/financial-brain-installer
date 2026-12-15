@@ -346,3 +346,96 @@ for (const [currency, position, amount] of [['USD',9999,'$0.01'], ['USD',10001,'
     assert.deepEqual(changed.checkup_lines, ['Bank balance and transactions differed on the last check; the current difference is unknown; the next daily run re-checks it.']);
   });
 }
+
+async function plaidGap(t) {
+  const { f } = await setup(t);
+  Object.assign(f.env,{BANK_FEED_CLIENT_ID:'synthetic-client',BANK_FEED_SECRET:randomBytes(16).toString('hex'),
+    BANK_FEED_WRAPPING_KEY_V2:'v2.'+randomBytes(32).toString('base64url')});
+  const sealed = await encryptAccessReference(f.env,randomBytes(18).toString('hex'));
+  f.raw('UPDATE bank_feed_items SET access_ciphertext=?,access_iv=?,key_version=?',sealed.ciphertext,sealed.iv,sealed.keyVersion);
+  const bank = { current:'100.00', added:[], partial:false, calls:[] };
+  const fetchImpl = async url => {
+    const path = new URL(url).pathname;
+    bank.calls.push(path);
+    if (bank.unavailable && path === '/accounts/balance/get') return Response.json({error_code:'INTERNAL_SERVER_ERROR'},{status:500});
+    if (path === '/accounts/get' || path === '/accounts/balance/get') return Response.json({accounts:[{
+      account_id:'synthetic-account',name:'Synthetic checking',type:'depository',subtype:'checking',mask:'1234',
+      balances:{current:bank.current,iso_currency_code:'USD'},
+    }]});
+    if (path === '/transactions/sync') return Response.json({added:bank.added,modified:[],removed:[],has_more:false,
+      next_cursor:'synthetic-cursor',transactions_update_status:bank.partial ? 'INITIAL_UPDATE_COMPLETE' : 'HISTORICAL_UPDATE_COMPLETE'});
+    throw Error('unexpected synthetic endpoint');
+  };
+  const cloud = async now => (await runPlaidMaintenance(f.env,{now,actor:'cloud',fetchImpl})).sync.items[0];
+  const saved = () => f.first('SELECT checked_at,anchor_json,state,gap_minor,unresolved_gap FROM bank_balance_checks');
+  assert.equal((await cloud(stamp('01'))).ok,true);
+  const opening = saved().anchor_json;
+  bank.current = '90.00';
+  assert.equal((await cloud(stamp('02'))).ok,true);
+  assert.equal(saved().gap_minor,-1000);
+  assert.equal(await bankBalanceCheckReason(f.env),'tie_out_gap');
+  bank.calls.length = 0;
+  return { f, bank, fetchImpl, cloud, saved, opening };
+}
+
+test('laptop daily rechecks a Plaid gap and clears it only after the missing debit posts', async t => {
+  const { f, bank, fetchImpl, saved, opening } = await plaidGap(t);
+  f.raw("UPDATE bank_feed_items SET refresh_owner='laptop'");
+  const daily = async day => {
+    bank.calls.length = 0;
+    const response = await f.worker.fetch(new Request('https://brain.invalid/api/bank-feed/sync', {
+      method:'POST', headers:{'X-Admin-Key':f.env.ADMIN_KEY,'Content-Type':'application/json'},
+      body:JSON.stringify({daily:true,max_items:10}),
+    }), f.env, {bankFeedNow:stamp(day),bankFeedFetchImpl:fetchImpl});
+    assert.equal(response.status,200);
+    const sync = await response.json();
+    assert.equal(sync.ran,1);
+    assert.equal(sync.items[0].ok,true);
+    assert.equal(bank.calls.filter(path => path === '/transactions/sync').length,1);
+    return bank.calls.filter(path => path === '/accounts/balance/get').length;
+  };
+  assert.equal(await daily('03'),1,'a terminal daily sync must compare the still-open gap');
+  assert.equal(saved().checked_at,stamp('03'));
+  assert.equal(saved().gap_minor,-1000);
+  assert.equal(saved().unresolved_gap,1);
+  bank.added = [{transaction_id:'delayed-debit',account_id:'synthetic-account',amount:'10.00',iso_currency_code:'USD',
+    date:'2026-12-02',pending:false,name:'Synthetic debit'}];
+  assert.equal(await daily('04'),1);
+  assert.equal(f.first('SELECT SUM(amount_minor) AS amount FROM fin_transactions').amount,1000);
+  assert.equal(saved().anchor_json,opening);
+  assert.equal(saved().state,'match');
+  assert.equal(saved().unresolved_gap,0);
+  assert.equal(await bankBalanceCheckReason(f.env),null);
+  bank.added = [];
+  assert.equal(await daily('05'),0,'a healthy item needs no additional laptop balance request');
+});
+
+test('a partial Plaid sync cannot spend the gap recheck before a same-day terminal retry', async t => {
+  const { f, bank, cloud, saved, opening } = await plaidGap(t);
+  bank.partial = true;
+  assert.equal((await cloud(stamp('03'))).partial,true);
+  assert.equal(bank.calls.includes('/accounts/balance/get'),false);
+  assert.equal(await bankBalanceCheckReason(f.env),'tie_out_gap');
+  bank.partial = false;
+  bank.current = '100.00';
+  assert.equal((await cloud('2026-12-03T20:00:00.000Z')).ok,true);
+  assert.equal(bank.calls.filter(path => path === '/transactions/sync').length,2);
+  assert.equal(bank.calls.filter(path => path === '/accounts/balance/get').length,1,'the retry still has its live read');
+  assert.equal(saved().anchor_json,opening);
+  assert.equal(saved().state,'match');
+  assert.equal(await bankBalanceCheckReason(f.env),null);
+});
+
+test('a failed Plaid gap recheck uses one request and cannot clear or retry the gap that day', async t => {
+  const { f, bank, cloud, saved, opening } = await plaidGap(t);
+  bank.unavailable = true;
+  assert.equal((await cloud(stamp('03'))).ok,true);
+  assert.equal(saved().state,'provider_unavailable');
+  assert.equal(saved().unresolved_gap,1);
+  bank.unavailable = false;
+  assert.equal((await cloud('2026-12-03T20:00:00.000Z')).ok,true);
+  assert.equal(bank.calls.filter(path => path === '/transactions/sync').length,2);
+  assert.equal(bank.calls.filter(path => path === '/accounts/balance/get').length,1);
+  assert.equal(saved().anchor_json,opening);
+  assert.equal(await bankBalanceCheckReason(f.env),'tie_out_gap');
+});
