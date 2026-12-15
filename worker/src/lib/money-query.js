@@ -489,11 +489,12 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
       }
     }
   };
-  const readCount = async sql => {
-    const rows = await read(sql);
-    if (rows.length !== 1 || !Number.isSafeInteger(rows[0]?.n) || rows[0].n < 0) throw error('MONEY_QUERY_UNAVAILABLE');
-    return rows[0].n;
+  const countOf = (rows, field = 'n') => {
+    const count = rows[0]?.[field];
+    if (rows.length !== 1 || !Number.isSafeInteger(count) || count < 0) throw error('MONEY_QUERY_UNAVAILABLE');
+    return count;
   };
+  const readCount = async sql => countOf(await read(sql));
   try {
     if (body?.preset === 'year_coverage') return await withOwnerCorrections(env,
       await readYearCoverage(body, read, as_of, started, environment), {read});
@@ -580,7 +581,7 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
       return rows;
     };
     let ctes = '';
-    let snapshot, decisions, baseSnapshotSql, staged;
+    let snapshot, decisions, baseSnapshotSql, snapshotPlan, preflight;
     const binds = [];
     let budgetGuard = '';
     const knownCounts = {};
@@ -592,7 +593,18 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
       if(!usesClean && needsTenantProof(checked)) tenantProof=(await read(tenantProofSql(environment)))[0]?.ok===1;
       limit=usesClean?Math.min(maxScanRows,maxSnapshotRows):maxScanRows;
       input=transactionInput(checked,limit,window,tenantProof,{clean:usesClean && !readsRaw,environment});
-      let count=await readCount(input.probe);
+      // The full snapshot fits by itself, but not joined to confidence SQL
+      // in the non-batch adapter. Keep that path and larger SQL shapes staged.
+      const separateEvidence = !(confidenceScope || sqlScope) || executeBatch || (!execute && env.DB.batch);
+      if (usesClean && !readsRaw && !window && !taxYear && environment === 'production' && separateEvidence) {
+        // Share one bounded scan. On overflow, choose the new input before pairing.
+        const pairs = pairingWorkProbe('fin_transactions AS (SELECT * FROM mq_bounded)');
+        const rows = await read(`WITH mq_bounded AS MATERIALIZED (${input.base} LIMIT ${limit + 1})
+          SELECT count(*) AS n, CASE WHEN count(*)<=${limit} THEN (${pairs}) END AS pairs FROM mq_bounded`);
+        const n = countOf(rows);
+        preflight = { input, n, pairs: n <= limit ? countOf(rows, 'pairs') : null };
+      }
+      let count=preflight?.n ?? await readCount(input.probe);
       if(count>limit && usesClean && !readsRaw && !window) {
         // A trusted overview window can recover a scan overflow. Bind retries
         // still use only the window inferred from the original query.
@@ -623,9 +635,10 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
     }
     if (usesClean) {
       for(;;) {
-        // D1 forbids sqlite_version(). Stage the guarded inputs on all
-        // engines so SQLite 3.54 never expands the full linked snapshot.
-        const pairProbe=pairingWorkProbe(input.ctes),pairCount=await readCount(pairProbe);
+        // Any change of window or limit builds a new input and needs a fresh probe.
+        const inline = preflight?.input === input && preflight.pairs !== null;
+        const pairProbe = pairingWorkProbe(input.ctes);
+        const pairCount = inline ? preflight.pairs : await readCount(pairProbe);
         const pairLimit=Math.min(maxLoopWork,20000);
         if(pairCount>pairLimit)throw error('MONEY_QUERY_TOO_HEAVY','pairing',pairCount,pairLimit);
         const pairGuard=`SELECT CASE WHEN n>${pairLimit} THEN json_extract('!', '$') ELSE 1 END AS ok FROM (${pairProbe})`;
@@ -633,16 +646,21 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
           FROM (${input.base}) WHERE pending=0 ${window?`AND posted_on BETWEEN '${(readPeriod||scored||{from:window.from}).from}' AND '${(readPeriod||scored||{to:window.through}).to}'`:''} AND id NOT IN (SELECT id FROM (${input.base} ORDER BY id LIMIT ${limit})) GROUP BY currency,direction`:'';
         const minorUnitSnapshot = simpleFinMinorUnitSnapshotSql(environment);
         const records = await readWithOptionalPlaidTransferEvidence(plaidEvidence => {
-          staged = stagedMoneySnapshot(window, environment, started, plaidEvidence, taxYear, maxBinds);
+          // Use the same plan for the amount and its independent evidence replay.
+          snapshotPlan = inline ? {
+            ctes: cleanMoneyCtes(window, false, environment, started),
+            sql: cleanMoneySnapshotSql(environment, plaidEvidence),
+            finish: rows => rows,
+          } : stagedMoneySnapshot(window, environment, started, plaidEvidence, taxYear, maxBinds);
           // mq_read_guard already checks the same scan limit in this statement.
           // Avoid expanding a second copy of the scan per input reference.
           const source = !partial ? `fin_transactions AS MATERIALIZED (${input.base} LIMIT ${limit + 1})` : input.ctes;
-          baseSnapshotSql=`WITH ${source},${EMPTY_MONEY_MEMBERSHIP_CTE},${staged.ctes},mq_read_guard AS MATERIALIZED (${budgetGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
-SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${staged.sql}${omitted} UNION ALL ${minorUnitSnapshot}) AS mq_snapshot WHERE mq_read_guard.ok AND mq_pair_guard.ok`;
+          baseSnapshotSql=`WITH ${source},${EMPTY_MONEY_MEMBERSHIP_CTE},${snapshotPlan.ctes},mq_read_guard AS MATERIALIZED (${budgetGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
+SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${snapshotPlan.sql}${omitted} UNION ALL ${minorUnitSnapshot}) AS mq_snapshot WHERE mq_read_guard.ok AND mq_pair_guard.ok`;
           return read(baseSnapshotSql);
         });
         try {
-          snapshot=snapshotOf(await staged.finish(records, read));
+          snapshot=snapshotOf(await snapshotPlan.finish(records, read));
           snapshot.partial=partial;snapshot.readFrom=window?.scanFrom ?? null;
           decisions=moneyMembershipDecisions(snapshot);
           binds.length=0;
@@ -966,7 +984,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       if (snapshot && scope) {
         if (!confidenceScope && scope.currenciesSeparated && !rows.every(row => typeof row.currency === 'string' && /^[A-Z]{3}$/.test(row.currency))) scope.currenciesSeparated = false;
         const records = await read([baseSnapshotSql, moneyConfidenceSnapshotSql(checked.replacementTables,checked.occurrenceTables,environment,started)]);
-        const evidence = snapshotOf(await staged.finish(records, read));
+        const evidence = snapshotOf(await snapshotPlan.finish(records, read));
         // Unmapped discoveries can matter to an entity/whole-book question,
         // but cannot enlarge an explicit set of asked account identities.
         const discovery = accountSlugs || ['account_slug','account_identity','account'].some(k=>scope.filters?.[k])
