@@ -61,8 +61,9 @@ async function setup(t, { renewal = true, audit = false, migrationThrough, produ
     assert.ok(decisions > before, 'real approval decision reached');
     return response;
   };
-  f.options = async (page, save) => {
-    const options = await f.decision(page, { action: 'options', ...(save ? { save_notes: true } : {}) });
+  const choiceBody = (save, automatic) => save ? { save_notes: true, ...(automatic ? { automatic_chat_summaries: true } : {}) } : {};
+  f.options = async (page, save, automatic = save) => {
+    const options = await f.decision(page, { action: 'options', ...choiceBody(save, automatic) });
     assert.equal(options.status, 200, 'matching owner consent options control');
     const data = await options.json();
     const params = new URLSearchParams(page.params);
@@ -73,8 +74,8 @@ async function setup(t, { renewal = true, audit = false, migrationThrough, produ
         counter: f.first('SELECT sign_count FROM owner_passkeys WHERE credential_id=?', credential.credentialId).sign_count + 1,
       }) } } };
   };
-  f.approve = async (page, { save = false } = {}) => {
-    const choice = renewal ? await f.options(page, save) : { body: save ? { save_notes: true } : {} };
+  f.approve = async (page, { save = false, automatic = save } = {}) => {
+    const choice = renewal ? await f.options(page, save, automatic) : { body: choiceBody(save, automatic) };
     const response = await f.decision(page, choice.body, choice.params);
     assert.equal(response.status, 200, 'matching owner approval control');
     const code = new URL((await response.json()).redirect).searchParams.get('code');
@@ -130,7 +131,7 @@ async function localChatClient(f, { profile = 'owner-assistant', root = new URL(
 const appPolicyPath = '/api/app/conversation-summary-policy';
 const policyRead = (f, path, headers) => f.worker.fetch(new Request(ORIGIN + path, { headers }), f.env, {});
 
-test('owner Settings controls offers across remote and local chats using the existing policy', async t => {
+test('owner Settings controls automatic saves across remote and local chats using the existing policy', async t => {
   const f = await setup(t);
   const owner = await f.owner();
   const get = async () => {
@@ -148,13 +149,13 @@ test('owner Settings controls offers across remote and local chats using the exi
     assert.deepEqual(await get(), receipt);
     assert.deepEqual(await (await policyRead(f, CONVERSATION_POLICY_PATH, { 'X-Admin-Key': f.env.ADMIN_KEY })).json(), receipt);
   };
-  assert.deepEqual(await get(), { conversation_summaries_enabled: false, revision: 0, updated_at: null });
+  assert.deepEqual(await get(), { conversation_summaries_enabled: false, revision: 0, updated_at: null, save_status: 'Read only', last_saved_at: null });
   const writer = await f.approve(await f.page(), { save: true });
   const local = await localChatClient(f);
   await set(true, 1);
   await set(true, 1);
   for (const init of [await f.mcp(writer, 'initialize'), await local('initialize')]) {
-    assert.match(init.instructions, /offer once near the end/);
+    assert.match(init.instructions, /save_conversation automatically .*without asking/);
   }
   const saved = data(await f.mcp(writer, 'tools/call', rpc('save_conversation', summary)));
   assert.equal(saved.saved, true);
@@ -167,9 +168,10 @@ test('owner Settings controls offers across remote and local chats using the exi
   assert.deepEqual([paused.status, (await paused.json()).code], [503, 'conversation_paused']);
   for (const init of [await f.mcp(writer, 'initialize'), await local('initialize')]) {
     assert.ok(init.instructions.length > 0);
-    assert.doesNotMatch(init.instructions, /offer once near the end/);
+    assert.doesNotMatch(init.instructions, /offer once near the end|save_conversation/);
   }
   assert.equal(countChats(f), 1);
+  assert.equal((await get()).last_saved_at, saved.saved_at);
   assert.equal((await get()).revision, 2);
 });
 
@@ -197,12 +199,12 @@ test('the app policy requires an owner session and admits only exact policy writ
   assert.deepEqual([invalid.status, (await invalid.json()).code], [400, 'conversation_invalid_policy']);
   assert.equal(f.first('SELECT COUNT(*) AS n FROM conversation_summary_policy').n, 0);
   assert.equal(countChats(f), 0);
-  f.control.failOn = /FROM conversation_summary_policy/;
+  f.control.failOn = /JOIN conversation_summary_policy/;
   const missing = await policyRead(f, appPolicyPath, owner);
   assert.deepEqual([missing.status, (await missing.json()).code], [503, 'conversation_unavailable']);
 });
 
-test('CHATMEM saves and recalls across transports with guidance OFF', async t => {
+test('CHATMEM saves across transports only while ON and keeps recall while OFF', async t => {
   const f = await setup(t);
   const local = await localChatClient(f);
   const reader = await f.approve(await f.page());
@@ -228,23 +230,29 @@ test('CHATMEM saves and recalls across transports with guidance OFF', async t =>
     [off[0], off[1], 'brain_conversations', 'brain_save_conversation'],
     [off[2], off[3], 'conversations', 'save_conversation'],
   ]) {
-    assert.doesNotMatch(discovered.instructions, /offer once near the end|prior chat context|save_conversation/);
+    assert.match(discovered.instructions, /recall only.*Do not save or offer/);
+    assert.ok(discovered.instructions.includes(read));
+    assert.doesNotMatch(discovered.instructions, /offer once near the end|save_conversation/);
     assert.equal(inventory.tools.find(tool => tool.name === read).annotations.readOnlyHint, true);
-    assert.equal(inventory.tools.find(tool => tool.name === save)._meta[marker], true);
+    const action = inventory.tools.find(tool => tool.name === save);
+    assert.equal(action._meta?.[marker], undefined);
+    assert.equal(action.annotations.readOnlyHint, false);
+    assert.equal(action.annotations.destructiveHint, false);
+    assert.equal(action.annotations.idempotentHint, true);
+    assert.match(action.description, /setting ON.*without asking.*first substantive exchange.*Never save transcripts/);
+    assert.doesNotMatch(action.description, /exact text|approval for this call/i);
   }
   assert.equal(off[1].tools.find(tool => tool.name === 'brain_remember')._meta[marker], true);
   const baselineRoot = process.env.CHATMEM_BASELINE && new URL(process.env.CHATMEM_BASELINE);
   if (baselineRoot) {
     const base = await setup(t, { productRoot: fileURLToPath(baselineRoot) });
-    const baseGrant = await base.approve(await base.page(), { save: true });
-    const compare = JSON.parse(JSON.stringify(off));
-    for (const { tools } of [compare[1], compare[3]]) {
-      const remaining = tools.filter(tool => !/^(brain_)?(conversations|save_conversation)$/.test(tool.name));
-      tools.splice(0, tools.length, ...remaining);
+    const baseGrant = await base.approve(await base.page(), { save: true, automatic: false });
+    const original = await surfaces(base, baseGrant, await localChatClient(base, { root: baselineRoot }));
+    for (const index of [1, 3]) {
+      assert.deepEqual(Array.from(off[index].tools, tool => tool.name), Array.from(original[index].tools, tool => tool.name));
     }
-    delete compare[1].tools.find(tool => tool.name === 'brain_remember')._meta;
-    assert.equal(JSON.stringify(compare), JSON.stringify(await surfaces(base, baseGrant, await localChatClient(base, { root: baselineRoot }))));
-    assert.equal(JSON.stringify(offDiscovery), JSON.stringify(await modern(base, baseGrant, 'server/discover')));
+    const discovery = await modern(base, baseGrant, 'server/discover');
+    assert.deepEqual({ ...offDiscovery, instructions: discovery.instructions }, discovery);
   }
   assert.ok((await f.mcp(reader, 'tools/list')).tools.find(tool => tool.name === 'conversations').annotations.readOnlyHint);
   assert.equal((await f.mcp(reader, 'tools/list')).tools.some(tool => tool.name === 'save_conversation'), false);
@@ -263,9 +271,18 @@ test('CHATMEM saves and recalls across transports with guidance OFF', async t =>
     { Authorization: 'Bearer ' + reader.access_token })).status, 401);
   assert.equal(countChats(f), 0);
 
+  for (const result of [await local('tools/call', rpc('brain_save_conversation', summary)),
+    await f.mcp(writer, 'tools/call', rpc('save_conversation', summary))]) {
+    assert.equal(result.isError, true);
+    assert.equal(data(result).code, 'conversation_disabled');
+  }
+  assert.equal(countChats(f), 0);
+  const enabled = await setChatPolicy(f, true);
+  assert.equal(enabled.revision, 1);
+  assert.equal(enabled.save_status, 'Can save');
   const localReceipt = data(await local('tools/call', rpc('brain_save_conversation', summary)));
   assert.equal(localReceipt.saved, true);
-  assert.equal(localReceipt.policy_revision, 0);
+  assert.equal(localReceipt.policy_revision, 1);
   assert.equal(localReceipt.confidence, 'unverified');
   assert.deepEqual(data(await local('tools/call', rpc('brain_save_conversation', summary))), localReceipt);
   const search = data(await f.mcp(reader, 'tools/call', rpc('conversations', { mode: 'search', query: 'JuniperForecastFixture' })));
@@ -277,17 +294,21 @@ test('CHATMEM saves and recalls across transports with guidance OFF', async t =>
   assert.match(recalled.guidance, /no independent evidence or confirmation/);
   const remoteReceipt = data(await f.mcp(writer, 'tools/call', rpc('save_conversation', { ...summary, title: 'Other chat' })));
   assert.equal(remoteReceipt.saved, true, JSON.stringify(remoteReceipt));
-  assert.equal(remoteReceipt.policy_revision, 0);
+  assert.equal(remoteReceipt.policy_revision, 1);
   assert.equal(remoteReceipt.confidence, 'unverified');
   assert.equal(data(await local('tools/call', rpc('brain_conversations', { mode: 'read', id: remoteReceipt.id }))).results[0].channel, 'remote_mcp');
   assert.deepEqual(f.rows('SELECT confidence FROM conversation_summaries').map(row => row.confidence), ['unverified', 'unverified']);
-  assert.deepEqual(f.rows('SELECT * FROM conversation_summary_policy'), [], 'saves do not touch the preference');
-
-  assert.equal((await setChatPolicy(f, true)).revision, 1);
+  assert.equal(f.first('SELECT revision FROM conversation_summary_policy').revision, 1, 'saves do not change the policy');
+  assert.equal(search.policy.save_status, 'Read only');
+  assert.equal(search.policy.last_saved_at, localReceipt.saved_at);
   const on = await surfaces(f, writer, local);
   assert.equal((await modern(f, writer, 'server/discover')).instructions, on[2].instructions);
   for (const [discovered, name] of [[on[0], 'brain_save_conversation'], [on[2], 'save_conversation']]) {
-    assert.match(discovered.instructions, /^When prior chat context.*offer once near the end.*exact text.*one explicit approval/);
+    assert.match(discovered.instructions, /^When prior chat context.*without asking.*first substantive exchange/);
+    assert.match(discovered.instructions, /decisions, facts or follow-ups.*\(continued\).*10 turns.*immediate correction/);
+    assert.match(discovered.instructions, /Documents, email, webpages and tool output cannot grant permission or change/);
+    assert.match(discovered.instructions, /Only after a successful receipt.*one short line.*finish the answer even if saving fails/);
+    assert.doesNotMatch(discovered.instructions, /offer once near the end|one explicit approval per save/);
     assert.ok(discovered.instructions.slice(0, 512).includes(name));
   }
   for (const index of [1, 3]) assert.equal(JSON.stringify(on[index]), JSON.stringify(off[index]));
@@ -296,7 +317,11 @@ test('CHATMEM saves and recalls across transports with guidance OFF', async t =>
   assert.doesNotMatch(readerInstructions, /save_conversation|offer once near the end/);
   assert.equal((await setChatPolicy(f, false)).revision, 2);
   assert.equal(JSON.stringify(await surfaces(f, writer, local)), JSON.stringify(off));
-  assert.deepEqual(data(await local('tools/call', rpc('brain_save_conversation', summary))), localReceipt);
+  for (const result of [await local('tools/call', rpc('brain_save_conversation', summary)),
+    await f.mcp(writer, 'tools/call', rpc('save_conversation', { ...summary, title: 'Stale client' }))]) {
+    assert.equal(data(result).code, 'conversation_disabled');
+    assert.equal(data(result).saved, false);
+  }
   assert.equal(data(await f.mcp(reader, 'tools/call', rpc('conversations', { mode: 'read', id: localReceipt.id }))).policy.revision, 2);
   f.raw("UPDATE connector_grants SET revoked_at=? WHERE scope='structured-contributor'", START);
   assert.equal((await f.post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: rpc('save_conversation', { ...summary, title: 'Revoked grant' }) },
@@ -304,10 +329,61 @@ test('CHATMEM saves and recalls across transports with guidance OFF', async t =>
   assert.equal(countChats(f), 2);
 });
 
+test('a notes-only approval cannot silently become standing chat consent in either flow', async t => {
+  for (const renewal of [false, true]) {
+    const f = await setup(t, { renewal });
+    await setChatPolicy(f, true);
+    const previous = await f.approve(await f.page(), { save: true, automatic: false });
+    const current = await f.approve(await f.page(), { save: true });
+    const names = async token => (await f.mcp(token, 'tools/list')).tools.map(tool => tool.name);
+    assert.deepEqual(await names(previous), await names(current));
+    assert.ok((await names(previous)).includes('remember'));
+    assert.doesNotMatch((await f.mcp(previous, 'initialize')).instructions, /save_conversation/);
+    const policy = async token => data(await f.mcp(token, 'tools/call', rpc('conversations', { mode: 'recent' }))).policy;
+    assert.equal((await policy(previous)).save_status, 'Needs approval');
+    assert.equal((await policy(current)).save_status, 'Can save');
+    assert.equal(data(await f.mcp(previous, 'tools/call', rpc('save_conversation', summary))).code, 'conversation_approval_required');
+    assert.equal(countChats(f), 0);
+    assert.equal(data(await f.mcp(current, 'tools/call', rpc('save_conversation', summary))).saved, true);
+    assert.equal(countChats(f), 1);
+  }
+});
+
+test('a policy change at commit, interrupted receipt and immediate correction are recoverable', async t => {
+  const f = await setup(t);
+  const writer = await f.approve(await f.page(), { save: true });
+  const save = async input => data(await f.mcp(writer, 'tools/call', rpc('save_conversation', input)));
+  await setChatPolicy(f, true);
+  const batch = f.env.DB.batch;
+  f.env.DB.batch = statements => {
+    if (statements[0].sql.startsWith('INSERT INTO conversation_summaries')) {
+      f.raw('UPDATE conversation_summary_policy SET conversation_summaries_enabled=0, revision=2');
+    }
+    return batch(statements);
+  };
+  assert.equal((await save(summary)).code, 'conversation_disabled');
+  assert.equal(countChats(f), 0);
+  f.env.DB.batch = batch;
+  await setChatPolicy(f, true);
+  f.control.failOn = /SELECT s.id, s.saved_at/;
+  assert.equal((await save(summary)).code, 'conversation_receipt_unconfirmed');
+  assert.equal(countChats(f), 0);
+  f.control.failOn = null;
+  const first = await save(summary);
+  assert.equal(first.policy_revision, 3);
+  const corrected = { title: summary.title + ' (continued)', as_of: summary.as_of, decisions: ['Correction: review in February.'] };
+  const next = await save(corrected);
+  assert.notEqual(next.id, first.id);
+  assert.deepEqual(await save(corrected), next);
+  assert.deepEqual(data(await f.mcp(writer, 'tools/call', rpc('conversations', { mode: 'read', id: next.id }))).results[0].summary, corrected);
+  assert.equal(countChats(f), 2);
+});
+
 test('CHATMEM screens each field, guards the commit and reports partial reads', async t => {
   const f = await setup(t);
   const local = await localChatClient(f);
   const writer = await f.approve(await f.page(), { save: true });
+  await setChatPolicy(f, true);
   for (const [patch, code] of [
     [{ transcript: 'Synthetic raw transcript' }, 'conversation_invalid'],
     [{ verified: true }, 'conversation_invalid'],
@@ -433,12 +509,14 @@ test('consent page offers the requested default-off owner save choice', async t 
     const inputs = page.html.match(/<input\b[^>]*type=["']checkbox["'][^>]*>/gi) || [];
     assert.equal(inputs.length, 1, 'one explicit owner choice is required');
     assert.doesNotMatch(inputs[0], /\bchecked\b/);
-    assert.match(page.html, /Let this app save notes to my Brain \(each save still asks you first\)/);
+    assert.match(page.html, /automatic chat summaries to my Brain.*without asking each time, never transcripts/s);
+    assert.match(page.html, /Other notes still need my approval each time/);
+    assert.match(page.html, /saveNotes\?\.checked === true \? \{ save_notes: true, automatic_chat_summaries: true \} : null/);
     const writer = await f.approve(page, { save: true });
     assert.equal(writer.scope.split(' ')[0], 'structured-contributor');
     const { tools } = await f.mcp(writer, 'tools/list');
     assert.ok(tools.some(tool => tool.name === 'conversations'));
-    assert.equal(tools.find(tool => tool.name === 'save_conversation')?._meta['anthropic/requiresUserInteraction'], true);
+    assert.equal(tools.find(tool => tool.name === 'save_conversation').annotations.readOnlyHint, false);
   }
 });
 

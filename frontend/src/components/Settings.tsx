@@ -315,7 +315,7 @@ export function ChatSummarySetting() {
     <Row>
       <div>
         <p id="chat-summary-label" className="font-medium">Save chat summaries</p>
-        <p id="chat-summary-description" className="mt-1 text-sm text-ink-soft">Your assistant offers to save a short summary at the end of a chat. Nothing is saved without your yes.</p>
+        <p id="chat-summary-description" className="mt-1 text-sm text-ink-soft">Assistants with save access can automatically save short chat summaries without asking each time. Your chat app may still ask for approval. Turn this off to stop all new summaries.</p>
         {error && <p role="alert" className="mt-2 text-sm text-act">{error}</p>}
       </div>
       {enabled !== null ? (

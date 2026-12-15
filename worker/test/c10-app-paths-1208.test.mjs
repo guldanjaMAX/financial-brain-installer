@@ -6,7 +6,7 @@ import {sourceModuleHarness} from '../../test/helpers/source-module-harness.mjs'
 import {CONVERSATION_POLICY_PATH} from '../src/lib/conversation-memory-contract.js';
 
 const NOW=Date.parse('2026-12-08T12:00:00Z');
-const APPS=[['Claude Code','local'],['Claude chat','remote'],['Cowork','remote'],['Duet','remote'],['Codex','remote']];
+const APPS=[['Claude Code','local'],['Claude chat','remote'],['ChatGPT','remote'],['Cowork','remote'],['Duet','remote'],['Codex','remote']];
 const summary={title:'Synthetic planning summary',as_of:'2026-12-08',topics:['fixture-planning'],decisions:['Review the dated reserve statement.']};
 const correction={kind:'correction',figure:'reserve balance',previous_value:'$120',corrected_value:'$125',as_of:'2026-12-08',statement:'That figure is wrong, it is $125 as of 2026-12-08, save that.',target_id:'fixture:balance',account_slug:'reserve'};
 const localHarness=sourceModuleHarness(new URL('../../components/brain-mcp.mjs',import.meta.url));
@@ -35,7 +35,7 @@ async function client(t,app,surface,save){
   const registeredClient=await registered.json();
   const params=new URLSearchParams({client_id:registeredClient.client_id,redirect_uri:callback,response_type:'code',scope:'librarian',code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'});
   const page=await f.worker.fetch(new Request('https://brain.invalid/oauth/authorize?'+params),f.env,{waitUntil(){}});assert.equal(page.status,200,'consent page reached');
-  const approval=await f.post('/oauth/authorize/decision?'+params,{save_notes:save},await f.ownerHeaders());assert.equal(approval.status,200,'owner save decision reached');
+  const approval=await f.post('/oauth/authorize/decision?'+params,{save_notes:save,...(save?{automatic_chat_summaries:true}:{})},await f.ownerHeaders());assert.equal(approval.status,200,'owner save decision reached');
   const code=new URL((await approval.json()).redirect).searchParams.get('code');
   const exchange=await f.post('/oauth/token',{grant_type:'authorization_code',client_id:registeredClient.client_id,redirect_uri:callback,code_verifier:verifier,code});assert.equal(exchange.status,200);
   const token=(await exchange.json()).access_token;
@@ -62,14 +62,14 @@ for(const [app,surface] of APPS){
    const response=await f.post(CONVERSATION_POLICY_PATH,{conversation_summaries_enabled:enabled},{'X-Admin-Key':f.env.ADMIN_KEY});assert.equal(response.status,200);
   };
   const off=await f.invoke('initialize');
-  assert.doesNotMatch(off.instructions,/offer once near the end|When prior chat context/);
+  assert.doesNotMatch(off.instructions,/offer once near the end|save_conversation/);
   assert.equal(f.first('SELECT COUNT(*) AS n FROM conversation_summaries').n,0,'OFF initialization creates no summary');
   await setPolicy(true);
-  const on=await f.invoke('initialize');assert.match(on.instructions,/When prior chat context/);
+  const on=await f.invoke('initialize');assert.match(on.instructions,/When prior chat context.*without asking.*first substantive exchange/);
   const saved=await f.tool('save_conversation',summary);assert.equal(saved.saved,true);
   const recall=await f.tool('conversations',{mode:'read',id:saved.id});assert.equal(recall.results[0].summary.title,summary.title);
   await setPolicy(false);
-  assert.doesNotMatch((await f.invoke('initialize')).instructions,/offer once near the end|When prior chat context/);
+  assert.doesNotMatch((await f.invoke('initialize')).instructions,/offer once near the end|save_conversation/);
   assert.equal(f.first('SELECT COUNT(*) AS n FROM conversation_summaries').n,1,'OFF discovery neither creates nor deletes summaries');
   const corrected=await f.tool('remember',correction);assert.equal(corrected.saved,true);
   const money=await f.tool('brain_money_query',{sql:"SELECT amount_minor FROM fin_transactions WHERE account_slug='reserve'"});
@@ -84,6 +84,10 @@ for(const [app,surface] of APPS){
  });
  test(`${app}: no save permission reaches admission and writes no correction or summary`,async t=>{
   const f=await client(t,app,surface,false),before=f.first('SELECT COUNT(*) AS n FROM documents').n;
+  const enabled=await f.post(CONVERSATION_POLICY_PATH,{conversation_summaries_enabled:true},{'X-Admin-Key':f.env.ADMIN_KEY});
+  assert.equal(enabled.status,200);
+  assert.equal((await f.tool('conversations',{mode:'recent'})).policy.save_status,'Read only');
+  assert.doesNotMatch((await f.invoke('initialize')).instructions,/save_conversation/);
   const calls=f.calls();
   for(const [name,input] of [['remember',correction],['save_conversation',summary]]){
    const denied=await f.tool(name,input);assert.notEqual(denied.saved,true);

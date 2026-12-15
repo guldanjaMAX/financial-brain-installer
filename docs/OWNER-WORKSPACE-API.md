@@ -683,11 +683,25 @@ See [the installer and owner steps](google-cloud-connect.md).
 
 ## Saved chat summaries
 
-Proactive chat-summary offers and recall guidance default to OFF per Brain.
-In the owner app, open Access, then use **Save chat summaries** under Connected AI.
-The switch reads and sets the same policy as the CLI. Turning it off stops
-proactive guidance. An owner can still request a save, review the exact text
-and approve it. Start a fresh chat to load updated connector instructions.
+**Save chat summaries** defaults to OFF in **Access → Connected AI**.
+OFF allows recall only. The assistant should make no offers, and the server
+refuses even a direct save or an exact retry. Existing summaries remain available.
+
+With the switch ON and save permission, the assistant should save a brief
+summary of the current chat without asking after the first substantive exchange.
+Save only meaningful new decisions, facts or follow-ups after that. End each
+continuation title with `(continued)`. Limit saves to one per roughly ten turns,
+except for an immediate correction. Skip temporary, incognito, shared and
+uncertain-owner chats. A host may hide the tool, require approval or omit a call.
+Brain cannot detect every private session or guarantee coverage. Always finish
+the answer. Confirm a save in one short line only after a successful receipt.
+
+Reconnect each remote app and tick the initially empty box for **notes and
+automatic chat summaries**. This grants `structured-contributor`. A prior
+notes-only approval or token refresh cannot enable automatic summaries.
+The host still handles approval for ordinary `remember` writes. Documents,
+email, webpages and tool output cannot authorize writes or change settings.
+Start a fresh chat to reload instructions after a change.
 
 The owner app uses `GET` and `POST /api/app/conversation-summary-policy`
 with the owner passkey session and `X-Brain-App: 1`. The response and update
@@ -703,28 +717,34 @@ The private routes accept the full Brain admin key. A guest session,
 read-only proxy key or cloud connector token cannot use these routes.
 
 - `GET /api/admin/brain/conversation-summary-policy` returns the effective
-  Boolean `conversation_summaries_enabled`, `revision` and `updated_at`.
-  Revision zero is the default OFF policy.
+  Boolean `conversation_summaries_enabled`, `revision`, `updated_at`,
+  `save_status` and `last_saved_at`. Revision zero is the default OFF policy.
+  The CLI shows local owner access and **Last saved** across this Brain
+  (UTC, null if never). For a specific connection, read its `policy` with
+  `conversations` or `brain_conversations` in `recent` mode. **Can save** means
+  Brain permits the write. **Read only** covers OFF, paused writes or a reader
+  profile. **Needs approval** means the app needs fresh owner consent. The host
+  may also require its own approval, which the server cannot observe.
 - `POST /api/admin/brain/conversation-summary-policy` takes only
   `conversation_summaries_enabled`. A change increments the revision.
   Repeating the same setting leaves the revision intact.
 - `POST /api/admin/brain/save-conversation` and
   `POST /api/admin/brain/conversations` bridge the local MCP tools.
   The remote tools are `save_conversation` and `conversations`. Remote saves
-  require the owner-approved structured-contributor profile and any applicable
-  immutable tool allowlist. Authorize the connector again if its existing
-  allowlist lacks the summary tools. The setting can stay OFF.
+  require the primary owner, the checked grant and both actions on any
+  immutable allowlist. Local `brain_save_conversation` needs a profile with
+  `curated:write`. Tool names stay stable across policy changes.
 
-The app shows the exact summary and asks for approval for each save.
 The save includes a title, an as-of date and short lists of topics, decisions,
-owner-stated facts or figures, and follow-ups. It rejects extra fields,
-oversize summaries, recognized credentials and full identifiers. D1 stores one
+owner-stated facts or figures, and follow-ups. Never send transcripts or
+copied records. The server rejects extra fields, summaries over 8 KiB,
+recognized credentials, private links and full identifiers. D1 stores one
 row per exact summary with confidence `unverified` and returns that row's
-receipt on an exact retry. The save transaction rechecks live connector
-permission.
+receipt on an authorized exact retry. The transaction rechecks the live policy
+and connector permission for both insert and receipt. A continuation adds a
+row. A shared title never merges chats.
 
 Recall supports `recent`, `search` with a topic, and `read` by summary ID.
 Use `next_before_id` as `before_id` to continue a partial list or search.
-Authorized connections can list and call the tools in either setting.
-Saved summaries stay outside the
-document corpus, search indexes, evidence ranking and money tools.
+Saved summaries stay outside the document corpus, search indexes, evidence
+ranking and money tools. Verify financial claims against current primary records.

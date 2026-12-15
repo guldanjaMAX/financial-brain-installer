@@ -111,7 +111,8 @@ test("chat-summaries writes the top of both managed guides and restores their OF
     assert.match(doc, /confidence "unverified" and verification "The owner approved this exact text on <YYYY-MM-DD>\."/);
   }
   assert.equal((await runChatSummariesCommand(["status", manifest], deps)).revision, 0);
-  assert.equal(log.at(-1), "Chat summaries: OFF (policy revision 0).");
+  assert.deepEqual(log.slice(-3), ["Chat summaries: OFF (policy revision 0).",
+    "Local owner access · Read only", "Last saved in this Brain · Never"]);
   assert.deepEqual(read(), initial);
   const baselineRoot = process.env.CHATMEM_BASELINE;
   if (baselineRoot) {
@@ -125,10 +126,12 @@ test("chat-summaries writes the top of both managed guides and restores their OF
     }
   }
   await runChatSummariesCommand(["on", manifest], deps);
+  await runChatSummariesCommand(["status", manifest], deps);
+  assert.equal(log.at(-2), "Local owner access · Can save");
   const enabled = read();
   for (const doc of enabled) {
     const top = doc.slice(doc.indexOf(BEGIN), doc.indexOf(BEGIN) + 1024);
-    assert.match(top, /brain_conversations.*offer once near the end.*brain_save_conversation/s);
+    assert.match(top, /brain_conversations.*brain_save_conversation.*without asking.*first substantive exchange/s);
     assert.ok(doc.includes(SAVE_HEADING));
   }
   deps.writeGuide(manifest, "codex", {});

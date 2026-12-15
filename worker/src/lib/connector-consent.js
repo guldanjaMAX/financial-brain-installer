@@ -22,6 +22,10 @@ const CONSENT_PROFILES = {
     boundaries: { ...BOUNDARIES, mode: 'save-approved-notes' },
   },
 };
+// A previous grant promised approval for each note. Keep it valid without
+// inferring standing consent from its profile or its list of tool names.
+const AUTO_SAVE_BOUNDARIES = JSON.stringify({ ...CONSENT_PROFILES[CONNECTOR_SAVE_PROFILE].boundaries,
+  automatic_chat_summaries: true });
 function approvedTools(scope, conversations) {
   const { tools } = CONSENT_PROFILES[scope];
   return conversations ? [...tools, 'conversations', ...(scope === CONNECTOR_SAVE_PROFILE ? ['save_conversation'] : [])] : tools;
@@ -78,10 +82,9 @@ function assertionChallenge(assertion) {
   catch { return null; }
 }
 
-async function replacePendingChoice(env, intent, scope, challengeHash) {
+async function replacePendingChoice(env, intent, scope, boundaries, challengeHash) {
   const id = randomToken(24);
   const tools = JSON.stringify(approvedTools(scope, JSON.parse(intent.tools_json).includes('conversations')));
-  const boundaries = JSON.stringify(CONSENT_PROFILES[scope].boundaries);
   const hash = await sha256Hex(JSON.stringify([intent.intent_hash, id, scope, tools, boundaries]));
   // Replace the pending choice atomically. Challenges issued for the old
   // snapshot can no longer approve it, even if a passkey prompt was open.
@@ -134,17 +137,19 @@ async function decide(env, request, url) {
   if (!principal) return deny('session_required', 401);
   if (principal.kind !== 'owner' || principal.grantId !== null) return deny('owner_required');
   const purpose = 'connector-consent:' + intent.intent_hash;
-  if (body.action === 'options' && Object.keys(body).every(key => key === 'action' || key === 'save_notes') &&
+  if (body.action === 'options' && Object.keys(body).every(key => ['action', 'save_notes', 'automatic_chat_summaries'].includes(key)) &&
+      (!Object.hasOwn(body, 'automatic_chat_summaries') || (body.save_notes === true && body.automatic_chat_summaries === true)) &&
       (!Object.hasOwn(body, 'save_notes') || typeof body.save_notes === 'boolean')) {
     const scope = body.save_notes === true ? CONNECTOR_SAVE_PROFILE : 'librarian';
+    const boundaries = body.automatic_chat_summaries ? AUTO_SAVE_BOUNDARIES : JSON.stringify(CONSENT_PROFILES[scope].boundaries);
     const challenge = randomToken(32);
     const challengeHash = await sha256Hex(challenge);
     let choice = intent.intent_id;
-    if (scope === intent.scope) {
+    if (scope === intent.scope && boundaries === intent.boundaries_json) {
       await env.DB.prepare('INSERT INTO auth_challenges(challenge_hash, purpose, expires_at) VALUES (?, ?, ?)')
         .bind(challengeHash, purpose, intent.expires_at).run();
     } else {
-      choice = await replacePendingChoice(env, intent, scope, challengeHash);
+      choice = await replacePendingChoice(env, intent, scope, boundaries, challengeHash);
       if (!choice) return deny('consent_already_decided', 409);
     }
     return response({ challenge, rp_id: env.WEBAUTHN_RP_ID || url.hostname,
@@ -224,5 +229,6 @@ export async function connectorGrantLive(env, grant, resource) {
     Number(grant.authorization_epoch) === await sessionGeneration(env) &&
     Number(grant.client_authorization_epoch) === Number((await env.DB.prepare('SELECT authorization_epoch FROM oauth_clients WHERE client_id = ?').bind(grant.client_id).first())?.authorization_epoch) &&
     [permissions.tools, approvedTools(grant.scope, true)].some(tools => grant.tools_json === JSON.stringify(tools)) &&
-    grant.boundaries_json === JSON.stringify(permissions.boundaries));
+    (grant.boundaries_json === JSON.stringify(permissions.boundaries) ||
+      (grant.scope === CONNECTOR_SAVE_PROFILE && grant.boundaries_json === AUTO_SAVE_BOUNDARIES)));
 }

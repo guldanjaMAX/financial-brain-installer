@@ -8,19 +8,23 @@ import {
 
 export const CONVERSATION_OWNER = 'primary';
 const DEFAULT_POLICY = Object.freeze({ conversation_summaries_enabled: false, revision: 0, updated_at: null });
-const POLICY_COLUMNS = 'conversation_summaries_enabled, revision, updated_at';
 const unavailable = () => ({
   complete: false, policy: null, code: 'conversation_unavailable',
   error: 'Saved chat summaries could not be checked. Try again.',
 });
 const failed = (code, error) => ({ saved: false, code, error });
-const projectPolicy = row => row ? { ...row, conversation_summaries_enabled: row.conversation_summaries_enabled === 1 } : DEFAULT_POLICY;
-
-export async function readConversationPolicy(env) {
+export async function readConversationPolicy(env, { canSave = true, needsApproval = false, writesPaused = false } = {}) {
   if (backendOf(env) !== D1 || !env.DB) return null;
   try {
-    return projectPolicy(await env.DB.prepare(`SELECT ${POLICY_COLUMNS}
-      FROM conversation_summary_policy WHERE owner_id = ?`).bind(CONVERSATION_OWNER).first());
+    // Old on-request saves can exist even when there is no policy row.
+    const row = await env.DB.prepare(`SELECT conversation_summaries_enabled, revision, updated_at,
+        (SELECT MAX(saved_at) FROM conversation_summaries WHERE owner_id = ?) AS last_saved_at
+      FROM (SELECT 1) LEFT JOIN conversation_summary_policy ON owner_id = ?`)
+      .bind(CONVERSATION_OWNER, CONVERSATION_OWNER).first();
+    const enabled = row.conversation_summaries_enabled === 1;
+    return { ...(row.revision ? row : DEFAULT_POLICY), conversation_summaries_enabled: enabled,
+      last_saved_at: row.last_saved_at,
+      save_status: !enabled || writesPaused ? 'Read only' : needsApproval ? 'Needs approval' : canSave ? 'Can save' : 'Read only' };
   } catch {
     return null;
   }
@@ -40,14 +44,16 @@ async function setPolicy(env, enabled) {
 export async function saveConversation(env, args, { channel, grant, now = Date.now, writesPaused = false }) {
   if (writesPaused) return failed('conversation_paused', 'Brain writes are paused for an upgrade or rollback.');
   if (backendOf(env) !== D1 || !env.DB) return failed('conversation_unavailable', 'Saved chat summaries are unavailable.');
+  if (channel === 'remote_mcp' && grant?.boundaries?.automatic_chat_summaries !== true) {
+    return failed('conversation_approval_required', 'This connection needs owner approval for automatic chat summaries.');
+  }
   const checked = validateConversationSummary(args);
   if (checked.code) return { saved: false, ...checked };
   const id = await sha256Hex(checked.serialized);
   const savedAt = new Date(now()).toISOString();
 
-  // Recheck remote permission in the same D1 transaction as the save and receipt.
-  // The guidance preference is recorded for context and never gates writes.
-  const revision = 'COALESCE((SELECT revision FROM conversation_summary_policy WHERE owner_id = ?), 0)';
+  // Both statements require a live ON row, including receipt lookups for exact retries.
+  const active = 'p.owner_id = ? AND p.conversation_summaries_enabled = 1';
   const generation = '(SELECT session_generation FROM install_state WHERE id = 1)';
   const gate = grant?.consentGrantId ? `EXISTS (
       SELECT 1 FROM connector_grants g JOIN connector_token_grants tg ON tg.grant_id = g.grant_id
@@ -55,6 +61,7 @@ export async function saveConversation(env, args, { channel, grant, now = Date.n
       JOIN oauth_refresh_families f ON f.family_id = t.family_id AND f.grant_id = g.grant_id
       JOIN oauth_clients c ON c.client_id = g.client_id
       WHERE g.grant_id = ? AND t.token_hash = ? AND g.owner_id = ? AND g.revoked_at IS NULL
+        AND g.scope = 'structured-contributor' AND json_extract(g.boundaries_json, '$.automatic_chat_summaries') = 1
         AND t.revoked_at IS NULL AND f.revoked_at IS NULL
         AND g.expires_at > ? AND t.expires_at > ? AND f.expires_at > ?
         AND c.authorization_epoch = g.client_authorization_epoch
@@ -63,7 +70,7 @@ export async function saveConversation(env, args, { channel, grant, now = Date.n
       SELECT 1 FROM oauth_tokens t JOIN oauth_clients c ON c.client_id = t.client_id
       WHERE t.token_hash = ? AND t.family_id IS NULL AND t.revoked_at IS NULL AND t.expires_at > ?
         AND t.session_generation = ${generation} AND c.renewal_required = 0
-        AND t.scope = 'structured-contributor'
+        AND t.scope = 'structured-contributor' AND t.authorization_epoch = c.authorization_epoch
     )` : 'true';
   const time = now();
   const bindings = grant?.consentGrantId ? [grant.consentGrantId, grant.tokenHash, CONVERSATION_OWNER, time, time, time]
@@ -72,23 +79,25 @@ export async function saveConversation(env, args, { channel, grant, now = Date.n
     const [, receipt] = await env.DB.batch([
       env.DB.prepare(`INSERT INTO conversation_summaries
         (owner_id, id, saved_at, policy_revision, channel, title, as_of, summary_json)
-        SELECT ?, ?, ?, ${revision}, ?, ?, ?, ? WHERE ${gate} ON CONFLICT(owner_id, id) DO NOTHING`).bind(
-          CONVERSATION_OWNER, id, savedAt, CONVERSATION_OWNER, channel, checked.summary.title, checked.summary.as_of,
-          checked.serialized, ...bindings),
-      env.DB.prepare(`SELECT id, saved_at, policy_revision, channel, confidence FROM conversation_summaries
-        WHERE owner_id = ? AND id = ? AND summary_json = ? AND ${gate}`).bind(
-          CONVERSATION_OWNER, id, checked.serialized, ...bindings),
+        SELECT p.owner_id, ?, ?, p.revision, ?, ?, ?, ? FROM conversation_summary_policy p
+        WHERE ${active} AND ${gate} ON CONFLICT(owner_id, id) DO NOTHING`).bind(
+          id, savedAt, channel, checked.summary.title, checked.summary.as_of, checked.serialized, CONVERSATION_OWNER, ...bindings),
+      env.DB.prepare(`SELECT s.id, s.saved_at, s.policy_revision, s.channel, s.confidence
+        FROM conversation_summary_policy p LEFT JOIN conversation_summaries s
+          ON s.owner_id = p.owner_id AND s.id = ? AND s.summary_json = ? AND ${gate}
+        WHERE ${active}`).bind(id, checked.serialized, ...bindings, CONVERSATION_OWNER),
     ]);
     const stored = receipt.results?.[0];
-    return stored ? { saved: true, ...stored, message: 'Saved one chat summary.' }
+    if (!stored) return failed('conversation_disabled', 'Chat summaries are OFF. This call stored no summary.');
+    return stored.id ? { saved: true, ...stored, message: 'Saved one chat summary.' }
       : failed('conversation_permission_changed', 'Connection permission changed. This call stored no summary.');
   } catch {
     return failed('conversation_receipt_unconfirmed', 'The Brain could not confirm the save. Check saved summaries before retrying.');
   }
 }
 
-export async function recallConversations(env, args) {
-  const policy = await readConversationPolicy(env);
+export async function recallConversations(env, args, permissions) {
+  const policy = await readConversationPolicy(env, permissions);
   if (!policy) return unavailable();
   if (!validateConversationRead(args)) return { complete: false, policy, code: 'conversation_invalid_read',
     error: 'Use recent, search with a topic, or read with a summary ID. List limits are 1 through 10.' };
@@ -159,7 +168,7 @@ async function boundedJson(request) {
 // Both policy routes authenticate the caller before entering this handler.
 export async function handleConversationPolicy(env, request, { writesPaused }) {
   if (request.method === 'GET') {
-    const policy = await readConversationPolicy(env);
+    const policy = await readConversationPolicy(env, { writesPaused });
     return policy ? reply(policy) : reply(unavailable(), 503);
   }
   if (request.method !== 'POST') return reply({ code: 'method_not_allowed' }, 405);
@@ -167,7 +176,7 @@ export async function handleConversationPolicy(env, request, { writesPaused }) {
   if (error) return error;
   if (body === null || typeof body !== 'object' || Object.keys(body).length !== 1 ||
       typeof body.conversation_summaries_enabled !== 'boolean') return reply({ code: 'conversation_invalid_policy' }, 400);
-  // Disabling proactive guidance remains available during an upgrade.
+  // Disabling saves remains available during an upgrade.
   if (writesPaused && body.conversation_summaries_enabled) return reply({ code: 'conversation_paused' }, 503);
   try {
     if (!await readConversationPolicy(env)) return reply(unavailable(), 503);
@@ -184,7 +193,7 @@ export async function handleConversationAdmin(env, request, path, options) {
   if (request.method !== 'POST') return reply({ code: 'method_not_allowed' }, 405);
   const { body, error } = await boundedJson(request);
   if (error) return error;
-  if (path === CONVERSATION_READ_PATH) return reply(await recallConversations(env, body));
+  if (path === CONVERSATION_READ_PATH) return reply(await recallConversations(env, body, options));
   if (path === CONVERSATION_SAVE_PATH) return reply(await saveConversation(env, body, { channel: 'local_mcp', writesPaused: options.writesPaused }));
   return reply({ code: 'not_found' }, 404);
 }

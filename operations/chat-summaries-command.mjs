@@ -24,6 +24,13 @@ export async function runChatSummariesCommand([action, manifestPath, ...extra], 
     throw new Error("The chat summary setting changed concurrently. Run status to check the saved policy.");
   }
   write(`Chat summaries: ${policy.conversation_summaries_enabled ? "ON" : "OFF"} (policy revision ${policy.revision}).`);
+  if (!body) {
+    const status = ["Can save", "Read only", "Needs approval"].includes(policy.save_status) ? policy.save_status : "Unknown";
+    const last = policy.last_saved_at;
+    write(`Local owner access · ${status}`);
+    write(`Last saved in this Brain · ${last === null ? "Never" :
+      typeof last === "string" && Number.isFinite(Date.parse(last)) ? new Date(last).toISOString() : "Unknown"}`);
+  }
   if (!body || policy.revision === 0) return policy;
 
   const unconfirmed = [];

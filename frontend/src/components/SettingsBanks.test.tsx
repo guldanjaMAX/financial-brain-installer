@@ -76,7 +76,7 @@ describe("Banks and Access layout", () => {
     const html = renderToStaticMarkup(<FinanceScopeProvider><Settings devices={[]} connections={[]} onChange={() => undefined} /></FinanceScopeProvider>);
     expect(html).toContain("Connected AI");
     expect(html).toContain("Save chat summaries");
-    expect(html).toContain("Your assistant offers to save a short summary at the end of a chat. Nothing is saved without your yes.");
+    expect(html).toContain("Assistants with save access can automatically save short chat summaries without asking each time. Your chat app may still ask for approval. Turn this off to stop all new summaries.");
     expect(html).toContain("Checking your chat summary setting");
     expect(html).not.toContain('aria-labelledby="chat-summary-label"');
   });

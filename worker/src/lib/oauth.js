@@ -214,7 +214,7 @@ export async function handleAuthorizePage(env, url, request) {
   const saveChoice = offersSaveChoice(params.scope);
   const profile = profileDescription(saveChoice ? 'librarian' : params.scope);
   const profileSentences = {
-    librarian: "This connection lets the app ask questions and read documents and bank transactions. You can also choose to let it save approved notes.",
+    librarian: "This connection lets the app ask questions and read documents, saved chat summaries and bank transactions.",
     technician: "It can read documents and whole-brain diagnostics. It cannot add, change, or remove Brain records.",
     "break-glass": "It can read, diagnose, and prepare an exact short-lived deletion preview. It cannot execute a deletion. Execution always requires your fresh passkey in the owner app.",
   };
@@ -282,7 +282,9 @@ export async function handleAuthorizePage(env, url, request) {
 
     ${saveChoice ? `<label class="mt-5 flex cursor-pointer items-start gap-3">
       <input id="save-notes" type="checkbox" class="mt-1">
-      <span>Let this app save notes to my Brain (each save still asks you first)</span>
+      <span>Let this app save notes and automatic chat summaries to my Brain.
+        While Save chat summaries is on, this allows short summaries without asking each time, never transcripts
+        (save_conversation). Other notes still need my approval each time (remember).</span>
     </label>` : ''}
 
     <button id="approve"
@@ -372,12 +374,12 @@ export async function handleAuthorizePage(env, url, request) {
     document.getElementById("err").hidden = true;
     approve.disabled = true;
     if (saveNotes) saveNotes.disabled = true;
-    const save = saveNotes?.checked === true;
+    const save = saveNotes?.checked === true ? { save_notes: true, automatic_chat_summaries: true } : null;
     try {
       let decision;
       let body;
       if (pilot) {
-        const payload = { action: "options", ...(save ? { save_notes: true } : {}) };
+        const payload = { action: "options", ...save };
         let options;
         try { options = await api("/oauth/authorize/decision?" + consentQuery, payload); }
         catch (error) {
@@ -403,11 +405,11 @@ export async function handleAuthorizePage(env, url, request) {
         }});
         decision = { ok: true };
       } else if (save) {
-        try { body = await api("/oauth/authorize/decision?" + q, { save_notes: true }); }
+        try { body = await api("/oauth/authorize/decision?" + q, save); }
         catch (error) {
           if (error.status !== 401) throw error;
           await signIn();
-          body = await api("/oauth/authorize/decision?" + q, { save_notes: true });
+          body = await api("/oauth/authorize/decision?" + q, save);
         }
         decision = { ok: true };
       } else {
@@ -669,22 +671,28 @@ async function legacyAuthorizeDecision(env, request, url) {
   if (params.code_challenge_method !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(params.code_challenge)) {
     return jsonResponse({ error: "invalid_request" }, 400);
   }
-  let scope = params.scope;
+  let scope = params.scope, automatic = false;
   if (offersSaveChoice(scope)) {
     scope = 'librarian';
     if (request.headers.get('X-Brain-App') === '1' && request.body &&
         (!request.headers.has('Origin') || request.headers.get('Origin') === url.origin)) {
       const choice = await request.json().catch(() => null);
-      if (choice?.save_notes === true && Object.keys(choice).length === 1) scope = CONNECTOR_SAVE_PROFILE;
+      if (choice?.save_notes === true) {
+        automatic = choice.automatic_chat_summaries === true && Object.keys(choice).length === 2;
+        if (automatic || Object.keys(choice).length === 1) scope = CONNECTOR_SAVE_PROFILE;
+      }
     }
   }
   const code = randomToken(32);
   const codeHash = await sha256Hex(code);
   try {
+    // Only the new, informed choice binds a non-renewing grant to the client
+    // epoch. Old forms, pending codes and unbound tokens remain notes-only.
     const stored = await securityRun(env, { kind: "consent", action: "consent_approve", grant: codeHash, actor: client.client_id }, env.DB.prepare(
-      `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, scope, expires_at)
-       SELECT ?, ?, ?, ?, ?, ? WHERE ${currentGeneration} = ?`,
-    ).bind(codeHash, client.client_id, params.redirect_uri, params.code_challenge, scope, connectorNow(env) + CODE_TTL_MS, generation));
+      `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, scope, expires_at${automatic ? ', authorization_epoch' : ''})
+       SELECT ?, ?, ?, ?, ?, ?${automatic ? ', authorization_epoch FROM oauth_clients WHERE client_id = ? AND' : ' WHERE'} ${currentGeneration} = ?`,
+    ).bind(codeHash, client.client_id, params.redirect_uri, params.code_challenge, scope, connectorNow(env) + CODE_TTL_MS,
+      ...(automatic ? [client.client_id] : []), generation));
     if (Number(stored?.meta?.changes) !== 1) return invalidGrant();
   } catch (error) {
     guard(error);
@@ -719,7 +727,7 @@ async function legacyToken(env, request) {
     // reads and deletes, so concurrent exchanges of the same code cannot all
     // see the row before any delete lands; exactly one of them gets it.
     row = await legacyOAuthRead(env,
-      "DELETE FROM oauth_codes WHERE code_hash = ? AND resource IS NULL RETURNING client_id, redirect_uri, code_challenge, scope, expires_at, used_at",
+      "DELETE FROM oauth_codes WHERE code_hash = ? AND resource IS NULL RETURNING *",
     [codeHash], "first", statement => securityFirst(env, { kind: "grant", action: "code_consume", grant: codeHash }, statement));
   } catch (error) {
     guard(error);
@@ -737,11 +745,13 @@ async function legacyToken(env, request) {
   if (!(await legacyConnectionAllowed(env, row.client_id))) return jsonResponse({ error: "invalid_grant" }, 400);
   const token = randomToken(32);
   const tokenHash = await sha256Hex(token);
+  const bound = row.authorization_epoch != null;
   try {
     const stored = await securityRun(env, { kind: "grant", action: "token_issue", grant: tokenHash, actor: row.client_id }, env.DB.prepare(
-      `INSERT INTO oauth_tokens (token_hash, client_id, scope, session_generation, created_at, expires_at)
-       SELECT ?, ?, ?, ?, ?, ? WHERE ${currentGeneration} = ?`,
-    ).bind(tokenHash, row.client_id, row.scope || DEFAULT_AGENT_PROFILE, generation, connectorNow(env), connectorNow(env) + REFRESH_TTL_MS, generation));
+      `INSERT INTO oauth_tokens (token_hash, client_id, scope, session_generation, created_at, expires_at${bound ? ', authorization_epoch' : ''})
+       SELECT ?, ?, ?, ?, ?, ?${bound ? ', authorization_epoch FROM oauth_clients WHERE client_id = ? AND authorization_epoch = ? AND' : ' WHERE'} ${currentGeneration} = ?`,
+    ).bind(tokenHash, row.client_id, row.scope || DEFAULT_AGENT_PROFILE, generation, connectorNow(env), connectorNow(env) + REFRESH_TTL_MS,
+      ...(bound ? [row.client_id, row.authorization_epoch] : []), generation));
     if (Number(stored?.meta?.changes) !== 1) return invalidGrant();
   } catch (error) {
     guard(error);
@@ -764,7 +774,7 @@ async function legacyValidateToken(request, env) {
   let row;
   try {
     row = await legacyOAuthRead(env,
-      "SELECT token_hash, client_id, scope, session_generation, expires_at, revoked_at FROM oauth_tokens WHERE token_hash = ? AND family_id IS NULL",
+      "SELECT * FROM oauth_tokens WHERE token_hash = ? AND family_id IS NULL",
     [await sha256Hex(match[1])]);
   } catch (error) {
     if (/no such table/i.test(String(error?.message || error))) return false;
@@ -780,6 +790,7 @@ async function legacyValidateToken(request, env) {
     scope: profile,
     profile,
     conversationOwner: 'primary',
+    boundaries: { automatic_chat_summaries: row.authorization_epoch != null },
     clientId: String(row.client_id || ""),
     tokenHash: String(row.token_hash),
     // Kept for downstream compatibility while callers move to capabilities.
