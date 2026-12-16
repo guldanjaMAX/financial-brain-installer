@@ -3778,8 +3778,10 @@ a later provider outage. Recovery retains the opening checkpoint with the ledger
 accepted grant generation independently of the sealed Google connection. Google
 consent verifies `about.user.permissionId` using the existing Drive read-only
 scope before publishing a grant. Same-user replacement advances managed bindings
-in the publication batch. An existing unmanaged standard Drive keeps its laptop
-generation until history admission. For a NULL scope, its original policy proof
+in the publication batch. Every unmanaged Drive keeps its laptop generation,
+including named sources and bindings created before the first source receipt.
+An initial enrollment or history admission accepts a prior binding only in the
+ownership transaction. For a retained NULL scope, the original policy proof
 must match that account generation. Admission checks the unchanged source,
 account and cloud grant together and advances the account generation with the
 history job. Source checkpoints and folder selections stay intact. A failed batch retains the earlier grant and generation together.

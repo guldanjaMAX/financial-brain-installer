@@ -17,7 +17,7 @@ async function fixture(t,beforeConsent=()=>{}){
  t.mock.method(globalThis,'fetch',async url=>{if(new URL(url).pathname.endsWith('/profile'))return Response.json({emailAddress:plan.gmail.mailbox,historyId:'456'});if(new URL(url).pathname==='/drive/v3/about')return Response.json({user:{permissionId:account}});provider++;return Response.json({access_token:'fixture-access',refresh_token:'fixture-refresh',
   token_type:'Bearer',scope:'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly',expires_in:3600});});
  const call=(path,{method='GET',headers=owner}={})=>f.worker.fetch(new Request(BASE+PREFIX+path,{method,headers}),f.env,{});
- beforeConsent(f);
+ await beforeConsent(f);
  const started=await call('/start',{method:'POST'});assert.equal(started.status,200,'consent start reached');
  const state=new URL((await started.json()).authorization_url).searchParams.get('state');
  await call('/callback?state='+state+'&code=fixture-code',{headers:{Cookie:started.headers.get('Set-Cookie').split(';')[0]}});
@@ -141,6 +141,7 @@ async function reconnect(f) {
 }
 test('Drive identity: same account reconnect advances the grant and retains folders and checkpoints',async t=>{
  const f=await fixture(t);f.env.GOOGLE_CLOUD_SOURCES=JSON.stringify({drive:plan.drive});assert.equal((await f.call('/enroll',{method:'POST'})).status,200);
+ assert.equal((await bindLaptop(f,'drive-local')).status,200);
  f.raw("UPDATE refresh_sources SET cursor=? WHERE source='drive'",JSON.stringify({v:1,phase:'delta',feed:'fixture-change-checkpoint',folders:[],position:17,window:null}));
  const before=f.first("SELECT * FROM refresh_sources WHERE source='drive'");
  const folders=f.first("SELECT scope FROM sources WHERE name='drive'").scope;
@@ -151,6 +152,7 @@ test('Drive identity: same account reconnect advances the grant and retains fold
  assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,folders);
  const identity=f.first("SELECT * FROM drive_source_accounts WHERE source='drive'");
  assert.equal(identity.account_id,'00000000000000000001');assert.equal(identity.grant_generation,2);
+ assert.equal((await bindLaptop(f,'drive-local')).status,200,'only the managed Drive advances');
 });
 test('Drive identity: selecting a second account cannot replace the first account even for the same folders',async t=>{
  const f=await fixture(t);f.env.GOOGLE_CLOUD_SOURCES=JSON.stringify({drive:plan.drive});assert.equal((await f.call('/enroll',{method:'POST'})).status,200);
@@ -289,6 +291,73 @@ test('cloud Drive enrollment and two same-account reconnects ignore an existing 
 });
 
 const retainedAccount='00000000000000000001';
+const bindLaptop=(f,source)=>f.post('/api/admin/brain/drive-account',
+ {source,account_id:retainedAccount,grant_generation:1},{'X-Admin-Key':f.env.ADMIN_KEY});
+
+for(const state of ['retained','named','binding only'])test('failed cloud switch preserves laptop Drive: '+state,async t=>{
+ const source=state==='named'?'drive-local':'drive';
+ const f=await fixture(t,async brain=>{
+  if(state==='named')assert.equal((await bindLaptop(brain,'drive')).status,200);
+  assert.equal((await bindLaptop(brain,source)).status,200);
+  if(state!=='binding only')brain.raw(`INSERT INTO sources(name,kind,status,created_at,sync_cursor,scope)
+   VALUES(?,'drive','error','2026-12-01','retained',NULL)`,source);
+ });
+ assert.equal(f.first('SELECT grant_generation FROM google_cloud_connections').grant_generation,2);
+ const before=f.seen.sql.length;
+ // The ordinary route holds a retained Drive. Abort fresh enrollment at its ownership write.
+ f.control.failOn=/INSERT INTO refresh_sources/;
+ assert.equal((await f.call('/enroll',{method:'POST'})).status,503);
+ f.control.failOn=null;
+ assert.ok(f.seen.sql.slice(before).some((q,i)=>state==='retained'
+  ? q.includes('FROM sources WHERE name=?') && f.seen.binds[before+i][0]==='drive'
+  : q.includes('INSERT INTO refresh_sources')));
+ let reads=0;
+ t.mock.method(globalThis,'fetch',async()=>{reads++;throw Error('unexpected provider read');});
+ for(let i=0;i<2;i++){
+  const work=[],start=f.seen.sql.length;
+  await f.worker.scheduled({},f.env,{waitUntil:p=>work.push(p)});
+  assert.equal(work.length,1);await Promise.all(work);
+  assert.ok(f.seen.sql.slice(start).some(q=>q.includes("WHERE mode='cloud'")));
+ }
+ assert.equal(reads,0);assert.equal(f.rows('SELECT * FROM refresh_sources').length,0);
+ const connected=(await bindLaptop(f,source)).status;
+ assert.equal((await f.call('/disconnect',{method:'POST'})).status,200);
+ assert.equal(f.first('SELECT 1 FROM google_cloud_connections'),null);
+ assert.deepEqual([connected,(await bindLaptop(f,source)).status],[200,200]);
+ assert.equal(f.first('SELECT grant_generation FROM drive_source_accounts WHERE source=?',source).grant_generation,1);
+ const saved=f.first('SELECT scope,sync_cursor FROM sources WHERE name=?',source);
+ if(state==='binding only')assert.equal(saved,null);
+ else {assert.equal(saved.scope,null);assert.equal(saved.sync_cursor,'retained');}
+});
+
+for(const route of ['enroll','history-start'])test('a binding without a source hands off only at '+route,async t=>{
+ const f=await fixture(t,async brain=>assert.equal((await bindLaptop(brain,'drive')).status,200));
+ assert.equal((await bindLaptop(f,'drive')).status,200);
+ const result=route==='enroll'?await f.call('/enroll',{method:'POST'}):
+  await f.post('/api/admin/brain/refresh-owner',{action:route,source:'drive',
+   input:{accountId:retainedAccount,scope:plan.drive.scope,writersQuiescent:true}},{'X-Admin-Key':f.env.ADMIN_KEY});
+ assert.equal(result.status,200);
+ assert.equal(f.first("SELECT mode FROM refresh_sources WHERE source='drive'").mode,route==='enroll'?'cloud':'laptop');
+ assert.equal(f.first("SELECT grant_generation FROM drive_source_accounts WHERE source='drive'").grant_generation,2);
+});
+
+test('a new enrollment preserves a newer laptop generation racing its commit',async t=>{
+ const f=await fixture(t,async brain=>assert.equal((await bindLaptop(brain,'drive')).status,200));
+ const batch=f.env.DB.batch.bind(f.env.DB);let attempts=0;
+ f.env.DB.batch=async statements=>{
+  if(statements.some(s=>s.sql.includes('INSERT INTO refresh_sources'))){
+   attempts++;
+   f.raw("UPDATE drive_source_accounts SET grant_generation=3 WHERE source='drive'");
+  }
+  return batch(statements);
+ };
+ assert.equal((await f.call('/enroll',{method:'POST'})).status,503);
+ assert.equal(attempts,1);
+ assert.equal(f.first("SELECT grant_generation FROM drive_source_accounts WHERE source='drive'").grant_generation,3);
+ assert.equal(f.first("SELECT 1 FROM sources WHERE name='drive'"),null);
+ assert.equal(f.first('SELECT 1 FROM refresh_sources'),null);
+});
+
 async function localBeforeConsent(t,{status='error',scoped=false}={}) {
  const f=await fixture(t,brain=>{
   brain.raw("INSERT INTO sources(name,kind,status,created_at,sync_cursor,scope) VALUES('drive','drive',?,'2026-12-01','retained',?)",

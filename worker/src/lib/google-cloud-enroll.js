@@ -101,9 +101,21 @@ async function preparation(env) {
       if (!saved) guards.push(prepare(`INSERT INTO sources(name,kind,status,created_at,scope)
         VALUES('drive','drive','pending',strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch'),?)`).bind(scope));
       const identity=await env.DB.prepare('SELECT account_id,grant_generation FROM drive_source_accounts WHERE source=?').bind(kind).first();
-      if (identity && (identity.account_id!==consent.drive_account_id || identity.grant_generation!==consent.grant_generation) || current && !identity) unavailable();
-      guards.push(guard(`NOT EXISTS(SELECT 1 FROM drive_source_accounts WHERE source=? AND (account_id<>? OR grant_generation<>?))`,kind,consent.drive_account_id,consent.grant_generation));
-      guards.push(prepare(`INSERT INTO drive_source_accounts(source,account_id,grant_generation) VALUES(?,?,?) ON CONFLICT(source) DO NOTHING`).bind(kind,consent.drive_account_id,consent.grant_generation));
+      if (identity) {
+        // A laptop may already have bound this otherwise new source. Accept
+        // its handoff only in the ownership batch, against that exact binding.
+        if (identity.account_id!==consent.drive_account_id || !Number.isSafeInteger(identity.grant_generation) ||
+            identity.grant_generation<1 || identity.grant_generation>consent.grant_generation ||
+            current && identity.grant_generation!==consent.grant_generation) unavailable();
+        guards.push(guard('EXISTS(SELECT 1 FROM drive_source_accounts WHERE source=? AND account_id=? AND grant_generation=?)',
+          kind,identity.account_id,identity.grant_generation));
+        if (identity.grant_generation!==consent.grant_generation) guards.push(prepare('UPDATE drive_source_accounts SET grant_generation=? WHERE source=?')
+          .bind(consent.grant_generation,kind));
+      } else {
+        if (current) unavailable();
+        guards.push(prepare('INSERT INTO drive_source_accounts(source,account_id,grant_generation) VALUES(?,?,?)')
+          .bind(kind,consent.drive_account_id,consent.grant_generation));
+      }
       binding = await driveRefreshBinding(env, kind, scope,{account_id:consent.drive_account_id});
       cursor = initialDriveCursor(); cursorFormat = DRIVE_CURSOR_FORMAT; bridgeVersion = DRIVE_CURSOR_FORMAT;
     } else {

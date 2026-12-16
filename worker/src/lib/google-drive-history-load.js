@@ -41,7 +41,7 @@ export async function startDriveHistory(env,{source,accountId,scope:input,writer
  const adopting=saved?.scope===null && reconcileExisting;
  // Compare the original proof to the laptop record, then fence both that
  // snapshot and the independently authenticated cloud generation at commit.
- const account=saved && reconcileExisting ? await env.DB.prepare("SELECT account_id,grant_generation FROM drive_source_accounts WHERE source='drive'").first() : null;
+ const account=(!saved || reconcileExisting) ? await env.DB.prepare("SELECT account_id,grant_generation FROM drive_source_accounts WHERE source='drive'").first() : null;
  if(account && (account.account_id!==accountId || !Number.isSafeInteger(account.grant_generation) ||
  account.grant_generation<1 || account.grant_generation>current.grant_generation))throw driveHistoryError();
  if(adopting) {
