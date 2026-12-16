@@ -4,6 +4,12 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.57 (2026-12-16)
+
+- Update with one step, including owners installed through Setup. When you save a note in chat, use the title or ID on the receipt to find it.
+- Gmail retries a slow save confirmation once when time allows. Drive keeps loading other folders if a queued subfolder moves to Trash.
+- After a full daily sync, your Brain rechecks a Plaid balance difference and clears it only when the figures match.
+
 ## 0.4.56 (2026-12-16)
 
 - Update with one step, including owners installed through Setup.
