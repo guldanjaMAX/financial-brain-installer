@@ -386,6 +386,7 @@ jobs:
           security import "$vault/id.pem" -k "$kc" -T /usr/bin/codesign >/dev/null
           rm -f "$vault/id.pem" "$vault/id.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           identity=$(security find-identity -v -p codesigning "$kc" | awk '/"Developer ID Application: .* \(HYZ9FP927C\)"/ {print $2}')
           [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]] || exit 1
           security find-certificate -c 'Developer ID Application:' -p "$kc" > leaf.pem
@@ -394,7 +395,7 @@ jobs:
           printf '%s\n' "$identity" > thumbprint
           node="$APP/Contents/Helpers/node"
           # This cut has one nested executable. The exact inventory above rejects additions.
-          codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" --entitlements jit.plist "$node"
+          codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" --entitlements jit.plist "$node" 2>&3
           codesign --verify --strict "$node"
           hash() { shasum -a 256 "$1" | cut -d' ' -f1; }
           signed_node=$(hash "$node")
@@ -411,7 +412,7 @@ jobs:
             -module-cache-path "$RUNNER_TEMP/modules" -framework AppKit -framework WebKit \
             ResourceSeal.swift "$GITHUB_WORKSPACE/$ROOT/out/src/"*.swift -o "$APP/Contents/MacOS/FinancialBrainSetup"
           chmod 755 "$APP/Contents/MacOS/FinancialBrainSetup"
-          codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" "$APP"
+          codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" "$APP" 2>&3
           [[ "$(hash "$node")" == "$signed_node" && "$(hash "$APP/Contents/Resources/resource-pins.json")" == "$inventory" ]] || exit 1
           codesign --verify --deep --strict --verbose=2 "$APP"
           for code in "$node" "$APP"; do
