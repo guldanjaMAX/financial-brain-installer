@@ -428,6 +428,12 @@ Anthropic API keys: entered only through brain connect anthropic (clipboard or t
   login`, never a broad Cloudflare or GitHub token.
 - Prefer `brain` over direct Wrangler for account pinning, migration safety, protected key lookup and proof checks. The update route's package-pinned browser login needs no generic second approval; the owner still selects and authenticates the account. Other direct Wrangler use requires approval of that named diagnostic.
 
+## Daily imports after a Mac source change
+
+After a Messages settings change, check `brain daily status <manifest> --json` before starting a long history load. If daily imports were on and `definition_matches_plan` is false, review the changed sources, holds and time. With owner approval and no pending update or active writer, run `brain daily on <manifest>`. Keep paused jobs paused. Repeat `brain daily status <manifest> --json` after capture installation. Verify the enabled job, registered plan, runner and source coverage. Report each source’s last successful check and any missing records separately. Never edit LaunchAgents by hand.
+
+For weekly Google interruptions on this computer, check `brain google-connection` before reconnecting. If the grant was rejected, check whether the app uses External Testing. If confirmed, arrange a suitable longer-lived grant with the installer. Verify the same account and every approved source. For all three local Google sources, run `brain google-connection --day-8` after seven full days without reconnecting. A successful sign-in alone cannot prove synchronization.
+
 ## Folder load
 
 "Load this folder into my Brain" or "Load <name> into my Brain" includes daily refresh. Ask if none selected. Run `brain folder load <manifest> --path <path>` or `--name <exact Drive name>` (installed manifest, one argument per value). On `choose_one_folder`, list locations. Number identical paths with links and edit dates. Ask "Which folder did you mean?" Retry with the chosen internal `--drive-id`. Relay full receipt and any partial load.

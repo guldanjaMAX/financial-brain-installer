@@ -1584,3 +1584,20 @@ test('large rendered repair remains inspectable and rolls back both destinations
     assert.equal(repairTechnicianSkillEverywhere(options).changed.length, 0);
   } finally { Object.defineProperty(process, 'platform', platform); }
 });
+
+test("installed guidance checks the approved daily job after Messages and separates weekly grant diagnosis", () => {
+  const first = installClaudeTechnicianSkill({ home: join(sandbox, "daily-repair-home") });
+  assert.equal(first.status, "installed");
+  const content = readFileSync(first.path, "utf8");
+  const start = content.indexOf("## Daily imports after a Mac source change");
+  assert.ok(start > 0);
+  const repair = content.slice(start, content.indexOf("\n## ", start + 1));
+  const status = renderCliCommands("brain daily status <manifest> --json");
+  const on = renderCliCommands("brain daily on <manifest>");
+  assert.ok(repair.includes("Messages") && repair.includes("definition_matches_plan"));
+  assert.ok(repair.indexOf(status) >= 0 && repair.indexOf(status) < repair.indexOf(on));
+  assert.ok(repair.lastIndexOf(status) > repair.indexOf(on));
+  assert.match(repair, /owner approval/);
+  assert.ok(repair.includes(renderCliCommands("brain google-connection --day-8")));
+  assert.match(repair, /seven full days/);
+});

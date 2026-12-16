@@ -64,6 +64,7 @@ function harness({ sources = selection(), driveReady = true, corpora = {}, runti
     schedulerAdapter: adapter, schedulerOptions: definitionOptions, definitionOptions,
     syncSourceExpectations: false, readSourceInventory: async () => ({ sources: [] }),
     acquireLock: () => { calls.locks++; return { assertOwned() {}, release() {} }; },
+    reportHealth: payload => (calls.health ??= []).push(payload),
     readUpdateTransaction: () => null,
     runSource: async (source) => { calls.runs.push(source.run_key); return {}; },
     readFreshness: async () => {
@@ -357,6 +358,7 @@ test("a changed Messages manifest blocks scheduled Google work until the owner r
   await assert.rejects(h.command("run", ["--definition-hash", first.schedule.definition.definition_hash]),
     { code: "daily_schedule_definition_obsolete" });
   assert.ok(h.calls.native.length > reads);
+  assert.equal(h.calls.health.at(-1).result, "definition_obsolete");
   assert.equal(h.calls.runs.length, 0);
   const rebound = await h.command("on");
   assert.equal(rebound.schedule.verified, true);
