@@ -315,7 +315,7 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   // change that one field, so it is verified separately from the immutable
   // executable, trigger, principal, and safety contract.
   const serialized = platform === "darwin"
-    ? `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(name)}</string>\n<key>ProgramArguments</key><array><string>${xml(nodePath)}</string>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>\n<key>StartCalendarInterval</key><dict><key>Hour</key><integer>${clock.hour}</integer><key>Minute</key><integer>${clock.minute}</integer></dict>\n<key>RunAtLoad</key><true/>\n<key>ProcessType</key><string>Background</string>\n<!-- ${marker} -->\n</dict></plist>\n`
+    ? macPlist(name, nodePath, args, clock, marker)
     : `<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>${xml(marker)}</Description></RegistrationInfo><Triggers><CalendarTrigger><StartBoundary>2000-01-01T${clock.hhmm}</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>${logonXml}</Triggers><Principals><Principal id="Owner">${windowsSid ? `<UserId>${xml(windowsSid)}</UserId>` : ""}<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>true</WakeToRun><ExecutionTimeLimit>${executionTimeLimit}</ExecutionTimeLimit><Priority>7</Priority></Settings><Actions Context="Owner"><Exec><Command>${xml(nodePath)}</Command><Arguments>${xml(windowsArguments)}</Arguments></Exec></Actions></Task>\n`;
   const observed = platform === "win32" ? observedWindowsContract(serialized, { dailyLogonOwnerSid }) : null;
   if (observed?.valid === false) throw new Error("the daily task builder produced an invalid native contract");
@@ -928,6 +928,10 @@ function sameNames(actual, expected) {
   return actual.length === expected.length && actual.every((name, index) => name === expected[index]);
 }
 
+function macPlist(name, nodePath, args, clock, marker) {
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(name)}</string>\n<key>ProgramArguments</key><array><string>${xml(nodePath)}</string>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>\n<key>StartCalendarInterval</key><dict><key>Hour</key><integer>${clock.hour}</integer><key>Minute</key><integer>${clock.minute}</integer></dict>\n<key>RunAtLoad</key><true/>\n<key>ProcessType</key><string>Background</string>\n<!-- ${marker} -->\n</dict></plist>\n`;
+}
+
 function observedMacContract(serialized) {
   const argumentsBlock = String(serialized).match(/<key>ProgramArguments<\/key><array>([\s\S]*?)<\/array>/iu)?.[1] || "";
   const argumentsList = [...argumentsBlock.matchAll(/<string>([\s\S]*?)<\/string>/giu)].map((match) => decodeXml(match[1]));
@@ -1141,6 +1145,53 @@ function macAdapter({ home, uid, spawn }) {
           const disabled = launchctl(["disable", serviceOf(identity)]);
           if (disabled?.status !== 0) throw new Error("launchd could not persistently disable daily refresh");
         }
+      });
+    },
+    // Only the explicit daily repair path may retire an old companion.
+    // It can predate the current manifest hash, so compare the complete native
+    // envelope and loaded arguments, not just a label or a new plan hash.
+    retireIdleRecovery(identity, plan, assertIdle) {
+      return withScheduleMutationLock(home, identity, () => {
+        const service = serviceOf(identity);
+        const file = pathOf(identity);
+        const absent = () => launchctl(["print", service])?.status === 113;
+        const unsafe = () => { throw new Error("Update recovery retirement could not be verified. Ask your installer to check it."); };
+        assertIdle();
+        for (const directory of [dirname(dirname(file)), dirname(file)]) {
+          const entry = lstatSync(directory, { throwIfNoEntry: false });
+          if (entry && (!entry.isDirectory() || entry.uid !== uid)) unsafe();
+        }
+        const state = read(identity);
+        if (!state) {
+          if (lstatSync(file, { throwIfNoEntry: false }) || !absent()) unsafe();
+          return "absent";
+        }
+        const def = state.definition;
+        const contract = def.native_contract;
+        const [node, entry, action, manifest, flag, hash] = contract.arguments;
+        const name = `com.financialbrain.daily.${identity.id}`;
+        const root = join(resolve(home), ".brain", "update-recovery", plan.identity.id);
+        if (!state.owned || !state.loaded_definition_matches || !def.native_contract_valid ||
+            !posixPath.isAbsolute(node) || dirname(dirname(entry)) !== root ||
+            !/^code-[a-zA-Z0-9]{6}$/u.test(posixPath.basename(dirname(entry))) ||
+            entry !== join(dirname(entry), "run.mjs") || manifest !== plan.manifest_path ||
+            action !== "run" || flag !== "--definition-hash" || hash !== def.definition_hash ||
+            contract.hour !== dailyClock(plan.cron).hour || contract.minute !== dailyClock(plan.cron).minute ||
+            def.serialized !== macPlist(name, node, contract.arguments.slice(1), contract,
+              `${OWNER_MARKER}:${identity.id}:${hash}`)) unsafe();
+        const latest = requireUnchangedMutationRead(read, identity, state, "The recovery definition changed before retirement.");
+        if (latest.runtime?.running) unsafe();
+        assertIdle();
+        const idle = launchctl(["print", service]);
+        if (idle?.status !== 0 || !loadedMacProgramMatches(def.serialized, idle.stdout) ||
+            !/^\s*state = not running\s*$/mu.test(idle.stdout)) unsafe();
+        if (launchctl(["bootout", service])?.status !== 0 || !absent()) unsafe();
+        requireUnchangedMutationRead(read, identity, state, "The recovery file changed during retirement.", { definitionOnly: true });
+        assertIdle();
+        if (!absent()) unsafe();
+        unlinkSync(file);
+        if (lstatSync(file, { throwIfNoEntry: false }) || !absent()) unsafe();
+        return "removed";
       });
     },
     remove(identity, { expected = null } = {}) {

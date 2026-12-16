@@ -6289,3 +6289,16 @@ are metadata only. Connected does not certify complete mailbox or calendar histo
 OneDrive, SharePoint, shared calendars and older-source reconciliation remain outside
 this slice. Revocation and
 claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.
+
+### Optional Mac recovery cleanup
+
+With owner approval for the current daily plan and helper removal, use
+`brain daily on <manifest> --retire-idle-recovery --json`. This registers the
+daily job first. A recovery record or fence requires update review. Cleanup
+requires a separate, idle, owned companion with matching loaded arguments,
+manifest, time, and private runner location. The receipt says
+`recovery_retirement` is `removed` or `absent` only after launchd and disk
+checks. On error, check daily status again. Registration may have succeeded.
+Leave any helper in place for the installer to inspect. This command keeps the
+saved code and never disables future update recovery. A later update can
+register a new companion.

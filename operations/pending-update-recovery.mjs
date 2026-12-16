@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { withBrainLifecycleLockWait } from "./brain-lifecycle-lock.mjs";
-import { installDailyRefreshSchedule, readDailyRefreshUpdateTransaction } from "./daily-refresh-scheduler.mjs";
+import { createNativeDailyRefreshAdapter, dailyRefreshUpdateTransactionPath, installDailyRefreshSchedule, readDailyRefreshUpdateTransaction } from "./daily-refresh-scheduler.mjs";
 import { recoverPrivateUpdateSchedule } from "./private-update-recovery.mjs";
 import { recoverPrivateRuntime, saveRecoveryCode } from "./private-update-swap.mjs";
 import { restrictWindowsDirectoryToCurrentUser } from "./current-user-file.mjs";
@@ -55,6 +55,23 @@ export function preparePendingUpdateRecovery(plan, options = {}) {
   if (!installed.verified || !installed.enabled) throw new Error("the update recovery job did not read back enabled");
   return { kind: options.kind ?? "update", brain_path: native.brainPath, entry,
     ...(options.swapJournal ? { swap_journal: options.swapJournal } : {}) };
+}
+
+// Caller holds the canonical lifecycle lease through registration and retirement.
+// A local receipt without its fence also needs review, even though it cannot
+// authorize automatic update work.
+export function assertNoUpdateRecovery(plan, options, assertOwned) {
+  assertOwned();
+  if (lstatSync(dailyRefreshUpdateTransactionPath(plan.identity, options), { throwIfNoEntry: false }) ||
+      readDailyRefreshUpdateTransaction(plan, options)) {
+    throw new Error("An update recovery record remains. Ask your installer to finish the update.");
+  }
+}
+
+export function retireIdleUpdateRecovery(plan, options, assertOwned) {
+  if (options.platform !== "darwin") throw new Error("Recovery retirement requires macOS.");
+  return createNativeDailyRefreshAdapter(options).retireIdleRecovery(updateRecoveryIdentity(plan.identity), plan,
+    () => assertNoUpdateRecovery(plan, options, assertOwned));
 }
 
 function privateCode(path) {

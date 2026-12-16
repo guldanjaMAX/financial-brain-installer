@@ -168,7 +168,7 @@ import {
   withBrainLifecycleLockWait,
 } from "./operations/brain-lifecycle-lock.mjs";
 import { dailyHelpProbeStore, dailySourceAttention, dailyOwnerAttention, readDailyObservation, renderDailyObservation } from "./operations/daily-refresh-observation.mjs";
-import { preparePendingUpdateRecovery } from "./operations/pending-update-recovery.mjs";
+import { assertNoUpdateRecovery, preparePendingUpdateRecovery, retireIdleUpdateRecovery } from "./operations/pending-update-recovery.mjs";
 import { dailyHelpIntakeRow } from "./operations/daily-help-intake.mjs";
 import { checkUpdateAnswerKey, readUpdateAnswerKeySecretNames } from "./operations/update-key-preflight.mjs";
 import { createMigrationStatementIntentStore } from "./operations/migration-statement-intent.mjs";
@@ -32753,8 +32753,30 @@ export async function cmdDaily(argv = process.argv.slice(3), options = {}) {
     die("usage: brain daily <on|off|status|run> <manifest> [--json]");
   }
   const flags = options.flags ?? parseFlags(rest);
-  assertKnownFlags(flags, ["json", "definition-hash"], "brain daily");
+  assertKnownFlags(flags, ["json", "definition-hash", "retire-idle-recovery"], "brain daily");
   if (flags.json !== undefined && flags.json !== true) die("--json does not take a value");
+  if (flags["retire-idle-recovery"] !== undefined) {
+    const platform = options.platform ?? process.platform;
+    if (action !== "on" || platform !== "darwin" || flags["retire-idle-recovery"] !== true || flags["definition-hash"]) {
+      die("--retire-idle-recovery is only available when turning on daily imports on macOS.");
+    }
+    const lock = options.withBrainLifecycleLock ?? withBrainLifecycleLock;
+    return lock({ manifestPath, operation: "daily-schedule", ...options.lifecycleLockOptions }, async ({ assertOwned }) => {
+      const native = { ...options.schedulerOptions, platform, manifestPath };
+      const identity = dailyRefreshIdentity(loadManifest(manifestPath).m, options.principal ?? dailyRefreshPrincipal(native));
+      assertNoUpdateRecovery({ identity }, native, assertOwned);
+      const result = await cmdScheduleAllConfigured(manifestPath, "install", { ...options, quiet: true, lifecycleLockHeld: true });
+      if (result.plan.identity.id !== identity.id || !result.schedule.verified || !result.schedule.enabled) die("Daily registration was not verified. Update recovery was kept.");
+      const retirement = retireIdleUpdateRecovery(result.plan, native, assertOwned);
+      const receipt = { ...result, recovery_retirement: retirement };
+      if (!options.quiet) {
+        if (flags.json) console.log(JSON.stringify(receipt, null, 2));
+        else ok(retirement === "removed" ? "Daily imports are on. The idle update recovery job was removed."
+          : "Daily imports are on. No update recovery job remains.");
+      }
+      return receipt;
+    });
+  }
   if (action === "run") {
     const runner = options.dailyRunner ?? await import("./operations/daily-refresh-run.mjs");
     return runner.runDailyRefreshCli(manifestPath, {
@@ -41713,6 +41735,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain daily      on|off|status <manifest>
                                            install, remove, or inspect one manifest-derived
                                            per-Brain/per-user daily import definition
+    brain daily      on <manifest> --retire-idle-recovery  Mac only, verify daily and retire an idle update helper
     brain schedule   <manifest> --status --all-configured [--local-only] [--json]
                                            join native ownership with one freshness line per source
     brain canary     <manifest> [--json] [--receipt <path>]  observe checks without changing the Brain

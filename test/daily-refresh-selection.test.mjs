@@ -40,7 +40,7 @@ function harness({ sources = selection(), driveReady = true, corpora = {}, runti
     setEnabled(_identity, enabled) { calls.native.push("enable"); state = { ...state, enabled }; },
     remove() { calls.native.push("remove"); state = null; },
   };
-  const probes = Object.fromEntries(["gmail", "calendar", "google_drive", "upload"].map((key) => [key, () => {
+  const probes = Object.fromEntries(["gmail", "calendar", "google_drive", "upload", "imessage"].map((key) => [key, () => {
     calls.probes.push(key);
     return { connected: key !== "google_drive" || driveReady, reason: "connection unavailable" };
   }]));
@@ -345,3 +345,114 @@ for (const [name, mutate, sourceHashChanges] of [
     assert.equal(h.calls.runs.includes("google_drive"), false);
   });
 }
+
+test("a changed Messages manifest blocks scheduled Google work until the owner reapproves daily", async () => {
+  const h = harness({ sources: null });
+  const first = await h.command("on");
+  h.m.corpora.imessage = { enabled: true };
+  h.save();
+  const changed = await h.command("status");
+  assert.equal(changed.schedule.definition_matches_plan, false);
+  const reads = h.calls.native.length;
+  await assert.rejects(h.command("run", ["--definition-hash", first.schedule.definition.definition_hash]),
+    { code: "daily_schedule_definition_obsolete" });
+  assert.ok(h.calls.native.length > reads);
+  assert.equal(h.calls.runs.length, 0);
+  const rebound = await h.command("on");
+  assert.equal(rebound.schedule.verified, true);
+  assert.equal((await h.command("status")).schedule.definition_matches_plan, true);
+  h.options.imessageRepair = { readWatermark: () => 0, run: () => ({ reason: "full_disk_access_denied" }),
+    reserve: () => { throw new Error("isolated Messages scheduler"); } };
+  await h.command("run", ["--definition-hash", rebound.schedule.definition.definition_hash]);
+  for (const source of ["gmail", "calendar", "google_drive"]) assert.ok(h.calls.runs.includes(source));
+});
+
+test("explicit Mac daily repair retires only an idle recovery companion after verified registration",
+  { skip: process.platform === "win32" }, async t => {
+    const { existsSync, mkdirSync } = await import("node:fs");
+    const { preparePendingUpdateRecovery, updateRecoveryIdentity, runPendingUpdateRecovery } =
+      await import("../operations/pending-update-recovery.mjs");
+    const { memoryRecoveryScheduler, isolatedLifecycleOptions } = await import("./fixtures/isolated-update-schedulers.mjs");
+    const { dailyRefreshUpdateTransactionPath } = await import("../operations/daily-refresh-scheduler.mjs");
+    for (const mode of ["idle", "running", "foreign", "unknown", "pending", "fence", "wrong runner", "changed", "bootout failed", "still loaded"]) {
+      await t.test(mode, async () => {
+        const h = harness({ sources: null });
+        const { home } = h.options;
+        const lifecycle = isolatedLifecycleOptions(home, { platform: "darwin" });
+        const { plan } = await h.command("on");
+        const recovery = updateRecoveryIdentity(plan.identity);
+        const actor = memoryRecoveryScheduler();
+        preparePendingUpdateRecovery(plan, { ...lifecycle, ...actor });
+        const def = actor.adapter.read(recovery).definition;
+        const directory = join(home, "Library", "LaunchAgents");
+        mkdirSync(directory, { recursive: true });
+        const file = join(directory, def.name + ".plist");
+        const wrong = mode === "wrong runner";
+        writeFileSync(file, mode === "foreign" ? def.serialized.replace("financial-brain-daily-refresh-v1", "other") :
+          wrong ? def.serialized.replace("run.mjs", "other.mjs") : def.serialized);
+        h.m.corpora.imessage = { enabled: true };
+        h.save();
+        assert.equal((await h.command("status")).schedule.definition_matches_plan, false);
+        let probes = 0;
+        const noop = await runPendingUpdateRecovery(h.path, { identity: plan.identity,
+          readTransaction() { probes++; return null; }, withLock() { assert.fail("idle recovery took a lease"); } });
+        assert.equal(probes, 1);
+        assert.equal(noop.recovered, false);
+        assert.equal((await h.command("on")).schedule.verified, true);
+        assert.equal(existsSync(file), true);
+        if (mode === "fence") {
+          const { writeBrainRecoveryFence } = await import("../operations/brain-lifecycle-lock.mjs");
+          writeBrainRecoveryFence({ ...lifecycle, manifestPath: h.path, transactionId: "a".repeat(32) });
+        }
+        if (mode === "pending") {
+          mkdirSync(join(home, ".brain", "daily-update-transactions"), { recursive: true });
+          writeFileSync(dailyRefreshUpdateTransactionPath(plan.identity, { home }), JSON.stringify({
+            schema_version: 1, kind: "daily_refresh_update_transaction", identity: plan.identity,
+            transaction_id: "a".repeat(32), phase: "paused",
+          }), { mode: 0o600 });
+        }
+        const calls = [];
+        let loaded = true;
+        const spawn = (bin, [verb, service]) => {
+          assert.equal(bin, "/bin/launchctl");
+          calls.push(verb);
+          if (verb === "print-disabled") return { status: 0, stdout: "" };
+          assert.ok(service.endsWith("/" + def.name));
+          if (verb === "bootout") {
+            if (mode === "bootout failed") return { status: 1 };
+            loaded = mode === "still loaded";
+            return { status: 0 };
+          }
+          assert.equal(verb, "print");
+          if (!loaded) return { status: 113 };
+          if (mode === "changed" && calls.filter(x => x === "print").length === 1) {
+            writeFileSync(file, def.serialized.replace("Background", "Other"));
+          }
+          const args = def.native_contract.arguments.map(arg => wrong ? arg.replace("run.mjs", "other.mjs") : arg);
+          return { status: 0, stdout: "program = " + args[0] + "\narguments = {\n" + args.join("\n") +
+            "\n}\nstate = " + (mode === "running" ? "running" : mode === "unknown" ? "unknown" : "not running") + "\n" };
+        };
+        let leases = 0;
+        const priorReads = h.calls.native.length;
+        const repair = () => h.command("on", ["--retire-idle-recovery"], {
+          lifecycleLockHeld: false, lifecycleLockOptions: lifecycle,
+          withBrainLifecycleLock: (_request, action) => { leases++; return action({ assertOwned() {} }); },
+          schedulerOptions: { ...h.options.schedulerOptions, spawn, machineLockRoot: lifecycle.machineLockRoot },
+        });
+        if (mode === "idle") {
+          assert.equal((await repair()).recovery_retirement, "removed");
+          assert.equal(existsSync(file), false);
+          assert.equal((await repair()).recovery_retirement, "absent");
+          assert.equal((await h.command("status")).schedule.verified, true);
+        } else {
+          await assert.rejects(repair, /recovery|changed/i);
+          assert.equal(existsSync(file), true);
+        }
+        assert.ok(leases > 0);
+        if (!["pending", "fence"].includes(mode)) assert.ok(calls.includes("print"));
+        else assert.equal(h.calls.native.length, priorReads);
+        assert.equal(calls.filter(x => x === "bootout").length,
+          ["idle", "bootout failed", "still loaded"].includes(mode) ? 1 : 0);
+      });
+    }
+  });
