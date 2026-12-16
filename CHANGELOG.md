@@ -4,6 +4,11 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.55 (2026-12-15)
+
+- Update with one step, including owners installed through Setup.
+- On Windows, you can leave your browser open after approving Cloudflare sign-in. Check that the same update continues once the sign-in window closes.
+
 ## 0.4.54 (2026-12-15)
 
 - Run `brain update --dry-run` to check this computer's update readiness and see which step needs attention.
