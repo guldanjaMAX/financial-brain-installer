@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createProductFixture } from '../worker/test/product-contract-fixture.mjs';
 import { answerText as workerText, separateOffers, moneyExplanation, nextActionText, ANSWER_ERROR_MESSAGES } from '../worker/src/lib/answer-render.js';
-import { answerText as appText, nextActionText as appNextAction } from '../frontend/src/lib/answer-render.js';
+import { answerText as appText, evidenceNoteText, nextActionText as appNextAction } from '../frontend/src/lib/answer-render.js';
 import { applyMoneyVeto } from '../worker/src/lib/money-veto.js';
 import { plainBankGap } from '../worker/src/lib/ledger-wording.js';
 import { checks, evidenceInput } from '../worker/test/fixtures/plain-money-check-cases.mjs';
@@ -126,6 +126,32 @@ async function check(t, body, expected) {
     }
   }
 }
+
+test('missing account keeps no-results instructions out of the CLI, MCP answer and app card', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-10-11T12:00:00Z'));
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  const ask = { q: 'List deposits in September 2026 for account ending 9999?' };
+  const body = await (await f.post('/api/rag/think', ask, { 'X-Admin-Key': f.env.ADMIN_KEY })).json();
+  assertDocumentAnswer(body, { empty: true, provisional: true });
+  assert.ok(body.gaps.some(g => g.reason === 'no_accounts'));
+  assert.match(body.gaps.find(g => g.type === 'no_results').detail, /Say so plainly rather than inferring/);
+  assert.deepEqual(body.citations, []);
+
+  const owner = await (await f.post('/api/rag/think', ask, { ...await f.ownerHeaders(), Origin: 'https://brain.invalid' })).json();
+  assert.equal(owner.answer, body.answer);
+  // Replay the finalized reading through MCP's answer path. A direct deposit query hands off to money tools.
+  const [cli, mcp] = await surfaces(t, body);
+  const card = [appText(owner), evidenceNoteText(owner)].join('\n');
+  const outputs = { cli, mcp, card };
+  for (const text of Object.values(outputs)) {
+    contract(text, body);
+    assert.match(text, /Bank statements or synced transactions.*ending 9999.*2026-09-01 through 2026-09-30/);
+    assert.match(text, /monetary impact or duplicate amount is unknown/);
+  }
+  const guidance = /has nothing on this query|say so plainly|rather than inferring/i;
+  assert.deepEqual(Object.keys(outputs).filter(key => guidance.test(outputs[key])), [], 'surfaces showing model guidance');
+});
 
 test('complete document answer retains the five-part reading through CLI, MCP and both renderers', async t => {
   t.diagnostic(`Runtime ${process.version}; offline; fixed fixture clock`);

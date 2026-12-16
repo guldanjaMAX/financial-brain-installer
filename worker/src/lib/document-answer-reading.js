@@ -744,6 +744,7 @@ export function documentReconciliationReference(doc) {
 
 const missingFor = (gap, docs) => {
   // Search diagnostics contain model instructions, never owner evidence copy.
+  if (gap.type === 'no_results') return 'A record matching the requested details.';
   if (gap.type === 'search_unavailable') return 'A completed search over the requested sources and periods; matching records may still be missing.';
   if (gap.missing) return gap.missing;
   const source = gap.source || gap.source_name || '';
@@ -1047,7 +1048,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   for (const gap of gaps) {
     const reason = gap.detail || `Coverage gap: ${gap.type}.`;
     const presentation = isConnectorGap(gap) ? { connector: true }
-      : isPrivateDocumentGap(gap) ? { private_detail: true } : undefined;
+      : gap.type === 'no_results' || isPrivateDocumentGap(gap) ? { private_detail: true } : undefined;
     add(reason, missingFor(gap, used), 8, reason, presentation);
   }
   const partlyRead = used.filter(d => d.read_complete !== true || d.text_source === 'ocr_partial' || d.text_reliable !== true);
