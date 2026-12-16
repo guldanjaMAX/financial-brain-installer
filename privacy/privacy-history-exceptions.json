@@ -1,14 +1,24 @@
 {
   "schema_version": 1,
-  "entries": [
+  "entries": [],
+  "pending": [
     {
       "object_id": "6fa7710cd94cfb992a2f63360a58d238878022aa",
       "kind": "privacy",
       "category": "collaborator first name",
-      "approved_by": "founder",
-      "approved_on": "2026-12-06",
+      "approved_by": "PENDING-FOUNDER",
+      "approved_on": null,
       "reason": "Founder extended the 2026-12-02 written exception in 'HISTORY-EXCEPTION-0439.md' to the installer repository on 2026-12-06. This old public comment contains only the first name of the publicly named cofounder. Approval covers this object and category only; every other finding still blocks.",
-      "reference": "in/HISTORY-EXCEPTION-0439.md; INSTEXC-1206 founder approval, 2026-12-06 about 06:50 America/Phoenix"
+      "reference": "2026-12-04 review in f2ef09e43eb4f643be4b07c9df66fb56a7ece394. in/HISTORY-EXCEPTION-0439.md; INSTEXC-1206 founder approval, 2026-12-06 about 06:50 America/Phoenix"
+    },
+    {
+      "object_id": "67e018501ab11bc685830a0a384822d3c84e6702",
+      "kind": "privacy",
+      "category": "owner organization short name",
+      "approved_by": "PENDING-FOUNDER",
+      "approved_on": null,
+      "reason": "The release message uses a verb to describe synchronizing package versions. It matches the organization rule.",
+      "reference": "0.4.54 release commit message."
     }
   ]
 }

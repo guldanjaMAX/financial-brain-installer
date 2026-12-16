@@ -679,8 +679,15 @@ test("the strict CLI loads the default privacy exception file and supports expli
   const defaults = spawnSync(process.execPath, args, { encoding: "utf8" });
   assert.match(defaults.stdout, /sanitized findings: 0 objects/,
     "the real CLI must scan the selected clean history before reviewing exceptions");
-  assert.equal(defaults.status, 1, defaults.stderr || defaults.stdout);
-  assert.match(defaults.stderr, /0 blocking object\(s\).*1 stale privacy exception/);
+  // Only live approvals are stale in this unrelated repository. Pending
+  // proposals are deliberately outside the scanner's entries array.
+  const { entries } = JSON.parse(readFileSync(join(root, "privacy/privacy-history-exceptions.json"), "utf8"));
+  assert.equal(defaults.status, entries.length ? 1 : 0, defaults.stderr || defaults.stdout);
+  assert(defaults.stdout.includes(`privacy exceptions: ${entries.length} approved, 0 matched, ${entries.length} stale`));
+  if (entries.length) {
+    assert.match(defaults.stderr, /0 blocking object\(s\)/);
+    assert(defaults.stderr.includes(`${entries.length} stale privacy exception`));
+  }
 
   const empty = spawnSync(process.execPath, [...args, "--privacy-exceptions", exceptions], { encoding: "utf8" });
   assert.equal(empty.status, 0, empty.stderr || empty.stdout);
@@ -705,28 +712,68 @@ test("the strict CLI loads the default privacy exception file and supports expli
   assert.match(missingFlagValue.stderr, /privacy exception path cannot be empty/);
 });
 
-test("the committed privacy exception contains only the approved object and sanitized review metadata", () => {
+test("the release reviews cover only the two exact privacy findings and the synthetic fixture", () => {
   const exceptions = JSON.parse(readFileSync(join(root, "privacy/privacy-history-exceptions.json"), "utf8"));
+  const dispositions = JSON.parse(readFileSync(join(root, "privacy/credential-dispositions.json"), "utf8"));
   assert.equal(exceptions.schema_version, 1);
-  assert.equal(exceptions.entries.length, 1);
-  const entry = exceptions.entries[0];
-  assert.deepEqual(Object.keys(entry).sort(), [
-    "approved_by", "approved_on", "category", "kind", "object_id", "reason", "reference",
-  ]);
-  assert.equal(entry.object_id, "6fa7710cd94cfb992a2f63360a58d238878022aa");
-  assert.equal(entry.kind, "privacy");
-  assert.equal(entry.category, "collaborator first name");
-  assert.equal(entry.approved_on, "2026-12-06");
+  const attribution = "6fa7710cd94cfb992a2f63360a58d238878022aa";
+  const message = "67e018501ab11bc685830a0a384822d3c84e6702";
+  const fixture = "61cb9798e6a19ef91cb032c9b72fc44ee5e74d91";
+  const privacy = [...exceptions.entries, ...exceptions.pending];
+  assert.equal(privacy.length, 2);
+  const entry = privacy.find((item) => item.object_id === attribution);
   assert.match(entry.reason, /HISTORY-EXCEPTION-0439\.md/);
   assert.match(entry.reference, /HISTORY-EXCEPTION-0439\.md/);
+  assert.match(entry.reference, /2026-12-06/);
+  for (const item of privacy) {
+    assert.deepEqual(Object.keys(item).sort(), [
+      "approved_by", "approved_on", "category", "kind", "object_id", "reason", "reference",
+    ]);
+    assert.equal(item.kind, "privacy");
+    assert(item.reason.trim() && item.reference.trim());
+    if (exceptions.pending.includes(item)) {
+      assert.equal(item.approved_by, "PENDING-FOUNDER");
+      assert.equal(item.approved_on, null);
+    } else {
+      assert.equal(item.approved_by, "founder");
+      assert.match(item.approved_on, /^\d{4}-\d{2}-\d{2}$/);
+      assert.equal(new Date(item.approved_on).toISOString().slice(0, 10), item.approved_on);
+      assert(item.reference.endsWith(`APPROVED by founder on ${item.approved_on}`));
+    }
+  }
   assert.equal(scanIdentityText(JSON.stringify(exceptions)).length, 0,
     "approval metadata must not republish a protected identity");
-  const result = evaluateStrictRelease({ finding_objects: [{
-    object_id: entry.object_id,
-    classifications: [{ kind: entry.kind, category: entry.category }],
-  }] }, { schema_version: 1, approved_candidates: [] }, { privacyExceptions: exceptions });
-  assert.equal(result.passes, true);
-  assert.equal(result.matched_privacy_exception_count, 1);
+  const approved = dispositions.approved_candidates.filter((item) => item.object_id === fixture);
+  const candidates = [...approved, ...dispositions.pending];
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].object_id, fixture);
+  assert.equal(candidates[0].category, "aws_access_key");
+  assert.equal(candidates[0].disposition, "synthetic_fixture");
+  assert.equal(scanIdentityText(JSON.stringify(candidates)).length, 0);
+  if (approved.length) assert.match(approved[0].reason, /APPROVED by founder on \d{4}-\d{2}-\d{2}$/);
+  else assert.equal(candidates[0].status, "PENDING-FOUNDER");
+
+  const report = { finding_objects: [
+    { object_id: attribution, classifications: [{ kind: "privacy", category: "collaborator first name" }] },
+    { object_id: message, classifications: [{ kind: "privacy", category: "owner organization short name" }] },
+    { object_id: fixture, classifications: [{ kind: "credential_candidate", category: "aws_access_key" }] },
+  ] };
+  const result = evaluateStrictRelease(report, { schema_version: 1, approved_candidates: approved },
+    { privacyExceptions: exceptions });
+  const pending = exceptions.pending.length + dispositions.pending.length;
+  assert.equal(result.matched_privacy_exception_count, exceptions.entries.length);
+  assert.equal(result.stale_privacy_exception_count, 0);
+  assert.equal(result.blocking_object_count, pending);
+  assert.equal(result.passes, pending === 0);
+
+  // Test the exact proposed pairs even when every review is still pending.
+  const rehearsal = evaluateStrictRelease(report, { schema_version: 1, approved_candidates: candidates }, {
+    privacyExceptions: { schema_version: 1, entries: privacy.map((item) => ({
+      ...item, approved_by: "founder", approved_on: "2000-01-01",
+    })) },
+  });
+  assert.equal(rehearsal.passes, true);
+  assert.equal(rehearsal.matched_privacy_exception_count, 2);
 });
 
 test("stale dispositions are tolerated only by the exact local field-preparation invocation", () => {
