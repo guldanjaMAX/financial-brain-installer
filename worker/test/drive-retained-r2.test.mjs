@@ -12,22 +12,25 @@ import { readDocumentEvidence } from '../src/lib/document-answer.js';
 // Only the D1 transport is substituted. HTTP authorization, finalization,
 // revision ownership, receipts, triggers and retrieval all use product code.
 globalThis.fetch = async () => { throw new Error('network forbidden'); };
-function fixture({ through = 65 } = {}) {
+function fixture({ through } = {}) {
   const db = new DatabaseSync(':memory:');
   const directory = new URL('../../migrations/d1/', import.meta.url);
-  for (const name of readdirSync(directory).filter(n => n.endsWith('.sql') && Number(n.slice(0,4)) <= through).sort()) db.exec(readFileSync(new URL(name, directory), 'utf8'));
+  // Current receipts also record provider sign-in attempts. Only upgrade tests pin an older schema.
+  const migrations = readdirSync(directory).filter(name => name.endsWith('.sql') &&
+    (through === undefined || Number.parseInt(name, 10) <= through)).sort();
+  for (const name of migrations) db.exec(readFileSync(new URL(name, directory), 'utf8'));
   db.exec("INSERT INTO install_state(id,client_slug,product_version,installed_at) VALUES(1,'fixture','0.0.0','2026-01-01')");
   db.exec("INSERT INTO sources(name,kind,created_at) VALUES('drive','drive','2026-01-01'),('gmail','gmail','2026-01-01')");
-  db.prepare('UPDATE install_state SET schema_version=? WHERE id=1').run(through);
+  db.prepare('UPDATE install_state SET schema_version=? WHERE id=1').run(Number.parseInt(migrations.at(-1), 10));
   const calls = [], plans = [];
   let fault = () => false;
   function statement(sql, binds = []) {
-    // D1 numbered parameters bind by ordinal; node:sqlite uses named numeric keys.
+    // node:sqlite needs numeric keys for ?1, ?2, ... and positional values for anonymous ?.
     const run = () => {
       calls.push(sql);
       if (fault(sql)) throw new Error('synthetic interrupted write');
-      const s = db.prepare(sql), params = Object.fromEntries(binds.map((v,i) => [String(i+1),v]));
-      const args = binds.length ? [params] : [];
+      const s = db.prepare(sql);
+      const args = /\?\d+/.test(sql) ? [Object.fromEntries(binds.map((v,i) => [String(i+1),v]))] : binds;
       if (/^(?:WITH candidates|SELECT COUNT\(\*\) AS stored_documents)/.test(sql.trim()) || /drive_family_base/.test(sql)) {
         plans.push(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(r => r.detail));
       }
@@ -254,7 +257,7 @@ test('unfinished receipt cleanup is a bounded resumable indexed slice', async t 
 });
 
 test('schema-65 DDL is restart-safe and never rewrites retained content', async t => {
-  const f = fixture(); t.after(() => { t.diagnostic(workCounts(f)); f.db.close(); });
+  const f = fixture({ through:65 }); t.after(() => { t.diagnostic(workCounts(f)); f.db.close(); });
   assert.equal((await f.ingest(f.envelope('Accepted source text.'))).created, 1);
   const before = f.db.prepare('SELECT * FROM retained_ingest_stages').all();
   const sql = readFileSync(new URL('../../migrations/d1/0065_retained_ingest_stages.sql', import.meta.url), 'utf8');
@@ -490,6 +493,7 @@ async function realDriveFeed(t, f, ids = ['record','addition']) {
     return media ? new Response(content) : Response.json(files.get(id));
   }};
   h.options.drive=new Proxy(drive,{get(target,name){
+    if (name==='listFolderPage') return undefined; // This provider fixture only serves the change feed.
     if (name==='startPageToken') return get=>target[name](get,opts);
     if (name==='getFileMetadata') return (get,id,config)=>target[name](get,id,{...opts,...config});
     if (name==='listChangePage') return (get,token,config)=>target[name](get,token,{...config,...opts});
@@ -590,7 +594,17 @@ test('DRIVE-R9: a real obsolete family holds an accepted update and a failed rea
   const result=await h.run(); assert.equal(result.updated,1,'replacement writer reached');
   assert.ok(f.calls.some(sql=>/drive_family_base/.test(sql)),'real family readback reached');
   assert.equal(result.complete,false); assert.equal(h.state().drive_pending_removals['drive:record'].reason,'replacement_family_needs_review');
-  assert.equal(latestDriveReceipt(f).error,'SAFETY_REVIEW_REQUIRED');
+  // Once the feed catches up, the receipt identifies the retained family in the failure evidence.
+  assert.equal(result.feed_caught_up,true);
+  assert.equal(result.review_required,true);
+  const receipt=latestDriveReceipt(f);
+  assert.equal(receipt.error,'INGEST_FAILED');
+  assert.equal(receipt.walk_complete,0);
+  assert.equal(receipt.provider_check_complete,0);
+  assert.deepEqual(JSON.parse(receipt.failure_evidence), {
+    version:2, operation_class:'drive_changes_check', error_class:'file_attention', retry_state:'owner_action',
+    reason_counts:{family_review:1}, feed_caught_up:true, retained_old_count:1,
+  });
   let faults=0;
   f.setFault(sql=>{ if(/drive_family_base/.test(sql)) {faults++; return true;} return false; });
   assert.equal((await h.run()).complete,false); assert.equal(faults,1,'failed readback decision reached');

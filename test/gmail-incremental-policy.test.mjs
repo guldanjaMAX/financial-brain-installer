@@ -167,9 +167,8 @@ function runCase(mode, { approval = null, apply = null, directory = null, reset 
   const statePath = join(directory, ".brain-ingest-gmail.json");
   const evidencePath = join(directory, "evidence.json");
   const userRoot = join(directory, "isolated-user-root");
-  const tokenRoot = join(userRoot, ".brain");
   if (fresh) {
-    mkdirSync(tokenRoot, { recursive: true, mode: 0o700 });
+    mkdirSync(join(userRoot, ".brain"), { recursive: true, mode: 0o700 });
     writeFileSync(manifestPath, JSON.stringify({
       client: { slug: "fixture" },
       brain: { domain: "fixture.invalid" },
@@ -181,9 +180,6 @@ function runCase(mode, { approval = null, apply = null, directory = null, reset 
           ? { corpora: { gmail: { since: "2022-04-01" } } }
           : {}),
     }));
-    writeFileSync(join(tokenRoot, "google-tokens.json"), JSON.stringify({
-      google: { client_id: "fixture-client", client_secret: null, refresh_token: "fixture-refresh", scopes: ["gmail"] },
-    }), { mode: 0o600 });
     writeFileSync(join(directory, ".brain-admin-key"), `${SYNTHETIC_ADMIN_KEY}\n`, { mode: 0o600 });
     writeFileSync(statePath, JSON.stringify(stateFor(mode)), { mode: 0o600 });
   }

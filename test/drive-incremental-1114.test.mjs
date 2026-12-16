@@ -97,7 +97,7 @@ async function dailyDrive(h, now = () => Date.parse(stamp), laterSources = []) {
       sources: [{ key: "google_drive", source_names: ["drive"], run_key: "google_drive",
         class: "machine-pull", owner: "daily-task", status: "ready" }, ...laterSources] },
     acquireLock: () => ({ assertOwned() {}, release() {} }),
-    runSource: (source, lease) => cmdLoad(h.manifestPath, {
+    runSource: (source, lease) => source.run_key === "gmail" ? h.runGmail(lease) : cmdLoad(h.manifestPath, {
       flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true,
       ingestDeadlineAt: lease.deadlineAt, log() {},
       probes: { google_drive: async () => ({ connected: true }) },
@@ -261,36 +261,54 @@ for (const pageCount of [10, 1]) {
   });
 }
 
-test("daily Drive runtime budget saves the page and stops between files", async () => {
+test("daily Drive runtime budget saves the page and stops between files", () => checkDriveBudget("gmail", 40));
+test("daily Drive keeps the full slot when only Calendar waits", () => checkDriveBudget("calendar", 45));
+
+async function checkDriveBudget(peer, driveMinutes) {
   const pages = driveBacklog(2);
   const expected = ["page-0", "page-1"].flatMap(page => pages[page].changes.map(change => change.fileId));
   const h = harness({ state: { sync_token: "page-0" }, pages });
+  const driveBudget = driveMinutes * 60_000;
   let elapsed = 0;
   const send = h.options.sendBatches;
   h.options.sendBatches = async (args) => {
     const result = await send(args);
-    if (h.sent.length === 50) elapsed = 45 * 60_000 - 1000;
-    if (h.sent.length === 57) elapsed = 45 * 60_000;
+    if (h.sent.length === 50) elapsed = driveBudget - 1000;
+    if (h.sent.length === 57) elapsed = driveBudget;
     return result;
   };
+  // The fixture manifest only declares Drive. A backlogged Gmail turn uses its
+  // reserved five minutes and reports a continuation without claiming freshness.
+  const gmailTurns = [];
+  h.runGmail = ({ deadlineAt }) => {
+    const end = deadlineAt - Date.parse(stamp);
+    gmailTurns.push({ start: elapsed, end });
+    elapsed = end;
+    return { status: "partial", more_history: true, entries: [{ key: "gmail", gmail_budget_state: "progress" }] };
+  };
   const daily = await dailyDrive(h, () => Date.parse(stamp) + elapsed, [
-    { key: "gmail", run_key: "gmail", class: "machine-pull", owner: "daily-task", status: "ready" },
+    { key: peer, run_key: peer, class: "machine-pull", owner: "daily-task", status: "ready" },
   ]);
+  assert.deepEqual(gmailTurns, peer === "gmail" ? [{ start: driveBudget, end: 45 * 60_000 }] : []);
   assert.equal(daily.status, "partial");
   assert.equal(daily.sources[0].status, "deferred");
   assert.equal(daily.sources[0].reason_code, "drive_continuation_budget");
+  assert.equal(daily.sources[0].freshness_advanced, false);
   assert.equal(daily.sources[1].status, "deferred");
+  assert.equal(daily.sources[1].reason_code, peer === "gmail" ? "gmail_continuation_budget" : "daily_runtime_budget");
+  assert.equal(daily.sources[1].freshness_advanced, false);
   assert.deepEqual(h.sent.map(doc => doc.source_id), expected.slice(0, 57));
   assert.equal(h.saves.at(-1).sync_token, "page-1");
   assert.equal(h.saves.at(-1).drive_change_page.offset, 7);
   assert.equal(h.receipts.at(-1).walk_complete, false);
+  assert.equal(h.receipts.at(-1).provider_check_complete, false);
   assert.equal(h.receipts.at(-1).status, "ready");
   const next = harness({ state: JSON.parse(JSON.stringify(h.saves.at(-1))), pages });
   const resumed = await dailyDrive(next, () => Date.parse(stamp) + elapsed + 60_000);
   assert.equal(resumed.status, "complete");
   assert.deepEqual(next.sent.map(doc => doc.source_id), expected.slice(57));
   assert.equal(next.saves.at(-1).sync_token, "caught-up");
-});
+}
 
 function timeOutFamilyReadback(t, h) {
   h.scheduledInvocation = true;
