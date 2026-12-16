@@ -117,3 +117,44 @@ test('atomic confidence batch still detects snapshot changes and incomplete repl
     assert.equal(result.confidence.percent, 0, 'an incomplete batch cannot certify the amount');
   }
 });
+
+test('windowed SQL, period-only SQL and received summary stay within the snapshot cursor budget', async t => {
+  const f = overviewFixture(t);
+  t.mock.method(Date, 'now', () => Date.parse(STAMP));
+  const from = '2026-09-01', through = '2026-09-30';
+  const period = { period_from: from, period_to: through, account_slugs: ['deposit'] };
+  f.account('deposit', 'live'); f.connection('deposit'); f.coverage('deposit', from, through);
+  f.run('UPDATE bank_feed_items SET last_synced_at=?', STAMP);
+  f.row('first', 'deposit', from, 123450);
+  f.row('last', 'deposit', through, 23456);
+  f.row('debit', 'deposit', through, 1000, 'outflow');
+  f.row('prior', 'deposit', '2026-08-31', 50000);
+  f.run("UPDATE fin_transactions SET category='SERVICE_INCOME',category_basis_state='confirmed' WHERE direction='inflow'");
+  const sql = `SELECT account_slug,currency,COUNT(*) AS deposits,SUM(amount_minor) AS cents FROM txn
+    WHERE tenant_id='primary' AND account_slug='deposit' AND direction='inflow'
+    AND posted_on BETWEEN '${from}' AND '${through}' GROUP BY account_slug,currency`;
+  for (const query of [{ sql, from, through }, { sql }, { preset: 'summary', measure: 'received' }]) {
+    await t.test(query.preset || (query.from ? 'windowed' : 'period only'), async () => {
+      const start = f.calls.length;
+      const response = await handleMoneyQuery(f.env, new Request('https://fixture.invalid/api/admin/brain/money-query', {
+        method: 'POST', body: JSON.stringify({ ...period, ...query }),
+      }));
+      const result = await response.json();
+      const snapshots = f.calls.slice(start).filter(q => q.includes('AS mq_snapshot'));
+      assert.ok(snapshots.length, 'the guarded snapshot was attempted');
+      assert.equal(result.complete, true, result.code);
+      assert.deepEqual(result.rows, query.preset
+        ? [{ tenant_id: 'primary', side: 'personal', currency: 'USD', cents: 146906 }]
+        : [{ account_slug: 'deposit', currency: 'USD', deposits: 2, cents: 146906 }]);
+      // Older SQLite builds compile the failing plan. Check cursor IDs there too.
+      for (const statement of new Set(snapshots)) {
+        const ops = f.db.prepare('EXPLAIN ' + statement).all().filter(r => /^(Open|SorterOpen|VOpen)/.test(r.opcode));
+        assert.ok(ops.length > 0);
+        const highest = Math.max(...ops.map(r => r.p1));
+        assert.ok(highest < 4096, `snapshot opens cursor ${highest}`);
+      }
+    });
+  }
+  const coverage = await queryMoney(f.env, { ...period, sql: 'SELECT last_sync,sync_basis FROM coverage' });
+  assert.deepEqual({ ...coverage.rows[0] }, { last_sync: STAMP, sync_basis: 'successful_feed_sync' });
+});

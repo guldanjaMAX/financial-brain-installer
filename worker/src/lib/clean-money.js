@@ -82,7 +82,6 @@ function moneyInputCtes(environment, instant) {
   -- Masks and kinds describe accounts; only a current owner-approved link
   -- authorizes comparing another account's postings for duplicates.
   SELECT a.*,e.kind AS entity_kind,e.relationship,e.basis_state AS entity_basis,
-    ${assignedMoneyFeedSyncSql(environment, instant)} AS last_sync,
     CASE WHEN e.kind IN ('person','household') THEN 'personal'
       WHEN e.kind IN ('business','property') THEN 'business' ELSE 'unassigned' END AS side,
     json_array(a.tenant_id,'account',a.account_slug) AS base_identity
@@ -92,7 +91,10 @@ function moneyInputCtes(environment, instant) {
 ), mq_links AS MATERIALIZED (
   ${currentMoneyLinksSql}
 ), mq_accounts AS MATERIALIZED (
+  -- SQLite expands both link endpoints before materialization. Keep the
+  -- sync subqueries out of those copies to bound snapshot cursor use.
   SELECT a.*,COALESCE(l.account_identity,a.base_identity) AS account_identity,
+    ${assignedMoneyFeedSyncSql(environment, instant)} AS last_sync,
     CASE WHEN l.account_identity IS NOT NULL THEN 'owner_link'
       WHEN EXISTS(SELECT 1 FROM fin_account_links stale WHERE stale.tenant_id=a.tenant_id AND stale.unlinked_at IS NULL
         AND (stale.manual_account_slug=a.account_slug OR stale.live_account_slug=a.account_slug)) THEN 'stale_link'
