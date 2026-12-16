@@ -578,6 +578,28 @@ export function compareBaseline(report, baseline) {
   };
 }
 
+function privacyReviews(entries = []) {
+  if (!Array.isArray(entries)) throw new Error("privacy exception list must be an array");
+  const nonblank = (value) => typeof value === "string" && value.trim().length > 0;
+  const validDate = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  const reviews = new Map();
+  for (const entry of entries) {
+    const pending = entry?.approved_by === "PENDING-FOUNDER";
+    const approved = entry?.approved_by === "founder" && validDate(entry.approved_on) &&
+      nonblank(entry.approval_source) && entry.approval_source.trim() !== "PENDING-FOUNDER";
+    if (typeof entry?.object_id !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(entry.object_id) ||
+        !nonblank(entry.category) || !nonblank(entry.reason) ||
+        !(approved || (pending && entry.approved_on === null && entry.approval_source === null))) {
+      throw new Error("malformed privacy exception");
+    }
+    const key = `${entry.object_id}:${entry.category}`;
+    if (reviews.has(key)) throw new Error("duplicate privacy exception");
+    reviews.set(key, approved);
+  }
+  return reviews;
+}
+
 export function evaluateStrictRelease(report, dispositions, { allowStaleDispositions = false } = {}) {
   if (!dispositions || dispositions.schema_version !== 1 || !Array.isArray(dispositions.approved_candidates)) {
     throw new Error("credential disposition file has an unsupported schema");
@@ -602,28 +624,43 @@ export function evaluateStrictRelease(report, dispositions, { allowStaleDisposit
     approved.add(key);
   }
 
+  const privacy = privacyReviews(dispositions.approved_privacy_exceptions);
+  const unobservedPrivacy = new Set(privacy.keys());
   const observedCandidates = new Set();
   const blockingObjects = new Set();
   for (const finding of report.finding_objects) {
     for (const classification of finding.classifications) {
+      const key = `${finding.object_id}:${classification.category}`;
       if (classification.kind === "credential_candidate") {
-        const key = `${finding.object_id}:${classification.category}`;
         observedCandidates.add(key);
         if (!approved.has(key)) blockingObjects.add(finding.object_id);
+      } else if (classification.kind === "privacy") {
+        unobservedPrivacy.delete(key);
+        // Paths can change without changing a blob ID. Never excuse a path
+        // match, even if the same rule also matched the reviewed content.
+        const exactLocation = finding.locations?.length === 1 && (
+          (finding.object_type === "blob" && finding.locations[0] === "content") ||
+          (finding.object_type === "commit" && finding.locations[0] === "message"));
+        if (!exactLocation || !privacy.get(key)) blockingObjects.add(finding.object_id);
       } else {
-        // Ordinary privacy and known-revoked credentials are never allowlisted
-        // for a clean public release.
+        // Known-revoked credentials and unknown kinds always block.
         blockingObjects.add(finding.object_id);
       }
     }
   }
   const staleDispositions = [...approved].filter((key) => !observedCandidates.has(key));
+  const hasStale = staleDispositions.length > 0 || unobservedPrivacy.size > 0;
+  const approvedPrivacy = [...privacy.values()].filter(Boolean).length;
   return {
-    passes: blockingObjects.size === 0 && (allowStaleDispositions || staleDispositions.length === 0),
+    passes: blockingObjects.size === 0 && (allowStaleDispositions || !hasStale),
     blocking_object_count: blockingObjects.size,
     approved_candidate_count: approved.size,
+    approved_privacy_exception_count: approvedPrivacy,
+    pending_privacy_exception_count: privacy.size - approvedPrivacy,
+    stale_privacy_exception_count: unobservedPrivacy.size,
+    stale_privacy_exception_ids: [...unobservedPrivacy].map((key) => key.split(":", 1)[0]),
     stale_disposition_count: staleDispositions.length,
-    stale_dispositions_tolerated: allowStaleDispositions && staleDispositions.length > 0,
+    stale_dispositions_tolerated: allowStaleDispositions && hasStale,
   };
 }
 
@@ -815,16 +852,21 @@ export function main(argv = process.argv.slice(2)) {
         allowStaleDispositions: options.allowStaleDispositionsForLocalFieldPrep,
       });
       if (!strict.passes) {
-        console.error(`FAIL  strict release gate found ${strict.blocking_object_count} blocking object(s) and ` +
-          `${strict.stale_disposition_count} stale credential disposition(s)`);
+        console.error(`FAIL  strict release gate found ${strict.blocking_object_count} blocking object(s), ` +
+          `${strict.stale_disposition_count} stale credential disposition(s), ` +
+          `${strict.stale_privacy_exception_count} stale privacy exception(s), ` +
+          `${strict.pending_privacy_exception_count} pending privacy exception(s)`);
+        for (const id of strict.stale_privacy_exception_ids) console.error(`STALE  privacy exception for ${id}`);
         return 1;
       }
       if (strict.stale_dispositions_tolerated) {
-        console.log(`PASS  local field-preparation gate found no blocking objects; ` +
-          `${strict.stale_disposition_count} disposition(s) outside exact local HEAD remain subject to the unchanged public-history gate`);
+        console.log(`PASS  local field-preparation gate found no blocking objects. ` +
+          `${strict.stale_disposition_count} credential disposition(s) and ` +
+          `${strict.stale_privacy_exception_count} privacy exception(s) outside HEAD still require public-history checks`);
       } else {
-        console.log(`PASS  strict release gate found no privacy or revoked-credential objects and exactly ` +
-          `${strict.approved_candidate_count} reviewed synthetic credential candidate(s)`);
+        console.log(`PASS  strict release gate found no blocking objects, ` +
+          `${strict.approved_privacy_exception_count} founder-approved privacy exception(s) and ` +
+          `${strict.approved_candidate_count} reviewed credential candidate(s)`);
       }
     }
     if (options.requireZeroFindings) {
