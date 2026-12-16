@@ -1186,7 +1186,7 @@ export async function search(env, {
     return attempt.results;
   };
   const exactNote = row => row.source === OWNER_NOTES_SOURCE && (row.doc_uid === query || row.title === query);
-  if (lookupOwnerNote && query.length <= REMEMBER_LIMITS.title &&
+  if (!recovery && !keywordAttempt.error && lookupOwnerNote && query.length <= REMEMBER_LIMITS.title &&
       (!filters.source || filters.source === OWNER_NOTES_SOURCE) && !keywordAttempt.results.some(exactNote)) {
     const [note] = await extraKeyword(query, 1, true);
     if (note && exactNote(note)) keywordAttempt.results.unshift(note);

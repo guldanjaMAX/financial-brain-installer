@@ -23,7 +23,7 @@ async function routeFixture(t) {
       VALUES (?, ?, 0, 'The cobalt project is active.', 'records', 'Synthetic memo')`, 'chunk-'+i, 'memo-'+i);
   }
   f.raw("UPDATE install_state SET vector_projection_status='verified', vector_projection_bootstrap_base_count=5");
-  const counts = { keyword: 0, hydration: 0, outbox: 0, state: 0, screening: 0, query: 0, describe: 0 };
+  const counts = { keyword: 0, exactNote: 0, hydration: 0, outbox: 0, state: 0, screening: 0, query: 0, describe: 0 };
   const faults = new Set();
   f.env.VECTORIZE.query = async () => {
     counts.query++;
@@ -34,6 +34,7 @@ async function routeFixture(t) {
   const prepare = f.env.DB.prepare.bind(f.env.DB);
   f.env.DB.prepare = sql => {
     const stage = /chunks_fts MATCH/.test(sql) ? 'keyword'
+      : /d\.doc_uid=\?1 OR d\.title=\?1/.test(sql) ? 'exactNote'
       : /WHERE c\.chunk_uid IN/.test(sql) ? 'hydration'
       : /WITH bounded AS MATERIALIZED/.test(sql) ? 'outbox'
       : /vector_projection_mutation_id AS mutation_id/.test(sql) ? 'state'
@@ -62,9 +63,11 @@ for (const readiness of ['outbox', 'state']) test(`shared D1 admission failure r
   const control = await request();
   assert.equal(control.results.length, 5, 'healthy control has real SQLite evidence');
   assert.ok(counts.screening > 0, 'healthy control reaches mandatory stored-record screening');
+  assert.equal(counts.exactNote, 1, 'healthy search checks for an exact note');
   faults.add('keyword'); faults.add('hydration'); faults.add(readiness);
   const body = await request();
   assert.equal(counts.keyword, 2, 'ordinary SQL and bounded recovery both reached');
+  assert.equal(counts.exactNote, 0, 'bounded recovery must not add a note lookup');
   assert.equal(counts.hydration, 1, 'successful vector provider reached D1 hydration');
   assert.equal(counts.query, 1); assert.equal(counts.describe, 1);
   assert.equal(counts.outbox, 1); assert.equal(counts.state, readiness === 'state' ? 1 : 0);
