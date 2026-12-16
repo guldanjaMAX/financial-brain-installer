@@ -293,12 +293,12 @@ export async function handleAuthorizePage(env, url, request) {
   li{display:flex;gap:10px;padding:7px 0;font-size:15px}
   li svg{flex:none;margin-top:3px}
   .save{display:flex;gap:12px;align-items:flex-start;background:var(--tint);border:1px solid var(--line);
-    border-radius:14px;padding:14px 16px;cursor:pointer;margin:4px 0 22px}
+    border-radius:14px;padding:14px 16px;cursor:pointer;margin:4px 0 22px;-webkit-tap-highlight-color:transparent}
   .save b{display:block;font-size:15px}
   .save span span{color:var(--soft);font-size:14px}
   .sw{flex:none;position:relative;width:40px;height:24px;margin-top:1px}
   .sw input{opacity:0;position:absolute;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
-  .sw i{pointer-events:none;position:absolute;inset:0;border-radius:99px;background:#d6d3cb;transition:.15s}
+  .sw i{pointer-events:none;position:absolute;inset:0;border-radius:99px;background:#7d8798;transition:.15s}
   .sw i:after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:.15s}
   .sw input:checked+i{background:var(--accent)}
   .sw input:checked+i:after{left:19px}
