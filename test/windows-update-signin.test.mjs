@@ -77,7 +77,12 @@ test("background Windows authorization opens one new console without capturing i
   const script = Buffer.from(call.args.at(-1), "base64").toString("utf16le");
   assert.match(script, /Start-Process/);
   assert.match(script, /-WindowStyle Normal/);
-  assert.match(script, /-Wait/);
+  assert.equal(call.child.timeout, 13 * 60_000, "a stuck sign-in helper remains bounded");
+  assert.doesNotMatch(script, /-Wait\b/i, "Start-Process must not wait for the browser tree");
+  assert.match(script, /\$child = Start-Process[^\n]*-PassThru\s+\$null = \$child\.Handle\s+\$child\.WaitForExit\(\)/,
+    "retain the helper handle and wait for its exit");
+  assert.match(script, /\$child\.WaitForExit\(\)\s+if \(\$null -eq \$child\.ExitCode\) \{ exit 23 \}\s+exit \$child\.ExitCode/,
+    "a missing exit code cannot count as success");
   assert.match(script, /-PassThru/);
   assert.doesNotMatch(script, /-Verb|-NoNewWindow|Bypass|RedirectStandard/);
 });

@@ -18,8 +18,24 @@ try {
   const parent = join(root, "tester update.mjs");
   const ready = join(root, "ready.json");
   const complete = join(root, "complete.json");
+  const descendant = join(root, "descendant.mjs");
+  const observed = join(root, "observed");
   const background = join(root, "background.json");
+  // Stand in for a browser that stays open after approval. Waiting for the
+  // process tree deadlocks this handshake until the outer test guard fires.
+  writeFileSync(descendant, `
+    import { existsSync, writeFileSync } from 'node:fs';
+    setInterval(() => {
+      if (!existsSync(${JSON.stringify(root)})) process.exit(1);
+      if (existsSync(${JSON.stringify(complete)})) {
+        writeFileSync(${JSON.stringify(observed)}, 'continued');
+        process.exit(0);
+      }
+    }, 100);
+    setTimeout(() => process.exit(2), 60000).unref();
+  `);
   writeFileSync(fake, `
+    import { spawn } from 'node:child_process';
     import { writeFileSync } from 'node:fs';
     process.title = ${JSON.stringify(title)};
     writeFileSync(${JSON.stringify(ready)}, JSON.stringify({
@@ -28,12 +44,16 @@ try {
     }));
     console.log('Synthetic sign-in: waiting for tester input.');
     const timer = setTimeout(() => process.exit(9), 45000);
-    process.stdin.once('data', () => { clearTimeout(timer); process.exit(0); });
+    process.stdin.once('data', () => {
+      const child = spawn(process.execPath, [${JSON.stringify(descendant)}], { stdio: 'ignore', windowsHide: true, detached: true });
+      child.once('spawn', () => { child.unref(); clearTimeout(timer); process.exit(0); });
+    });
     process.stdin.resume();
   `);
   writeFileSync(parent, `
     import { spawnSync } from 'node:child_process';
-    import { writeFileSync } from 'node:fs';
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
     import { launchWindowsCloudflareSignIn } from ${JSON.stringify(moduleUrl)};
     import { cloudflareOAuthChildEnvironment } from ${JSON.stringify(environmentUrl)};
     const result = launchWindowsCloudflareSignIn({
@@ -52,6 +72,8 @@ try {
     });
     writeFileSync(${JSON.stringify(complete)}, JSON.stringify({status: result.status,
       backgroundInputTTY: process.stdin.isTTY === true, backgroundOutputTTY: process.stdout.isTTY === true}));
+    // Keep the background job alive until the descendant has seen the receipt.
+    for (let i = 0; i < 50 && !existsSync(${JSON.stringify(observed)}); i++) await sleep(100);
     process.exitCode = result.status;
   `);
   const script = `
@@ -112,6 +134,8 @@ try {
   $job | Wait-Job -Timeout 20 | Out-Null
   if ($job.State -ne 'Completed') { throw 'background update did not finish' }
   $job | Receive-Job
+  if (!(Test-Path -LiteralPath ${literal(observed)})) { throw 'descendant did not observe continuation' }
+  Write-Output 'continued_with_descendant_alive=true'
   Write-Output 'visible_window=true waited_for_input=true continued_after_exit=true'
 } finally { $job | Stop-Job; $job | Remove-Job }
 `;
@@ -127,6 +151,7 @@ try {
   assert.equal(update.backgroundInputTTY, false);
   assert.equal(update.backgroundOutputTTY, false);
   assert.equal(update.status, 0);
+  assert.equal(readFileSync(observed, "utf8"), "continued");
   console.log(result.stdout.trim());
   console.log("background_console=false child_tty=true status=0 credential_calls=0");
 } finally {

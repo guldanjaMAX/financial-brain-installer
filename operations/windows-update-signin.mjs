@@ -28,9 +28,14 @@ export function launchWindowsCloudflareSignIn({
     return { status: WINDOWS_SIGNIN_EXIT.unavailable };
   }
   const argv = [helper, profile].map(argument).join(" ");
+  // Start-Process -Wait includes descendants such as the browser. Retain
+  // the helper's handle for Windows PowerShell exit-code readback and wait
+  // only for that process. The caller still verifies the exact profile.
   const script = `$ErrorActionPreference = 'Stop'
 try {
-  $child = Start-Process -FilePath ${literal(nodePath)} -ArgumentList ${literal(argv)} -WorkingDirectory ${literal(workingDirectory)} -WindowStyle Normal -PassThru -Wait
+  $child = Start-Process -FilePath ${literal(nodePath)} -ArgumentList ${literal(argv)} -WorkingDirectory ${literal(workingDirectory)} -WindowStyle Normal -PassThru
+  $null = $child.Handle
+  $child.WaitForExit()
   if ($null -eq $child.ExitCode) { exit ${WINDOWS_SIGNIN_EXIT.unavailable} }
   exit $child.ExitCode
 } catch { exit ${WINDOWS_SIGNIN_EXIT.unavailable} }`;
