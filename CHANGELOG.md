@@ -4,6 +4,13 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.56 (2026-12-16)
+
+- Update with one step, including owners installed through Setup.
+- Reconnecting Google keeps your laptop's Drive folders connected until the cloud takes over. After the next daily update, ask for a file you recently changed and check its citation.
+- Monthly deposit questions use a simpler calculation path. Compare the total with your statement, including deposits on the first and last days of the month.
+- When a search finds no records, the answer explains what is missing. For a missing bank account, check that it names the account ending and the dates to look up.
+
 ## 0.4.55 (2026-12-15)
 
 - Update with one step, including owners installed through Setup.
