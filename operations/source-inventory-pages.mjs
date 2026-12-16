@@ -2,6 +2,10 @@ import { createInventoryAccumulator, projectSourceFreshness, recoveryPlanSummary
 
 export const SOURCE_INVENTORY_HELP_URL = "https://financialbrain.ai/help/SOURCE_INVENTORY_UNAVAILABLE";
 
+// A full listing can take over a second per page even with no retries.
+// Post-write verification and daily freshness retain their ten-minute bound.
+export const inventoryTimeLimitMs = readOnlyListing => (readOnlyListing === true ? 30 : 10) * 60_000;
+
 const failure = (code) => { throw Object.assign(new Error(code), { code }); };
 
 const WORKER_STAGES = ["snapshot", "scan", "receipts", "response", "compatibility"];
@@ -119,10 +123,13 @@ export async function requestInventoryPage(requestPage, payload, {
 
 /** Transport work pages are never exposed as complete source receipts. */
 export async function collectBoundedInventory(first, requestPage, { onProgress = () => {},
-  maxPages = 1000, now = Date.now, maxDurationMs = 10 * 60 * 1000, validateRows = () => {}, sleep, context, translateBodyError,
+  maxPages = 1000, now = Date.now, readOnlyListing = false, maxDurationMs = inventoryTimeLimitMs(readOnlyListing),
+  validateRows = () => {}, sleep, context, translateBodyError,
   retryRequest = true } = {}) {
   if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 1000 ||
-      !Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > 600000) throw new TypeError("invalid inventory bound");
+      !Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > inventoryTimeLimitMs(readOnlyListing)) {
+    throw new TypeError("invalid inventory bound");
+  }
   const mode = first?.kind === "source_freshness_scan" ? "freshness" : "bounded";
   const started = now();
   const accumulator = createInventoryAccumulator();

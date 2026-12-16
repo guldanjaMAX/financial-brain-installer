@@ -417,6 +417,28 @@ test("a read-only source inventory commonly run after setup gets the same bounde
   });
 });
 
+test("source write verification still stops at ten minutes without replaying the write", async () => {
+  await withManifest(async manifest => {
+    let clock = 0;
+    const requests = [];
+    const { value } = await captureLogs(() => cmdSources(manifest, {
+      flags: { refresh: "daily", source: "drive" },
+      resolveAdminKey: () => OWNER_PROOF,
+      sourceInventoryNow: () => clock,
+      fetchImpl: async (url, init) => {
+        const route = new URL(url).pathname.split("/").at(-1);
+        requests.push(route);
+        if (route === "source-expectation") return Response.json(JSON.parse(init.body));
+        clock += 600_000;
+        return Response.json(inventoryPage({ source: "drive", total: 1 }));
+      },
+    }));
+    assert.deepEqual(requests, ["source-expectation", "sources"]);
+    assert.equal(value.write_accepted, true);
+    assert.equal(value.error_code, "inventory_total_limit");
+  });
+});
+
 test("an accepted source write is not reported as failed when bounded inventory readback stays pending", async () => {
   await withManifest(async (manifest) => {
     let writes = 0;
@@ -829,7 +851,8 @@ async function installHistoryFixture() {
   const { registerHooks } = await import("node:module");
   const { pathToFileURL } = await import("node:url");
   const fixture = JSON.parse(readFileSync("history-fixture.json", "utf8"));
-  Date.now = () => Date.parse(fixture.first.as_of);
+  let clock = Date.parse(fixture.first.as_of);
+  Date.now = () => clock;
   const manifest = JSON.parse(readFileSync("brain.manifest.json", "utf8"));
   const keyPath = manifest.operations.fixture_admin_key_file;
   const key = readFileSync(keyPath, "utf8");
@@ -857,8 +880,9 @@ async function installHistoryFixture() {
     evidence.auth++;
     const { mode, cursor = null } = JSON.parse(init.body);
     if (mode !== "bounded") process.exit(86);
-    const page = cursor === null ? fixture.first : fixture.next;
-    if (cursor !== null && cursor !== fixture.first.cursor) process.exit(86);
+    const page = cursor === null ? fixture.first : fixture.continuations[cursor];
+    if (!page) process.exit(86);
+    if (cursor !== null) clock += fixture.continuationMs;
     const attempt = evidence.requests.push(cursor);
     if (fixture.tls && cursor !== null) {
       throw Object.assign(new Error("fixture certificate failure"), { code: "CERT_HAS_EXPIRED" });
@@ -878,7 +902,7 @@ async function installHistoryFixture() {
   };
 }
 
-for (const arm of ["control", "first", "continuation", "changed", "tls"]) {
+for (const arm of ["control", "first", "continuation", "changed", "tls", "458 pages"]) {
   test(`authenticated history dispatch handles ${arm}`, async () => {
     const { cliTestEnvironment } = await import("./helpers/cli-test-environment.mjs");
     const home = mkdtempSync(join(tmpdir(), "history-"));
@@ -890,11 +914,14 @@ for (const arm of ["control", "first", "continuation", "changed", "tls"]) {
         brain: { domain: "brain.example.invalid" },
         operations: { fixture_admin_key_file: keyPath },
       }));
-      const page = (source, terminal, snapshot) => ({
+      const large = arm === "458 pages";
+      const page = (source, terminal, snapshot, number) => ({
         contract_version: 3, kind: "source_inventory_scan", snapshot, as_of: AS_OF,
-        scan: { page: terminal ? 2 : 1, scanned: terminal ? 1 : 2, limit: 2 },
-        complete: terminal, truncated: !terminal, cursor: terminal ? null : "fixture-cursor",
+        scan: { page: number, scanned: terminal ? 1 : 2, limit: 2 },
+        complete: terminal, truncated: !terminal, cursor: terminal ? null : `fixture-${number}`,
         sources: [sourceRow(source, {
+          ...(source === "gmail" ? { kind: "gmail", connector: { kind: "gmail", provider: "google" } } : {}),
+          receipt: { status: "ready", first_ingest_evidence: [], last_successful_run_at: AS_OF },
           provenance: {
             missing_subfields: [], complete_documents: 1,
             source_identity: { recorded_documents: 1 },
@@ -906,13 +933,19 @@ for (const arm of ["control", "first", "continuation", "changed", "tls"]) {
             reason_counts: reasonCounts(), blocking_signals: [],
           },
         })],
-        families: [[source, "hmac-sha256:" + (terminal ? "b" : "a").repeat(64)]],
+        families: [[source, "hmac-sha256:" + number.toString(16).padStart(64, "0")]],
         limitations: { entity_year_coverage: "not_available" },
       });
-      const first = page("alpha", false, "a".repeat(64));
-      const next = page("beta", true, (arm === "changed" ? "b" : "a").repeat(64));
+      const count = large ? 458 : 2;
+      const first = page(large ? "gmail" : "alpha", false, "a".repeat(64), 1);
+      const next = page(large ? "drive" : "beta", true, (arm === "changed" ? "b" : "a").repeat(64), count);
+      const continuations = {};
+      for (let i = 2; i <= count; i++) {
+        continuations[`fixture-${i - 1}`] = i === count ? next : page("gmail", false, first.snapshot, i);
+      }
       writeFileSync(join(home, "history-fixture.json"), JSON.stringify({
-        first, next, interrupt: { first: 1, continuation: 2 }[arm],
+        // All 457 continuations take 600,041 ms, crossing both ten-minute clocks.
+        first, continuations, continuationMs: large ? 1313 : 0, interrupt: { first: 1, continuation: 2 }[arm],
         tls: arm === "tls",
         adminKeyModule: join(process.cwd(), "operations", "admin-key-file.mjs"),
       }));
@@ -927,11 +960,27 @@ for (const arm of ["control", "first", "continuation", "changed", "tls"]) {
       const evidence = JSON.parse(readFileSync(join(home, "history-evidence.json"), "utf8"));
       assert.equal(evidence.auth, evidence.requests.length);
       assert.equal(evidence.keyReads, 1);
+      const output = JSON.parse(child.stdout);
+      if (large) {
+        assert.deepEqual(evidence.requests, [null, ...Object.keys(continuations)]);
+        assert.equal(child.status, 0, JSON.stringify(output.error));
+        assert.equal(evidence.bodies.length, count);
+        assert.equal(output.complete, true);
+        assert.equal(output.truncated, false);
+        assert.equal(output.cursor, null);
+        assert.equal(output.snapshot.id, SNAPSHOT);
+        assert.equal(output.returned, 2);
+        assert.equal(output.total, 2);
+        assert.deepEqual(output.sources.map(row => [row.name, row.storage.logical_documents,
+          row.storage.physical_documents, row.freshness.state, row.receipt.last_successful_run_at]),
+          [["drive", 1, 1, "ok", AS_OF], ["gmail", 457, 457, "ok", AS_OF]]);
+        assert.doesNotMatch(child.stdout, /fixture-|hmac-sha256/);
+        return;
+      }
       assert.equal(evidence.bodies.length, evidence.requests.length - (arm === "tls" ? 1 : 0),
         "every HTTP 200 body was read");
       assert.equal(evidence.requests[0], null);
       if (arm === "continuation") assert.equal(evidence.requests[1], first.cursor);
-      const output = JSON.parse(child.stdout);
       if (arm === "changed") {
         assert.deepEqual([...new Set(evidence.bodies)], [first.snapshot, next.snapshot]);
         assert.equal(output.complete, undefined, "a mixed snapshot must never claim completion");

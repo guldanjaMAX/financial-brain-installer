@@ -4284,9 +4284,11 @@ never silently dropped. Continuations
 keep the smaller document limit instead of reproving the same oversized range.
 No migration or index build is needed. Raw rowids stay inside private cursors.
 Family HMACs allow exact deduplication across pages and are removed before the
-CLI emits its existing v3 source receipt. Progress goes to stderr. One command,
-including readiness retries, stops after 1,000 requests or ten minutes; a
-partial scan never becomes a complete inventory.
+CLI emits its existing v3 source receipt. Progress goes to stderr. Read-only
+`brain sources` listings, including `--json`, have up to 30 minutes.
+Post-write verification and daily freshness keep their ten-minute limits.
+The 1,000-request cap includes retries. A partial scan never becomes a
+complete inventory.
 Temporary continuation failures (408, 425, 429 and 5xx, or a classified retryable
 transport interruption) retry the same private cursor at most four times, with
 1, 3 and 10 second waits. Accepted pages are not replayed. Auth, malformed data
@@ -4303,8 +4305,8 @@ is not part of the mutable marker. Current run heads seek the existing
 (source, started_at) index, with at most 5,000 equal-start ties; an ambiguous
 larger tie group is explicitly refused. No history table is materialized or
 hashed in full on each document page. Source metadata remains limited to
-10,000 rows, and the shared 1,000-request/ten-minute collection limit includes
-receipt work. A changed marker refuses the page or continuation. Verified
+10,000 rows. Receipt work counts against the same request and time limits.
+A changed marker refuses the page or continuation. Verified
 recovery import, which suppresses the document generation, remains refused.
 
 The CLI tries bounded mode first. Only the base Worker's exact unsupported-mode

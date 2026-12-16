@@ -28,7 +28,7 @@ import { processGmailEntries, gmailDeadlineError, gmailDeadlineSleep, GMAIL_YIEL
 import { createGmailQuota, GMAIL_QUOTA_EXHAUSTED, GMAIL_QUOTA_PAUSE } from "./operations/gmail-quota.mjs";
 import { gmailFailureMessage, GMAIL_REVIEW_ACTION } from "./operations/gmail-failure.mjs";
 import { planGmailParts, acceptGmailPart, clearGmailParts } from "./operations/gmail-part-progress.mjs";
-import { collectBoundedInventory, inventoryPageFailure, requestInventoryPage,
+import { collectBoundedInventory, inventoryPageFailure, inventoryTimeLimitMs, requestInventoryPage,
   SOURCE_INVENTORY_HELP_URL, sourceInventoryAction, sourceInventoryDiagnostic } from "./operations/source-inventory-pages.mjs";
 import { readCurrentIngestParts, revalidateIngestProgress } from "./operations/ingest-part-proof.mjs";
 /**
@@ -12033,7 +12033,7 @@ async function collectSourceInventoryWithReadinessRetry(requestPage, base, optio
   const sleep = options.sourceInventorySleep ??
     ((milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds)));
   const now = options.sourceInventoryNow ?? Date.now;
-  const deadline = now() + 600_000;
+  const deadline = now() + inventoryTimeLimitMs(options.readOnlyListing);
   let requests = 0;
   const boundedRequest = async (payload) => {
     if (++requests > 1000 || now() >= deadline) {
@@ -12047,7 +12047,7 @@ async function collectSourceInventoryWithReadinessRetry(requestPage, base, optio
   try {
     return await retryTransient(() => {
       attempts++;
-      return collectSourceInventoryPages(boundedRequest, { bounded: true,
+      return collectSourceInventoryPages(boundedRequest, { bounded: true, readOnlyListing: options.readOnlyListing,
         sleep, now, deadline,
         translateBodyError: error => translatedHttpFailure(error, base, { what: "the source inventory response" }),
         onProgress: options.silent ? () => {} : options.onInventoryProgress ?? ((progress) =>
@@ -12512,7 +12512,9 @@ export async function cmdSources(manifestPath, options = {}) {
 
     let inventory;
     try {
-      inventory = await collectSourceInventoryWithReadinessRetry(requestPage, base, options);
+      inventory = await collectSourceInventoryWithReadinessRetry(requestPage, base, {
+        ...options, readOnlyListing: !sourceRegistryWrite,
+      });
     } catch (error) {
       if (!writeAccepted) throw error;
       const pending = error?.retryable === true || error?.code === "inventory_snapshot_changed";
