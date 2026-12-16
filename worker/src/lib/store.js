@@ -32,6 +32,7 @@ import { measureQueryStage } from "./query-timing.js";
  */
 
 import * as d1 from "./store-d1.js";
+import { OWNER_NOTES_SOURCE, readOwnerNoteReceipt } from "./owner-notes.js";
 import { embedText, supabaseRpc } from "./supabase.js";
 import { sanitizeEnvelope, sanitizeSensitiveLinks } from "./secret-scan.js";
 import { scopeIsUnrestricted } from "./grants.js";
@@ -776,6 +777,7 @@ const d1Backend = {
     }
     const r = await d1.search(env, {
       query, embedding, limit, filters, weights, rrfK, access, scope, projectionReadiness,
+      lookupOwnerNote: !boundThinkText && !requireKeywordRead,
       supplementalFilters, timing, readPlan, boundThinkText, requireKeywordRead,
     });
     return {
@@ -1211,22 +1213,33 @@ const d1Backend = {
     ];
     const bindingStatement = sourceOriginalBindingInsertStatement(env, revision);
     if (bindingStatement) finalizationStatements.push(bindingStatement);
-    const finalization = await env.DB.batch(finalizationStatements);
-    const statsCommitted = statsCommitReturned(finalization?.[0], source_type);
-    const revisionCommitted = revisionCommitReturned(finalization?.[1], revision);
-    const bindingCommitted = !bindingStatement || Number(finalization?.[2]?.meta?.changes) === 1;
-    if (!statsCommitted || !revisionCommitted || !bindingCommitted) {
+    const remoteNote = source_type === OWNER_NOTES_SOURCE && md.recorded_via === "remote_mcp";
+    const commit = Promise.resolve(env.DB.batch(finalizationStatements)).then(finalization =>
+      statsCommitReturned(finalization?.[0], source_type) &&
+      revisionCommitReturned(finalization?.[1], revision) &&
+      (!bindingStatement || Number(finalization?.[2]?.meta?.changes) === 1));
+    const committed = remoteNote ? await readOwnerNoteReceipt(() => commit, md.recorded_via, async () => {
+      // The transaction can land even if its reply never arrives. Require the
+      // same no-op proof as an exact retry AND this write's unique revision.
+      // If still pending, keep waiting for the original commit in waitUntil.
+      const [check] = await d1Backend.preflightIngestBatch(env, [envelope]).catch(() => []);
+      return (check?.unchanged && check.prepared.prior.document_revision_id === revisionId) || commit;
+    }) : await commit;
+    if (!committed) {
       throw new Error("ingest revision was superseded before commit; retry this document");
     }
 
     // RETURNING precedes AFTER triggers and is not a current-head readback.
     // Recheck every revision, including unbound messages, after the transaction.
-    const readback = await env.DB.prepare(
+    const readHead = () => env.DB.prepare(
       `SELECT doc_uid,source,content_hash,provenance_receipt_digest,deleted_at,
               document_revision_id,source_original_binding_hash,
               ${sourceOriginalBindingReadbackSql()} AS bound_binding_receipt
          FROM documents WHERE doc_uid=?1`
     ).bind(docUid).first();
+    const readback = remoteNote
+      ? await readOwnerNoteReceipt(readHead, md.recorded_via)
+      : await readHead();
     if (!revisionRowMatches(readback, revision) || (bindingStatement &&
         !await storedSourceOriginalBindingMatches(readback, sourceOriginalBinding))) {
       throw new Error("ingest revision binding could not be verified; retry this document");

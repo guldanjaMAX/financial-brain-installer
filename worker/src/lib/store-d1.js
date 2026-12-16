@@ -73,7 +73,8 @@ import { sourceCoverageFromEvidence } from "./source-coverage.js";
 import { zoomSourceStatus } from "./zoom-deliveries.js";
 import { scopeIsUnrestricted } from "./grants.js";
 import { probeStalledVectorFence, isUnconfirmedVectorProbe } from "./vector-fence-probe.js";
-import { publicOwnerNoteProvenance } from "./owner-note-contract.js";
+import { OWNER_NOTES_SOURCE, publicOwnerNoteProvenance } from "./owner-note-contract.js";
+import { REMEMBER_LIMITS } from "./remember-contract.js";
 import {
   legacyNativeStoredAssessment,
   storedProvenanceAssessment,
@@ -727,9 +728,9 @@ export function retrievalCandidateProjection(bounded, documentFields = false, ex
   });
 }
 
-export async function searchKeyword(env, query, { limit, filters = {}, access = null, scope = null, readPlan = "standard", boundThinkText = false } = {}) {
+export async function searchKeyword(env, query, { limit, filters = {}, access = null, scope = null, readPlan = "standard", boundThinkText = false, exactOwnerNote = false } = {}) {
   const terms = keywordSearchTerms(query);
-  if (!terms) return [];
+  if (!terms && !exactOwnerNote) return [];
 
   const f = narrowingFilterSql(filters, "c", 3);
   const sc = scopeSql(scope, "d", f.nextParam);
@@ -781,6 +782,19 @@ export async function searchKeyword(env, query, { limit, filters = {}, access = 
 
   const run = async (memoryClause) => {
     const execute = async (withCurrentPointer) => {
+      // Receipt ids aren't indexed as text, and a title can have no FTS
+      // tokens. Keep exact hits under the same visibility and reading rules.
+      if (exactOwnerNote) {
+        return env.DB.prepare(`
+          ${projection("0")}
+          FROM documents d JOIN chunks c ON c.doc_uid=d.doc_uid AND c.chunk_ix=0
+          LEFT JOIN sources src ON src.name=d.source
+          WHERE d.source='${OWNER_NOTES_SOURCE}' AND d.deleted_at IS NULL
+            AND d.content_hash NOT LIKE 'pending:%' AND (d.doc_uid=?1 OR d.title=?1)
+            ${narrowing}${visibility(memoryClause, withCurrentPointer)}
+          ORDER BY (d.doc_uid=?1) DESC, d.ingested_at DESC, d.rowid DESC LIMIT ?2`)
+          .bind(query, limit, ...f.params, ...sc.params, ...a.params).all();
+      }
       const params = [terms, limit, ...f.params, ...sc.params, ...a.params];
       if (readPlan === "bounded_keyword") {
         return env.DB.prepare(recoverySql(memoryClause, withCurrentPointer)).bind(...params).all();
@@ -1061,7 +1075,7 @@ function warnSearchStageFailure(stage, error) {
 export async function search(env, {
   query, embedding, limit = 10, filters = {}, weights = {}, rrfK = RRF_K, access = null, scope = null,
   projectionReadiness = null, supplementalFilters = [], now = Date.now(), timing = null, readPlan = "standard", boundThinkText = false,
-  requireKeywordRead = false,
+  requireKeywordRead = false, lookupOwnerNote = false,
 }) {
   // Refuse malformed or schema-skewed scope before the first D1 or Vectorize
   // call. If each modality caught this independently, the invalid scope could
@@ -1163,14 +1177,20 @@ export async function search(env, {
   if (requireKeywordRead && keywordAttempt.error) throw keywordAttempt.error;
   const expansionRows = [];
   let expansionFailed = false;
-  const extraKeyword = async (text, depth = pool) => {
+  const extraKeyword = async (text, depth = pool, exactOwnerNote = false) => {
     const attempt = await settleModality("keyword", measureQueryStage(timing, "keyword", () =>
-      searchKeyword(env, text, { limit: depth, filters, access, scope, boundThinkText })));
+      searchKeyword(env, text, { limit: depth, filters, access, scope, boundThinkText, exactOwnerNote })));
     if (memorySupersessionIntegrityFailure(attempt.error)) throw attempt.error;
     if (attempt.error) expansionFailed = true;
     if (attempt.results.some(row => row.retrieval_projection_incomplete)) onIncompleteProjection();
     return attempt.results;
   };
+  const exactNote = row => row.source === OWNER_NOTES_SOURCE && (row.doc_uid === query || row.title === query);
+  if (lookupOwnerNote && query.length <= REMEMBER_LIMITS.title &&
+      (!filters.source || filters.source === OWNER_NOTES_SOURCE) && !keywordAttempt.results.some(exactNote)) {
+    const [note] = await extraKeyword(query, 1, true);
+    if (note && exactNote(note)) keywordAttempt.results.unshift(note);
+  }
   // A corrected memory may no longer match the old label at all. Search only
   // exact verified correction edges from a bounded, authorized historical seed
   // page; never republish the suppressed predecessor as current evidence.
@@ -1462,6 +1482,11 @@ export async function search(env, {
     const key = titleFamily(row)?.key;
     return [row, ...(key ? removedLinked.filter(other => titleFamily(other)?.key === key) : [])];
   }) : collapsed;
+  if (lookupOwnerNote) {
+    // FTS sees chunks before their document's final commit marker lands.
+    fused = fused.filter(row => row.source !== OWNER_NOTES_SOURCE || !row.content_hash?.startsWith("pending:"));
+    fused.sort((a, b) => Number(exactNote(b)) - Number(exactNote(a)));
+  }
   const documents = [];
   for (const row of fused) {
     // content_hash is an internal dedupe key, not part of the authenticated

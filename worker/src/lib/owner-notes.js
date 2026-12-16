@@ -9,9 +9,7 @@
  * does not claim that every historical conversation was captured.
  */
 
-import {
-  documentAccessSql, scopeSql, sourceFamilyCounts,
-} from "./store-d1.js";
+import { documentAccessSql, scopeSql } from "./store-d1.js";
 import {
   EVIDENCE_LINEAGE_VERSION, evidenceLineageValidationError,
 } from "./evidence-lineage.js";
@@ -37,16 +35,30 @@ const RECEIPT_ACTIONS = new Set(["created", "updated", "unchanged"]);
 const OWNER_NOTE_LINEAGE_MAX_ROOTS = 16;
 const LINEAGE_ID_CONTROL = /[\u0000-\u001f\u007f]/;
 
-// Storage may already be committed when a receipt read meets brief D1
-// contention. Retry only that read once, never the write or its source event.
-// Unknown errors and exact-receipt mismatches keep the existing failure path.
-async function readOwnerNoteReceipt(read) {
+// Only retry a SELECT. If a commit acknowledgement stalls, its recovery
+// must be read-only too. Never replay writes or retry a returned mismatch.
+export async function readOwnerNoteReceipt(read, channel, recover = read) {
+  let timer;
   try {
-    return await read();
+    if (channel !== "remote_mcp") return await read();
+    return await Promise.race([read(), new Promise((_, reject) => {
+      timer = setTimeout(reject, 600);
+    })]);
   } catch (error) {
-    if (!isD1Busy(error)) throw error;
-    return read();
+    if (channel !== "remote_mcp" && !isD1Busy(error)) throw error;
+    return recover();
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+// The reserved direct-write source has one document per note. Use the live
+// source index, never a JSON family scan over every other connected source.
+async function ownerNoteCount(env) {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM documents WHERE source=?1 AND deleted_at IS NULL"
+  ).bind(OWNER_NOTES_SOURCE).first();
+  return row.n;
 }
 
 export class OwnerNoteLifecycleError extends Error {
@@ -351,7 +363,7 @@ export async function failOwnerNoteWrite(env, {
   const at = new Date(now).toISOString();
   let documents = 0;
   try {
-    documents = (await sourceFamilyCounts(env, { source: OWNER_NOTES_SOURCE })).logical_documents;
+    documents = await ownerNoteCount(env);
   } catch {
     // The fixed failure state matters more than a denormalized count. Preserve
     // the last known number if even the read is unavailable.
@@ -410,10 +422,12 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
     );
   }
   const stored = await readOwnerNoteReceipt(() => env.DB.prepare(
-    `SELECT doc_uid, source, source_id, title, content_hash, text_source, text_reliable, meta
+    `SELECT doc_uid, source, source_id, title, content_hash, text_source, text_reliable, meta,
+            EXISTS(SELECT 1 FROM chunks c JOIN vector_outbox o ON o.chunk_uid=c.chunk_uid
+                    WHERE c.doc_uid=?1 AND o.op='upsert') AS projection_queued
        FROM documents
       WHERE doc_uid=?1 AND deleted_at IS NULL`
-  ).bind(expectedDocUid).first());
+  ).bind(expectedDocUid).first(), channel);
   const storedProvenance = publicOwnerNoteProvenance(stored?.source, stored?.meta);
   const exactDocument = stored?.doc_uid === expectedDocUid &&
     stored?.source === OWNER_NOTES_SOURCE &&
@@ -451,7 +465,7 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
     }
   }
 
-  const counts = await sourceFamilyCounts(env, { source: OWNER_NOTES_SOURCE });
+  const documents = await readOwnerNoteReceipt(() => ownerNoteCount(env), channel);
   const at = new Date(now).toISOString();
   await env.DB.batch([
     // last_complete_sweep_at is a sweep receipt by construction, and this is
@@ -471,14 +485,14 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
           SET status='ready', last_ingest_at=?1, last_complete_sweep_at=?1,
               document_count=?2, stale_reason=NULL
         WHERE name=?3 AND kind=?4`
-    ).bind(at, counts.logical_documents, OWNER_NOTES_SOURCE, OWNER_NOTES_KIND),
+    ).bind(at, documents, OWNER_NOTES_SOURCE, OWNER_NOTES_KIND),
     env.DB.prepare(
       `INSERT INTO source_events (source_name,event,at,documents,detail)
        VALUES (?1,'ingest',?2,?3,?4)`
     ).bind(
       OWNER_NOTES_SOURCE,
       at,
-      counts.logical_documents,
+      documents,
       `direct owner note exact_readback=true channel=${provenance.recorded_via} action=${action}`,
     ),
   ]);
@@ -486,11 +500,11 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
   const source = await readOwnerNoteReceipt(() => env.DB.prepare(
     `SELECT name,kind,status,last_ingest_at,last_complete_sweep_at,document_count,zone
        FROM sources WHERE name=?1`
-  ).bind(OWNER_NOTES_SOURCE).first());
+  ).bind(OWNER_NOTES_SOURCE).first(), channel);
   const exactSource = source?.name === OWNER_NOTES_SOURCE &&
     source?.kind === OWNER_NOTES_KIND && source?.status === "ready" &&
     source?.last_ingest_at === at && source?.last_complete_sweep_at === at &&
-    Number(source?.document_count) === counts.logical_documents;
+    Number(source?.document_count) === documents;
   if (!exactSource) {
     throw new OwnerNoteLifecycleError(
       "The note was stored, but its source receipt could not be read back exactly. Retry the same note; do not claim the source is current yet.",
@@ -501,6 +515,7 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
   return {
     ...receipt,
     confirmed: true,
+    projection_queued: stored.projection_queued === 1,
     source: {
       name: source.name,
       kind: source.kind,

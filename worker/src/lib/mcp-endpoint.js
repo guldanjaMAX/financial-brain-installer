@@ -25,7 +25,7 @@ import { withToolAudit } from './security-audit.js';
 import { MCP_LEGACY, mcpPilot, mcpVersions } from './mcp-transport.js';
 import { structuredMcpResult, withMcpReadContract } from './mcp-tool-results.js';
 import { claimMcpCall } from './mcp-call-receipts.js';
-import { sanitizeSensitiveLinks } from './secret-scan.js';
+import { redact, sanitizeSensitiveLinks } from './secret-scan.js';
 import { conversationInstructions, conversationTools } from './conversation-memory-contract.js';
 import { CONVERSATION_OWNER, readConversationPolicy, recallConversations, saveConversation } from './conversation-memory.js';
 import { connectorNow } from './connections.js';
@@ -567,6 +567,8 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
     return toolError("The document could not be read. Try the read again; if it still fails, contact your installer. (Support code: MCP_FETCH_UNAVAILABLE)");
   }
   if (!doc) return toolError("no document with that id");
+  if (doc.source === OWNER_NOTES_SOURCE && doc.content_hash?.startsWith("pending:"))
+    return toolError("This note is still being saved. Try fetch again shortly.");
   if (env[CONNECTOR_READ_SCOPE]) doc=minimizeConnectorValue(doc);
   doc = { ...doc, ...calendarCancellationPresentation(doc) };
   doc = (await attachGoogleContentDebt(env,[doc]))[0];
@@ -674,8 +676,14 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
   }, { targetIds: [docUid] })));
 }
 
+// One budget for the approved text call, including a batch. Keep only the
+// admitted write alive if the client disconnects or the reply deadline wins.
+const REMEMBER_REPLY_MS = 3000;
+const REMEMBER_DEADLINE = Symbol("remember deadline");
+
 async function runRemember(deps, args, profile) {
   if (args.kind) return text(JSON.stringify(await deps.save(args)));
+  const deadline = Date.now() + REMEMBER_REPLY_MS;
   const checked = await validateRememberRequest(args, {
     source_type: OWNER_NOTES_SOURCE,
     written_by: "connector",
@@ -686,7 +694,7 @@ async function runRemember(deps, args, profile) {
     // Return the refusals as guidance rather than a bare error: the model can
     // usually satisfy them on a second try, and the contract exists to make
     // the record better rather than to make writing hard.
-    return toolError(`I can help review this record, but it has not been saved because some details need checking. Want to review them?\n- ${checked.errors.join("\n- ")}`);
+    return toolError(`Saved: no. Some details need checking.\n- ${checked.errors.join("\n- ")}`);
   }
   const confirmed = [];
   for (const record of checked.records) {
@@ -717,10 +725,21 @@ async function runRemember(deps, args, profile) {
         ...(v.tags.length ? { tags: v.tags } : {}),
       },
     }, { textSource: "native", textReliable: true });
-    let result;
+    const id = `${OWNER_NOTES_SOURCE}:${v.source_id}`;
+    const title = redact(sanitizeSensitiveLinks(v.title));
+    let result, timer;
     try {
-      result = await deps.write(envelope);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw REMEMBER_DEADLINE;
+      const write = Promise.resolve(deps.write(envelope));
+      deps.waitUntil?.(write.catch(() => {}));
+      result = await Promise.race([write, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(REMEMBER_DEADLINE), remaining);
+      })]);
     } catch (error) {
+      if (!checked.batch && error === REMEMBER_DEADLINE) {
+        return toolError(`Save confirmed: no. The write may still finish.\nRecord id: ${id}\nTitle: ${title}\nCheck with fetch by id before retrying the exact same note.`);
+      }
       return toolError(JSON.stringify({
         complete: false,
         requested_count: checked.records.length,
@@ -728,9 +747,12 @@ async function runRemember(deps, args, profile) {
         confirmed,
         failed_record: record.index + 1,
         source_id: v.source_id,
+        doc_uid: id, title,
         status: "receipt_unavailable",
         note: `Stop here. Earlier records listed above are confirmed; this record may or may not have reached storage. An exact retry is idempotent. (Support code: MCP_WRITE_RECEIPT_UNAVAILABLE)`,
       }));
+    } finally {
+      clearTimeout(timer);
     }
     if (result?.may_have_written === true) {
       return toolError(JSON.stringify({
@@ -740,11 +762,20 @@ async function runRemember(deps, args, profile) {
         confirmed,
         failed_record: record.index + 1,
         source_id: v.source_id,
+        doc_uid: id, title,
         status: "receipt_unconfirmed",
         note: "Stop here. Earlier records listed above are confirmed. This record may or may not be saved. Do not tell the owner it was saved, and do not tell them the Brain refused it. Send the exact same record once more.",
       }));
     }
     if (result?.error) {
+      if (!checked.batch && (result.code || String(result.error).startsWith("refused:"))) {
+        const reason = result.error === "refused: content carries live credential(s)"
+          ? "The record was refused because it contains a credential. (Support code: MCP_WRITE_CREDENTIAL_REFUSED)"
+          : result.code === "corpus_writes_paused"
+            ? "Writes are paused for an upgrade. (Support code: MCP_CORPUS_WRITES_PAUSED)"
+            : "The record was refused. (Support code: MCP_WRITE_REFUSED)";
+        return toolError(`Saved: no. ${reason}\nRecord id: ${id}\nTitle: ${title}`);
+      }
       return toolError(JSON.stringify({
         complete: false,
         requested_count: checked.records.length,
@@ -763,7 +794,7 @@ async function runRemember(deps, args, profile) {
       result?.source?.name === OWNER_NOTES_SOURCE &&
       result?.source?.kind === OWNER_NOTES_KIND &&
       (!v.supersedes || (
-        result?.correction?.successor_doc_uid === `${OWNER_NOTES_SOURCE}:${v.source_id}` &&
+        result?.correction?.successor_doc_uid === id &&
         result?.correction?.predecessor_doc_uid
       ));
     if (!receipt.ok || !lifecycleConfirmed) {
@@ -774,6 +805,7 @@ async function runRemember(deps, args, profile) {
         confirmed,
         failed_record: record.index + 1,
         source_id: v.source_id,
+        doc_uid: id, title,
         status: "receipt_unconfirmed",
         note: receipt.ok
           ? `The Brain did not confirm the owner-notes lifecycle for record ${record.index + 1}. Stop here. This record may have reached storage; an exact retry is idempotent.`
@@ -783,6 +815,10 @@ async function runRemember(deps, args, profile) {
     confirmed.push({
       index: record.index + 1,
       doc_uid: receipt.value.doc_uid,
+      title, saved: true,
+      status: receipt.value.action === "unchanged" ? "already saved" : "saved",
+      ...((result.projection_queued ?? result.queued > 0)
+        ? { search: "Indexing is queued. Usually findable in search within ~2 minutes. Fetch by id now." } : {}),
       action: receipt.value.action,
       source: result.source,
       provenance: result.provenance?.label || "provenance confirmed",
@@ -804,7 +840,10 @@ async function runRemember(deps, args, profile) {
     }));
   }
   const [record] = confirmed;
-  const lines = ["Saved to your Brain.", `Record id: ${record.doc_uid}.`];
+  const lines = [record.action === "unchanged" ? "Saved: yes (already saved)."
+    : record.search ? "Saved: yes." : "Saved to your Brain.",
+    `Record id: ${record.doc_uid}`, `Title: ${record.title}`];
+  if (record.search) lines.push(record.search);
   lines.push(`Source: ${record.source.name} (${record.source.status}); ${record.provenance}.`);
   if (record.correction)
     lines.push(`Correction confirmed: ${record.correction.predecessor_doc_uid} is history; this record is current.`);

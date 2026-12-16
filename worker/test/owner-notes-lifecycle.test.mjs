@@ -95,6 +95,161 @@ async function mcp(fixture, token, name, args) {
   return body.result;
 }
 
+const remoteNote = {
+  title: "Copper lantern recap",
+  body: "The owner requested a short written recap after the weekly planning meeting.",
+  confidence: "unverified",
+};
+
+test("remote remember confirms a committed note while the first ingest readback is stalled", async t => {
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  const token = addRemoteContributor(f);
+  const prepare = f.DB.prepare;
+  let reads = 0;
+  const gate = Promise.withResolvers();
+  f.DB.prepare = sql => {
+    const statement = prepare(sql);
+    if (!sql.includes("SELECT doc_uid,source,content_hash,provenance_receipt_digest,deleted_at")) return statement;
+    return { ...statement, bind: (...args) => {
+      const bound = statement.bind(...args);
+      return { ...bound, first: async () => {
+        const row = await bound.first();
+        assert.match(row.content_hash, /^[a-f0-9]{64}$/);
+        if (++reads === 1) await gate.promise;
+        return row;
+      } };
+    } };
+  };
+  const call = mcp(f, token, "remember", remoteNote);
+  let timer;
+  const reply = await Promise.race([call, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]);
+  clearTimeout(timer);
+  gate.resolve();
+  await call;
+  assert.ok(reply, "the receipt must arrive before the stalled read returns");
+  assert.equal(reads, 2);
+  assert.equal(reply.isError, undefined);
+  const message = reply.content[0].text;
+  assert.match(message, /saved: yes/i);
+  assert.ok(message.includes(remoteNote.title));
+  assert.match(message, /findable in search within ~\d+ minutes/i);
+  assert.equal(f.first("SELECT COUNT(*) AS n FROM source_events WHERE event='ingest'").n, 1);
+  assert.ok(!f.seen.sql.some(sql => sql.includes("COUNT(DISTINCT family_doc_uid)")),
+    "a direct note must not scan every document family for its receipt");
+});
+
+test("remote remember recovers a lost commit reply without repeating the write", async t => {
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  const batch = f.DB.batch;
+  let commits = 0;
+  f.DB.batch = async statements => {
+    const result = await batch(statements);
+    if (statements.some(s => s.sql.includes("UPDATE documents SET content_hash ="))) {
+      commits++;
+      throw new Error("Synthetic lost commit acknowledgement");
+    }
+    return result;
+  };
+  const reply = await mcp(f, addRemoteContributor(f), "remember", remoteNote);
+  assert.equal(commits, 1);
+  assert.equal(reply.isError, undefined);
+  assert.match(reply.content[0].text, /saved: yes/i);
+  assert.equal(f.first("SELECT status FROM sources WHERE name=?", OWNER_NOTES_SOURCE).status, "ready");
+});
+
+test("remote remember returns the same id and already saved on retry, including before projection", async t => {
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  const token = addRemoteContributor(f);
+  const save = async () => (await mcp(f, token, "remember", remoteNote)).content[0].text;
+  const first = await save();
+  const { doc_uid: id } = f.first("SELECT doc_uid FROM documents WHERE source=?", OWNER_NOTES_SOURCE);
+  const retry = await save();
+  assert.match(retry, /already saved/i);
+  assert.doesNotMatch(first, /already saved/i);
+  for (const reply of [first, retry]) {
+    assert.ok(reply.split("\n").includes(`Record id: ${id}`));
+    assert.ok(reply.includes(remoteNote.title));
+    assert.match(reply, /findable in search within ~\d+ minutes/i);
+  }
+  assert.equal(f.first("SELECT COUNT(*) AS n FROM documents").n, 1);
+  assert.equal(f.first("SELECT COUNT(*) AS n FROM vector_outbox").n, 1);
+  f.raw("DELETE FROM vector_outbox");
+  assert.doesNotMatch(await save(), /findable in search within/i);
+});
+
+test("remote remember bounds a stalled write without claiming an uncommitted note", async t => {
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  const token = addRemoteContributor(f);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const batch = f.DB.batch;
+  f.DB.batch = async statements => {
+    if (statements.some(s => s.sql.includes("UPDATE documents SET content_hash ="))) {
+      entered.resolve();
+      await release.promise;
+    }
+    return batch(statements);
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const call = mcp(f, token, "remember", remoteNote);
+  await entered.promise;
+  const pending = f.first("SELECT doc_uid,content_hash FROM documents");
+  assert.match(pending.content_hash, /^pending:/);
+  const early = await mcp(f, token, "fetch", { id: pending.doc_uid });
+  t.mock.timers.tick(3000);
+  const reply = await Promise.race([call, new Promise(resolve => setImmediate(resolve))]);
+  release.resolve();
+  await call;
+  await Promise.all(f.waitUntil);
+  assert.equal(early.isError, true, "pending chunks are not a saved note");
+  assert.equal(reply?.isError, true);
+  const message = reply.content[0].text;
+  assert.match(message, /save confirmed: no/i);
+  assert.doesNotMatch(message, /saved: yes|already saved|refused/i);
+  assert.ok(message.includes(pending.doc_uid) && message.includes(remoteNote.title));
+  assert.match(f.first("SELECT content_hash FROM documents").content_hash, /^[a-f0-9]{64}$/);
+  assert.match((await mcp(f, token, "remember", remoteNote)).content[0].text, /already saved/i);
+});
+
+test("remote remember reports a definite refusal without echoing note content", async t => {
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  const refused = await mcp(f, addRemoteContributor(f), "remember",
+    { ...remoteNote, derived_from: ["upload:absent"] });
+  assert.equal(refused.isError, true);
+  const message = refused.content[0].text;
+  assert.match(message, /saved: no/i);
+  assert.match(message, /Record id: owner-notes:lesson\//);
+  assert.ok(message.includes(remoteNote.title) && !message.includes(remoteNote.body));
+  assert.equal(f.first("SELECT COUNT(*) AS n FROM documents").n, 0);
+});
+
+test("a remote note is immediately searchable by exact title and id without a keyword or vector hit", async t => {
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  const token = addRemoteContributor(f);
+  const note = { ...remoteNote, title: "+++ !!!" };
+  const saved = await mcp(f, token, "remember", note);
+  assert.equal(saved.isError, undefined);
+  const { doc_uid: id } = f.first("SELECT doc_uid FROM documents WHERE source=?", OWNER_NOTES_SOURCE);
+  assert.ok(f.first("SELECT 1 FROM vector_outbox"));
+  for (const query of [note.title, id]) {
+    const found = JSON.parse((await mcp(f, token, "search", { query })).content[0].text);
+    assert.equal(found.results[0]?.id, id);
+    assert.equal(found.results[0].write_provenance.channel, "remote_mcp");
+  }
+  const fetched = JSON.parse((await mcp(f, token, "fetch", { id })).content[0].text);
+  assert.equal(fetched.title, note.title);
+  assert.ok(fetched.text.includes(note.body));
+  const filtered = await f.post("/api/rag/unified", { q: note.title, category: "calendar" }, ownerHeaders(f));
+  assert.deepEqual((await filtered.json()).results, []);
+  f.raw("UPDATE documents SET deleted_at=? WHERE doc_uid=?", Date.now(), id);
+  assert.deepEqual(JSON.parse((await mcp(f, token, "search", { query: note.title })).content[0].text).results, []);
+});
+
 test("the dedicated owner-note boundary stamps a legacy caller's omitted text provenance", async (t) => {
   const fixture = await createProductFixture();
   t.after(() => fixture.close());
