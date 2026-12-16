@@ -45,3 +45,72 @@ test("GMAIL-05: budget expiry saves a continuation and defines the next attempt"
   const control = await daily({ pages: 1 });
   assert.equal(control.result.status, "complete");
 });
+
+async function backloggedDaily(keys, minutes = 45, saved = null) {
+  const start = Date.parse("2026-12-15T16:00:00Z");
+  let clock = start;
+  const calls = [], turns = [];
+  const sources = keys.map(key => ({ ...plan.sources[0], key, run_key: key,
+    source_names: [key === "google_drive" ? "drive" : key] }));
+  const result = await runDailyRefresh({
+    plan: { ...plan, max_runtime_minutes: minutes, sources },
+    now: () => new Date(clock), lockNow: () => 0,
+    acquireLock: () => ({ assertOwned() {}, release() {} }),
+    turnStore: { read: () => saved, write: state => turns.push(structuredClone(state)) },
+    readFreshness: () => ({}),
+    readCheckpoint({ key }) {
+      const done = calls.filter(call => call.key === key && call.work > 0).length;
+      return { phase: "history", queued_work: 100 - done,
+        checkpoint_revision: "sha256:" + done.toString(16).padStart(64, "0") };
+    },
+    runSource({ run_key: key }, { deadlineAt }) {
+      // Both loaders have more pages than fit. Each window respects the supplied deadline.
+      const windowMs = key === "gmail" || key === "google_drive" ? 8 * 60_000 : Infinity;
+      const work = Math.min(windowMs, deadlineAt - clock);
+      calls.push({ key, work, deadline: (deadlineAt - start) / 60_000 });
+      clock += work;
+      return { status: "partial", more_history: work > 0,
+        entries: [key === "gmail" ? { key, gmail_budget_state: "progress" } : { key }] };
+    },
+  });
+  return { calls, turns, result, elapsed: clock - start };
+}
+
+test("Drive yields to Gmail in the same daily run, including after a saved turn reversal", async () => {
+  const keys = ["google_drive", "gmail"];
+  const first = await backloggedDaily(keys);
+  assert.ok(first.calls.filter(call => call.key === "google_drive").length > 1, "Drive continued its backlog");
+  assert.equal(first.result.sources[1].reason_code, "gmail_continuation_budget");
+  const reversed = await backloggedDaily(keys, 45, first.turns[0]);
+  for (const [run, earlier, later] of [[first, ...keys], [reversed, "gmail", "google_drive"]]) {
+    assert.deepEqual(run.calls.map(call => call.key), [...Array(5).fill(earlier), later]);
+    assert.deepEqual(run.calls.map(call => call.deadline), [40, 40, 40, 40, 40, 45]);
+    assert.equal(run.calls.at(-1).work, 5 * 60_000);
+    assert.equal(run.elapsed, 45 * 60_000);
+    assert.equal(run.turns.length, 2);
+    assert.ok(run.result.sources.every(row => row.more_history && !row.freshness_advanced &&
+      row.progress.reason_code === "progress"));
+  }
+});
+
+test("busy sources before, between or after Drive and Gmail leave both time to work", async () => {
+  for (const keys of [
+    ["google_drive", "gmail", "calendar"], ["google_drive", "calendar", "gmail"],
+    ["calendar", "gmail", "upload", "google_drive"], ["calendar", "google_drive", "upload", "gmail"],
+  ]) {
+    const { calls, elapsed } = await backloggedDaily(keys);
+    assert.deepEqual([...new Set(calls.map(call => call.key))], keys);
+    for (const key of ["gmail", "google_drive"]) {
+      assert.ok(calls.find(call => call.key === key).work >= 5 * 60_000, key);
+    }
+    assert.equal(elapsed, 45 * 60_000);
+  }
+});
+
+test("Drive splits a short slot with Gmail and keeps its full deadline without Gmail", async () => {
+  const short = await backloggedDaily(["google_drive", "gmail"], 1);
+  assert.deepEqual(short.calls.map(call => call.work), [30_000, 30_000]);
+  const alone = await backloggedDaily(["google_drive"]);
+  assert.equal(alone.calls.length, 6);
+  assert.equal(alone.elapsed, 45 * 60_000);
+});

@@ -55,6 +55,24 @@ const DAILY_PEER_RESERVE_MS = 5 * 60_000;
 const turnDigest = value => `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
 const turnKey = source => turnDigest([source.key, source.run_key, source.source_names || []]);
 
+function dailyPeerReserve(remainingMs, waiting, isGmail, turn, pairedTurns) {
+  // Gmail always leaves time for peers, capped at half its remaining slot.
+  const limit = isGmail ? Math.floor(remainingMs / 2) : remainingMs;
+  const waitingPair = pairedTurns.filter(index => index > turn).length;
+  if (!waitingPair && !isGmail) return 0;
+  if (!pairedTurns.length) return Math.min(limit, waiting * DAILY_PEER_RESERVE_MS);
+
+  // Set aside five minutes for each pending Gmail or Drive turn, including
+  // this one. Intervening sources share the rest. If five minutes each
+  // won't fit, split the remaining slot evenly within Gmail's existing cap.
+  const pairCount = waitingPair + Number(pairedTurns.includes(turn));
+  const others = waiting + 1 - pairCount;
+  const spare = remainingMs - pairCount * DAILY_PEER_RESERVE_MS;
+  const otherShare = Math.min(DAILY_PEER_RESERVE_MS, Math.floor(spare / Math.max(1, others)));
+  if (otherShare <= 0) return Math.min(limit, Math.floor(remainingMs * waiting / (waiting + 1)));
+  return Math.min(limit, waitingPair * DAILY_PEER_RESERVE_MS + (waiting - waitingPair) * otherShare);
+}
+
 function dailyTurnOrder(plan, eligible, saved, checkedAt) {
   const keys = eligible.map(turnKey);
   const planHash = turnDigest([plan.identity.id, plan.manifest_path, plan.manifest_content_hash,
@@ -499,7 +517,11 @@ export async function runDailyRefresh({
     const progressLedger = { schema_version: 1, identity: plan.identity.id,
       sources: savedProgress?.identity === plan.identity.id ? Object.fromEntries(eligible.map(turnKey)
         .filter(key => savedProgress.sources?.[key]).map(key => [key,savedProgress.sources[key]])) : {} };
-    for (const source of runnable) {
+    // Only reserve turns that can run in this slot, in saved rotation order.
+    const turnsByProvider = ["gmail", "google_drive"].map(key => runnable.findIndex(source =>
+      source.run_key === key && sourceRetryPermitted(progressLedger.sources[turnKey(source)], deadlineAt - 1)));
+    const pairedTurns = turnsByProvider.includes(-1) ? [] : turnsByProvider;
+    for (const [turn, source] of runnable.entries()) {
       lock.assertOwned();
       const sourceStartedAt = timestamp(now);
       if (Date.parse(sourceStartedAt) >= deadlineAt) {
@@ -582,12 +604,8 @@ export async function runDailyRefresh({
       try {
         const isGmail = source.key === "gmail";
         const isDrive = !isGmail && source.run_key === "google_drive";
-        // Keep five minutes per waiting peer out of Gmail catch-up. The peers
-        // share that reserve; cap it at half the remaining slot so short slots
-        // or many peers still leave Gmail time to save forward progress.
-        const waitingPeers = runnable.length - runnable.indexOf(source) - 1;
-        const sourceDeadlineAt = isGmail ? deadlineAt - Math.min(waitingPeers * DAILY_PEER_RESERVE_MS,
-          Math.floor((deadlineAt - Date.parse(sourceStartedAt)) / 2)) : deadlineAt;
+        const sourceDeadlineAt = deadlineAt - dailyPeerReserve(deadlineAt - Date.parse(sourceStartedAt),
+          runnable.length - turn - 1, isGmail, turn, pairedTurns);
         let windows = 0;
         let gmailUnreadable = 0;
         let gmailSetAside = {};
