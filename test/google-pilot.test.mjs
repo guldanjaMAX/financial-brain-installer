@@ -144,3 +144,21 @@ test("Desktop setup and weekly reconnect preserve client custody and source cove
   assert.deepEqual(stored.scopes, ["drive"]);
   assert.match(lines.join("\n"), /Google did not grant access to gmail, calendar, so run brain connect google --stored-client --scopes drive,gmail,calendar/);
 });
+
+test("Testing metadata cannot overrule a successful day-eight exchange or prescribe a reconnect loop", async () => {
+  const record = { ...google, oauth_testing: true };
+  const passed = await check(start + 7 * day, { record });
+  assert.equal(passed.requests.length, 4);
+  assert.equal(passed.status, 0);
+  assert.doesNotMatch(passed.lines.join(" "), /Reconnect|expected expiry/i);
+  const failed = await check(start + 7 * day, { record, rejected: "invalid_grant" });
+  assert.deepEqual(failed.requests, ["/token"]);
+  assert.equal(failed.status, 1);
+  assert.match(failed.lines.join(" "), /check.*Testing/i);
+  assert.match(failed.lines.join(" "), /seven days/i);
+  assert.match(failed.lines.join(" "), /installer.*longer-lived/i);
+  const transport = await check(start + 7 * day, { record, rejected: "temporarily_unavailable" });
+  assert.deepEqual(transport.requests, ["/token"]);
+  assert.match(transport.lines.join(" "), /could not verify refresh/);
+  assert.doesNotMatch(transport.lines.join(" "), /expired|Reconnect/i);
+});

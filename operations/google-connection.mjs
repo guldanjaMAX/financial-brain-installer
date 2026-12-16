@@ -16,8 +16,10 @@ export function googleTestingReminder(record, now, { announce = false } = {}) {
   const deadline = Date.parse(record.connected_at) + TESTING_LIFETIME_MS;
   if (!Number.isFinite(deadline) || (!announce && now < deadline - DAY_MS)) return null;
   const date = new Date(deadline).toISOString();
-  const timing = now < deadline ? `expires by ${date}` : `reached its expected expiry at ${date}`;
-  return `Google Testing access ${timing}. ${RECONNECT}`;
+  const timing = now < deadline ? `is expected to expire by ${date}` : `reached its expected expiry at ${date}`;
+  return `Google Testing access ${timing}. Check the app’s Testing status with your installer. ` +
+    "If confirmed, reconnecting can last just seven days. Ask your installer to arrange longer-lived access. " +
+    `If access stops, ${RECONNECT}`;
 }
 
 export async function cmdGoogleConnection(args, {
@@ -92,7 +94,10 @@ export async function cmdGoogleConnection(args, {
     }
   }));
   for (const [label, status] of results) write(`${label}: ${status}`);
-  const reminder = googleTestingReminder(record, checkedAt);
+  // A saved Testing hint can outlive the project setting. A successful
+  // exchange past the deadline outweighs it. Transport failure proves neither.
+  const reminder = rejected || (token && checkedAt < earliest)
+    ? googleTestingReminder(record, checkedAt) : null;
   if (reminder) write(reminder);
   else if (rejected) write(`Google no longer accepts the saved grant. ${RECONNECT}`);
   return results.every(([, status]) => status === "still connected") ? 0 : 1;
