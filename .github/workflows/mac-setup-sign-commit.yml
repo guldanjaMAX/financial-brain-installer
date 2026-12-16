@@ -1,0 +1,582 @@
+name: Sign Mac Setup by reviewed macwire commit
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full lowercase macwire commit pinned with its source tree on main
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: mac-setup-sign
+  cancel-in-progress: false
+
+env:
+  SOURCE: d9653230930f7a9da252e937117f847cb53bf644
+  SOURCE_TREE: db9f6eed24673b2ffe15f4fa6fe715047e8bdb3d
+  # Fill both from the same privately reviewed snapshot before opening the workflow PR.
+  STORE_COMMIT: 'cfec544fc011827aba1ed47ed43e8de01ee387c0'
+  INVENTORY_SHA256: '9256a734a3bb7d4ae37a85c385bb72e365559901d8ba89b057a7637cc4c97836'
+  ROOT: machine-prep/macwire
+  APP: Financial Brain Setup.app
+  ZIP: FinancialBrainSetup-mac.zip
+  NODE_SHA: 83f766c7d54f39f0f8f99bf6ae4364c1db505399c2fb270155d3d975d2789c37
+  BRAIN_NO_WRANGLER_LOGIN: '1'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' &&
+      vars.SIGNING_REPOSITORY != '' &&
+      github.repository == vars.SIGNING_REPOSITORY
+    runs-on: macos-latest
+    timeout-minutes: 25
+    environment: artifact-signing
+    permissions:
+      contents: read
+    outputs:
+      id: ${{ steps.upload.outputs.artifact-id }}
+      hash: ${{ steps.build.outputs.hash }}
+      bytes: ${{ steps.build.outputs.bytes }}
+    steps:
+      - &guard
+        name: Require the reviewed commit on Apple silicon
+        env:
+          REQUEST: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$REQUEST" =~ ^[0-9a-f]{40}$ && "$REQUEST" == "$SOURCE" ]] || exit 1
+          [[ "$STORE_COMMIT" =~ ^[0-9a-f]{40}$ && "$INVENTORY_SHA256" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$GITHUB_WORKFLOW_SHA" ]] || exit 1
+      - &workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/workflows/mac-setup-sign-commit.yml
+      - &fetch
+        name: Fetch the pinned private commit without checking out unverified files
+        env:
+          STORE_KEY: ${{ secrets.MAC_SETUP_STORE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          [[ -n "$STORE_KEY" && "$STORE_COMMIT" =~ ^[0-9a-f]{40}$ && "$INVENTORY_SHA256" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          # Remove the exported value before starting any child process.
+          material=$STORE_KEY
+          unset STORE_KEY
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+          cd "$RUNNER_TEMP"
+          mkdir -m 700 private
+          trap 'rm -f private/identity' EXIT
+          printf '%s\n' "$material" > private/identity
+          unset material
+          # Public GitHub host key from GitHub Docs. Never trust a key learned during the run.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > private/hosts
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=ssh
+          export GIT_SSH_COMMAND='ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$RUNNER_TEMP/private/hosts" -i "$RUNNER_TEMP/private/identity"'
+          git init --quiet --bare private/store
+          git -C private/store -c fetch.fsckObjects=true fetch --quiet --depth=1 --no-tags --no-recurse-submodules \
+            "git@github.com:$GITHUB_REPOSITORY_OWNER/financial-brain-mac-inputs.git" "$STORE_COMMIT"
+          [[ "$(git -C private/store rev-parse --verify 'FETCH_HEAD^{commit}')" == "$STORE_COMMIT" ]] || exit 1
+          # Public Actions artifacts must not expose the engine or payload embedded in either ZIP.
+          cat > private/transfer.swift <<'SWIFT'
+          import Foundation
+          import CryptoKit
+
+          func transfer() throws {
+              let a = CommandLine.arguments
+              let e = ProcessInfo.processInfo.environment
+              guard a.count == 5, ["unsigned", "signed"].contains(a[2]) else { exit(2) }
+              let keyURL = URL(fileURLWithPath: a[3])
+              let file = URL(fileURLWithPath: a[4])
+              if a[1] == "derive" {
+                  let material = try String(contentsOf: keyURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+                  guard !material.isEmpty else { exit(2) }
+                  let fields = ["GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"]
+                  let ids = fields.compactMap { e[$0] }
+                  guard ids.count == fields.count else { exit(2) }
+                  let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: Data(material.utf8)),
+                      salt: Data("mac-setup-artifact-v1".utf8), info: Data((ids + [a[2]]).joined(separator: "/").utf8),
+                      outputByteCount: 32)
+                  try key.withUnsafeBytes { try Data($0).write(to: file, options: .withoutOverwriting) }
+                  return
+              }
+              let key = SymmetricKey(data: try Data(contentsOf: keyURL))
+              let encrypted = file.appendingPathExtension("gcm")
+              guard key.bitCount == 256 else { exit(2) }
+              switch a[1] {
+              case "seal":
+                  let box = try AES.GCM.seal(Data(contentsOf: file), using: key)
+                  guard let data = box.combined else { exit(2) }
+                  try data.write(to: encrypted, options: .withoutOverwriting)
+              case "open":
+                  let box = try AES.GCM.SealedBox(combined: Data(contentsOf: encrypted))
+                  let plain = try AES.GCM.open(box, using: key)
+                  try plain.write(to: file, options: .withoutOverwriting)
+              default: exit(2)
+              }
+              try FileManager.default.removeItem(at: keyURL)
+          }
+          do { try transfer() } catch { exit(1) }
+          SWIFT
+          xcrun swiftc private/transfer.swift -o private/transfer
+          case "$GITHUB_JOB" in
+            build) kinds=(unsigned) ;;
+            sign) kinds=(unsigned signed) ;;
+            smoke) kinds=(signed) ;;
+            *) exit 1 ;;
+          esac
+          for kind in "${kinds[@]}"; do
+            private/transfer derive "$kind" private/identity "private/$kind.key"
+          done
+          rm -f private/identity
+      - &verify
+        name: Authenticate every private blob and its path before materializing inputs
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_ALLOW_PROTOCOL=''
+          python3 -I - <<'PY'
+          import hashlib, io, os, pathlib, subprocess
+          P = pathlib.Path
+          e = os.environ
+          store = P(e['RUNNER_TEMP'], 'private', 'store')
+          def git(*args, **options):
+              return subprocess.check_output(['git', '-C', str(store), *args], **options)
+          def require(ok):
+              if not ok:
+                  raise SystemExit('Private inventory mismatch')
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+          commit = e['STORE_COMMIT']
+          require(git('rev-parse', '--verify', 'FETCH_HEAD^{commit}').decode().strip() == commit)
+          require(git('rev-parse', commit+':out').decode().strip() == e['SOURCE_TREE'])
+          blobs = {}
+          for record in git('ls-tree', '-rz', commit).split(b'\0')[:-1]:
+              meta, name = record.decode().split('\t', 1)
+              mode, kind, oid = meta.split()
+              require(kind == 'blob' and mode in ('100644', '100755'))
+              require(mode == '100644' or name.startswith('out/'))
+              require(name.isprintable() and '\\' not in name and name not in blobs)
+              require(not {'', '.', '..', '.git', 'google-desktop-client.json'}.intersection(name.casefold().split('/')))
+              require(name in ('README.md', 'reviewed.json', 'inventory.sha256') or
+                      name.startswith(('out/', 'inputs/engine/', 'inputs/screens/', 'inputs/node/', 'inputs/payload/')))
+              blobs[name] = (oid, int(mode, 8) & 0o777)
+          require({'README.md', 'reviewed.json', 'inventory.sha256'} <= blobs.keys())
+          inventory = git('cat-file', 'blob', blobs.pop('inventory.sha256')[0])
+          require(sha(inventory) == e['INVENTORY_SHA256'])
+          # Reconstruct the canonical list. Missing, extra, duplicated and renamed files all fail.
+          names = sorted(blobs)
+          request = ''.join(blobs[name][0]+'\n' for name in names).encode()
+          batch = io.BytesIO(git('cat-file', '--batch', input=request))
+          actual, selected = [], {}
+          for name in names:
+              oid, mode = blobs[name]
+              header = batch.readline().decode().split()
+              require(len(header) == 3 and header[:2] == [oid, 'blob'])
+              data = batch.read(int(header[2]))
+              require(len(data) == int(header[2]) and batch.read(1) == b'\n')
+              actual.append(f'{sha(data)}  {name}\n')
+              if e['GITHUB_JOB'] == 'sign' and name != 'reviewed.json' and not name.startswith('out/src/'):
+                  continue
+              if e['GITHUB_JOB'] == 'smoke' and not name.startswith(('out/', 'inputs/screens/')):
+                  continue
+              selected[name] = (data, mode)
+          require(not batch.read(1) and ''.join(actual).encode() == inventory)
+          root = P(e['ROOT'])
+          root.mkdir(parents=True)
+          for name, (data, mode) in selected.items():
+              dest = root/name
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              with dest.open('xb') as stream:
+                  stream.write(data)
+              dest.chmod(mode)
+          PY
+      - name: Build the unsigned baseline with the pinned darwin-arm64 archive
+        id: build
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+          cd "$ROOT"
+          test -z "$(find out inputs -type l -print -quit)"
+          mkdir -p in/macnode/in/app
+          mv inputs/engine in/macnode/in/app/
+          mv inputs/screens in/macnode/in/
+          mv inputs/payload out/
+          release=node-v24.24.0-darwin-arm64
+          cache="out/.work/$release"
+          mkdir -p out/.work/{home,tmp}
+          mv inputs/node "$cache"
+          echo "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14  $cache/$release.tar.gz" | shasum -a 256 -c -
+          env -i PATH=/usr/bin:/bin HOME="$PWD/out/.work/home" TMPDIR="$PWD/out/.work/tmp" \
+            BRAIN_NO_WRANGLER_LOGIN=1 /bin/zsh out/build.zsh
+          node="out/$APP/Contents/Helpers/node"
+          echo "$NODE_SHA  $node" | shasum -a 256 -c -
+          [[ "$(lipo -archs "$node")" == arm64 ]] || exit 1
+          [[ "$(env -i PATH=/usr/bin:/bin HOME="$PWD/out/.work/home" TMPDIR="$PWD/out/.work/tmp" BRAIN_NO_WRANGLER_LOGIN=1 "$node" --version)" == v24.24.0 ]] || exit 1
+          python3 -I - <<'PY'
+          import json, os, pathlib
+          pins = pathlib.Path('out', os.environ['APP'], 'Contents/Resources/resource-pins.json')
+          if json.loads(pins.read_bytes()) != json.loads(pathlib.Path('reviewed.json').read_bytes()):
+              raise SystemExit('Resources differ from the reviewed candidate')
+          PY
+          mkdir "$RUNNER_TEMP/unsigned"
+          cp "out/$ZIP" "$RUNNER_TEMP/unsigned/$ZIP"
+          cd "$RUNNER_TEMP/unsigned"
+          shasum -a 256 "$ZIP" > "$ZIP.sha256"
+          echo "hash=$(cut -d' ' -f1 "$ZIP.sha256")" >> "$GITHUB_OUTPUT"
+          echo "bytes=$(stat -f %z "$ZIP")" >> "$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/private/transfer" seal unsigned "$RUNNER_TEMP/private/unsigned.key" "$ZIP"
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mac-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/unsigned/FinancialBrainSetup-mac.zip.gcm
+            ${{ runner.temp }}/unsigned/FinancialBrainSetup-mac.zip.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    environment: artifact-signing
+    outputs:
+      id: ${{ steps.distribution.outputs.artifact-id }}
+      sha: ${{ steps.package.outputs.sha }}
+    env:
+      UNSIGNED_ID: ${{ needs.build.outputs.id }}
+      UNSIGNED_SHA: ${{ needs.build.outputs.hash }}
+      UNSIGNED_BYTES: ${{ needs.build.outputs.bytes }}
+      TEAM: ${{ vars.APPLE_TEAM_ID }}
+    steps:
+      - name: Validate protected settings and build outputs
+        env:
+          REQUEST: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$TEAM" == HYZ9FP927C && "$REQUEST" == "$SOURCE" ]] || exit 1
+          [[ "$UNSIGNED_ID" =~ ^[1-9][0-9]*$ && "$UNSIGNED_SHA" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          [[ "$UNSIGNED_BYTES" =~ ^[1-9][0-9]{0,8}$ ]] || exit 1
+      - *guard
+      - *workflow
+      - *fetch
+      - *verify
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.build.outputs.id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/unsigned
+      - name: Authenticate the baseline and stage only reviewed bytes
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+          "$RUNNER_TEMP/private/transfer" open unsigned "$RUNNER_TEMP/private/unsigned.key" "$RUNNER_TEMP/unsigned/$ZIP"
+          mv "$RUNNER_TEMP/unsigned/$ZIP.gcm" "$RUNNER_TEMP/private/"
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib, stat, zipfile
+          P = pathlib.Path
+          e = os.environ
+          def require(ok):
+              if not ok:
+                  raise SystemExit('Unsigned inventory or digest mismatch')
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+          folder = P(e['RUNNER_TEMP'], 'unsigned')
+          archive = folder / e['ZIP']
+          side = folder / (archive.name + '.sha256')
+          require(set(folder.iterdir()) == {archive, side})
+          require(all(stat.S_ISREG(f.lstat().st_mode) for f in (archive, side)))
+          require(archive.stat().st_size == int(e['UNSIGNED_BYTES']))
+          require(sha(archive.read_bytes()) == e['UNSIGNED_SHA'])
+          require(side.read_bytes() == (e['UNSIGNED_SHA']+'  '+archive.name+'\n').encode())
+          root = P(e['ROOT'])
+          pins = json.loads((root/'reviewed.json').read_bytes())
+          require(len(pins) == 421)
+          prefix = e['APP']+'/Contents/'
+          expected = {'Resources/'+k:v for k,v in pins.items()}
+          expected['Helpers/node'] = e['NODE_SHA']
+          expected['Info.plist'] = sha((root/'out/src/Info.plist').read_bytes())
+          expected['Resources/resource-pins.json'] = None
+          host = 'MacOS/FinancialBrainSetup'
+          expected[host] = None
+          stage = P(e['RUNNER_TEMP'], 'stage', e['APP'], 'Contents')
+          stage.mkdir(parents=True)
+          with zipfile.ZipFile(archive) as z:
+              files = [f for f in z.infolist() if not f.is_dir()]
+              require(len(files) == len(expected))
+              require({f.filename for f in files} == {prefix+k for k in expected})
+              require(sum(f.file_size for f in files) < 512*1024**2)
+              for f in files:
+                  name = f.filename[len(prefix):]
+                  require(stat.S_ISREG(f.external_attr >> 16))
+                  require(not set(name.split('/')).intersection(('', '.', '..', 'google-desktop-client.json')))
+                  data = z.read(f)
+                  if name == host:
+                      continue  # Never run or sign the uploaded host. Relink with the final seal.
+                  if name.startswith('Resources/'):
+                      # No second native helper can enter this cut without a signing-policy review.
+                      require(data[:4].hex() not in {'cffaedfe','cefaedfe','feedfacf','feedface',
+                                                     'cafebabe','bebafeca','cafebabf','bfbafeca'})
+                  if name == 'Resources/resource-pins.json':
+                      parsed = json.loads(data)
+                      require(parsed == pins and data == json.dumps(parsed, separators=(',', ':'), ensure_ascii=False).encode())
+                  else:
+                      require(sha(data) == expected[name])
+                  dest = stage/name
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  with dest.open('xb') as output:
+                      output.write(data)
+          (stage/'Helpers/node').chmod(0o755)
+          (stage/'MacOS').mkdir()
+          PY
+          cd "$RUNNER_TEMP/stage"
+          [[ "$(lipo -archs "$APP/Contents/Helpers/node")" == arm64 ]] || exit 1
+          find "$APP" -type d -exec chmod 755 {} +
+          find "$APP/Contents/Resources" -type f -exec chmod 644 {} +
+          chmod 644 "$APP/Contents/Info.plist"
+          cat > jit.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>
+          PLIST
+      - name: Sign nested code, seal the signed bytes, compile and sign the host
+        env:
+          APP_P12: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 }}
+          APP_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          cd "$RUNNER_TEMP/stage"
+          [[ -n "$APP_P12" && -n "$APP_PASSWORD" ]] || exit 1
+          vault=$(mktemp -d "$RUNNER_TEMP/sign.XXXXXXXX")
+          kc="$vault/application.keychain-db"
+          cleanup() {
+            rm -f "$vault/id.p12" "$vault/id.pem" || return 1
+            if [[ -f "$kc" ]]; then security delete-keychain "$kc" || return 1; fi
+            rmdir "$vault"
+          }
+          trap 'cleanup || exit 1' EXIT
+          security create-keychain -p "" "$kc"
+          security set-keychain-settings -lut 1800 "$kc"
+          security unlock-keychain -p "" "$kc"
+          printf %s "$APP_P12" | base64 --decode > "$vault/id.p12"
+          unset APP_P12
+          openssl pkcs12 -in "$vault/id.p12" -nodes -passin env:APP_PASSWORD -out "$vault/id.pem"
+          unset APP_PASSWORD
+          security import "$vault/id.pem" -k "$kc" -T /usr/bin/codesign >/dev/null
+          rm -f "$vault/id.pem" "$vault/id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$kc" >/dev/null
+          identity=$(security find-identity -v -p codesigning "$kc" | awk '/"Developer ID Application: .* \(HYZ9FP927C\)"/ {print $2}')
+          [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]] || exit 1
+          security find-certificate -c 'Developer ID Application:' -p "$kc" > leaf.pem
+          [[ "$(openssl x509 -in leaf.pem -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)" == "$identity" ]] || exit 1
+          openssl x509 -in leaf.pem -noout -checkend 0 -enddate >&3
+          printf '%s\n' "$identity" > thumbprint
+          node="$APP/Contents/Helpers/node"
+          # This cut has one nested executable. The exact inventory above rejects additions.
+          codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" --entitlements jit.plist "$node"
+          codesign --verify --strict "$node"
+          hash() { shasum -a 256 "$1" | cut -d' ' -f1; }
+          signed_node=$(hash "$node")
+          [[ "$signed_node" != "$NODE_SHA" ]] || exit 1
+          inventory=$(hash "$APP/Contents/Resources/resource-pins.json")
+          # Same two constants as src/runtime-files.mjs. No candidate code runs in this job.
+          cat > ResourceSeal.swift <<SWIFT
+          enum ResourceSeal {
+              static let digest = "$inventory"
+              static let nodeDigest = "$signed_node"
+          }
+          SWIFT
+          xcrun swiftc -swift-version 5 -O -target arm64-apple-macos13.5 \
+            -module-cache-path "$RUNNER_TEMP/modules" -framework AppKit -framework WebKit \
+            ResourceSeal.swift "$GITHUB_WORKSPACE/$ROOT/out/src/"*.swift -o "$APP/Contents/MacOS/FinancialBrainSetup"
+          chmod 755 "$APP/Contents/MacOS/FinancialBrainSetup"
+          codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" "$APP"
+          [[ "$(hash "$node")" == "$signed_node" && "$(hash "$APP/Contents/Resources/resource-pins.json")" == "$inventory" ]] || exit 1
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          for code in "$node" "$APP"; do
+            codesign -dvvv "$code" 2> info
+            grep -Fx "TeamIdentifier=$TEAM" info
+            grep -E '^Authority=Developer ID Application: .+ \(HYZ9FP927C\)$' info > publisher
+            grep -E '^Timestamp=.+' info
+            grep -E '^CodeDirectory .*flags=.*runtime' info
+            codesign -d --entitlements - --xml "$code" > entitlements
+            if [[ "$code" == "$node" ]]; then
+              python3 -I -c 'import plistlib,sys; sys.exit(plistlib.load(open("entitlements","rb")) != {"com.apple.security.cs.allow-jit": True})'
+            else
+              test ! -s entitlements
+            fi
+          done
+          ditto -c -k --keepParent --norsrc --noextattr --noacl "$APP" submission.zip
+      - name: Require Apple acceptance before stapling
+        env:
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          NOTARY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          cd "$RUNNER_TEMP/stage"
+          [[ -n "$NOTARY_P8" && -n "$NOTARY_KEY_ID" && -n "$NOTARY_ISSUER_ID" ]] || exit 1
+          key=$(mktemp "$RUNNER_TEMP/notary.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf %s "$NOTARY_P8" | base64 --decode > "$key"
+          unset NOTARY_P8
+          auth=(--key "$key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+          rc=0
+          xcrun notarytool submit submission.zip "${auth[@]}" --wait --timeout 35m --output-format json > result.json || rc=$?
+          id=$(plutil -extract id raw -o - result.json)
+          [[ "$id" =~ ^[0-9A-Fa-f-]{36}$ ]] || exit 1
+          echo "Notary submission $id" >&3
+          if [[ "$rc" != 0 || "$(plutil -extract status raw -o - result.json)" != Accepted ]]; then
+            xcrun notarytool log "$id" "${auth[@]}" > issues.json
+            python3 -I -c 'import json; print("Notary issue codes:", [i.get("code") for i in json.load(open("issues.json")).get("issues") or []])'
+            exit 1
+          fi
+      - name: Staple, repackage and verify the extracted distribution
+        id: package
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          cd "$RUNNER_TEMP/stage"
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          codesign --verify --deep --strict "$APP"
+          mkdir ../signed ../readback
+          ditto -c -k --keepParent --norsrc --noextattr --noacl "$APP" "../signed/$ZIP"
+          ditto -x -k "../signed/$ZIP" ../readback
+          final="../readback/$APP"
+          codesign --verify --deep --strict --verbose=2 "$final"
+          xcrun stapler validate "$final"
+          spctl -a -vv --type execute "$final" 2>&1 | tee assessment
+          grep -Fx 'source=Notarized Developer ID' assessment
+          cmp "$APP/Contents/Helpers/node" "$final/Contents/Helpers/node"
+          [[ "$(lipo -archs "$final/Contents/MacOS/FinancialBrainSetup")" == arm64 ]] || exit 1
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib
+          P = pathlib.Path
+          e = os.environ
+          dest = P('../signed')
+          archive = dest/e['ZIP']
+          def digest(p):
+              return hashlib.sha256(p.read_bytes()).hexdigest()
+          sha = digest(archive)
+          result = json.loads(P('result.json').read_bytes())
+          if sha == e['UNSIGNED_SHA'] or result['status'] != 'Accepted':
+              raise SystemExit('Distribution identity check failed')
+          receipt = dict(source_sha=e['SOURCE'], workflow_sha=e['GITHUB_SHA'], run_id=e['GITHUB_RUN_ID'],
+              run_attempt=e['GITHUB_RUN_ATTEMPT'], unsigned_artifact_id=e['UNSIGNED_ID'],
+              unsigned_sha256=e['UNSIGNED_SHA'], unsigned_bytes=int(e['UNSIGNED_BYTES']),
+              filename=archive.name, sha256=sha, bytes=archive.stat().st_size, signature='Valid',
+              publisher=P('publisher').read_text().strip().split('=',1)[1],
+              signer_thumbprint=P('thumbprint').read_text().strip(), timestamp_present=True,
+              store_commit=e['STORE_COMMIT'], inventory_sha256=e['INVENTORY_SHA256'],
+              source_tree=e['SOURCE_TREE'], team_id=e['TEAM'], notary_id=result['id'],
+              notary_status=result['status'], submission_sha256=digest(P('submission.zip')),
+              signed_node_sha256=digest(P(e['APP'],'Contents/Helpers/node')),
+              resource_pins_sha256=digest(P(e['APP'],'Contents/Resources/resource-pins.json')))
+          (dest/'setup-artifact.json').write_text(json.dumps(receipt,indent=2)+'\n')
+          (dest/(archive.name+'.sha256')).write_text(sha+'  '+archive.name+'\n')
+          PY
+          echo "sha=$(cut -d' ' -f1 "../signed/$ZIP.sha256")" >> "$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/private/transfer" seal signed "$RUNNER_TEMP/private/signed.key" "../signed/$ZIP"
+      - id: distribution
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mac-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/signed/FinancialBrainSetup-mac.zip.gcm
+            ${{ runner.temp }}/signed/FinancialBrainSetup-mac.zip.sha256
+            ${{ runner.temp }}/signed/setup-artifact.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  smoke:
+    needs: sign
+    runs-on: macos-latest
+    timeout-minutes: 30
+    environment: artifact-signing
+    permissions:
+      contents: read
+    steps:
+      - *guard
+      - *workflow
+      - *fetch
+      - *verify
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.sign.outputs.id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/distribution
+      - name: Run the signed helper, compiled resource checks and offline journeys on a fresh runner
+        env:
+          EXPECTED: ${{ needs.sign.outputs.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          [[ "$(uname -m)" == arm64 && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          cd "$ROOT"
+          "$RUNNER_TEMP/private/transfer" open signed "$RUNNER_TEMP/private/signed.key" "$RUNNER_TEMP/distribution/$ZIP"
+          cp "$RUNNER_TEMP/distribution/$ZIP" out/
+          echo "$EXPECTED  out/$ZIP" | shasum -a 256 -c -
+          ditto -x -k "out/$ZIP" out
+          codesign --verify --deep --strict "out/$APP"
+          xcrun stapler validate "out/$APP"
+          spctl -a -vv --type execute "out/$APP"
+          mkdir -p out/.work/{home,tmp,modules}
+          export HOME="$PWD/out/.work/home" TMPDIR="$PWD/out/.work/tmp" PATH=/usr/bin:/bin
+          receipt="$RUNNER_TEMP/distribution/setup-artifact.json"
+          [[ "$(plutil -extract sha256 raw -o - "$receipt")" == "$EXPECTED" ]] || exit 1
+          [[ "$(plutil -extract source_sha raw -o - "$receipt")" == "$SOURCE" ]] || exit 1
+          [[ "$(plutil -extract workflow_sha raw -o - "$receipt")" == "$GITHUB_SHA" ]] || exit 1
+          [[ "$(plutil -extract store_commit raw -o - "$receipt")" == "$STORE_COMMIT" ]] || exit 1
+          [[ "$(plutil -extract inventory_sha256 raw -o - "$receipt")" == "$INVENTORY_SHA256" ]] || exit 1
+          node="$PWD/out/$APP/Contents/Helpers/node"
+          res="$PWD/out/$APP/Contents/Resources"
+          ln -s "$res/engine" out/engine
+          mkdir -p in/macnode/in
+          mv inputs/screens in/macnode/in/
+          digest=$(shasum -a 256 "$res/resource-pins.json" | cut -d' ' -f1)
+          helper=$(shasum -a 256 "$node" | cut -d' ' -f1)
+          [[ "$digest" == "$(plutil -extract resource_pins_sha256 raw -o - "$receipt")" ]] || exit 1
+          [[ "$helper" == "$(plutil -extract signed_node_sha256 raw -o - "$receipt")" ]] || exit 1
+          cat > out/.work/ResourceSeal.swift <<SWIFT
+          enum ResourceSeal {
+              static let digest = "$digest"
+              static let nodeDigest = "$helper"
+          }
+          SWIFT
+          xcrun swiftc -swift-version 5 -module-cache-path out/.work/modules out/.work/ResourceSeal.swift \
+            out/src/{Engine,BundleUI}.swift out/checks/Probe.swift -o out/.work/bridge-probe
+          [[ "$("$node" --version)" == v24.24.0 ]] || exit 1
+          python3 out/checks/archive.py
+          "$node" out/checks/origin.mjs
+          export BRAIN_SIGNIN_NATIVE_PROBE=1
+          "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs | tee out/.work/journeys.tap
+          grep -Fx '# tests 80' out/.work/journeys.tap
+          grep -Fx '# pass 80' out/.work/journeys.tap
+          "$node" --test out/checks/{bridge,opening,signin,owner-help}.test.mjs
