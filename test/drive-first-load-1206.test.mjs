@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import * as drive from '../connectors/google-drive.mjs';
 import { runDriveIncremental, renderDriveIncrementalStatus } from '../operations/drive-incremental.mjs';
+import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
+import { requestDriveRepair } from '../operations/drive-repair.mjs';
+import { loadState, saveState } from '../ingest/run.mjs';
 import { activateSetupGoogleSources } from '../operations/installer-google-sources.mjs';
 import { runSetupGoogleLoad } from '../operations/installer-google-load.mjs';
 
@@ -71,6 +74,94 @@ function fixture({roots = ['approved'], files = [folder('approved'), ...books('a
   };
   return {run,writes,calls,stored,inventory,connector,checkpoint:() => saved};
 }
+
+for (const trashChild of [false, true]) test('daily Drive resumes 2 of 11 selections' +
+  (trashChild ? ' after a queued child is trashed' : ' alongside additions repair'), async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'drive-resume-'));
+  t.after(() => rmSync(dir, { recursive:true, force:true }));
+  const path = join(dir, '.brain-ingest-drive.json');
+  const roots = Array.from({length:11}, (_, i) => 'approved' + i);
+  const child = folder('child', [roots[2]]);
+  const prefix = books(roots[2], 27);
+  const rest = [...books('sibling', 27), ...roots.slice(3).flatMap(id => books(id, 2))];
+  const files = [...roots.map(id => folder(id)), ...prefix, child, folder('sibling', [roots[2]]),
+    ...books('child', 1), ...rest];
+  const changes = books('outside', 38).map(file => ({fileId:file.id, file:{...file, parents:[]}}));
+  const stored = new Map(prefix.slice(0,23).map(file => ['drive:' + file.id, 'prior']));
+  const h = fixture({roots, files, stored, changes, state:{sync_token:'initial',
+    drive_first_load:roots.slice(0,2).map(id => ({id, shallow:false, checked:980}))}});
+  const first = await h.run();
+  assert.deepEqual(first.first_load, {complete:2, total:11, checked:1989});
+  assert.equal(first.created, 4);
+  assert.equal(first.scanned, 38 + 4 + 2);
+  const initial = h.checkpoint();
+  assert.equal(initial.drive_first_load[2].walk.folders[0].id, child.id);
+  if (!trashChild) requestDriveRepair(initial, 'synthetic');
+  saveState(path, initial);
+  child.trashed = trashChild;
+
+  const source = {key:'google_drive', run_key:'google_drive', source_names:['drive'],
+    class:'machine-pull', owner:'daily-task', status:'ready'};
+  const plan = {ready:true, enabled:true, identity:{id:'fixture-daily'}, sources:[source],
+    manifest_path:join(dir,'manifest.json'), max_runtime_minutes:1};
+  writeFileSync(plan.manifest_path, '{}');
+  const completed = [2];
+  let last;
+  for (let day = 1; day <= 15 && !last?.complete; day++) {
+    let clock = now() + day * 86400000;
+    // Each daily gets one bounded window and starts from disk, including
+    // any unfinished folder page. Do not retain an in-memory walk.
+    const daily = await runDailyRefresh({plan, now:() => new Date(clock),
+      acquireLock:() => ({assertOwned() {},release() {}}),
+      readFreshness:() => last?.complete ? {drive:{last_successful_run_at:new Date(clock).toISOString()}} : {},
+      runSource:async (_source, lease) => {
+        const next = fixture({roots, files, stored, state:loadState(path, {strict:true})});
+        last = await next.run({deadlineAt:lease.deadlineAt, now:() => clock,
+          processFile:async file => {
+            const uid = 'drive:' + file.id;
+            if (stored.has(uid)) return {unchanged:1};
+            stored.set(uid, 'added');
+            return {created:1};
+          }});
+        saveState(path, next.checkpoint());
+        completed.push(last.first_load.complete);
+        clock = lease.deadlineAt;
+        return {loaded:1, more_history:last.more_history, failed:!!last.first_load_error};
+      }});
+    if (last?.more_history) {
+      assert.equal(daily.sources[0].freshness_advanced, false);
+      assert.equal(daily.sources[0].reason_code, 'drive_continuation_budget');
+    }
+  }
+  t.diagnostic('Completed selections by day: ' + completed.join(', '));
+  assert.equal(last?.first_load.complete, 11);
+  assert.equal(last.complete, true);
+  assert.equal(last.more_history, false);
+  assert.deepEqual([...new Set(completed)], [2,3,4,5,6,7,8,9,10,11]);
+  assert.equal(last.first_load.checked, 1989 + rest.length + Number(!trashChild));
+  for (const file of rest) assert.ok(stored.has('drive:' + file.id));
+  assert.equal(stored.has('drive:child_0'), !trashChild);
+  assert.equal(stored.get('drive:approved2_0'), 'prior');
+});
+
+test('a missing or mismatched child and a trashed approved root still hold the walk', async () => {
+  const files = [folder('approved'), folder('child',['approved']), ...books('child',1)];
+  const h = fixture({files});
+  await h.run({limits:{maxPages:1}});
+  const expected = h.checkpoint().drive_first_load;
+  for (const response of [null, {...folder('different'), trashed:true}]) {
+    const adapter = {...h.connector, getFileMetadata:(get,id,opts) => id === 'child'
+      ? response : h.connector.getFileMetadata(get,id,opts)};
+    const run = await h.run({drive:adapter});
+    assert.ok(run.first_load_error);
+    assert.deepEqual(h.checkpoint().drive_first_load, expected);
+  }
+  await h.run();
+  assert.deepEqual(h.writes, ['drive:child_0']);
+  const root = fixture({files:[{...folder('approved'),trashed:true}]});
+  await assert.rejects(root.run(), /folder is unavailable/);
+  assert.equal(root.checkpoint().drive_first_load[0].walk.folders[0].id, 'approved');
+});
 
 test('PC begins a 50-file history at connection and resumes it from the saved provider page', async () => {
   const h = fixture();

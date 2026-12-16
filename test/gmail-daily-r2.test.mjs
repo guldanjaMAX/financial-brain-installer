@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runDailyRefresh } from "../operations/daily-refresh-run.mjs";
+import { gmailFailureMessage } from "../operations/gmail-failure.mjs";
 
 const origin = Date.parse("2026-01-01T12:00:00.000Z");
 const plan = { ready: true, enabled: true, identity: { id: "fixture-daily" }, max_runtime_minutes: 1,
@@ -113,4 +114,33 @@ test("Drive splits a short slot with Gmail and keeps its full deadline without G
   const alone = await backloggedDaily(["google_drive"]);
   assert.equal(alone.calls.length, 6);
   assert.equal(alone.elapsed, 45 * 60_000);
+});
+
+const marker = "SYNTHETIC_PRIVATE_DETAIL";
+for (const [kind, fields, expected] of [
+  ["provider", { operationClass: "gmail_message_read", providerStatus: 403, status: 500 }, /reading a message \(HTTP 403\)/],
+  ["batch", { operationClass: "gmail_ingest_batch", status: 413 }, /sending a batch to the Brain \(HTTP 413\)/],
+  ["timeout", { transport: "timeout" }, /request timed out/],
+  ["checkpoint", { ingestStateWriteFailed: true }, /saving local progress/],
+]) {
+  test(`Gmail identifies the ${kind} failure without printing exception data`, () => {
+    const error = Object.assign(new Error(marker), fields, { providerReason: marker });
+    const line = gmailFailureMessage(error);
+    assert.match(line, /Gmail refresh did not finish.*Code: INGEST_FAILED/);
+    assert.ok(!line.includes(marker));
+    assert.match(line, expected);
+  });
+}
+
+test("Gmail accepts neither arbitrary labels nor malformed HTTP statuses", () => {
+  const fallback = gmailFailureMessage(new Error(marker));
+  assert.match(fallback, /Code: INGEST_FAILED/);
+  assert.ok(!fallback.includes(marker));
+  for (const operationClass of [marker, "constructor", "__proto__"]) {
+    for (const status of [399, 600, 403.5, "401", marker]) {
+      assert.equal(gmailFailureMessage({ operationClass, status, message: marker }), fallback);
+    }
+  }
+  assert.match(gmailFailureMessage({ message: "saved Gmail batch window is invalid; the history cursor was kept" }),
+    /repair the saved work/);
 });

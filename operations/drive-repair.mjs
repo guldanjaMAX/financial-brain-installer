@@ -169,6 +169,13 @@ async function walkDriveFolders({drive,getToken,repair,policy,process,save,now,d
     if (!repair.page) {
       // Do not follow a queued folder after it moves outside approved scope.
       const current = await drive.getFileMetadata(getToken, folder.id, {deadlineAt, now});
+      // A child can enter Trash between listing its parent and visiting it.
+      // Retire only that traversal, never a selected root or a stored copy.
+      if (current?.id === folder.id && current.mimeType === drive.FOLDER_MIME && current.trashed === true &&
+          folder.id !== 'root' && !policy.rootFolderIds?.includes(folder.id)) {
+        commitRepair(repair, save, () => repair.folders.shift());
+        continue;
+      }
       if (!current?.id || (folder.id !== 'root' && current.id !== folder.id) || current.trashed || current.mimeType !== drive.FOLDER_MIME)
         throw new Error('A Drive repair folder is unavailable; the saved page was retained.');
       if (!folder.shallow) {

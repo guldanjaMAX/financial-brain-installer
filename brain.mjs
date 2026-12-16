@@ -20654,7 +20654,7 @@ const cmdIngestRemoteRun = async (
     if (which === "gmail") for (const plan of outcome.completed) {
       // Local receipts and structural keep lists cannot prove current D1.
       // Re-read after writes too, before done/cursor settlement can clear debt.
-      const proof = await (options.readCurrentIngestParts ?? readCurrentIngestParts)({
+      const confirm = () => (options.readCurrentIngestParts ?? readCurrentIngestParts)({
         base, adminKey, source: sourceName, envelopes: plan.envelopes, request: http,
         keptSourceIds: plan.keptSourceIds,
         // Finish the in-flight write's bounded readback before the next
@@ -20662,6 +20662,18 @@ const cmdIngestRemoteRun = async (
         // or next part dispatch is admitted here.
         assertOwned: assertLockOwned,
       });
+      // A lost confirmation leaves the POST accepted but the message unsettled.
+      // Save the part before repeating just the read, once, with time for it.
+      let proof;
+      for (let attempt = 1; ; attempt++) {
+        try { proof = await confirm(); break; }
+        catch (error) {
+          if (error && typeof error === "object" && Object.isExtensible(error)) error.operationClass ||= "gmail_saved_mail_check";
+          if (attempt !== 1 || error?.transport !== "timeout") throw error;
+          if (gmailSaveOwed) persistGroup();
+          if ((options.ingestNowMs || Date.now)() + HTTP_TIMEOUT_MS > (options.ingestDeadlineAt ?? Infinity)) throw error;
+        }
+      }
       if (proof?.parts.length !== plan.expectedParts) throw new Error("Gmail parts are not all readable in the current database; retry the message.");
       state.gmail_accepted_parts ||= {};
       state.gmail_accepted_parts[plan.stateKey] = { ...proof, revision:plan.hash, policy_fingerprint:policyFingerprint };
