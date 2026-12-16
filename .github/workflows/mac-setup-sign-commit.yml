@@ -400,6 +400,69 @@ jobs:
           hash() { shasum -a 256 "$1" | cut -d' ' -f1; }
           signed_node=$(hash "$node")
           [[ "$signed_node" != "$NODE_SHA" ]] || exit 1
+          # Apple's notary unpacks nested archives. The reviewed Wrangler kit carries exactly five
+          # ad-hoc arm64 binaries; sign them like node, then re-pin the kit inside this bundle only.
+          kit="$APP/Contents/Resources/payload/wrangler-kit"
+          unpacked=$(mktemp -d "$RUNNER_TEMP/kit.XXXXXXXX")
+          tar -xzf "$kit/wrangler.tgz" -C "$unpacked"
+          python3 -I - "$unpacked" > native <<'PY'
+          import os, sys
+          magic = {'cffaedfe','cefaedfe','feedfacf','feedface','cafebabe','bebafeca','cafebabf','bfbafeca'}
+          root = sys.argv[1]
+          for d, _, files in os.walk(root):
+              for f in files:
+                  p = os.path.join(d, f)
+                  if not os.path.islink(p) and open(p, 'rb').read(4).hex() in magic:
+                      print(os.path.relpath(p, root))
+          PY
+          sort -o native native
+          printf '%s\n' package/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd \
+            package/node_modules/@esbuild/darwin-arm64/bin/esbuild \
+            package/node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.4.node \
+            package/node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.6.dylib \
+            package/node_modules/fsevents/fsevents.node | sort | cmp - native
+          while IFS= read -r bin; do
+            if [[ "$bin" == */workerd ]]; then
+              codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" --entitlements jit.plist "$unpacked/$bin" 2>&3
+            else
+              codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" "$unpacked/$bin" 2>&3
+            fi
+            codesign --verify --strict "$unpacked/$bin"
+          done < native
+          rm "$kit/wrangler.tgz"
+          COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 -czf "$kit/wrangler.tgz" -C "$unpacked" package
+          rm -rf "$unpacked" native
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib
+          res = pathlib.Path(os.environ['APP'], 'Contents/Resources')
+          sha = lambda b: hashlib.sha256(b).hexdigest()
+          def swap(path, pairs):
+              text = path.read_text()
+              for old, new in pairs:
+                  if text.count(old) != 1:
+                      raise SystemExit('Kit pin not found exactly once')
+                  text = text.replace(old, new)
+              path.write_text(text)
+          tgz = (res/'payload/wrangler-kit/wrangler.tgz').read_bytes()
+          meta_file = res/'payload/wrangler-kit/wrangler.json'
+          old_meta = meta_file.read_bytes()
+          meta = json.loads(old_meta)
+          old_size, old_sha = meta['size'], meta['sha256']
+          meta['size'], meta['sha256'] = len(tgz), sha(tgz)
+          new_meta = (json.dumps(meta, separators=(',', ':')) + '\n').encode()
+          if json.loads(new_meta) != {**json.loads(old_meta), 'size': len(tgz), 'sha256': sha(tgz)}:
+              raise SystemExit('Kit receipt rewrite')
+          meta_file.write_bytes(new_meta)
+          adapter = res/'adapter/payload.mjs'
+          swap(adapter, [(f"size:{old_size},", f"size:{len(tgz)},"), (f"sha256:'{old_sha}'", f"sha256:'{sha(tgz)}'"),
+                         (f"{{size:{len(old_meta)},sha256:'{sha(old_meta)}'}}", f"{{size:{len(new_meta)},sha256:'{sha(new_meta)}'}}")])
+          pins_file = res/'resource-pins.json'
+          pins = json.loads(pins_file.read_bytes())
+          pins['payload/wrangler-kit/wrangler.tgz'] = sha(tgz)
+          pins['payload/wrangler-kit/wrangler.json'] = sha(new_meta)
+          pins['adapter/payload.mjs'] = sha(adapter.read_bytes())
+          pins_file.write_bytes(json.dumps(pins, separators=(',', ':'), ensure_ascii=False).encode())
+          PY
           inventory=$(hash "$APP/Contents/Resources/resource-pins.json")
           # Same two constants as src/runtime-files.mjs. No candidate code runs in this job.
           cat > ResourceSeal.swift <<SWIFT
@@ -452,7 +515,8 @@ jobs:
           echo "Notary submission $id" >&3
           if [[ "$rc" != 0 || "$(plutil -extract status raw -o - result.json)" != Accepted ]]; then
             xcrun notarytool log "$id" "${auth[@]}" > issues.json
-            python3 -I -c 'import json; print("Notary issue codes:", [i.get("code") for i in json.load(open("issues.json")).get("issues") or []])'
+            python3 -I -c 'import json; [print("Notary issue:", i.get("severity"), i.get("code"), i.get("path"), "-", i.get("message")) for i in json.load(open("issues.json")).get("issues") or []]' >&3
+            python3 -I -c 'import json; print("Notary status:", json.load(open("issues.json")).get("statusSummary"))' >&3
             exit 1
           fi
       - name: Staple, repackage and verify the extracted distribution
