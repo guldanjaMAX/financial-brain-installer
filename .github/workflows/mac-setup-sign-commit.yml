@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE: f2713595252703af8535456ac86493f3b2f5f4e4
-  SOURCE_TREE: fd2e82d494980228ed4ef41b51c3fd7ac4715420
+  SOURCE: 23d5ba3014dca7306e6c4b6cccc495af8347532a
+  SOURCE_TREE: 32cf21e87b28c5d094bbd20c8f59ad090ae0c9a6
   # Fill both from the same privately reviewed snapshot before opening the workflow PR.
-  STORE_COMMIT: '026eeabb7a77e459a7f8ad457c8edf92729e7951'
-  INVENTORY_SHA256: '2afc52c1fc8e3f5fef711c9ecf3064fdf687cf201c4e9805288c7211b8e3ff0a'
+  STORE_COMMIT: '1bcee527ac6fc0dcdbeb5e75a4dc5c7898f9ef86'
+  INVENTORY_SHA256: 'de7e79fddabab74037bb0a78d016c27c6cee4de1ecac251bce7556f4b9c6078b'
   ROOT: machine-prep/macwire
   APP: Financial Brain Setup.app
   ZIP: FinancialBrainSetup-mac.zip
@@ -311,7 +311,7 @@ jobs:
           require(side.read_bytes() == (e['UNSIGNED_SHA']+'  '+archive.name+'\n').encode())
           root = P(e['ROOT'])
           pins = json.loads((root/'reviewed.json').read_bytes())
-          require(len(pins) == 425)
+          require(len(pins) == 474)
           prefix = e['APP']+'/Contents/'
           expected = {'Resources/'+k:v for k,v in pins.items()}
           expected['Helpers/node'] = e['NODE_SHA']
@@ -648,6 +648,6 @@ jobs:
           "$node" out/checks/origin.mjs
           export BRAIN_SIGNIN_NATIVE_PROBE=1
           "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs | tee out/.work/journeys.tap
-          grep -Fx '# tests 81' out/.work/journeys.tap
-          grep -Fx '# pass 81' out/.work/journeys.tap
+          grep -Fx '# tests 85' out/.work/journeys.tap
+          grep -Fx '# pass 85' out/.work/journeys.tap
           "$node" --test out/checks/{bridge,opening,signin,owner-help}.test.mjs
