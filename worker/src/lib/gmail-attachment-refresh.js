@@ -4,7 +4,7 @@ import {scanEnvelope,sanitizeEnvelope} from './secret-scan.js';
 import {restampFirstPartySourceProvenance} from './provenance-receipt.js';
 import {googleContentObligation} from './google-content-debt.js';
 import {gmailDigest,gmailRefreshError} from './gmail-refresh-protocol.js';
-import {attachmentIsExcluded} from './email-attachments.js';
+import {EMAIL_ATTACHMENT_LIMITS,attachmentIsExcluded} from './email-attachments.js';
 import {gmailAttachmentContext,attachmentParts,attachmentStatuses,attachmentProofGuard,
   attachmentMetadataStatement,ATTACHMENT_STAGED_MAX_BYTES} from './gmail-attachment-state.js';
 
@@ -51,7 +51,7 @@ export async function buildGmailAttachmentUnit({env,row,cursor,proposal,next,gua
       attachment?.parent_message_id!==id||attachment.mime_part_path!==descriptor.mimePartPath||attachment.status!==result.status||
       typeof incoming.content!=='string'||new TextEncoder().encode(JSON.stringify(incoming)).length>ATTACHMENT_STAGED_MAX_BYTES||
       scanEnvelope(incoming).shouldRefuse)throw gmailRefreshError();
-    if(result.status==='extracted'&&(position.count>=10||result.size>8*1024*1024||position.bytes+result.size>24*1024*1024))throw gmailRefreshError();
+    if(['extracted','incomplete'].includes(result.status)&&result.size>EMAIL_ATTACHMENT_LIMITS.fileBytes)throw gmailRefreshError();
     const safe=restampFirstPartySourceProvenance(sanitizeEnvelope(incoming),{textSource:'native',textReliable:result.status==='extracted'&&incoming.text_reliable===true});
     parts=attachmentParts(safe,chunkGeometry(env));
     if(parts.length!==result.partCount||!parts.length)throw gmailRefreshError();
@@ -82,7 +82,7 @@ export async function buildGmailAttachmentUnit({env,row,cursor,proposal,next,gua
     const unfinished=!!pending;
     const missing=outcomes.some(x=>!x||!x.complete||!['extracted','inline_excluded'].includes(x.status));
     const body=context.meta.gmail_attachment_body_pending;
-    const obligation=unfinished||missing?'GMAIL_CLOUD_ATTACHMENTS_PENDING':body?'GMAIL_CLOUD_BODY_PENDING':null;
+    const obligation=unfinished?'GMAIL_CLOUD_ATTACHMENTS_PENDING':body?'GMAIL_CLOUD_BODY_PENDING':missing?'GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED':null;
     return completion?completion({obligation,outcomes,unfinished,body}):[googleContentObligation(row.source,id,obligation)];
   }
 }

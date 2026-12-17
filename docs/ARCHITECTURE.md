@@ -555,13 +555,13 @@ An explicit owner reset can request one retry per held identity in that run;
 ordinary retries remain bounded. A complete OCR reading clears unread work
 while its machine-derived text remains unverified in answer scoring.
 
-Mail bodies remain readable while attachment contents are explicitly missing.
+Mail bodies remain readable when an attachment cannot be read.
 The Gmail and IMAP extraction-policy fingerprints change so older accepted mail
 is rechecked through the existing resumable mailbox path.
 The supported recovery is to save attachments to a selected folder or Drive
 source and load that source. Loading an unrelated file cannot certify that a
 particular attachment was recovered; the original gap remains until proved.
-This does not add attachment extraction or authorize OCR spending. OCR keeps
+Gmail attachment reading does not authorize OCR spending. OCR keeps
 its existing approval, page and daily cost limits.
 
 Source receipts carry only closed aggregate counts, encoded beside existing
@@ -575,6 +575,23 @@ They do not prevent an answer. Owner answer text retains its five-part contract
 and does not print confidence labels or percentages.
 
 ## Ingest lifecycle
+
+The Gmail attachment reader adds children to the existing message
+family's acceptance/readback plan. MIME tree paths supply child identities;
+the registered mailbox source remains the zone and removal boundary. The child
+title is the citation origin (attachment filename, sender, email date), with
+sheet/page labels in extracted text. Scanned provenance retains MIME, byte size,
+original SHA-256, parent link and sent/received dates. A same-source byte root
+prevents reattached copies from adding independent corroboration, while physical
+message families remain separately removable. This does not establish
+cross-source dedupe or extend the path-only original-receipt signing contract.
+
+The separate attachment backfill has fixed 90-day bounds, one provider page per
+invocation and a ten-message admission limit. Its private queue contains IDs and
+closed outcomes, with no bytes or extracted text. It runs after normal body
+cursor settlement. Missing child content and pending history persist into Gmail
+omission counts; neither a quiet history window nor native extraction certifies
+complete financial evidence. Real-mailbox proof remains pending.
 
 Generic single-document, batch, owner-upload, and owner-note entry points share
 one registered-source custody check. Only an authenticated owner may file into a
@@ -3699,8 +3716,10 @@ reviewed baseline reconciliation. Attachments, unreadable bodies and provider re
 message in the existing history item ledger, atomically with the covered cursor.
 Healthy later messages continue. Supported bodies remain useful, while attachment
 text, oversized readings and current-state uncertainty stay explicit obligations.
-Partial reads preserve richer retained revisions. This path neither extracts
-attachments nor applies removals. Search, answer reading and fetch label affected
+Partial reads preserve richer retained revisions. Scheduled and returned
+readers share the bounded MIME cursor. An accounted file gap is recorded in
+the unread-input summary without treating the message as a failed sync.
+Provider removals still require review. Search, answer reading and fetch label affected
 retained evidence, and the data-derived assessment stays below High.
 It does not certify a full mailbox sweep or clear earlier coverage omissions.
 Native task, provider-account, joined answer and release gates remain required.

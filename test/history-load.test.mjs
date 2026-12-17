@@ -213,9 +213,9 @@ test('fully accounted history attachment skips permit cloud takeover while keepi
  assert.equal(progress.phase,'ready','a completed named skip must not strand future Gmail updates on the laptop');
  const promoted=await f.client.promoteHistory('gmail',{expected:await f.client.read('gmail')});
  assert.equal(promoted.mode,'cloud');
- assert.deepEqual({...f.first("SELECT status,stale_reason FROM sources WHERE name='gmail'")},{status:'pending',stale_reason:'GOOGLE_CONTENT_PENDING'});
+ assert.deepEqual({...f.first("SELECT status,stale_reason FROM sources WHERE name='gmail'")},{status:'ready',stale_reason:null});
  const run=f.first("SELECT walk_complete,provider_check_complete,docs_failed FROM sync_runs WHERE run_id LIKE 'gmail-history:%'");
- assert.deepEqual({...run},{walk_complete:0,provider_check_complete:1,docs_failed:1},'cloud ownership must not turn the known omission into complete coverage');
+ assert.deepEqual({...run},{walk_complete:0,provider_check_complete:1,docs_failed:0},'cloud ownership must not turn the known omission into complete coverage');
 });
 
 test('an accounted skip cannot authorize takeover after its named evidence chunks disappear',async t=>{

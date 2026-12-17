@@ -380,7 +380,7 @@ export async function readAttachment(id,position,context,deps={}) {
     return {staged:true,status:context.stagedStatus,partCount:position.parts,size:context.stagedSize};
   }
   const descriptor=context.descriptor;
-  let missingStatus=attachmentPreflightStatus(descriptor,position),bytes=new Uint8Array();
+  let missingStatus=attachmentPreflightStatus(descriptor),bytes=new Uint8Array();
   const excluded=attachmentIsExcluded(descriptor);
   if(!missingStatus&&!excluded) {
     deps.reserveBytes?.(descriptor.inlineData?8*1024*1024:Math.ceil(Math.min(descriptor.size??8*1024*1024,8*1024*1024)*4/3)+4096);
@@ -416,13 +416,12 @@ export async function readAttachment(id,position,context,deps={}) {
         bytes=new Uint8Array(binary.length);
         for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
         if(bytes.length!==data.size||descriptor.size!==null&&bytes.length!==descriptor.size)return {code:'Retryable',reason:'attachment_size_changed'};
-        if(bytes.length+position.bytes>EMAIL_ATTACHMENT_LIMITS.messageBytes)missingStatus='message_limit';
       }
     }
   }
   let outcome=(await extractEmailAttachments([{...descriptor,content:bytes,declaredSize:descriptor.size??bytes.length,
     ...(missingStatus?{missingStatus}:{})}],{sourceName:deps.sourceName??'email',messageId:id,...context.delivery},
-    {reader:extractGmailAttachment,countBefore:position.count,bytesBefore:position.bytes}))[0];
+    {reader:extractGmailAttachment}))[0];
   if(outcome.envelope&&new TextEncoder().encode(JSON.stringify(outcome.envelope)).length>ATTACHMENT_STAGED_MAX_BYTES) {
     outcome=(await extractEmailAttachments([{...descriptor,content:new Uint8Array(),declaredSize:descriptor.size??bytes.length,missingStatus:'text_limit'}],
       {sourceName:deps.sourceName??'email',messageId:id,...context.delivery},{reader:extractGmailAttachment}))[0];

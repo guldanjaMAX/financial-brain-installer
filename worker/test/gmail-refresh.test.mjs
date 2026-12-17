@@ -328,23 +328,23 @@ test('cloud Gmail accounts for attachment and unsupported debt while body-only a
   assert.equal(JSON.parse(f.first("SELECT meta FROM documents WHERE source_id='m1#mime1.2'").meta).attachment.status,'unsupported');
   assert.equal(JSON.parse(f.saved().cursor).history,'200');
   assert.deepEqual(f.rows("SELECT item_id,obligation FROM refresh_history_items WHERE source='gmail' AND state='blocked' ORDER BY item_id").map(x=>({...x})),[
-    {item_id:'m1',obligation:'GMAIL_CLOUD_ATTACHMENTS_PENDING'},{item_id:'m2',obligation:'GMAIL_CLOUD_BODY_PENDING'}]);
+    {item_id:'m1',obligation:'GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED'},{item_id:'m2',obligation:'GMAIL_CLOUD_BODY_PENDING'}]);
   f.respond(u=>u.pathname.endsWith('/history')?Response.json({historyId:'201',history:[{messagesAdded:[{message:{id:'m4'}}]}]}):null);
   f.advance(900000);await f.scheduled();
   assert.deepEqual(f.docs().map(x=>x.source_id),['m1','m1#mime1.2','m3','m4']);
   const {sourceInventory,freshnessReport,coverageGapReport}=await import('../src/lib/store-d1.js');
   const row=(await sourceInventory(f.env,{now:f.clock()})).rows.find(x=>x.name==='gmail');
-  assert.equal(row.receipt.latest_run.docs_failed,2);assert.equal(row.receipt.latest_run.walk_complete,false);
-  assert.equal(row.receipt.latest_run.provider_check_complete,true);assert.equal(row.receipt.content_pending_count,2);
-  assert.equal(row.freshness.state,'indexing');assert.match(row.freshness.reason,/Catching up.*2 messages/i);
+  assert.equal(row.receipt.latest_run.docs_failed,1);assert.equal(row.receipt.latest_run.walk_complete,false);
+  assert.equal(row.receipt.latest_run.provider_check_complete,true);assert.equal(row.receipt.content_pending_count,1);
+  assert.equal(row.freshness.state,'indexing');assert.match(row.freshness.reason,/Catching up.*1 message/i);
   assert.equal(row.freshness.coverage.live_updates.state,'catching_up');
   assert.notEqual(row.freshness.coverage.history.state,'complete');
   const status=(await freshnessReport(f.env,{now:f.clock()})).sources.find(x=>x.name==='gmail');
-  assert.equal(status.content_pending_count,2);assert.notEqual(status.state,'broken');
+  assert.equal(status.content_pending_count,1);assert.notEqual(status.state,'broken');
   const {ownerSystemStatus}=await import('../src/lib/system-status.js');
   const owner=await ownerSystemStatus(f.env,{health:async()=>({status:'ok'}),diagnose:async()=>null,
     freshness:env=>freshnessReport(env,{now:f.clock()}),vectorReadiness:async()=>null});
-  assert.equal(owner.sources.find(x=>x.kind==='gmail').content_pending_count,2);
+  assert.equal(owner.sources.find(x=>x.kind==='gmail').content_pending_count,1);
   const gaps=(await coverageGapReport(f.env)).gaps;
   assert.ok(gaps.some(x=>x.type==='cloud_content_pending' && /attachment|body/i.test(x.detail)));
   assert.ok(!gaps.some(x=>x.type==='sync_broken'),'one unread item must not mark the mailbox broken');

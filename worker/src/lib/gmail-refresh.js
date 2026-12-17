@@ -1,4 +1,4 @@
-import { googleContentObligation, googlePendingSql } from './google-content-debt.js';
+import { googleContentObligation, gmailPendingSql, gmailUnreadSql } from './google-content-debt.js';
 import { prepare, preparedPayloadDigest } from './commit-boundary.js';
 import { prepareD1RefreshDocument, chunkText, chunkGeometry } from './store.js';
 import { sanitizeEnvelope, scanEnvelope } from './secret-scan.js';
@@ -63,7 +63,7 @@ export function authorizationGuard(env,row,current) {
       current.scopes,env.GOOGLE_CLIENT_ID,env.GOOGLE_OAUTH_REDIRECT_URI);
 }
 function sourceReceipt(source,complete,history) {
-  const pending=googlePendingSql('?1');
+  const pending=gmailPendingSql('?1');
   return prepare(`INSERT INTO sources(name,kind,status,created_at,stale_reason,last_ingest_at,sync_cursor,cursor_updated_at)
     VALUES(?1,'gmail',CASE WHEN ?2 THEN 'ready' ELSE 'error' END,strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch'),
       CASE WHEN ?2 THEN NULL ELSE 'GMAIL_REFRESH_PENDING' END,
@@ -81,13 +81,13 @@ function sourceReceipt(source,complete,history) {
 }
 
 function runReceipt(source,run,{complete=false,action=null,message=false}={}) {
-  const pending=googlePendingSql('?2');
+  const pending=gmailPendingSql('?2');
   return prepare(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,files_seen,
-      docs_added,docs_updated,docs_unchanged,docs_refused,docs_failed,metrics_version,provider_check_complete,error)
+      docs_added,docs_updated,docs_unchanged,docs_refused,docs_failed,metrics_version,provider_check_complete,error,refusal_reason)
     VALUES(?1,?2,'incremental',?3,CASE WHEN ?4 THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END,?4 AND ${pending}=0,?5,?6,?7,?8,0,${pending},1,?4,
-      CASE WHEN ${pending}>0 THEN 'GOOGLE_CONTENT_PENDING' WHEN ?4 THEN NULL ELSE 'GMAIL_REFRESH_PENDING' END)
+      CASE WHEN ${pending}>0 THEN 'GOOGLE_CONTENT_PENDING' WHEN ?4 THEN NULL ELSE 'GMAIL_REFRESH_PENDING' END,${gmailUnreadSql('?2')})
     ON CONFLICT(run_id) DO UPDATE SET finished_at=excluded.finished_at,walk_complete=excluded.walk_complete,
-      provider_check_complete=excluded.provider_check_complete,error=excluded.error,docs_failed=excluded.docs_failed,
+      provider_check_complete=excluded.provider_check_complete,error=excluded.error,refusal_reason=excluded.refusal_reason,docs_failed=excluded.docs_failed,
       files_seen=sync_runs.files_seen+excluded.files_seen,docs_added=sync_runs.docs_added+excluded.docs_added,
       docs_updated=sync_runs.docs_updated+excluded.docs_updated,docs_unchanged=sync_runs.docs_unchanged+excluded.docs_unchanged`)
     .bind('gmail-v1:'+run.id,source,run.startedAt,Number(complete),Number(message),
@@ -151,8 +151,9 @@ export function createGmailRefreshAdapter({env,row}) {
     const unsafe=scanEnvelope(incoming).shouldRefuse;
     const bodyOverBound=new TextEncoder().encode(incoming.content).length>1_000_000||
       chunkText(incoming.content,{header:incoming.title?'['+incoming.title+']':'',...chunkGeometry(env)}).length>20;
-    const omission=missingAttachments?'GMAIL_CLOUD_ATTACHMENTS_PENDING'
-      :unsafe||bodyOverBound||incoming.partial_flags?.body_parts_unreadable?'GMAIL_CLOUD_BODY_PENDING':null;
+    const omission=missingAttachments && !result.attachmentsComplete?'GMAIL_CLOUD_ATTACHMENTS_PENDING'
+      :unsafe||bodyOverBound||incoming.partial_flags?.body_parts_unreadable?'GMAIL_CLOUD_BODY_PENDING'
+      :missingAttachments?'GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED':null;
     guards.push(googleContentObligation(row.source,id,omission));
     let safeIncoming=incoming;
     if((unsafe||bodyOverBound)&&manifest?.length) {

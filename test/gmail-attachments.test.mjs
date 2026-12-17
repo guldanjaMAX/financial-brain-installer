@@ -153,16 +153,13 @@ test('row omissions and cached formulas remain useful but cannot claim reliable 
   assert.equal(got.attachments[1].status,'extracted');
 });
 
-test('file count and message byte limits are explicit and do not invent zero amounts',async()=>{
-  const count=await read(Array.from({length:11},(_,i)=>({...csv,name:`table-${i}.csv`})));
-  assert.equal(count.attachments.length,11);
-  assert.equal(count.attachments[9].status,'extracted');
-  assert.equal(count.attachments[10].status,'file_count_limit');
-  const large={name:'not-followed.zip',mime:'application/zip',bytes:Buffer.alloc(8*1024*1024,65)};
-  const size=await read([large,large,large,csv]);
-  assert.equal(size.attachments[3].status,'message_limit');
-  assert.match(size.attachments[3].envelope.content,/contents are missing/);
-  assert.equal(size.attachments[3].envelope.text_reliable,false);
+test('raw Gmail pauses after twelve files and keeps the thirteenth for the next run',async()=>{
+  const parts=Array.from({length:13},(_,i)=>({...csv,name:'table-'+i+'.csv'}));
+  const count=await read(parts);
+  assert.equal(count.attachments.length,12);
+  assert.ok(count.attachments.every(x=>x.status==='extracted'));
+  assert.equal(count.attachmentsPending,true);
+  assert.equal(count.unread,undefined);
 });
 
 test('encrypted Excel and PDF attachments record a missing unlocked copy',async()=>{
@@ -190,7 +187,8 @@ test('nested multipart paths are stable; attached messages are inventoried witho
   assert.equal(got.attachments[0].mime_part_path,'1.2.1');
   const forwarded=await read([{name:'forward.eml',mime:'message/rfc822',bytes:mime([csv])}]);
   assert.equal(forwarded.attachments.length,1,'attached mail is not recursively expanded');
-  assert.equal(forwarded.attachments[0].status,'unsupported');
+  assert.equal(forwarded.attachments[0].status,'incomplete');
+  assert.match(forwarded.attachments[0].envelope.content,/Synthetic report delivery/);
   assert.equal(forwarded.attachments[0].envelope.content.includes('1,234.56'),false);
 });
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TEST_COMMANDS } from '../scripts/run-test-chain.mjs';
+import { recordUnreadInput } from '../ingest/unread-inputs.mjs';
 import { runGmailAttachmentBackfill } from '../operations/gmail-attachments.mjs';
 import { csv, read } from './helpers/gmail-attachment-fixtures.mjs';
 import { fixture as gmailFixture } from './helpers/gmail-batch-fixture.mjs';
@@ -158,3 +159,52 @@ test('a restored database cannot certify a historical MIME child that had no acc
     'intact body and attachment siblings are not replayed');
 
 }));
+
+test('a run shares twelve files across deliveries and resumes without replaying the prefix', async () => gmailFixture(async f => {
+  f.ids = ['first','second'];
+  const parts = Array.from({length: 8}, (_,i) => ({...csv, name:'report-'+i+'.csv'}));
+  f.options = { ingestNowMs: () => NOW, gmail: {
+    GMAIL_ATTACHMENT_POLICY_VERSION: 1,
+    currentHistoryId: async () => f.marker,
+    listHistory: async () => ({ ids:f.ids, deletedIds:[], historyId:f.marker, hasMore:false }),
+    listMessagePage: async () => ({ids:[], nextPageToken:null}),
+    messagePolicy: async () => ({allowed:true}),
+    toEnvelope: async (_token,id,options) => read(parts,{id,...options}),
+  }};
+  f.respond = docs => Response.json({results:docs.map(doc=>{
+    f.stored.add(doc.metadata?.family_of || 'gmail:'+doc.source_id);
+    return {source_id:doc.source_id,status:'created',chunks:1};
+  })});
+  const first = await f.once();
+  assert.ifError(first.error);
+  assert.equal(f.calls.flat().filter(x=>x.includes('#mime')).length,12);
+  assert.equal(first.state.history_id,'prior');
+  assert.equal(first.state.gmail_attachment_prefix['gmail:second'].outcomes.length,4);
+  assert.equal(first.receipt.status,'ready');
+  const second = await f.once();
+  assert.ifError(second.error);
+  assert.equal(second.state.history_id,'next');
+  assert.equal(second.state.gmail_accepted_parts['gmail:second'].parts.length,9);
+  const ids = f.calls.flat().filter(x=>x.includes('#mime'));
+  assert.equal(ids.length,16);
+  assert.equal(new Set(ids).size,16);
+}));
+
+test('historical file proof clears only the matching former attachment omission', async () => {
+  const f=fixture();
+  const {state}=f.options;
+  for (const key of ['gmail:first','gmail:second']) {
+    recordUnreadInput(state,key,'old',{unread:{reason:'attachment',attachments:1}},NOW);
+  }
+  const send=f.options.deliver;
+  f.options.deliver=async () => { throw Error('unconfirmed delivery'); };
+  await assert.rejects(runGmailAttachmentBackfill(f.options), /unconfirmed delivery/);
+  assert.ok(f.disk().unread_inputs.items['gmail:first']);
+  f.options.deliver=send;
+  f.restart();
+  await runGmailAttachmentBackfill(f.options);
+  assert.deepEqual(Object.keys(f.disk().unread_inputs.items),['gmail:second']);
+  f.options.read=id=>read([{...csv,name:'old.zip',mime:'application/zip'}],{id});
+  await runGmailAttachmentBackfill(f.options);
+  assert.equal(f.disk().unread_inputs.items['gmail:second'].reason,'attachment');
+});

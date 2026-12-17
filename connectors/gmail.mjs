@@ -26,7 +26,7 @@ import "../ingest/formats.mjs";
 import { textQuality } from "../ingest/quality.mjs";
 import { api as driveApi, DriveError } from "./google-drive.mjs";
 import { withFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
-import { extractEmailAttachments } from "../ingest/email-attachments.mjs";
+import { EMAIL_ATTACHMENT_LIMITS, extractEmailAttachments } from "../ingest/email-attachments.mjs";
 export { GMAIL_ATTACHMENT_POLICY_VERSION } from "../ingest/email-attachments.mjs";
 
 export const API = "https://gmail.googleapis.com/gmail/v1";
@@ -442,7 +442,7 @@ let mimeParserTail = Promise.resolve();
 export async function toEnvelope(
   getAccessToken,
   id,
-  { sourceName = SOURCE_TYPE, trustedEligible = false } = {},
+  { sourceName = SOURCE_TYPE, trustedEligible = false, attachmentBudget, attachmentPrefix } = {},
   opts = {},
 ) {
   const unreadable = (failureClass, reason) => ({
@@ -535,11 +535,19 @@ export async function toEnvelope(
   const ts = msg.internalDate ? Number(msg.internalDate) : null;
   const receivedAt = Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString() : null;
   const uri = `https://mail.google.com/mail/u/0/#all/${id}`;
-  const attachments = await extractEmailAttachments(got.email?.attachments || [], {
+  const inventory = got.email?.attachments || [];
+  const version = String(msg.historyId || id);
+  const prefix = attachmentPrefix?.revision === version && attachmentPrefix.outcomes.length < inventory.length &&
+    attachmentPrefix.outcomes.every((part, i) => inventory[i].mimePartPath === part.path) ? attachmentPrefix : null;
+  const offset = prefix?.outcomes.length || 0;
+  const slice = inventory.slice(offset, offset + (attachmentBudget?.left ?? EMAIL_ATTACHMENT_LIMITS.files));
+  if (attachmentBudget) attachmentBudget.left -= slice.length;
+  const attachments = await extractEmailAttachments(slice, {
     sourceName, messageId: id, sender: got.email?.from, sentAt: got.email?.occurredAt || null,
     receivedAt, uri,
   });
-  // C9's MIME parser inventories attachments before their contents are read.
+  if (prefix) attachments.unshift(...prefix.outcomes.map(({path, status}) => ({ mime_part_path: path, status })));
+  // The MIME parser inventories attachments before their contents are read.
   // Replace that provisional omission with the actual child outcomes. Keep
   // unrelated extraction warnings and every unread/withheld child as gaps.
   const missingAttachments = attachments.filter(part => !['extracted', 'inline_excluded'].includes(part.status)).length;
@@ -569,8 +577,9 @@ export async function toEnvelope(
         ...(incomplete ? { extraction_incomplete: true } : {}),
       },
     }, { textSource: "native", textReliable: !incomplete }),
-    version: String(msg.historyId || id),
-    attachments,
+    version, attachments,
+    ...(attachments.length < inventory.length ? { attachmentsPending: true } : {}),
+    ...(prefix ? { attachmentProof: prefix.proof } : {}),
   };
   } finally { release(); }
 }

@@ -33,7 +33,7 @@ function moduleAt(path) {
 }
 try {
   const entry=moduleAt(root+sep+'index.js');await entry.link(linker);await entry.evaluate();
-  const extractor=moduleAt(root+sep+'lib/gmail-attachment-extract.js');
+  const extractor=moduleAt(resolve(root,'lib/gmail-attachment-extract.js'));
   if(extractor.status==='unlinked')await extractor.link(linker);
   if(extractor.status==='linked')await extractor.evaluate();
   let input='';for await(const chunk of process.stdin)input+=chunk;

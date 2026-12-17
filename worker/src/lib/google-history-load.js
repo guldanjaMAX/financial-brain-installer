@@ -8,7 +8,7 @@ import { createGmailHistoryAdapter } from './gmail-history.js';
 import { sourceState, enrollRefreshSources, saveRefreshState, acquireSource, completeUnit, releaseSource } from './refresh-store.js';
 import { prepare } from './commit-boundary.js';
 import {gmailAttachmentFamilyCurrentSql} from './gmail-attachment-state.js';
-import {GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED,googlePendingSql} from './google-content-debt.js';
+import {GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED,googlePendingSql,gmailPendingSql,gmailUnreadSql} from './google-content-debt.js';
 const guard=(sql,...args)=>prepare(`INSERT INTO refresh_run_lock(id) VALUES(CASE WHEN ${sql}
   THEN 1 ELSE json_extract('{}','refresh-fence') END) ON CONFLICT(id) DO NOTHING`).bind(...args);
 export async function startGmailHistory(env,{source,mailbox,since=null,writersQuiescent}) {
@@ -129,16 +129,16 @@ export async function promoteGmailHistory(env,source,expected) {
     prepare(`INSERT INTO refresh_commit_guard VALUES(?,?,?)`).bind(source,row.generation,'history-promote'),
     // The canonical status needs the same valid lease capability as item writes.
     prepare("UPDATE refresh_sources SET lease_id='history-promote',lease_actor='laptop',expires_at=CAST(unixepoch('subsec')*1000 AS INTEGER)+150000 WHERE source=?").bind(source),
-    prepare(`UPDATE sources SET status=CASE WHEN ${googlePendingSql('?2')}>0 THEN 'pending' ELSE 'ready' END,
-      stale_reason=CASE WHEN ${googlePendingSql('?2')}>0 THEN 'GOOGLE_CONTENT_PENDING' END,sync_cursor=?1,
+    prepare(`UPDATE sources SET status=CASE WHEN ${gmailPendingSql('?2')}>0 THEN 'pending' ELSE 'ready' END,
+      stale_reason=CASE WHEN ${gmailPendingSql('?2')}>0 THEN 'GOOGLE_CONTENT_PENDING' END,sync_cursor=?1,
       last_complete_sweep_at=CASE WHEN ${googlePendingSql('?2')}=0 THEN strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch') ELSE last_complete_sweep_at END,
       cursor_updated_at=strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch'),
-      last_ingest_at=CASE WHEN ${googlePendingSql('?2')}=0 THEN strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch') ELSE last_ingest_at END
+      last_ingest_at=CASE WHEN ${gmailPendingSql('?2')}=0 THEN strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch') ELSE last_ingest_at END
       WHERE name=?2 AND kind='gmail' AND stale_reason='GMAIL_HISTORY_PENDING'`).bind(page.nextCursor,source),
     prepare(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,provider_check_complete,
-      files_seen,docs_added,docs_refused,docs_failed,metrics_version)
+      files_seen,docs_added,docs_refused,docs_failed,metrics_version,refusal_reason)
       SELECT ?1,?2,'sweep',?3,CAST(unixepoch('subsec')*1000 AS INTEGER),COALESCE(sum(state='blocked'),0)=0,1,count(*),
-        COALESCE(sum(state='loaded' OR state='blocked' AND obligation=?4),0),0,COALESCE(sum(state='blocked'),0),1
+        COALESCE(sum(state='loaded' OR state='blocked' AND obligation=?4),0),0,${gmailPendingSql('?2')},1,${gmailUnreadSql('?2')}
       FROM refresh_history_items WHERE source=?2`).bind('gmail-history:'+job.job_id,source,job.started_at,GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED),
     prepare(`UPDATE refresh_sources SET mode='cloud',generation=generation+1,cursor=?,cursor_format=?,bridge_version=?,
       lease_id=NULL,lease_actor=NULL,expires_at=0,attempts=0,next_attempt_at=0,next_cloud_at=0,outcome='promoted' WHERE source=?`)

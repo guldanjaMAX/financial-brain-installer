@@ -396,6 +396,48 @@ const forbidden = files.filter((path) =>
   scanPath(path).length
 );
 const expected = [
+  // Shared Gmail readers and exact reviewed browser modules for the raw Worker upload.
+  "ingest/office-readers.mjs",
+  "ingest/pdf-result.mjs",
+  "scripts/build-worker-gmail-attachments.mjs",
+  "worker/src/lib/email-attachments.js",
+  "worker/src/lib/gmail-attachment-extract.js",
+  "worker/src/lib/gmail-attachment-refresh.js",
+  "worker/src/lib/gmail-attachment-state.js",
+  "worker/src/lib/gmail-shared/ics.mjs",
+  "worker/src/lib/gmail-shared/rtf.mjs",
+  "worker/src/lib/gmail-shared/bank-export.mjs",
+  "worker/src/lib/gmail-shared/pptx.mjs",
+  "worker/src/lib/gmail-shared/mbox.mjs",
+  "worker/src/vendor/gmail-postal/address-parser.js",
+  "worker/src/vendor/gmail-postal/base64-decoder.js",
+  "worker/src/vendor/gmail-postal/base64-encoder.js",
+  "worker/src/vendor/gmail-postal/boundary-stack.js",
+  "worker/src/vendor/gmail-postal/chunk-writer.js",
+  "worker/src/vendor/gmail-postal/decode-strings.js",
+  "worker/src/vendor/gmail-postal/errors.js",
+  "worker/src/vendor/gmail-postal/html-entities.js",
+  "worker/src/vendor/gmail-postal/mime-node.js",
+  "worker/src/vendor/gmail-postal/otp-token.js",
+  "worker/src/vendor/gmail-postal/pass-through-decoder.js",
+  "worker/src/vendor/gmail-postal/postal-mime.js",
+  "worker/src/vendor/gmail-postal/qp-decoder.js",
+  "worker/src/vendor/gmail-postal/text-format.js",
+  "worker/src/vendor/gmail-postal/LICENSE.txt",
+  "worker/src/lib/gmail-shared/archive.mjs",
+  "worker/src/lib/gmail-shared/envelope-batching.mjs",
+  "worker/src/lib/gmail-shared/extract.mjs",
+  "worker/src/lib/gmail-shared/office-readers.mjs",
+  "worker/src/lib/gmail-shared/pdf-result.mjs",
+  "worker/src/lib/gmail-shared/quality.mjs",
+  "worker/src/vendor/gmail-fflate.LICENSE.txt",
+  "worker/src/vendor/gmail-fflate.mjs",
+  "worker/src/vendor/gmail-inventory.json",
+  "worker/src/vendor/gmail-pdfjs.mjs",
+  "worker/src/vendor/gmail-unpdf.LICENSE.txt",
+  "worker/src/vendor/gmail-unpdf.mjs",
+  "worker/src/vendor/gmail-xlsx.LICENSE.txt",
+  "worker/src/vendor/gmail-xlsx.mjs",
   "operations/release-promotion.mjs",
   "scripts/check-test-version-literals.mjs",
   "scripts/owner-smoke.mjs",
@@ -516,6 +558,9 @@ const expected = [
   "ingest/facebook-messenger-export.mjs",
   "ingest/ics.mjs",
   "ingest/formats.mjs",
+  // Reviewed local MIME attachment extraction: shared bounded parsers, scanned
+  // text/provenance only; no retained bytes, credentials or account fixtures.
+  "ingest/email-attachments.mjs",
   "ingest/mbox.mjs",
   "ingest/ocr-client.mjs",
   "ingest/ocr-spend.mjs",
@@ -1282,6 +1327,9 @@ const expected = [
   "worker/src/lib/document-answer.js",
   "worker/src/lib/evidence-authority.js",
   "worker/src/lib/evidence-lineage.js",
+  // Pure canonical MIME-child identity syntax; removal also verifies stored
+  // parent/path/split provenance, never authorizing deletion from a prefix.
+  "worker/src/lib/email-attachment-identity.js",
   "worker/src/lib/ingest-envelope.js",
   // Authenticated exact-target preview and transaction-fenced deletion.
   "worker/src/lib/ingest-removal-plan.js",
@@ -1510,6 +1558,9 @@ const expected = [
   "operations/folder-load.mjs",
   "operations/gmail-batch-window.mjs",
   "operations/gmail-entry.mjs",
+  // Fixed-bound local Gmail attachment backfill and content-free checkpoints.
+  // Provider reads/writes use the existing injected refresh boundaries.
+  "operations/gmail-attachments.mjs",
   "operations/gmail-part-progress.mjs",
   "operations/gmail-quota.mjs",
   "operations/gmail-set-aside.mjs",

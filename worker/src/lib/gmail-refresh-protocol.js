@@ -1,3 +1,4 @@
+import { EMAIL_ATTACHMENT_LIMITS } from './email-attachments.js';
 import { normalizeGmailSince } from './gmail-policy.js';
 import { listChangePage, readMailboxProfile, readMessage, readAttachment } from './cloud-gmail-reader.js';
 import { providerAuthCode } from './provider-signin.js';
@@ -83,6 +84,7 @@ export function parseGmailBinding(raw) {
 // Message identities live in D1; no fetched message text enters the cursor.
 export function createGmailProposalReader({binding,sourceName,deps,verifyMailbox=true}) {
   const bound=parseGmailBinding(binding);let verified=false;
+  let filesLeft=EMAIL_ATTACHMENT_LIMITS.files;
   if(bound.source!==sourceName)throw gmailRefreshError();
   return async({cursor,budget,context,loadContext})=>{
     const c=parseGmailCursor(cursor);
@@ -103,6 +105,9 @@ export function createGmailProposalReader({binding,sourceName,deps,verifyMailbox
       return {from:cursor,type:'page',page,observedAt:Date.now()};
     }
     if(c.pending.attachments) {
+      // A staged continuation writes already scanned text without reading a new file.
+      if(c.pending.attachments.part===0 && !context?.retained && !context?.removed && filesLeft--<=0)
+        throw Object.assign(new Error('Attachment work will continue on the next refresh.'),{code:'budget'});
       const result=await readAttachment(c.pending.ids[0],c.pending.attachments,context,{...deps(budget),sourceName,policy:{since:bound.since}});
       if(result.code)throw gmailRefreshError(result);
       return {from:cursor,type:'attachment',result};

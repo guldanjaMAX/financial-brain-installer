@@ -1405,7 +1405,7 @@ certifying full coverage. Kept Gmail removal decisions
 remain visible but do not veto the completed source check or daily run. Backup
 and rollback instructions are in `docs/gmail-bounded-rollout.md`.
 
-A malformed or oversized MIME message, an unreadable MIME attachment, or an
+A malformed or oversized MIME message, an unreadable MIME structure, or an
 isolated message HTTP failure can settle as set aside. For an ambiguous HTTP
 status, a different message must succeed at the same operation or the failure
 must already have been isolated on an earlier attempt. A proven message
@@ -1419,6 +1419,16 @@ set-aside record is needed for reporting. A completed check is current and
 publishes a closed aggregate, while the set-aside count prevents a complete
 sweep claim. Use `brain support --send --prepare --manifest <manifest>` to
 include the count and failure codes in a reviewed help note.
+
+Gmail reads provider-supported files including Excel, Word, CSV, plain text
+and text-layer PDFs. Each run admits twelve files up to 8 MiB each. The raw
+reader and structured cursor both resume a message across runs. Attachment outcomes and
+part proofs are durable before message settlement; body IDs and extraction
+policy remain unchanged. A distinct fixed 90-day pass runs after body settlement
+and checkpoints at most ten historical messages per invocation. It does not
+move the body cursor. Missing attachment content remains visible in source
+omission receipts on quiet runs. See `docs/gmail-bounded-rollout.md` for limits,
+privacy boundaries, dedupe scope and the still-required real-mailbox gates.
 
 A per-document Worker `failed` result and other item-specific read/preparation or
 policy-evidence gap require the same exact recovery obligation. Gmail first
@@ -5798,7 +5808,9 @@ which reports `documents: null` on a large Brain.
 `remember_removal: true, run_id, batch_no, reason`. `forget()` then inserts one
 ledger row per removed item in the same D1 batch, before its deletes. The key is
 the item's OWN base id: each document's `doc_uid` with any `#part...` suffix
-removed (`gmail:<messageId>`, `drive:<fileId>`), computed from the row inside the
+removed (`gmail:<messageId>`, `drive:<fileId>`). Verified Gmail MIME children
+use their provider message identity even when its body was never stored. The key
+is computed from the row inside the
 INSERT, never from the family index (not yet filled on an older Brain) and never
 from a shared file family (one export file holds many independent documents, and
 removing one must not block its kept siblings). Only `gmail` and `drive` items
@@ -6145,7 +6157,8 @@ behavior still needs native Windows acceptance. Processing while asleep or
 signed out is not promised.
 
 Each invocation claims the managed D1 laptop lease before local token lookup.
-The existing local raw Gmail reader performs MIME/attachment extraction within
+The structured Gmail reader inventories MIME parts before acquiring files.
+Ordinary messages retain the raw fallback. Both operate within
 bounded request, byte, page, elapsed-time and conservative API-unit budgets.
 The cursor captures H0 before listing; each page's pending IDs, accepted canonical
 text/chunks/outbox, part proof and progress ledger settle atomically. No local

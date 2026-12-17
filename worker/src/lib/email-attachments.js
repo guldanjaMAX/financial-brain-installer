@@ -1,11 +1,11 @@
-import { extract, extensionOf } from './gmail-shared/extract.mjs';
+import { canExtract, extract, extensionOf } from './gmail-shared/extract.mjs';
 import { utf16Encoding, isLikelyBinary } from './quality.js';
 import { withFirstPartySourceProvenance } from './provenance-receipt.js';
 import { sanitizeEnvelope, sanitizeSensitiveLinks, scanEnvelope as scanEnvelopeSecrets } from './secret-scan.js';
 
 export const GMAIL_ATTACHMENT_POLICY_VERSION = 1;
 export const EMAIL_ATTACHMENT_LIMITS = Object.freeze({ fileBytes: 8 * 1024 * 1024,
-  files: 10, messageBytes: 24 * 1024 * 1024 });
+  files: 12 });
 const types = new Map([
   ['.xlsx', new Set(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])],
   ['.xlsm', new Set(['application/vnd.ms-excel.sheet.macroenabled.12'])],
@@ -16,7 +16,23 @@ const types = new Map([
   ['.text', new Set(['text/plain'])],
   ['.md', new Set(['text/plain','text/markdown'])],
 ]);
-const generic = new Set(['application/octet-stream', 'binary/octet-stream']);
+const generic = new Set(['application/octet-stream', 'binary/octet-stream', '']);
+const office = new Set(['.docx', '.pptx', '.xlsx', '.xlsm']);
+const extraTypes = new Map([
+  ['.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  ['.xls', 'application/vnd.ms-excel'], ['.mbox','application/mbox'], ['.eml','message/rfc822'],
+]);
+function formatGap(ext, mime) {
+  // The portable registry is the provider text registry. The additional
+  // binary and archive registrations live in formats.mjs on the laptop.
+  if (!canExtract(ext) && !types.has(ext) && !extraTypes.has(ext)) return 'unsupported';
+  if (generic.has(mime) || types.get(ext)?.has(mime) || extraTypes.get(ext) === mime) return null;
+  if (ext === '.csv' && mime === 'application/vnd.ms-excel') return null;
+  if (ext === '.xls' && mime === 'application/excel') return null;
+  if (!office.has(ext) && !['.pdf','.xls'].includes(ext) &&
+      (/^text\//.test(mime) || /^application\/(?:[a-z0-9.-]+\+)?(?:json|xml|yaml|rtf|x-subrip|x-ofx|x-qfx|x-mbox)$/.test(mime))) return null;
+  return 'type_mismatch';
+}
 const digest = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
 const clean = value => String(value || '').replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 512);
 const CFB = [0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1];
@@ -27,22 +43,16 @@ export function attachmentIsExcluded(part) {
   return /^application\/(?:x-)?(?:pkcs7-signature|pgp-signature)$/.test(mime)||
     ((part.disposition==='inline'||part.related||part.contentId)&&/^image\//.test(mime));
 }
-export function attachmentPreflightStatus(part,{count=0,bytes=0}={}) {
+export function attachmentPreflightStatus(part) {
   if(attachmentIsExcluded(part))return 'inline_excluded';
   if(part.missingStatus)return part.missingStatus;
-  if(count+1>EMAIL_ATTACHMENT_LIMITS.files)return 'file_count_limit';
   if(part.size>EMAIL_ATTACHMENT_LIMITS.fileBytes)return 'file_limit';
-  if(part.size!==null&&bytes+part.size>EMAIL_ATTACHMENT_LIMITS.messageBytes)return 'message_limit';
   const ext=extensionOf(clean(part.filename||'unnamed attachment'));
   const mime=String(part.mimeType||'').toLowerCase();
-  if(!types.has(ext))return 'unsupported';
-  if(!types.get(ext).has(mime)&&!generic.has(mime))return 'type_mismatch';
-  return null;
+  return formatGap(ext, mime);
 }
 export const EMAIL_ATTACHMENT_COPY = Object.freeze({
   file_limit: 'The attachment exceeds the 8 MiB file limit; its contents are missing.',
-  message_limit: 'The attachment exceeds the 24 MiB message budget; its contents are missing.',
-  file_count_limit: 'The attachment is beyond the 10 files per message limit; its contents are missing.',
   unsupported: 'This attachment format is not read by Gmail; its contents are missing.',
   type_mismatch: 'The attachment extension, MIME type or file signature disagree; its contents are missing.',
   encrypted: 'The attachment is encrypted or password protected; an unlocked copy is needed.',
@@ -58,9 +68,8 @@ export const EMAIL_ATTACHMENT_COPY = Object.freeze({
 /** Transient MIME bytes enter the existing folder parsers. Only scanned text
  * and provenance leave this function; neither bytes nor parser errors enter
  * checkpoints, logs, receipts or storage. Files are parsed serially. */
-export async function extractEmailAttachments(parts, { sourceName, messageId, sender, sentAt, receivedAt, uri }, { reader = extract, countBefore = 0, bytesBefore = 0 } = {}) {
+export async function extractEmailAttachments(parts, { sourceName, messageId, sender, sentAt, receivedAt, uri }, { reader = extract } = {}) {
   const outcomes = [];
-  let count = countBefore, bytesUsed = bytesBefore;
   for (const part of parts) {
     if (!/^1(?:\.\d+)*$/.test(part.mimePartPath || '')) throw new Error('Attachment MIME identity is unavailable');
     const unsafeProvenance=scanEnvelopeSecrets({title:String(part.filename||''),content:String(sender||'')}).shouldRefuse;
@@ -76,19 +85,13 @@ export async function extractEmailAttachments(parts, { sourceName, messageId, se
     if (attachmentIsExcluded(part)) status = 'inline_excluded';
     else if (part.missingStatus) status = part.missingStatus;
     else {
-      count++;
-      const previousBytes = bytesUsed;
-      bytesUsed += bytes.length;
-      if (count > EMAIL_ATTACHMENT_LIMITS.files) status = 'file_count_limit';
-      else if (bytes.length > EMAIL_ATTACHMENT_LIMITS.fileBytes) status = 'file_limit';
-      else if (previousBytes + bytes.length > EMAIL_ATTACHMENT_LIMITS.messageBytes) status = 'message_limit';
-      else if (!types.has(ext)) status = 'unsupported';
-      else if (!types.get(ext).has(mime) && !generic.has(mime)) status = 'type_mismatch';
-      // Encrypted OOXML uses an OLE compound wrapper, not a ZIP. Legacy XLS
-      // is deliberately unsupported and never sent to its parser here.
-      else if (['.xlsx', '.xlsm', '.docx'].includes(ext) && starts(bytes, CFB)) status = 'encrypted';
+      if (bytes.length > EMAIL_ATTACHMENT_LIMITS.fileBytes) status = 'file_limit';
+      else if (formatGap(ext, mime)) status = formatGap(ext, mime);
+      // Encrypted OOXML uses an OLE compound wrapper instead of ZIP.
+      else if (office.has(ext) && starts(bytes, CFB)) status = 'encrypted';
       else if (!bytes.length ||
-          (['.xlsx', '.xlsm', '.docx'].includes(ext) && !starts(bytes, [0x50,0x4b,0x03,0x04])) ||
+          (ext === '.xls' && !starts(bytes, CFB) && ![0x09,0x3c].includes(bytes[0])) ||
+          (office.has(ext) && !starts(bytes, [0x50,0x4b,0x03,0x04])) ||
           (ext === '.pdf' && !starts(bytes, ascii('%PDF-'))) ||
           (['.csv', '.txt', '.text', '.md'].includes(ext) && (isLikelyBinary(bytes) || /^(?:PK\x03\x04|%PDF-|<html|<!doctype)/i.test(
             new TextDecoder(utf16Encoding(bytes) || 'utf-8').decode(bytes.subarray(0, 128)).trim())))) status = 'type_mismatch';

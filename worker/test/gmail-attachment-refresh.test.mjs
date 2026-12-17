@@ -225,22 +225,33 @@ test('size, count and unsupported skips are durable named evidence and never dow
   const f=await setup(t,{count:1});
   const parts=[{filename:'large.pdf',mimeType:'application/pdf',body:{attachmentId:'large',size:8*1024*1024+1}},
     {filename:'archive.zip',mimeType:'application/zip',body:{attachmentId:'archive',size:100}},
-    ...Array.from({length:9},(_,i)=>part('small-'+i+'.csv','text/csv',csv,'small'+i))];
-  attached(f,{parts,bytesById:Object.fromEntries(Array.from({length:8},(_,i)=>['small'+i,csv]))});
+    ...Array.from({length:11},(_,i)=>part('small-'+i+'.csv','text/csv',csv,'small'+i))];
+  attached(f,{parts,bytesById:Object.fromEntries(Array.from({length:11},(_,i)=>['small'+i,csv]))});
   for(let i=0;i<20&&JSON.parse(f.saved().cursor).history!=='200';i++){await f.scheduled();f.advance(5000);}
   assert.equal(JSON.parse(f.saved().cursor).history,'200');
-  assert.equal(children(f).length,11,'every counted attachment has a named reading or skip');
+  assert.equal(children(f).length,13,'every counted attachment has a named reading or skip');
   const statuses=children(f).map(x=>JSON.parse(x.meta).attachment.status);
   assert.equal(statuses.filter(x=>x==='file_limit').length,1);
   assert.equal(statuses.filter(x=>x==='unsupported').length,1);
-  assert.equal(statuses.filter(x=>x==='file_count_limit').length,1);
-  assert.equal(f.calls.filter(x=>x.includes('/attachments/')).length,8,'the eight eligible acquisitions prove the decision path was reached');
-  assert.equal(f.calls.filter(x=>/\/(?:large|archive|small8)$/.test(x)).length,0);
+  assert.equal(statuses.filter(x=>x==='extracted').length,11);
+  assert.equal(f.calls.filter(x=>x.includes('/attachments/')).length,11,'the eleven eligible acquisitions prove the decision path was reached');
+  assert.equal(f.calls.filter(x=>/\/(?:large|archive)$/.test(x)).length,0);
   const text=f.rows("SELECT text FROM chunks WHERE doc_uid LIKE 'gmail:m1#mime%'").map(x=>x.text).join('\n');
-  assert.match(text,/large\.pdf.*8 MiB/s);assert.match(text,/archive\.zip.*contents are missing/s);assert.match(text,/10 files per message/);
+  assert.match(text,/large\.pdf.*8 MiB/s);assert.match(text,/archive\.zip.*contents are missing/s);assert.match(text,/small-10\.csv/);
   const meta=JSON.parse(f.first("SELECT meta FROM documents WHERE source='gmail' AND source_id='m1'").meta);
-  assert.equal(meta.gmail_attachment_outcomes.filter(x=>!['extracted','inline_excluded'].includes(x.status)).length,3);
+  assert.equal(meta.gmail_attachment_outcomes.filter(x=>!['extracted','inline_excluded'].includes(x.status)).length,2);
   assert.equal(f.first("SELECT count(*) n FROM refresh_history_items WHERE state='blocked'").n,1,'skipped contents remain measured after provider completion');
+  const run=f.first("SELECT * FROM sync_runs WHERE source='gmail' ORDER BY started_at DESC LIMIT 1");
+  assert.equal(run.docs_failed,0);
+  assert.equal(run.provider_check_complete,1);
+  assert.equal(run.error,null);
+  const {parseUnreadInputs}=await import('../src/lib/unread-inputs.js');
+  assert.equal(parseUnreadInputs(run.refusal_reason).reasons.attachment,1);
+  const {freshnessReport}=await import('../src/lib/store-d1.js');
+  const source=(await freshnessReport(f.env,{now:f.clock()})).sources.find(x=>x.name==='gmail');
+  assert.equal(source.source_status,'ready');
+  assert.notEqual(source.continuation,'catching_up');
+  assert.equal(source.unread_inputs.reasons.attachment,1);
 });
 
 test('scan-only, password-protected and corrupt files keep named gaps while readable siblings finish',async t=>{
@@ -291,16 +302,16 @@ test('owner removal between a child read and commit prevents resurrection and la
   assert.equal(f.calls.filter(x=>x.includes('/attachments/')).length,1,'removal is checked before later downloads');
 });
 
-test('the 24 MiB message budget counts preceding files before any later child download',async t=>{
+test('unsupported siblings do not consume the next readable file byte budget',async t=>{
   const f=await setup(t,{count:1});
   const large=()=>({filename:'archive.zip',mimeType:'application/zip',body:{attachmentId:'archive',size:8*1024*1024}});
-  attached(f,{parts:[large(),large(),large(),part('invoice.csv','text/csv',csv,'over-budget')],bytesById:{}});
+  attached(f,{parts:[large(),large(),large(),part('invoice.csv','text/csv',csv,'over-budget')],bytesById:{'over-budget':csv}});
   await until(f,()=>JSON.parse(f.saved().cursor).history==='200');
   assert.equal(children(f).length,4,'all four real cap decisions have durable evidence');
-  assert.equal(f.calls.filter(x=>x.includes('/attachments/')).length,0);
+  assert.equal(f.calls.filter(x=>x.includes('/attachments/')).length,1);
   const outcomes=JSON.parse(f.first("SELECT meta FROM documents WHERE source_id='m1'").meta).gmail_attachment_outcomes;
-  assert.deepEqual(outcomes.map(x=>x.status),['unsupported','unsupported','unsupported','message_limit']);
-  assert.match(f.rows("SELECT text FROM chunks WHERE doc_uid='gmail:m1#mime1.5'").map(x=>x.text).join('\n'),/invoice\.csv.*24 MiB message budget/s);
+  assert.deepEqual(outcomes.map(x=>x.status),['unsupported','unsupported','unsupported','extracted']);
+  assert.match(f.rows("SELECT text FROM chunks WHERE doc_uid='gmail:m1#mime1.5'").map(x=>x.text).join('\n'),/invoice\.csv.*1234\.56/s);
   assert.equal(f.first("SELECT count(*) n FROM refresh_history_items WHERE state='blocked'").n,1);
 });
 

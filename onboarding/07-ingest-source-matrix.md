@@ -176,6 +176,12 @@ Built as a connector. Connect your Google account with the Gmail scope, then run
 
 **The honest production boundary:** the connector has passed the product test suite but has not yet completed a real-mailbox production run. The manifest-wide daily task can own Gmail on Windows or macOS when the connection is present. Treat Gmail as built but not yet production-proven.
 
+Gmail reads Excel, CSV, Word, plain text and PDFs with text layers on the laptop
+and in scheduled cloud refresh. Files are limited to 8 MiB each. The next run
+resumes after twelve files. Unreadable files remain visible in coverage.
+Attachment reading does not import transactions, unlock passwords or run OCR.
+The laptop also has a separately checkpointed 90-day attachment pass.
+
 #### If you are not on Gmail
 
 Most mailboxes are not Gmail, and email is a financial record for about half the people reading this, so there is a second door. `brain connect imap` reads any mailbox that speaks IMAP: Yahoo, Fastmail, iCloud, a mailbox your web host gave you.

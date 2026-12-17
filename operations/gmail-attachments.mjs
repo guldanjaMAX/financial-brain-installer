@@ -1,8 +1,23 @@
-import { GMAIL_ATTACHMENT_POLICY_VERSION } from '../ingest/email-attachments.mjs';
+import { GMAIL_ATTACHMENT_POLICY_VERSION, EMAIL_ATTACHMENT_LIMITS } from '../ingest/email-attachments.mjs';
+import { recordUnreadInput, resolveUnreadInput, unreadEntry } from '../ingest/unread-inputs.mjs';
 import { splitOversized } from '../ingest/envelope-batching.mjs';
 
 const statuses = new Set(['extracted', 'inline_excluded', 'unsupported', 'file_limit', 'message_limit',
-  'file_count_limit', 'type_mismatch', 'encrypted', 'scan_only', 'unreadable', 'incomplete', 'credential_withheld']);
+  'file_count_limit', 'type_mismatch', 'encrypted', 'scan_only', 'unreadable', 'incomplete', 'credential_withheld', 'text_limit', 'fetch_missing']);
+
+// A run may end inside a message. Reuse its prefix only after current
+// readback, with the same policy and MIME order. No message text is saved.
+export function gmailAttachmentBudget() {
+  return { left: EMAIL_ATTACHMENT_LIMITS.files };
+}
+
+export async function gmailAttachmentPrefix(state, key, { policyFingerprint, readCurrentParts }) {
+  const saved = state.gmail_attachment_prefix?.[key];
+  if (!saved || saved.policy !== policyFingerprint || !Array.isArray(saved.outcomes)) return null;
+  if (!saved.proof) return saved.outcomes.every(x => x.status === 'inline_excluded') ? saved : null;
+  const current = await readCurrentParts({ proof: saved.proof });
+  return current?.parts.length === saved.proof.parts.length ? saved : null;
+}
 
 /** Content-free inventory. Save pending BEFORE delivery and settle it only
  * after the complete message/child set has current database readback. */
@@ -13,6 +28,7 @@ export function recordGmailAttachments(state, key, attachments, revision, pendin
     }
     return { path: part.mime_part_path, status: part.status };
   });
+  if (!pending && state.gmail_attachment_prefix) delete state.gmail_attachment_prefix[key];
   state.gmail_attachment_messages ||= {};
   state.gmail_attachment_messages[key] = {
     version: GMAIL_ATTACHMENT_POLICY_VERSION, revision, pending, outcomes,
@@ -44,13 +60,24 @@ export async function settleGmailAttachments({ state, key, result, readCurrentPa
   recordGmailAttachments(state, key, result.attachments, result.version, true);
   assertOwned(); save();
   const envelopes = result.attachments.flatMap(part => part.envelope ? splitOversized(part.envelope) : []);
+  let proof = result.attachmentProof;
   if (envelopes.length) {
     const current = await readCurrentParts({ envelopes });
     const confirmed = new Set(current?.parts.map(part => part.source_id) || []);
     const pending = envelopes.filter(envelope => !confirmed.has(envelope.source_id));
     if (pending.length) await deliver(pending);
-    const proof = await readCurrentParts({ envelopes });
-    if (proof?.parts.length !== envelopes.length) throw new Error('Gmail attachment storage is not confirmed');
+    const fresh = await readCurrentParts({ envelopes });
+    if (fresh?.parts.length !== envelopes.length) throw new Error('Gmail attachment storage is not confirmed');
+    proof = proof ? { ...fresh, parts: [...proof.parts, ...fresh.parts] } : fresh;
+  }
+  if (result.attachmentsPending) {
+    state.gmail_attachment_prefix ||= {};
+    state.gmail_attachment_prefix[key] = { policy: policyFingerprint, revision: result.version,
+      proof, outcomes: state.gmail_attachment_messages[key].outcomes };
+    assertOwned(); save();
+    return;
+  }
+  if (proof) {
     // Extend an existing accepted body proof without rewriting its
     // revision or cursor. Recovery then audits children behind older
     // history positions through the same current-database mechanism.
@@ -72,6 +99,14 @@ export async function settleGmailAttachments({ state, key, result, readCurrentPa
       state.gmail_attachment_accepted_parts[key] = { ...proof, revision: result.version,
         policy_fingerprint: policyFingerprint };
     }
+  }
+  // A successful backfill can retire an older names-only receipt only
+  // after confirming every child. It cannot clear missing body evidence.
+  const previous = unreadEntry(state, key);
+  if (!previous || previous.reason === 'attachment') {
+    if (result.unread?.reason === 'attachment') recordUnreadInput(state, key, result.version, result);
+    else if (result.attachments.length && result.attachments.every(part =>
+      ['extracted', 'inline_excluded'].includes(part.status))) resolveUnreadInput(state, key);
   }
   recordGmailAttachments(state, key, result.attachments, result.version, false);
   assertOwned(); save();
@@ -98,7 +133,7 @@ function validateCheckpoint(value) {
  * window or the body policy. Its queue contains provider ids only. A saved
  * child inventory and exact current readback must precede queue advancement. */
 export async function runGmailAttachmentBackfill({ state, sourceName, policyFingerprint, query, since = null,
-  now = Date.now, deadlineAt = Infinity, maxMessages = 10, list, read, deliver, readCurrentParts,
+  now = Date.now, deadlineAt = Infinity, maxMessages = 10, budget = gmailAttachmentBudget(), list, read, deliver, readCurrentParts,
   isOwnerRemoved, save, assertOwned = () => {} }) {
   if (!Number.isInteger(maxMessages) || maxMessages < 1 || maxMessages > 100) throw new TypeError('Invalid attachment backfill bound');
   let checkpoint = state.gmail_attachment_backfill;
@@ -133,12 +168,12 @@ export async function runGmailAttachmentBackfill({ state, sourceName, policyFing
     assertOwned(); save();
   }
   let processed = 0;
-  while (checkpoint.remaining_ids.length && processed < maxMessages && now() < deadlineAt) {
+  while (checkpoint.remaining_ids.length && processed < maxMessages && budget.left > 0 && now() < deadlineAt) {
     assertOwned();
     const id = checkpoint.remaining_ids[0], key = `${sourceName}:${id}`;
     if (await isOwnerRemoved(id)) checkpoint.excluded++;
     else {
-      const result = await read(id);
+      const result = await read(id, budget, await gmailAttachmentPrefix(state, key, { policyFingerprint, readCurrentParts }));
       if (!result) break;
       if (result.skip) {
         if (result.source_deleted || result.policy_skip) checkpoint.excluded++;
@@ -158,6 +193,7 @@ export async function runGmailAttachmentBackfill({ state, sourceName, policyFing
         if (received < checkpoint.lower_ms || received >= checkpoint.upper_ms) checkpoint.excluded++;
         else {
           await settleGmailAttachments({ state, key, result, readCurrentParts, deliver, save, assertOwned, policyFingerprint });
+          if (result.attachmentsPending) break;
         }
       }
     }

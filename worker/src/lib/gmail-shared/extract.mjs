@@ -345,7 +345,7 @@ register(".ics", async (buf, { name } = {}) => {
           : "this calendar has no events in it (it may hold only tasks, free/busy blocks or timezone definitions)",
     };
   }
-  const { renderEvent } = await import("../connectors/google-calendar.mjs");
+  const { renderEvent } = await import("../google-calendar-event.js");
   const label = calendarName || name || "calendar";
   const shown = events.slice(0, MAX_EVENTS);
   const rendered = shown.map(({ event }) => renderEvent(event, { calendar: { id: label, key: label, label } }));

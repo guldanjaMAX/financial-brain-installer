@@ -1,3 +1,4 @@
+import { UNREAD_REASONS } from './unread-inputs.js';
 import { prepare } from './commit-boundary.js';
 
 export const GOOGLE_CONTENT_PENDING = 'GOOGLE_CONTENT_PENDING';
@@ -17,6 +18,19 @@ export function googleContentObligation(source, id, obligation) {
 
 export const googlePendingSql = source =>
   `(SELECT count(*) FROM refresh_history_items WHERE source=${source} AND state='blocked')`;
+
+// An accounted file still needs a coverage note, but has no remaining
+// provider work. Produce the existing content-free unread-input wire shape
+// in the same transaction as the final child, including on quiet checks.
+export const gmailPendingSql = source =>
+  `(SELECT count(*) FROM refresh_history_items WHERE source=${source} AND state='blocked'
+    AND obligation IS NOT 'GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED')`;
+export function gmailUnreadSql(source) {
+  const counts = UNREAD_REASONS.map(reason => reason === 'attachment' ? 'count(*)' : '0');
+  return `(SELECT CASE WHEN count(*)>0 THEN 'unread_inputs_v1:' ||
+    json_object('counts',json_array(${counts.join(',')}),'retrying',0,'review',count(*),'previous',NULL) END
+    FROM refresh_history_items WHERE source=${source} AND state='blocked' AND obligation='GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED')`;
+}
 
 export function googleContentNotice(obligation) {
   if (!obligation) return '';
@@ -72,7 +86,7 @@ export async function attachGoogleContentCounts(env, rows) {
   for(const row of rows) {
     if(row.stale_reason!==GOOGLE_CONTENT_PENDING){result.push(row);continue;}
     let count;
-    try {count=await env.DB.prepare(`SELECT count(*) n FROM refresh_history_items WHERE source=? AND state='blocked'`)
+    try {count=await env.DB.prepare(`SELECT count(*) n FROM refresh_history_items WHERE source=? AND state='blocked' AND obligation IS NOT 'GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED'`)
       .bind(row.name).first();} catch { /* metadata failure cannot discard an otherwise supported answer */ }
     const measured=Number.isSafeInteger(count?.n)&&count.n>=0;
     result.push({...row,content_pending_count:measured?count.n:null,

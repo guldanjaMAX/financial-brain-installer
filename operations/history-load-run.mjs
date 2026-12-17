@@ -7,6 +7,7 @@ import { sameDriveScope } from '../worker/src/lib/drive-source-scope.js';
 import { configuredRefreshClient } from './refresh-ownership.mjs';
 import { parseGmailBinding, gmailDigest, GMAIL_ORIGINS } from '../worker/src/lib/gmail-refresh-protocol.js';
 import { HISTORY_CURSOR_FORMAT, HISTORY_BRIDGE_VERSION, parseHistoryCursor } from '../worker/src/lib/gmail-history-protocol.js';
+import { EMAIL_ATTACHMENT_LIMITS } from '../worker/src/lib/email-attachments.js';
 import { createRefreshBudget } from '../worker/src/lib/refresh-runner.js';
 import {readMessage as readStructuredMessage,readAttachment} from '../worker/src/lib/cloud-gmail-reader.js';
 const incomplete=()=>Object.assign(new Error('History loading is incomplete. Saved progress is retained.'),{code:'HISTORY_LOAD_PENDING'});
@@ -38,7 +39,7 @@ export async function runHistoryLoadSlice({client,source='gmail',read,now=Date.n
     const sourceBudget=budget.source(GMAIL_ORIGINS),binding=parseGmailBinding(state.binding);
     // Verify the exact mailbox on every process restart, even mid-page.
     // An injected reader has the same obligation as the local raw reader.
-    let verified=false,opened=0;
+    let verified=false,opened=0,filesLeft=EMAIL_ATTACHMENT_LIMITS.files;
     // A covered inventory can still have content or index obligations. Keep
     // reading later healthy changes while those older duties remain visible.
     if(parseHistoryCursor(cursor).phase==='ready') {
@@ -52,6 +53,7 @@ export async function runHistoryLoadSlice({client,source='gmail',read,now=Date.n
       budget.check();if(power().onBattery)break;
       const c=parseHistoryCursor(cursor);if(c.phase==='ready')break;
       const operation=c.phase==='anchor'?'profile':c.pending?.attachments?'attachment':c.pending?'message':c.phase==='inventory'?'inventory':'history';
+      if(operation==='attachment' && !c.pending.attachments.part && !context?.retained && !context?.removed && filesLeft--<=0)break;
       const cost=operation==='message'?(read.messageQuotaUnits??60):operation==='attachment'?60:operation==='profile'?1:5;
       if(used+cost>quotaUnits)break;used+=cost;
       if(!verified && operation!=='profile' && read.verifyMailbox) {await read.verifyMailbox(binding,sourceBudget);verified=true;}
@@ -231,7 +233,7 @@ export async function historyLoadMain(args,{readManifest=p=>JSON.parse(readFileS
         const limits={admitMs:105000-elapsed,abortMs:110000-elapsed,totalMs:120000-elapsed};
         current=source==='drive'?await drive.runDriveHistorySlice({client,source,limits,read:(driveReaderFactory??drive.createLocalDriveHistoryReader)({manifest})}):
           await runHistoryLoadSlice({client,source,limits,read:readerFactory()});
-        if(current.phase==='ready' && current.blocked===0 && current.unreconciled===0) {
+        if(current.phase==='ready' && current.blocked===(current.accounted_attachment_skips??0) && current.unreconciled===0) {
           try {await client.promoteHistory(source,{expected:await client.read(source)});current=await client.historyProgress(source);}
           catch {current={...current,pause:'searchability_or_promotion_pending'};}
         }

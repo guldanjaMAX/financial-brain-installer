@@ -21,9 +21,9 @@ export function workbook(name='report.xlsx') {
   return {name,mime:name.endsWith('.xlsm')?'application/vnd.ms-excel.sheet.macroEnabled.12':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     bytes:XLSX.write(wb,{type:'buffer',bookType:name.endsWith('.xlsm')?'xlsm':'xlsx'})};
 }
-export async function read(parts, {id='fixture-message',body,...options}={}) {
+export async function read(parts, {id='fixture-message',body,attachmentBudget,attachmentPrefix,...options}={}) {
   let reads=0;
-  const result=await toEnvelope(async()=>'synthetic',id,{sourceName:'gmail',trustedEligible:true}, {
+  const result=await toEnvelope(async()=>'synthetic',id,{sourceName:'gmail',trustedEligible:true,attachmentBudget,attachmentPrefix}, {
     ...options,fetchImpl:async()=>{reads++;return Response.json({raw:mime(parts,body).toString('base64url'),
       id,historyId:'fixture-revision',threadId:'fixture-thread',labelIds:['INBOX'],internalDate:String(Date.parse(date))});},
   });

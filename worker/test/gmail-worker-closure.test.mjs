@@ -8,7 +8,7 @@ test('generated raw Gmail readers still match shared sources and reviewed archiv
   const result=spawnSync(process.execPath,[fileURLToPath(new URL('../../scripts/build-worker-gmail-attachments.mjs',import.meta.url)),'--check'],{encoding:'utf8',timeout:30000});
   assert.equal(result.status,0,result.stderr);
   const receipt=JSON.parse(result.stdout);
-  assert.equal(receipt.mode,'check');assert.equal(receipt.files,14);
+  assert.equal(receipt.mode,'check');assert.equal(receipt.files,34);
   assert.match(receipt.reviewed_inventory_sha256,/^[a-f0-9]{64}$/);
 });
 test('the uploaded raw Worker graph resolves every module and extracts PDF/workbook/CSV without Node or a browser',()=>{

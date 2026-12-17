@@ -6,7 +6,7 @@
       "path": "worker/src/lib/gmail-shared/extract.mjs",
       "source": "ingest/extract.mjs",
       "source_sha256": "431cba68e8df9b98c2d9df3d1f2923325c4b8003bf534d187386ab621d3d1220",
-      "output_sha256": "eae252f1e71a21110950ef87270dbdb11809ee4e3cf41344776f3aa382b9774c"
+      "output_sha256": "19047ea510594f3b75f24047c781c5b21125f1cfd89cbe3f02afe09bc05cd9c8"
     },
     {
       "path": "worker/src/lib/gmail-shared/quality.mjs",
@@ -37,6 +37,126 @@
       "source": "ingest/envelope-batching.mjs",
       "source_sha256": "9e67dd680d137026ce0545ce4b529f44551a965fb41ab24acbc44a86e5f8bcf6",
       "output_sha256": "c9031bb129e210b591dbf69efd878de46807fd0e3651172ad76a6e6a9349aa00"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/ics.mjs",
+      "source": "ingest/ics.mjs",
+      "source_sha256": "ceb674ef779093eb900b10f77d6a66375004456a328a847ff811eb348906d602",
+      "output_sha256": "f24e1d7866244289547a529759429ffb9321baba4b09d552de8e90c144f42252"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/rtf.mjs",
+      "source": "ingest/rtf.mjs",
+      "source_sha256": "1c2dccc1c9eeb08ed8fb52003b9aa8e58634d741aa12221d2a862428fdfdb35f",
+      "output_sha256": "8cc9c249f6e84c69623a4f7a2722d1a5759937a89d970ff465bf7fbc0973ef09"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/bank-export.mjs",
+      "source": "ingest/bank-export.mjs",
+      "source_sha256": "e1e1e698c71046966a58d3c2027ba2fd21b7209cac756763dd98be22e5b6f2d1",
+      "output_sha256": "aa35a4b66ddaf9ef0a092810c1ece8268f8b8d5c89281c9a56cb6522ffc1af52"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/pptx.mjs",
+      "source": "ingest/pptx.mjs",
+      "source_sha256": "274fe7252cd036f64103aa655f3b3f06d0d5d810e41a520ab397530abc2dcdd4",
+      "output_sha256": "0fad0228af48d57c9139b905568fa1be621d99b5b0d9dca170e3e943a4c67f8d"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/mbox.mjs",
+      "source": "ingest/mbox.mjs",
+      "source_sha256": "b2bfec585ac0e7d55b3493165b7e2cf463b564569db2b95bd99e0cb3968173c7",
+      "output_sha256": "7ab85266ea5833cb28c9f3fe83e0ac6851052eb287c94c9fc1dd5046a12337b3"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/address-parser.js",
+      "source": "node_modules/postal-mime/dist/esm/address-parser.js",
+      "source_sha256": "32e573d2e15723acffb95f7175f7c5aff4cac3f8081effe3d0059a7f203f5669",
+      "output_sha256": "32e573d2e15723acffb95f7175f7c5aff4cac3f8081effe3d0059a7f203f5669"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/base64-decoder.js",
+      "source": "node_modules/postal-mime/dist/esm/base64-decoder.js",
+      "source_sha256": "181b6f18e608145bf08552a64268117a0fe186e4a2fb70e16cf49731eb4f5b4a",
+      "output_sha256": "181b6f18e608145bf08552a64268117a0fe186e4a2fb70e16cf49731eb4f5b4a"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/base64-encoder.js",
+      "source": "node_modules/postal-mime/dist/esm/base64-encoder.js",
+      "source_sha256": "c5a8fef3c1e36e279dabd9252431c627293339223cde4cf1f297e4ae959e7542",
+      "output_sha256": "c5a8fef3c1e36e279dabd9252431c627293339223cde4cf1f297e4ae959e7542"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/boundary-stack.js",
+      "source": "node_modules/postal-mime/dist/esm/boundary-stack.js",
+      "source_sha256": "ee52a8df1717fd1758cde4c43cde5d93e13d5ca62d5901de8274dc21863c5b0d",
+      "output_sha256": "ee52a8df1717fd1758cde4c43cde5d93e13d5ca62d5901de8274dc21863c5b0d"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/chunk-writer.js",
+      "source": "node_modules/postal-mime/dist/esm/chunk-writer.js",
+      "source_sha256": "70f83ab21192161ca5689ec5ee750555080449bc997344b2e2fe6d56e570266a",
+      "output_sha256": "70f83ab21192161ca5689ec5ee750555080449bc997344b2e2fe6d56e570266a"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/decode-strings.js",
+      "source": "node_modules/postal-mime/dist/esm/decode-strings.js",
+      "source_sha256": "d98067d15aace717650abe7f5778b5afa4fd53b599bb1da6a35c1e657fb7d336",
+      "output_sha256": "d98067d15aace717650abe7f5778b5afa4fd53b599bb1da6a35c1e657fb7d336"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/errors.js",
+      "source": "node_modules/postal-mime/dist/esm/errors.js",
+      "source_sha256": "ef5958a35304291f2d8b050c7fff029bd081cff95ace3b020e8274d1f3a54d74",
+      "output_sha256": "ef5958a35304291f2d8b050c7fff029bd081cff95ace3b020e8274d1f3a54d74"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/html-entities.js",
+      "source": "node_modules/postal-mime/dist/esm/html-entities.js",
+      "source_sha256": "3138b25bb37aa61fec498d5a2b9e87b553533be9d7bdd58d641976be85444b98",
+      "output_sha256": "3138b25bb37aa61fec498d5a2b9e87b553533be9d7bdd58d641976be85444b98"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/mime-node.js",
+      "source": "node_modules/postal-mime/dist/esm/mime-node.js",
+      "source_sha256": "2a2e1023295d8b3b484ee6f982b486d59a4f2eb779f30a51ea3872b159faf94f",
+      "output_sha256": "2a2e1023295d8b3b484ee6f982b486d59a4f2eb779f30a51ea3872b159faf94f"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/otp-token.js",
+      "source": "node_modules/postal-mime/dist/esm/otp-token.js",
+      "source_sha256": "98354f99e524d14ba2fe694bad21307595237419ff6950cf9c119f38fc585ccc",
+      "output_sha256": "98354f99e524d14ba2fe694bad21307595237419ff6950cf9c119f38fc585ccc"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/pass-through-decoder.js",
+      "source": "node_modules/postal-mime/dist/esm/pass-through-decoder.js",
+      "source_sha256": "2c36bc1a6525a676857b656d9c6550e8c2d6c7293e9f4c90559d0b91b8a0d369",
+      "output_sha256": "2c36bc1a6525a676857b656d9c6550e8c2d6c7293e9f4c90559d0b91b8a0d369"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/postal-mime.js",
+      "source": "node_modules/postal-mime/dist/esm/postal-mime.js",
+      "source_sha256": "e494dad4ff0b92e1aa18658c8151e0760b708d3683f329176b40db3dd429a262",
+      "output_sha256": "e494dad4ff0b92e1aa18658c8151e0760b708d3683f329176b40db3dd429a262"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/qp-decoder.js",
+      "source": "node_modules/postal-mime/dist/esm/qp-decoder.js",
+      "source_sha256": "aebc33a1c967193c69081ecc0b4287ae359e84dc6ae4c7084ed844e9e12f45ae",
+      "output_sha256": "aebc33a1c967193c69081ecc0b4287ae359e84dc6ae4c7084ed844e9e12f45ae"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/text-format.js",
+      "source": "node_modules/postal-mime/dist/esm/text-format.js",
+      "source_sha256": "ad00d328ce987b12ca9a5ebba6c7491ea354cd269cf208c47644f53aff633463",
+      "output_sha256": "4f07de1bb9b925ef3bfdf93b15610eaa0922936bc8565dc495bb48635075560d"
+    },
+    {
+      "path": "worker/src/vendor/gmail-postal/LICENSE.txt",
+      "source": "node_modules/postal-mime/LICENSE.txt",
+      "source_sha256": "831ad54932cb62a1fe0827ae7218a213875f1ddbd629c6432860928ba1c5234d",
+      "output_sha256": "831ad54932cb62a1fe0827ae7218a213875f1ddbd629c6432860928ba1c5234d"
     },
     {
       "path": "worker/src/vendor/gmail-fflate.mjs",
