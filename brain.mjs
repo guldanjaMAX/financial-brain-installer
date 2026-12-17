@@ -33262,10 +33262,14 @@ export async function resolveInstallerSlugCollision(target, manifest, options = 
       throw installerPause("INSTALLER_SAVED_RESOURCE_COLLISION");
     }
     const before = readFileSync(target, "utf8");
-    const replacement = (await session.askSetup("slug.collision", {initial: manifest.client.slug.slice(0, 40) + "2", reasonCode: "collision"}, pin)).value;
-    if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(replacement)) throw installerPause("INSTALLER_SLUG_INVALID");
-    if (readFileSync(target, "utf8") !== before) throw installerPause("INSTALLER_RECORD_CHANGED");
-    await options.reviewInstallerSlug?.(replacement);
+    let replacement = manifest.client.slug.slice(0, 40) + "2";
+    for (;;) {
+      replacement = (await session.askSetup("slug.collision", {initial:replacement, reasonCode:"collision"}, pin)).value;
+      if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(replacement)) throw installerPause("INSTALLER_SLUG_INVALID");
+      if (readFileSync(target, "utf8") !== before) throw installerPause("INSTALLER_RECORD_CHANGED");
+      if (await options.reviewInstallerSlug?.(replacement) !== "edit") break;
+      if (readFileSync(target, "utf8") !== before) throw installerPause("INSTALLER_RECORD_CHANGED");
+    }
     if (readFileSync(target, "utf8") !== before) throw installerPause("INSTALLER_RECORD_CHANGED");
     const fresh = buildSetupManifest({display: manifest.client.display_name, slug: replacement, accountId: cfg.account_id, authProfile: cfg.auth_profile, googleConnect: manifest.operations?.google_connect});
     manifest.client.slug = fresh.client.slug;
@@ -33431,14 +33435,48 @@ function numberedConnectionEnvironment(environment = process.env) {
   return { ...environment, PATH: [state.bin, environment.PATH || environment.Path || ""].filter(Boolean).join(";") };
 }
 
-async function reconcileNumberedSetupDaily(manifest, current, folder, repair, dailyOptions = {}) {
+// A Finish pick after Skip has its own explicit approval and already holds
+// the lifecycle lease. Preserve the ordinary source holds and native readback.
+export async function reconcileNumberedSetupDaily(manifest, {selectedFolder, forceEnable, assertSameBrain, dailyOptions = {}, cmdDaily: command = cmdDaily}) {
+  const attention = {state:'attention',nextRun:null};
+  if (!selectedFolder || forceEnable !== true || !assertSameBrain) return attention;
+  const lock = dailyOptions.withBrainLifecycleLock ?? withBrainLifecycleLock;
+  return lock({manifestPath:manifest,operation:'setup-daily-refresh'}, async lease => {
+    const check = () => { lease.assertOwned(); assertSameBrain(); };
+    check();
+    const bytes = readFileSync(manifest), current = JSON.parse(bytes);
+    if (current.corpora?.local_folder?.path || current.corpora?.local_folder?.enabled) return attention;
+    const intended = setupFolderManifest(current, selectedFolder);
+    const opts = {...dailyOptions, quiet:true, lifecycleLockHeld:true, allowEmptySources:true, initializeSetupRuntime:true};
+    if (!manifestHasDailyTask(manifest, {dailyRefreshOptions:opts})) {
+      intended.operations ??= {};
+      intended.operations.daily_refresh ??= {};
+      intended.operations.daily_refresh.enabled = true;
+    }
+    check();
+    await writeManifestAtomically(manifest, intended, {expectedOriginalBytes:bytes, setupFolder:selectedFolder,
+      backupTag:'setup-folder-'+randomBytes(8).toString('hex'), dailyRefreshOptions:opts});
+    check();
+    if (!isDeepStrictEqual(JSON.parse(readFileSync(manifest)),intended)) return attention;
+    await command(['on',manifest],opts);
+    check();
+    const {kind,schedule} = await command(['status',manifest],{...opts,localOnly:true});
+    check();
+    return kind==='daily_refresh_status' && schedule?.installed && schedule.enabled && schedule.verified &&
+      schedule.definition_matches_plan && schedule.plan_matches_registered_definition &&
+      schedule.registered_node_usable && schedule.registered_runner_usable && Number.isFinite(Date.parse(schedule.next_run_at))
+      ? {state:'on',nextRun:schedule.next_run_at} : attention;
+  });
+}
+
+async function numberedSetupDaily(manifest, current, folder, repair, dailyOptions = {}, readOnly = false) {
   const attention = { state: 'attention', nextRun: null };
   const platform = dailyOptions.platform ?? process.platform;
   if (!['win32', 'darwin'].includes(platform)) return attention;
   const schedulerOptions = { platform, ...dailyOptions.schedulerOptions };
   const adapter = dailyOptions.schedulerAdapter ?? schedulerOptions.adapter ?? createNativeDailyRefreshAdapter(schedulerOptions);
   const options = { ...dailyOptions, schedulerAdapter: adapter, quiet: true, lifecycleLockHeld: true,
-    initializeSetupRuntime: !dailyOptions.schedulerAdapter && !schedulerOptions.adapter,
+    initializeSetupRuntime: !readOnly && !dailyOptions.schedulerAdapter && !schedulerOptions.adapter,
     resolveAdminKey: dailyOptions.resolveAdminKey ?? (path => resolveAdminKey(path, { ignoreEnvironment: true })) };
   const status = () => cmdScheduleAllConfigured(manifest, 'status', { ...options, localOnly: true });
   const assertSameBrain = () => numberedManifest(manifest, current);
@@ -33446,7 +33484,7 @@ async function reconcileNumberedSetupDaily(manifest, current, folder, repair, da
   try {
     return await lock({ ...options.lifecycleLockOptions, manifestPath: manifest, operation: 'setup-daily-refresh' }, async lease => {
       assertSameBrain();
-      await recoverManifestDailyTransaction(manifest, options);
+      if (!readOnly) await recoverManifestDailyTransaction(manifest, options);
       const original = readFileSync(manifest);
       const before = JSON.parse(original);
       if (folder && !repair) {
@@ -33511,7 +33549,15 @@ function productionNumberedProofs(current, options = {}) {
   const descriptorFor = manifest => mcpRegistrationDescriptor(current.m, manifest, { baseUrl: `https://${current.hostname}` });
   return {
     health,
-    daily: (manifest, folder, repair) => reconcileNumberedSetupDaily(manifest, current, folder, repair, options.dailyOptions),
+    daily: options.daily ?? ((manifest, folder, repair) => numberedSetupDaily(manifest, current, folder, repair, options.dailyOptions)),
+    dailyStatus: options.dailyStatus ?? (manifest => numberedSetupDaily(manifest, current, null, false, options.dailyOptions, true)),
+    inventory: async manifest => cmdSources(manifest, {
+      ...options.inventoryOptions,flags:{json:true},silent:true,
+      fetchImpl:(url,init) => {
+        if (new URL(url).origin !== origin) throw installerPause('INSTALLER_RECORD_CHANGED');
+        return (options.inventoryOptions?.fetchImpl ?? fetch)(url,{...init,redirect:'error'});
+      },
+    }),
     google: options.google ?? (manifest => numberedGoogleReceipt(manifest, current.manifestIdentity)),
     smoke: options.smoke ?? runPublicInstallSmoke,
     ingest: options.ingest ?? ((manifest, folder, limit) => cmdIngest(manifest, {
@@ -33641,7 +33687,7 @@ async function runNumberedGoogleStage(manifest, input, session, binding, options
   }
 }
 
-export async function runNumberedKitSetup({manifest, session, kit, flags}) {
+export async function runNumberedKitSetup({manifest, session, kit, flags}, native = {}) {
   await verifiedInstallerSession(session);
   const binding = {revision: kit.choices.revision, digest: kit.choicesDigest};
   if (installerDigest({schema:2, build:kit.control.build, revision:binding.revision,
@@ -33692,7 +33738,7 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}) {
       if (reply.action !== "approve" || reply.value !== true) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
       unchanged();
     }
-    return await runCliCommandWithCredentialBoundary("setup", () => cmdSetupInteractive(manifest, {
+    return await runCliCommandWithCredentialBoundary("setup", () => (native.setupInteractive ?? cmdSetupInteractive)(manifest, {
       flags, installerSession:session, installerBinding:binding, installerCostRevision:kit.costRevision,
       folderSelection:kit.choices.folderSelection, ocr:kit.choices.ocr,
       authorizeCreation: async account => {
@@ -33720,10 +33766,16 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}) {
         resumeInstallerCreation: prior !== null,
         cmdIngest: async () => { /* The later source review owns this load. */ },
         reviewInstallerSlug: async replacement => {
+          const previous = readFileSync(sidecar, "utf8");
+          if (installerDigest(JSON.parse(previous)) !== installerDigest(state)) throw installerPause("INSTALLER_RECORD_CHANGED");
+          const before = readFileSync(manifest, "utf8");
           const choices = {...state.choices, slug:replacement, revision:state.choices.revision + 1};
           const digest = installerDigest({schema:2, build:state.build, revision:choices.revision, choices, folderIdentity:state.folderIdentity});
           const reply = await session.askSetup("choices.review", {choices, scopeDigest:kit.scopeDigest, costRevision:kit.costRevision},
             {revision:choices.revision, digest});
+          if (readFileSync(sidecar,"utf8") !== previous || readFileSync(manifest,"utf8") !== before)
+            throw installerPause("INSTALLER_RECORD_CHANGED");
+          if (reply.action === "edit" && reply.value === null) return "edit";
           if (reply.action !== "approve" || reply.value !== true) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
           state = {...state, choices, choicesDigest:digest};
           const temporary = sidecar + "." + randomBytes(16).toString("hex");

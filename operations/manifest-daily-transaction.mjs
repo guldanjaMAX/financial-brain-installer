@@ -115,7 +115,22 @@ function isSetupBankChange(before, after, beforeManifest, afterManifest, mode) {
      (source.class === 'held' && source.selection === 'held' && source.owner === 'none'));
 }
 
-function validateSourceScope(before, after, beforeManifest, afterManifest, { setupFolder, setupGoogleScopes, setupBank } = {}) {
+function validateSourceScope(before, after, beforeManifest, afterManifest, { setupFolder, setupGoogleScopes, setupBank, setupMicrosoft } = {}) {
+  if (setupMicrosoft !== undefined) {
+    // Only the single desktop connector may be toggled by this approval.
+    // Rollback after cancelled consent must be the exact inverse change.
+    const [base, connected] = setupMicrosoft === 'connect'
+      ? [beforeManifest, afterManifest] : [afterManifest, beforeManifest];
+    const otherSources = plan => plan.sources.filter(source => source.key !== 'microsoft');
+    const expected = structuredClone(base);
+    expected.corpora ??= {};
+    expected.corpora.microsoft = { ...expected.corpora.microsoft, enabled: true };
+    if (['connect', 'rollback'].includes(setupMicrosoft) && !base.operations?.cloud_microsoft_enabled &&
+        !base.corpora?.microsoft?.enabled && isDeepStrictEqual(expected, connected) &&
+        isDeepStrictEqual(before.identity, after.identity) &&
+        isDeepStrictEqual(otherSources(before), otherSources(after))) return;
+    throw failure('Setup cannot change other daily selections while connecting Microsoft.', 'MANIFEST_DAILY_APPROVAL_REQUIRED');
+  }
   if (setupBank !== undefined) {
     if (isSetupBankChange(before, after, beforeManifest, afterManifest, setupBank)) return;
     throw failure('Setup cannot change the approved daily source scope while saving bank settings.', 'MANIFEST_DAILY_APPROVAL_REQUIRED');
@@ -156,7 +171,7 @@ async function finish(path, intent, deps, options) {
   const before = await buildPlan(previous, path);
   const after = await buildPlan(intended, path);
   validateSourceScope(before, after, previous, intended, {
-    setupFolder: intent.setup_folder, setupGoogleScopes: intent.setup_google_scopes, setupBank: intent.setup_bank,
+    setupFolder: intent.setup_folder, setupGoogleScopes: intent.setup_google_scopes, setupBank: intent.setup_bank, setupMicrosoft: intent.setup_microsoft,
   });
   if (intent.enabled && (!after.enabled || !after.ready)) throw failure('The existing daily imports must remain ready before saving these settings.');
   const desired = buildDailyRefreshDefinition(after, { ...scheduler, includeOwnerLogon: intent.enabled });
@@ -291,6 +306,7 @@ export async function commitManifestDailyTransaction(path, intended, options = {
       previous_bytes: bytes.toString('utf8'), intended: JSON.parse(JSON.stringify(intended)), previous_definition: state.definition,
       ...(options.setupFolder === undefined ? {} : { setup_folder: options.setupFolder }),
       ...(options.setupGoogleScopes === undefined ? {} : { setup_google_scopes: options.setupGoogleScopes }),
+      ...(options.setupMicrosoft === undefined ? {} : { setup_microsoft: options.setupMicrosoft }),
       ...(options.setupBank === undefined ? {} : { setup_bank: options.setupBank }),
       intended_definition: buildDailyRefreshDefinition(after, { ...scheduler, includeOwnerLogon: state.enabled === true }), enabled: state.enabled === true };
     // Write ahead: a process loss after settings rename must never lose intent.

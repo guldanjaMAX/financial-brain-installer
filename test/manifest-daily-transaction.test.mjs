@@ -32,6 +32,7 @@ async function fixture(t, platform = 'darwin', extra = {}) {
     planLoadFn: async () => {
       calls.plans++;
       const entries = [{ key: 'gmail', status: 'ready' }];
+      if (m.corpora.microsoft?.enabled) entries.push({ key: 'microsoft', status: 'ready' });
       if (m.corpora.bank_feed?.provider === 'plaid' && m.corpora.bank_feed.enabled) {
         entries.push({ key: 'bank_feed', status: 'ready', daily_class: 'server-managed', daily_owner: 'worker-cron' });
       }
@@ -118,6 +119,26 @@ test('a supported label writer keeps the registered native invocation runnable',
   assert.equal(f.calls.sources, 1, 'the real runner executed the nonempty Gmail plan');
   assert.equal(f.calls.receipts.filter(r => r.source === 'gmail').length, 1, 'the source run wrote its receipt');
   assert.equal(f.calls.receipts.at(-1).status, 'complete');
+});
+
+test('win32: Microsoft consent can rebind only this source and cancellation restores the task', async t => {
+  const f = await fixture(t, 'win32');
+  const enabled = structuredClone(f.manifest);
+  enabled.corpora.microsoft = { enabled: true };
+  for (const edit of [m => {m.corpora.gmail.enabled = false;}, m => {m.corpora.microsoft.source = 'other';}]) {
+    const refused = structuredClone(enabled);
+    edit(refused);
+    await assert.rejects(() => writeManifestAtomically(f.path, refused, { ...f.options, setupMicrosoft:'connect' }),
+      {code:'MANIFEST_DAILY_APPROVAL_REQUIRED'});
+  }
+  for (const [mode, value] of [['connect',enabled], ['rollback',f.manifest]]) {
+    const written = await writeManifestAtomically(f.path, value, {
+      ...f.options, expectedOriginalBytes: readFileSync(f.path), setupMicrosoft:mode,
+    });
+    assert.equal(written.daily.verified,true);
+    assert.deepEqual(JSON.parse(readFileSync(f.path)),value);
+    assert.equal(statusDailyRefreshSchedule(await f.currentPlan(), f.schedulerOptions).verified,true);
+  }
 });
 
 test('win32: Setup bank save and rollback rebind the approved daily task', async t => {

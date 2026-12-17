@@ -149,7 +149,8 @@ function connectionContext(v) {
     Array.isArray(v.summary) && v.summary.length <= 25 && v.summary.every(s =>
       exact(s,['changeKind','targetLabel']) && ['add','update','replace','remove','unchanged'].includes(s.changeKind) && label(s.targetLabel));
 }
-function replyAllowed(key, context, action, value) {
+function replyAllowed(key, context, action, value, revised = false) {
+  if (key === 'choices.review' && action === 'edit') return revised && value === null;
   if (action === 'pause') return value === null;
   if (['setup.name','setup.slug','slug.collision','setup.ocr'].includes(key)) {
     if (action !== 'submit') return false;
@@ -206,7 +207,7 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
   if(!id(run) || !digest(catalog) || typeof build!=='string' || !/^[\x20-\x7e]{1,80}$/.test(build) ||
     !(typeof pipe==='string' ? /^\\\\\.\\pipe\\[A-Za-z0-9._-]{1,120}$/.test(pipe) : object(pipe) && typeof pipe.connect==='function')) stop('INSTALLER_SESSION_INVALID');
   let stream, lease, nextSeq, pending=false, failed=null, readyPromise, waiter=null, bytes=Buffer.alloc(0), expected=0;
-  let handshakeTimer, frameTimer;
+  let handshakeTimer, frameTimer, collision;
   function fail(code) {
     failed??=installerPause(code);clearTimeout(handshakeTimer);clearTimeout(frameTimer);bytes=Buffer.alloc(0);expected=0;
     const current=waiter;waiter=null;current?.reject(failed);stream?.destroy();
@@ -265,13 +266,17 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
     // Snapshot before asynchronous IO. Caller mutation cannot broaden an approval.
     const snapshot=JSON.parse(JSON.stringify(context));pending=true;
     const request=randomBytes(16).toString('hex'),seq=nextSeq;
+    const revised = key === 'choices.review' && collision?.seq === seq - 1 &&
+      snapshot.choices.slug === collision.slug && snapshot.choices.revision === pin.revision &&
+      pin.revision === collision.revision + 1;
+    collision = null;
     try {
       const response=receive();send({v:2,type:'prompt',run,lease,seq,request,key,revision:pin.revision,binding:pin.digest,context:snapshot});
       if (presentation) sendPresentation(presentation);
       const frame=await response;
       if(!exact(frame,['v','type','run','lease','seq','request','key','revision','binding','action','value']) ||
         frame.v!==2 || frame.type!=='reply' || frame.run!==run || frame.lease!==lease || frame.seq!==seq || frame.request!==request ||
-        frame.key!==key || frame.revision!==pin.revision || frame.binding!==pin.digest || !replyAllowed(key,snapshot,frame.action,frame.value))stop('INSTALLER_REPLY_INVALID');
+        frame.key!==key || frame.revision!==pin.revision || frame.binding!==pin.digest || !replyAllowed(key,snapshot,frame.action,frame.value,revised))stop('INSTALLER_REPLY_INVALID');
       const outcome=['pause','needs-help'].includes(frame.action)?'paused':['decline','free'].includes(frame.action)?'declined':'accepted';
       if (outcome === 'paused' && pipe.native) {
         send({v:2,type:'consumed',run,lease,seq,request,outcome});
@@ -281,6 +286,7 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
       if(outcome!=='accepted' && !(outcome==='declined' && ['source.review','connection.preview'].includes(key))) {
         fail(outcome==='paused'?'INSTALLER_PAUSED':'INSTALLER_DECLINED');throw failed;
       }
+      if (key === 'slug.collision') collision = {seq,slug:frame.value,revision:pin.revision};
       return Object.freeze({action:frame.action,value:frame.value});
     } catch(error) {fail(installerErrorCode(error,'INSTALLER_REPLY_INVALID'));throw failed;}
     finally {pending=false;}
@@ -390,7 +396,7 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
     send({v:2,type:'status',run,lease,...status});
   }
   function sendPresentation(payload) {
-    if (!pipe.native || !lease || !['answer-preview','sources','finish-ready','installation-finish','creation-restored',
+    if (!pipe.native || !lease || !['answer-preview','sources','source-receipts','finish-ready','installation-finish','creation-restored',
       'setup-update-proof'].includes(payload?.type)) stop('INSTALLER_STATUS_INVALID');
     send({v:2,type:'journey-presentation',run,lease,payload});
   }

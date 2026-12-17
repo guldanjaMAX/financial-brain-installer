@@ -195,6 +195,43 @@ async function readFirstFiles({ manifest, identity, input, session, ingest, asse
   return { state: 'loading', proof, loaded: true, approved: true };
 }
 
+// Only registered, complete runs earn a check. The Microsoft connector has
+// one registry entry for the entire account, not one receipt per Graph endpoint.
+function completed(inventory, name, kind) {
+  if (inventory?.contract_version !== 3 || inventory.kind !== 'source_inventory' ||
+      inventory.complete !== true || inventory.truncated !== false || !Array.isArray(inventory.sources) ||
+      inventory.sources.length !== inventory.total) return false;
+  const matches = inventory.sources.filter(row => row?.source_id === name);
+  const row = matches[0], receipt = row?.receipt, latest = receipt?.latest_run;
+  return matches.length === 1 && row.registered === true && row.name === name && row.kind === kind &&
+    receipt?.status === 'ready' && latest?.outcome === 'completed' && latest.walk_complete === true &&
+    !latest.docs_failed && !latest.docs_refused && typeof latest.finished_at === 'string' &&
+    Number.isFinite(Date.parse(latest.finished_at)) && receipt.last_successful_run_at === latest.finished_at;
+}
+
+async function publishLoads({manifest, session, finish, scopes, inventory, assertSameBrain}) {
+  if (!inventory) return;
+  const current = assertSameBrain().m;
+  const google = finish.google === 'verified';
+  const selected = google ? scopes : ['microsoft'];
+  const rows = [];
+  for (const sourceId of selected) {
+    const key = sourceId === 'drive' ? 'google_drive' : sourceId;
+    if (current.corpora?.[key]?.enabled !== true ||
+        current.operations?.daily_refresh?.sources?.[key]?.state === 'held') continue;
+    rows.push(sourceId);
+  }
+  if (!rows.length) return;
+  let proof;
+  try { proof = await inventory(manifest); } catch { /* Missing evidence stays pending. */ }
+  const after = assertSameBrain().m;
+  if (installerDigest(current.corpora) !== installerDigest(after.corpora) ||
+      installerDigest(current.operations ?? {}) !== installerDigest(after.operations ?? {})) return;
+  session.sendPresentation({type:'source-receipts',run:session.run,operation:finish.operation,
+    provider:google?'google':'microsoft',rows:rows.map(sourceId=>({sourceId,
+      loaded:completed(proof,sourceId==='microsoft' ? current.corpora.microsoft.source || sourceId : sourceId,sourceId)}))});
+}
+
 export async function runProductionInstallerJourney(options) {
   return withSetupTimings(dirname(options.manifest), () => runProductionInstallerJourneyTimed(options));
 }
@@ -213,7 +250,7 @@ function presentSetupUpdate({ setupUpdate, brain, dailyState, connectionState, s
 }
 
 async function runProductionInstallerJourneyTimed({ manifest, identity, hostname, input, session, health, connection, google,
-  ingest, drain, answer, daily, assertSameBrain, setupUpdate, retrySleep = wait }) {
+  ingest, drain, answer, daily, inventory, assertSameBrain, setupUpdate, retrySleep = wait }) {
   const { manifestIdentity } = identity;
   const unavailable = { status: 'pending', manifestIdentity, reason: 'brain-unreachable' };
   let brain = await setupTimingStep('readiness', 1, () => health(manifest));
@@ -249,8 +286,11 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
   if (connected?.reason === 'brain-unreachable') return unavailable;
   const connectionState = connected?.configured === true && connected.ready === true ? 'verified' : 'loading';
   const claudeAction = connected?.reason === 'claude-sign-in-pending' ? 'sign-in' : 'connect';
-  const googleState = (await google(manifest))?.status === 'verified' ? 'verified' : 'pending';
-  const dailyState = await daily(manifest, folder.approved ? input.selectedFolder : null, input.repairDaily === true);
+  const access = await google(manifest);
+  const googleState = access?.status === 'verified' ? 'verified' : 'pending';
+  const scopes = ['gmail','calendar','drive'].filter(key=>googleState==='verified' &&
+    (access.scopes ?? 'gmail,calendar,drive').split(',').includes(key));
+  const dailyState = daily ? await daily(manifest, folder.approved ? input.selectedFolder : null, input.repairDaily === true) : {state:'absent'};
   const answerReceipt = connectionState === 'verified' && note &&
     (note.proof.vector_remaining === 0 || brain.projectionReady === true)
     ? await checkAnswer({ manifest, identity, input, session, note, answer, assertSameBrain }) : null;
@@ -260,7 +300,7 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
     files, connection: connectionState, answerReceipt,
     ...(input.showPendingLinks === true ? { google: googleState,
       ...(connectionState === 'loading' ? { claudeAction } : {}) } : {}) };
-  const checking = needsFinishCheck(finish);
+  const checking = needsFinishCheck(finish) || Boolean(inventory && input.showPendingLinks);
   if (setupUpdate) {
     const latest = await health(manifest);
     assertSameBrain();
@@ -271,16 +311,17 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
     fileCount: files === 'indexed' ? folder.proof.accepted : null,
     ...(!note ? { noteUnconfirmed: true } : {}),
     ...(dailyState.state !== 'absent' ? { daily: dailyState } : {}) });
+  await publishLoads({manifest,session,finish,scopes,inventory,assertSameBrain});
   return { ...finishResult({ ...finish, google: googleState }, manifestIdentity, remainingFiles),
     daily: dailyState,
-    ...(checking ? { finishCheck: { ...finish, fileScope: folder.proof?.scopeDigest ?? null,
+    ...(checking ? { finishCheck: { ...finish, scopes, fileScope: folder.proof?.scopeDigest ?? null,
       ...(indexStopped && !brain.projectionReady ? { retryIndex: true } : {}) } } : {}) };
 }
 
 // The kit starts its already-approved remaining-files worker before entering this
 // separate lease. Only a stopped drain with a bound source receipt can be retried.
 export async function checkProductionInstallerFinish({ manifest, identity, hostname, input, session, health, answer, drain,
-  daily, assertSameBrain, setupUpdate, connection, clock = () => performance.now(), sleep = wait,
+  daily, dailyStatus, inventory, assertSameBrain, setupUpdate, connection, clock = () => performance.now(), sleep = wait,
   cancelled }) {
   const firstAnswerDeadline = clock() + 600_000;
   const backgroundDeadline = firstAnswerDeadline + 1_200_000;
@@ -293,11 +334,13 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
       !(saved.fileScope === null || digest(saved.fileScope)) ||
       (saved.google !== undefined && !['verified', 'pending'].includes(saved.google)) ||
       (saved.claudeAction !== undefined && (saved.connection !== 'loading' || !['sign-in', 'connect'].includes(saved.claudeAction))) ||
+      (saved.scopes !== undefined && (!Array.isArray(saved.scopes) || saved.scopes.length > 3 ||
+        new Set(saved.scopes).size !== saved.scopes.length || saved.scopes.some(key=>!['gmail','drive','calendar'].includes(key)))) ||
       (saved.retryIndex !== undefined && saved.retryIndex !== true) ||
-      Object.keys(saved).some(key => !['operation','files','connection','answerReceipt','fileScope','google','claudeAction','retryIndex'].includes(key))) {
+      Object.keys(saved).some(key => !['scopes','operation','files','connection','answerReceipt','fileScope','google','claudeAction','retryIndex'].includes(key))) {
     throw new Error('INSTALLER_FINISH_INVALID');
   }
-  const { fileScope, retryIndex, ...finish } = saved;
+  const { fileScope, retryIndex, scopes = [], ...finish } = saved;
   let retriesLeft = retryIndex ? loadingRetries : 0;
   // Explicitly opt in for one diagnostic run. Never authorize Finish from these
   // payload-free, best-effort breadcrumbs or expose the cancellation operation.
@@ -335,21 +378,26 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
   let fileCount = finish.files === 'indexed' && knownFiles?.proof.accepted > 0 ? knownFiles.proof.accepted : null;
   let remainingFiles = knownFiles?.proof.remaining > 0;
   let note = readReceipt(manifest, identity, 'NOTE', noteValid);
-  const dailyState = await daily(manifest, null, false);
+  // Older direct callers supply one initial observation callback. Production
+  // supplies a separate read-only status function for every poll.
+  let dailyState = !dailyStatus && daily ? await daily(manifest, null, false) : {state:'absent'};
   if (setupUpdate) {
+    if (dailyStatus) dailyState = await dailyStatus(manifest);
     const connected = await connection(manifest);
     const brain = await health(manifest);
     assertSameBrain();
     presentSetupUpdate({ setupUpdate, brain, dailyState, connectionState: connected?.ready === true &&
       connected.configured === true ? 'verified' : 'loading', session, hostname, manifest, identity });
   }
-  const publish = checks => {
+  const publish = async checks => {
+    if (!setupUpdate && dailyStatus) dailyState = await dailyStatus(manifest);
     assertSameBrain();
     setupUpdate?.assertRuntime();
     observe({ checks, phase: 'waiting' });
     session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish, checks, fileCount,
       ...(!note && !finish.answerReceipt ? { noteUnconfirmed: true } : {}),
       ...(dailyState.state !== 'absent' ? { daily: dailyState } : {}) });
+    await publishLoads({manifest,session,finish,scopes,inventory,assertSameBrain});
   };
   let pendingNote = null;
   let checks = 'checking';
@@ -364,7 +412,7 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
       checks = 'background';
       deadline = backgroundDeadline;
       retriesLeft = 0;
-      publish(checks);
+      await publish(checks);
     }
     const next = Math.min(clock() + 10_000, deadline);
     while (clock() < next && !stopped()) await sleep(Math.min(250, next - clock()));
@@ -416,13 +464,13 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
       if (!bankEntryOpen() && clock() < deadline) pendingNote = null;
     }
     if (stopped()) break;
-    if (!needsFinishCheck(finish)) {
-      publish(finish.answerReceipt ? 'done' : 'waiting');
+    if (!needsFinishCheck(finish) && (!inventory || checks === 'background')) {
+      await publish(finish.answerReceipt ? 'done' : 'waiting');
       return finishResult(finish, identity.manifestIdentity, remainingFiles);
     }
     if (checks === 'background' && (!pendingNote || finish.answerReceipt)) break;
-    publish(checks);
+    await publish(checks);
   }
-  publish('timeout');
+  await publish(finish.answerReceipt && !needsFinishCheck(finish) ? 'done' : 'timeout');
   return finishResult(finish, identity.manifestIdentity, remainingFiles);
 }
