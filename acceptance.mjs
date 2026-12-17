@@ -243,7 +243,9 @@ function normalizeDocumentCoverage(payload) {
 
 function wholeSourceSpan(source,span) {
   // Exact substrings may still truncate a monetary token, sign or multiplier.
-  const tokens=[...source.matchAll(/(?:[$€£]\s*|[A-Z]{3}\s*)?[+−-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand\b|million\b|billion\b|[kmb]\b|e[+-]?\d+|USD\b|EUR\b|GBP\b|dollars?\b|euros?\b|pounds?\b))?/gi)];
+  // A currency prefix starts a token. The end of "item" in "item 1"
+  // does not bind the preceding word to a number outside a bounded quote.
+  const tokens=[...source.matchAll(/(?:[$€£]\s*|\b[A-Z]{3}\s*)?[+−-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand\b|million\b|billion\b|[kmb]\b|e[+-]?\d+|USD\b|EUR\b|GBP\b|dollars?\b|euros?\b|pounds?\b))?/gi)];
   for(let at=source.indexOf(span);at>=0;at=source.indexOf(span,at+1)) {
     const end=at+span.length;
     if(tokens.every(token=>token.index+token[0].length<=at||token.index>=end||

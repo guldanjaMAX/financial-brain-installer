@@ -162,3 +162,15 @@ test('LEADWALL: moved readings reject truncated money, invalid citations and imp
       'The cited statements are record evidence; present status and completeness remain unverified.')};
   assert.ok(answerResponseContractDiagnostic(forged),'an attributed moved reading can never be presented at High');
 });
+
+test('a bounded quote can end after a word but cannot split a currency code from its amount', () => {
+  for (const [prefix, allowed] of [['Archive item', true], ['Amount USD', false], ['Amount eur', false]]) {
+    const source = prefix + ' 123.45';
+    const payload = payloadFor([row(1, source), row(2, 'Other record.')]);
+    assert.match(payload.answer, /\nWhat it read:\n/);
+    assert.equal(answerResponseContractDiagnostic(payload), null);
+    const answer = payload.answer.replace(JSON.stringify(source), JSON.stringify(prefix));
+    assert.notEqual(answer, payload.answer, 'the quoted span was shortened');
+    assert.equal(answerResponseContractDiagnostic({ ...payload, answer }) === null, allowed, prefix);
+  }
+});
