@@ -915,8 +915,10 @@ for (const scenario of [
     const config = join(home, ".claude.json");
     const locator = join(home, "brain.manifest.json");
     const baseUrl = "https://fixture.invalid";
-    const serverPath = "C:\\fixture\\components\\brain-mcp.mjs";
-    const nodePath = "C:\\fixture\\node.exe";
+    // Registration ownership uses host path semantics. Only the launcher
+    // resolver below uses the simulated platform and its search path.
+    const serverPath = join(home, "components", "brain-mcp.mjs");
+    const nodePath = join(home, "Brain Runtime", "node.exe");
     const desired = mcpRegistrationDescriptor(manifest, locator, { baseUrl, serverPath, nodePath });
     const { BRAIN_AGENT_PROFILE, ...oldEnv } = desired.env;
     const prior = { ...desired, env: scenario.legacy ? { ...oldEnv, BRAIN_KEY: "synthetic-placeholder" } : oldEnv };
