@@ -211,6 +211,18 @@ globalThis.fetch = async (input, options = {}) => {
     });
   }
   if (url.hostname === "gmail.googleapis.com" && url.pathname === "/gmail/v1/users/me/messages") {
+    const attachmentQuery=String(url.searchParams.get('q')||'').match(/^(.*?) has:attachment after:(\d+) before:(\d+)$/);
+    if(attachmentQuery) {
+      const [,query,after,before]=attachmentQuery;
+      const base=new URL(url);base.searchParams.set('q',query);
+      const since=mode==='since-safe-sweep'?'2022-03-01':mode==='since-removal-review'?'2022-04-01':mode==='since-incremental'?'2022-03-01':null;
+      requireDefaultFilteredQuery(base,since);
+      const lower=Number(after),upper=Number(before);
+      if(!Number.isSafeInteger(lower)||!Number.isSafeInteger(upper)||upper<=lower||upper-lower>90*86400+2||
+        since&&lower<Math.floor(Date.parse(since+'T00:00:00Z')/1000)-1)throw new Error('invalid bounded attachment query');
+      const evidence=readEvidence();evidence.attachment_backfill_queries=(evidence.attachment_backfill_queries||0)+1;saveEvidence(evidence);
+      return json({messages:[],resultSizeEstimate:0});
+    }
     if (mode === "resume-precondition-failure") {
       return json({
         messages: [

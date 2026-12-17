@@ -9,9 +9,11 @@ const validDatabase = value => /^[a-f0-9]{32}$/.test(value?.instance) && /^[a-f0
  * source can claim coverage, including entries behind a saved page/window.
  * The bounded continuation is useful only at the exact current database cut.
  * An ordinary write may restart it conservatively, just as a restore does.
+ * Separate attachment-only receipts supply their own observed revision without
+ * creating a body done marker; all existing callers keep the body revision.
  */
 export async function revalidateIngestProgress({ state, source, proofs, checkpointKey, policyFingerprint,
-  read, invalidate, save, maxEntries = 97, expired = () => false, batchGmail = false, onProgress }) {
+  read, invalidate, save, maxEntries = 97, expired = () => false, batchGmail = false, onProgress, revisionOf = key => state.done?.[key] }) {
   const keys = Object.keys(proofs || {}).filter(key => key.startsWith(`${source}:`)).sort();
   if (!keys.length) {
     if (state[checkpointKey]) { delete state[checkpointKey]; save(); }
@@ -19,11 +21,11 @@ export async function revalidateIngestProgress({ state, source, proofs, checkpoi
   }
   const fingerprint = () => createHash('sha256').update(JSON.stringify([policyFingerprint,keys.filter(key => proofs[key]).map(key => {
     const {revision,policy_fingerprint,geometry,parts} = proofs[key];
-    return [key,state.done?.[key],revision,policy_fingerprint,geometry,parts];
+    return [key,revisionOf(key),revision,policy_fingerprint,geometry,parts];
   })])).digest('hex');
   if (expired()) return false;
   if (batchGmail) return revalidateGmailProgress({ state, proofs, checkpointKey, keys,
-    policyFingerprint, read, invalidate, save, maxEntries, expired, onProgress });
+    policyFingerprint, read, invalidate, save, maxEntries, expired, onProgress, revisionOf });
   // This bounded exact-identity read also observes the marker when its part is
   // absent. Never infer a database cut from the saved marker or family presence.
   const sample = proofs[keys[0]];
@@ -50,7 +52,7 @@ export async function revalidateIngestProgress({ state, source, proofs, checkpoi
     if (check.after !== null && key <= check.after) continue;
     if (count++ >= maxEntries || expired()) return finish(false);
     const saved = proofs[key];
-    const reusable = Array.isArray(saved?.parts) && saved.parts.length > 0 && saved.revision === state.done?.[key] &&
+    const reusable = Array.isArray(saved?.parts) && saved.parts.length > 0 && saved.revision === revisionOf(key) &&
       saved.policy_fingerprint === policyFingerprint;
     const proof = reusable ? await read({proof:saved}) : null;
     if (reusable && !proof) return finish(false);
@@ -81,15 +83,15 @@ function canResumeGmailCheck(check, observed, policyFingerprint) {
 }
 
 async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
-  policyFingerprint, read, invalidate, save, maxEntries, expired, onProgress }) {
+  policyFingerprint, read, invalidate, save, maxEntries, expired, onProgress, revisionOf }) {
   let check = state[checkpointKey];
   const signature = key => {
     const { revision, policy_fingerprint, geometry, parts } = proofs[key];
-    return createHash("sha256").update(JSON.stringify([state.done?.[key], revision, policy_fingerprint, geometry, parts])).digest("hex");
+    return createHash("sha256").update(JSON.stringify([revisionOf(key), revision, policy_fingerprint, geometry, parts])).digest("hex");
   };
   const reusable = key => {
     const saved = proofs[key];
-    return saved.parts?.length && saved.revision === state.done?.[key] && saved.policy_fingerprint === policyFingerprint;
+    return saved.parts?.length && saved.revision === revisionOf(key) && saved.policy_fingerprint === policyFingerprint;
   };
   const digests = new Map(keys.map(key => [key, signature(key)]));
   const pendingAtSavedCut = keys.filter(key => check?.verified?.[key] !== digests.get(key));

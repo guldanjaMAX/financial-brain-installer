@@ -3,13 +3,15 @@
 //
 // A removal the owner approved is remembered by the item's OWN base id
 // (gmail:<messageId>, drive:<fileId>: the document uid with any "#part..."
-// suffix removed) so a full re-read of Gmail or Drive cannot bring it back.
+// suffix removed, or the verified provider message for MIME children) so a
+// full re-read of Gmail or Drive cannot bring it back.
 // Never by a shared file family: one export file can hold many independent
 // documents, and removing one must not block its kept siblings. Only Gmail and
 // Drive items are remembered; that is the whole scope of "Clean my Brain".
 // Only `brain clean` writes the ledger. Removals that ingest plans for itself
 // (a source deleted, a policy change) never do, so an item the owner restores in
 // Gmail or Drive can still come back through an ordinary ingest.
+import { emailAttachmentParent } from './email-attachment-identity.js';
 import { isCanonicalStoredFamilyUid } from "./stored-family-identity.js";
 import { outboxDepth } from "./store-d1.js";
 
@@ -29,9 +31,10 @@ export class OwnerRemovalError extends Error {
 /** Sources "Clean my Brain" works on. Anything else is refused, never remembered. */
 export const OWNER_REMOVAL_SOURCES = Object.freeze(["gmail", "drive"]);
 
-/** The base id of one stored or incoming document: its uid without "#part..." parts. */
+/** Provider item identity; Gmail MIME children and text parts share their message. */
 export const ownerRemovalBaseUid = (uid) => {
-  const text = String(uid);
+  const raw = String(uid);
+  const text = raw.startsWith('gmail:') ? emailAttachmentParent(raw) || raw : raw;
   const at = text.indexOf("#part");
   return at < 0 ? text : text.slice(0, at);
 };

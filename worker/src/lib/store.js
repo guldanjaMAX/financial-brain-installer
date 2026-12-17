@@ -151,14 +151,24 @@ export function estimateD1IngestStatements(env, envelopes) {
  * about. Cheap, and it is the difference between a retrievable chunk and a
  * floating sentence.
  */
-export function chunkText(text, { size = CHUNK_SIZE, overlap = CHUNK_OVERLAP, header = "" } = {}) {
+export function chunkText(text, { size = CHUNK_SIZE, overlap = CHUNK_OVERLAP, header = "", locations = null } = {}) {
   const body = String(text || "");
   if (!body.trim()) return [];
+  // Only the reviewed attachment projection enters chunk text. Arbitrary
+  // metadata stays private. Offsets are relative to this physical part and
+  // labels come from the shared sheet/PDF parser, never a heading regex.
+  const located = Array.isArray(locations) && locations.length <= 1000 && locations.every(location =>
+    Number.isSafeInteger(location?.start) && Number.isSafeInteger(location?.end) &&
+    location.start >= 0 && location.end > location.start && location.end <= body.length &&
+    typeof location.label === 'string' && location.label.length <= 128 && !/[\x00-\x1f\x7f]/.test(location.label))
+    ? locations : [];
   const out = [];
   const step = Math.max(1, size - overlap);
   for (let start = 0; start < body.length; start += step) {
     const piece = body.slice(start, start + size).trim();
-    if (piece) out.push(header ? `${header}\n\n${piece}` : piece);
+    const context = [...new Set(located.filter(location => location.start < start + size && location.end > start)
+      .map(location => `[${location.label}]`))].join(' ');
+    if (piece) out.push([header, context, piece].filter(Boolean).join('\n\n'));
     if (start + size >= body.length) break;
   }
   return out;
@@ -921,7 +931,10 @@ const d1Backend = {
     const now = atomicRefresh?.observedAt ?? Date.now();
     const persisted = d1PersistedState(prior, input);
     const retained = retainedIngestRequested(input, prior);
-    const pieces = chunkText(content, { header: persisted.title ? `[${persisted.title}]` : "", ...geometry });
+    const pieces = chunkText(content, { header: persisted.title ? `[${persisted.title}]` : "", ...geometry,
+      ...(persisted.writeMeta?.extracted_as === 'gmail_attachment'
+        ? { locations: persisted.writeMeta.attachment?.locations } : {}),
+    });
     if (retained) {
       persisted.writeMeta = { ...persisted.writeMeta, brain_retained_ingest: 1, brain_active_chunk_count: pieces.length };
     }

@@ -16,6 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, basename, resolve } from "node:path";
 import { CleanError, CLEAN_CODES, formatCleanError } from "./clean-brain-codes.mjs";
+import { emailAttachmentParent } from '../worker/src/lib/email-attachment-identity.js';
 
 export const CLEAN_BATCH_SIZE = 50;
 export const CLEAN_STAGE_CAP = 0.2;
@@ -24,7 +25,7 @@ const ID_SHAPE = /^(?:gmail|drive):[^\s\u0000-\u001f\u007f-\u009f#]+$/u;
 export const CLEAN_MISSING_CAP = 0.2;
 const MISSING_CHECK_MIN = 50;
 
-const partRoot = (uid) => String(uid).split("#part")[0];
+const partRoot = (uid) => emailAttachmentParent(String(uid)) || String(uid).split("#part")[0];
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const groups = (items, size) => {
   const out = [];

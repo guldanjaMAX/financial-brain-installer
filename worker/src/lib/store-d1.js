@@ -1,4 +1,5 @@
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
+import { emailAttachmentPart } from './email-attachment-identity.js';
 import { maskedDropboxScope, dropboxCursorCustody } from "./dropbox-configuration.js";
 import { ownerSourceStatus } from "./owner-source-status.js";
 import { sourceHealthProjection } from './health-causes.js';
@@ -8725,18 +8726,37 @@ export async function forget(env, {
           WHERE id=1 AND instance=?1 AND generation=?2 AND nonce=?3
        ) THEN 1 ELSE json('ingest removal inventory changed') END AS verified`,
     ).bind(removalMarker.instance, removalMarker.generation, removalMarker.nonce)] : [];
-    // The record is keyed by each document's OWN base id (its uid without any
-    // "#part" suffix), computed here from the row itself: never from the family
-    // index (not yet filled on an older Brain) and never from a file family that
-    // kept siblings share. Only Gmail and Drive items are ever remembered.
+    // Derive removal memory from the row inside the delete transaction. MIME
+    // children belong to one provider message even when a historical backfill
+    // never stored its body. Verify their stored identity/provenance before
+    // recording that parent; never use an arbitrary declared export family.
+    const ownBase = `CASE WHEN instr(documents.doc_uid, '#part') > 0
+      THEN substr(documents.doc_uid, 1, instr(documents.doc_uid, '#part') - 1)
+      ELSE documents.doc_uid END`;
+    const meta = path => `json_extract(documents.meta, '$.${path}')`;
+    const parent = meta('attachment.parent_message_id'), path = meta('attachment.mime_part_path');
+    const family = meta('family_of'), mimeId = `(${family} || '#mime' || ${path})`;
+    const mimeBase = `CASE WHEN documents.source='gmail' AND json_valid(documents.meta) THEN
+      CASE WHEN ${meta('extracted_as')}='gmail_attachment'
+        AND json_type(documents.meta, '$.attachment.parent_message_id')='text'
+        AND length(${parent})>0 AND instr(${parent}, '#')=0
+        AND ${family}='gmail:' || ${parent}
+        AND json_type(documents.meta, '$.attachment.mime_part_path')='text'
+        AND (${path}='1' OR (substr(${path},1,2)='1.' AND substr(${path},-1)<>'.'
+          AND ${path} NOT GLOB '*[^0-9.]*' AND ${path} NOT GLOB '*..*' AND ${path} NOT GLOB '*.0*'))
+        AND (documents.doc_uid=${mimeId} OR (
+          json_type(documents.meta, '$.part')='integer' AND json_type(documents.meta, '$.part_count')='integer'
+          AND ${meta('part')} BETWEEN 1 AND ${meta('part_count')}
+          AND ${meta('part_count')}<=9007199254740991
+          AND ${meta('part_of')}=${parent} || '#mime' || ${path}
+          AND documents.doc_uid=${mimeId} || '#part' || ${meta('part')} || 'of' || ${meta('part_count')}))
+        THEN ${family} ELSE ${ownBase} END ELSE ${ownBase} END`;
     const ledgerStatements = rememberRemoval ? [env.DB.prepare(
       `INSERT INTO owner_removals (family_uid, source, provider_id, removed_at, run_id, batch_no, reason)
        SELECT base, source, substr(base, length(source) + 2),
               ?${group.length + 1}, ?${group.length + 2}, ?${group.length + 3}, ?${group.length + 4}
          FROM (SELECT documents.source AS source,
-                      CASE WHEN instr(documents.doc_uid, '#part') > 0
-                           THEN substr(documents.doc_uid, 1, instr(documents.doc_uid, '#part') - 1)
-                           ELSE documents.doc_uid END AS base
+                      ${mimeBase} AS base
                  FROM documents
                 WHERE documents.doc_uid IN (${marks}) AND documents.source IN ('gmail', 'drive')
                 GROUP BY 1, 2)
@@ -9075,7 +9095,8 @@ function structuralPart(uid, base) {
   return Number.isSafeInteger(part) && Number.isSafeInteger(count) && part <= count
     ? { part, count } : null;
 }
-const isStructuralFamilyMember = (uid, base) => uid === base || structuralPart(uid, base) !== null;
+const isStructuralFamilyMember = (uid, base) => uid === base || structuralPart(uid, base) !== null ||
+  emailAttachmentPart(uid, base) !== null;
 
 /** Shared by removal review and result proof. meta is parsed; original_id must
  * come from a revision/content/receipt-matched authenticated binding join.
@@ -9090,7 +9111,13 @@ export function structuralFamilyMember(row, base, originalId) {
   const metadataMatches = part && (partOf === locator || partOf === base) &&
     (row.meta.part === undefined || row.meta.part === part.part) &&
     (row.meta.part_count === undefined || row.meta.part_count === part.count);
-  const structural = row.source === source && (uid === base || metadataMatches);
+  const mime = emailAttachmentPart(uid, base);
+  const mimeMatches = mime && row.meta?.extracted_as === 'gmail_attachment' &&
+    row.meta.family_of === base && row.meta.attachment?.parent_message_id === locator &&
+    row.meta.attachment.mime_part_path === mime.path &&
+    (mime.part === null || (partOf === `${locator}#mime${mime.path}` &&
+      row.meta.part === mime.part && row.meta.part_count === mime.count));
+  const structural = row.source === source && (uid === base || metadataMatches || mimeMatches);
   const identityMatches = row.source_original_binding_hash == null ||
     (row.original_id != null && row.original_id === originalId);
   return Boolean(structural && identityMatches);
@@ -9160,7 +9187,8 @@ export async function forgetFamilies(env, { families = [], dryRun = true } = {})
         // candidates; exact syntax and provenance are checked below.
         structuralClauses.push(
           `(doc_uid = ?${n}` +
-          ` OR (doc_uid >= ?${n} || '#part' AND doc_uid < ?${n} || '#paru'))`
+          ` OR (doc_uid >= ?${n} || '#part' AND doc_uid < ?${n} || '#paru')` +
+          ` OR (doc_uid >= ?${n} || '#mime' AND doc_uid < ?${n} || '#mimf'))`
         );
       }
       if (family.kind !== "structural") {
@@ -9221,7 +9249,8 @@ export async function forgetFamilies(env, { families = [], dryRun = true } = {})
           continue;
         }
         if (family.kind === "declared" || row.family_of !== null ||
-            (row.uid !== family.base && !row.uid.startsWith(`${family.base}#part`))) continue;
+            (row.uid !== family.base && !row.uid.startsWith(`${family.base}#part`) &&
+              !row.uid.startsWith(`${family.base}#mime`))) continue;
         const expectedOriginal = row.source_original_binding_hash == null
           ? null : await originalIdentity(family);
         if (structuralFamilyMember(row, family.base, expectedOriginal)) members.add(row.uid);

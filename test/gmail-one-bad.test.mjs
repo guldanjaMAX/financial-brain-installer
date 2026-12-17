@@ -35,7 +35,7 @@ function pdfMail(parts) {
   ].join("\r\n"));
 }
 
-test("Gmail stores the year-end probe's native 1099 text under its parent message", () => fixture(async f => {
+test("Gmail stores the year-end native 1099 as a verified child of its delivery message", () => fixture(async f => {
   assert.equal(GMAIL_EXTRACTION_POLICY_VERSION, 2, "previous filename-only receipts must be reconsidered");
   f.ids = ["yearend-notice"];
   nativeBodies(f, () => { throw new Error("unrelated bad-message fixture must not be read"); });
@@ -47,21 +47,18 @@ test("Gmail stores the year-end probe's native 1099 text under its parent messag
   const run = await f.once();
   assert.ifError(run.error);
   assert.deepEqual(f.reads, ["yearend-notice"], "the real connector extraction decision was reached");
-  const doc = f.remoteParts.get("yearend-notice");
-  assert.ok(doc, "the ingest batch acknowledged the message containing its attachment");
-  assert.match(doc.content, /PDF attachment 1/);
-  assert.match(doc.content, /1099-NEC/);
-  assert.match(doc.content, /120000\.00/);
+  const parent = f.remoteParts.get("yearend-notice"), doc=f.remoteParts.get("yearend-notice#mime1.2");
+  assert.ok(parent && doc, "the message and its independently identified attachment were acknowledged");
+  assert.match(doc.content, /1099-NEC/);assert.match(doc.content, /120000\.00/);
   assert.match(doc.content, /Nonemployee compensation/);
+  assert.doesNotMatch(parent.content,/120000\.00/,'the same amount is not copied into the body');
   assert.equal(doc.uri, "https://mail.google.com/mail/u/0/#all/yearend-notice");
-  assert.equal(doc.metadata.thread_id, "yearend-thread");
-  assert.deepEqual(doc.metadata.attachment_extraction.map(({ part, state }) => ({ part, state })),
-    [{ part: 1, state: "native_readable" }]);
-  assert.equal(doc.metadata.attachment_extraction[0].sha256,
-    createHash("sha256").update(yearend("synthetic-1099-nec-2025.pdf")).digest("hex"));
-  assert.equal(doc.text_source, "native");
-  assert.equal(doc.text_reliable, true);
-  assert.equal(doc.metadata.extraction_incomplete, undefined);
+  assert.equal(parent.metadata.thread_id, "yearend-thread");
+  assert.equal(doc.metadata.family_of,'gmail:yearend-notice');
+  assert.equal(doc.metadata.attachment.status,'extracted');
+  assert.equal(doc.metadata.attachment.sha256,createHash("sha256").update(yearend("synthetic-1099-nec-2025.pdf")).digest("hex"));
+  assert.equal(doc.text_source,"native");assert.equal(doc.text_reliable,true);
+  assert.equal(parent.metadata.extraction_incomplete,undefined);
 }));
 
 async function attachmentEnvelope(t, message) {
@@ -74,58 +71,59 @@ async function attachmentEnvelope(t, message) {
   const result = await toEnvelope(async () => "fixture", "attachment-probe");
   assert.equal(reads, 1, "the real message and MIME decision were reached");
   assert.ok(result.envelope, "the message remains usable when attachment evidence is missing");
-  return result.envelope;
+  return result;
 }
 
-test("Gmail says a no-text PDF needs a readable original and preserves readable sibling evidence", async t => {
-  const doc = await attachmentEnvelope(t, pdfMail([
-    ["scan.pdf", yearend("synthetic-no-text.pdf")],
-    ["form.pdf", yearend("synthetic-1099-nec-2025.pdf")],
+test("Gmail names a no-text PDF gap and preserves independently readable sibling evidence", async t => {
+  const result = await attachmentEnvelope(t, pdfMail([
+    ["scan.pdf", yearend("synthetic-no-text.pdf")],["form.pdf", yearend("synthetic-1099-nec-2025.pdf")],
   ]));
-  assert.match(doc.content, /PDF attachment 1[^\n]*no readable text layer/i);
-  assert.match(doc.content, /readable original/i);
-  assert.match(doc.content, /OCR was not run/);
-  assert.match(doc.content, /PDF attachment 2/);
-  assert.match(doc.content, /120000\.00/);
-  assert.deepEqual(doc.metadata.attachment_extraction.map(p => p.state), ["no_text_layer", "native_readable"]);
-  assert.equal(doc.metadata.extraction_incomplete, true);
-  assert.equal(doc.text_reliable, false, "missing attachment text cannot be stamped fully reliable");
+  assert.deepEqual(result.attachments.map(p=>p.status),['scan_only','extracted']);
+  const [scan,form]=result.attachments.map(p=>p.envelope);
+  assert.match(scan.content,/no text layer/i);assert.match(scan.content,/OCR/);assert.match(scan.title,/scan\.pdf/);
+  assert.match(form.content,/120000\.00/);assert.match(form.title,/form\.pdf/);
+  assert.equal(scan.text_reliable,false);assert.equal(form.text_reliable,true);
+  assert.equal(result.envelope.metadata.extraction_incomplete,true);
+  assert.equal(result.envelope.text_reliable,false,"missing sibling contents remain measured");
 });
 
-test("Gmail retains the body and marks corrupt, oversized and excess PDFs without guessing contents", async t => {
-  const doc = await attachmentEnvelope(t, pdfMail([
-    ["broken.pdf", Buffer.from("not a PDF")],
-    ["large.pdf", Buffer.alloc(8 * 1024 * 1024 + 1, 32)],
-    ...Array.from({ length: 8 }, () => ["form.pdf", yearend("synthetic-1099-nec-2025.pdf")]),
+test("Gmail retains the body and records corrupt, oversized and excess files as named children", async t => {
+  const result = await attachmentEnvelope(t, pdfMail([
+    ["broken.pdf", Buffer.from("not a PDF")],["large.pdf", Buffer.alloc(8 * 1024 * 1024 + 1, 32)],
+    ...Array.from({ length: 9 }, () => ["form.pdf", yearend("synthetic-1099-nec-2025.pdf")]),
   ]));
-  assert.match(doc.content, /Synthetic message body/);
-  assert.match(doc.content, /could not be read/i);
-  assert.match(doc.content, /size limit/i);
-  assert.match(doc.content, /attachment extraction limit/i);
-  assert.equal(doc.metadata.attachment_extraction[0].state, "unreadable");
-  assert.equal(doc.metadata.attachment_extraction[1].state, "size_limit");
-  assert.equal(doc.metadata.attachment_extraction.at(-1).state, "extraction_limit");
-  assert.equal(doc.metadata.extraction_incomplete, true);
-  assert.equal(doc.text_reliable, false);
+  assert.match(result.envelope.content,/Synthetic message body/);
+  assert.equal(result.attachments.length,11);
+  assert.equal(result.attachments[0].status,'type_mismatch');
+  assert.equal(result.attachments[1].status,'file_limit');
+  assert.equal(result.attachments.at(-1).status,'file_count_limit');
+  assert.match(result.attachments[0].envelope.content,/contents are missing/);
+  assert.match(result.attachments[1].envelope.content,/8 MiB file limit/);
+  assert.match(result.attachments.at(-1).envelope.content,/10 files per message/);
+  assert.equal(result.envelope.metadata.extraction_incomplete,true);assert.equal(result.envelope.text_reliable,false);
 });
 
-test("Gmail bounds aggregate native PDF text without retaining a truncated attachment", async t => {
+test("Gmail retains complete native PDF readings in separate bounded child envelopes without truncating either copy", async t => {
   const line = "Synthetic bounded attachment text. ".repeat(10);
   const large = textPdf(Array.from({ length: 2000 }, (_, i) => `${line} record${i} item${i}`));
-  const doc = await attachmentEnvelope(t, pdfMail([["first.pdf", large], ["second.pdf", large]]));
-  assert.match(doc.content, /Synthetic bounded attachment text/);
-  assert.deepEqual(doc.metadata.attachment_extraction.map(p => p.state), ["native_readable", "extraction_limit"]);
-  assert.equal(doc.content.match(/Synthetic bounded attachment text/g).length, 20_000,
-    "the first attachment is whole and no prefix of the second is indexed");
-  assert.equal(doc.metadata.extraction_incomplete, true);
+  const result = await attachmentEnvelope(t, pdfMail([["first.pdf", large], ["second.pdf", large]]));
+  assert.deepEqual(result.attachments.map(p=>p.status),['extracted','extracted']);
+  for(const part of result.attachments) {
+    assert.equal(part.envelope.content.match(/Synthetic bounded attachment text/g).length,20_000,
+      "each attachment is whole and neither is silently truncated");
+    assert.equal(part.envelope.metadata.attachment.sha256,createHash('sha256').update(large).digest('hex'));
+  }
+  assert.doesNotMatch(result.envelope.content,/Synthetic bounded attachment text/);
+  assert.equal(result.envelope.metadata.extraction_incomplete,undefined);
 });
 
-test("Gmail retains sparse PDF text as partial evidence rather than certifying the missing content", async t => {
-  const doc = await attachmentEnvelope(t, pdfMail([["sparse.pdf", textPdf("Synthetic sparse native PDF text.")]]));
-  assert.match(doc.content, /Synthetic sparse native PDF text/);
-  assert.match(doc.content, /sparse text, some content may be missing/);
-  assert.equal(doc.metadata.extraction_incomplete, true);
-  assert.equal(doc.text_reliable, false);
+test("Gmail retains sparse PDF text as a partial child reading without certifying its missing content", async t => {
+  const result=await attachmentEnvelope(t,pdfMail([["sparse.pdf",textPdf("Synthetic sparse native PDF text.")]]));
+  const doc=result.attachments[0].envelope;
+  assert.match(doc.content,/Synthetic sparse native PDF text/);
+  assert.match(doc.content,/little or no readable text layer|probably a scan/);
+  assert.equal(result.attachments[0].status,'incomplete');assert.equal(doc.text_reliable,false);
+  assert.equal(result.envelope.metadata.extraction_incomplete,true);assert.equal(result.envelope.text_reliable,false);
 });
 
 function textPdf(lines) {
@@ -146,23 +144,23 @@ function textPdf(lines) {
   return Buffer.from(pdf);
 }
 
-test("the complete-message credential gate sees native PDF text before Gmail storage or splitting", () => fixture(async f => {
-  // Construct a synthetic scanner trigger at runtime; do not publish a key.
-  const marker = ["sk", "proj", "A7".repeat(20)].join("-");
-  const message = pdfMail([["form.pdf", textPdf(`Synthetic credential safety probe only. API key ${marker}. This text is intentionally longer than the native sparse-text floor.`)]]);
-  f.ids = ["attachment-secret"];
-  f.customEnvelope = async (id, options, readOptions) => {
-    const result = await toEnvelope(async () => "fixture", id, options, readOptions);
-    assert.match(result.envelope.content, /Synthetic credential safety probe/);
-    assert.ok(credentialRefusalOf(result.envelope), "the actual complete-document privacy decision was reached");
+test("the complete attachment credential gate withholds sensitive PDF text before any child splitting or storage", () => fixture(async f => {
+  const marker=["sk","proj","A7".repeat(20)].join("-");
+  const message=pdfMail([["form.pdf",textPdf(`Synthetic credential safety probe only. API key ${marker}. This text is intentionally longer than the native sparse-text floor.`)]]);
+  f.ids=["attachment-secret"];
+  f.customEnvelope=async(id,options,readOptions)=>{
+    const result=await toEnvelope(async()=>"fixture",id,options,readOptions);
+    assert.equal(result.attachments[0].status,'credential_withheld',"the complete-document privacy decision was reached");
+    assert.equal(credentialRefusalOf(result.envelope),null,'the independently safe email body remains usable');
+    assert.equal(JSON.stringify(result).includes(marker),false,'no sensitive attachment text leaves extraction');
     return result;
   };
-  f.providerFetch = () => json({ raw: message, labelIds: ["INBOX"], historyId: "fixture-revision" });
-  const run = await f.once();
-  assert.ifError(run.error);
-  assert.deepEqual(f.reads, ["attachment-secret"]);
-  assert.equal(f.calls.length, 0, "no part of the sensitive message reached the write boundary");
-  assert.equal(f.stored.size, 0);
+  f.providerFetch=()=>json({raw:message,labelIds:["INBOX"],historyId:"fixture-revision"});
+  const run=await f.once();assert.ifError(run.error);
+  assert.deepEqual(f.reads,["attachment-secret"]);assert.equal(f.calls.length,1,'the safe family reached the real batch writer');
+  assert.equal(f.calls.flat().length,2,'both safe body and explicit withheld marker were delivered');
+  assert.equal(f.stored.size,2);assert.equal(JSON.stringify([...f.remoteParts.values()]).includes(marker),false);
+  assert.equal(f.remoteParts.get('attachment-secret#mime1.2').metadata.attachment.status,'credential_withheld');
 }));
 
 function nativeBodies(f, badResponse) {
@@ -174,7 +172,6 @@ function nativeBodies(f, badResponse) {
 for (const [code, response] of [
   ["malformed_mime", () => json({ raw: "%%%%", labelIds: ["INBOX"] })],
   ["message_oversize", () => json({ raw: raw("Subject: " + "x".repeat(257 * 1024)), labelIds: ["INBOX"] })],
-  ["attachment_unreadable", () => json({ raw: brokenAttachment, labelIds: ["INBOX"] })],
   ["provider_4xx", () => json({ error: { errors: [{ reason: "badRequest" }] } }, 400)],
   ["provider_5xx", () => json({ error: { errors: [{ reason: "backendError" }] } }, 503)],
 ]) {
@@ -208,6 +205,25 @@ for (const [code, response] of [
     assert.equal(next.receipt.complete_sweep, false);
   }));
 }
+
+test("Gmail preserves readable mail around an unreadable attachment and keeps its exact child gap durable",()=>fixture(async f=>{
+  f.ids=["good-before",badId,"good-after"];f.hasMore=true;
+  nativeBodies(f,()=>json({raw:brokenAttachment,labelIds:["INBOX"]}));
+  const first=await f.once();assert.ifError(first.error);
+  assert.ok(f.reads.includes(badId),'the real malformed attachment decision was reached');
+  assert.ok(f.stored.has('gmail:good-before')&&f.stored.has('gmail:good-after'));
+  const child=f.remoteParts.get(badId+'#mime1.2');assert.ok(child,'the exact child gap is durable');
+  assert.equal(child.metadata.attachment.status,'type_mismatch');assert.equal(child.text_reliable,false);
+  assert.match(child.content,/contents are missing/);
+  assert.equal(first.state.gmail_set_aside?.[hash],undefined,'one bad file no longer sets aside a readable message');
+  assert.equal(first.state.gmail_attachment_messages['gmail:'+badId].outcomes[0].status,'type_mismatch');
+  assert.equal(first.state.history_id,'next');assert.equal(first.result.more_history,true);
+  f.ids=['next-page-mail'];f.marker='end';f.hasMore=false;
+  const next=await f.once();assert.ifError(next.error);assert.equal(next.state.history_id,'end');
+  assert.ok(f.stored.has('gmail:next-page-mail'));assert.equal(next.receipt.status,'ready');
+  assert.equal(next.receipt.provider_check_complete,true);assert.equal(next.receipt.complete_sweep,false);
+  assert.equal(next.state.gmail_attachment_messages['gmail:'+badId].outcomes[0].status,'type_mismatch');
+}));
 
 test("Gmail confirms daily freshness and shows a plain omission count while retaining closed codes", async t => {
   const product = await createProductFixture();

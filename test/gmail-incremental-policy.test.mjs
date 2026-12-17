@@ -345,6 +345,9 @@ if (process.platform !== "win32") {
     check("incremental Gmail indexes ordinary inbox mail but not a promotion",
       result.code === 0 && result.evidence.ingested_ids.join(",") === "inbox",
       result.output.slice(-1_200));
+    check('the independent bounded attachment inventory was reached and completed',
+      result.evidence.attachment_backfill_queries===1&&result.state.gmail_attachment_backfill?.complete===true&&
+      result.state.gmail_attachment_backfill.remaining_ids.length===0);
     check("an incremental promotion is a deliberate policy skip, not missing coverage",
       result.state.history_id === "history-current" &&
       result.evidence.final_receipt?.status === "ready" &&

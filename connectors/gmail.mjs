@@ -26,6 +26,8 @@ import "../ingest/formats.mjs";
 import { textQuality } from "../ingest/quality.mjs";
 import { api as driveApi, DriveError } from "./google-drive.mjs";
 import { withFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
+import { extractEmailAttachments } from "../ingest/email-attachments.mjs";
+export { GMAIL_ATTACHMENT_POLICY_VERSION } from "../ingest/email-attachments.mjs";
 
 export const API = "https://gmail.googleapis.com/gmail/v1";
 export const SOURCE_TYPE = "email";
@@ -436,6 +438,7 @@ export async function messagePolicy(getAccessToken, id, opts = {}) {
 }
 
 /** One message to one envelope, parsed by the same code that reads .eml files. */
+let mimeParserTail = Promise.resolve();
 export async function toEnvelope(
   getAccessToken,
   id,
@@ -501,7 +504,15 @@ export async function toEnvelope(
       msg.raw.replace(/=+$/, "").length % 4 === 1) {
     return unreadable("malformed_mime", "the message could not be parsed");
   }
-  const got = await extract(fromB64Url(msg.raw), "message.eml", { checkAttachments: true });
+  // Transport can overlap; decoded MIME, archive expansion and PDF children
+  // share one parser permit across callers. The real refresh also bounds raw
+  // acquisition to one message when this attachment policy is present.
+  const previous = mimeParserTail;
+  let release;
+  mimeParserTail = new Promise(resolve => { release = resolve; });
+  await previous;
+  try {
+  const got = await extract(fromB64Url(msg.raw), "message.eml", { checkAttachments: true, includeAttachments: true });
   if (got.error || got.text == null) {
     if (got.code === "email_attachment_unreadable") return unreadable("attachment_unreadable", "the message had an unreadable attachment");
     if (got.code === "email_oversize") return oversize();
@@ -522,9 +533,23 @@ export async function toEnvelope(
   // internalDate is the RECEIPT time and is the honest document date for a
   // message: unlike a file mtime, nothing rewrites it later.
   const ts = msg.internalDate ? Number(msg.internalDate) : null;
+  const receivedAt = Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString() : null;
+  const uri = `https://mail.google.com/mail/u/0/#all/${id}`;
+  const attachments = await extractEmailAttachments(got.email?.attachments || [], {
+    sourceName, messageId: id, sender: got.email?.from, sentAt: got.email?.occurredAt || null,
+    receivedAt, uri,
+  });
+  // C9's MIME parser inventories attachments before their contents are read.
+  // Replace that provisional omission with the actual child outcomes. Keep
+  // unrelated extraction warnings and every unread/withheld child as gaps.
+  const missingAttachments = attachments.filter(part => !['extracted', 'inline_excluded'].includes(part.status)).length;
+  const legacyAttachmentGap = got.unread?.reason === 'attachment';
+  const unread = missingAttachments ? { reason: 'attachment', attachments: missingAttachments }
+    : legacyAttachmentGap ? undefined : got.unread;
+  const incomplete = Boolean(unread) || (got.incomplete === true && (!legacyAttachmentGap || Boolean(got.note)));
 
   return {
-    ...(got.unread ? { unread: got.unread } : {}),
+    ...(unread ? { unread } : {}),
     envelope: withFirstPartySourceProvenance({
       source_type: sourceName,
       // Bare connector identity. The store adds source_type exactly once;
@@ -541,9 +566,11 @@ export async function toEnvelope(
         category: sourceName, extracted_as: "gmail", thread_id: msg.threadId, labels: msg.labelIds,
         ...(got.attachment_extraction ? { attachment_extraction: got.attachment_extraction } : {}),
         ...(got.note ? { extraction_note: got.note } : {}),
-        ...((got.incomplete === true || got.unread) ? { extraction_incomplete: true } : {}),
+        ...(incomplete ? { extraction_incomplete: true } : {}),
       },
-    }, { textSource: "native", textReliable: got.incomplete !== true && !got.unread }),
+    }, { textSource: "native", textReliable: !incomplete }),
     version: String(msg.historyId || id),
+    attachments,
   };
+  } finally { release(); }
 }

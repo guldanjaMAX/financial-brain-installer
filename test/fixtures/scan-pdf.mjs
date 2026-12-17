@@ -111,3 +111,19 @@ export function blankPdf() {
     { dict: `<< /Length ${content.length} >>`, stream: content },
   ]);
 }
+
+/** Text on one page and synthetic scanned ink on the other. */
+export function mixedPdf({ footer = false } = {}) {
+  const text=Buffer.from('BT /F1 12 Tf 16 TL 72 720 Td '+Array.from({length:12},()=>'(Synthetic balance is 1234.56 USD.) Tj T*').join(' ')+' ET');
+  const image=Buffer.from('q 160 0 0 100 0 0 cm /Im0 Do Q'+(footer?' BT /F1 10 Tf 72 20 Td (Page 2) Tj ET':''));
+  return assemble([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> /XObject << /Im0 8 0 R >> >> /Contents 6 0 R >>',
+    {dict:`<< /Length ${text.length} >>`,stream:text},
+    {dict:`<< /Length ${image.length} >>`,stream:image},
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    {dict:'<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>',stream:Buffer.from([0])},
+  ]);
+}

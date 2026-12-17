@@ -628,3 +628,61 @@ test("the CLI verifies the live Worker DB binding and bookmarks precisely that D
   assert.equal(saved[0].worker_url, BASE);
   assert.equal(saved[0].d1_instance, s.brain.db.prepare("SELECT instance FROM ingest_removal_generation").get().instance);
 });
+
+test('reviewed Gmail removal includes its verified MIME children and preserves a reply copy',async t=>{
+  const s=await scenario(t);
+  const ids=['m1#mime1.2','m2#mime1.2'];
+  s.brain.load('gmail',ids);
+  for(const id of ids){
+    const parent=id.split('#')[0];
+    s.brain.db.prepare('UPDATE documents SET meta=? WHERE doc_uid=?').run(JSON.stringify({
+      extracted_as:'gmail_attachment',family_of:`gmail:${parent}`,
+      attachment:{parent_message_id:parent,mime_part_path:'1.2'},
+    }),`gmail:${id}`);
+  }
+  const list=await s.list(['gmail:m1'],'attachment-family');
+  const preview=await s.run(list,{previewAll:true});
+  assert.equal(preview.exit_code,0,s.err.join('\n'));
+  assert.ok(s.brain.requests.some(r=>r.body?.action==='preview'),'the actual family decision was reached');
+  assert.equal(preview.dry_run.would_remove_documents,2);
+  const applied=await s.run(list,{apply:true});
+  assert.equal(applied.exit_code,0,s.err.join('\n'));
+  assert.equal(applied.removed,2);
+  assert.ok(s.brain.liveUids('gmail').includes('gmail:m2#mime1.2'));
+  assert.equal(s.brain.ledger().filter(row=>row.family_uid==='gmail:m1').length,1);
+});
+
+test('removing historical MIME children remembers their parent even when its body was never stored',async t=>{
+  const s=await scenario(t);
+  for(const parent of ['historical-message','historical-reply']) {
+    const id=`${parent}#mime1.2`;
+    s.brain.load('gmail',[id]);
+    s.brain.db.prepare('UPDATE documents SET meta=? WHERE doc_uid=?').run(JSON.stringify({
+      extracted_as:'gmail_attachment',family_of:`gmail:${parent}`,
+      attachment:{parent_message_id:parent,mime_part_path:'1.2'},
+    }),`gmail:${id}`);
+  }
+  const list=await s.list(['gmail:historical-message'],'historical-attachment');
+  const result=await s.run(list,{apply:true});
+  assert.equal(result.exit_code,0,s.err.join('\n'));
+  assert.equal(result.removed,1,'the actual reviewed removal writer was reached');
+  assert.ok(s.brain.liveUids('gmail').includes('gmail:historical-reply#mime1.2'));
+  assert.equal(s.brain.ledger().filter(row=>row.family_uid==='gmail:historical-message').length,1,
+    'the provider message remains removed across MIME-path changes and a parent-only restore can release it');
+  const response=await s.brain.fetch(`${BASE}/api/admin/brain/ingest/batch`,{
+    method:'POST',headers:{'X-Admin-Key':ADMIN_KEY,'Content-Type':'application/json'},
+    body:JSON.stringify({docs:[{source_type:'gmail',source_id:'historical-message#mime1.9',title:'Synthetic report',
+      content:'Synthetic amount 1234.56 USD.',metadata:{extracted_as:'gmail_attachment',family_of:'gmail:historical-message',
+        attachment:{parent_message_id:'historical-message',mime_part_path:'1.9'}}}]}),
+  });
+  assert.equal(response.status,200);
+  const receipt=await response.json();
+  assert.equal(receipt.results[0].status,'refused','the actual redelivery admission decision was reached');
+  assert.deepEqual(receipt.results[0].labels,['owner_removed']);
+  const restored=await s.brain.fetch(`${BASE}/api/admin/brain/owner-removals`,{
+    method:'POST',headers:{'X-Admin-Key':ADMIN_KEY,'Content-Type':'application/json'},
+    body:JSON.stringify({action:'restore',families:['gmail:historical-message']}),
+  });
+  assert.equal(restored.status,200);
+  assert.equal((await restored.json()).restored,1);
+});
