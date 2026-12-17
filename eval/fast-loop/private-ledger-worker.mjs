@@ -24,7 +24,13 @@ function loadTables(db, tables) {
   for (const table of TABLES) {
     // Omitted provider credentials must never be fabricated to satisfy NOT NULL
     // constraints. TEMP projections shadow only the three status dependencies.
-    if (table.columns) db.exec(`CREATE TEMP TABLE ${table.name} AS SELECT ${table.columns.join(',')} FROM main.${table.name} WHERE 0`);
+    if (table.columns) {
+      // The reader also compiles the gross-history proof. Missing evidence
+      // stays NULL so a projected export cannot certify that proof.
+      const omitted = table.name === 'simplefin_account_assignments' ? ', NULL AS connection_id'
+        : table.name === 'simplefin_sync_windows' ? ', NULL AS window_start, NULL AS window_end' : '';
+      db.exec(`CREATE TEMP TABLE ${table.name} AS SELECT ${table.columns.join(',')}${omitted} FROM main.${table.name} WHERE 0`);
+    }
     const columns = new Set(db.prepare(`PRAGMA table_info(${table.name})`).all().map(c => c.name));
     for (const row of tables[table.name]) {
       const names = Object.keys(row);
