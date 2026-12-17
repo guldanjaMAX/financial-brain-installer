@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { openBrowser } from "./operations/desktop-browser.mjs";
+import { DAILY_REENABLE } from "./operations/daily-refresh-observation.mjs";
 import { previewSupportJournal, readSupportScratch, supportScratchDirectory, writeSupportScratch } from "./support-journal.mjs";
 import { gmailSetAsideFields, gmailSetAsideOwnerCopy, normalizeGmailSetAside } from "./worker/src/lib/source-receipt.js";
 
@@ -145,6 +146,7 @@ function validate(payload, manual = false) {
 export function renderHelpReview(payload, encrypted = false) {
   return [
     "Help with my Brain",
+    ...(/^Check Daily update: attention \(SCHEDULE_RUN_FAILED\)$/mu.test(payload.summary) ? [DAILY_REENABLE] : []),
     encrypted ? "🔒 " + SEALED_HELP_COPY : "Only the note shown here will be sent. Please leave out passwords, sign-in codes, balances, account numbers, file contents and private messages.",
     "To: " + ADDRESS,
     "Reply email: " + payload.reply_to,

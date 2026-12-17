@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { cmdDaily, planLoad } from "../brain.mjs";
+import { cmdConnect, cmdConnectImessage, cmdDaily, cmdHealth, planLoad } from "../brain.mjs";
 
 const before = "2026-10-09T16:00:00.000Z";
 const after = "2026-10-10T16:00:00.000Z";
@@ -347,6 +347,111 @@ for (const [name, mutate, sourceHashChanges] of [
   });
 }
 
+function messagesFixture({ enabled, sources = null } = {}) {
+  const h = harness({ sources, runtime: { platform: "darwin", execPath: "/fixture/node" },
+    corpora: { imessage: { enabled: false } } });
+  Object.assign(h.options.schedulerOptions, { nodePathExists: () => true, nodeRealpath: () => process.execPath,
+    runnerPathUsable: () => true });
+  if (enabled !== undefined) h.m.operations.daily_refresh.enabled = enabled;
+  h.save();
+  const lines = [];
+  const connect = (flags = { "no-initial-load": true }) => cmdConnectImessage(h.path, flags, {
+    platform: "darwin", dailyRefreshOptions: h.options, log: line => lines.push(line),
+    imessage: { defaultChatDbPath: () => "fixture", probeChatDb: () => ({ ok: true }) },
+    imessageScheduler: { installImessageScheduler: () => ({ expectedRefreshSeconds: 60, cron: "* * * * *",
+      plistPath: "fixture", stdoutPath: "fixture", stderrPath: "fixture" }) },
+    ingestLib: () => { throw new Error("history interrupted"); },
+    resolveAdminKey: () => "fixture", resolveBaseUrl: () => "https://brain.example.invalid", postSourceExpectation() {},
+  });
+  return { ...h, connect, lines };
+}
+
+test("Google connect can rebind only the requested, granted sources in the named manifest", async () => {
+  const h = harness({ sources: null });
+  delete h.m.corpora.calendar;
+  h.save();
+  await h.command("on");
+  h.m.corpora.calendar = { enabled: true };
+  h.save();
+  const connect = granted => cmdConnect("google", {
+    argv: ["node", "brain", "connect", "google", "--manifest", h.path, "--scopes", "gmail,calendar", "--client-json", "fixture.json"],
+    dailyRefreshOptions: h.options, env: {}, withSourceIngestLock: (_, run) => run({ assertOwned() {} }),
+    readGoogleClientFile: () => JSON.stringify({ installed: { client_id: "fixture.apps.googleusercontent.com", client_secret: "fixture" } }),
+    loadGoogleTokens: () => ({}), saveGoogleTokens() {}, fetchConnectedAccountEmail: async () => null,
+    authorizeGoogle: async ({ scopes }) => ({ refresh_token: "fixture", scope: scopes.slice(0, granted).join(" ") }),
+  });
+  await assert.rejects(connect(1), { code: "MANIFEST_DAILY_APPROVAL_REQUIRED" });
+  await connect(2);
+  assert.equal((await h.command("status")).schedule.verified, true);
+  assert.equal(h.calls.native.filter(op => op === "install").length, 2);
+});
+
+for (const initial of ["absent", "off"]) test(`Messages rebinds the approved daily before an interrupted history load (${initial})`, async () => {
+  const h = messagesFixture();
+  if (initial === "absent") { delete h.m.corpora.imessage; h.save(); }
+  const first = await h.command("on");
+  h.m.corpora.imessage = { enabled: true };
+  h.save();
+  await assert.rejects(h.connect({}), /history interrupted/);
+  const { schedule } = await h.command("status");
+  assert.ok(schedule.verified && schedule.definition_matches_plan && schedule.plan_matches_registered_definition);
+  const hash = schedule.state.definition.definition_hash;
+  assert.notEqual(hash, first.schedule.definition.definition_hash);
+  await h.connect();
+  assert.equal(h.calls.native.filter(op => op === "install").length, 2, "retry leaves the verified task alone");
+  h.options.imessageRepair = { reserve: () => { throw new Error("isolated capture"); } };
+  await h.command("run", ["--definition-hash", hash]);
+  assert.deepEqual(h.calls.runs, ["gmail", "calendar", "google_drive"]);
+});
+
+test("Messages leaves daily off or paused and never treats a plan default as approval", async () => {
+  for (const mode of ["never", "off", "missing", "paused"]) {
+    const h = messagesFixture({ enabled: mode !== "off" });
+    if (mode === "never") delete h.m.operations.daily_refresh.enabled;
+    if (mode === "paused") {
+      await h.command("on");
+      h.options.schedulerAdapter.setEnabled(null, false);
+    }
+    h.m.corpora.imessage.enabled = true;
+    h.save();
+    await h.connect();
+    assert.equal(h.calls.native.filter(op => op === "install").length, mode === "paused" ? 1 : 0);
+    assert.equal(h.lines.filter(line => /daily imports/i.test(line)).length, 1);
+  }
+});
+
+test("Messages cannot resume daily imports disabled during planning", async () => {
+  const h = messagesFixture();
+  await h.command("on");
+  h.m.corpora.imessage.enabled = true;
+  h.save();
+  const plan = h.options.planLoad;
+  h.options.planLoad = args => {
+    if (!args.m.corpora.imessage?.enabled) h.options.schedulerAdapter.setEnabled(null, false);
+    return plan(args);
+  };
+  await assert.rejects(h.connect(), /daily task changed/);
+  assert.equal(h.options.schedulerAdapter.read().enabled, false);
+  assert.equal(h.calls.native.filter(op => op === "install").length, 1);
+});
+
+test("Messages cannot approve an unrelated hold change, a foreign job or failed native readback", async () => {
+  for (const mode of ["hold", "foreign", "readback"]) {
+    const h = messagesFixture({ sources: selection() });
+    await h.command("on");
+    const adapter = h.options.schedulerAdapter;
+    const installed = adapter.read();
+    if (mode === "hold") h.m.operations.daily_refresh.sources.google_drive.reason = "not reviewed";
+    if (mode === "foreign") installed.owned = false;
+    if (mode === "readback") adapter.install = () => h.calls.native.push("refused");
+    h.m.corpora.imessage.enabled = true;
+    h.save();
+    await assert.rejects(h.connect(), /daily|schedule|approval/i);
+    assert.equal(adapter.read(), installed);
+    assert.equal(h.calls.native.includes("refused"), mode === "readback");
+  }
+});
+
 test("a changed Messages manifest blocks scheduled Google work until the owner reapproves daily", async () => {
   const h = harness({ sources: null });
   const first = await h.command("on");
@@ -360,9 +465,31 @@ test("a changed Messages manifest blocks scheduled Google work until the owner r
   assert.ok(h.calls.native.length > reads);
   assert.equal(h.calls.health.at(-1).result, "definition_obsolete");
   assert.equal(h.calls.runs.length, 0);
+  const message = "Needs you: turn daily imports back on";
+  const lines = [];
+  h.options.schedulerAdapter.read().runtime = { known: true, exit_code: 1 };
+  const status = await h.command("status", [], { quiet: false, log: line => lines.push(line) });
+  assert.equal(status.schedule.reason_code, "definition_obsolete");
+  assert.ok(lines.some(line => line.includes(message)));
+  const health = [];
+  await assert.rejects(cmdHealth(h.path, { dailyObservationOptions: h.options, resolveKey: () => "fixture",
+    logDailyAttention: line => health.push(line), request: async () => { throw new Error("offline"); } }));
+  assert.ok(health.includes(message));
+  health.length = 0;
+  const checkHealth = () => cmdHealth(h.path, { reachOnly: true, dailyObservationOptions: h.options, resolveKey: () => "fixture",
+    logDailyAttention: line => health.push(line), request: async url => Response.json(new URL(url).pathname === "/health"
+      ? { version: "fixture", ok: true, status: "ok", vector_drain_mode: "active",
+        accepting_documents: true, vector_writer_protocol: "lease-v1" }
+      : { version: "fixture", backend: "d1", vector_drain_mode: "active", rows: [] }) });
+  await checkHealth();
+  assert.ok(health.some(line => line.includes(message)));
   const rebound = await h.command("on");
   assert.equal(rebound.schedule.verified, true);
   assert.equal((await h.command("status")).schedule.definition_matches_plan, true);
+  assert.equal((await h.command("status")).schedule.reason_code, undefined);
+  health.length = 0;
+  await checkHealth();
+  assert.ok(!health.some(line => line.includes(message)));
   h.options.imessageRepair = { readWatermark: () => 0, run: () => ({ reason: "full_disk_access_denied" }),
     reserve: () => { throw new Error("isolated Messages scheduler"); } };
   await h.command("run", ["--definition-hash", rebound.schedule.definition.definition_hash]);

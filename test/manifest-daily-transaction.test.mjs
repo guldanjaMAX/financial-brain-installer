@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { accessSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { saveManifest, writeManifestAtomically } from '../brain.mjs';
+import { cmdConnectImap, cmdDisconnectImap, cmdFolder, saveManifest, writeManifestAtomically } from '../brain.mjs';
 import { planDailyRefresh } from '../operations/daily-refresh-plan.mjs';
 import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, installDailyRefreshSchedule, reconcileDailyRefreshSchedule, statusDailyRefreshSchedule } from '../operations/daily-refresh-scheduler.mjs';
 import { recoverManifestDailyTransaction, manifestDailyTransactionPath } from '../operations/manifest-daily-transaction.mjs';
@@ -32,6 +32,9 @@ async function fixture(t, platform = 'darwin', extra = {}) {
     planLoadFn: async () => {
       calls.plans++;
       const entries = [{ key: 'gmail', status: 'ready' }];
+      if (m.corpora.imap?.enabled) entries.push({ key: 'imap', status: 'ready' });
+      if (m.corpora.upload?.enabled) entries.push({ key: 'upload', status: 'ready', legs: m.corpora.upload.folders });
+      if (m.corpora.local_folder?.enabled) entries.push({ key: 'local_folder', status: 'ready' });
       if (m.corpora.bank_feed?.provider === 'plaid' && m.corpora.bank_feed.enabled) {
         entries.push({ key: 'bank_feed', status: 'ready', daily_class: 'server-managed', daily_owner: 'worker-cron' });
       }
@@ -105,6 +108,51 @@ async function fixture(t, platform = 'darwin', extra = {}) {
   };
   return { home, path, manifest, calls, options, schedulerOptions, currentPlan, runRegistered, adapter, first, buildPlan, reloadNative };
 }
+
+for (const platform of ['darwin', 'win32']) test(`${platform}: IMAP connect and disconnect replace only the approved native daily`, async t => {
+  const f = await fixture(t, platform);
+  if (platform === 'darwin' && process.platform === 'win32') {
+    f.schedulerOptions.runnerPathUsable = path => path.endsWith('daily-refresh-run.mjs');
+  }
+  const options = { ...f.options, platform, withBrainLifecycleLock: (_, run) => run({ assertOwned() {} }),
+    imap: { DEFAULT_IMAP_PORT: 993, providerNotes: () => [], normalizeAppPassword: value => value,
+      probeMailbox: () => ({ ok: true, uidvalidity: 1, messages: 0, inbox: 'Inbox', folders: [], notes: [], unlisted: [], unclassified: [] }),
+      imapCredentialStorageDescription: () => 'fixture', saveImapCredentials() {}, removeImapCredentials: () => true },
+    readSecret: () => 'fixture', resolveAdminKey: () => null };
+  const operation = platform === 'darwin' ? 'bootstrap' : '/Create';
+  for (const connect of [true, false]) {
+    if (connect) f.manifest.corpora.imap = { enabled: true };
+    else delete f.manifest.corpora.imap;
+    writeFileSync(f.path, JSON.stringify(f.manifest));
+    const writes = f.calls.native.filter(x => x === operation).length;
+    if (connect) await cmdConnectImap(f.path, { host: 'imap.example.invalid', user: 'owner@example.invalid' }, options);
+    else await cmdDisconnectImap(f.path, {}, options);
+    const status = statusDailyRefreshSchedule(await f.currentPlan(), f.schedulerOptions);
+    assert.equal(f.calls.native.filter(x => x === operation).length, writes + 1);
+    assert.ok(status.enabled && status.verified && status.definition_matches_plan && status.plan_matches_registered_definition);
+  }
+  await f.runRegistered();
+  assert.equal(f.calls.sources, 1);
+});
+
+test('folder commands rebind their exact edit and keep unrelated daily imports', async t => {
+  const f = await fixture(t, 'win32', { corpora: { gmail: { enabled: true },
+    local_folder: { enabled: true, path: join(process.env.HOME, 'watched') } } });
+  const folder = join(f.home, 'feed');
+  mkdirSync(folder);
+  const options = { ...f.options, platform: process.platform === 'win32' ? 'win32' : 'linux', resolveAdminKey: () => null,
+    withBrainLifecycleLock: (_, run) => run({ assertOwned() {} }),
+    acquireSourceIngestLock: () => ({ assertOwned() {}, release() {} }), probeSourceIngestLock: () => ({ busy: false }) };
+  for (const args of [['add', '--path', folder, '--source', 'fixture_feed'], ['remove', '--source', 'fixture_feed'], ['off']]) {
+    const writes = f.calls.registrations.length;
+    await cmdFolder(f.path, args, options);
+    const status = statusDailyRefreshSchedule(await f.currentPlan(), f.schedulerOptions);
+    assert.equal(f.calls.registrations.length, writes + 1);
+    assert.ok(status.enabled && status.verified && status.definition_matches_plan && status.plan_matches_registered_definition);
+  }
+  await f.runRegistered();
+  assert.equal(f.calls.sources, 1);
+});
 
 test('a supported label writer keeps the registered native invocation runnable', async t => {
   const f = await fixture(t);

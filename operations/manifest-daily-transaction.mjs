@@ -1,5 +1,7 @@
 /** Local settings and the owner's existing daily task share one recovery record. */
 import { withManifestSettingsLock } from "./manifest-settings-lock.mjs";
+import { withBrainLifecycleLock } from './brain-lifecycle-lock.mjs';
+import { assertNoUpdateRecovery } from './pending-update-recovery.mjs';
 import { accessSync, closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname, isAbsolute, resolve } from 'node:path';
@@ -8,10 +10,12 @@ import { homedir } from 'node:os';
 import { dailyRefreshIdentity, dailyRefreshPrincipal } from './daily-refresh-plan.mjs';
 import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, installDailyRefreshSchedule, reconcileDailyRefreshSchedule, statusDailyRefreshSchedule } from './daily-refresh-scheduler.mjs';
 import { retiredLocalFolderOf, writeManifestAtomically as atomicManifest } from './folder-retirement.mjs';
+import { prepareFeedAddition, prepareFeedRemoval } from './feed-folders.mjs';
 import { restrictWindowsFileToCurrentUser } from './current-user-file.mjs';
 import { GOOGLE_CORPORA, setupGoogleManifest } from './installer-google-sources.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+export const DAILY_OFF = 'Daily imports are off. Turn them on when you’re ready.';
 const failure = (message, code = 'MANIFEST_DAILY_RECOVERY_REQUIRED') => Object.assign(new Error(message), { code });
 const safeFile = path => {
   const s = lstatSync(path);
@@ -69,6 +73,84 @@ function sameTask(state, definition) {
     state.definition?.definition_hash === definition?.definition_hash &&
     state.definition?.native_definition_hash === definition?.native_definition_hash;
 }
+
+function approvedTask(state, plan, scheduler) {
+  const native = state.definition?.native_contract;
+  const windows = scheduler.platform === 'win32';
+  const options = { ...scheduler, nodePath: windows ? native?.command : native?.arguments?.[0],
+    includeOwnerLogon: Boolean(native?.logon_trigger) };
+  return sameTask(state, buildDailyRefreshDefinition(plan, options)) ||
+    (windows && sameTask(state, buildDailyRefreshDefinition(plan, { ...options, windowsLegacyDirectRunner: true })));
+}
+
+function exactReadback(status, enabled) {
+  return status.installed && status.enabled === enabled && status.verified && status.definition_matches_plan &&
+    status.plan_matches_registered_definition && status.registered_node_usable;
+}
+
+// These connectors require the owner to edit the flag *before* running the
+// command. Prove the prior native hashes by undoing only that command's toggle.
+// An unrelated edit (including a hold or cadence change) still needs daily on.
+function* priorSourceSettings(manifest, [key, ...rest], connecting) {
+  if (!key) { yield manifest; return; }
+  yield* priorSourceSettings(manifest, rest, connecting);
+  const source = manifest.corpora?.[key];
+  if ((source?.enabled === true) !== connecting) return;
+  const previous = structuredClone(manifest);
+  previous.corpora ??= {};
+  previous.corpora[key] = { ...source, enabled: !connecting };
+  yield* priorSourceSettings(previous, rest, connecting);
+  if (connecting) {
+    delete previous.corpora[key].enabled;
+    yield* priorSourceSettings(previous, rest, connecting);
+    delete previous.corpora[key];
+    yield* priorSourceSettings(previous, rest, connecting);
+  }
+}
+
+export async function rebindDailyAfterSourceToggle(path, manifest, key, connecting, options = {}) {
+  const log = options.log ?? console.log;
+  if (manifest.operations?.daily_refresh?.enabled !== true) return log(DAILY_OFF);
+  const keys = Array.isArray(key) ? key : [key];
+  const { config, scheduler, buildPlan } = await dependencies(options.dailyRefreshOptions ?? options);
+  const action = ({ assertOwned = () => {} } = {}) => withManifestSettingsLock(path, async () => {
+    if (existsSync(manifestDailyTransactionPath(path))) throw failure('An earlier daily settings change needs recovery.');
+    safeFile(path);
+    if (!isDeepStrictEqual(JSON.parse(readFileSync(path)), manifest)) throw failure('Settings changed during source setup.');
+    if (!manifestHasDailyTask(path, config)) return log(DAILY_OFF);
+    const plan = await buildPlan(manifest, path);
+    const status = statusDailyRefreshSchedule(plan, scheduler);
+    if (!status.installed) return log(DAILY_OFF);
+    if (!status.enabled) return log('Daily imports are paused. They will stay paused.');
+    if (exactReadback(status, true) && status.registered_runner_usable) return;
+    const state = status.state;
+    const others = plan => plan.sources.filter(row => !keys.includes(row.key));
+    let approved = false;
+    for (const previous of priorSourceSettings(manifest, keys, connecting)) {
+      if (previous === manifest) continue;
+      const before = await buildPlan(previous, path);
+      if (approvedTask(state, before, scheduler) && isDeepStrictEqual(others(before), others(plan))) {
+        approved = true;
+        break;
+      }
+    }
+    if (!approved || state.loaded === false || state.loaded_definition_matches === false || !plan.ready || !plan.enabled) {
+      throw failure('Review the daily settings and turn daily imports back on.', 'MANIFEST_DAILY_APPROVAL_REQUIRED');
+    }
+    assertNoUpdateRecovery(plan, scheduler, assertOwned);
+    const result = reconcileDailyRefreshSchedule(plan, { ...scheduler, expectedState: state, settingsLockHeld: true });
+    const readback = statusDailyRefreshSchedule(plan, scheduler);
+    assertOwned();
+    if (!result.verified || !exactReadback(readback, true) || !readback.registered_runner_usable ||
+        !isDeepStrictEqual(JSON.parse(readFileSync(path)), manifest)) {
+      throw failure('The daily task did not match your settings after registration.');
+    }
+    log('Daily imports are on and match your settings.');
+  });
+  if (config.lifecycleLockHeld) return action(config);
+  return (config.withBrainLifecycleLock ?? options.withBrainLifecycleLock ?? withBrainLifecycleLock)(
+    { manifestPath: path, operation: 'daily-schedule', ...config.lifecycleLockOptions }, action);
+}
 /** Build only the numbered source-review edit. Refuse owner-held or differently bound folders. */
 export function setupFolderManifest(manifest, folder) {
   const local = manifest.corpora?.local_folder;
@@ -115,7 +197,39 @@ function isSetupBankChange(before, after, beforeManifest, afterManifest, mode) {
      (source.class === 'held' && source.selection === 'held' && source.owner === 'none'));
 }
 
-function validateSourceScope(before, after, beforeManifest, afterManifest, { setupFolder, setupGoogleScopes, setupBank } = {}) {
+// Replay only the reviewed operation, including on restart. A generic manifest
+// save still cannot authorize new roots, filters, selections or a new cadence.
+function matchesSourceCommand(before, after, previous, intended, edit) {
+  let expected = structuredClone(previous);
+  let affected;
+  if (edit.kind === 'remove-feed') {
+    expected = prepareFeedRemoval(previous, edit.source).manifest;
+    affected = ['upload'];
+  } else if (edit.kind === 'add-feeds') {
+    for (const { path, source } of edit.feeds) expected = prepareFeedAddition(expected, path, source).manifest;
+    affected = ['upload'];
+  } else if (edit.kind === 'folder-off') {
+    const local = expected.corpora.local_folder;
+    local.enabled = false;
+    if (!retiredLocalFolderOf(previous)) {
+      Object.assign(local, { retired_at: edit.at, retired_path: local.path, retired_source: local.source || 'documents',
+        retired_identity: edit.identity, retired_by: 'brain folder off' });
+      if (expected.corpora.upload) Object.assign(expected.corpora.upload, { enabled: false, retired_at: edit.at });
+    }
+    affected = ['upload', 'local_folder'];
+  } else if (edit.kind === 'quickbooks-desktop' && typeof edit.enabled === 'boolean') {
+    expected.corpora ??= {};
+    expected.corpora.quickbooks_desktop = { ...(!edit.enabled && expected.corpora.quickbooks_desktop),
+      enabled: edit.enabled, source: 'quickbooks_desktop' };
+    affected = ['quickbooks_desktop'];
+  } else return false;
+  const others = plan => plan.sources.filter(row => !affected.includes(row.key));
+  return isDeepStrictEqual(expected, intended) && isDeepStrictEqual(before.identity, after.identity) &&
+    isDeepStrictEqual(others(before), others(after));
+}
+
+function validateSourceScope(before, after, beforeManifest, afterManifest, { setupFolder, setupGoogleScopes, setupBank, sourceCommand } = {}) {
+  if (sourceCommand && matchesSourceCommand(before, after, beforeManifest, afterManifest, sourceCommand)) return;
   if (setupBank !== undefined) {
     if (isSetupBankChange(before, after, beforeManifest, afterManifest, setupBank)) return;
     throw failure('Setup cannot change the approved daily source scope while saving bank settings.', 'MANIFEST_DAILY_APPROVAL_REQUIRED');
@@ -157,6 +271,7 @@ async function finish(path, intent, deps, options) {
   const after = await buildPlan(intended, path);
   validateSourceScope(before, after, previous, intended, {
     setupFolder: intent.setup_folder, setupGoogleScopes: intent.setup_google_scopes, setupBank: intent.setup_bank,
+    sourceCommand: intent.source_command,
   });
   if (intent.enabled && (!after.enabled || !after.ready)) throw failure('The existing daily imports must remain ready before saving these settings.');
   const desired = buildDailyRefreshDefinition(after, { ...scheduler, includeOwnerLogon: intent.enabled });
@@ -186,7 +301,7 @@ async function finish(path, intent, deps, options) {
   const rebound = reconcileDailyRefreshSchedule(after, { ...scheduler, adapter, enabled, expectedState: state, settingsLockHeld: true });
   await options.onBoundary?.('task-rebound');
   const readback = statusDailyRefreshSchedule(after, { ...scheduler, adapter, includeOwnerLogon: enabled });
-  if (!rebound.verified || !readback.verified || readback.enabled !== enabled || !readback.registered_node_usable ||
+  if (!rebound.verified || !exactReadback(readback, enabled) ||
       !readFileSync(path).equals(intendedBytes)) throw failure('The settings and daily task did not read back exactly. The recovery record was kept.');
   await options.onBoundary?.('verified');
   unlinkSync(manifestDailyTransactionPath(path));
@@ -279,12 +394,7 @@ export async function commitManifestDailyTransaction(path, intended, options = {
     const before = await buildPlan(previous, path);
     const after = await buildPlan(intended, path);
     validateSourceScope(before, after, previous, intended, options);
-    const registeredNode = platform === 'win32' ? state.definition?.native_contract?.command : state.definition?.native_contract?.arguments?.[0];
-    const approved = buildDailyRefreshDefinition(before, { ...scheduler, nodePath: registeredNode,
-      includeOwnerLogon: Boolean(state.definition?.native_contract?.logon_trigger) });
-    const legacy = platform === 'win32' ? buildDailyRefreshDefinition(before, { ...scheduler,
-      nodePath: registeredNode, includeOwnerLogon: Boolean(state.definition?.native_contract?.logon_trigger), windowsLegacyDirectRunner: true }) : null;
-    if (!sameTask(state, approved) && !sameTask(state, legacy)) throw failure('The existing task is already out of date. Its approval must be checked before saving settings.');
+    if (!approvedTask(state, before, scheduler)) throw failure('The existing task is already out of date. Its approval must be checked before saving settings.');
     if (state.enabled === true && (!after.enabled || !after.ready)) throw failure('The existing daily imports must remain ready before saving these settings.');
     usableNode(buildDailyRefreshDefinition(after, scheduler), scheduler);
     const intent = { schema_version: 1, id: randomBytes(12).toString('hex'), path_hash: digest(resolve(path)),
@@ -292,6 +402,7 @@ export async function commitManifestDailyTransaction(path, intended, options = {
       ...(options.setupFolder === undefined ? {} : { setup_folder: options.setupFolder }),
       ...(options.setupGoogleScopes === undefined ? {} : { setup_google_scopes: options.setupGoogleScopes }),
       ...(options.setupBank === undefined ? {} : { setup_bank: options.setupBank }),
+      ...(options.sourceCommand === undefined ? {} : { source_command: options.sourceCommand }),
       intended_definition: buildDailyRefreshDefinition(after, { ...scheduler, includeOwnerLogon: state.enabled === true }), enabled: state.enabled === true };
     // Write ahead: a process loss after settings rename must never lose intent.
     saveIntent(journal, intent, options);

@@ -167,7 +167,7 @@ import {
   withBrainLifecycleLock,
   withBrainLifecycleLockWait,
 } from "./operations/brain-lifecycle-lock.mjs";
-import { dailyHelpProbeStore, dailySourceAttention, dailyOwnerAttention, readDailyObservation, renderDailyObservation } from "./operations/daily-refresh-observation.mjs";
+import { DAILY_REENABLE, dailyHelpProbeStore, dailySourceAttention, dailyOwnerAttention, readDailyObservation, renderDailyObservation } from "./operations/daily-refresh-observation.mjs";
 import { assertNoUpdateRecovery, preparePendingUpdateRecovery, retireIdleUpdateRecovery } from "./operations/pending-update-recovery.mjs";
 import { dailyHelpIntakeRow } from "./operations/daily-help-intake.mjs";
 import { checkUpdateAnswerKey, readUpdateAnswerKeySecretNames } from "./operations/update-key-preflight.mjs";
@@ -420,8 +420,9 @@ import {
   writeManifestAtomically as writeManifestFileAtomically,
 } from "./operations/folder-retirement.mjs";
 export { retiredLocalFolderOf } from "./operations/folder-retirement.mjs";
-import { commitManifestDailyTransaction, manifestHasDailyTask, recoverManifestDailyTransaction, setupFolderManifest, reconcileDailyDefinitionAfterManifestEdit as reconcileManifestDailyDefinition } from "./operations/manifest-daily-transaction.mjs";
+import { commitManifestDailyTransaction, DAILY_OFF, manifestHasDailyTask, rebindDailyAfterSourceToggle, recoverManifestDailyTransaction, setupFolderManifest, reconcileDailyDefinitionAfterManifestEdit as reconcileManifestDailyDefinition } from "./operations/manifest-daily-transaction.mjs";
 import { withManifestSettingsLock } from "./operations/manifest-settings-lock.mjs";
+import { GOOGLE_CORPORA } from "./operations/installer-google-sources.mjs";
 import { assertCurrentChosenRoot, chosenFolderEntries } from "./operations/chosen-folders.mjs";
 import { CHOSEN_ROOT_HOLD, summarizeChosenWalk } from "./ingest/chosen-root.mjs";
 export function writeManifestAtomically(path, manifest, options = {}) {
@@ -4723,6 +4724,27 @@ export async function cmdHealth(manifestPath, {
 } = {}) {
   const { m } = loadManifest(manifestPath);
   for (const row of localUnreadInputHealth(manifestPath)) logDailyAttention(row);
+  const checkDaily = !installerReceipt && !expectVersion && !expectDrainMode && m.operations?.daily_refresh?.enabled === true;
+  let observed;
+  if (checkDaily) {
+    try {
+      const principal = dailyObservationOptions.principal ?? dailyRefreshPrincipal(dailyObservationOptions);
+      observed = readDailyObservation(dailyRefreshIdentity(m, principal), dailyObservationOptions);
+    } catch { /* local daily diagnostics are unavailable */ }
+  }
+  // The failure is local. Show it even if the Worker is unreachable, unless
+  // the native task has already been repaired since the rejected run.
+  const reportObsolete = async () => {
+    try {
+      const { schedule } = await cmdScheduleAllConfigured(manifestPath, "status", {
+        ...dailyObservationOptions, quiet: true, localOnly: true,
+      });
+      if (schedule.enabled && schedule.verified && schedule.plan_matches_registered_definition) return;
+    } catch { /* Missing scheduler evidence cannot dismiss the last failure. */ }
+    logDailyAttention(DAILY_REENABLE);
+  };
+  const localObsolete = observed?.record?.reason_code === "definition_obsolete";
+  if (localObsolete) await reportObsolete();
   // Cloudflare is OPTIONAL here, deliberately. This command talks to the worker
   // over plain HTTPS with the admin key, so it must keep working after our token
   // is revoked at handoff. A command that proves the brain works, but only while
@@ -5042,14 +5064,10 @@ export async function cmdHealth(manifestPath, {
       (healthOutput ?? ok)(`/health and authenticated inventory agree on ${boundVersion}/${boundDrainMode}`);
       (healthOutput ?? ok)(`documents endpoint ${docs.status}; authenticated inventory confirmed`);
       (healthOutput ?? info)(answerSetupLine(m));
-      if (!expectVersion && !expectDrainMode && m.operations?.daily_refresh?.enabled === true) {
+      if (checkDaily) {
         // Local refresh coverage is advisory. Worker readiness still depends
         // on the authenticated inventory and the vector checks below.
-        let observed;
-        try {
-          const principal = dailyObservationOptions.principal ?? dailyRefreshPrincipal(dailyObservationOptions);
-          observed = readDailyObservation(dailyRefreshIdentity(m, principal), dailyObservationOptions);
-        } catch { /* local daily diagnostics are unavailable */ }
+        if (!localObsolete && healthReceipt.daily_last_result === "definition_obsolete") await reportObsolete();
         if (observed?.record?.completed_at) {
           for (const attention of dailyOwnerAttention(observed.source_failures || [])) {
             logDailyAttention(`Daily attention: ${attention}`);
@@ -10616,9 +10634,10 @@ export async function cmdScanReading([manifestPath, choice, ...extra], options =
     if (ocr?.enabled === enabled && ocr.owner_configured === true) return;
     pin.manifest.safety ??= {};
     pin.manifest.safety.ocr = { ...ocr, enabled, owner_configured: true };
-    await saveManifest(pin.target, pin.manifest, {
+    const saved = await saveManifest(pin.target, pin.manifest, {
       dailyRefreshOptions: options.dailyRefreshOptions, expectedOriginalBytes: Buffer.from(pin.raw),
     });
+    if (!saved.daily) info(DAILY_OFF);
   });
   info(`Scan reading preference saved as ${choice}. Run brain update ${commandPath(displayPath(manifestPath))} to apply it.`);
 }
@@ -23242,8 +23261,8 @@ export async function cmdConnect(target, options = {}) {
       options.controlOptions || {},
     );
   }
-  if (which === "imessage") return cmdConnectImessage(manifestPath, flags);
-  if (which === "whatsapp") return cmdConnectWhatsapp(manifestPath, flags);
+  if (which === "imessage") return cmdConnectImessage(manifestPath, flags, options.imessageOptions);
+  if (which === "whatsapp") return cmdConnectWhatsapp(manifestPath, flags, options.whatsappOptions);
   if (which === "zoom") {
     const runManifestControl = options.withManifestControl ?? withManifestCloudflareControl;
     const connectZoom = options.connectZoom ?? cmdConnectZoom;
@@ -23253,7 +23272,7 @@ export async function cmdConnect(target, options = {}) {
       options.controlOptions || {},
     );
   }
-  if (which === "imap") return cmdConnectImap(manifestPath, flags);
+  if (which === "imap") return cmdConnectImap(manifestPath, flags, options.imapOptions);
   if (PROVIDER_CONNECTOR_IDS.includes(which)) return cmdConnectProvider(which, manifestPath, flags, options.providerOptions || {});
   if (which !== "google") {
     die(
@@ -23271,7 +23290,10 @@ export async function cmdConnect(target, options = {}) {
     );
   }
 
-  return connectGoogleWithLock(flags, options);
+  const connected = await connectGoogleWithLock(flags, options);
+  if (connected?.dailySources) {
+    await rebindDailyAfterSourceToggle(flags.manifest, loadManifest(flags.manifest).m, connected.dailySources, true, options);
+  }
 }
 
 export async function cmdConnectCloudMicrosoft(manifestPath, options = {}) {
@@ -23279,8 +23301,13 @@ export async function cmdConnectCloudMicrosoft(manifestPath, options = {}) {
   const {configureCloudMicrosoft,prepareCloudMicrosoftManifest} = await import("./operations/cloud-microsoft-connect.mjs");
   let m = (options.loadManifest ?? loadManifest)(manifestPath).m;
   const configured = prepareCloudMicrosoftManifest(m,options);
+  let reportedOff = false;
+  const save = async value => {
+    const saved = await saveManifest(manifestPath, value, { dailyRefreshOptions: options.dailyRefreshOptions });
+    if (!saved.daily && !reportedOff) { (options.log ?? info)(DAILY_OFF); reportedOff = true; }
+  };
   if (configured !== m && !options.dryRun) {
-    await saveManifest(manifestPath,configured,{dailyRefreshOptions:options.dailyRefreshOptions});
+    await save(configured);
     if (JSON.stringify(loadManifest(manifestPath).m) !== JSON.stringify(configured)) throw new Error("Microsoft configuration save is unverified.");
   }
   m = configured;
@@ -23294,7 +23321,7 @@ export async function cmdConnectCloudMicrosoft(manifestPath, options = {}) {
       const current = loadManifest(manifestPath).m;
       if (JSON.stringify(current) !== JSON.stringify(m)) throw new Error("Microsoft configuration changed during setup.");
       const next = structuredClone(m);next.operations.cloud_microsoft_app_id=id;
-      await saveManifest(manifestPath,next,{dailyRefreshOptions:options.dailyRefreshOptions});
+      await save(next);
       if (JSON.stringify(loadManifest(manifestPath).m) !== JSON.stringify(next)) throw new Error("Microsoft registration save is unverified.");
       m.operations.cloud_microsoft_app_id=id;
     }),
@@ -23818,6 +23845,7 @@ export async function cmdConnectCustomApi(manifestPath, flags = {}, options = {}
   } catch {
     warn("the key is stored, but source status could not be registered yet. A successful manual or scheduled pull will register it.");
   }
+  await rebindDailyAfterSourceToggle(manifestPath, m, "custom_api", true, options);
   info(`preview the first pull with: brain custom-api ${manifestPath} --dry-run`);
   return { source: config.source, secret_name: config.token_secret, written: wrote };
 }
@@ -23980,6 +24008,9 @@ async function cmdConnectGoogle(flags, options = {}, assertLockOwned = null, set
   const reminder = googleTestingReminder(store.google, connectedAt, { announce: true });
   if (reminder) write(reminder);
   if (pinnedInstallerClient) return {connectedAt:store.google.connected_at, clientDigest:installerDigest(clientId)};
+  if (flags.manifest && !setupManifestPath) {
+    return { dailySources: names.filter(name => grantedNames.includes(name)).map(name => GOOGLE_CORPORA[name]) };
+  }
 }
 
 /**
@@ -24044,6 +24075,9 @@ export async function cmdConnectImessage(manifestPath, flags = {}, options = {})
   }
   const resolveBase = options.resolveBaseUrl ?? resolveBaseUrl;
   const base = await resolveBase(m, null);
+
+  // An interrupted history load must not leave the other daily imports stopped.
+  await rebindDailyAfterSourceToggle(manifestPath, m, "imessage", true, options);
 
   // Step 2: the initial history load, in the foreground, with counts.
   if (!flags["no-initial-load"]) {
@@ -24177,6 +24211,8 @@ export async function cmdConnectWhatsapp(manifestPath, flags = {}, options = {})
       ? `link-time history: ${paired.historyChunks} chunk(s), ${paired.historyInserted} message(s) captured`
       : "link-time history: none arrived in this window (WhatsApp decides how much a phone transfers, and it can be nothing)"
   );
+
+  await rebindDailyAfterSourceToggle(manifestPath, m, "whatsapp", true, options);
 
   // Step 4: the supervised daemon. Installed only after the foreground copy has
   // exited, so the two never hold the session store at once.
@@ -24346,6 +24382,7 @@ export async function cmdConnectZoom(manifestPath, flags = {}, options = {}) {
   }
 
   console.log("");
+  await rebindDailyAfterSourceToggle(manifestPath, m, "zoom", true, options);
   for (const line of zoom.zoomEventSubscriptionSteps(webhookUrl)) console.log(`  ${line}`);
   console.log("");
   info(`to remove this later: brain disconnect zoom ${manifestPath}`);
@@ -24450,6 +24487,7 @@ export async function cmdConnectImap(manifestPath, flags = {}, options = {}) {
   }
 
   console.log("");
+  await rebindDailyAfterSourceToggle(manifestPath, m, "imap", true, options);
   info(`now run: brain ingest ${manifestPath} --from imap --source ${sourceName}`);
   info(`to remove this later: brain disconnect imap ${manifestPath} --source ${sourceName}`);
   return { host, port, username, sourceName, folders: probe.folders.length };
@@ -24471,7 +24509,13 @@ export async function cmdDisconnectImap(manifestPath, flags = {}, options = {}) 
   }
   const imap = options.imap ?? await import("./connectors/imap.mjs");
   const sourceName = assertSourceName(flags.source === true || !flags.source ? "imap" : flags.source);
-  const removed = imap.removeImapCredentials({ sourceName });
+  // The old plan can still prove its mailbox binding until the credential is
+  // removed. A failed schedule check must never prevent disconnection.
+  let removed;
+  try {
+    const { m } = loadManifest(manifestPath);
+    if (m.corpora?.imap?.enabled !== true) await rebindDailyAfterSourceToggle(manifestPath, m, "imap", false, options);
+  } finally { removed = imap.removeImapCredentials({ sourceName }); }
   ok(removed
     ? `the mailbox app password for "${sourceName}" was removed from ${imap.imapCredentialStorageDescription({ sourceName })}`
     : `no mailbox credential was stored for "${sourceName}"; nothing to remove`);
@@ -24540,7 +24584,7 @@ export async function cmdDisconnect(target, options = {}) {
       options.controlOptions || {},
     );
   }
-  if (which === "whatsapp") return cmdDisconnectWhatsapp(manifestPath, flags);
+  if (which === "whatsapp") return cmdDisconnectWhatsapp(manifestPath, flags, options.whatsappOptions);
   if (which === "zoom") {
     const runManifestControl = options.withManifestControl ?? withManifestCloudflareControl;
     const disconnectZoom = options.disconnectZoom ?? cmdDisconnectZoom;
@@ -24550,8 +24594,8 @@ export async function cmdDisconnect(target, options = {}) {
       options.controlOptions || {},
     );
   }
-  if (which === "imap") return cmdDisconnectImap(manifestPath, flags);
-  if (PROVIDER_CONNECTOR_IDS.includes(which)) return cmdDisconnectProvider(which, manifestPath, flags);
+  if (which === "imap") return cmdDisconnectImap(manifestPath, flags, options.imapOptions);
+  if (PROVIDER_CONNECTOR_IDS.includes(which)) return cmdDisconnectProvider(which, manifestPath, flags, options.providerOptions);
   if (which !== "imessage") {
     die(
       "brain disconnect supports anthropic, imap, imessage, whatsapp, zoom, quickbooks, slack, notion, microsoft, dropbox and hubspot.\n" +
@@ -24563,7 +24607,7 @@ export async function cmdDisconnect(target, options = {}) {
         "         brain disconnect <quickbooks|slack|notion|microsoft|dropbox|hubspot> <manifest>"
     );
   }
-  return cmdDisconnectImessage(manifestPath, flags);
+  return cmdDisconnectImessage(manifestPath, flags, options.imessageOptions);
 }
 
 export async function cmdDisconnectAnthropic(manifestPath, flags = {}, options = {}) {
@@ -24664,6 +24708,7 @@ export async function cmdDisconnectImessage(manifestPath, flags = {}, options = 
   const removed = scheduler.removeImessageScheduler(manifestPath, options.schedulerOptions || {});
   ok(removed.removed || removed.loaded ? "iMessage capture removed" : "iMessage capture was not installed");
   info(`logs preserved at ${removed.stdoutPath} and ${removed.stderrPath}`);
+  await rebindDailyAfterSourceToggle(manifestPath, m, "imessage", false, options);
 
   // Step 2: flush still-open sessions so the last conversations become
   // searchable instead of sitting in the state snapshot forever. Best-effort:
@@ -24741,6 +24786,7 @@ export async function cmdDisconnectWhatsapp(manifestPath, flags = {}, options = 
   });
   ok(daemonRemoved.removed || daemonRemoved.wasLoaded ? "capture daemon stopped and removed" : "the capture daemon was not installed");
   info(`daemon logs preserved at ${daemonRemoved.stdoutPath} and ${daemonRemoved.stderrPath}`);
+  await rebindDailyAfterSourceToggle(manifestPath, m, "whatsapp", false, options);
 
   // Step 3: load whatever the daemon captured but the drain had not reached,
   // then close still-open conversations so dormant threads stay searchable.
@@ -24848,6 +24894,7 @@ export async function cmdDisconnectZoom(manifestPath, flags = {}, options = {}) 
   console.log("    marketplace.zoom.us > Manage > your Server-to-Server OAuth app > Feature");
   console.log("    Remove the Event Subscription, or deactivate the app entirely.");
   console.log("");
+  await rebindDailyAfterSourceToggle(manifestPath, m, "zoom", false, options);
   info("transcripts already loaded remain in the brain; remove them with: brain forget " + commandPath(manifestPath) + " --source zoom");
   return { removed, scriptName };
 }
@@ -25656,7 +25703,7 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
     const googleExpected = ["google_drive", "gmail", "calendar"].some(kind => doctorManifest.corpora?.[kind]?.enabled === true);
     const checklist = checks.map(check => ownerDoctorRow(check, { googleExpected })).filter(Boolean);
     const dailyPlatform = options.dailyRefreshOptions?.platform ?? process.platform;
-    const readDaily = options.readOwnerDaily ?? ((IS_MAIN || options.dailyRefreshOptions?.schedulerAdapter) &&
+    const readDaily = options.readOwnerDaily ?? ((IS_MAIN || options.dailyRefreshOptions?.schedulerAdapter || options.dailyRefreshOptions?.schedulerOptions?.adapter) &&
       ["darwin", "win32"].includes(dailyPlatform)
       ? () => readOwnerDailySchedule(doctorManifest, manifestPath, options.dailyRefreshOptions, { includeHelpIntake: true })
       : null);
@@ -25722,8 +25769,9 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
       // Reuse the existing observations and owner classification. These rows
       // are help metadata only; they do not alter doctor's fatal/exit decision.
       // No owner text, source label or answer receipt enters the projection.
-      const add = (name, passed) => options.helpCheckup.checks.push({ name, status: passed ? D_OK : D_WARN });
-      if (daily.status === "rejected" || dailyRow) add("Daily update", daily.status !== "rejected" && dailyRow.startsWith("✔ "));
+      const add = (name, passed, issue_code) => options.helpCheckup.checks.push({ name, status: passed ? D_OK : D_WARN, issue_code });
+      if (daily.status === "rejected" || dailyRow) add("Daily update", daily.status !== "rejected" && dailyRow.startsWith("✔ "),
+        dailyEvidence?.reason_code === "definition_obsolete" ? "SCHEDULE_RUN_FAILED" : undefined);
       if (answers.status === "rejected" || typeof answers.value?.passed === "boolean") add("Answer check", answers.status === "fulfilled" && answers.value.passed === true);
       if (outstanding.some(row => !row.startsWith("Catching up: ") && !row.startsWith("Saved copy: "))) {
         add("Owner checklist", false);
@@ -31767,7 +31815,7 @@ async function runFolderAction(manifestPath, action, addFlags, removeFlags, opti
       ...extra,
     },
   );
-  const writeFeedManifest = async (intended, now) => {
+  const writeFeedManifest = async (intended, now, sourceCommand) => {
     lifecycleLease.assertOwned();
     const result = await (options.writeManifestAtomically ?? writeManifestAtomically)(
       manifestPath,
@@ -31779,11 +31827,14 @@ async function runFolderAction(manifestPath, action, addFlags, removeFlags, opti
         backupTag: "folder-feed",
         includeMilliseconds: true,
         operationLabel: "folder feed update",
+        dailyRefreshOptions: options.dailyRefreshOptions,
+        sourceCommand,
         ...(options.manifestWriteOptions || {}),
         expectedOriginalBytes: initialManifestBytes,
       },
     );
     lifecycleLease.assertOwned();
+    if (!result.daily) info(DAILY_OFF);
     return result;
   };
 
@@ -31805,9 +31856,8 @@ async function runFolderAction(manifestPath, action, addFlags, removeFlags, opti
     try {
       lease.assertOwned();
       const now = options.now ? options.now() : new Date();
-      const writeResult = await writeFeedManifest(prepared.manifest, now);
+      const writeResult = await writeFeedManifest(prepared.manifest, now, { kind: "remove-feed", source: prepared.source });
       ok(`Removed feed ${prepared.source}. Documents already in your Brain stay. Nothing on disk was deleted.`);
-      info(renderCliCommands(`If daily refresh is on, rebuild its approved job with: brain daily on ${commandPath(manifestPath)}`));
       return Object.freeze({ action, changed: true, source: prepared.source, backupPath: writeResult.backupPath });
     } finally {
       lease.release();
@@ -31825,7 +31875,7 @@ async function runFolderAction(manifestPath, action, addFlags, removeFlags, opti
     // preview's approval.
     const revalidated = prepareFeed(m, addFlags.path, addFlags.source, { onDecision: undefined });
     const now = options.now ? options.now() : new Date();
-    const writeResult = await writeFeedManifest(revalidated.manifest, now);
+    const writeResult = await writeFeedManifest(revalidated.manifest, now, { kind: "add-feeds", feeds: [addFlags] });
     ok(`Added feed: ${revalidated.path} (source: ${revalidated.source})`);
     info("Files removed from this folder stay in your Brain.");
     return Object.freeze({
@@ -31873,7 +31923,7 @@ async function runFolderAction(manifestPath, action, addFlags, removeFlags, opti
         additions.push(result);
       }
       const now = options.now ? options.now() : new Date();
-      const writeResult = await writeFeedManifest(intended, now);
+      const writeResult = await writeFeedManifest(intended, now, { kind: "add-feeds", feeds: requested });
       for (const result of additions) {
         if (result.changed) ok(`Created feed folder: ${result.path} (source: ${result.source})`);
       }
@@ -31977,11 +32027,14 @@ async function runFolderAction(manifestPath, action, addFlags, removeFlags, opti
         platform,
         filesystemPlatform: options.filesystemPlatform ?? process.platform,
         now: () => writeNow,
+        dailyRefreshOptions: options.dailyRefreshOptions,
+        sourceCommand: { kind: "folder-off", at: retiredAt, identity: intendedLocal.retired_identity },
         ...(options.manifestWriteOptions || {}),
         expectedOriginalBytes: initialManifestBytes,
       },
     );
     lifecycleLease.assertOwned();
+    if (!writeResult.daily) info(DAILY_OFF);
   } catch (error) {
     if (platform !== "darwin") throw error;
     const schedulerRemoved = Boolean(schedulerResult?.removed || schedulerResult?.loaded);
@@ -32385,7 +32438,9 @@ export async function buildConfiguredDailyPlan(m, manifestPath, options = {}) {
  * native task. They must not silently change which sources the owner approved.
  */
 export async function reconcileDailyDefinitionAfterManifestEdit(manifestPath, options = {}) {
-  return reconcileManifestDailyDefinition(manifestPath, { ...options, buildPlan: buildConfiguredDailyPlan });
+  const result = await reconcileManifestDailyDefinition(manifestPath, { ...options, buildPlan: buildConfiguredDailyPlan });
+  if (!options.prepareOnly && !result.installed) (options.log ?? console.error)(DAILY_OFF);
+  return result;
 }
 
 // Reuse existing data-plane key custody and HTTP transport, with injected
@@ -32792,7 +32847,9 @@ export async function cmdQuickBooksRun(manifestPath, options = {}) {
 }
 export async function reregisterQuickBooksAfterManifestChange(manifestPath, options = {}) {
   const scheduler = options.quickBooksScheduler ?? await import("./operations/quickbooks-schedule.mjs");
-  return scheduler.reregisterAfterManifestChange(manifestPath, { ...quickBooksScheduleDependencies(), ...options });
+  return scheduler.reregisterAfterManifestChange(manifestPath, {
+    ...quickBooksScheduleDependencies(), ...options, preserveDailyIntent: true,
+  });
 }
 
 export async function cmdDaily(argv = process.argv.slice(3), options = {}) {
@@ -37468,13 +37525,16 @@ async function readOwnerDailySchedule(manifest, manifestPath, settings = {}, obs
   let boundSources = [];
   try {
     const status = statusDailyRefreshSchedule(plan, {
-      platform, ...(settings.schedulerOptions || {}),
+      platform, home: settings.home, ...(settings.schedulerOptions || {}),
       ...(settings.schedulerAdapter ? { adapter: settings.schedulerAdapter } : {}),
     });
     job = projectUpdateDailyJob({
       exists: status.installed, enabled: status.enabled, definition: status.state?.definition,
     }, platform);
     job.next_run_at = status.next_run_at;
+    job.last_run_at = status.last_run_at;
+    job.last_result = status.last_result;
+    job.reason_code = status.reason_code;
     const trigger = status.state?.definition?.native_contract;
     const triggerEnabled = platform === "win32" ? trigger?.trigger_enabled === true
       : status.state?.loaded === true && Number.isInteger(trigger?.hour) && Number.isInteger(trigger?.minute);
@@ -39529,7 +39589,10 @@ async function desktopCommandDependencies(manifestPath, options) {
     get principal() { return options.principal || (options.resolvePrincipal || dailyRefreshPrincipal)({ platform }); }, now: options.now || (() => new Date()),
     monotonic: options.monotonic || (() => performance.now()), sleep: options.sleep || (ms => new Promise(done => setTimeout(done, ms))),
     log: options.log || info, readManifest,
-    writeManifest: options.writeManifest || ((path, m) => writeManifestAtomically(path, m, { backupLabel: "quickbooks-desktop" })),
+    writeManifest: options.writeManifest || ((path, m) => writeManifestAtomically(path, m, {
+      backupLabel: "quickbooks-desktop", dailyRefreshOptions: options.dailyRefreshOptions,
+      sourceCommand: { kind: "quickbooks-desktop", enabled: m.corpora.quickbooks_desktop.enabled },
+    })),
     bindingStore: options.bindingStore || binding.desktopBindingStore(options.storage || {}),
     bridge: options.bridge || (input => bridgeModule.runQuickBooksDesktop(input)),
     verifyHelper: options.verifyHelper || (() => {
@@ -40035,10 +40098,11 @@ export async function cmdConnectProvider(provider, manifestPath, flags = {}, opt
       );
       if (result.schedule_rebind_required === true) {
         await (options.reregisterAfterManifestChange || reregisterQuickBooksAfterManifestChange)(manifestPath, options);
-        if (!options.quiet) ok("QuickBooks is connected and both refresh schedules passed exact readback.");
+        if (!options.quiet) ok("QuickBooks is connected and its refresh schedule passed exact readback.");
         const { schedule_rebind_required: _pending, ...connected } = result;
         return connected;
       }
+      await rebindDailyAfterSourceToggle(manifestPath, loadManifest(manifestPath).m, provider, true, options);
       return result;
     } catch (error) {
       if (error instanceof SourceIngestLockError) die(error.message);
@@ -40185,7 +40249,13 @@ export async function cmdDisconnectProvider(provider, manifestPath, flags = {}, 
   const { m } = loadManifest(manifestPath);
   const configuration = m?.corpora?.[provider] || {};
   const source = assertSourceName(configuration.source || provider);
+  let dailyError;
   if (!(provider === "quickbooks" && m.operations?.quickbooks_schedule !== undefined)) {
+    // Keep the prior binding available for verification, but never block revocation.
+    if (configuration.enabled !== true) {
+      try { await rebindDailyAfterSourceToggle(manifestPath, m, provider, false, options); }
+      catch (error) { dailyError = error; }
+    }
     const scheduler = options.scheduler ?? await import("./operations/provider-scheduler.mjs");
     try {
       const removed = scheduler.removeProviderScheduler(provider, manifestPath, options.schedulerOptions || {});
@@ -40237,6 +40307,7 @@ export async function cmdDisconnectProvider(provider, manifestPath, flags = {}, 
       "a different company can be connected with a new source name",
     );
   }
+  if (dailyError) throw dailyError;
   return provider === "quickbooks"
     ? {
         ...result,
@@ -40774,6 +40845,7 @@ export async function cmdConnectBank(manifestPath, flags = {}, options = {}) {
       );
     }
     ok(`${BANK_ACCESS_WRAPPING_KEY_SECRET} is present on ${scriptName}; nothing was prompted or written`);
+    await rebindDailyAfterSourceToggle(manifestPath, m, "bank_feed", true, options);
 
     const shouldOpen = flags.print !== true && options.open !== false;
     const opener = options.openImpl ?? openBrowser;
@@ -40829,6 +40901,7 @@ export async function cmdConnectBank(manifestPath, flags = {}, options = {}) {
     info("If a Plaid key was entered wrongly, rerun this command with --replace-keys to enter both keys again.");
   }
 
+  await rebindDailyAfterSourceToggle(manifestPath, m, "bank_feed", true, options);
   const shouldOpen = flags.print !== true && options.open !== false;
   const opener = options.openImpl ?? openBrowser;
   let opened = false;

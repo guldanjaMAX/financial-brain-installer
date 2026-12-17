@@ -14,6 +14,7 @@ export const DAILY_LOG_MAX_BYTES = 64 * 1024;
 const PRIVATE_DIRECTORY = Symbol("private daily log directory");
 const RESULTS = new Set(["running", "complete", "partial", "failed", "deferred", "waiting_for_owner"]);
 export const DAILY_RUN_ERROR = "Daily refresh failed before completion. Inspect the schedule and source authorization.";
+export const DAILY_REENABLE = "Needs you: turn daily imports back on";
 const OWNER_REVIEW = "A source needs your review.";
 const ERRORS = new Set([DAILY_RUN_ERROR, "One or more daily sources failed or did not prove freshness.", "Daily refresh was deferred by another operation or recovery.", "A source is waiting for owner approval of removals.", OWNER_REVIEW]);
 export const DAILY_CATCHUP_REASONS = Object.freeze({
@@ -266,13 +267,18 @@ function withLogAppendLock(directory, options, append) {
   }
 }
 
+function validRunReason(record) {
+  if (record.reason_code === undefined) return true;
+  if (record.reason_code === "definition_obsolete") return record.result === "failed" && record.error === DAILY_RUN_ERROR;
+  return record.result === "deferred" && record.error === null && Object.hasOwn(DAILY_CATCHUP_REASONS, record.reason_code);
+}
+
 export function appendDailyObservation(identity, record, options = {}) {
   const settings = { ...options, platform: options.platform ?? process.platform };
   if (!RESULTS.has(record.result) || !validTime(record.started_at) ||
       (record.completed_at !== null && !validTime(record.completed_at)) ||
       (record.error !== null && !ERRORS.has(record.error)) ||
-      (record.reason_code !== undefined && (record.result !== "deferred" || record.error !== null ||
-        !Object.hasOwn(DAILY_CATCHUP_REASONS, record.reason_code)))) throw new Error("invalid daily observation");
+      !validRunReason(record)) throw new Error("invalid daily observation");
   const bytes = Buffer.from(`${JSON.stringify({ schema_version: 1, started_at: record.started_at,
     completed_at: record.completed_at, result: record.result, error: record.error,
     ...(record.reason_code ? { reason_code: record.reason_code } : {}) })}\n`);
@@ -389,8 +395,7 @@ export function readDailyObservation(identity, options = {}) {
         if (record.schema_version !== 1 || !RESULTS.has(record.result) || !validTime(record.started_at) ||
             (record.completed_at !== null && !validTime(record.completed_at)) ||
             (record.error !== null && !ERRORS.has(record.error)) ||
-            (record.reason_code !== undefined && (record.result !== "deferred" || record.error !== null ||
-              !Object.hasOwn(DAILY_CATCHUP_REASONS, record.reason_code)))) throw new Error("invalid log record");
+            !validRunReason(record)) throw new Error("invalid log record");
         if (record.result === "running") sourceFailures = [];
         records.push({ started_at: record.started_at, completed_at: record.completed_at, result: record.result, error: record.error,
           ...(record.reason_code ? { reason_code: record.reason_code } : {}) });
@@ -445,7 +450,8 @@ export async function observeDailyRun(identity, run, options = {}) {
     return result;
   } catch (error) {
     begin();
-    write(identity, { started_at, completed_at: now().toISOString(), result: "failed", error: DAILY_RUN_ERROR }, options);
+    write(identity, { started_at, completed_at: now().toISOString(), result: "failed", error: DAILY_RUN_ERROR,
+      ...(error?.code === "daily_schedule_definition_obsolete" ? { reason_code: "definition_obsolete" } : {}) }, options);
     throw error;
   }
 }
@@ -495,6 +501,9 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
   const latestIssues = newerNativeRun ? [] : observed.source_failures || [];
   const sourceIssues = latestIssues.map(({ attention, http_status, ...issue }) => issue);
   const scheduleAttention = [...new Set(latestIssues.map(dailySourceAttention))];
+  // A native nonzero exit can replace the last error line. Keep the remedy
+  // separate until readback proves the registration now covers this plan.
+  const obsolete = row?.reason_code === "definition_obsolete" && plan.enabled && !schedule.plan_matches_registered_definition;
   return { log_path: observed.log_path, last_run_at: newerNativeRun ? nativeTime : row?.started_at || nativeTime,
     ...(result === "waiting_for_owner" ? { status: result, reason_code: row?.error === OWNER_REVIEW ? "drive_owner_review" : "removal_review" } : {}),
     ...(result === "deferred" && row?.reason_code ? { reason_code: row.reason_code } : {}),
@@ -503,6 +512,7 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
       ? `${plan.cron} ${plan.timezone} (planned)` : "unknown (schedule needs repair)"),
     last_error_line: error, registered_runner_usable: runnerUsable,
     ...(sourceIssues.length ? { schedule_attention: scheduleAttention, owner_attention: dailyOwnerAttention(latestIssues), source_issues: sourceIssues } : {}),
+    ...(obsolete ? { reason_code: "definition_obsolete", owner_attention: [DAILY_REENABLE], schedule_attention: [DAILY_REENABLE] } : {}),
   };
 }
 
@@ -515,7 +525,9 @@ export function renderDailyObservation(schedule, log) {
   if (Object.hasOwn(DAILY_CATCHUP_REASONS, schedule.reason_code)) log(DAILY_CATCHUP_REASONS[schedule.reason_code]);
   log(`Next daily run: ${schedule.next_run || "not scheduled"}`);
   if (!driveReview) log(`Last daily error: ${schedule.last_error_line || "none recorded"}`);
-  for (const attention of schedule.owner_attention || schedule.schedule_attention || []) log(`Daily attention: ${attention}`);
+  for (const attention of schedule.owner_attention || schedule.schedule_attention || []) {
+    log(attention === DAILY_REENABLE ? attention : `Daily attention: ${attention}`);
+  }
   for (const issue of schedule.source_issues || []) {
     // The exact issue code and detail remain in the private diagnostic record.
     if (issue.removal_reviews?.length) log("Needs you: Review the proposed removals with your installer.");

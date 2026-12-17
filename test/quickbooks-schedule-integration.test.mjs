@@ -40,6 +40,26 @@ test('Windows ownership reaches QuickBooks status and delegates both legs only o
   }
 });
 
+test('QuickBooks connection cannot create or resume daily imports', async () => {
+  for (const enabled of [undefined, false, true]) {
+    const m = fixture();
+    m.operations.daily_refresh.enabled = enabled;
+    writeFileSync(path, JSON.stringify(m));
+    const lines = [];
+    const result = await brain.reregisterQuickBooksAfterManifestChange(path, {
+      platform: 'win32', principal: 'sid:S-1-5-21-100', localTimezone: 'America/Phoenix', now,
+      withBrainLifecycleLock: async (_, run) => run({ assertOwned() {} }),
+      cli: { buildConfiguredDailyPlan: async () => ({}), cmdDaily: () => assert.fail('no active daily approval') },
+      dailyStatus: () => ({ installed: enabled === true, enabled: false }),
+      quickBooksStatus: () => ({ installed: false }), quickBooksRegister: () => ({ installed: true, verified: true }),
+      syncExpectations: async () => {}, log: line => lines.push(line),
+    });
+    assert.equal(result.quickbooks.verified, true);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /daily imports are off/i);
+  }
+});
+
 test('re-registration reaches the existing daily-on contract and refuses its failed readback before reporting success', async () => {
   let daily = 0; let registrations = 0; let restores = 0;
   const m = fixture();

@@ -8,6 +8,7 @@ import { dailyRefreshIdentity, dailyRefreshPrincipal } from './daily-refresh-pla
 import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, escapeTaskXml, observedWindowsContract, quoteWindowsTaskArgument, statusDailyRefreshSchedule, restoreDailyRefreshSchedule, removeDailyRefreshSchedule } from './daily-refresh-scheduler.mjs';
 import { acquireBrainLifecycleLock, withBrainLifecycleLock } from './brain-lifecycle-lock.mjs';
 import { quickBooksScheduleState } from './quickbooks-schedule-state.mjs';
+import { DAILY_OFF } from './manifest-daily-transaction.mjs';
 import { quickBooksScheduleBinding, quickBooksScheduleRegistrationRequired } from './quickbooks-schedule-binding.mjs';
 
 export const QUICKBOOKS_KEYS = Object.freeze(['quickbooks', 'quickbooks_desktop']);
@@ -336,13 +337,25 @@ export async function reregisterAfterManifestChange(manifestPath, options = {}) 
   let dailyAttempted = false; let quickBooksAttempted = false;
   let dailyReplacement;
   try {
-    dailyAttempted = true;
-    // The lifecycle lease keeps the temporarily rebound daily runner from
-    // starting before its dedicated QuickBooks owner is installed/read back.
-    const daily = await cli.cmdDaily(['on', manifestPath], { ...options, flags: {}, quiet: true,
-      lifecycleLockHeld: true, existingSchedulerOwners: owners, allowQuickBooksOnly: true });
-    if (!daily?.schedule?.installed || !daily.schedule.enabled || !daily.schedule.verified) throw new Error('Daily readback failed');
-    dailyReplacement = daily.schedule.readback;
+    // Connecting an edition approves its own schedule only. It cannot opt the
+    // owner into daily imports, or resume a paused daily task.
+    let daily;
+    if (options.preserveDailyIntent && (m.operations?.daily_refresh?.enabled !== true || !beforeDaily.installed || !beforeDaily.enabled)) {
+      (options.log ?? console.log)(DAILY_OFF);
+    } else {
+      if (options.preserveDailyIntent && !beforeDaily.state?.owned) throw new Error('Daily approval missing');
+      dailyAttempted = true;
+      daily = await cli.cmdDaily(['on', manifestPath], { ...options, flags: {}, quiet: true,
+        ...(options.preserveDailyIntent ? { schedulerOptions: { ...dailyOptions, expectedState: beforeDaily.state } } : {}),
+        lifecycleLockHeld: true, existingSchedulerOwners: owners, allowQuickBooksOnly: true });
+      if (!daily?.schedule?.installed || !daily.schedule.enabled || !daily.schedule.verified) throw new Error('Daily readback failed');
+      dailyReplacement = daily.schedule.readback;
+      if (options.preserveDailyIntent) {
+        const checked = statusDailyRefreshSchedule(daily.plan, dailyOptions);
+        if (!checked.enabled || !checked.verified || !checked.definition_matches_plan ||
+            !checked.plan_matches_registered_definition) throw new Error('Daily readback failed');
+      }
+    }
     quickBooksAttempted = true;
     const quickbooks = willSchedule ? operations.register() : operations.remove();
     if (willSchedule && (quickbooks?.installed !== true || quickbooks?.verified !== true)) throw new Error('QuickBooks readback failed');

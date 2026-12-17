@@ -5,7 +5,7 @@ import test from "node:test";
 import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cmdDoctor } from "../brain.mjs";
+import { cmdDaily, cmdDoctor } from "../brain.mjs";
 import { runSupportSend } from "../support-send.mjs";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
@@ -36,6 +36,35 @@ function fixture(t, config = {}) {
   const prepare = more => runSupportSend({ prepare: true, reply_to: "owner@example.invalid", ...more }, deps);
   return { options, deps, manifest, calls, check, prepare };
 }
+
+test("Help with my Brain shows the local obsolete daily repair even when the Worker heartbeat is off", async t => {
+  const f = fixture(t, { corpora: { gmail: { enabled: true } },
+    operations: { daily_refresh: { enabled: true, timezone: "UTC" }, health_causes: { enabled: false } } });
+  let state;
+  const platform = process.platform === "win32" ? "win32" : "darwin";
+  const daily = {
+    home: f.deps.temp, platform, principal: platform === "win32" ? "sid:S-1-0-0" : "uid:501",
+    schedulerOptions: { platform, home: f.deps.temp }, existingSchedulerOwners: [], localTimezone: "UTC",
+    schedulerAdapter: { read: () => state, install: definition => { state = { exists: true, owned: true, enabled: true, definition }; } },
+    lifecycleLockHeld: true, syncSourceExpectations: false, readSourceInventory: () => ({ sources: [] }),
+    planLoad: () => [{ key: "gmail", status: "ready" }], quiet: true, now: () => new Date(NOW),
+    ensureBrainDirectoryAccess() {}, runAcl: () => ({ status: 0 }), username: "fixture", environment: { SystemRoot: "C:\\Windows" },
+  };
+  await cmdDaily(["on", f.manifest], daily);
+  const m = JSON.parse(readFileSync(f.manifest));
+  m.client = { display_name: "Changed" };
+  writeFileSync(f.manifest, JSON.stringify(m));
+  await assert.rejects(cmdDaily(["run", f.manifest, "--definition-hash", state.definition.definition_hash], daily),
+    { code: "daily_schedule_definition_obsolete" });
+  const output = [];
+  await cmdDoctor(f.manifest, { ...f.options, readOwnerDaily: undefined, dailyRefreshOptions: daily,
+    reportChecklist: line => output.push(line) });
+  assert.match(output.join("\n"), /Needs you: turn daily imports back on/);
+  const prepared = await f.prepare();
+  assert.equal(prepared.status, "prepared");
+  assert.match(prepared.review, /Needs you: turn daily imports back on/);
+  assert.ok(!prepared.review.includes(f.manifest));
+});
 
 test("the owner checkup reports the saved synthetic outcome without sending a note", async t => {
   const f = fixture(t);

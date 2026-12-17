@@ -1,4 +1,5 @@
 import { unreadInputsOwnerCopy, unreadInputsRemedy } from "../worker/src/lib/unread-inputs.js";
+import { DAILY_REENABLE } from "./daily-refresh-observation.mjs";
 import { customApiMoveMessage, customApiRedirectMessage } from "../worker/src/lib/custom-api-visibility.js";
 import { ownerSourceStatus } from "../worker/src/lib/owner-source-status.js";
 import { gmailSetAsideOwnerCopy } from "../worker/src/lib/source-receipt.js";
@@ -239,6 +240,7 @@ export function ownerDailyRow(job) {
 }
 
 export function ownerDailyRefreshRow(daily) {
+  if (daily?.reason_code === "definition_obsolete") return DAILY_REENABLE;
   if (!daily?.requiredSources?.some(name => !localSourceScheduled(daily, name))) {
     return daily?.runnable === true ? ownerDailyRow(daily) : null;
   }
