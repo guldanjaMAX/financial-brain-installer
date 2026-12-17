@@ -42,6 +42,198 @@ function provider(f,{count=3}={}) {
   return {read,calls,fail:value=>failure=value,expire:()=>expired=true,recover:()=>expired=false};
 }
 async function slice(f,p,extra={}) {const {runHistoryLoadSlice}=await import('../operations/history-load-run.mjs');return runHistoryLoadSlice({client:f.client,source:'gmail',read:p.read,now:f.clock,...extra});}
+test('the one-time raw history loader cannot certify a body while dropping independent attachment children',async t=>{
+ const f=await fixture(t);await start(f);
+ const {createLocalHistoryReader}=await import('../operations/history-load-run.mjs');
+ const {read:rawRead,csv}=await import('./helpers/gmail-attachment-fixtures.mjs');
+ let decisions=0;
+ const transport=async url=>{
+  const u=new URL(url);
+  if(u.pathname.endsWith('/profile'))return Response.json({emailAddress:'fixture@example.invalid',historyId:'100'});
+  if(u.pathname.endsWith('/messages'))return Response.json({messages:[{id:'m1'}]});
+  if(u.pathname.endsWith('/history'))return Response.json({historyId:'200',history:[]});
+  throw Error('Unexpected legacy reader operation');
+ };
+ const local=createLocalHistoryReader({tokenProvider:async()=>'fixture-token',now:f.clock});
+ const p={read:async args=>args.operation==='message'?(decisions++,rawRead([csv],{id:args.id})):local(args)};
+ const progress=await slice(f,p,{transport});
+ assert.equal(decisions,1,'real raw MIME acquisition and attachment extraction were reached');
+ assert.equal(progress.blocked,1,'independent children require their own acceptance before history can be certified');
+ assert.equal(progress.loaded,0);
+ assert.equal(progress.phase,'coverage_pending');
+});
+
+function attachmentHistoryProvider(f,{long=false,body='Synthetic November invoice is attached.',rawUnavailable=false,unsupported=false}={}) {
+ const bytes=Buffer.from('Item,Amount\n'+(long?Array.from({length:1800},(_,i)=>`Synthetic line ${i},1234.56`).join('\n'):'Synthetic invoice,1234.56\n'));
+ const calls=[];
+ const transport=async url=>{
+  const u=new URL(url);calls.push(u.pathname+u.search);
+  if(u.pathname.endsWith('/profile'))return Response.json({emailAddress:'fixture@example.invalid',historyId:'100'});
+  if(u.pathname.endsWith('/messages'))return Response.json({messages:[{id:'m1'}]});
+  if(u.pathname.endsWith('/history'))return Response.json({historyId:'200',history:[]});
+  if(u.pathname.includes('/attachments/'))return Response.json({data:bytes.toString('base64url'),size:bytes.length});
+  if(u.searchParams.get('format')==='full')return Response.json({id:'m1',historyId:'110',labelIds:['INBOX'],internalDate:String(START),payload:{
+   mimeType:'multipart/mixed',headers:[{name:'Subject',value:'Synthetic November invoice'},{name:'From',value:'fixture@example.invalid'}],parts:[
+    {mimeType:'text/plain',body:{data:Buffer.from(body).toString('base64url')}},
+    {filename:unsupported?'invoice.zip':'invoice.csv',mimeType:unsupported?'application/zip':'text/csv',body:{attachmentId:'invoice',size:bytes.length}}]}});
+  assert.equal(u.searchParams.get('format'),'raw');
+  if(rawUnavailable)return new Response(null,{status:413});
+  const {mime}=await import('./helpers/gmail-attachment-fixtures.mjs');
+  return Response.json({id:'m1',historyId:'110',labelIds:['INBOX'],internalDate:String(START),raw:mime([{name:'invoice.csv',mime:'text/csv',bytes}],body).toString('base64url')});
+ };
+ const reader=async()=>{const {createLocalHistoryReader}=await import('../operations/history-load-run.mjs');return createLocalHistoryReader({tokenProvider:async()=>'fixture-token',now:f.clock});};
+ return {calls,transport,reader};
+}
+test('managed attachment inventory does not require a second whole raw-message download',async t=>{
+ const f=await fixture(t);await start(f);const p=attachmentHistoryProvider(f,{rawUnavailable:true});
+ const progress=await slice(f,{read:await p.reader()},{transport:p.transport});
+ assert.ok(p.calls.some(x=>x.includes('/messages/m1')),'the real message acquisition decision was reached');
+ assert.equal(progress.loaded,1);
+ assert.equal(p.calls.filter(x=>x.includes('format=raw')).length,0);
+ assert.equal(p.calls.filter(x=>x.includes('/attachments/invoice')).length,1);
+});
+test('fresh managed Gmail accepts attachment children before promotion and rechecks their current chunks',async t=>{
+ const f=await fixture(t);await start(f);const p=attachmentHistoryProvider(f);
+ const progress=await slice(f,{read:await p.reader()},{transport:p.transport,maxUnits:10});
+ assert.ok(p.calls.some(x=>x.includes('format=full')),'real structured MIME inventory was reached');
+ assert.equal(p.calls.filter(x=>x.includes('format=raw')).length,0,'independent children do not require a duplicate raw acquisition');
+ assert.ok(p.calls.some(x=>x.includes('/attachments/invoice')),'real bounded child acquisition was reached');
+ assert.equal(progress.loaded,1);assert.equal(progress.blocked,0);
+ assert.equal(f.first("SELECT count(*) n FROM documents WHERE source_id LIKE 'm1#mime%'").n,1);
+ assert.match(f.first("SELECT text FROM chunks WHERE doc_uid LIKE 'gmail:m1#mime%'").text,/1234\.56/);
+ assert.equal(f.first('SELECT count(*) n FROM fin_transactions').n,0);
+ const {gmailAttachmentFamilyCurrentSql}=await import('../worker/src/lib/gmail-attachment-state.js');
+ assert.equal(f.first(`SELECT ${gmailAttachmentFamilyCurrentSql('d')} AS valid FROM documents d WHERE source_id='m1'`).valid,1,'the actual family predicate accepts current canonical children');
+ f.raw('DELETE FROM vector_outbox');f.raw("UPDATE install_state SET vector_projection_status='verified' WHERE id=1");
+ const promoted=await f.client.promoteHistory('gmail',{expected:await f.client.read('gmail')});
+ assert.equal(promoted.mode,'cloud');assert.equal(JSON.parse(promoted.cursor).history,'200');
+});
+test('a managed history attachment tail resumes with a new reader without re-fetching accepted bytes',async t=>{
+ const f=await fixture(t);await start(f);const p=attachmentHistoryProvider(f,{long:true});
+ await slice(f,{read:await p.reader()},{transport:p.transport,maxUnits:4});
+ assert.ok(p.calls.some(x=>x.includes('/attachments/invoice')),'the first real child acquisition was reached');
+ assert.ok(JSON.parse(f.row().cursor).pending?.attachments,'the staged tail has a durable cursor position');
+ assert.equal((await f.client.historyProgress('gmail')).blocked,1);
+ for(let i=0;i<20&&JSON.parse(f.row().cursor).phase!=='ready';i++){f.advance(5000);await slice(f,{read:await p.reader()},{transport:p.transport});}
+ const progress=await f.client.historyProgress('gmail');
+ assert.equal(progress.loaded,1);assert.equal(progress.blocked,0);
+ assert.equal(p.calls.filter(x=>x.includes('/attachments/invoice')).length,1);
+ assert.equal(p.calls.filter(x=>x.includes('format=raw')).length,0);
+ assert.ok(f.first("SELECT count(*) n FROM documents WHERE source_id LIKE 'm1#mime%'").n>1);
+});
+
+test('history resumes a committed child after response loss without another raw or attachment acquisition',async t=>{
+ const f=await fixture(t);await start(f);const p=attachmentHistoryProvider(f,{long:true});
+ let lost=0;
+ const client={...f.client,async coverLaptop(...args){
+  const answer=await f.client.coverLaptop(...args);
+  if(!lost&&args[2]?.type==='attachment'){lost++;throw Error('Synthetic accepted child response loss');}
+  return answer;
+ }};
+ await slice(f,{read:await p.reader()},{transport:p.transport,client});
+ assert.equal(lost,1,'the real accepted child response was lost');
+ assert.ok(JSON.parse(f.row().cursor).pending.attachments.part>0,'D1 retained the committed physical position');
+ f.advance(300001);
+ for(let i=0;i<20&&JSON.parse(f.row().cursor).phase!=='ready';i++){await slice(f,{read:await p.reader()},{transport:p.transport});f.advance(5000);}
+ assert.equal((await f.client.historyProgress('gmail')).loaded,1);
+ assert.equal(p.calls.filter(x=>x.includes('/attachments/invoice')).length,1);
+ assert.equal(p.calls.filter(x=>x.includes('format=raw')).length,0);
+});
+
+test('a withheld history body still stores safe attachments and retains its own explicit obligation',async t=>{
+ const f=await fixture(t);await start(f);const marker=['sk','proj','A7'.repeat(20)].join('-');
+ const p=attachmentHistoryProvider(f,{body:'Synthetic body credential '+marker});
+ const progress=await slice(f,{read:await p.reader()},{transport:p.transport});
+ assert.ok(p.calls.some(x=>x.includes('/attachments/invoice')),'independent attachment acquisition was reached');
+ assert.equal(f.first("SELECT count(*) n FROM documents WHERE source_id LIKE 'm1#mime%'").n,1);
+ assert.equal(progress.blocked,1);assert.equal(progress.loaded,0);
+ assert.equal(f.first("SELECT obligation FROM refresh_history_items WHERE item_id='m1'").obligation,'GMAIL_CLOUD_BODY_PENDING');
+ assert.doesNotMatch(JSON.stringify(f.rows('SELECT text FROM chunks')),new RegExp(marker));
+});
+
+for(const suffix of ['#part1of2','#mime1.2#part1of2'])test(`history retains a legacy structural family whose extraction metadata is absent: ${suffix}`,async t=>{
+ const f=await fixture(t);await start(f);const p=attachmentHistoryProvider(f);
+ const owned=await f.client.claimLaptop('gmail',await f.client.read('gmail'));
+ f.raw('INSERT INTO refresh_commit_guard(source,generation,lease_id) VALUES(?,?,?)','gmail',owned.generation,owned.leaseId);
+ f.raw("INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash,meta) VALUES(?,'gmail',?,'Synthetic retained body',1,?,?)",'gmail:m1'+suffix,'m1'+suffix,'b'.repeat(64),JSON.stringify({part_of:'m1'}));
+ f.raw('DELETE FROM refresh_commit_guard WHERE source=?','gmail');
+ await f.client.finishLaptop('gmail',owned,{failed:false});
+ const progress=await slice(f,{read:await p.reader()},{transport:p.transport});
+ assert.ok(p.calls.some(x=>x.includes('format=full')),'the real legacy-family admission decision was reached');
+ assert.equal(progress.blocked,1);assert.equal(progress.loaded,0);
+ assert.equal(f.first("SELECT count(*) n FROM documents WHERE source='gmail'").n,1);
+ assert.equal(f.first('SELECT content_hash FROM documents WHERE source_id=?','m1'+suffix).content_hash,'b'.repeat(64));
+});
+
+test('an unsafe body placeholder cannot replace an invalid original message identity',async t=>{
+ const f=await fixture(t);await start(f);const p=attachmentHistoryProvider(f),local=await p.reader();
+ const marker=['sk','proj','A7'.repeat(20)].join('-');let messages=0;
+ const read=async args=>{
+  const result=await local(args);
+  if(args.operation==='message'){messages++;result.envelope.source_id='other-message';result.envelope.content+=' Synthetic credential '+marker;}
+  return result;
+ };
+ await slice(f,{read},{transport:p.transport});
+ assert.equal(messages,1,'the actual original-identity and credential decisions were reached');
+ assert.equal(f.first("SELECT count(*) n FROM documents WHERE source='gmail'").n,0);
+ assert.equal(f.first("SELECT count(*) n FROM refresh_history_items WHERE state='loaded'").n,0);
+ assert.equal(JSON.parse(f.row().cursor).pending.ids[0],'m1','the rejected identity keeps its exact pending checkpoint');
+});
+
+test('history promotion rejects restored-away child chunks even when its body proof is intact',async t=>{
+ const f=await fixture(t);await start(f);const p=attachmentHistoryProvider(f);
+ await slice(f,{read:await p.reader()},{transport:p.transport});
+ assert.equal((await f.client.historyProgress('gmail')).loaded,1,'the complete parent and child acceptance was reached');
+ const owned=await f.client.claimLaptop('gmail',await f.client.read('gmail'));
+ f.raw('BEGIN');
+ try {
+  f.raw('INSERT INTO refresh_commit_guard(source,generation,lease_id) VALUES(?,?,?)','gmail',owned.generation,owned.leaseId);
+  f.raw("DELETE FROM chunks WHERE doc_uid LIKE 'gmail:m1#mime%'");
+  f.raw('DELETE FROM refresh_commit_guard WHERE source=?','gmail');f.raw('COMMIT');
+ } catch(error){f.raw('ROLLBACK');throw error;}
+ await f.client.finishLaptop('gmail',owned,{failed:false});
+ assert.equal(f.first("SELECT count(*) n FROM chunks WHERE doc_uid LIKE 'gmail:m1#mime%'").n,0,'the exact restored-away child fault was injected under the real source fence');
+ f.raw('DELETE FROM vector_outbox');f.raw("UPDATE install_state SET vector_projection_status='verified' WHERE id=1");
+ const before=f.requests.length,checked=f.historyCalls(),expected=await f.client.read('gmail');
+ await assert.rejects(()=>f.client.promoteHistory('gmail',{expected}));
+ assert.ok(f.requests.slice(before).includes('history-promote'),'the actual promotion decision was reached');
+ assert.equal(f.historyCalls(),checked+1,'the final promotion guard was reached after the real quiet provider check');
+ assert.equal(f.row().mode,'laptop');
+});
+
+test('fully accounted history attachment skips permit cloud takeover while keeping source coverage incomplete',async t=>{
+ const f=await fixture(t);await start(f);const p=attachmentHistoryProvider(f,{unsupported:true});
+ await slice(f,{read:await p.reader()},{transport:p.transport});
+ assert.ok(p.calls.some(x=>x.includes('format=full')),'the actual unsupported MIME decision was reached');
+ assert.equal(p.calls.filter(x=>x.includes('/attachments/')).length,0,'disallowed bytes are not acquired');
+ assert.match(f.first("SELECT text FROM chunks WHERE doc_uid LIKE 'gmail:m1#mime%'").text,/invoice\.zip.*format is not read.*contents are missing/s);
+ f.raw('DELETE FROM vector_outbox');f.raw("UPDATE install_state SET vector_projection_status='verified' WHERE id=1");
+ const progress=await f.client.historyProgress('gmail');
+ assert.equal(progress.blocked,1,'the known missing reading remains counted');
+ assert.equal(progress.phase,'ready','a completed named skip must not strand future Gmail updates on the laptop');
+ const promoted=await f.client.promoteHistory('gmail',{expected:await f.client.read('gmail')});
+ assert.equal(promoted.mode,'cloud');
+ assert.deepEqual({...f.first("SELECT status,stale_reason FROM sources WHERE name='gmail'")},{status:'pending',stale_reason:'GOOGLE_CONTENT_PENDING'});
+ const run=f.first("SELECT walk_complete,provider_check_complete,docs_failed FROM sync_runs WHERE run_id LIKE 'gmail-history:%'");
+ assert.deepEqual({...run},{walk_complete:0,provider_check_complete:1,docs_failed:1},'cloud ownership must not turn the known omission into complete coverage');
+});
+
+test('an accounted skip cannot authorize takeover after its named evidence chunks disappear',async t=>{
+ const f=await fixture(t);await start(f);const p=attachmentHistoryProvider(f,{unsupported:true});
+ await slice(f,{read:await p.reader()},{transport:p.transport});
+ assert.equal(f.first("SELECT count(*) n FROM chunks WHERE doc_uid LIKE 'gmail:m1#mime%'").n,1,'the real named skip was first accepted');
+ const owned=await f.client.claimLaptop('gmail',await f.client.read('gmail'));
+ f.raw('INSERT INTO refresh_commit_guard(source,generation,lease_id) VALUES(?,?,?)','gmail',owned.generation,owned.leaseId);
+ f.raw("DELETE FROM chunks WHERE doc_uid LIKE 'gmail:m1#mime%'");
+ f.raw('DELETE FROM refresh_commit_guard WHERE source=?','gmail');
+ await f.client.finishLaptop('gmail',owned,{failed:false});
+ f.raw('DELETE FROM vector_outbox');f.raw("UPDATE install_state SET vector_projection_status='verified' WHERE id=1");
+ assert.equal((await f.client.historyProgress('gmail')).phase,'ready','the saved accounted disposition is present, so only current readback can protect takeover');
+ const checked=f.historyCalls(),expected=await f.client.read('gmail');
+ await assert.rejects(()=>f.client.promoteHistory('gmail',{expected}));
+ assert.equal(f.historyCalls(),checked+1,'the final transactional evidence guard was reached');
+ assert.equal(f.row().mode,'laptop');
+});
 test('fresh managed Gmail captures H0, commits canonical records and derives progress from durable state',async t=>{
   const f=await fixture(t);await start(f);const p=provider(f);
   const r=await slice(f,p);assert.equal(r.phase,'indexing');assert.equal(r.loaded,3);assert.equal(r.inventoried,3);

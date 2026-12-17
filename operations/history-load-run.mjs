@@ -8,6 +8,7 @@ import { configuredRefreshClient } from './refresh-ownership.mjs';
 import { parseGmailBinding, gmailDigest, GMAIL_ORIGINS } from '../worker/src/lib/gmail-refresh-protocol.js';
 import { HISTORY_CURSOR_FORMAT, HISTORY_BRIDGE_VERSION, parseHistoryCursor } from '../worker/src/lib/gmail-history-protocol.js';
 import { createRefreshBudget } from '../worker/src/lib/refresh-runner.js';
+import {readMessage as readStructuredMessage,readAttachment} from '../worker/src/lib/cloud-gmail-reader.js';
 const incomplete=()=>Object.assign(new Error('History loading is incomplete. Saved progress is retained.'),{code:'HISTORY_LOAD_PENDING'});
 export function durableRetryAt(error,now) {
   const value=error?.retryAfter;
@@ -33,7 +34,7 @@ export async function runHistoryLoadSlice({client,source='gmail',read,now=Date.n
   }});
   let owned,failed=false,retryAt=0,used=0;
   try {
-    owned=await client.claimLaptop(source,state);let cursor=owned.cursor;
+    owned=await client.claimLaptop(source,state);let cursor=owned.cursor,context=owned.proposalContext;
     const sourceBudget=budget.source(GMAIL_ORIGINS),binding=parseGmailBinding(state.binding);
     // Verify the exact mailbox on every process restart, even mid-page.
     // An injected reader has the same obligation as the local raw reader.
@@ -43,33 +44,43 @@ export async function runHistoryLoadSlice({client,source='gmail',read,now=Date.n
     if(parseHistoryCursor(cursor).phase==='ready') {
       const progress=await client.historyProgress(source);
       if(progress.blocked>0 || progress.pending>0 || progress.unreconciled>0 || progress.phase==='indexing') {
-        budget.check();cursor=(await client.coverLaptop(source,owned,{from:cursor,type:'catchup'})).cursor;opened=1;
+        budget.check();const covered=await client.coverLaptop(source,owned,{from:cursor,type:'catchup'});
+        cursor=covered.cursor;context=covered.proposalContext;opened=1;
       }
     }
     for(let units=opened;units<maxUnits;units++) {
       budget.check();if(power().onBattery)break;
       const c=parseHistoryCursor(cursor);if(c.phase==='ready')break;
-      const operation=c.phase==='anchor'?'profile':c.pending?'message':c.phase==='inventory'?'inventory':'history';
-      const cost=operation==='message'?60:operation==='profile'?1:5;
+      const operation=c.phase==='anchor'?'profile':c.pending?.attachments?'attachment':c.pending?'message':c.phase==='inventory'?'inventory':'history';
+      const cost=operation==='message'?(read.messageQuotaUnits??60):operation==='attachment'?60:operation==='profile'?1:5;
       if(used+cost>quotaUnits)break;used+=cost;
       if(!verified && operation!=='profile' && read.verifyMailbox) {await read.verifyMailbox(binding,sourceBudget);verified=true;}
       const result=await budget.timed(()=>read({state:owned,operation,id:c.pending?.ids[0],pageToken:c.pageToken,
-        history:c.history,continuation:c.continuation,budget:sourceBudget}));
+        history:c.history,continuation:c.continuation,budget:sourceBudget,context,position:c.pending?.attachments}));
       let proposal;
       if(operation==='profile') {
         if(await gmailDigest(result.mailbox)!==binding.mailbox)throw incomplete();
         verified=true;proposal={from:cursor,type:'anchor',history:result.historyId};
       } else if(operation==='message') {
+        // Legacy/injected readers without a durable MIME plan cannot certify
+        // independent children that they returned but never submitted.
+        const attachments=result.attachments?.filter(x=>x.status!=='inline_excluded')??[];
+        if(result.envelope&&attachments.length)result.envelope={...result.envelope,text_reliable:false,
+          partial_flags:{...result.envelope.partial_flags,attachments_omitted:true,attachments_omitted_count:attachments.length}};
         const content=result.envelope?.content;
         const withinBound=typeof content==='string' && new TextEncoder().encode(content).length<=450000;
         const outcome=result.envelope && withinBound?'loaded':result.envelope?'blocked':result.policy_skip || result.removal_cause==='explicit_deletion'?'excluded':'blocked';
-        proposal={from:cursor,type:'message',id:c.pending.ids[0],result:{outcome,...(outcome==='loaded'?{envelope:result.envelope}:{})}};
+        proposal={from:cursor,type:'message',id:c.pending.ids[0],result:{outcome,...(outcome==='loaded'?{envelope:result.envelope,
+          ...(result.attachmentsComplete?{attachmentsComplete:true}:{})}:{})}};
+      } else if(operation==='attachment') {
+        if(result.code)throw incomplete();
+        proposal={from:cursor,type:'attachment',result};
       } else if(operation==='inventory')proposal={from:cursor,type:'page',page:result};
       else if(result.expired)proposal={from:cursor,type:'expired'};
       else proposal={from:cursor,type:'page',page:{ids:[...new Set([...result.ids,...result.deletedIds])],nextPageToken:null,
         history:result.historyId,continuation:result.continuation??null,more:result.hasMore===true}};
       const covered=await client.coverLaptop(source,owned,proposal);
-      cursor=covered.cursor;
+      cursor=covered.cursor;context=covered.proposalContext;
       if(operation==='message' && covered.coverage==='loaded' && verifyParts) {
         const proof=await client.verifyHistoryParts(source,[proposal.result.envelope]);
         if(proof?.parts?.length!==1)throw incomplete();
@@ -100,11 +111,31 @@ export function createLocalHistoryReader({tokenProvider,loadStore,storageOptions
       fetchImpl:(url,opts)=>budget.request(String(url),opts,{metadata:!String(url).includes('format=raw')})};
   };
   async function profile(budget) {const opts=await load(budget);return connector.api(provider,'/users/me/profile',opts);}
-  const read=async({state,operation,id,pageToken,history,continuation,budget})=>{
+  const read=async({state,operation,id,pageToken,history,continuation,budget,context,position})=>{
     const opts=await load(budget),bound=parseGmailBinding(state.binding);
+    const structuredDeps=async()=>({sourceName:state.source,policy:{since:bound.since},accessToken:await provider(),
+      reserveBytes:n=>budget.requireBytes(n),
+      transport:(url,options)=>budget.request(url,options,{base64:/\/attachments\//.test(new URL(url).pathname)})});
     if(operation==='profile') {const p=await profile(budget);return {mailbox:p.emailAddress,historyId:p.historyId};}
     if(operation==='inventory') {budget.page();return connector.listMessagePage(provider,{query:connector.gmailQuery({since:bound.since}),pageToken,pageSize:100,opts});}
     if(operation==='history') {budget.page();return connector.listHistory(provider,history,{...opts,windowPages:1,maxWindowMessages:100,continuation});}
+    if(operation==='attachment')return readAttachment(id,position,context,await structuredDeps());
+    // Inventory attachment IDs before a whole raw MIME acquisition. A large
+    // attachment would otherwise be downloaded twice and could exceed the
+    // baseline's response budget before its bounded child cursor existed.
+    const full=await readStructuredMessage(id,await structuredDeps());
+    if(full.code||full.cursor_blocking)throw incomplete();
+    if(full.outcome==='excluded')return {policy_skip:true};
+    if(full.outcome==='removed')return full.reason==='deleted'?{removal_cause:'explicit_deletion'}:{policy_skip:true};
+    if(full.envelope?.metadata?.gmail_attachment_manifest?.length) {
+      const envelope=full.envelope;
+      if(new TextEncoder().encode(envelope.content).length>450000) {
+        envelope.title='Email body exceeds the history reading limit';
+        envelope.content='The complete email body is missing because it exceeds the history text limit. Attachment readings are accounted for separately.';
+        envelope.text_reliable=false;envelope.partial_flags={...envelope.partial_flags,body_parts_unreadable:true};
+      }
+      return {envelope,...(context?.complete&&context.meta.gmail_attachment_revision===envelope.metadata.gmail_attachment_revision?{attachmentsComplete:true}:{})};
+    }
     const r=await connector.toEnvelope(provider,id,{sourceName:state.source},opts);
     if(r.envelope) {
       const decision=connector.gmailLabelDecision(r.envelope.metadata?.labels,{since:bound.since,
@@ -114,6 +145,7 @@ export function createLocalHistoryReader({tokenProvider,loadStore,storageOptions
     return r;
   };
   read.verifyMailbox=async(binding,budget)=>{const p=await profile(budget);if(await gmailDigest(p.emailAddress)!==binding.mailbox)throw incomplete();};
+  read.messageQuotaUnits=120; // Full MIME inventory plus the ordinary raw fallback.
   return read;
 }
 export async function historyLoadMain(args,{readManifest=p=>JSON.parse(readFileSync(p,'utf8')),clientFactory=configuredRefreshClient,

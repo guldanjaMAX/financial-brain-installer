@@ -1,4 +1,5 @@
-import { gmailRefreshError, parseGmailBinding, gmailRefreshCursor } from './gmail-refresh-protocol.js';
+import { gmailRefreshError, parseGmailBinding, gmailRefreshCursor, validGmailAttachmentPosition,
+  initialGmailAttachmentPosition, advanceGmailAttachmentPosition } from './gmail-refresh-protocol.js';
 export const HISTORY_CURSOR_FORMAT='gmail-history-v1';
 export const HISTORY_BRIDGE_VERSION='gmail-raw-history-v1';
 export const historyId=x=>typeof x==='string' && /^\d{1,20}$/.test(x);
@@ -18,6 +19,7 @@ export function parseHistoryCursor(raw) {
   if(c.pending!==null && (!Array.isArray(c.pending.ids) || c.pending.ids.length<1 || c.pending.ids.length>100 ||
     c.pending.ids.some(x=>!messageId(x)) || new Set(c.pending.ids).size!==c.pending.ids.length ||
     !token(c.pending.nextPageToken) || !['inventory','catchup'].includes(c.phase)))throw gmailRefreshError();
+  if(c.pending&&Object.hasOwn(c.pending,'attachments')&&!validGmailAttachmentPosition(c.pending.attachments))throw gmailRefreshError();
   return c;
 }
 export function transitionHistory(proposal,raw) {
@@ -38,7 +40,13 @@ export function transitionHistory(proposal,raw) {
     if(c.phase==='inventory' && p.nextPageToken!==null && p.nextPageToken===c.pageToken)throw gmailRefreshError();
     if(c.phase==='catchup' && (!historyId(p.history) || BigInt(p.history)<BigInt(c.history)))throw gmailRefreshError();
     c.pending={ids:p.ids,nextPageToken:p.nextPageToken,history:p.history??null,continuation:p.continuation??null,more:p.more===true};
-  } else if(proposal.type==='message' && c.pending && proposal.id===c.pending.ids[0]) c.pending.ids.shift();
+  } else if(proposal.type==='message' && c.pending && !c.pending.attachments && proposal.id===c.pending.ids[0]) {
+    if(proposal.result?.outcome==='loaded'&&proposal.result.envelope?.metadata?.gmail_attachment_manifest?.length&&!proposal.result.attachmentsComplete)
+      c.pending.attachments=initialGmailAttachmentPosition(proposal.result);
+    else c.pending.ids.shift();
+  } else if(proposal.type==='attachment'&&c.pending?.attachments) {
+    if(advanceGmailAttachmentPosition(c.pending.attachments,proposal.result)){delete c.pending.attachments;c.pending.ids.shift();}
+  }
   else throw gmailRefreshError();
   if(c.pending?.ids.length===0) {
     const p=c.pending;c.pending=null;

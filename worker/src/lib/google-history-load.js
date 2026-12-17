@@ -7,6 +7,8 @@ import { HISTORY_CURSOR_FORMAT, HISTORY_BRIDGE_VERSION, initialHistoryCursor, pa
 import { createGmailHistoryAdapter } from './gmail-history.js';
 import { sourceState, enrollRefreshSources, saveRefreshState, acquireSource, completeUnit, releaseSource } from './refresh-store.js';
 import { prepare } from './commit-boundary.js';
+import {gmailAttachmentFamilyCurrentSql} from './gmail-attachment-state.js';
+import {GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED,googlePendingSql} from './google-content-debt.js';
 const guard=(sql,...args)=>prepare(`INSERT INTO refresh_run_lock(id) VALUES(CASE WHEN ${sql}
   THEN 1 ELSE json_extract('{}','refresh-fence') END) ON CONFLICT(id) DO NOTHING`).bind(...args);
 export async function startGmailHistory(env,{source,mailbox,since=null,writersQuiescent}) {
@@ -46,11 +48,12 @@ export async function historyLoadProgress(env,source) {
   const c=row.cursor_format===HISTORY_CURSOR_FORMAT?parseHistoryCursor(row.cursor):null;
   const counts=await env.DB.prepare(`SELECT count(*) inventoried,COALESCE(sum(state='loaded'),0) loaded,
     COALESCE(sum(state='pending'),0) pending,COALESCE(sum(state='blocked'),0) blocked,
+    COALESCE(sum(state='blocked' AND obligation=?3),0) accounted_attachment_skips,
     COALESCE(sum(state='excluded'),0) excluded,COALESCE(sum(?2>0 AND epoch<>?2),0) unreconciled
-    FROM refresh_history_items WHERE source=?1`).bind(source,c?.epoch??0).first();
+    FROM refresh_history_items WHERE source=?1`).bind(source,c?.epoch??0,GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED).first();
   const index=await env.DB.prepare("SELECT vector_projection_status status,(SELECT count(*) FROM vector_outbox) pending FROM install_state WHERE id=1").first();
   const phase=job.promoted_generation!==null?(row.mode==='cloud'?'cloud':'returned'):c.phase!=='ready'?c.phase:
-    counts.blocked || counts.pending || counts.unreconciled?'coverage_pending':index?.status!=='verified' || index.pending>0?'indexing':row.next_attempt_at>row.progress_now?'retry':'ready';
+    counts.blocked>counts.accounted_attachment_skips || counts.pending || counts.unreconciled?'coverage_pending':index?.status!=='verified' || index.pending>0?'indexing':row.next_attempt_at>row.progress_now?'retry':'ready';
   return {code:'history',source,phase,...counts,indexPending:index?.pending??null,indexVerified:index?.status==='verified',
     inventoryComplete:job.baseline_done===1,catchupComplete:job.catchup_done===1,
     retryAt:row.next_attempt_at,mode:row.mode,generation:row.generation};
@@ -108,30 +111,35 @@ export async function promoteGmailHistory(env,source,expected) {
       AND mode='laptop' AND expires_at<=CAST(unixepoch('subsec')*1000 AS INTEGER)
       AND next_attempt_at<=CAST(unixepoch('subsec')*1000 AS INTEGER))
     AND EXISTS(SELECT 1 FROM refresh_history_loads WHERE source=? AND baseline_done=1 AND catchup_done=1 AND promoted_generation IS NULL)
-    AND NOT EXISTS(SELECT 1 FROM refresh_history_items WHERE source=? AND (state IN ('pending','blocked') OR epoch<>?))
-    AND NOT EXISTS(SELECT 1 FROM refresh_history_items h WHERE h.source=? AND h.state='loaded' AND NOT EXISTS(
+    AND NOT EXISTS(SELECT 1 FROM refresh_history_items WHERE source=? AND (state='pending' OR epoch<>?
+      OR state='blocked' AND COALESCE(obligation,'')<>?))
+    AND NOT EXISTS(SELECT 1 FROM refresh_history_items h WHERE h.source=? AND h.state IN ('loaded','blocked') AND NOT EXISTS(
       SELECT 1 FROM documents d WHERE d.source=h.source AND d.source_id=h.item_id AND d.content_hash=h.content_hash AND d.deleted_at IS NULL
       AND h.expected_chunks>0 AND h.expected_chunks=(SELECT count(*) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
       AND 0=(SELECT min(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
-      AND h.expected_chunks-1=(SELECT max(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})))
+      AND h.expected_chunks-1=(SELECT max(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
+      AND ${gmailAttachmentFamilyCurrentSql('d',{allowSkipped:true})}))
     AND NOT EXISTS(SELECT 1 FROM vector_outbox)
     AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND vector_projection_status='verified')
     AND EXISTS(SELECT 1 FROM sources WHERE name='gmail' AND kind='gmail' AND stale_reason='GMAIL_HISTORY_PENDING' AND scope=?)
     AND EXISTS(SELECT 1 FROM google_cloud_connections WHERE tenant_id='primary' AND state_hash=? AND token_sealed IS NOT NULL
       AND scopes=? AND client_id=? AND redirect_uri=?)
     AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND client_slug=? AND installed_at=?)`,source,row.binding,row.cursor,row.generation,
-      source,source,c.epoch,source,JSON.stringify({since:bound.since}),bound.consent,current.scopes,env.GOOGLE_CLIENT_ID,env.GOOGLE_OAUTH_REDIRECT_URI,current.client_slug,current.installed_at),
+      source,source,c.epoch,GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED,source,JSON.stringify({since:bound.since}),bound.consent,current.scopes,env.GOOGLE_CLIENT_ID,env.GOOGLE_OAUTH_REDIRECT_URI,current.client_slug,current.installed_at),
     prepare(`INSERT INTO refresh_commit_guard VALUES(?,?,?)`).bind(source,row.generation,'history-promote'),
     // The canonical status needs the same valid lease capability as item writes.
     prepare("UPDATE refresh_sources SET lease_id='history-promote',lease_actor='laptop',expires_at=CAST(unixepoch('subsec')*1000 AS INTEGER)+150000 WHERE source=?").bind(source),
-    prepare(`UPDATE sources SET status='ready',stale_reason=NULL,sync_cursor=?,
-      last_complete_sweep_at=strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch'),
-      cursor_updated_at=strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch'),last_ingest_at=strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch')
-      WHERE name=? AND kind='gmail' AND stale_reason='GMAIL_HISTORY_PENDING'`).bind(page.nextCursor,source),
+    prepare(`UPDATE sources SET status=CASE WHEN ${googlePendingSql('?2')}>0 THEN 'pending' ELSE 'ready' END,
+      stale_reason=CASE WHEN ${googlePendingSql('?2')}>0 THEN 'GOOGLE_CONTENT_PENDING' END,sync_cursor=?1,
+      last_complete_sweep_at=CASE WHEN ${googlePendingSql('?2')}=0 THEN strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch') ELSE last_complete_sweep_at END,
+      cursor_updated_at=strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch'),
+      last_ingest_at=CASE WHEN ${googlePendingSql('?2')}=0 THEN strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch') ELSE last_ingest_at END
+      WHERE name=?2 AND kind='gmail' AND stale_reason='GMAIL_HISTORY_PENDING'`).bind(page.nextCursor,source),
     prepare(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,provider_check_complete,
       files_seen,docs_added,docs_refused,docs_failed,metrics_version)
-      SELECT ?1,?2,'sweep',?3,CAST(unixepoch('subsec')*1000 AS INTEGER),1,1,count(*),COALESCE(sum(state='loaded'),0),0,0,1
-      FROM refresh_history_items WHERE source=?2`).bind('gmail-history:'+job.job_id,source,job.started_at),
+      SELECT ?1,?2,'sweep',?3,CAST(unixepoch('subsec')*1000 AS INTEGER),COALESCE(sum(state='blocked'),0)=0,1,count(*),
+        COALESCE(sum(state='loaded' OR state='blocked' AND obligation=?4),0),0,COALESCE(sum(state='blocked'),0),1
+      FROM refresh_history_items WHERE source=?2`).bind('gmail-history:'+job.job_id,source,job.started_at,GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED),
     prepare(`UPDATE refresh_sources SET mode='cloud',generation=generation+1,cursor=?,cursor_format=?,bridge_version=?,
       lease_id=NULL,lease_actor=NULL,expires_at=0,attempts=0,next_attempt_at=0,next_cloud_at=0,outcome='promoted' WHERE source=?`)
       .bind(cloudCursor,GMAIL_CURSOR_FORMAT,GMAIL_BRIDGE_VERSION,source),
