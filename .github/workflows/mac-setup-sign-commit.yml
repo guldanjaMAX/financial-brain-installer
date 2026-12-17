@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE: d9653230930f7a9da252e937117f847cb53bf644
-  SOURCE_TREE: db9f6eed24673b2ffe15f4fa6fe715047e8bdb3d
+  SOURCE: f2713595252703af8535456ac86493f3b2f5f4e4
+  SOURCE_TREE: fd2e82d494980228ed4ef41b51c3fd7ac4715420
   # Fill both from the same privately reviewed snapshot before opening the workflow PR.
-  STORE_COMMIT: 'cfec544fc011827aba1ed47ed43e8de01ee387c0'
-  INVENTORY_SHA256: '9256a734a3bb7d4ae37a85c385bb72e365559901d8ba89b057a7637cc4c97836'
+  STORE_COMMIT: '026eeabb7a77e459a7f8ad457c8edf92729e7951'
+  INVENTORY_SHA256: '2afc52c1fc8e3f5fef711c9ecf3064fdf687cf201c4e9805288c7211b8e3ff0a'
   ROOT: machine-prep/macwire
   APP: Financial Brain Setup.app
   ZIP: FinancialBrainSetup-mac.zip
@@ -36,7 +36,7 @@ jobs:
       github.event.repository.default_branch == 'main' &&
       vars.SIGNING_REPOSITORY != '' &&
       github.repository == vars.SIGNING_REPOSITORY
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 25
     environment: artifact-signing
     permissions:
@@ -253,7 +253,7 @@ jobs:
 
   sign:
     needs: build
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 60
     permissions:
       contents: read
@@ -311,7 +311,7 @@ jobs:
           require(side.read_bytes() == (e['UNSIGNED_SHA']+'  '+archive.name+'\n').encode())
           root = P(e['ROOT'])
           pins = json.loads((root/'reviewed.json').read_bytes())
-          require(len(pins) == 421)
+          require(len(pins) == 425)
           prefix = e['APP']+'/Contents/'
           expected = {'Resources/'+k:v for k,v in pins.items()}
           expected['Helpers/node'] = e['NODE_SHA']
@@ -473,7 +473,12 @@ jobs:
           SWIFT
           xcrun swiftc -swift-version 5 -O -target arm64-apple-macos13.5 \
             -module-cache-path "$RUNNER_TEMP/modules" -framework AppKit -framework WebKit \
-            ResourceSeal.swift "$GITHUB_WORKSPACE/$ROOT/out/src/"*.swift -o "$APP/Contents/MacOS/FinancialBrainSetup"
+            ResourceSeal.swift "$GITHUB_WORKSPACE/$ROOT/out/src/"*.swift -o setup-arm64
+          # Intel Macs get only the native "needs Apple silicon" notice; keep both slices.
+          xcrun clang -Os -fobjc-arc -target x86_64-apple-macos13.5 \
+            -framework AppKit -framework Foundation \
+            "$GITHUB_WORKSPACE/$ROOT/out/src/IntelNotice.m" -o notice-x86_64
+          xcrun lipo -create setup-arm64 notice-x86_64 -output "$APP/Contents/MacOS/FinancialBrainSetup"
           chmod 755 "$APP/Contents/MacOS/FinancialBrainSetup"
           codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" "$APP" 2>&3
           [[ "$(hash "$node")" == "$signed_node" && "$(hash "$APP/Contents/Resources/resource-pins.json")" == "$inventory" ]] || exit 1
@@ -538,7 +543,8 @@ jobs:
           spctl -a -vv --type execute "$final" 2>&1 | tee assessment
           grep -Fx 'source=Notarized Developer ID' assessment
           cmp "$APP/Contents/Helpers/node" "$final/Contents/Helpers/node"
-          [[ "$(lipo -archs "$final/Contents/MacOS/FinancialBrainSetup")" == arm64 ]] || exit 1
+          archs=$(lipo -archs "$final/Contents/MacOS/FinancialBrainSetup")
+          [[ "$(echo "$archs" | tr ' ' '\n' | LC_ALL=C sort | paste -sd ' ' -)" == 'arm64 x86_64' ]] || exit 1
           python3 -I - <<'PY'
           import hashlib, json, os, pathlib
           P = pathlib.Path
@@ -581,7 +587,7 @@ jobs:
 
   smoke:
     needs: sign
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     environment: artifact-signing
     permissions:
@@ -642,6 +648,6 @@ jobs:
           "$node" out/checks/origin.mjs
           export BRAIN_SIGNIN_NATIVE_PROBE=1
           "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs | tee out/.work/journeys.tap
-          grep -Fx '# tests 80' out/.work/journeys.tap
-          grep -Fx '# pass 80' out/.work/journeys.tap
+          grep -Fx '# tests 81' out/.work/journeys.tap
+          grep -Fx '# pass 81' out/.work/journeys.tap
           "$node" --test out/checks/{bridge,opening,signin,owner-help}.test.mjs
