@@ -243,7 +243,7 @@ export async function runDriveIncremental({
   drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile,
   now = Date.now, deadlineAt = Infinity, limits = {}, retryFailures = false, display = String,
   requested = new Set(), onWindow, folderLoadCounts, folderLoadId, bootstrapLimit = 0, retryUnread = () => false,
-  validateProgress = async () => true,
+  dailyRecent = false, validateProgress = async () => true,
   // "Clean my Brain": true when the owner removed this file from the Brain.
   isOwnerRemoved = async () => false,
   readStoredFamilies, readStoredPage, firstLoadInventory,
@@ -540,7 +540,11 @@ export async function runDriveIncremental({
     }
     if (bootstrapLimit) return result;
     feedStarted = true;
-    if (canWalk && firstLoadPending(state) && withinBudget()) {
+    // Let the first daily window consume the saved changes page before
+    // opening a folder, repair or retry. The next window resumes those queues.
+    const feedFirst = dailyRecent && (firstLoadPending(state) || driveRepairPending(state));
+    if (feedFirst) result.recent_pass = true;
+    if (!feedFirst && canWalk && firstLoadPending(state) && withinBudget()) {
       // A saved, covered page anchors this new work to the existing feed.
       // An expired or malformed feed must still go through reviewed recovery.
       const prior = state.drive_change_page;
@@ -562,8 +566,8 @@ export async function runDriveIncremental({
     await recheckDecisions();
     // A held-family repair can spend the entire time budget at any file limit.
     // Persist alternating turns so it cannot starve the saved change page.
-    const repairTurn = state.drive_repair_feed_turn !== true;
-    if (!repairTurn && driveRepairPending(state)) {
+    const repairTurn = !feedFirst && state.drive_repair_feed_turn !== true;
+    if (!feedFirst && !repairTurn && driveRepairPending(state)) {
       state.drive_repair_feed_turn = false; save();
     }
     if (repairTurn && driveRepairPending(state) && typeof readStoredPage === 'function' && withinBudget()) {
@@ -599,9 +603,9 @@ export async function runDriveIncremental({
       const start = after < 0 ? 0 : after;
       // At the one-slot minimum, persist alternating turns so a genuine
       // family hold cannot monopolize ordinary runs and starve the feed.
-      const feedTurn = state.drive_retry_feed_pending === true ||
+      const feedTurn = feedFirst || state.drive_retry_feed_pending === true ||
         (budget.maxFiles === 1 && state.drive_retry_single_turn === 'feed');
-      if (feedTurn) { state.drive_retry_single_turn = 'retry'; save(); }
+      if (!feedFirst && feedTurn) { state.drive_retry_single_turn = 'retry'; save(); }
       // Reserve an admission for the feed except at the one-item minimum.
       const retryLimit = feedTurn ? 0 : Math.min(10, budget.maxFiles > 1 ? budget.maxFiles - 1 : 1, candidates.length);
       for (let i = 0; i < retryLimit; i++) {
@@ -795,7 +799,7 @@ export async function driveIncrementalCommand({
   scannerOn, scannerFingerprint, ocr, batchStream, splitOversized, sendBatches,
   sanitize, refusalOf, rememberAccepted, rememberFamily, acknowledgeOcr, display, receipt,
   base, adminKey, statePath, assertOwned, flags, now, deadlineAt, limits, write, translateFailure = (error) => error,
-  maxMinutes = 30, bootstrapLimit = 0, folderLoadCounts, folderLoadId,
+  maxMinutes = 30, bootstrapLimit = 0, folderLoadCounts, folderLoadId, dailyRecent,
   isOwnerRemoved = async () => false,
   readDriveFamily = readDriveSingleFamily, readCurrentParts = readCurrentIngestParts, request = fetch,
   readStoredFamilies, readStoredPage, firstLoadInventory, rerunAnswerSelfcheck,
@@ -1000,7 +1004,7 @@ export async function driveIncrementalCommand({
     do {
       const { after, fingerprint } = state.drive_progress_recheck || {};
       result = await runDriveIncremental({
-        drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread,
+        drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread, dailyRecent,
         folderLoadCounts, folderLoadId,
         readStoredFamilies, readStoredPage, firstLoadInventory,
         onWindow: (window, changesScanned) => {

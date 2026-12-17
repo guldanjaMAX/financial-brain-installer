@@ -101,7 +101,7 @@ import { createInterface } from "node:readline";
 import { TextDecoder, isDeepStrictEqual } from "node:util";
 import { assertIngestionOutcome, ingestionOutcome } from "./ingest/outcome.mjs";
 import { microsoftMailTransition, microsoftMailTransitionSummary, normalizeMailStartAt } from "./connectors/microsoft-mail-transition.mjs";
-import { readGmailBatchWindow, openGmailBatchWindow, checkpointGmailBatch,
+import { readGmailBatchWindow, openGmailBatchWindow, openRecentGmailWindow, checkpointGmailBatch,
   gmailNeedsFamilyReconciliation, pruneGmailSinglePartPlans, GMAIL_BATCH_WINDOW_MAX_IDS, isGmailItemFailure } from "./operations/gmail-batch-window.mjs";
 import { clearGmailSetAside, gmailSetAsideDue, gmailSetAsideRecord, gmailSetAsideSummary,
   recordGmailSetAside } from "./operations/gmail-set-aside.mjs";
@@ -19226,6 +19226,7 @@ export function describeLoadResult(result) {
         ...(result.held ? { held: true } : {}),
         more_history: result.more_history === true,
         ...(result.cause ? { cause: result.cause } : {}),
+        ...(result.recent_pass ? { recent_pass: true, recent_run_id: result.recent_run_id } : {}),
         gmail_review_count: result.gmail_review_count || 0,
         gmail_unreadable_count: result.gmail_unreadable_count || 0,
         ...gmailSetAsideFields(normalizeGmailSetAside(result.gmail_set_aside_reasons)),
@@ -19487,6 +19488,10 @@ export async function cmdLoad(manifestPath, options = {}) {
     entry.cause = legFailures.find(leg => leg.cause)?.cause || legResults.find(leg => leg.cause)?.cause;
     entry.pending_removals = legResults.reduce((sum, result) => sum + (result.pending_removals || 0), 0);
     entry.retained_removals = legResults.reduce((sum, result) => sum + (result.retained_removals || 0), 0);
+    if (legResults.length === 1 && !legFailures.length && legResults[0].recent_pass) {
+      entry.recent_pass = true;
+      entry.recent_run_id = legResults[0].recent_run_id;
+    }
     entry.drive_feed_checked = entry.key === 'google_drive' && legResults.length > 0 && legResults.every(result => result.drive_feed_checked === true);
     entry.drive_first_load_started = entry.key === 'google_drive' && !legFailures.length && legResults.length > 0 &&
       legResults.every(result => result.first_load_started === true);
@@ -20093,7 +20098,8 @@ const cmdIngestRemoteRun = async (
       const readStoredFamilies = (uids, {deadlineAt = options.ingestDeadlineAt} = {}) =>
         listPreparedSourceFamilies({base,adminKey,source:sourceName,uids,
           requireIndexed:true,deadlineAt,now:options.driveNow ?? Date.now});
-      return driveIncrementalCommand({
+      const result = await driveIncrementalCommand({
+        dailyRecent: options.dailyRecent,
         drive, getToken, state, save: () => saveState(statePath, state), sourceName,
         folderLoadCounts:options.folderLoadCounts, folderLoadId:options.folderLoadId,
         policy: sourcePolicy, policyFingerprint, scannerOn, scannerFingerprint, ocr: ocrCallback,
@@ -20138,6 +20144,10 @@ const cmdIngestRemoteRun = async (
           return failure;
         },
       });
+      if (result.recent_pass && result.feed_caught_up && !result.failures && !result.refused &&
+          !result.review_required && !result.recovery_pending && !result.cause &&
+          result.created + result.updated > 0) result.recent_run_id = incrementalRunId;
+      return result;
     }
     driveDecision = driveSyncDecision({
       reset: !!flags.reset,
@@ -20225,6 +20235,8 @@ const cmdIngestRemoteRun = async (
   let gmailMeasuredFailure = null;
   let gmailProofAdvanced = false;
   let gmailMoreHistory = false;
+  let gmailRecent = false;
+  let activeGmailWindow;
   let gmailWindowPaused = false;
   let gmailQuotaPaused = false;
   // A Gmail run outside the daily saw the daily waiting for the lifecycle lock.
@@ -20769,7 +20781,7 @@ const cmdIngestRemoteRun = async (
         state.gmail_entry_failures ||= {};
         state.gmail_entry_failures[plan.stateKey] = { version: 1, class: "store_unconfirmed",
           reason: "Gmail storage remains unconfirmed; the message was retained for retry" };
-        checkpointGmailBatch(state, [plan.stateKey], sourceName, options.gmailBatchNow);
+        checkpointGmailBatch(state, [plan.stateKey], sourceName, options.gmailBatchNow, activeGmailWindow);
         gmailDurableRetryFailures += failedParts;
         if (gmailRetriesAtStart.has(plan.stateKey.slice(sourceName.length + 1))) {
           gmailPreviouslyHeldFailures += failedParts;
@@ -20777,7 +20789,7 @@ const cmdIngestRemoteRun = async (
       } else if (which === "gmail") {
         clearGmailRetry(state, plan.stateKey, sourceName);
         recordGmailRefusal(state, plan.stateKey, policyFingerprint);
-        const window = state.gmail_batch_window;
+        const window = activeGmailWindow;
         if (window) {
           const id = plan.stateKey.slice(sourceName.length + 1);
           window.skip_outcomes ||= {};
@@ -20789,7 +20801,7 @@ const cmdIngestRemoteRun = async (
             state.gmail_owner_removals ||= {};
             state.gmail_owner_removals[plan.stateKey] = "blank_or_quality";
           }
-          checkpointGmailBatch(state, [plan.stateKey], sourceName, options.gmailBatchNow);
+          checkpointGmailBatch(state, [plan.stateKey], sourceName, options.gmailBatchNow, activeGmailWindow);
         }
       }
     }
@@ -20800,7 +20812,7 @@ const cmdIngestRemoteRun = async (
       rejectedFamilyParts.delete(plan.stateKey);
     }
     if (which === "gmail" && outcome.completed.length) {
-      checkpointGmailBatch(state, outcome.completed.map(plan => plan.stateKey), sourceName, options.gmailBatchNow);
+      checkpointGmailBatch(state, outcome.completed.map(plan => plan.stateKey), sourceName, options.gmailBatchNow, activeGmailWindow);
     }
     if (outcome.completed.length || outcome.incomplete.length || gmailSaveOwed) persistGroup();
     } catch (error) {
@@ -21493,6 +21505,30 @@ const cmdIngestRemoteRun = async (
     const gmailRemovalCauses = {};
     let window = savedGmailWindow;
     let history;
+    // A mailbox-head read has no authority over the parked history page.
+    // Give unseen additions their own bounded admission and normal policy,
+    // scanner, owner-removal and exact part checks. The provider cursor stays
+    // behind them even if the process stops before the first part is saved.
+    const anchor = state.gmail_recovery?.anchor_history_id || state.history_id;
+    if (!dry && options.dailyRecent && anchor && Number.isFinite(options.ingestDeadlineAt)) {
+      const start = gmailNow();
+      const deadlineAt = start + Math.max(0, (options.ingestDeadlineAt - start) / 2);
+      const newest = await gmailRead(opts => gmail.listMessagePage(getToken,
+        { query: gmailFullQuery, pageToken: null, pageSize: 50, opts: { ...opts, deadlineAt } }));
+      if (newest) {
+        const recent = openRecentGmailWindow(state, newest.ids, policyFingerprint, anchor, id => {
+          const key = sourceName + ":" + id;
+          return !Object.hasOwn(state.done || {}, key) && !Object.hasOwn(state.skipped || {}, key) &&
+            !gmailRetriesAtStart.has(id) && !gmailSetAsideRecord(state, id) &&
+            !savedGmailWindow?.deleted_ids.includes(id);
+        });
+        if (recent) {
+          gmailRecent = true;
+          options = { ...options, ingestDeadlineAt: deadlineAt };
+          window = recent;
+        }
+      }
+    }
     if (window) {
       authoritativeSnapshot = window.mode === "bootstrap";
       incremental = !authoritativeSnapshot;
@@ -21570,6 +21606,7 @@ const cmdIngestRemoteRun = async (
         saveState(statePath, state);
       }
     }
+    activeGmailWindow = window;
     const priorGmailProofs = { ...state.gmail_accepted_parts };
     const priorGmailAttachmentProofs = { ...state.gmail_attachment_accepted_parts };
     const gmailReadAttempts = options.gmailReadAttempts ?? new Set();
@@ -21652,7 +21689,7 @@ const cmdIngestRemoteRun = async (
     // Only this window and a bounded pending-removal prefix may read D1.
     // requireIndexed forbids both an unfinished projection's legacy scan and
     // an old Worker's compatibility widening. Every request fits D1's bind cap.
-    const pendingScope = Object.keys({ ...state.removed, ...state.gmail_owner_removals }).filter(uid => uid.startsWith(`${sourceName}:`)).slice(0, 1000);
+    const pendingScope = gmailRecent ? [] : Object.keys({ ...state.removed, ...state.gmail_owner_removals }).filter(uid => uid.startsWith(`${sourceName}:`)).slice(0, 1000);
     // Save only a fair continuation, never stored/absent evidence. Each run
     // rechecks its admitted slice against D1, then leaves time to process it.
     // A slow inventory cannot spend every daily budget on the same prefix.
@@ -21721,7 +21758,7 @@ const cmdIngestRemoteRun = async (
       // The cursor may cross this identity only in the same durable save as
       // its recovery obligation. Its previous document is deliberately kept.
       if (!dry) {
-        checkpointGmailBatch(state, [key], sourceName, options.gmailBatchNow);
+        checkpointGmailBatch(state, [key], sourceName, options.gmailBatchNow, activeGmailWindow);
         saveState(statePath, state);
       }
       if (scannerPolicyChanged) scannerProgressCanCommit = false;
@@ -21835,7 +21872,7 @@ const cmdIngestRemoteRun = async (
     const checkpointResolvedGmail = (key, outcome = null) => {
       const id = key.slice(sourceName.length + 1);
       if (outcome) { window.skip_outcomes ||= {}; window.skip_outcomes[id] = outcome; }
-      checkpointGmailBatch(state, [key], sourceName, options.gmailBatchNow);
+      checkpointGmailBatch(state, [key], sourceName, options.gmailBatchNow, activeGmailWindow);
       if (++resolvedSinceSave >= 50) { saveState(statePath, state); resolvedSinceSave = 0; }
     };
     const settleGmailSetAside = (id, failureClass, unreadable) => {
@@ -21891,7 +21928,7 @@ const cmdIngestRemoteRun = async (
         gmailIntentionalUids.push(key);
         gmailRemovalCauses[key] = "blank_or_quality";
         clearGmailRetry(state, key, sourceName);
-        if (!dry && state.gmail_batch_window) checkpointResolvedGmail(key, "credential");
+        if (!dry && window) checkpointResolvedGmail(key, "credential");
         return { skip: { path: "Gmail message", id, reason: "Gmail credential safety check refused this message" } };
       }
       if (resumedVersion !== null) {
@@ -21899,7 +21936,7 @@ const cmdIngestRemoteRun = async (
           stateKey: key, hash: resumedVersion, skipKeys: [id], legacyPartRoot: id,
         });
         gmailAcceptedUids.add(key);
-        if (!dry && state.gmail_batch_window) {
+        if (!dry && window) {
           checkpointResolvedGmail(key);
         }
         if (readableForDelivery.has(key)) resolveUnreadInput(state,key);
@@ -21939,7 +21976,7 @@ const cmdIngestRemoteRun = async (
         if (scannerPolicyChanged && previouslyAccepted) {
           scannerProgressCanCommit = false;
         }
-        if (!dry && state.gmail_batch_window && r.cursor_blocking !== true) {
+        if (!dry && window && r.cursor_blocking !== true) {
           // An interrupt must not replay a slow skip-only prefix forever. Save
           // its owner decision before settling the identity, just like a batch.
           if (previouslyAccepted && r.retain_existing !== true) {
@@ -21969,7 +22006,7 @@ const cmdIngestRemoteRun = async (
           stateKey: key, hash: r.version, skipKeys: [id], legacyPartRoot: id,
         });
         gmailAcceptedUids.add(key);
-        if (!dry && state.gmail_batch_window) {
+        if (!dry && window) {
           checkpointResolvedGmail(key);
         }
         if (readableForDelivery.has(key)) resolveUnreadInput(state,key);
@@ -21993,7 +22030,7 @@ const cmdIngestRemoteRun = async (
         gmailIntentionalUids.push(key);
         gmailRemovalCauses[key] = "blank_or_quality";
         clearGmailRetry(state, key, sourceName);
-        if (!dry && state.gmail_batch_window) {
+        if (!dry && window) {
           if (storedBeforeSweep.has(key)) {
             state.gmail_owner_removals ||= {};
             state.gmail_owner_removals[key] = "blank_or_quality";
@@ -22184,7 +22221,8 @@ const cmdIngestRemoteRun = async (
     const proofStartedAt = gmailNow();
     const gmailProofDeadline = proofStartedAt + Math.min(120_000,
       Math.max(0, ((options.ingestDeadlineAt ?? Infinity) - proofStartedAt) / 3));
-    gmailProgressChecked = dry || await revalidateIngestProgress({
+    // Leave the saved-mail audit and its checkpoint to the history leg.
+    gmailProgressChecked = dry || (!gmailRecent && await revalidateIngestProgress({
       state, source:sourceName, proofs:Object.fromEntries(Object.entries(priorGmailProofs)
         .filter(([key, proof]) => state.gmail_accepted_parts?.[key] === proof)), checkpointKey:"gmail_progress_recheck",
       policyFingerprint, batchGmail: true, maxEntries: Infinity, expired: () => gmailNow() >= gmailProofDeadline,
@@ -22208,11 +22246,11 @@ const cmdIngestRemoteRun = async (
           reason: "a saved Gmail part could not be confirmed in the current database" };
         recordGmailRetry(state, { stateKey: key }, sourceName);
       }, save:() => saveState(statePath,state),
-    });
+    }));
     // MIME children without an accepted body have their own revision map.
     // Audit them at the same bounded current-database cut without inventing a
     // body done marker. A lost child records its existing message retry.
-    const attachmentProgressChecked = dry || await revalidateIngestProgress({
+    const attachmentProgressChecked = dry || (!gmailRecent && await revalidateIngestProgress({
       state, source: sourceName,
       proofs: Object.fromEntries(Object.entries(priorGmailAttachmentProofs)
         .filter(([key, proof]) => state.gmail_attachment_accepted_parts?.[key] === proof)),
@@ -22237,7 +22275,7 @@ const cmdIngestRemoteRun = async (
         recordGmailRetry(state, { stateKey: key }, sourceName);
       },
       save: () => saveState(statePath, state),
-    });
+    }));
     gmailProgressChecked = gmailProgressChecked && attachmentProgressChecked;
     if (!gmailProgressChecked) info(gmailOperationalFailure
       ? "Gmail could not check saved messages. Ask your installer to check it."
@@ -22361,11 +22399,18 @@ const cmdIngestRemoteRun = async (
     intentionalRemovalUids.length = 0;
     if (!dry && window?.remaining_ids.length) { gmailMoreHistory = true; gmailWindowPaused = true; }
     const recoveryPending = work.mode === "bootstrap" && !work.recovery?.complete;
-    const sweepPending = work.mode === "bootstrap" || state.gmail_sweep_pending
+    // A refusal on a separate recent page must still hold the parked sweep,
+    // including a bootstrap that has not committed its first page yet.
+    const sweepPending = work.mode === "bootstrap" || state.gmail_sweep_pending ||
+      (gmailRecent && (savedGmailWindow?.mode === "bootstrap" || state.gmail_recovery))
       ? { blocked: state.gmail_sweep_pending?.blocked === true || localRefused + tally.refused + gmailUnreadableSkips > 0 } : null;
     const retainedRecovery = !scannerProgressCanCommit
       ? { ...(work.recovery || state.gmail_recovery), awaiting_owner: true } : null;
-    pendingCursor = {
+    if (gmailRecent) {
+      if (!gmailWindowPaused) delete state.gmail_recent_window;
+      if (sweepPending) state.gmail_sweep_pending = sweepPending;
+      saveState(statePath, state);
+    } else pendingCursor = {
       key: "history_id",
       value: recoveryPending ? state.history_id : nextHistory || state.history_id,
       statePatch: recoveryPending ? { gmail_recovery: work.recovery, gmail_sweep_pending: sweepPending } : {
@@ -22815,7 +22860,7 @@ const cmdIngestRemoteRun = async (
     durableRetries: gmailRetryBacklog,
   });
   const hasRemoteGap = itemGap || gmailMoreHistory || gmailReviewCount > 0 || !gmailProgressChecked;
-  const gmailStalled = which === "gmail" && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
+  const gmailStalled = which === "gmail" && !gmailRecent && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
     JSON.stringify([...gmailRetriesAtStart]) === JSON.stringify(gmailRetryMessageIds(state, sourceName));
   const gmailSweepReady = Boolean(state.gmail_sweep_pending) && !state.gmail_sweep_pending.blocked;
   if (which === "gmail") {
@@ -22850,11 +22895,12 @@ const cmdIngestRemoteRun = async (
   if (which === "gmail" && (gmailMoreHistory || !gmailProgressChecked) && !itemGap && !gmailReviewCount &&
       !gmailBudgetBlockedByReview && !gmailLabelGaps && !gmailMeasuredFailure && !gmailOperationalFailure &&
       !gmailQuotaPaused && scannerProgressCanCommit) {
-    gmailBudgetState = gmailAdvanced(state, { cursorCommitted: gmailMoreHistory && !!pendingCursor && cursorCanAdvance,
-      proofAdvanced: gmailProofAdvanced }) ? "progress" : "pending";
+    const advanced = (gmailRecent && tally.created + tally.updated > 0) || gmailAdvanced(state, { cursorCommitted: gmailMoreHistory && !!pendingCursor && cursorCanAdvance,
+      proofAdvanced: gmailProofAdvanced });
+    gmailBudgetState = advanced ? "progress" : "pending";
   }
   const gmailHealthyContinuation = which === "gmail" && gmailProviderMore && cursorCanAdvance && !gmailStalled &&
-    !gmailWindowPaused && (gmailProgressChecked || gmailBudgetState === "progress") && !gmailReviewCount && !gmailRetryBacklog &&
+    !gmailWindowPaused && (gmailRecent || gmailProgressChecked || gmailBudgetState === "progress") && !gmailReviewCount && !gmailRetryBacklog &&
     (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit) && !tally.failed && !coverageGaps;
   // A fresh refusal is settled without storing its bytes. During a scanner
   // migration, retained old mail awaiting its owner keeps scanner progress
@@ -23020,6 +23066,9 @@ const cmdIngestRemoteRun = async (
     refused: totalRefused,
     scanned,
     skipped: skips.length,
+    ...(gmailRecent ? { recent_pass: true, ...(gmailHealthyContinuation && !totalRefused &&
+      !gmailUnreadableSkips && scannerProgressCanCommit && tally.created + tally.updated > 0
+        ? { recent_run_id: runId } : {}) } : {}),
     ...(which === "gmail" ? { held_for_retry: gmailRetryBacklog,
       ...gmailSetAsideFields(gmailSetAside),
       gmail_review_count: gmailReviewCount,

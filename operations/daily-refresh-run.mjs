@@ -55,7 +55,16 @@ const DAILY_PEER_RESERVE_MS = 5 * 60_000;
 const turnDigest = value => `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
 const turnKey = source => turnDigest([source.key, source.run_key, source.source_names || []]);
 
-function dailyPeerReserve(remainingMs, waiting, isGmail, turn, pairedTurns) {
+function dailyPeerReserve(remainingMs, waiting, isGmail, turn, pairedTurns, scheduled) {
+  // In scheduled runs split the time available to Drive and Gmail evenly.
+  // Cap a busy source before or between them too, or it could take the share
+  // reserved for the second provider. Short slots are shared proportionally.
+  if (scheduled && pairedTurns.length && turn <= Math.max(...pairedTurns)) {
+    const peer = Math.min(DAILY_PEER_RESERVE_MS, Math.floor(remainingMs / (waiting + 1)));
+    const providers = pairedTurns.filter(index => index >= turn).length;
+    const available = remainingMs - (waiting + 1 - providers) * peer;
+    return remainingMs - (pairedTurns.includes(turn) ? Math.ceil(available / providers) : peer);
+  }
   // Gmail always leaves time for peers, capped at half its remaining slot.
   const limit = isGmail ? Math.floor(remainingMs / 2) : remainingMs;
   const waitingPair = pairedTurns.filter(index => index > turn).length;
@@ -605,7 +614,8 @@ export async function runDailyRefresh({
         const isGmail = source.key === "gmail";
         const isDrive = !isGmail && source.run_key === "google_drive";
         const sourceDeadlineAt = deadlineAt - dailyPeerReserve(deadlineAt - Date.parse(sourceStartedAt),
-          runnable.length - turn - 1, isGmail, turn, pairedTurns);
+          runnable.length - turn - 1, isGmail, turn, pairedTurns, scheduledInvocation);
+        let recent = null;
         let windows = 0;
         let gmailUnreadable = 0;
         let gmailSetAside = {};
@@ -615,10 +625,35 @@ export async function runDailyRefresh({
         const gmailReadAttempts = isGmail ? new Set() : undefined;
         let windowCheckpoint = checkpointBefore;
         do {
-          runResult = await runSource(source, { assertOwned: lock.assertOwned, deadlineAt: sourceDeadlineAt, gmailReadAttempts });
+          const dailyRecent = windows === 0 && (isGmail || isDrive);
+          runResult = await runSource(source, { assertOwned: lock.assertOwned, deadlineAt: sourceDeadlineAt,
+            dailyRecent, gmailReadAttempts });
           if (runResult?.refresh_owner_deferred === true) break;
           windows++;
           const selected = runResult?.entries?.find(entry => entry.key === source.run_key || entry.manifestKey === source.key);
+          // Capture accepted work before another history receipt supersedes
+          // it. Never borrow a previous run's timestamp or certify a sweep.
+          if (dailyRecent && selected?.recent_pass && /^sync_[a-f0-9]{32}$/u.test(selected.recent_run_id) &&
+              selected.status === "partial" && runResult.more_history === true && !baselineObservation.unavailable &&
+              !runResult.failed && !runResult.unavailable && !["failed", "refused"].includes(runResult.status) &&
+              !selected.cause && !selected.review_required) {
+            const name = source.source_names?.[0] || source.key;
+            const row = (await observeFreshness(source)).inventory?.[name];
+            const run = row?.latest_run;
+            const after = validTimestamp(row?.last_successful_run_at);
+            const before = beforeBySource[name];
+            if (row?.kind === (isGmail ? "gmail" : "drive") && run?.run_id === selected.recent_run_id &&
+                run.metrics_version === 1 && run.outcome === "partial" && run.docs_failed === 0 &&
+                run.docs_refused === 0 && [run.docs_added, run.docs_updated, run.docs_unchanged]
+                  .every(count => Number.isSafeInteger(count) && count >= 0) &&
+                (run.docs_added > 0 || run.docs_updated > 0) &&
+                after && after === run.finished_at && (!before || Date.parse(after) > Date.parse(before)) &&
+                Date.parse(run.started_at) >= Date.parse(sourceStartedAt) &&
+                Date.parse(after) >= Date.parse(run.started_at) && Date.parse(after) <= Date.parse(timestamp(now))) {
+              recent = { last_successful_run_at_before: before, last_successful_run_at_after: after,
+                freshness_advanced: true, check_verified: false };
+            }
+          }
           budgetContinuation = selected?.budget_continuation;
           const nextCheckpoint = runResult?.progress_checkpoint ?? await readCheckpoint(source);
           const previousCheckpoint = runResult?.progress_before ?? windowCheckpoint;
@@ -636,7 +671,8 @@ export async function runDailyRefresh({
           lock.assertOwned();
           driveTimeout = isDrive && selected?.cause?.stage === "brain_request_timeout";
           if (budgetContinuation || driveTimeout) break;
-          if (runResult?.more_history === true && unchangedCheckpoint) break;
+          // A quiet recent pass leaves the history checkpoint unchanged.
+          if (runResult?.more_history === true && unchangedCheckpoint && !(dailyRecent && selected?.recent_pass)) break;
         } while ((isDrive || (isGmail && !gmailCause && runResult?.gmail_quota_paused !== true && runResult?.gmail_window_stalled !== true && windows < 32)) && runResult?.more_history === true &&
           Date.parse(timestamp(now)) < sourceDeadlineAt);
         if (runResult?.refresh_owner_deferred === true) {
@@ -675,7 +711,7 @@ export async function runDailyRefresh({
             identity: plan.identity.id, source: source.source_names?.[0] || source.key,
             status: "deferred", started_at: sourceStartedAt, completed_at: timestamp(now),
             ...gmailCause, ...gmailOmissions, ...gmailReview,
-            freshness_advanced: false, more_history: true, windows_completed: windows,
+            freshness_advanced: false, ...recent, more_history: true, windows_completed: windows,
             reason_code: driveTimeout ? "brain_request_timeout" : isDrive ? "drive_continuation_budget" : "gmail_continuation_budget",
             ...(driveTimeout ? { check_verified: false } : {}),
             retry_policy: "next_scheduled_daily_run",
@@ -1217,7 +1253,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       }
       const loaded = await brain.cmdLoad(path, {
         flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, deferGmailRemovals: true,
-        ingestDeadlineAt: lease.deadlineAt, gmailReadAttempts: lease.gmailReadAttempts, gmailQuota, assertOwned: lease.assertOwned,
+        ingestDeadlineAt: lease.deadlineAt, dailyRecent: lease.dailyRecent, gmailReadAttempts: lease.gmailReadAttempts, gmailQuota, assertOwned: lease.assertOwned,
         ...(source.run_key === 'chosen_folders' && options.chosenFolderPreviews
           ? { chosenFolderPreviews: options.chosenFolderPreviews } : {}),
         ...(quickBooksCaptureResults ? { quickBooksCaptureResults, quickBooksCaptureManifest: JSON.stringify(m) } : {}),

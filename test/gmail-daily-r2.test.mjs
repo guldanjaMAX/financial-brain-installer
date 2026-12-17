@@ -3,6 +3,11 @@ import test from "node:test";
 import { runDailyRefresh } from "../operations/daily-refresh-run.mjs";
 import { gmailFailureMessage } from "../operations/gmail-failure.mjs";
 
+import { openGmailBatchWindow } from "../operations/gmail-batch-window.mjs";
+import { fixture, storeReadableGmail } from "./helpers/gmail-batch-fixture.mjs";
+import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
+import { sourceInventory } from "../worker/src/lib/store-d1.js";
+
 const origin = Date.parse("2026-01-01T12:00:00.000Z");
 const plan = { ready: true, enabled: true, identity: { id: "fixture-daily" }, max_runtime_minutes: 1,
   sources: [{ key: "gmail", run_key: "gmail", source_names: ["gmail"],
@@ -143,4 +148,151 @@ test("Gmail accepts neither arbitrary labels nor malformed HTTP statuses", () =>
   }
   assert.match(gmailFailureMessage({ message: "saved Gmail batch window is invalid; the history cursor was kept" }),
     /repair the saved work/);
+});
+
+// Scheduled recent work and the independent history checkpoint.
+const start = Date.parse("2026-12-17T16:20:00Z");
+const source = key => ({ key, run_key: key, source_names: [key === "google_drive" ? "drive" : key],
+  class: "machine-pull", owner: "daily-task", status: "ready" });
+const scheduled = (sources, manifest_path) => ({
+  plan: { ready: true, enabled: true, identity: { id: "fixture" }, max_runtime_minutes: 45, manifest_path, sources },
+  scheduledInvocation: true, acquireLock: () => ({ assertOwned() {}, release() {} }),
+});
+
+test("scheduled Drive and Gmail split the time left after reserving another source", async () => {
+  for (const pair of [["google_drive", "gmail"], ["gmail", "google_drive"]]) {
+    let clock = start;
+    const calls = [];
+    await runDailyRefresh({ ...scheduled([...pair, "upload"].map(source)),
+      now: () => new Date(clock), readFreshness: () => ({}),
+      runSource({ key }, { deadlineAt }) {
+        calls.push([key, (deadlineAt - clock) / 60_000]);
+        clock = deadlineAt;
+        return { more_history: true, entries: [{ key }] };
+      } });
+    assert.deepEqual(calls.map(([key]) => key), [...pair, "upload"]);
+    assert.deepEqual(calls.map(([, minutes]) => minutes), [20, 20, 5]);
+  }
+});
+
+for (const mode of ["verified", "wrong receipt", "invalid count", "refusal"]) {
+  test("daily reads new mail ahead of a parked bootstrap window, " + mode, async t => {
+    const product = await createProductFixture();
+    t.after(() => product.close());
+    t.mock.timers.enable({ apis: ["Date"], now: start });
+    await fixture(async f => {
+      const state = f.state();
+      const policy = state.gmail_policy_fingerprint;
+      state.gmail_recovery = { version: 1, policy_fingerprint: policy, anchor_history_id: "anchor",
+        page_token: "saved", pages_completed: 3, complete: false };
+      state.gmail_unreadable = { "gmail:held": true };
+      openGmailBatchWindow(state, { ids: ["older"], deletedIds: [], mode: "bootstrap",
+        historyId: "anchor", hasMore: true,
+        recovery: { ...state.gmail_recovery, page_token: "next", pages_completed: 4 } }, policy);
+      f.setState(state);
+      const calls = [];
+      f.messagePage = (_, options) => {
+        calls.push(options.pageToken);
+        return { ids: ["arrival"], nextPageToken: "other" };
+      };
+      if (mode === "refusal") {
+        const accept = f.respond;
+        f.respond = docs => docs[0].source_id === "arrival"
+          ? Response.json({ results: [{ source_id: "arrival", status: "refused", chunks: 0 }] })
+          : accept(docs);
+      }
+      const inventory = async () => (await sourceInventory(product.env, { now: Date.now() })).rows[0]?.receipt;
+      const snapshots = [];
+      const result = await runDailyRefresh({
+        ...scheduled([source("gmail")], f.manifestPath),
+        now: () => new Date(),
+        readFreshness: async () => {
+          const row = await inventory();
+          if (row && mode === "wrong receipt") row.latest_run.run_id = "sync_" + "0".repeat(32);
+          if (row && mode === "invalid count") row.latest_run.docs_added = "1";
+          return { gmail: { ...row, kind: "gmail" } };
+        },
+        runSource: async (_, lease) => {
+          const before = f.receipts.length;
+          f.options = { dailyRecent: lease.dailyRecent };
+          const run = await f.once({ only: "gmail" }, { allowPartialRefresh: true, deferGmailRemovals: true,
+            ingestDeadlineAt: lease.deadlineAt, gmailReadAttempts: lease.gmailReadAttempts });
+          assert.ifError(run.error);
+          snapshots.push(run.state);
+          for (const receipt of f.receipts.slice(before)) {
+            if (receipt.completed_at) for (const id of f.stored) storeReadableGmail(product, id.slice(6));
+            const reply = await product.post("/api/admin/brain/source-receipt", receipt, { "X-Admin-Key": product.env.ADMIN_KEY });
+            assert.equal(reply.status, 200);
+          }
+          t.mock.timers.setTime(snapshots.length === 1 ? start + 1000 : lease.deadlineAt);
+          return run.result;
+        },
+      });
+      assert.ok(f.calls.length, "the actual batch writer ran");
+      assert.equal(f.calls[0][0], "arrival");
+      assert.deepEqual(calls, [null]);
+      assert.deepEqual(snapshots[0].gmail_batch_window, state.gmail_batch_window);
+      assert.deepEqual(snapshots[0].gmail_recovery, state.gmail_recovery);
+      assert.deepEqual(f.reads, ["arrival", "older"]);
+      assert.equal(f.state().gmail_recovery.page_token, "next");
+      assert.equal(f.state().history_id, "prior");
+      assert.equal(f.forgotten, 0);
+      const row = result.sources[0];
+      assert.equal(row.status, "deferred");
+      assert.equal(row.gmail_unreadable_count, 1);
+      assert.equal(row.more_history, true);
+      assert.equal(row.freshness_advanced, mode === "verified");
+      assert.notEqual(row.check_verified, true);
+      assert.equal(f.receipts[1].docs_refused, Number(mode === "refusal"));
+      assert.equal(f.stored.has("gmail:arrival"), mode !== "refusal");
+      if (mode === "refusal") {
+        assert.ok(f.state().gmail_refusals?.["gmail:arrival"]);
+        assert.equal(f.state().gmail_sweep_pending.blocked, true);
+      }
+      for (const receipt of f.receipts.filter(r => r.completed_at)) {
+        assert.equal(receipt.walk_complete, false);
+        assert.equal(receipt.complete_sweep, false);
+        assert.equal(receipt.provider_check_complete, false);
+      }
+    });
+  });
+}
+
+test("an intervening busy source cannot consume the second provider's share", async () => {
+  let clock = start;
+  const calls = [];
+  await runDailyRefresh({ ...scheduled(["google_drive", "upload", "gmail"].map(source)),
+    now: () => new Date(clock), readFreshness: () => ({}),
+    runSource({ key }, { deadlineAt }) {
+      calls.push([key, (deadlineAt - clock) / 60_000]);
+      clock = deadlineAt;
+      return { more_history: true, entries: [{ key }] };
+    } });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls, [["google_drive", 20], ["upload", 5], ["gmail", 20]]);
+});
+
+test("an interrupted recent pass resumes unseen mail even after the newest page changes", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  await fixture(async f => {
+    f.options = { dailyRecent: true, ingestDeadlineAt: start + 60_000 };
+    f.messagePage = () => ({ ids: ["one", "two"], nextPageToken: "more" });
+    const respond = f.respond;
+    f.respond = docs => {
+      t.mock.timers.setTime(start + 31_000);
+      return respond(docs);
+    };
+    const first = await f.once();
+    assert.ifError(first.error);
+    assert.deepEqual(f.calls, [["one"]]);
+    assert.equal(first.state.history_id, "prior");
+    assert.equal(first.result.recent_run_id, undefined);
+    f.respond = respond;
+    f.messagePage = () => ({ ids: ["three", "one"], nextPageToken: "more" });
+    const second = await f.once();
+    assert.ifError(second.error);
+    assert.deepEqual(f.calls, [["one"], ["three"], ["two"]]);
+    assert.equal(second.state.history_id, "prior");
+    assert.equal(second.state.gmail_recent_window, undefined);
+  });
 });

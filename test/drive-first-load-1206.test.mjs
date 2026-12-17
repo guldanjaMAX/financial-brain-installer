@@ -299,3 +299,18 @@ test('an older PC corpus keeps all 50 documents and the additions repair reacts 
   assert.equal(afterEvent,0);
   assert.ok(repair.stored.size > 0,'the event started the existing additive repair');
 });
+
+test('daily reads a change before resuming an unfinished folder and retains its next position', async () => {
+  const files = [folder('approved'), ...books('approved', 80)];
+  const h = fixture({files, state:{sync_token:'initial'},
+    changes:[{fileId:files.at(-1).id, file:files.at(-1)}]});
+  const recent = await h.run({dailyRecent:true, limits:{maxFiles:4}});
+  assert.ok(h.writes.length > 0);
+  assert.equal(h.writes[0], 'drive:approved_79');
+  assert.equal(recent.feed_caught_up, true);
+  assert.equal(recent.complete, false);
+  assert.equal(h.checkpoint().sync_token, 'live');
+  const resumed = await h.run({limits:{maxFiles:4}});
+  assert.ok(resumed.first_load.checked > recent.first_load.checked);
+  assert.equal(h.writes.filter(key => key === 'drive:approved_0').length, 1);
+});

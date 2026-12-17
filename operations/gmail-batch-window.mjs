@@ -105,12 +105,32 @@ export function openGmailBatchWindow(state, history, policyFingerprint, retryIds
   return window;
 }
 
-export function checkpointGmailBatch(state, stateKeys, source, now = () => new Date().toISOString()) {
+// The independent additions page never commits a provider cursor. Re-admit
+// unfinished identities under current policy, even if newer arrivals have
+// pushed them off the first page. Leave overflow on the normal history feed.
+export function openRecentGmailWindow(state, newest, policyFingerprint, anchor, unseen) {
+  const prior = readGmailBatchWindow({ history_id: state.history_id,
+    gmail_batch_window: state.gmail_recent_window }, policyFingerprint);
+  const pending = (prior?.remaining_ids || []).filter(unseen);
+  const room = GMAIL_BATCH_WINDOW_MAX_IDS - pending.length;
+  const additions = newest.filter(unseen).slice(0, room);
+  const ids = [...new Set([...additions, ...pending])];
+  if (!ids.length) {
+    delete state.gmail_recent_window;
+    return null;
+  }
+  const window = openGmailBatchWindow({ history_id: state.history_id }, {
+    ids, deletedIds: [], historyId: anchor, hasMore: true,
+  }, policyFingerprint);
+  state.gmail_recent_window = window;
+  return window;
+}
+
+export function checkpointGmailBatch(state, stateKeys, source, now = () => new Date().toISOString(), window = state.gmail_batch_window) {
   if (!stateKeys.length) return;
   const timestamp = now();
   if (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))) invalid();
   state.gmail_last_batch_at = timestamp;
-  const window = state.gmail_batch_window;
   if (!window) return;
   const accepted = new Set(stateKeys.map(key => key.slice(source.length + 1)));
   for (const key of stateKeys) if (!Object.hasOwn(state.skipped || {}, key) && window.skip_outcomes) {
