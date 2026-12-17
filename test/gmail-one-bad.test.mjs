@@ -87,19 +87,21 @@ test("Gmail names a no-text PDF gap and preserves independently readable sibling
   assert.equal(result.envelope.text_reliable,false,"missing sibling contents remain measured");
 });
 
-test("Gmail retains the body and records corrupt, oversized and excess files as named children", async t => {
+test("Gmail names corrupt and oversized files, reads through file twelve and defers file thirteen", async t => {
   const result = await attachmentEnvelope(t, pdfMail([
     ["broken.pdf", Buffer.from("not a PDF")],["large.pdf", Buffer.alloc(8 * 1024 * 1024 + 1, 32)],
-    ...Array.from({ length: 9 }, () => ["form.pdf", yearend("synthetic-1099-nec-2025.pdf")]),
+    ...Array.from({ length: 11 }, () => ["form.pdf", yearend("synthetic-1099-nec-2025.pdf")]),
   ]));
   assert.match(result.envelope.content,/Synthetic message body/);
-  assert.equal(result.attachments.length,11);
+  assert.equal(result.attachments.length,12);
+  assert.equal(result.attachmentsPending,true);
   assert.equal(result.attachments[0].status,'type_mismatch');
   assert.equal(result.attachments[1].status,'file_limit');
-  assert.equal(result.attachments.at(-1).status,'file_count_limit');
+  assert.ok(result.attachments.slice(2).every(part => part.status === 'extracted'));
   assert.match(result.attachments[0].envelope.content,/contents are missing/);
   assert.match(result.attachments[1].envelope.content,/8 MiB file limit/);
-  assert.match(result.attachments.at(-1).envelope.content,/10 files per message/);
+  assert.match(result.attachments.at(-1).envelope.content,/120000\.00/);
+  assert.equal(result.unread.attachments,2);
   assert.equal(result.envelope.metadata.extraction_incomplete,true);assert.equal(result.envelope.text_reliable,false);
 });
 
