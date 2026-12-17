@@ -73,6 +73,9 @@ test('statusless unavailable bank fallback retains bounds and the reviewed quest
     const questions=index===0?[]:[expected];
     assert.deepEqual(offers(text),questions,'exact reviewed handler questions');
     assert.ok(text.includes(separateOffers(detail).facts),'bank bounds reach the actual handler');
+    assert.equal(text.split(separateOffers(detail).facts).length, 2, 'bank guidance appears once alongside the evidence gap');
+    assert.match(text, /Matching bank rows for the requested payer, account and period/);
+    assert.doesNotMatch(text, /\b(?:confidence|agreement bonus|high-authority|unknown lineage|weak signal)\b/i);
     assert.match(text,/incomplete.*provisional/);
     assert.match(text,/Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
     if(index===1) assert.equal(text.trim().split('\n').at(-1).trim(),expected,'MCP action remains final');

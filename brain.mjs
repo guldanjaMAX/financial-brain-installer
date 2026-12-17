@@ -5244,6 +5244,7 @@ export async function cmdAsk(manifestPath, options = {}) {
     return body;
   }
 
+  const originalResponse = body;
   body = legacyDocumentResponse(body);
 
   // An empty result from a search that could not run is not an absence, and
@@ -5276,10 +5277,12 @@ export async function cmdAsk(manifestPath, options = {}) {
       provisional || refused)) {
     print(`  ${c.dim(gate.partial === true ? "Not covered" : "Why")}: ${gateReason}\n`);
   }
-  // answerText already composed document and bank facts. An unavailable
-  // search bypasses it, so retain those bank bounds without another offer.
+  // Legacy fallback readings can mention missing rows without explaining
+  // which bank questions are supported. Keep those facts without a second offer.
   const bankFacts = separateOffers(moneyExplanation(body)).facts;
-  if (cannotSupportAbsence && bankFacts && !answer.includes(bankFacts)) print(`  ${bankFacts}\n`);
+  const legacyBankGap = body !== originalResponse && Array.isArray(body.gaps) &&
+    body.gaps.some(gap => gap?.type === "ledger_not_consulted");
+  if ((cannotSupportAbsence || legacyBankGap) && bankFacts && !lines.join("\n").includes(bankFacts)) print(`  ${bankFacts}\n`);
   const nextAction = nextActionText(body) || composed.offers.at(-1);
   if (body.answer_error) {
     let resumes = "";
