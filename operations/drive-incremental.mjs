@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { photoExtension, photoMime } from "../worker/src/lib/folder-photo-format.js";
 import { extname } from "node:path";
 import { triage, validDriveChangeId } from '../connectors/google-drive.mjs';
-import { driveFailureDetail, driveFileAttentionPresentation, pairedDriveRemovalFailure, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
+import { driveScanOnly, driveFailureDetail, driveFileAttentionPresentation, pairedDriveRemovalFailure, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
 import { readCurrentIngestParts, revalidateIngestProgress } from './ingest-part-proof.mjs';
 import { reconcileDriveRemovalDecisions, runDriveRepair, driveRepairPending, pendingDriveDecisionChecks,
   syncDriveFirstLoad, driveFirstLoadProgress, runDriveFirstLoad } from './drive-repair.mjs';
@@ -115,7 +115,8 @@ const SET_ASIDE_CODES = Object.freeze({
 
 function setAsideReason(failure) {
   if (failure.retryable !== false) return null;
-  if (failure.code === "extraction_refused" && failure.failure_class === "no_text_layer") return "drive_file_no_text";
+  if (failure.code === "credential_refused" && failure.version) return "drive_file_credential_hold";
+  if (driveScanOnly(failure) && (failure.version || failure.failure_class === "no_text_layer")) return "drive_file_no_text";
   return Object.hasOwn(SET_ASIDE_CODES, failure.code) ? SET_ASIDE_CODES[failure.code] : null;
 }
 
@@ -141,7 +142,8 @@ function driveReceiptMetrics(state) {
       // An unsupported never-indexed file is an accounted exclusion. A held
       // document whose replacement cannot be read still exposes older text;
       // that gap must not earn a fresh complete source check.
-      if (hasRetainedDriveCopy(state, uid)) docs_failed++;
+      // A scanner refusal is already measured as refused in file-attention evidence.
+      if (hasRetainedDriveCopy(state, uid) && failure.code !== "credential_refused") docs_failed++;
     } else if (failure.code === "credential_refused") docs_refused++;
     else if (!isOwnerReviewFailure(state, uid, failure)) docs_failed++;
   }
@@ -279,6 +281,8 @@ export async function runDriveIncremental({
     complete: false, seeded: false, pages: 0 };
   const windowDeadline = Math.min(deadlineAt, started + budget.timeBudgetMs);
   const withinBudget = () => result.scanned < budget.maxFiles && now() < windowDeadline;
+  const firstChecked = driveFirstLoadProgress(state)?.checked || 0;
+  const startOffset = state.drive_change_page?.offset || 0;
   let progressChecked = false;
   let feedStarted = false;
   let windowFailed = false;
@@ -765,14 +769,20 @@ export async function runDriveIncremental({
     // A file that stays unreadable is settled per-file evidence, published by
     // the terminal check. It must not stop the bounded check of every other
     // file; only an unconfirmed database or decision read holds the checkpoint.
-    const continuationBlocked = result.recovery_pending > 0 || checking.size > 0 && Boolean(state.drive_removal_recheck_error);
+    // Only ten restores can run per window. Queued work is not a failed
+    // restore. Allow another window on measured progress, never completion.
+    const advancing = result.created + result.updated > 0 || result.first_load?.checked > firstChecked ||
+      state.drive_change_page?.offset > startOffset || (result.pages > 0 && !result.feed_caught_up);
+    const restoring = result.recovery_pending > 0 && advancing && !result.retryable_failures;
+    const continuationBlocked = (result.recovery_pending > 0 && !restoring) ||
+      (checking.size > 0 && Boolean(state.drive_removal_recheck_error));
     // Generic unread holds left by an older replay are rechecked ten per window.
     // Keep the saved checkpoint open until each one has had its metadata recheck.
     const holdRecheckPending = Object.entries(state.drive_failures).some(([uid, failure]) =>
       failure.code === "unread_input_held" && failure.id !== null && retryUnread(uid));
     result.more_history = (feedStarted || result.seeded && (checking.size > 0 || result.first_load)) &&
       !windowFailed && !continuationBlocked && !result.first_load_error &&
-      (!result.feed_caught_up || !progressChecked || driveRepairPending(state) || firstLoadPending(state) || checking.size > 0 || holdRecheckPending);
+      (restoring || !result.feed_caught_up || !progressChecked || driveRepairPending(state) || firstLoadPending(state) || checking.size > 0 || holdRecheckPending);
     state.drive_incremental_last_run = { ...result, completed_at: timestamp() };
     save();
     onWindow?.(result, changesScanned);
@@ -802,12 +812,27 @@ export async function driveIncrementalCommand({
     }
     return JSON.stringify(fields);
   };
+  // The shared unread queue defaults unknown skips to extraction retries.
+  // Keep its reason counts, but a closed Drive decision needs a changed
+  // revision, changed reader policy or an explicit retry.
+  const recordDriveUnread = (uid, revision, prepared, at) => {
+    if (!recordUnreadInput(state, uid, revision, prepared, at)) return false;
+    const entry = unreadEntry(state, uid);
+    if (prepared.skip) {
+      entry.drive_skip_code = prepared.skip.code;
+      if (setAsideReason({ retryable: false, ...prepared.skip })) {
+        entry.status = "review";
+        entry.next_retry_at = null;
+      }
+    }
+    return true;
+  };
   const forcedUnread = new Set();
   const legacyReaderCodes = new Set([...Object.keys(SET_ASIDE_CODES), "extraction_refused", "ocr_page_timeout", "pdf_timeout", "file_unavailable"]);
   for (const [uid, failure] of Object.entries(state.drive_failures || {})) {
     if (!unreadEntry(state,uid) && legacyReaderCodes.has(failure.code)) {
       const observed = Date.parse(failure.observed_at || "");
-      recordUnreadInput(state,uid,unreadVersionFor(failure.version || null, ["non_text_media","unsupported_extension"].includes(failure.code)),{skip:failure},Number.isFinite(observed)?observed:now());
+      recordDriveUnread(uid,unreadVersionFor(failure.version || null, ["non_text_media","unsupported_extension"].includes(failure.code)),{skip:failure},Number.isFinite(observed)?observed:now());
     }
   }
   if (state.unread_inputs) save();
@@ -907,11 +932,8 @@ export async function driveIncrementalCommand({
       throw error;
     }
     if (!prepared) throw new Error("Drive produced no document outcome");
-    const unread = recordUnreadInput(state, uid, unreadVersion, prepared, now());
-    if (unread) {
-      if (prepared.skip) unreadEntry(state, uid).drive_skip_code = prepared.skip.code;
-      save();
-    }
+    const unread = recordDriveUnread(uid, unreadVersion, prepared, now());
+    if (unread) save();
     if (prepared.skip) return prepared;
     const envelope = sanitize(prepared.envelope);
     envelope.metadata = { ...envelope.metadata, brain_retained_ingest: 1 };
@@ -965,6 +987,8 @@ export async function driveIncrementalCommand({
   };
   let result;
   let windowsFinished = false;
+  let continueAfterFeed = false;
+  let drainingRestores = false;
   let windowNumber = 0;
   const requested = new Set();
   const decisionCheckPending = () => typeof readStoredFamilies === 'function' &&
@@ -974,6 +998,7 @@ export async function driveIncrementalCommand({
     await receipt({ source: sourceName, kind: "drive", status: "indexing", lane: "incremental", started_at: startedAt,
       detail: "Drive bounded add/update-only changes check started" });
     do {
+      const { after, fingerprint } = state.drive_progress_recheck || {};
       result = await runDriveIncremental({
         drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread,
         folderLoadCounts, folderLoadId,
@@ -993,9 +1018,17 @@ export async function driveIncrementalCommand({
         }),
         display, limits: { ...limits, ...(flags.limit ? { maxFiles: Number(flags.limit) } : {}) }, retryFailures: !!flags.reset,
       });
-      if (result.feed_caught_up && (driveRepairPending(state) || firstLoadPending(state) || decisionCheckPending())) requested.clear();
-    } while (drain && !bootstrapLimit && !result.first_load_error && (!result.seeded || result.first_load) && (!result.feed_caught_up || driveRepairPending(state) || firstLoadPending(state) ||
-      decisionCheckPending()) && now() < deadlineAt);
+      // Restores can leave more saved parts than one proof window can
+      // check. Resume only when a write or the proof cursor advanced.
+      const proof = state.drive_progress_recheck;
+      const proofAdvanced = proof?.after && (proof.after !== after || proof.fingerprint !== fingerprint);
+      if (result.recovery_pending) drainingRestores = true;
+      continueAfterFeed = driveRepairPending(state) || firstLoadPending(state) || decisionCheckPending() ||
+        (drainingRestores && result.more_history && (result.recovery_pending ||
+          (!result.progress_checked && (proofAdvanced || result.created + result.updated > 0))));
+      if (result.feed_caught_up && continueAfterFeed) requested.clear();
+    } while (drain && !bootstrapLimit && !result.first_load_error && (!result.seeded || result.first_load) &&
+      (!result.feed_caught_up || continueAfterFeed) && now() < deadlineAt);
     windowsFinished = true;
     Object.assign(result, totals);
     state.drive_incremental_last_run = { ...result, completed_at: new Date(now()).toISOString() };

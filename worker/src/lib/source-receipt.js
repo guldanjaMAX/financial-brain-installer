@@ -90,6 +90,7 @@ const DRIVE_SET_ASIDE_REASONS = Object.freeze({
   drive_file_no_text: "files contain no readable text",
   drive_file_too_large: "exceeds the size limit",
   drive_file_low_quality: "extracted text is unreadable",
+  drive_file_credential_hold: "held by the credential safety check",
 });
 const DROPBOX_SET_ASIDE_REASONS = Object.freeze({
   dropbox_file_not_downloadable: "file body is not downloadable",
@@ -418,6 +419,14 @@ export function pairedDriveRemovalFailure(decision, failure) {
     failure.retryable === false && typeof failure.id === "string" && failure.id === decision.id;
 }
 
+// Older readers saved the fixed scan diagnostic without a typed observation.
+// Never promote an arbitrary parse failure or a retryable file to a scan.
+export function driveScanOnly(failure) {
+  return failure?.code === "extraction_refused" && failure.retryable === false &&
+    (failure.failure_class === "no_text_layer" || (!failure.failure_class &&
+      /^no text layer: this is a scanned PDF \([1-9]\d* pages? of images\)\./u.test(failure.reason || "")));
+}
+
 /** Count closed file causes from a saved Drive checkpoint, never identities. */
 export function driveFailureDetail(state = {}, {feedCaughtUp = false, blocked = false, error = null} = {}) {
   const counts = {};
@@ -429,6 +438,8 @@ export function driveFailureDetail(state = {}, {feedCaughtUp = false, blocked = 
     // Routine exclusions without a stored copy are not unreadable replacements.
     if (!older && failure?.retryable === false && ["shortcut_not_followed", "unsupported_google_type",
       "unsupported_extension", "non_text_media", "binary_content", "quality_refused", "download_limit", "export_limit"].includes(failure.code)) continue;
+    if (!older && failure?.retryable === false && failure.version &&
+        (driveScanOnly(failure) || failure.code === "credential_refused")) continue;
     let cls = "unknown";
     if (['file_failed', 'ingest_write_failed'].includes(failure?.code) && failure.retryable === true) cls = 'item_retry';
     if (failure?.code === 'invalid_change_identity' && failure.id === null) cls = 'identity_review';
@@ -436,11 +447,7 @@ export function driveFailureDetail(state = {}, {feedCaughtUp = false, blocked = 
       if (failure.code === "credential_refused") cls = "credential_hold";
       else if (["download_limit", "export_limit"].includes(failure.code)) cls = "oversize";
       else if (failure.code === "extraction_refused") {
-        // Legacy checkpoints predate typed PDF observations. Recognize only the
-        // extractor's fixed scan prefix in memory; never return any of its prose.
-        cls = failure.failure_class === "no_text_layer" ||
-          /^no text layer: this is a scanned PDF \([1-9]\d* pages? of images\)\./u.test(failure.reason || "")
-          ? "no_text_layer" : "parse";
+        cls = driveScanOnly(failure) ? "no_text_layer" : "parse";
       }
     }
     counts[cls] = (counts[cls] || 0) + 1;

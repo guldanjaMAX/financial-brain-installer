@@ -19180,6 +19180,10 @@ export function describeLoadResult(result) {
         !refused && !excluded && !heldForRetry && !result.failed && !result.failures &&
         !result.review_required && !result.pending_removals && !result.recovery_pending &&
         !result.first_load_error && !result.cause && !result.unread_inputs?.count;
+      // A completed Drive check has already accounted for each scanner
+      // exclusion. Keep the refusal count without failing the refresh again.
+      const driveChecked = result.drive_feed_checked === true && result.complete === true;
+      const partial = !!((refused && !driveChecked) || excluded || incomplete);
       if (refused) extra.push(`${refused} refused, NOT indexed`);
       if (result.skipped) extra.push(`${result.skipped} skipped`);
       if (waitingCopy) extra.push(waitingCopy);
@@ -19208,11 +19212,11 @@ export function describeLoadResult(result) {
         retained_removals: result.retained_removals || 0,
         drive_feed_checked: result.drive_feed_checked === true,
         first_load_started: firstLoadStarted,
-        partial: !!(refused || excluded || incomplete),
+        partial,
         refused,
         excluded,
         refreshSucceeded: !incomplete,
-        outcome: outcomeOf(refused || excluded || incomplete ? "partial" : "completed"),
+        outcome: outcomeOf(partial ? "partial" : "completed"),
         text: `${counts.created} created, ${counts.updated} updated, ${counts.unchanged} unchanged`
           + (extra.length ? `, ${extra.join(", ")}` : ""),
       };

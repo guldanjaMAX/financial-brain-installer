@@ -55,7 +55,12 @@ function omissions(source) {
     descriptions.push(`${shown} ${shown === 1 ? "file was" : "files were"} set aside (${Object.entries(remaining).filter(([, n]) => n > 0)
       .map(([key, n]) => `${n} ${reasons[key]}`).join(", ")})`);
   }
-  return { count, text: descriptions.join("; "), fileCount };
+  // A measured Drive policy exclusion needs no retry. Count only actual
+  // file holds against the attention limit, including retained replacements.
+  const policyOnly = source.kind === "drive" && withheld?.count === held &&
+    Object.keys(withheld.reasons).every(key => key.startsWith("drive_file_"));
+  return { count, text: descriptions.join("; "), fileCount,
+    attentionCount: policyOnly ? mailCount + fileCount : count };
 }
 
 export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This source", now = Date.now(),
@@ -142,7 +147,7 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   if (!currentCheck) return needs("Ask your installer to check the refresh; newer records have not been confirmed.");
   const reasons = aside.fileCount ? source.last_failure.reason_counts : {};
   const kept = positive(reasons.removal_kept);
-  if (aside.count - kept > SMALL_SET_ASIDE_LIMIT) return needs(`${aside.text}. Ask your installer to review these items.`);
+  if (aside.attentionCount - kept > SMALL_SET_ASIDE_LIMIT) return needs(`${aside.text}. Ask your installer to review these items.`);
   // The durable validator counts credential holds as refused, while oversize
   // files can contribute to both failed and refused. Do not count either twice.
   const fileFailed = aside.fileCount - kept - positive(reasons.credential_hold);

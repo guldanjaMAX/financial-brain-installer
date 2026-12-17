@@ -3,10 +3,10 @@ import test from 'node:test';
 import { mkdtempSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cmdLoad } from '../brain.mjs';
+import { cmdLoad, dailyFreshnessRows, describeLoadResult } from '../brain.mjs';
 import { driveIncrementalCommand } from '../operations/drive-incremental.mjs';
 import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
-import { recordUnreadInput } from '../ingest/unread-inputs.mjs';
+import { recordUnreadInput, unreadInputSummary } from '../ingest/unread-inputs.mjs';
 import { batchStream, splitOversized } from '../ingest/run.mjs';
 import { createProductFixture } from '../worker/test/product-contract-fixture.mjs';
 import { freshnessReport } from '../worker/src/lib/store-d1.js';
@@ -50,6 +50,10 @@ function fixture({ genuine = 0, replay = 0, held = 0 } = {}) {
     state.drive_failures[`drive:${id}`] = { ...setAside(id), code: 'unread_input_held',
       reason: 'Contents remain unread. Supply a copy in a supported readable format.' };
   }
+  return harness(state, replayed);
+}
+
+function harness(state, replayed = []) {
   let clock = NOW;
   const receipts = [], sent = [], downloads = [];
   const media = id => id.startsWith('media-');
@@ -106,6 +110,8 @@ async function daily(t, h) {
   await post('/api/admin/brain/source-receipt', { source: 'drive', kind: 'drive', status: 'ready', lane: 'incremental',
     run_id: 'prior', started_at: prior, completed_at: prior, walk_complete: true, complete_sweep: true, provider_check_complete: true,
     files_seen: 1, docs_added: 1, docs_updated: 0, docs_unchanged: 0, docs_failed: 0, docs_refused: 0 });
+  await post('/api/admin/brain/ingest', { source_type: 'drive', source_id: 'readable',
+    title: 'Synthetic control', content: 'This previously accepted record has searchable text for the owner check.' });
   const inventory = async () => {
     const compact = await post('/api/admin/brain/sources', { mode: 'freshness' });
     assert.equal(compact.kind, 'source_freshness');
@@ -116,7 +122,7 @@ async function daily(t, h) {
   let run = 0;
   h.args.receipt = async receipt => {
     h.receipts.push(receipt);
-    await post('/api/admin/brain/source-receipt', { ...receipt, run_id: `current-${run}` });
+    await post('/api/admin/brain/source-receipt', { ...receipt, unread_inputs: unreadInputSummary(h.state), run_id: `current-${run}` });
   };
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'drive-founder-facts-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -148,7 +154,9 @@ async function daily(t, h) {
     issue_code: failures[0]?.issue_code ?? null, sent: h.sent.length, downloads: h.downloads.length };
   // One line per scenario so base and patched trees can be compared directly.
   process.stderr.write(`FIXTURE ${t.name} ${JSON.stringify(observed)}\n`);
-  return { observed, source: result.sources[0], failures };
+  const [row] = dailyFreshnessRows({ sources: [{ key: 'google_drive', source_names: ['drive'], status: 'ready' }] },
+    await post('/api/admin/brain/sources', { mode: 'freshness' }));
+  return { observed, source: result.sources[0], failures, row, owner: freshness.owner_status };
 }
 
 const finished = ({ observed, source }) => {
@@ -188,4 +196,165 @@ test('held: 36 set-aside files already relabelled by an earlier replay', async t
   assert.equal(d.observed.failed, 0);
   assert.equal(d.observed.daily, 'complete');
   assert.equal(d.observed.downloads, 1, 'no held file was downloaded again');
+});
+
+// Replay the summary counts with a finished feed. The queue is a separate
+// measurement: old scans, low quality and binary files share a fallback bucket.
+function measuredDrive() {
+  const h = harness({ version: 1, sync_token: 'before', done: {}, drive_failures: {}, drive_pending_removals: {} });
+  const { state, args } = h;
+  for (const [code, count, extra] of [
+    ['non_text_media', 4962], ['unsupported_extension', 1747], ['shortcut_not_followed', 11],
+    ['download_limit', 37], ['quality_refused', 52], ['binary_content', 3],
+    ['extraction_refused', 18, { reason: 'no text layer: this is a scanned PDF (2 pages of images).' }],
+    ['credential_refused', 51], ['file_unavailable', 4],
+  ]) {
+    for (let i = 0; i < count; i++) {
+      const id = code + i, uid = 'drive:' + id;
+      state.drive_failures[uid] = { id, code, version: 'v1', retryable: false, ...extra };
+      if (code === 'file_unavailable') state.drive_pending_removals[uid] =
+        { id, reason: 'removed_or_access_lost', resolution: 'keep', stored_verified: true };
+    }
+  }
+  state.drive_failures['drive:scan'] = { id: 'scan', code: 'extraction_refused', version: 'v1',
+    failure_class: 'no_text_layer', retryable: false };
+  for (let i = 0; i < 6; i++) recordUnreadInput(state, 'drive:partial' + i, unreadRevision('v1'), { incomplete: true }, NOW);
+  // Drain the manual loader's windows. Out-of-scope events contribute to
+  // skips but never enter the unread queue.
+  args.deadlineAt = Infinity;
+  const changes = Array.from({ length: 757 }, (_, i) => ({ fileId: (i < 67 ? 'new' : 'outside') + i }));
+  args.drive.changeScope = async (_, file) => ({ inScope: !file.id.startsWith('outside'), folders: [] });
+  args.drive.listChangePage = async (_, token, { pageSize }) => {
+    const offset = token === 'before' ? 0 : Number(token);
+    return { changes: changes.slice(offset, offset + pageSize), nextToken: String(offset + pageSize),
+      terminal: offset + pageSize >= changes.length };
+  };
+  args.refusalOf = envelope => ['new65', 'new66'].includes(envelope.source_id) ? { reason: 'Synthetic scanner hold' } : null;
+  args.sendBatches = async ({ groups, onResult }) => {
+    const [item] = groups.flat();
+    h.sent.push(item.envelope.source_id);
+    const status = item.envelope.source_id === 'new64' ? 'updated' : 'created';
+    onResult(item, { status });
+    return { [status]: 1 };
+  };
+  return h;
+}
+
+test('a verified Drive check keeps the full unread mix without asking the owner to retry exclusions', async t => {
+  const h = measuredDrive();
+  const d = await daily(t, h);
+  assert.equal(h.downloads.length, 67);
+  assert.equal(h.sent.length, 65);
+  const run = h.state.drive_incremental_last_run;
+  assert.deepEqual([run.created, run.updated, run.unchanged, run.refused], [64, 1, 0, 2]);
+  const unread = unreadInputSummary(h.state);
+  assert.equal(unread.count, 6841);
+  assert.deepEqual(unread.reasons, { scan: 1, too_large: 37, unsupported: 6720, extraction_failed: 73, partial: 6, unavailable: 4 });
+  assert.equal(run.skipped, 692);
+  const load = describeLoadResult({ ...run, unread_inputs: unread });
+  assert.match(load.text, /2 refused, NOT indexed, 692 skipped, 6841 files/);
+  assert.equal(load.partial, false);
+  assert.equal(d.observed.daily, 'complete');
+  assert.equal(d.observed.receipt, 'ready');
+  assert.equal(d.source.check_verified, true);
+  assert.equal(d.row.docs_refused, 6884);
+  assert.equal(d.row.docs_failed, 0);
+  assert.equal(d.row.withheld_reasons.drive_file_credential_hold, 53);
+  assert.equal(d.row.withheld_reasons.drive_file_low_quality, 52);
+  assert.equal(d.row.owner_status.tier, 'ok', d.row.owner_status.sentence);
+  assert.equal(d.owner.tier, 'ok', d.owner.sentence);
+  assert.equal(h.receipts.at(-1).complete_sweep, false);
+  assert.equal(d.row.current_state, 'checked');
+  assert.equal(d.row.last_run_outcome, 'partial', 'current refresh never certifies complete history');
+  assert.match(d.row.owner_status.sentence, /53 held by the credential safety check/);
+  assert.equal(h.sent.includes('new65') || h.sent.includes('new66'), false);
+});
+
+for (const retries of [0, 2, 26]) test(`Drive exclusions and ${retries} real retries use separate counts`, async t => {
+  const h = fixture({ replay: FAILED });
+  const read = h.args.drive.toEnvelope;
+  h.args.drive.listChangePage = async (_, token) => ({ terminal: true, nextToken: 'after',
+    changes: token === 'before' ? Array.from({ length: retries + 1 }, (_, i) => ({ fileId: i ? 'retry' + i : 'fresh' })) : [] });
+  let attempts = 0;
+  h.args.drive.toEnvelope = async (get, file) => {
+    if (file.id.startsWith('retry')) { attempts++; throw new Error('synthetic item failure'); }
+    return read(get, file);
+  };
+  const d = await daily(t, h);
+  assert.ok(attempts >= retries);
+  assert.equal(h.sent.length, 1);
+  assert.equal(d.observed.refused, REFUSED + FAILED);
+  assert.equal(d.observed.failed, retries);
+  assert.equal(d.observed.daily, retries ? 'partial' : 'complete');
+  assert.equal(d.row.owner_status.tier, retries > 25 ? 'needs_you' : 'ok', d.row.owner_status.sentence);
+  if (retries) assert.match(d.row.owner_status.sentence, /waiting to be tried again/);
+});
+
+for (const moving of [true, false]) test(`queued Drive restores with ${moving ? 'verified progress' : 'a stalled check'}`, async () => {
+  const h = harness({ version: 1, sync_token: 'before', done: {} });
+  h.state.drive_restore_pending = Object.fromEntries(Array.from({ length: 157 }, (_, i) =>
+    ['drive:restore' + i, { id: 'restore' + i, reason: 'current_database_unconfirmed' }]));
+  h.state.drive_retry_feed_pending = true;
+  let pages = 0;
+  h.args.drive.listChangePage = async () => {
+    pages++;
+    return { changes: moving ? [{ fileId: 'fresh' }] : [], terminal: !moving, nextToken: 'after' };
+  };
+  h.args.limits = { maxPages: 1 };
+  const result = await h.run();
+  assert.equal(pages, 1);
+  assert.equal(result.recovery_pending, 157);
+  assert.equal(h.sent.length, Number(moving));
+  assert.equal(result.complete, false);
+  assert.equal(describeLoadResult(result).partial, true);
+  assert.equal(result.more_history, moving);
+  assert.equal(h.receipts.at(-1).checkpoint_pending === true, moving);
+  if (!moving) return;
+  h.args.drive.listChangePage = async () => ({ changes: [], nextToken: 'end', terminal: true });
+  const next = await h.run();
+  assert.equal(next.feed_caught_up, true);
+  assert.equal(next.recovery_pending, 147);
+  assert.equal(next.complete, false);
+  assert.equal(next.more_history, true, 'a batch of ten restores cannot close the remaining queue');
+  h.args.deadlineAt = Infinity;
+  const final = await h.run();
+  assert.equal(final.recovery_pending, 0);
+  assert.equal(final.complete, true, JSON.stringify(final));
+  assert.equal(new Set(h.sent).size, 158);
+});
+
+test('a quality refusal stays listed without another automatic read of the same revision', async () => {
+  const h = harness({ version: 1, sync_token: 'before', done: {} });
+  h.args.drive.listChangePage = async (_, token) => ({ changes: [{ fileId: 'short' }],
+    nextToken: token + '-next', terminal: true });
+  let reads = 0;
+  h.args.drive.toEnvelope = async () => { reads++; return { skip: { code: 'quality_refused', reason: 'Too little text' } }; };
+  await h.run();
+  const result = await h.run();
+  assert.equal(result.skipped, 1);
+  assert.equal(result.complete, true);
+  assert.equal(reads, 1);
+  assert.equal(result.unread_inputs.review, 1);
+  assert.equal(h.state.drive_failures['drive:short'].code, 'quality_refused');
+});
+
+test('the same totals cannot clear unclassified reads or stale replacements', async () => {
+  const h = measuredDrive();
+  const { drive_failures: failures, done } = h.state;
+  for (let i = 0; i < 3; i++) {
+    const failure = failures['drive:binary_content' + i];
+    failure.code = 'extraction_refused';
+    failure.failure_class = 'parse';
+  }
+  failures['drive:partial0'] = { id: 'partial0', code: 'unread_input_held', version: 'v1', retryable: false };
+  for (let i = 0; i < 6; i++) done['drive:download_limit' + i] = 'older';
+  const result = await h.run();
+  assert.equal(result.feed_caught_up, true);
+  assert.equal(result.created, 64);
+  assert.equal(result.unread_inputs.count, 6841);
+  assert.equal(Object.keys(failures).length, 6889);
+  assert.equal(h.receipts.at(-1).docs_failed, 10);
+  assert.equal(result.complete, false);
+  assert.equal(describeLoadResult(result).partial, true);
+  assert.equal(done['drive:download_limit0'], 'older');
 });
