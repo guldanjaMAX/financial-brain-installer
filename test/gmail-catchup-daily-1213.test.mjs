@@ -315,6 +315,7 @@ test("TRACE: backlog across the 45-minute daily, hard stop after a confirmed sav
     starting = x.daily("daily-2");                    // starts with a catch-up send in flight
   });
   arm();
+  const previewsBefore = f.previews;
   const resumed = await x.catchupWindow("catchup-resume");
   assert.equal(resumed.error, null, resumed.error?.stack);
   assert.ok(starting, "the next daily started while catch-up was sending");
@@ -326,6 +327,8 @@ test("TRACE: backlog across the 45-minute daily, hard stop after a confirmed sav
   assert.ok(resumed.output.includes(GMAIL_YIELD_NOTE), "the owner is told it will continue");
   assert.doesNotMatch(resumed.output, /NOT advanced|could not|[1-9]d* failed|error/iu);
   const closed = f.receipts[receiptsBeforeDaily];
+  assert.ok(f.previews > previewsBefore, "the manual handoff checked multipart replacements");
+  assert.equal(resumed.result.gmail_budget_state, "progress", "cleared replacements do not hide saved work");
   assert.equal(closed.status, "ready");
   assert.match(closed.detail, /^gmail \S+ catching up; .*more_history=1/u);
   assert.equal(closed.walk_complete, false);

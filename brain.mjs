@@ -22656,8 +22656,6 @@ const cmdIngestRemoteRun = async (
   const gmailRemovalReviews = which === "gmail" ? Object.values(state.gmail_owner_removals || {}) : [];
   const gmailPendingFamilies = which === "gmail" ? Object.keys(state.ingest_pending_families || {}).length : 0;
   const gmailOwnerPending = gmailRemovalReviews.length + gmailPendingFamilies;
-  // A retained quality review still counts against full coverage while other mail catches up.
-  const gmailBudgetBlockedByReview = gmailPendingFamilies > 0 || gmailRemovalReviews.some(cause => cause !== "blank_or_quality");
   const gmailUnreadableCount = which === "gmail" ? Object.keys(state.gmail_unreadable || {}).length : 0;
   const gmailSetAside = which === "gmail" ? gmailSetAsideSummary(state) : null;
   const gmailReviewCount = which === "gmail" ? Object.keys(state.gmail_retry_review || {}).length : 0;
@@ -22668,18 +22666,6 @@ const cmdIngestRemoteRun = async (
   const hasRemoteGap = itemGap || gmailMoreHistory || gmailReviewCount > 0 || !gmailProgressChecked;
   const gmailStalled = which === "gmail" && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
     JSON.stringify([...gmailRetriesAtStart]) === JSON.stringify(gmailRetryMessageIds(state, sourceName));
-  // A committed mailbox page and an unfinished saved-mail audit can coexist.
-  // When only the audit remains, advancing the live cursor is not audit progress.
-  let gmailBudgetState;
-  if (which === "gmail" && (gmailMoreHistory || !gmailProgressChecked) && !itemGap && !gmailReviewCount &&
-      !gmailBudgetBlockedByReview && !gmailLabelGaps && !gmailMeasuredFailure && !gmailOperationalFailure &&
-      !gmailQuotaPaused && scannerProgressCanCommit) {
-    gmailBudgetState = gmailAdvanced(state, { cursorCommitted: gmailMoreHistory && !!pendingCursor && cursorCanAdvance,
-      proofAdvanced: gmailProofAdvanced }) ? "progress" : "pending";
-  }
-  const gmailHealthyContinuation = which === "gmail" && gmailProviderMore && cursorCanAdvance && !gmailStalled &&
-    !gmailWindowPaused && (gmailProgressChecked || gmailBudgetState === "progress") && !gmailReviewCount && !gmailRetryBacklog &&
-    (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit) && !tally.failed && !coverageGaps;
   const gmailSweepReady = Boolean(state.gmail_sweep_pending) && !state.gmail_sweep_pending.blocked;
   if (which === "gmail") {
     if (!gmailMoreHistory && !hasRemoteGap && state.gmail_sweep_pending) {
@@ -22702,6 +22688,23 @@ const cmdIngestRemoteRun = async (
         `--apply-removals ${plan.fingerprint}` + (approval ? ` --approve-removals ${approval}` : "")));
     }
   }
+  // A manual handoff can clear multipart replacements during the preview.
+  // Keep the original coverage hold, but use the remaining work for progress.
+  const pendingAtHandoff = gmailYielded && gmailPendingFamilies
+    ? Object.keys(state.ingest_pending_families || {}).length : gmailPendingFamilies;
+  const gmailBudgetBlockedByReview = pendingAtHandoff > 0 || gmailRemovalReviews.some(cause => cause !== "blank_or_quality");
+  // A committed mailbox page and an unfinished saved-mail audit can coexist.
+  // When only the audit remains, advancing the live cursor is not audit progress.
+  let gmailBudgetState;
+  if (which === "gmail" && (gmailMoreHistory || !gmailProgressChecked) && !itemGap && !gmailReviewCount &&
+      !gmailBudgetBlockedByReview && !gmailLabelGaps && !gmailMeasuredFailure && !gmailOperationalFailure &&
+      !gmailQuotaPaused && scannerProgressCanCommit) {
+    gmailBudgetState = gmailAdvanced(state, { cursorCommitted: gmailMoreHistory && !!pendingCursor && cursorCanAdvance,
+      proofAdvanced: gmailProofAdvanced }) ? "progress" : "pending";
+  }
+  const gmailHealthyContinuation = which === "gmail" && gmailProviderMore && cursorCanAdvance && !gmailStalled &&
+    !gmailWindowPaused && (gmailProgressChecked || gmailBudgetState === "progress") && !gmailReviewCount && !gmailRetryBacklog &&
+    (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit) && !tally.failed && !coverageGaps;
   // A fresh refusal is settled without storing its bytes. During a scanner
   // migration, retained old mail awaiting its owner keeps scanner progress
   // uncommittable (GMAIL-04); neither continuation can certify it as healthy.
