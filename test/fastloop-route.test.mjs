@@ -345,3 +345,15 @@ test('pending disclosure tapes keep a nonempty green peer and reject the untouch
   assert.ok(stale.trace.rows_read.length > 0, 'old stream reached posted facts before the additional pending read');
   assert.ok(stale.fatal.includes('SNAPSHOT_MISS'));
 });
+
+test('the reviewed inventory projection matches real synthetic reads, including batch results', () => {
+  const ids = ['M01/supported', 'M04/single', 'M06/typed', 'M09/posted', 'M10/on'];
+  const cases = ids.map(id => CONTROLS.find(c => c.id === id));
+  const captured = replayRoute({ cases, capture: true });
+  for (const id of ids) {
+    const reads = captured.tapes[id].d1;
+    assert.ok(reads[0].output.results.length > 0);
+    assert.ok(reads[0].output.results.every(row => row.gross_history_review_required === 0));
+    assert.deepEqual(fixtures[id].d1, reads, id);
+  }
+});

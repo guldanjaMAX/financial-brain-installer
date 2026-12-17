@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { ROOT, waitForQuiet, validateSourceOverrides } from './money-replay.mjs';
 import { BASE_CASES, evidence } from '../../test/fixtures/fastloop-money/input.mjs';
-import { sha256 } from './exact-tape.mjs';
+import { sha256, typed } from './exact-tape.mjs';
+import { decode } from './search-disclosure-tape-review.mjs';
+import { simpleFinHistoryCoverageSql } from '../../worker/src/lib/simplefin-ledger.js';
 import { runReplayChild } from './child-run.mjs';
 import { searchDisclosureTapes, ownerAnswerTapes } from './search-disclosure-tapes.mjs';
 
@@ -17,7 +19,7 @@ export function replayRoute({ cases = BASE_CASES, capture = false, fixtures,
   const inputs = cases.map(c => ({ ...c, snapshot: c.snapshot || evidence(c.profile),
     modelOutputs: c.modelOutputs || ['The documents do not answer the question.'] }));
   if (!capture && !fixtures) fixtures = loadRouteTapes();
-  if (!capture) fixtures = ownerAnswerTapes(searchDisclosureTapes(fixtures));
+  else if (!capture) fixtures = inventoryTapes(ownerAnswerTapes(searchDisclosureTapes(fixtures)));
   const started = performance.now();
   const child = runReplayChild({ label: 'ROUTE', spawn, writeStderr, beforeAttempt: () => waitForQuiet(env),
     args: ['--experimental-vm-modules', '--permission', `--allow-fs-read=${ROOT}`,
@@ -48,5 +50,32 @@ export function loadRouteTapes({ answer = true } = {}) {
       throw Error('ROUTE_DISCLOSURE_CASE_MISMATCH');
     base[change.id] = change.tape;
   }
-  return answer ? ownerAnswerTapes(searchDisclosureTapes(base)) : base;
+  return answer ? inventoryTapes(ownerAnswerTapes(searchDisclosureTapes(base))) : base;
+}
+
+// The frozen synthetic accounts have no SimpleFIN history. Add only the
+// reviewed projection to their exact requests, including the pre-pending
+// stream. Leave every other statement, bind, response and occurrence intact.
+function inventoryTapes(fixtures) {
+  for (const tape of Object.values(fixtures)) for (const entry of tape.d1) {
+    const request = decode(entry.input.request);
+    if (sha256(typed(request)) !== sha256(entry.input.request)) continue;
+    const batch = request.method === 'batch';
+    for (const [i, statement] of (batch ? request.statements : [request]).entries()) {
+      if (typeof statement.sql !== 'string' || sha256(statement.sql) !== '1d26a6017bc13b2b6bbe6c5bc4d1b43c4f8e763c3c40985be0dcc683185df417') continue;
+      statement.sql = statement.sql.replace('b.state AS backfill_state,',
+        `b.state AS backfill_state,\n      CASE WHEN NOT ${simpleFinHistoryCoverageSql()} THEN 1 ELSE 0 END AS gross_history_review_required,`);
+      if (sha256(statement.sql) !== '68f101b15dc053ba1b583d41c143ddc83304fd8c75d47c62e94cd04781c24e26')
+        throw Error('INVENTORY_PROJECTION_INVALID');
+      entry.input.request = typed(request);
+      const output = batch ? entry.output[i] : entry.output;
+      for (const row of output.results) {
+        if (Object.hasOwn(row, 'gross_history_review_required') || row.feed_mode !== 'manual' || row.external_ref != null ||
+            (row.source_feed != null && row.source_feed !== 'bank-feed:synthetic'))
+          throw Error('INVENTORY_PROVIDER_UNREVIEWED');
+        row.gross_history_review_required = 0;
+      }
+    }
+  }
+  return fixtures;
 }
