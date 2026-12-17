@@ -7,9 +7,18 @@ import { fileURLToPath } from "node:url";
 import { cmdDeploy } from "../brain.mjs";
 
 const workerRoot = fileURLToPath(new URL("../worker/src/", import.meta.url));
-const trivia = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*)*`;
+// Stop at the first comment terminator. Letting a block span later comments
+// makes the scan exponential on the vendored spreadsheet module.
+const trivia = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\r\n]*(?=[\r\n]|$))*`;
 // A static import or re-export puts its attribute clause after a quoted specifier.
 const importAttributes = new RegExp(String.raw`["']${trivia}(?:with|assert)${trivia}\{`, "u");
+
+test("import attributes are detected across complete comments", () => {
+  assert.ok(importAttributes.test('"./data" /* first */ /* second */ with /* format */ {'));
+  assert.ok(importAttributes.test("'./data' // next line\n assert {"));
+  assert.ok(!importAttributes.test('"./data" // with {'));
+  assert.ok(!importAttributes.test('"./data" /* first */ code /* second */ with {'));
+});
 
 test("Worker source modules have no import attributes", () => {
   const offenders = readdirSync(workerRoot, { recursive: true, withFileTypes: true })
