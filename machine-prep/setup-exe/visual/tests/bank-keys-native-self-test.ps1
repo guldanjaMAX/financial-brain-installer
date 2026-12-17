@@ -19,6 +19,7 @@ $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-
 if ($LASTEXITCODE -ne 0) { throw 'BANK_KEYS_NODE_SUITE_FAILED' }
 $source=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/SetupBankKeys.cs'))
 $stubs=@'
+internal sealed class FolderSelection { internal string Path {get{return "";}} internal string Revalidate(){throw new System.Exception("NO_FOLDER_ALLOWED");} }
 internal static class EngineSession {
     internal static System.Collections.Generic.IDictionary<string,string> NarrowEnvironment() { throw new System.Exception("NO_PROCESS_ALLOWED"); }
 }
@@ -34,7 +35,7 @@ public static class BankNativeProbe {
         // Older enabled feeds can lack an explicit environment. Their runtime still protects sandbox.
         System.IO.File.WriteAllText(manifest,"{\"brain\":{\"domain\":\"brain.example.invalid\"},\"corpora\":{\"bank_feed\":{\"enabled\":true}}}");
         config=SetupBankKeys.ReadConfiguration("brain.example.invalid");
-        if(!object.Equals(config["environment"],"production") || !object.Equals(config["environmentLocked"],false)) throw new System.Exception("IMPLICIT_ENV_LOCK");
+        if(!object.Equals(config["environment"],"production") || !object.Equals(config["environmentLocked"],true)) throw new System.Exception("IMPLICIT_ENV_LOCK");
         bool rejected=false;try{SetupBankKeys.ReadConfiguration("wrong.example.invalid");}catch(System.IO.InvalidDataException){rejected=true;}
         if(!rejected)throw new System.Exception("TARGET_NOT_REACHED"); count++;
         System.IO.File.WriteAllText(manifest,"{\"brain\":{\"domain\":\"brain.example.invalid\"},\"corpora\":{\"bank_feed\":{\"enabled\":true,\"environment\":\"production\",\"provider\":\"plaid\",\"registered_redirect_uris\":[\"https://brain.example.invalid/app/connect/bank\"]}}}");
@@ -145,8 +146,11 @@ public sealed class BankSaveNativeProbe {
         }
     }
     /* ACTUAL_SAVE */
-    static Dictionary<string,object> Message(){return new Dictionary<string,object>{{"type","bank-keys-save"},{"operation","fixture-operation"},{"environment","sandbox"},{"registered",true},{"clientId","TESTONLY-client"},{"secret","TESTONLY-secret"}};}
+    static Dictionary<string,object> Message(){return new Dictionary<string,object>{{"type","bank-keys-save"},{"operation","fixture-operation"},{"environment","production"},{"registered",true},{"clientId","TESTONLY-client"},{"secret","TESTONLY-secret"}};}
     public static int Run(){
+        var rejected=new BankSaveNativeProbe();var sandbox=Message();sandbox["environment"]="sandbox";
+        rejected.SaveBankKeys(sandbox).GetAwaiter().GetResult();
+        if(rejected.results!=1||BankRunFake.calls!=0||sandbox["clientId"]!=null||sandbox["secret"]!=null)throw new Exception("OWNER_SANDBOX_SAVE");
         var probe=new BankSaveNativeProbe();var firstMessage=Message();
         Task first=probe.SaveBankKeys(firstMessage);
         if(!BankRunFake.entered.WaitOne(5000))throw new Exception("SAVE_NOT_REACHED");
@@ -157,7 +161,7 @@ public sealed class BankSaveNativeProbe {
             if(!probe.bankSaving||BankRunFake.calls!=1)throw new Exception("THIRD_SAVE_STARTED");
         }finally{BankRunFake.release.Set();first.GetAwaiter().GetResult();}
         if(probe.bankSaving||probe.results!=1||firstMessage["clientId"]!=null||firstMessage["secret"]!=null)throw new Exception("CLEANUP_RESULT");
-        return 4;
+        return 5;
     }
 }
 '@
@@ -168,5 +172,5 @@ $saveAssembly=Join-Path $Output 'bank-save-native.dll'
 Add-Type -TypeDefinition $harness.Replace('/* ACTUAL_SAVE */',$method) -OutputAssembly $saveAssembly
 $saveProbe=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($saveAssembly)).GetType('BankSaveNativeProbe',$true)
 $saveCount=$saveProbe::Run()
-if($saveCount -ne 4){throw 'BANK_NATIVE_SAVE_COUNT'}
+if($saveCount -ne 5){throw 'BANK_NATIVE_SAVE_COUNT'}
 Write-Host ('PASS '+$saveCount+'/'+$saveCount+' actual native save admission/cleanup decisions; no process or browser')

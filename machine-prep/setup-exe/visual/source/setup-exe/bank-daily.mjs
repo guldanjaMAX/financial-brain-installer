@@ -1,6 +1,23 @@
 // Setup owns this bank-only authorization. The installed runtime continues to
 // bind the complete manifest and source plan, including unattended runner checks.
-import {readFileSync} from 'node:fs';
+import {readFileSync,lstatSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {isAbsolute,resolve,dirname,join} from 'node:path';
+
+// Match FolderSelection.Revalidate at the point of use, including after
+// waiting for the lifecycle lock. A replaced directory is a different choice.
+export function verifyDailySelection({path,identity}) {
+  if (!isAbsolute(path) || resolve(path)!==path || dirname(path)===path) throw concurrent();
+  for(let part=path;;part=dirname(part)){
+    const stat=lstatSync(part,{bigint:true});
+    if(!stat.isDirectory() || stat.isSymbolicLink()) throw concurrent();
+    if(part===path){
+      const fileId=stat.dev.toString(16).padStart(8,'0')+stat.ino.toString(16).padStart(16,'0');
+      if(createHash('sha256').update(JSON.stringify({fileId,path})).digest('hex')!==identity) throw concurrent();
+    }
+    if(dirname(part)===part) break;
+  }
+}
 import {isDeepStrictEqual as equal} from 'node:util';
 export const dailyAttention = () => ({state:'attention',nextRun:null});
 const concurrent = () => Object.assign(Error('SETUP_DAILY_CONCURRENT_EDIT'),{code:'DAILY_REFRESH_CONCURRENT_EDIT'});
@@ -135,6 +152,36 @@ export async function createBankDaily(product, manifest, options) {
         assertBytes(bytes);
         const baseline=structuredClone(adapter.read(currentPlan.identity));
         if (baseline?.exists && baseline.owned !== true) return dailyAttention();
+        if (options.selection) {
+          const selection=options.selection, folder=selection.path;
+          const recordPath=join(dirname(manifest),'CREATE-STARTED.json');
+          const file=lstatSync(recordPath);
+          if (!file.isFile() || file.nlink!==1 || file.size>1048576) return dailyAttention();
+          const record=JSON.parse(readFileSync(recordPath));
+          if (record.schema!==2 || record.choices?.folderSelection?.mode!=='skip' ||
+              record.arguments?.length!==5 || record.arguments[1]!==manifest ||
+              value.corpora?.local_folder?.path || value.corpora?.local_folder?.enabled) return dailyAttention();
+          const check=()=>{
+            lease.assertOwned();
+            verifyDailySelection(selection);
+            const saved=JSON.parse(readFileSync(manifest));
+            if (!equal(saved.brain,value.brain) || !equal(saved.client,value.client)) throw concurrent();
+          };
+          check();
+          // The kit owns manifest writes, source holds and native status readback.
+          // Reuse this lease so approval cannot drift between two lock acquisitions.
+          const observed=await product.reconcileNumberedSetupDaily(manifest,{
+            selectedFolder:folder,forceEnable:true,assertSameBrain:check,
+            dailyOptions:{withBrainLifecycleLock:async (_,task)=>task(lease)}
+          });
+          check();
+          if (observed?.state!=='on') return dailyAttention();
+          const updated=readFileSync(manifest), saved=JSON.parse(updated);
+          if (saved.corpora?.local_folder?.path!==folder || saved.corpora.local_folder.enabled!==true) return dailyAttention();
+          const result=receipt(await plan(saved));
+          assertBytes(updated);
+          return result;
+        }
         scheduler.reconcileDailyRefreshSchedule(currentPlan,{...schedulerOptions,enabled:true,
           adapter:guardedAdapter(baseline,bytes,{allowEnable:true})});
         const result=receipt(currentPlan);assertBytes(bytes);return result;

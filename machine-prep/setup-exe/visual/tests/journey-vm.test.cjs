@@ -9,7 +9,7 @@ test('real app and TEST continuation preserve bank entry on a values response an
   const f=replay();
   assert.equal(f.loading.bank,'loading');assert.equal(f.loading.keyBoxes,false);
   assert.equal(f.entry.bank,'entry');assert.equal(f.entry.keyBoxes,true);
-  assert.equal(f.state.bank.environment,'production');
+  assert.equal(f.state.bank.environment,'sandbox','TEST continuation cannot request a real bank');
   const message=f.values();
   assert.equal(f.state.fault,null,'private TEST response must not dispatch host-lost');
   assert.equal(f.snapshot('response').keyBoxes,true,'real rendered boxes survive response');

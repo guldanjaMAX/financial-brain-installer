@@ -875,7 +875,7 @@ public sealed class VisualHost : Form
         else Send(new {type="claude-connectors-open-result", operation, outcome="failed"});
     }
 
-    private async Task ReopenConnection(string operation, string provider)
+    private async Task ReopenConnection(string operation, string provider, FolderSelection approvedFolder = null)
     {
         if (reconnectOpening || !CanReconnect(operation, provider)) return;
         reconnectOpening = true;
@@ -889,7 +889,7 @@ public sealed class VisualHost : Form
                 }
                 // Direct installed-scheduler repair also works after a verified
                 // journey. It never reruns bank custody or dispatches reopen.
-                var dailyReceipt = await Task.Run(() => SetupBankKeys.RepairDaily(root, finishAddress.IdnHost, closed.Token));
+                var dailyReceipt = await Task.Run(() => SetupBankKeys.RepairDaily(root, finishAddress.IdnHost, closed.Token, approvedFolder));
                 if (!IsDisposed && !closed.IsCancellationRequested)
                     Send(new {type="daily-repair-result",operation,daily=dailyReceipt.Daily});
                 return;
@@ -923,9 +923,23 @@ public sealed class VisualHost : Form
             // Allow background loading while the owner types. The answer review
             // can use the window again after the bank form releases it.
             File.WriteAllText(Path.Combine(root, "finish-bank-entry.txt"), operation, new UTF8Encoding(false));
+
+#if SETUP_TEST
             bankScreenOperation = operation;
-            Send(new { type = "bank-keys-ready", operation, environment = config["environment"],
+            Send(new { type = "bank-keys-ready", operation, environment = config["environment"], sandboxHarness = true,
                 environmentLocked = config["environmentLocked"], registered = config["registered"] });
+#else
+            bankScreenOperation = null;
+            bool production = Object.Equals(config["environment"], "production");
+            if (!production && (bool)config["environmentLocked"]) {
+                EndBankEntry();
+                Send(new { type = "bank-keys-result", operation, outcome = "environment-conflict" });
+                return;
+            }
+            bankScreenOperation = operation;
+            Send(new { type = "bank-keys-ready", operation, environment = "production",
+                environmentLocked = config["environmentLocked"], newFeed = !production, registered = production && (bool)config["registered"] });
+#endif
         } catch { Send(new { type = "bank-keys-result", operation, outcome = "unavailable" }); }
     }
 
@@ -949,7 +963,12 @@ public sealed class VisualHost : Form
             message["clientId"] = message["secret"] = null;
             string environment = message["environment"] as string;
             if (clientId == null || secret == null || clientId.Length > 512 || secret.Length > 512 ||
-                (environment != "sandbox" && environment != "production") || !Object.Equals(message["registered"], true)) {
+#if SETUP_TEST
+                environment != "sandbox" ||
+#else
+                environment != "production" ||
+#endif
+                !Object.Equals(message["registered"], true)) {
                 Send(new { type = "bank-keys-result", operation, outcome = "invalid" }); return;
             }
             // Clear only a copied bank value, never unrelated clipboard content.

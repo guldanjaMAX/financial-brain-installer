@@ -35,14 +35,17 @@ public static class SetupBankKeys
         if (feed.ContainsKey("provider") && !Object.Equals(feed["provider"], "plaid")) throw new InvalidDataException("BANK_PROVIDER");
         string environment = feed.ContainsKey("environment") ? feed["environment"] as string : "production";
         if (environment != "sandbox" && environment != "production") throw new InvalidDataException("BANK_ENVIRONMENT");
-        bool registered = false;
+        bool registered = false, configured = false;
         if (feed.ContainsKey("registered_redirect_uris")) {
             var redirects = feed["registered_redirect_uris"] as System.Collections.IEnumerable;
             if (redirects == null) throw new InvalidDataException("BANK_REDIRECTS");
-            foreach (object redirect in redirects) if (Object.Equals(redirect, new Uri(address, "/app/connect/bank").AbsoluteUri)) registered = true;
+            foreach (object redirect in redirects) {
+                configured = true;
+                if (Object.Equals(redirect, new Uri(address, "/app/connect/bank").AbsoluteUri)) registered = true;
+            }
         }
         return new Dictionary<string, object> { {"environment", environment},
-            {"environmentLocked", feed.ContainsKey("environment") && feed.ContainsKey("enabled") && Object.Equals(feed["enabled"], true)}, {"registered", registered} };
+            {"environmentLocked", configured || (feed.ContainsKey("enabled") && Object.Equals(feed["enabled"], true))}, {"registered", registered} };
     }
     // Same protected installed-runtime runner as bank setup, in a read-only mode.
     internal static Dictionary<string,object> ReadFinishStatus(string root, string hostname, CancellationToken cancellation)
@@ -97,11 +100,11 @@ public static class SetupBankKeys
         internal Dictionary<string,object> Daily;
         internal Receipt(string outcome) { Outcome=outcome; Daily=new Dictionary<string,object>{{"state","attention"},{"nextRun",null}}; }
     }
-    internal static Receipt RepairDaily(string root, string hostname, CancellationToken cancellation) {
-        return Run(root,hostname,"sandbox",false,null,null,null,cancellation,true);
+    internal static Receipt RepairDaily(string root, string hostname, CancellationToken cancellation, FolderSelection folder = null) {
+        return Run(root,hostname,"sandbox",false,null,null,null,cancellation,true,dailyFolder:folder);
     }
     internal static Receipt Run(string root, string hostname, string environment, bool registered, string clientId, string secret,
-        Action<string> progress, CancellationToken cancellation, bool repairDaily = false)
+        Action<string> progress, CancellationToken cancellation, bool repairDaily = false, string microsoftId = null, FolderSelection dailyFolder = null)
     {
         var json = new JavaScriptSerializer();
         Process child = null;
@@ -112,7 +115,7 @@ public static class SetupBankKeys
             string node = FindNode();
             string brain = ResolveBrain(root, node, manifest, cancellation);
             if (cancellation.IsCancellationRequested) return new Receipt("interrupted");
-            var start = new ProcessStartInfo(node, Quote(runner) + " " + Quote(brain) + " " + Quote(manifest) + " " + Quote(hostname) + (repairDaily ? " --repair-daily" : ""));
+            var start = new ProcessStartInfo(node, Quote(runner) + " " + Quote(brain) + " " + Quote(manifest) + " " + Quote(hostname) + (microsoftId != null ? " --microsoft" : repairDaily ? " --repair-daily" : ""));
             start.WorkingDirectory = InstallDirectory;
             start.UseShellExecute = false; start.CreateNoWindow = true;
             start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
@@ -120,10 +123,16 @@ public static class SetupBankKeys
             start.EnvironmentVariables.Clear();
             foreach (var pair in EngineSession.NarrowEnvironment()) start.EnvironmentVariables[pair.Key] = pair.Value;
             start.EnvironmentVariables["BRAIN_NO_WRANGLER_LOGIN"] = "1";
+            string folderInput = "";
+            if (repairDaily && dailyFolder != null) {
+                // Base64 keeps non-ASCII paths intact on Windows PowerShell-era code pages.
+                var selection = new { path=dailyFolder.Path, identity=dailyFolder.Revalidate() };
+                folderInput = Convert.ToBase64String(Encoding.UTF8.GetBytes(json.Serialize(selection)));
+            }
             child = Process.Start(start);
             Task<Receipt> output = ReadReceipts(child.StandardOutput, progress, () => DateTimeOffset.UtcNow);
             Task errors = Discard(child.StandardError);
-            string payload = repairDaily ? "" : json.Serialize(new { clientId, secret, environment, registered });
+            string payload = microsoftId != null ? microsoftId : repairDaily ? folderInput : json.Serialize(new { clientId, secret, environment, registered });
             clientId = secret = null;
             try { child.StandardInput.Write(payload); } finally { payload = null; child.StandardInput.Close(); }
             var elapsed = Stopwatch.StartNew();

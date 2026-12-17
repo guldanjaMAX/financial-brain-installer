@@ -22,8 +22,8 @@ function page(clipboard){
  const click=name=>listeners.click({target:{closest(){return {type:'button',disabled:false,dataset:{action:name}};}}});
  click('finish-open-bank');assert.equal(sent.at(-1).type,'finish-open-bank','actual owner action reached');
  send({type:'bank-keys-ready',operation,environment:'sandbox',environmentLocked:false,registered:false});
- function save(id=client,secret=fake,registered=true){
-  get('bankClientId').value=id;get('bankSecret').value=secret;get('bankRegistered').checked=registered;get('bankEnvironment').value='sandbox';
+ function save(id=client,secret=fake,registered=true,real=true){
+  get('bankClientId').value=id;get('bankSecret').value=secret;get('bankRegistered').checked=registered;get('bankReal').checked=real;
   const form={closest(){return this;}};
   listeners.submit({target:form,submitter:{disabled:false,dataset:{action:'bank-keys-save'}},preventDefault(){}});
  }
@@ -32,7 +32,7 @@ function page(clipboard){
 test('return-address helper shows a copy button, labelled picture and calm Google heads-up',()=>{
  const p=page(),html=p.get('screen').innerHTML;
  assert.match(html,/data-action="bank-copy-address"[^>]*>Copy address<\/button>/);
- assert.match(html,/role="img" aria-label="Plaid Dashboard: Developers, API, Allowed redirect URIs"/);
+ assert.match(html,/role="img" aria-label="Plaid Dashboard: Allowed redirect URIs"/);
  assert.match(html,/Allowed redirect URIs/);assert.match(html,/Paste the address here, then save/);
  assert.match(html,/Plaid may ask you to complete a Google check/);
  assert.match(html,/id="bank-copy-status"[^>]*role="status"[^>]*aria-live="polite"/);
@@ -137,12 +137,18 @@ test('native bank/daily methods and staged helpers stay aligned without removing
 test('the real page accepts a daily-only repair result after returning from bank save',()=>{
  const p=page();p.save();p.send({type:'bank-keys-result',operation,outcome:'saved',daily:{state:'attention',nextRun:null}});
  assert.match(p.get('screen').innerHTML,/Setup could not verify daily refresh/);
- p.click('bank-keys-later');p.click('finish-fix-daily');
+ p.click('bank-keys-later');p.click('daily-review');p.click('finish-fix-daily');
  assert.equal(p.sent.at(-1).type,'finish-reconnect');assert.equal(p.sent.at(-1).provider,'daily');
  p.send({type:'daily-repair-result',operation:'9'.repeat(32),daily:{state:'on',nextRun:'2030-01-03T09:00:00.000Z'}});
  assert.equal(JSON.parse(p.states.at(-1)).reconnect,'daily','stale capability decision reached');
  p.send({type:'daily-repair-result',operation,daily:{state:'on',nextRun:'2030-01-03T09:00:00.000Z'}});
  assert.equal(JSON.parse(p.states.at(-1)).reconnect,null);
- assert.match(p.get('screen').innerHTML,/Daily refresh on - next run/);
+ assert.match(p.get('screen').innerHTML,/Daily refresh scheduled[\s\S]*Next update/);
  assert.equal(JSON.parse(p.states.at(-1)).fault,null);
+});
+
+test('a real bank needs its own explicit confirmation before any save',()=>{
+ const p=page();p.save(client,fake,true,false);
+ assert.match(p.get('bank-error').textContent,/real bank/);
+ assert.equal(p.sent.filter(m=>m.type==='bank-keys-save').length,0);
 });

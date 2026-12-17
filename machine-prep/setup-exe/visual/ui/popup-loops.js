@@ -71,20 +71,20 @@
   "plan-check": {
     "file": "media/plan-check.webp",
     "poster": "media/plan-check-poster.png",
-    "alt": "Workers Paid plan showing Current plan",
-    "caption": "Workers Paid should say Current plan."
+    "alt": "Your paid plan showing Current plan",
+    "caption": "Your paid plan should say Current plan."
   },
   "plan-upgrade": {
     "file": "media/plan-upgrade.webp",
     "poster": "media/plan-upgrade-poster.png",
-    "alt": "Workers Paid card and Upgrade button",
+    "alt": "Your paid plan card and Upgrade button",
     "caption": "If it does not, click Upgrade."
   },
   "plan-stop": {
     "file": "media/plan-check.webp",
     "poster": "media/plan-check-poster.png",
-    "alt": "Workers Paid plan showing Current plan",
-    "caption": "Workers Paid should say Current plan."
+    "alt": "Your paid plan showing Current plan",
+    "caption": "Your paid plan should say Current plan."
   },
   "cloudflare-signin": {
     "file": "media/cloudflare-signin.png",
@@ -107,14 +107,11 @@
   "anthropic-api-keys": {
     "file": "media/anthropic-api-keys.png",
     "poster": "media/anthropic-api-keys-poster.png",
-    "alt": "Anthropic Console API keys page with the Create key button visible",
+    "alt": "Anthropic Console keys page with the Create key button visible",
     "caption": "Click Create key, then Copy."
   },
   "cloudflare-consent": {
-    "file": "media/cloudflare-consent.png",
-    "poster": "media/cloudflare-consent-poster.png",
-    "alt": "Wrangler requests Cloudflare account access; identity details are covered and the Authorize button is visible",
-    "caption": "Click Authorize."
+    "caption": "Check who’s asking for access."
   }
 };
   const escape = value => String(value).replace(/[&<>"']/g, char =>
@@ -122,6 +119,11 @@
   const bound = new WeakSet();
   function figure(key, index) {
     const { file, poster, alt, caption } = previews[key];
+    if (key === 'cloudflare-consent') {
+      return '<figure data-preview-page' + (index ? ' hidden' : '') + '><strong>Cloudflare</strong>' +
+        '<p>Review your account and the permissions listed on the page. If you agree, click <strong>Authorize</strong>.</p>' +
+        '<figcaption>' + escape(caption) + '</figcaption></figure>';
+    }
     const moving = file.endsWith('.webp');
     const image = '<img alt="' + escape(alt) + '" src="' + escape(poster) + '" decoding="async">';
     const content = moving ? '<button type="button" class="preview-picture" data-preview-toggle' +
@@ -221,7 +223,7 @@
   }
   // One still picture beside one calm line, shown on the screen just before the real prompt.
   function still(id, line) {
-    if (!Object.hasOwn(previews, id)) return '';
+    if (!Object.hasOwn(previews, id) || !previews[id].poster) return '';
     const { poster, alt } = previews[id];
     return '<figure class="prompt-next" data-preview-gallery><img alt="' + escape(alt) + '" src="' + escape(poster) +
       '" decoding="async"><figcaption>' + escape(line) + '</figcaption></figure>';

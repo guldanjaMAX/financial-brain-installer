@@ -1176,21 +1176,47 @@ internal sealed class SetupBroker : IDisposable
                         SetupCatalogue.Hostname(payload["hostname"]) && ControlJson.Digest(payload["planDigest"]) &&
                         SetupCatalogue.Revision(payload["revision"]), "CONTROL_JOURNEY");
                     break;
+                case "source-receipts": {
+                    ControlJson.Fields(payload, "type", "run", "operation", "provider", "rows");
+                    var receipts = payload["rows"] as IList;
+                    bool google = ControlJson.Enum(payload["provider"], "google");
+                    ControlJson.Require(installationOperation != null && Object.Equals(payload["operation"], installationOperation) &&
+                        (google || ControlJson.Enum(payload["provider"], "microsoft")) &&
+                        receipts != null && receipts.Count > 0 && receipts.Count <= 3, "CONTROL_JOURNEY");
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (object entry in receipts) {
+                        var item = ControlJson.Object(entry);
+                        ControlJson.Fields(item, "sourceId", "loaded");
+                        ControlJson.Require(item["loaded"] is bool && (google ?
+                            ControlJson.Enum(item["sourceId"], "gmail", "calendar", "drive") :
+                            ControlJson.Enum(item["sourceId"], "microsoft")) &&
+                            seen.Add((string)item["sourceId"]), "CONTROL_JOURNEY");
+                    }
+                    break;
+                }
                 case "sources":
                     ControlJson.Fields(payload, "type", "run", "states");
                     var rows = payload["states"] as IList;
                     ControlJson.Require(rows != null && rows.Count == 4, "CONTROL_JOURNEY");
                     var ids = new HashSet<string>(StringComparer.Ordinal);
                     checkedSource = false;
+                    bool pendingFolder = false;
                     foreach (object row in rows) {
                         var source = ControlJson.Object(row);
                         ControlJson.Fields(source, "sourceId", "selected", "phase", "accepted", "stored", "queryVisible",
                             "coverage", "remaining", "reasonCode");
                         ControlJson.Require(ControlJson.Enum(source["sourceId"], "folder", "drive", "gmail", "calendar") &&
                             ids.Add((string)source["sourceId"]), "CONTROL_JOURNEY");
-                        checkedSource |= Object.Equals(source["selected"], true) && ControlJson.Enum(source["phase"], "checked") &&
-                            ControlJson.Integer(source["queryVisible"], 1, 9007199254740991L);
+                        if (!Object.Equals(source["selected"], true)) continue;
+                        long minimum = ControlJson.Enum(source["sourceId"], "folder") ? 1 : 0;
+                        bool loaded = ControlJson.Enum(source["phase"], "checked") && !Object.Equals(source["reasonCode"], "empty") &&
+                            ControlJson.Integer(source["stored"], minimum, 9007199254740991L) &&
+                            ControlJson.Same(source["stored"], source["accepted"]) && ControlJson.Same(source["stored"], source["queryVisible"]) &&
+                            ControlJson.Integer(source["remaining"], 0, 0);
+                        checkedSource |= loaded;
+                        pendingFolder |= !loaded && minimum == 1;
                     }
+                    checkedSource &= !pendingFolder;
                     break;
                 case "answer-preview":
                     ControlJson.Fields(payload, "type", "run", "binding", "answerReceipt", "sourceReceipt", "question",

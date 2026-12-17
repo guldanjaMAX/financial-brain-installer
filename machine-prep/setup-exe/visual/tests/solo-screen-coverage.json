@@ -1487,6 +1487,33 @@
       "actor": "client",
       "nextAction": "Send it when you’re ready.",
       "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "claude.checkup",
+      "producer": "Windows installer",
+      "requiredProof": "Current host request and matching revision",
+      "inventoryIds": [],
+      "actor": "client",
+      "nextAction": "Check the Claude connection",
+      "timingBasis": "Unmeasured estimate"
+    },
+    {
+      "key": "google.choice",
+      "producer": "Windows installer",
+      "requiredProof": "Current host request and matching revision",
+      "inventoryIds": [],
+      "actor": "client",
+      "nextAction": "Choose an email account",
+      "timingBasis": "Unmeasured estimate"
+    },
+    {
+      "key": "creation.resume",
+      "producer": "Windows installer",
+      "requiredProof": "Current host request and matching revision",
+      "inventoryIds": [],
+      "actor": "client",
+      "nextAction": "Review the saved setup",
+      "timingBasis": "Unmeasured estimate"
     }
   ],
   "platformAndCompatibility": [

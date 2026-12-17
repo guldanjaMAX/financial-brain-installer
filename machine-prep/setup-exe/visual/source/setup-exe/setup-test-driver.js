@@ -67,7 +67,7 @@
           preview.answerReceipt !== pending.context.answerReceipt || preview.sourceReceipt !== pending.context.sourceReceipt) return;
         const text = doc.querySelector('#screen')?.innerText ?? '';
         const button = doc.querySelector('button[data-action="matched"]');
-        if (!button || button.disabled || FIELDS.some(field => typeof preview[field] !== 'string' || !preview[field] || !text.includes(preview[field]))) return;
+        if (!button || button.disabled || FIELDS.some(field => typeof preview[field] !== 'string' || !preview[field] || !text.includes(globalThis.SetupForms?.ownerCopy?.(preview[field]) ?? preview[field]))) return;
         if (/\b(?:high|medium|low) confidence\b/i.test(text)) return finish(false, 'card-shows-confidence');
         if (journey) {
           if (!journey.card(preview, text)) return finish(false, 'card-shows-confidence');
@@ -76,10 +76,12 @@
         return finish(true, null, text);
       }
       if (!pending && !collected && doc.querySelector('form[data-form="choices"]')) {
+        for (const [selector,value] of [['#displayName','Robot install'],['#slug',slug],
+          ['[name="answerModel"][value="built-in"]',true],['[name="ocr"][value="false"]',true]]) {
+          if (set(selector,value)) { click('decision-next',selector); return; }
+        }
         if (journey && !journey.folderReady) { click('pick-folder', 'journey-folder'); return; }
-        if (!set('#displayName', 'Robot install') || !set('#slug', slug) ||
-            !set('[name="folderMode"][value="' + (journey ? 'selected' : 'skip') + '"]', true) || !set('[name="ocr"][value="false"]', true) ||
-            !set('[name="answerModel"][value="built-in"]', true)) return;
+        if (!set('[name="folderMode"][value="' + (journey ? 'selected' : 'skip') + '"]',true)) return;
         click('collect', 'collect'); collected = sent.has('collect'); return;
       }
       if (!pending) { if (journey) journey.tick(click); return; }
@@ -87,6 +89,9 @@
       if (journey && key === 'source.review' && context.sourceId === 'folder') {click('approve', identity); return;}
       if (journey && key === 'folder.select') {click(context.selectionId ? 'include' : 'select', identity); return;}
       if (journey && key === 'folder.skip') return finish(false, 'journey-folder-missing');
+      if (journey && key==='passkey.choice' && doc.querySelector('[data-action="hello-review"]')) {
+        click('hello-review',identity+'-hello'); return;
+      }
       if (journey && ['passkey.choice', 'passkey.start', 'folder.include'].includes(key)) {
         click(key === 'folder.include' ? 'approve' : 'open', identity); return;
       }

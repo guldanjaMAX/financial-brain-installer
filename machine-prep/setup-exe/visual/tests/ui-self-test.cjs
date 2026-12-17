@@ -38,7 +38,7 @@ test('all storyboard screens explicitly mapped to boundaries or missing hooks', 
  assert.ok(flow.storyboard.some(id=>flow.screens[id].support==='pending-product-hook'));
 });
 test('partial setup never asserts source loading is complete', () => {
- const html=ui.render(flow,event('launcher-done')); assert.ok(html.includes(flow.screens['launcher-done'].message));
+ const html=ui.render(flow,event('launcher-done')); assert.ok(html.includes(ui.escape(flow.screens['launcher-done'].title)));
  assert.equal(flow.screens.done.support,'pending-product-hook');
  assert.ok(!flow.engineEmits.includes('done')); assert.ok(!flow.engineEmits.includes('walk-away'));
 });
@@ -54,7 +54,7 @@ test('old, skipped and duplicate progress rejected by reducer', () => {
 });
 test('unmeasured estimate and founder-approved trust wording', () => {
  assert.equal(flow.timing.totalMinutes,null); assert.equal(flow.timing.measured,false);
- assert.equal(flow.copy.unmeasured,'About 30 minutes of your time');
+ assert.equal(flow.copy.unmeasured,'Reserve 1–2 hours; approvals can take longer');
  assert.ok(!ui.render(flow,event('welcome')).includes('proof pending'));
 });
 
@@ -67,7 +67,7 @@ test('visual consent binds preparation scope and separates proof-dependent trust
  for(const word of ['Node','Claude Code','local skill','startup settings','PATH']) assert.ok(source.includes(word),word);
  assert.doesNotMatch(source,/Install Node, Git/);
  assert.match(source,/publisherVerified = false, insuranceVerified = false/);
- assert.equal(flow.solo['setup.welcome'].actions.approve,'Set up my Brain');
+ assert.equal(flow.solo['setup.welcome'].actions.approve,'Start');
 });
 test('asset pins cover the exact helper page without changing the trusted origin or CSP', () => {
  const pins=JSON.parse(fs.readFileSync(path.join(root,'ui-manifest.json'),'utf8'));

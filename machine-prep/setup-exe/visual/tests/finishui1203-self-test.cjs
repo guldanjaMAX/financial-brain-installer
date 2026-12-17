@@ -31,14 +31,25 @@ const row = (page, key) => {
 
 test('all available checks done: approved sections, green checks and Claude primary', () => {
   const page = html(ready());
-  for (const text of ["You're ready. Your Brain is set up and tested.", 'Set up and tested',
-    'How to use it in Claude', 'What to expect', 'Open local Claude Code']) assert.ok(page.includes(app.escape(text)), text);
-  for (const key of ['brain', 'google', 'files', 'claude', 'answer']) {
+  for (const text of ["You're done", 'Your checklist',
+    'How to use your Brain in Claude', 'Try one', 'Start using your Brain in Claude']) assert.ok(page.includes(app.escape(text)), text);
+  for (const key of ['brain', 'files', 'claude', 'answer']) {
     assert.match(row(page, key), /finish-item complete/);
     assert.match(row(page, key), /class="finish-check" aria-hidden="true"><svg/);
     assert.match(row(page, key), /class="sr-only">Verified: /);
   }
   assert.match(page, /First files loaded: 7/);
+  assert.match(row(page, 'google'), /finish-item complete/, 'access proves only connection');
+  assert.doesNotMatch(page,/data-finish-item="source-gmail"/);
+  const ms=ready({google:'pending'});
+  const linked={...ms,msOperation:operation};
+  assert.match(row(html(linked),'google'),/finish-item complete/);
+  assert.match(row(html(linked),'source-microsoft'),/finish-item pending/);
+  assert.match(row(html({...linked,msOperation:run}),'google'),/finish-item pending/);
+  assert.match(row(html(ms),'google'),/finish-item pending/);
+  const sourceStates = ['gmail','drive','calendar'].map(sourceId => ({sourceId,selected:true,phase:'checked',
+    accepted:1,stored:1,queryVisible:1,remaining:0,coverage:null,reasonCode:null}));
+  assert.match(row(html({...ready(),sourceStates}),'google'),/finish-item complete/);
   assert.equal((page.match(/class="primary"/g) || []).length, 1);
   assert.doesNotMatch(page, />Open my Brain</);
   assert.match(page, /class="quiet" data-action="provider"[^>]*>See your Brain in the browser</);
@@ -67,7 +78,7 @@ test('an unconfirmed public note is visible while checking and after timeout', (
     const page = html(ready({ checks, answerReceipt: null, noteUnconfirmed: true }));
     const answer = row(page, 'answer');
     assert.match(answer, /finish-item pending/);
-    assert.match(answer, /Setup could not confirm that the public test note was saved/);
+    assert.match(answer, /Setup could not confirm that the sample note was saved/);
     assert.match(answer, /data-action="help-panel"/);
     assert.doesNotMatch(answer, /Verified:|First answer checked/);
     if (checks === 'timeout') assert.doesNotMatch(page, /Reopen Setup to check again/);
@@ -91,22 +102,24 @@ test('bank pending: opening a bank page never fabricates a green check', () => {
 
 test('missing passkey, watch and refresh evidence stays visibly pending', () => {
   const state = ready(), page = html(state);
-  for (const key of ['passkey', 'watch', 'refresh']) {
+  for (const key of ['passkey', 'refresh']) {
     assert.match(row(page, key), /finish-item pending/);
     assert.doesNotMatch(row(page, key), /<svg|Verified:/);
   }
   assert.doesNotMatch(page, /Daily refresh on|Next run tomorrow|folder is watched/);
-  assert.match(page, /not confirmed by Setup/);
+  assert.match(page, /Passkey not confirmed/);
 });
 
 test('four live checks verified replace the pending header without claiming a first answer', () => {
   const pending = ready({ answerReceipt: null, checks: 'checking' });
-  assert.match(html(pending), /finish-pending-mark/);
-  const checked = forms.reduce(pending, { type: 'finish-live-status', operation, request: 'a'.repeat(32),
+  const continued = forms.reduce(pending, forms.actionMessage(pending,'continue-load'));
+  assert.equal(continued.backgroundOperation,operation);
+  assert.match(html(continued), /finish-pending-mark/);
+  const checked = forms.reduce(continued, { type: 'finish-live-status', operation, request: 'a'.repeat(32),
     passkey: true, files: true, watch: true, bank: true });
   const page = html(checked);
   for (const key of ['passkey', 'files', 'watch', 'bank']) assert.match(row(page, key), /finish-item complete/);
-  assert.match(page, /class="done-mark"><svg/);
+  assert.doesNotMatch(page, /class="done-mark"><svg/, 'live checks alone cannot complete Finish');
   assert.match(page, /Setup verified your passkey, files, folder watch and bank/);
   assert.doesNotMatch(page, /Some checks are still pending below/);
   assert.match(row(page, 'answer'), /finish-item pending/);
@@ -135,9 +148,9 @@ test('owner connector confirmation is acknowledged without claiming Setup verifi
   state = forms.reduce(state, forms.actionMessage(state, 'finish-remote-done'));
   assert.equal(state.remoteDone, true, 'owner confirmation decision reached');
   const remote = row(html(state), 'remote');
-  assert.match(remote, /Added to Claude/);
-  assert.match(remote, /confirmed by you/);
-  assert.doesNotMatch(remote, /finish-item complete|Verified:|<svg/);
+  assert.match(remote, /You confirmed Claude/);
+  assert.match(remote, /Confirmed by you/);
+  assert.doesNotMatch(remote, /Verified:/);
   assert.equal(state.verifiedAnswer, answerReceipt);
 });
 
@@ -147,21 +160,21 @@ test('owner connector confirmation cannot carry over to a different finish opera
   state = forms.reduce(state, forms.actionMessage(state, 'finish-remote-done'));
   assert.equal(state.remoteDoneOperation, operation, 'owner confirmation reached for the current Brain');
   const changed = { ...state, proof: { ...state.proof, operation: '9'.repeat(32) } };
-  assert.doesNotMatch(row(html(changed), 'remote'), /Added to Claude|confirmed by you/);
+  assert.doesNotMatch(row(html(changed), 'remote'), /You confirmed Claude|Confirmed by you/);
   assert.match(row(html(changed), 'remote'), /Connect now/);
 });
 
 test('each selected source keeps its honest loading or checked status', () => {
   const state = ready();
   const page = html({ ...state, sourceStates: [
-    { sourceId: 'calendar', selected: true, phase: 'checked', queryVisible: 0 },
+    { sourceId: 'calendar', selected: true, phase: 'checked', accepted: 0, stored: 0, remaining: 0, queryVisible: 0 },
     { sourceId: 'drive', selected: true, phase: 'partial', queryVisible: 4 }
   ] });
   assert.match(row(page, 'source-calendar'), /finish-item complete/);
   assert.match(row(page, 'source-calendar'), /Google Calendar/);
   assert.match(row(page, 'source-calendar'), /0 available to ask about/);
   assert.match(row(page, 'source-drive'), /finish-item pending/);
-  assert.match(row(page, 'source-drive'), /Partially loaded/);
+  assert.match(row(page, 'source-drive'), /Some items are still loading/);
   assert.doesNotMatch(row(page, 'source-drive'), /<svg|Verified:/);
 });
 
@@ -173,20 +186,20 @@ test('pending files, Google and Claude never acquire completion icons', () => {
     assert.match(row(page, key), /finish-item pending/);
     assert.doesNotMatch(row(page, key), /<svg|Verified:/);
   }
-  assert.match(page, /data-action="finish-connect-google"/);
-  assert.match(page, /data-action="finish-connect-claude"/);
+  assert.match(page, /data-action="email-choose"/);
+  assert.match(page, /data-action="pc-review"/);
   assert.doesNotMatch(page, /You're ready\.|First answer checked, with sources/);
 });
 
 test('source counts use checked available counts only and preserve zero', () => {
   const state = ready();
   const page = html({ ...state, sourceStates: [
-    { sourceId: 'gmail', selected: true, phase: 'checked', queryVisible: 12 },
-    { sourceId: 'calendar', selected: true, phase: 'checked', queryVisible: 0 },
+    { sourceId: 'gmail', selected: true, phase: 'checked', accepted: 12, stored: 12, remaining: 0, queryVisible: 12 },
+    { sourceId: 'calendar', selected: true, phase: 'checked', accepted: 0, stored: 0, remaining: 0, queryVisible: 0 },
     { sourceId: 'drive', selected: true, phase: 'loading', queryVisible: 999 }
   ] });
-  assert.match(row(page, 'google'), /12 emails/);
-  assert.match(row(page, 'google'), /0 events/);
+  assert.match(row(page, 'source-gmail'), /12 available/);
+  assert.match(row(page, 'source-calendar'), /0 available/);
   assert.doesNotMatch(row(page, 'google'), /999|12 emails, 0 events and/);
 });
 
@@ -232,7 +245,7 @@ function page(clipboard) {
     crypto: { getRandomValues: bytes => bytes.fill(1) }, clock: () => 1000, interval() {} });
   receive({ data: { ...boot, flow } });
   receive({ data: { ...finish, checks: 'waiting', answerReceipt: null } });
-  assert.match(get('screen').innerHTML, /Set up and tested/, 'real finish receiver reached');
+  assert.match(get('screen').innerHTML, /Your checklist/, 'real finish receiver reached');
   assert.equal(sent.length, 2);
   assert.equal(sent[0].type, 'ui-ready', 'boot handshake reached');
   assert.equal(sent[1].type, 'finish-live-check', 'opening Finish requests live evidence');
@@ -283,7 +296,7 @@ function livePage() {
   emit({...boot, flow});
   timer();
   emit({...finish, files:'unconfirmed', checks:'timeout', fileCount:null, answerReceipt:null});
-  assert.match(get('screen').innerHTML, /Set up and tested/, 'accepted real Finish reached');
+  assert.match(get('screen').innerHTML, /Your checklist/, 'accepted real Finish reached');
   const polls = () => sent.filter(m => m.type === 'finish-live-check');
   const reply = (values = {}, request = polls().at(-1)) => {
     assert.ok(request, 'real live-status request reached');
@@ -321,7 +334,7 @@ test('connected bank returns from the real opening-bank screen to Finish ticked'
   assert.match(p.html(),/Opening your bank connection page/,'actual bank wait reached');
   p.emit({type:'bank-open-result',operation,outcome:'done'});
   p.tick(30000); p.reply({bank:true});
-  assert.match(p.html(),/Set up and tested/);
+  assert.match(p.html(),/Your checklist/);
   assert.match(row(p.html(),'bank'),/finish-item complete/);
   assert.doesNotMatch(p.html(),/Opening your bank connection page/);
 });

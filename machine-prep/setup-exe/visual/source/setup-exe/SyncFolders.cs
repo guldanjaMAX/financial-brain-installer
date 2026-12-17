@@ -179,6 +179,14 @@ internal static class SyncFolders
         return available.Length == 0 ? null : available;
     }
 
+    internal static string SelectRoot(string path, IEnumerable<string> roots)
+    {
+        string full = LocalPath(path);
+        if (full == null || !roots.Contains(full, StringComparer.OrdinalIgnoreCase) ||
+            !FolderSelection.IsDirectoryPath(full)) throw new InvalidDataException("FOLDER_SCOPE");
+        return full;
+    }
+
     internal static string SelectChild(string path, IEnumerable<string> roots)
     {
         string full = LocalPath(path);

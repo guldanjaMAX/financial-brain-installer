@@ -366,7 +366,7 @@
     "passkey-wait": {
       "title": "Lock your Brain",
       "intro": "",
-      "message": "Create your passkey, test signing in, then return here.",
+      "message": "Create your passkey, sign in once, then return here.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -857,7 +857,7 @@
       "replacementKey": "source-status"
     },
     "done": {
-      "title": "You're ready. Your Brain is set up and tested.",
+      "title": "You're done",
       "intro": "",
       "message": "Checked files and email and unfinished loads appear below.",
       "phase": 2,
@@ -1161,7 +1161,7 @@
       "now": "We’ll guide you through setup, one step at a time.",
       "next": "",
       "actions": {
-        "approve": "Start setup",
+        "approve": "Start",
         "pause": "Pause"
       },
       "preparationNote": "Plan for 1–2 hours on a new PC. Tools usually take 5-20 minutes. Account sign-ins, company approvals and reading files and email add time. Keep this PC plugged in and Setup open."
@@ -1454,7 +1454,7 @@
       "stage": "Create your Brain",
       "time": "About 2 minutes",
       "title": "Finish Cloudflare sign-in",
-      "now": "Sign in on the page that opened in your browser, then click Authorize.",
+      "now": "Check your account and what the app can do before you click Authorize.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "previewPictures": [
         "cloudflare-consent"
@@ -1512,7 +1512,7 @@
       "stage": "Review your plan",
       "time": "About 2 minutes",
       "title": "Check your Cloudflare plan",
-      "now": "Your Brain needs the Workers Paid plan ($5 a month, paid to Cloudflare).",
+      "now": "Your Brain needs a paid Cloudflare plan ($5 a month, paid to Cloudflare).",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "action": "Open my plan page",
       "previewPictures": [
@@ -1555,7 +1555,7 @@
       "stage": "Review your plan",
       "time": "",
       "title": "This account isn’t on the $5 plan yet",
-      "now": "Your Brain needs Workers Paid on this Cloudflare account. Nothing was created. Choose Get help if you are unsure.",
+      "now": "Your Brain needs a paid plan on this Cloudflare account. Nothing was created. Choose Get help if you are unsure.",
       "next": "",
       "previewPictures": [
         "plan-upgrade",
@@ -1602,11 +1602,11 @@
       "actor": "client",
       "stage": "Check your Brain",
       "time": "About 1 min",
-      "title": "Approve a test note",
-      "now": "This note tests the link. Check its cost before you approve.",
+      "title": "Approve a sample note",
+      "now": "This note checks the link. Check its cost before you approve.",
       "next": "",
       "actions": {
-        "approve": "Use test note",
+        "approve": "Use sample note",
         "decline": "Pause"
       }
     },
@@ -1667,14 +1667,14 @@
     },
     "model.choice": {
       "actor": "client",
-      "stage": "Model for your answers",
+      "stage": "Your answers",
       "time": "About 1 min with your key",
       "title": "Set up Claude by Anthropic",
       "now": "Get a key from Anthropic, then paste it here so your Brain can write answers with Claude.",
       "next": "",
       "actions": {
         "submit": "Use this key",
-        "skip": "Use the Private built-in model",
+        "skip": "Use the private built-in answers",
         "pause": "Pause"
       },
       "previewPictures": [
@@ -1684,10 +1684,10 @@
     },
     "model-open": {
       "actor": "client",
-      "stage": "Model for your answers",
+      "stage": "Your answers",
       "time": "About 5 minutes",
       "title": "Set up Claude by Anthropic",
-      "now": "An Anthropic API key lets your Brain use Claude to write and check answers.",
+      "now": "An Anthropic key lets your Brain use Claude to write and check answers.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "action": "Open secure key setup",
       "previewPictures": [
@@ -1697,10 +1697,10 @@
     },
     "model-wait": {
       "actor": "client",
-      "stage": "Model for your answers",
+      "stage": "Your answers",
       "time": "Under a minute",
       "title": "Checking Claude by Anthropic",
-      "now": "Setup checks that Claude can write an answer and a second model can check it.",
+      "now": "Your key stays hidden. Setup checks that Claude can write and check answers.",
       "next": "",
       "previewPictures": [
         "anthropic-billing",
@@ -1825,7 +1825,7 @@
       "stage": "Check your first answer",
       "time": "About 2 min after files and email are read",
       "title": "Check your first answer",
-      "now": "Here is your Brain’s first answer, checked against the test note Setup added. Compare the answer, files and email, missing information, estimates and source with that note. Choose “It matches” only when they agree.",
+      "now": "Here is your Brain’s first answer, checked against the sample note Setup added. Compare the answer, files and email, missing information, estimates and source with that note. Choose “It matches” only when they agree.",
       "next": "",
       "actions": {
         "matched": "It matches",
@@ -1837,8 +1837,8 @@
       "actor": "client",
       "stage": "Finish setup",
       "time": "",
-      "title": "You're ready. Your Brain is set up and tested.",
-      "now": "Here's what Setup checked, how to use your Brain, and what comes next.",
+      "title": "You're done",
+      "now": "Here’s what’s ready on this PC.",
       "next": "",
       "action": "See your Brain in the browser"
     },

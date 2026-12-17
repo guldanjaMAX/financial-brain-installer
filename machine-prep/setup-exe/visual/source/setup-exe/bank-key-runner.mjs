@@ -1,5 +1,9 @@
 // Secret input crosses only bounded stdin. argv contains trusted paths and the
 // checked Finish hostname. No shell, clipboard reader, browser or secret file.
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {randomUUID,createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {readFileSync, lstatSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {createBankDaily, dailyAttention, repairSetupDaily} from './bank-daily.mjs';
@@ -52,7 +56,9 @@ async function saveBankKeysLocked(product, manifest, expectedHost, input, progre
         address.pathname !== '/' || address.search || address.hash) return result('unavailable');
     const prior = original.corpora?.bank_feed || {};
     if (prior.provider && prior.provider !== 'plaid' || ['api_base','link_sdk_url','link_global'].some(name => Object.hasOwn(prior,name))) return result('provider-conflict');
-    if (prior.enabled === true && (prior.environment ?? 'sandbox') !== input.environment) return result('environment-conflict');
+    // Recheck under the lock. A disabled template has no prior registration to transfer.
+    if ((prior.enabled === true || prior.registered_redirect_uris?.length || prior.registered_webhook_uris?.length) &&
+        (prior.environment ?? 'sandbox') !== input.environment) return result('environment-conflict');
     if (prior.registered_redirect_uris !== undefined && !Array.isArray(prior.registered_redirect_uris)) return result('unavailable');
     const redirect = new URL('/app/connect/bank',address).href;
     const next = structuredClone(original);
@@ -177,6 +183,82 @@ export async function readFinishStatus(product, manifest, expectedHost, options 
   } catch { /* Missing or changed installation: remain pending without raw errors. */ }
   return status;
 }
+// Use the installed desktop connector and its account checks. The Microsoft
+// application ID is public. Only the outcome and scheduler receipt reach Setup.
+export async function connectMicrosoft(product, manifest, expectedHost, clientId, options = {}) {
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(clientId) ||
+      typeof product.cmdConnectProvider !== 'function') throw Error('MICROSOFT_UNAVAILABLE');
+  const daily = options.daily ?? await createBankDaily(product,manifest,options);
+  let approved;
+  const saved = await daily.withLock(async () => {
+    const stat = lstatSync(manifest);
+    if (!stat.isFile() || stat.nlink !== 1) throw Error('MICROSOFT_TARGET');
+    const before = readFileSync(manifest), prior = JSON.parse(before);
+    const domain = String(prior.brain?.domain || '');
+    const url = new URL(domain.includes('://') ? domain : 'https://'+domain);
+    if (url.href !== 'https://'+expectedHost+'/' || prior.operations?.cloud_microsoft_enabled)
+      throw Error('MICROSOFT_TARGET');
+    const next = structuredClone(prior);
+    next.corpora ??= {};
+    next.corpora.microsoft = {...next.corpora.microsoft,enabled:true};
+    const changed = !prior.corpora?.microsoft?.enabled;
+    await daily.capture(prior,next);
+    const write = (value,bytes,mode) => {
+      daily.assertOwned();
+      return product.writeManifestAtomically(manifest,value,{expectedOriginalBytes:bytes,backupTag:'setup-email-'+randomUUID(),setupMicrosoft:mode});
+    };
+    const written = changed && await write(next,before,'connect');
+    const staged = readFileSync(manifest);
+    if (!isDeepStrictEqual(JSON.parse(staged),next)) throw Error('MICROSOFT_CHANGED');
+    try {
+      daily.assertOwned();
+      const receipt = await product.cmdConnectProvider('microsoft',manifest,{},
+        {credentials:{clientId},quiet:true,environment:{}});
+      daily.assertOwned();
+      if (!staged.equals(readFileSync(manifest)) || !receipt?.connected || receipt.connected!==true ||
+          receipt.provider!=='microsoft') throw Error('MICROSOFT_PENDING');
+    } catch (error) {
+      if (changed && staged.equals(readFileSync(manifest))) await write(prior,staged,'rollback');
+      throw error;
+    }
+    // Never switch on a paused task here. The owner can repair it explicitly.
+    const status = await daily.finish({manifestRebound:written?.daily?.verified === true});
+    if (microsoftSelected(next) && staged.equals(readFileSync(manifest))) approved = fingerprint(staged);
+    return {outcome:'saved',daily:status};
+  });
+  // A starter failure cannot undo a saved sign-in or certify a load. Only
+  // the registered source receipt can do that. Polls never start a worker.
+  if (approved) {
+    try { await (options.startLoad ?? startMicrosoftLoad)(options.runtimeURL, manifest, approved); }
+    catch { /* Leave the source pending for daily refresh. */ }
+  }
+  return saved;
+}
+
+const fingerprint = bytes => createHash('sha256').update(bytes).digest('hex');
+const microsoftSelected = m => m.corpora?.microsoft?.enabled === true && !m.operations?.cloud_microsoft_enabled &&
+  m.operations?.daily_refresh?.sources?.microsoft?.state !== 'held';
+async function startMicrosoftLoad(runtimeURL, manifest, approved) {
+  const {setupGoogleLoadEnvironment} = await import(new URL('./operations/installer-google-sources.mjs',runtimeURL));
+  const child = spawn(process.execPath,[fileURLToPath(import.meta.url),fileURLToPath(runtimeURL),manifest,approved,'--load-microsoft'],
+    {detached:true,windowsHide:true,stdio:'ignore',env:setupGoogleLoadEnvironment()});
+  await new Promise((resolve,reject)=>{child.once('error',reject);child.once('spawn',resolve);});
+  child.unref();
+}
+
+export async function loadMicrosoft(product, manifest, approved, lifecycle) {
+  return lifecycle.withBrainLifecycleLock({manifestPath:manifest,operation:'load'}, async lease=>{
+    lease.assertOwned();
+    const bytes=readFileSync(manifest);
+    if (fingerprint(bytes)!==approved || !microsoftSelected(JSON.parse(bytes))) return;
+    // Microsoft cursors do not allow a sample limit.
+    return product.runCliCommandWithCredentialBoundary('load',()=>product.cmdLoad(manifest,{
+      flags:{only:'microsoft'}, lifecycleLockHeld:true, assertOwned:()=>lease.assertOwned()
+    }),{manifestPath:manifest});
+  });
+}
+
+
 async function main() {
   // Silence before product import. Only fixed progress/result codes cross back
   // to the host; arbitrary product/provider output cannot reach logs or help.
@@ -185,6 +267,22 @@ async function main() {
   process.stdout.write = process.stderr.write = () => true;
   let input, phase = 'input';
   try {
+    if (process.argv[5] === '--load-microsoft') {
+      const runtimeURL=pathToFileURL(process.argv[2]);
+      await loadMicrosoft(await import(runtimeURL.href),process.argv[3],process.argv[4],
+        await import(new URL('./operations/brain-lifecycle-lock.mjs',runtimeURL)));
+      return;
+    }
+    if (process.argv[5] === '--microsoft') {
+      let text = '';
+      for await (const chunk of process.stdin) {
+        text += chunk;
+        if (text.length>36) throw Error('MICROSOFT_INPUT');
+      }
+      const runtimeURL=pathToFileURL(process.argv[2]);
+      const receipt=await connectMicrosoft(await import(runtimeURL.href),process.argv[3],process.argv[4],text,{runtimeURL});
+      output(JSON.stringify(receipt)+'\n'); return;
+    }
     if (!['--repair-daily','--finish-status'].includes(process.argv[5])) input = await readInput(process.stdin);
     phase = 'runtime';
     const runtimeURL=pathToFileURL(process.argv[2]);
@@ -193,8 +291,16 @@ async function main() {
       output(JSON.stringify(await readFinishStatus(product,process.argv[3],process.argv[4],{runtimeURL}))+'\n');return;
     }
     if (process.argv[5] === '--repair-daily') {
-      // The checked target is validated again inside the lifecycle lease.
-      output(JSON.stringify({outcome:'saved',daily:await repairSetupDaily(product,process.argv[3],{runtimeURL,expectedHost:process.argv[4]})})+'\n');return;
+      // Empty stdin keeps the ordinary repair path. The optional native pick
+      // is private to this operation and never comes from the web page.
+      let encoded='';
+      for await (const chunk of process.stdin) {
+        encoded+=chunk;
+        if (encoded.length>65536) throw Error('DAILY_INPUT');
+      }
+      const selection=encoded ? JSON.parse(Buffer.from(encoded,'base64').toString('utf8')) : undefined;
+      if (encoded && !selection) throw Error('DAILY_INPUT');
+      output(JSON.stringify({outcome:'saved',daily:await repairSetupDaily(product,process.argv[3],{runtimeURL,expectedHost:process.argv[4],selection})})+'\n');return;
     }
     const receipt = await saveBankKeys(product,process.argv[3],process.argv[4],input,
       stage => output(JSON.stringify({stage}) + '\n'),{runtimeURL});

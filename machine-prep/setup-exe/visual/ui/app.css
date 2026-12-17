@@ -922,3 +922,62 @@ body:has(.welcome-page) .trust li svg { display: inline-block; vertical-align: -
   .finish-item.complete .finish-check { border-color: CanvasText; background: Canvas; color: CanvasText; }
   .finish-check, .finish-panel, .finish-question, .finish-use { border-color: CanvasText; }
 }
+
+/* Editable steps share the same keyboard and selection cues as Start. */
+.brand-card, #screen .model-option {
+  display:flex; align-items:center; gap:1rem; padding:1rem; margin-block:.65rem;
+  border:1px solid #cbd5e1; border-radius:12px; background:white; cursor:pointer; color:#172554;
+}
+.brand-card:has(:checked), #screen .model-option:has(:checked), #screen .folder-card[aria-pressed=true] {
+  border-color:#2563eb; background:#eff6ff; box-shadow:inset 0 0 0 1px #2563eb; color:#1d4ed8;
+}
+.brand-card input, #screen .model-option input { accent-color:#2563eb; flex-shrink:0; }
+.brand-card:focus-within, #screen .model-option:focus-within { outline:3px solid #1e40af; outline-offset:3px; }
+.brand-card:hover, #screen .model-option:hover { border-color:#2563eb; }
+#setup-intent summary, .lesson summary { color:#1d4ed8; width:fit-content; padding:.6rem 0; cursor:pointer; }
+#setup-intent details:has(:checked) summary::after { content:" · Selected below"; }
+#setup-intent details[open] { display:grid; grid-template-columns:1fr 1fr; gap:.4rem; }
+#setup-intent details[open] summary { grid-column:1/-1; }
+#setup-intent .brand-card { padding:.65rem .8rem; margin:.25rem 0; font-size:1rem; }
+#setup-intent .brand-card span { font-size:1.3rem; color:#2256d8; }
+#screen .folder-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(7rem,100%),1fr)); gap:.55rem; margin-block:1rem; }
+#screen .folder-cards > .folder-card {
+  grid-column:auto; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  border-radius:12px; min-height:6.3rem; padding:.7rem .2rem; gap:.6rem; text-align:center; font-size:1rem;
+}
+#screen .folder-logo { width:2rem; height:2rem; }
+#screen .scan-cards { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+#screen .fee { margin:.5rem 0; font-weight:550; }
+#screen .fee span { color:#2256d8; margin-right:.5rem; }
+#screen form:has([name=folderMode]:checked[value=skip]) .offline-note { display:none; }
+.phase.complete .phase-circle, .wait-card .work-task.complete .work-dot, .done-mark, .load-icon.checked, .guide-steps li.done b {
+  background:#15803d; border-color:#15803d; color:white;
+}
+.finish-item.pending .finish-check { background:#e9edf3; border:0; color:#475467; }
+.lesson { margin-top:1rem; }
+.example { display:grid; gap:.6rem; background:#f1f6ff; color:#17367d; padding:1.2rem; border-radius:12px; }
+.source-list { list-style:none; padding:0; max-width:44rem; }
+.source-list li { padding:1rem 0; display:flex; align-items:center; gap:.8rem; border-bottom:1px solid var(--line); }
+.source-list li span:last-child { margin-inline-start:auto; color:#475467; }
+.load-icon { display:grid; place-items:center; width:1.6rem; height:1.6rem; flex:none; border-radius:50%; font-weight:700; }
+.load-icon.loading { border:3px solid #dbeafe; border-top-color:#2563eb; animation:fbq-spin 1s linear infinite; }
+.email-guide li { padding-block:.4rem; }
+@media(prefers-reduced-motion:reduce) { .load-icon.loading { animation:none; } }
+@media(max-width:600px) { #setup-intent details[open] { display:block; } }
+
+body:not(:has(.welcome-page)) .setup-progress > .phases { display:grid; margin:1rem 0 0; }
+.phase { font-size:1rem; }
+#screen .finish-grid { grid-template-columns:1fr; }
+#screen .finish-checklist { grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem 1.6rem; }
+.finish-item .quiet { padding:0; min-block-size:2rem; }
+.finish-page .done-celebrate { float:left; margin:0 1rem 0 0; }
+.finish-page .done-celebrate, .finish-page .done-mark { inline-size:3.4rem; block-size:3.4rem; }
+.finish-page .done-celebrate .check-path { animation:none; }
+.finish-page .finish-actions { clear:both; }
+@media(max-width:670px) {
+  #screen .finish-checklist { grid-template-columns:1fr; }
+  .phase { align-items:flex-start; flex-direction:column; font-size:1rem; }
+}
+.example span { display:block; animation:lesson-reveal 3s ease both; }
+@keyframes lesson-reveal { 0% {opacity:0; transform:translateY(6px)} 35%,100% {opacity:1;transform:none} }
+@media(prefers-reduced-motion:reduce){ .example span {animation:none;} }

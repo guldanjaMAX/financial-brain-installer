@@ -145,7 +145,7 @@ function replay({continuation=true, environment='production', locked=false}={}) 
   if(driver)driver.tick();else document.querySelector('button[data-action="finish-open-bank"]').click();
   assert.ok(frames.some(m=>m.type==='finish-open-bank'&&m.operation===ids.operation));
   const loading=snapshot('bank loading');
-  emit({type:'bank-keys-ready',operation:ids.operation,environment,environmentLocked:locked,registered:false});
+  emit({type:'bank-keys-ready',operation:ids.operation,environment,sandboxHarness:continuation,environmentLocked:locked,registered:false});
   const entry=snapshot('bank ready');
   if(driver)driver.tick();
   function values(operation=ids.operation){

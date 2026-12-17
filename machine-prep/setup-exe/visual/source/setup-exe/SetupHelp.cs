@@ -1015,6 +1015,29 @@ internal sealed class HelpEnvelope
                     (engineOutput.Length == 0 ? "(no output)" : String.Join(Environment.NewLine, engineOutput)));
         }
     }
+    // Closed labels only. No log, stop code, address or free text in the owner preview.
+    internal string OwnerSummary {
+        get {
+            string step;
+            switch (Stage) {
+                case "welcome": case "choices": step = "Choosing your settings"; break;
+                case "tools": case "prepare": step = "Preparing this computer"; break;
+                case "cloudflare": step = "Connecting Cloudflare"; break;
+                case "create": step = "Creating your Brain"; break;
+                case "first-files": case "sources": step = "Loading your files and email"; break;
+                case "passkey": step = "Setting up your passkey"; break;
+                case "model": step = "Choosing how your Brain answers"; break;
+                case "google": step = "Connecting Google"; break;
+                case "claude": case "doctor": case "connection": step = "Connecting Claude"; break;
+                case "first-answer": step = "Checking your first answer"; break;
+                case "finish": step = "Finishing setup"; break;
+                case "recovery": step = "Resuming setup"; break;
+                default: step = "Opening Setup"; break;
+            }
+            return "Reference " + Reference + Environment.NewLine + step + Environment.NewLine +
+                "For help, email " + Address + " with this reference and what happened.";
+        }
+    }
     internal string CopyText {
         get { return "Financial Brain Setup help" + Environment.NewLine + "Reference " + Reference +
             Environment.NewLine + Note + (String.IsNullOrEmpty(ReplyTo) ? "" : Environment.NewLine + "Reply address " + ReplyTo); }

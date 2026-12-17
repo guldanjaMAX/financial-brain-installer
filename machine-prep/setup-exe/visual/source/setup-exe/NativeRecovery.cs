@@ -103,7 +103,7 @@ internal sealed class NativeHelpAction
         if (last == null)
             last = new HelpEnvelope(Guid.NewGuid().ToString("N"), "", build, stage, reason, checkpoint, 1,
                 launcherLog, engineExitCode, engineOutput, stop, noteStorageFailed);
-        return last.CopyText;
+        return last.OwnerSummary;
     }
     internal Task<DeliveryReceipt> SendAsync(string replyTo, CancellationToken cancellation)
     {
@@ -246,10 +246,10 @@ internal sealed class RecoveryPage
             page.Key = "proxy"; page.Phase = 0; page.Eyebrow = "YOUR OFFICE NETWORK";
             page.Headline = "Your network needs an IT check";
             page.Body = reason == "proxy-auth" || check == "proxy-auth" ?
-                "Your proxy asks for sign-in. Node, npm and Claude cannot use Windows integrated proxy sign-in (NTLM/Kerberos). Ask IT for an approved route without that requirement. Close and reopen Setup after IT changes the route. Do not share a password with Setup." :
+                "Your office network needs a sign-in. Ask IT to allow Setup to connect, then reopen Setup. Keep your password private." :
                 reason == "proxy-auto" || check == "proxy-auto" ?
-                "Windows uses automatic proxy routing (PAC or WPAD). Setup cannot pass those rules safely to Node. Ask IT for explicit HTTP and HTTPS proxy addresses and an explicit host bypass list. Close and reopen Setup after the change." :
-                "Ask IT to check the Windows HTTP and HTTPS proxy addresses and host bypass list, and the reviewed Node 24 runtime. Setup cannot export <local>, CIDR or complex wildcard bypass rules safely. Close and reopen Setup after IT makes a change.";
+                "Windows chooses your network settings automatically. Ask IT to set the office network addresses, then reopen Setup." :
+                "Ask IT to check this PC's office network settings, then reopen Setup.";
             page.Primary = "Try again"; page.Link = "Get help";
         } else if (reason == "owner-paused") {
             page.Key = "owner-paused"; page.Eyebrow = "PAUSED";
@@ -313,6 +313,14 @@ internal sealed class RecoveryPagePanel : Panel
     private float scale = 1;
     private bool layingOut;
     internal bool RetryAvailable, HelpOpen;
+    private readonly bool[] verified = new bool[3];
+    internal void SetVerified(System.Collections.Generic.ICollection<string> completed)
+    {
+        // The event stream has no final answer receipt. Never infer one from page position.
+        verified[0] = completed.Contains("tools") && completed.Contains("kit");
+        verified[1] = completed.Contains("create") && completed.Contains("google") && completed.Contains("claude");
+        Invalidate();
+    }
     private bool retryEnabled, retryInFlight;
     private int spinner;
     private readonly System.Windows.Forms.Timer animation;
@@ -511,9 +519,16 @@ internal sealed class RecoveryPagePanel : Panel
         for (int i = 0; i < 3; i++) {
             if (ClientSize.Width < U(620) && i != Page.Phase) continue;
             int px = 24 + (ClientSize.Width < U(620) ? 0 : i * 220);
-            using (var pen = new Pen(i == Page.Phase ? Accent : Line, Math.Max(1, scale)))
-                g.DrawEllipse(pen, U(px), U(80), U(28), U(28));
-            Draw(g, (i + 1).ToString(), px + 9, 84, 16, i == Page.Phase ? Accent : Muted, true);
+            if (verified[i]) {
+                using (var green = new SolidBrush(Color.FromArgb(21, 128, 61)))
+                    g.FillEllipse(green, U(px), U(80), U(28), U(28));
+                using (var tick = new Pen(Color.White, Math.Max(2, U(2.5f))))
+                    g.DrawLines(tick, new[] { new Point(U(px+7),U(94)),new Point(U(px+12),U(99)),new Point(U(px+21),U(89)) });
+            } else {
+                using (var pen = new Pen(i == Page.Phase ? Accent : Line, Math.Max(1, scale)))
+                    g.DrawEllipse(pen, U(px), U(80), U(28), U(28));
+                Draw(g, (i + 1).ToString(), px + 9, 84, 16, i == Page.Phase ? Accent : Muted, true);
+            }
             Draw(g, phases[i], px + 36, 84, 16, i == Page.Phase ? Ink : Muted, i == Page.Phase);
         }
         using (var path = Round(card, U(14))) using (var brush = new SolidBrush(Soft)) using (var pen = new Pen(Line)) {
@@ -661,7 +676,8 @@ internal static class NativeRecovery
             case "claude-checkup-failed": return "Setup could not complete the Claude checkup. Get help to continue.";
             case "claude-sign-in-failed": return "Setup could not verify your Claude sign-in. Get help to continue.";
             case "first-files-timeout": return "Your first files were still being checked after 15 minutes. Setup paused. Open the help note with your installer before continuing; this does not mean your files are ready.";
-            case "preflight-failed": return "Setup could not verify the files needed to start. Use the help note to get the reviewed package.";
+            case "bundle-invalid": return "Some setup files don't match. Keep your existing files and ask your installer for a fresh copy.";
+            case "preflight-failed": return "Setup couldn't check the files it needs to start. Keep your existing files and ask your installer for a fresh copy.";
             default: return "Setup paused. Use the help note below if you need help checking where to continue.";
         }
     }
@@ -701,7 +717,7 @@ internal static class NativeRecovery
             // Keep actionable repair/security instructions visible; generic catch-all copy must not hide them.
             page.Body = stop != null && stop.Check == "tools-timeout" ? Instruction("tools-timeout") : page.Body;
             string instructionReason = stop != null && stop.Check == "first-files-timeout" ? "first-files-timeout" : detail ?? reason;
-            if ((stop == null || (!stop.IsToolBlocked && !stop.IsStorageStop)) && SetupFacts.Is(instructionReason, "normal-user-required", "runtime-missing", "preflight-failed",
+            if ((stop == null || (!stop.IsToolBlocked && !stop.IsStorageStop)) && SetupFacts.Is(instructionReason, "normal-user-required", "runtime-missing", "bundle-invalid", "preflight-failed",
                 "claude-checkup-failed", "claude-sign-in-failed", "first-files-timeout", "active-close"))
                 page.Body = Instruction(instructionReason);
             var pageSurface = new RecoveryPagePanel(page);
@@ -736,7 +752,7 @@ internal static class NativeRecovery
                 Width = 356, Margin = new Padding(3, 2, 3, 9), MaxLength = 254,
                 Text = HelpEnvelope.ValidReply(replyTo) ? replyTo : "" };
             surface.Controls.Add(address);
-            address.HandleCreated += delegate { SendMessage(address.Handle, 0x1501, IntPtr.Zero, "name@example.com"); };
+            address.HandleCreated += delegate { SendMessage(address.Handle, 0x1501, IntPtr.Zero, "Your email address"); };
             AddLabel(surface, "We'll reply within one business day.", 14, false);
             var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 4),
                 AccessibleRole = AccessibleRole.Grouping, AccessibleName = "Help note actions" };
@@ -753,29 +769,38 @@ internal static class NativeRecovery
             var note = new TextBox { Name = "RecoveryNote", AccessibleRole = AccessibleRole.Text, AccessibleName = "Help note", Multiline = true, ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical, Width = 520, Height = retry == null ? 112 : 152, Visible = false, BackColor = SystemColors.Window,
                 Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12) };
+            var showNote = new LinkLabel { Text = "View help note", AutoSize = true, Name = "RecoveryDetails",
+                Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14) };
+            surface.Controls.Add(showNote);
             surface.Controls.Add(note);
-            var copy = Button("Copy"); copy.Name = "RecoveryCopy"; copy.Visible = false;
+            var copy = Button("Copy technical details for support"); copy.Name = "RecoveryCopy"; copy.Visible = false;
             copy.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12);
             copy.MinimumSize = new Size(96, 48);
             surface.Controls.Add(copy);
+            showNote.LinkClicked += delegate {
+                note.Visible = copy.Visible = !note.Visible;
+                showNote.Text = note.Visible ? "Hide help note" : "View help note";
+            };
             EventHandler fit = delegate {
                 address.Width = Math.Min(356, Math.Max(140, surface.ClientSize.Width - 72));
                 note.Width = Math.Min(520, Math.Max(140, surface.ClientSize.Width - 72));
             };
             surface.SizeChanged += fit;
             fit(null, EventArgs.Empty);
-            copy.Click += delegate {
-                try { Clipboard.SetText(note.Text); status.Text = "Note copied."; }
-                catch (ExternalException) { note.Focus(); note.SelectAll(); status.Text = "Press Ctrl+C to copy the note."; }
-            };
             status.AccessibleName = "Help delivery status";
             string stage = reason == "claude-checkup-failed" ? "doctor" : reason == "claude-sign-in-failed" ? "claude" : "launcher";
             var handler = new NativeHelpAction(sender, build, stage, reason, checkpoint, launcherLog, engineExitCode, engineOutput,
                 stop, noteStorageFailed);
+            copy.Click += delegate {
+                try { Clipboard.SetText(handler.CopyText); status.Text = "Technical details copied."; }
+                catch (ExternalException) { status.Text = "Could not copy the details. Try again or email the reference."; }
+            };
             viewNote.LinkClicked += delegate {
                 pageSurface.HelpOpen = true;
                 note.Text = handler.Draft();
-                note.Visible = copy.Visible = true;
+                note.Visible = copy.Visible = false;
+                showNote.Text = "View help note";
+                showNote.Visible = true;
                 pageSurface.Secondary.Enabled = false;
                 again.Enabled = false;
                 surface.Visible = true;
@@ -793,7 +818,7 @@ internal static class NativeRecovery
                 var current = new CancellationTokenSource();
                 delivery = current;
                 send.Enabled = false; address.Enabled = false; cancel.Enabled = true;
-                destination.Visible = note.Visible = copy.Visible = false;
+                showNote.Visible = destination.Visible = note.Visible = copy.Visible = false;
                 status.Text = "Sending help note.";
                 try {
                     var receipt = await handler.SendAsync(address.Text, current.Token);
@@ -801,7 +826,7 @@ internal static class NativeRecovery
                     status.Text = receipt.UserText;
                     bool unsent = receipt.State != "delivered";
                     destination.Visible = note.Visible = copy.Visible = unsent;
-                    if (unsent) note.Text = handler.CopyText;
+                    if (unsent) note.Text = handler.Draft();
                     send.Text = !unsent ? "Sent" : receipt.State == "pending" || receipt.State == "accepted" ?
                         "Delivery unconfirmed" : "Send help note";
                 } finally {

@@ -50,7 +50,9 @@ public sealed class VisualHost : Form
     private SetupOnboarding onboarding;
     private bool draftSourceWarning;
     private SetupPrework prework;
-    private FolderSelection selected;
+    private FolderSelection selected, dailyFolder;
+    private bool finishSkippedFolder;
+    private string dailyFolderOperation;
     private PromptRequest visiblePrompt;
     private readonly AnthropicClipboardKey anthropicClipboard = new AnthropicClipboardKey(
         () => Clipboard.ContainsText() ? Clipboard.GetText() : null, () => Clipboard.Clear());
@@ -751,6 +753,14 @@ public sealed class VisualHost : Form
                     ControlJson.Require(ControlJson.Id(message["operation"]) && ControlJson.Id(message["request"]),"CONTROL_PROVIDER");
                     await CheckFinishStatus((string)message["operation"],(string)message["request"]);
                     break;
+                case "connect-microsoft":
+                    ControlJson.Fields(message, "type", "operation", "request", "clientId");
+                    Guid application;
+                    string mailOperation = message["operation"] as string;
+                    ControlJson.Require(ControlJson.Id(mailOperation) && ControlJson.Id(message["request"]) &&
+                        Guid.TryParseExact(message["clientId"] as string, "D", out application), "CONTROL_PROVIDER");
+                    await ConnectMicrosoft(mailOperation, (string)message["clientId"], (string)message["request"]);
+                    break;
                 case "finish-open-bank":
                     ControlJson.Fields(message, "type", "operation");
                     ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
@@ -773,11 +783,23 @@ public sealed class VisualHost : Form
                     ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
                     OpenClaudeConnectors((string)message["operation"]);
                     break;
+                case "daily-pick":
+                    ControlJson.Fields(message, "type", "operation", "request");
+                    ControlJson.Require(ControlJson.Id(message["operation"]) && ControlJson.Id(message["request"]), "CONTROL_FOLDER");
+                    PickDailyFolder((string)message["operation"], (string)message["request"]);
+                    break;
                 case "finish-reconnect":
-                    ControlJson.Fields(message, "type", "operation", "provider");
+                    FolderSelection approvedFolder = null;
+                    if (message.ContainsKey("selectionId")) {
+                        ControlJson.Fields(message, "type", "operation", "provider", "selectionId");
+                        if (!Object.Equals(message["provider"], "daily") || !CanPickDaily(message["operation"] as string) ||
+                            dailyFolder == null || dailyFolderOperation != finishOperation || !Object.Equals(message["selectionId"], dailyFolder.Id)) return;
+                        approvedFolder = dailyFolder;
+                        dailyFolder = null;
+                    } else ControlJson.Fields(message, "type", "operation", "provider");
                     ControlJson.Require(ControlJson.Id(message["operation"]) &&
                         ControlJson.Enum(message["provider"], "claude", "google", "daily"), "CONTROL_PROVIDER");
-                    await ReopenConnection((string)message["operation"], (string)message["provider"]);
+                    await ReopenConnection((string)message["operation"], (string)message["provider"], approvedFolder);
                     break;
                 case "cloudflare-upgrade":
                     ControlJson.Fields(message, "type", "request");
@@ -821,7 +843,7 @@ public sealed class VisualHost : Form
                         copyableHelp = copyable ? note : null;
                         Send(new { type = "help-result", requestId = receipt.RequestId,
                             state = receipt.State == "not-sent" || receipt.State == "cancelled" ? "failed" : receipt.State,
-                            receiptId = receipt.ReceiptId, note = copyable ? note.CopyText : null });
+                            receiptId = receipt.ReceiptId, note = copyable ? note.OwnerSummary : null });
                     } finally { helpInProgress = false; }
                     break;
                 case "help-copy":
@@ -951,7 +973,33 @@ public sealed class VisualHost : Form
         else Send(new {type="claude-connectors-open-result", operation, outcome="failed"});
     }
 
-    private async Task ReopenConnection(string operation, string provider)
+    private bool CanPickDaily(string operation)
+    {
+        return finishSkippedFolder && CanUseFinishedAddress(operation) && bankScreenOperation == null &&
+            onboarding.Choices != null && Object.Equals(ControlJson.Object(onboarding.Choices["folderSelection"])["mode"], "skip");
+    }
+
+    private void PickDailyFolder(string operation, string request)
+    {
+        if (!CanPickDaily(operation) || web == null || !web.Visible) return;
+        var previous = dailyFolderOperation == operation ? dailyFolder : null;
+        dailyFolder = null; // Back retires the previous selection before another pick.
+        web.Visible = false;
+        var picker = new NativeFolderPanel(selection => {
+            if (recovering || web == null) return;
+            web.Visible = true;
+            if (!CanPickDaily(operation)) selection = null;
+            dailyFolder = selection;
+            dailyFolderOperation = operation;
+            Send(new {type="daily-folder-result",operation,request,
+                selectionId=selection == null ? null : selection.Id,label=selection == null ? null : selection.Label});
+        }, 1, null, null);
+        Controls.Add(picker);
+        picker.BringToFront();
+        if (previous == null) picker.OpenRoot(); else picker.Reopen(previous);
+    }
+
+    private async Task ReopenConnection(string operation, string provider, FolderSelection approvedFolder = null)
     {
         if (reconnectOpening || !CanReconnect(operation, provider)) return;
         reconnectOpening = true;
@@ -965,7 +1013,7 @@ public sealed class VisualHost : Form
                 }
                 // Direct installed-scheduler repair also works after a verified
                 // journey. It never reruns bank custody or dispatches reopen.
-                var dailyReceipt = await Task.Run(() => SetupBankKeys.RepairDaily(root, finishAddress.IdnHost, closed.Token));
+                var dailyReceipt = await Task.Run(() => SetupBankKeys.RepairDaily(root, finishAddress.IdnHost, closed.Token, approvedFolder));
                 if (!IsDisposed && !closed.IsCancellationRequested)
                     Send(new {type="daily-repair-result",operation,daily=dailyReceipt.Daily});
                 return;
@@ -991,6 +1039,22 @@ public sealed class VisualHost : Form
         catch (UnauthorizedAccessException) { return false; }
     }
 
+    private async Task ConnectMicrosoft(string operation, string applicationId, string request)
+    {
+        var result = new SetupBankKeys.Receipt("unavailable");
+        if (CanUseFinishedAddress(operation) && finishGooglePending && !bankSaving && bankScreenOperation == null) {
+            string host = finishAddress.IdnHost;
+            bankSaving = true;
+            try {
+                result = await Task.Run(() => SetupBankKeys.Run(root, host, null, false, null, null, null,
+                    closed.Token, microsoftId: applicationId));
+            } finally { bankSaving = false; }
+        }
+        if (!IsDisposed && operation == finishOperation)
+            Send(new { type="microsoft-result", operation, request, outcome=result.Outcome=="saved" ? "saved" : "unavailable",
+                daily=result.Daily });
+    }
+
     private void ShowBankKeys(string operation)
     {
         if (!CanUseFinishedAddress(operation) || bankSaving) return;
@@ -999,9 +1063,23 @@ public sealed class VisualHost : Form
             // Allow background loading while the owner types. The answer review
             // can use the window again after the bank form releases it.
             File.WriteAllText(Path.Combine(root, "finish-bank-entry.txt"), operation, new UTF8Encoding(false));
+
+#if SETUP_TEST
             bankScreenOperation = operation;
-            Send(new { type = "bank-keys-ready", operation, environment = config["environment"],
+            Send(new { type = "bank-keys-ready", operation, environment = config["environment"], sandboxHarness = true,
                 environmentLocked = config["environmentLocked"], registered = config["registered"] });
+#else
+            bankScreenOperation = null;
+            bool production = Object.Equals(config["environment"], "production");
+            if (!production && (bool)config["environmentLocked"]) {
+                EndBankEntry();
+                Send(new { type = "bank-keys-result", operation, outcome = "environment-conflict" });
+                return;
+            }
+            bankScreenOperation = operation;
+            Send(new { type = "bank-keys-ready", operation, environment = "production",
+                environmentLocked = config["environmentLocked"], newFeed = !production, registered = production && (bool)config["registered"] });
+#endif
         } catch { Send(new { type = "bank-keys-result", operation, outcome = "unavailable" }); }
     }
 
@@ -1025,7 +1103,12 @@ public sealed class VisualHost : Form
             message["clientId"] = message["secret"] = null;
             string environment = message["environment"] as string;
             if (clientId == null || secret == null || clientId.Length > 512 || secret.Length > 512 ||
-                (environment != "sandbox" && environment != "production") || !Object.Equals(message["registered"], true)) {
+#if SETUP_TEST
+                environment != "sandbox" ||
+#else
+                environment != "production" ||
+#endif
+                !Object.Equals(message["registered"], true)) {
                 Send(new { type = "bank-keys-result", operation, outcome = "invalid" }); return;
             }
             // Clear only a copied bank value, never unrelated clipboard content.
@@ -1240,7 +1323,9 @@ public sealed class VisualHost : Form
                 }
                 if (ControlJson.Enum(frame["type"], "finish-ready", "installation-finish")) {
                     finishAddress = new Uri("https://" + (string)frame["hostname"] + "/");
+                    if (finishOperation != (string)frame["operation"]) dailyFolder = null;
                     finishOperation = (string)frame["operation"];
+                    finishSkippedFolder = frame.ContainsKey("files") && Object.Equals(frame["files"], "skipped");
                     object google;
                     object checks;
                     finishChecksActive = frame.TryGetValue("checks", out checks) && ControlJson.Enum(checks, "checking", "background");
@@ -1545,10 +1630,11 @@ public sealed class VisualHost : Form
         stop = stop ?? SetupStop.ForRecovery(specificStopReason ?? recoveryReason, stage, exit);
         stopJournal.Stop(stop);
         Action retry = stop.Check == "update-shell-release" ? null : (Action)RetrySetup;
-        NativeRecovery.AttachPanel(this, recoveryReason, help, build, ownership.Active, false, specificStopReason,
+        var recovery = (RecoveryPagePanel)NativeRecovery.AttachPanel(this, recoveryReason, help, build, ownership.Active, false, specificStopReason,
             helpReplyAddress, checkpoint, launchLog == null ? null : launchLog.Tail(),
             retry,
             retryApproved ? web : null, exit, tail, stop, stopJournal.Failed);
+        recovery.SetVerified(completedSeen);
         if (recoveryWait != null && !retrying) RefreshRecoveryRetry();
     }
 
@@ -1622,10 +1708,27 @@ public sealed class VisualHost : Form
         }
     }
 
+    // Only owner-facing host names are checked here. The WebView's private
+    // origin stays internal and must never replace a real passkey address.
+    private static bool ReservedAddress(string host)
+    {
+        if (String.IsNullOrEmpty(host)) return false;
+        foreach (string suffix in new[] { "invalid", "test", "localhost", "example", "example.com", "example.net", "example.org" })
+            if (String.Equals(host, suffix, StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("." + suffix, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     private void Send(object message)
     {
         if (!recovering && web != null && web.CoreWebView2 != null) {
             var keyStatus = message as Dictionary<string, object>;
+            if (!fixtureOnly && keyStatus != null) {
+                object context, host;
+                var question = keyStatus.TryGetValue("context", out context) ? context as Dictionary<string, object> : null;
+                if ((keyStatus.TryGetValue("hostname", out host) || question != null && question.TryGetValue("hostname", out host)) &&
+                    ReservedAddress(host as string)) { Recover("control-lost"); return; }
+            }
             if (keyStatus != null && keyStatus.ContainsKey("operation") && keyStatus.ContainsKey("state") &&
                 Object.Equals(keyStatus["operation"], "model") &&
                 (Object.Equals(keyStatus["state"], "verified") || Object.Equals(keyStatus["state"], "waiting") &&
@@ -1798,6 +1901,7 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
     private readonly Action<FolderSelection> complete;
     private readonly long revision;
     private readonly string[] serviceRoots;
+    private TreeNode explicitRoot;
 
     internal NativeFolderPanel(Action<FolderSelection> complete, long revision, string[] serviceRoots, string service)
     {
@@ -1809,13 +1913,24 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
         NativeRecovery.AddLabel(this, "Choose one folder", 26, true);
         NativeRecovery.AddLabel(this, serviceRoots == null ?
             "Open a drive and choose a folder. Setup will include its subfolders when you confirm." :
-            "Choose a folder inside " + ServiceName(service) + ". Setup will include its subfolders when you confirm.", 16, false);
+            "Choose " + ServiceName(service) + " or a folder inside it. Setup will include its subfolders when you confirm.", 16, false);
         if (service == "onedrive" && serviceRoots == null)
             NativeRecovery.AddLabel(this, "OneDrive is not signed in here. Choose a folder on this computer.", 16, false);
         tree.AccessibleName = "Folders";
         tree.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14);
         tree.HideSelection = false;
         tree.BeforeExpand += Expand;
+        // Focus can highlight the first node without an owner choice.
+        tree.AfterSelect += (s, e) => {
+            explicitRoot = e.Action == TreeViewAction.ByKeyboard && e.Node.Parent == null ? e.Node : null;
+        };
+        tree.NodeMouseClick += (s, e) => {
+            if (e.Button == MouseButtons.Left && e.Node.Bounds.Contains(e.Location))
+                explicitRoot = e.Node.Parent == null ? e.Node : null;
+        };
+        tree.KeyDown += (s, e) => {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) explicitRoot = tree.SelectedNode;
+        };
         if (serviceRoots == null) {
             foreach (var drive in DriveInfo.GetDrives()) {
                 if (drive.DriveType == DriveType.Fixed || drive.DriveType == DriveType.Removable)
@@ -1833,7 +1948,14 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
         Controls.Add(tree);
         var actions = new FlowLayoutPanel { AutoSize = true };
         var select = NativeRecovery.Button("Use this folder");
-        var cancel = NativeRecovery.Button("Return to Setup");
+        var cancel = NativeRecovery.Button("Back to Setup");
+        select.Font = cancel.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12);
+        select.Padding = cancel.Padding = new Padding(9, 4, 9, 4);
+        if (!SystemInformation.HighContrast) {
+            select.FlatStyle = cancel.FlatStyle = FlatStyle.Flat;
+            select.BackColor = cancel.ForeColor = Color.FromArgb(37,99,235);
+            select.ForeColor = cancel.BackColor = Color.White;
+        }
         select.Click += SelectFolder;
         cancel.Click += delegate { Finish(null); };
         actions.Controls.Add(select); actions.Controls.Add(cancel); Controls.Add(actions);
@@ -1852,6 +1974,14 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
                 documents.Expand();
             }
         }
+    }
+
+    internal void Reopen(FolderSelection previous)
+    {
+        // The full path is shown only in the native picker.
+        var current = Node(previous.Path, previous.Path);
+        tree.Nodes.Insert(0, current);
+        tree.SelectedNode = current;
     }
 
     private static string ServiceName(string service)
@@ -1903,19 +2033,21 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
     {
         var selected = tree.SelectedNode;
         if (selected == null || !(selected.Tag is string)) { status.Text = "Choose a folder first."; return; }
-        if (serviceRoots != null && selected.Parent == null) { status.Text = "Choose a folder inside this location."; return; }
+        bool rootPick = serviceRoots != null && selected.Parent == null;
+        if (rootPick && selected != explicitRoot) { status.Text = "Select the folder name first."; return; }
+        string path = (string)selected.Tag;
         Enabled = false;
         try {
             var folder = await Task.Run(() => {
-                string path = (string)selected.Tag;
-                if (serviceRoots != null) path = SyncFolders.SelectChild(path, serviceRoots);
+                if (serviceRoots != null) path = rootPick ? SyncFolders.SelectRoot(path, serviceRoots) :
+                    SyncFolders.SelectChild(path, serviceRoots);
                 return FolderSelection.Select(path, revision);
             });
             if (!IsDisposed) Finish(folder);
         } catch {
             if (!IsDisposed) {
                 Enabled = true;
-                status.Text = "Choose a readable folder inside this drive or profile.";
+                status.Text = "We couldn't read that folder. Choose another one you can open.";
             }
         }
     }
@@ -1987,7 +2119,7 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
                     if (BrowserState != null) return;
                     var browserPage = RecoveryPage.For("browser-dispatch-failed");
                     if (capability.Provider == "google") browserPage.Saved += " If Google blocks access, cancel sign-in and ask your Workspace administrator to review the app.";
-                    if (capability.View == "plan") browserPage.Saved += " Selected account: " + capability.AccountLabel + ". Check the same account and Workers Paid plan in your browser; a website plan is separate.";
+                    if (capability.View == "plan") browserPage.Saved += " Selected account: " + capability.AccountLabel + ". Check the same account and the paid plan plan in your browser; a website plan is separate.";
                     var recovery = new RecoveryPagePanel(browserPage);
                     surface = recovery;
                     recovery.Primary.Name = "ProviderReopen";
@@ -2027,7 +2159,7 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
                     var cancel = NativeRecovery.Button(uri == null ? "Cancel sign-in" : "Cancel and return to Setup");
                     cancel.Click += delegate { if (Cancel != null) Cancel(); };
                     if (capability.Provider == "google") title.Text += " If Google says access is blocked or administrator approval is needed, choose Cancel and return to Setup. Your Workspace administrator can review the app with your installer.";
-                    if (capability.View == "plan") title.Text += " Selected account: " + capability.AccountLabel + ". Check that the browser shows this same account and Workers Paid for it; a website plan is separate.";
+                    if (capability.View == "plan") title.Text += " Selected account: " + capability.AccountLabel + ". Check that the browser shows this same account and the paid plan for it; a website plan is separate.";
                     providerPanel.Controls.Add(title, 0, 0); providerPanel.Controls.Add(cancel, 0, 1);
                     host.Controls.Add(surface); surface.BringToFront();
                     if (uri == null) { done.TrySetResult(true); return; }

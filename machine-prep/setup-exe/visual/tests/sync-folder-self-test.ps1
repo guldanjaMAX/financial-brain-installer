@@ -1,4 +1,4 @@
-param([string]$Repo=(Join-Path $PSScriptRoot '../../../..'))
+param([string]$Repo=(Join-Path $PSScriptRoot '../../../..'),[string]$Kit=$Repo,[string]$ReadSamples='')
 $ErrorActionPreference='Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'WINDOWS_POWERSHELL_51_REQUIRED' }
 $Repo=(Resolve-Path -LiteralPath $Repo).Path
@@ -58,6 +58,9 @@ public static class SyncFolderFixtures {
     public static string[] PickerRoots(string service, string[] roots, Func<string, string, string> setting) {
         return SyncFolders.PickerRoots(service, roots, setting);
     }
+    public static string SelectRoot(string path, string[] roots) {
+        return SyncFolders.SelectRoot(path, roots);
+    }
     public static string SelectChild(string path, string[] roots) {
         return SyncFolders.SelectChild(path, roots);
     }
@@ -74,7 +77,7 @@ public static class SyncFolderFixtures {
     if ($LASTEXITCODE -ne 0) { throw 'FIXTURE_COMPILE_FAILED' }
     $null=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($assembly))
     . (Join-Path $source 'setup-control.ps1')
-    . (Join-Path $Repo 'steps.ps1') -StepsFunctionsOnly
+    . (Join-Path $Kit 'steps.ps1') -StepsFunctionsOnly
 
     $settings=@{APPDATA=(Folder 'roaming'); LOCALAPPDATA=(Folder 'local'); USERPROFILE=(Folder 'profile');
         ProgramFiles=(Folder 'programs'); 'ProgramFiles(x86)'=(Folder 'programs32')}
@@ -168,6 +171,32 @@ public static class SyncFolderFixtures {
         Equal (Find-Folders)['box'] $box
     }
 
+    if ($ReadSamples) {
+        $registry[$googleKey]=Split-Path -Parent (Folder 'google mount\My Drive')
+        $registry[$oneDriveKey]=$oneDrive
+        $settings.OneDrive=$oneDrive
+        FixtureFile 'roaming\Dropbox\info.json' (@{personal=@{path=$dropboxPersonal}} | ConvertTo-Json -Compress)
+        $found=Find-Folders
+        foreach($serviceName in 'dropbox','google-drive','onedrive','box') {
+            Check ("$serviceName card, explicit root and child, approved identities, first loads and root guard") {
+                $servicePath=$found[$serviceName][0]
+                $samplePath=Join-Path $servicePath 'Invoices'
+                $null=[IO.Directory]::CreateDirectory($samplePath)
+                $picked=[SyncFolderFixtures]::SelectChild($samplePath,@($servicePath))
+                Equal (Get-SetupFolderIdentity $picked) ([SyncFolderFixtures]::Identity($picked,1))
+                Reject { [SyncFolderFixtures]::SelectChild($servicePath,@($servicePath)) }
+                $explicit=[SyncFolderFixtures]::SelectRoot(($servicePath+'\'),@($servicePath))
+                Equal $explicit $servicePath
+                foreach($selection in $picked,$explicit) {
+                    Equal (Get-SetupFolderIdentity $selection) ([SyncFolderFixtures]::Identity($selection,1))
+                    & node $ReadSamples $Kit $selection $picked
+                    if ($LASTEXITCODE -ne 0) { throw 'FIRST_LOAD_FAILED' }
+                    Equal (Get-SetupFolderIdentity $selection) ([SyncFolderFixtures]::Identity($selection,1))
+                }
+            }
+        }
+    }
+
     $child=Folder 'profile\Box\Statements'
     $nearby=Folder 'profile\Box old\Statements'
     $outside=Folder 'outside'
@@ -175,6 +204,10 @@ public static class SyncFolderFixtures {
     Check 'native scope requires a real child inside the selected service' {
         Equal ([SyncFolderFixtures]::SelectChild($child,@($box))) $child
         Reject { [SyncFolderFixtures]::SelectChild($box,@($box)) }
+        Reject { [SyncFolderFixtures]::SelectRoot($child,@($box)) }
+        Reject { [SyncFolderFixtures]::SelectRoot($nearby,@($box)) }
+        Reject { [SyncFolderFixtures]::SelectRoot($junction,@($junction)) }
+        Equal ([SyncFolderFixtures]::SelectRoot($box,@($box.ToUpperInvariant()))) $box
         Reject { [SyncFolderFixtures]::SelectChild($nearby,@($box)) }
         Reject { [SyncFolderFixtures]::SelectChild($junction,@($box)) }
         Reject { [SyncFolderFixtures]::SelectChild((Join-Path $box '..\Box old\Statements'),@($box)) }

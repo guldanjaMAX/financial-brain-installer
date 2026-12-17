@@ -64,6 +64,9 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
       return state;
     }
     function act(action, fields, request = id(21)) {
+      if (action==='collect') {
+        for (let i=state.collection.step ?? 0;i<4;i++) act('decision-next',fields);
+      }
       const message = forms.actionMessage(state, action, values(fields), request);
       assert.ok(message, `mapped ${action}`);
       return dispatch(message);
@@ -112,11 +115,12 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
   const paidContext = { authAttempt: ids.auth, accountId: ids.account, label: 'Owner account', costRevision };
 
   test('the model radios default to Claude and review preserves the chosen model', () => {
-    for (const [answerModel, label] of [['paid-requested', 'Claude by Anthropic'], ['built-in', 'Private built-in model']]) {
+    for (const [answerModel, label] of [['paid-requested', 'Claude by Anthropic'], ['built-in', 'Private built-in answers']]) {
       const d = drive();
       d.next('setup.welcome', { scopeDigest }); d.act('approve'); d.consumed(); d.grant();
+      d.act('decision-next',localChoices); d.act('decision-next',localChoices);
       const choices = d.render();
-      assert.match(choices, /<legend>Model for your answers<\/legend>/);
+      assert.match(choices, /<legend>Answers<\/legend>/);
       assert.match(choices, /type="radio" name="answerModel" value="paid-requested"[^>]* checked>/);
       assert.match(choices, /type="radio" name="answerModel" value="built-in"[^>]*>/);
       assert.doesNotMatch(choices, /value="built-in"[^>]* checked>/);
@@ -124,8 +128,9 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
       const submitted = d.output.at(-1).choices;
       assert.equal(submitted.answerModel, answerModel);
       d.next('choices.review', { choices: submitted, scopeDigest, costRevision });
-      assert.ok(d.render().includes(`<dt>Model for your answers</dt><dd>${label}</dd>`));
+      assert.ok(d.render().includes(`<dt>Answers</dt><dd>${label}</dd>`));
       d.act('edit'); d.consumed(); d.grant();
+      d.act('decision-back',localChoices); d.act('decision-back',localChoices);
       assert.match(d.render(), new RegExp(`value="${answerModel}"[^>]* checked>`));
     }
   });
@@ -191,7 +196,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     }
     correct.next('setup.welcome', { scopeDigest });
     assert.equal(correct.state.pending.key, 'setup.welcome');
-    assert.match(correct.render(), /Set up my Brain/);
+    assert.match(correct.render(), /Set up my first Brain/);
   });
 
   test('delegated form payloads preserve explicit false, typed skip and reviewed scope', () => {
@@ -200,9 +205,9 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     assert.equal(choice.ocr, false);
     assert.deepEqual(choice.folderSelection, { mode: 'skip' });
     assert.match(d.render(), /Add files later/);
-    assert.match(d.render(), /public test note/);
+    assert.match(d.render(), /public sample note/);
     assert.match(d.render(), /local Claude connection/);
-    assert.match(d.render(), /Drive, Gmail and Calendar/);
+    assert.match(d.render(), /Google or Microsoft/);
     d.act('approve');
     d.consumed();
     d.grant();
@@ -231,6 +236,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     const d = drive();
     d.next('setup.welcome', { scopeDigest });
     d.act('approve'); d.consumed(); d.grant();
+    for(let step=0;step<4;step++) d.act('decision-next',localChoices);
     d.act('pick-folder');
     assert.deepEqual(d.output.at(-1), { type: 'folder-select', request: id(21), revision: 1 });
     const result = { type: 'folder-result', run, request: id(21), revision: 1, selectionId: ids.file,
@@ -254,6 +260,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     d.dispatch({ type: 'folder-services', run, services });
     d.next('setup.welcome', { scopeDigest });
     d.act('approve'); d.consumed(); d.grant();
+    for(let step=0;step<4;step++) d.act('decision-next',localChoices);
     return d;
   }
 
@@ -261,9 +268,9 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     for (const [service, name] of [['google-drive', 'Google Drive'], ['dropbox', 'Dropbox'],
       ['onedrive', 'OneDrive'], ['box', 'Box']]) {
       const d = folderChoices([service]);
-      assert.match(d.render(), /Choose a folder on this computer/);
-      assert.match(d.render(), new RegExp(`Use my ${name} folder`));
-      assert.equal((d.render().match(/class="folder-logo"/g) ?? []).length, 1);
+      assert.match(d.render(), /This PC/);
+      assert.match(d.render(), new RegExp(`>${name}<`));
+      assert.equal((d.render().match(/class="folder-logo"/g) ?? []).length, 2);
       d.act(`pick-folder-${service}`);
       assert.deepEqual(d.output.at(-1), { type: 'folder-select', request: id(21), revision: 1, service });
       const result = { type: 'folder-result', run, request: id(21), revision: 1,
@@ -287,16 +294,16 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
 
   test('missing and signed-out sync providers leave the computer picker as the default', () => {
     const d = folderChoices([]);
-    assert.match(d.render(), /Choose a folder on this computer/);
-    assert.doesNotMatch(d.render(), /Use my .* folder|Connect Google Drive for ongoing updates/);
+    assert.match(d.render(), /This PC/);
+    assert.doesNotMatch(d.render(), /pick-folder-(?:google-drive|box|dropbox|onedrive)|offline-note/);
     const count = d.output.length;
     d.dispatch({ type: 'pick-folder', request: id(21), revision: 1, service: 'box' });
     assert.equal(d.output.length, count);
   });
 
-  test('Google updates copy follows the available Google Drive card', () => {
-    assert.match(folderChoices(['google-drive', 'box']).render(), /Connect Google Drive for ongoing updates later in Setup/);
-    assert.doesNotMatch(folderChoices(['box']).render(), /Connect Google Drive for ongoing updates/);
+  test('Google Drive card follows detection and carries no offline reminder until selected', () => {
+    assert.match(folderChoices(['google-drive', 'box']).render(), /pick-folder-google-drive/);
+    assert.doesNotMatch(folderChoices(['box']).render(), /pick-folder-google-drive|offline-note/);
   });
 
   test('folder service announcements accept only distinct known service IDs', () => {
@@ -314,7 +321,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     const d = drive();
     d.dispatch({ type: 'folder-services', run, services: ['onedrive'] });
     d.next('folder.select', { selectionId: null, label: null }, { revision: 3 });
-    assert.match(d.render(), /Use my OneDrive folder/);
+    assert.match(d.render(), />OneDrive</);
     d.act('pick-folder-onedrive');
     assert.deepEqual(d.output.at(-1), { type: 'folder-select', request: d.state.pending.request, revision: 3, service: 'onedrive' });
   });
@@ -327,6 +334,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     d.consumed(); d.grant();
     assert.equal(d.state.approvedChoices, null);
     assert.equal(d.state.collection.revision, 2);
+    for(let step=4;step>1;step--) d.act('decision-back',localChoices);
     d.act('collect', { ...localChoices, slug: 'client-new' });
     const fresh = d.output.at(-1).choices;
     d.next('choices.review', { choices: fresh, scopeDigest, costRevision }, { revision: 2 });
@@ -448,7 +456,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     const pending = d.state.pending;
     d.act('help-panel');
     assert.equal(d.output.length, 1);
-    for (const expected of [/Where should we reply/, /name@example\.com/, /one business day/, /Send help note/, /Cancel/])
+    for (const expected of [/Where should we reply/, /Your email address/, /one business day/, /Send help note/, /Cancel/])
       assert.match(forms.renderHelp(d.state), expected);
     const before = d.decisions;
     d.act('send-help', { replyTo: 'invalid' }, ids.help);
@@ -469,7 +477,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     d.act('copy-help');
     assert.deepEqual(d.output.at(-1), { type: 'help-copy', requestId: ids.help });
     d.dispatch({ type: 'help-copy-result', requestId: ids.help, copied: true });
-    assert.match(forms.renderHelp(d.state), /Note copied/);
+    assert.match(forms.renderHelp(d.state), /Technical details copied/);
     d.act('send-help', { replyTo: 'owner@example.invalid' }, id(91));
     assert.equal(d.output.at(-1).requestId, ids.help);
     d.dispatch({ ...result, state: 'delivered', receiptId: id(92) });
@@ -507,9 +515,9 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     const work = wire('status', { operation: 'tools', state: 'running', reason: 'none', workTick: 50000 });
     d.dispatch(beat); d.dispatch(work);
     d.dispatch({ type: 'clock', now: 21000 });
-    assert.equal(forms.timing(d.state).liveness, 'Keep Setup open. Your next step will appear here.');
+    assert.equal(forms.timing(d.state).liveness, 'Setup status is out of date. Keep this window open.');
     d.dispatch(beat); d.dispatch(work);
-    assert.equal(forms.timing(d.state).liveness, 'Keep Setup open. Your next step will appear here.');
+    assert.equal(forms.timing(d.state).liveness, 'Setup status is out of date. Keep this window open.');
     d.dispatch({ ...beat, tick: 101000 });
     assert.equal(forms.timing(d.state).liveness, 'Setup is responding');
     assert.equal(forms.timing(d.state).work, 'Last work update 0 min 21 sec ago');
@@ -517,7 +525,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     assert.equal(forms.timing(d.state).work, 'Last work update 0 min 0 sec ago');
     d.dispatch({ type: 'assisted', value: true });
     assert.equal(d.state.pending, pending);
-    assert.match(d.render(), /installer&#39;s turn/);
+    assert.match(d.render(), /Your turn/);
     d.dispatch({ type: 'assisted', value: false });
     assert.match(d.render(), /Your turn/);
     d.act('submit', { displayName: 'Owner Brain' });
@@ -593,7 +601,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     d.dispatch(finish);
     assert.match(d.render(), /See your Brain in the browser/);
     assert.match(d.render(), /Google Calendar/);
-    assert.match(d.render(), /Partially loaded/);
+    assert.match(d.render(), /Some items are still loading/);
     d.act('provider', { operation: ids.finish });
     assert.deepEqual(d.output.at(-1), { type: 'provider-open', operation: ids.finish });
   });
@@ -631,7 +639,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     review(current);
     current.act('approve'); current.consumed(); current.grant();
     current.next('smoke.approve', { scopeDigest: costRevision, costRevision }, { revision: 2 });
-    assert.match(current.render(), /Use the public test note/);
+    assert.match(current.render(), /Use sample note/);
     current.act('approve');
     assert.equal(current.output.at(-1).key, 'smoke.approve');
   });
@@ -670,7 +678,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     ready.next('windows.ready', { tool: 'git', publisherVerified: true });
     ready.act('approve'); ready.consumed(); ready.grant();
     ready.view('windows');
-    assert.match(ready.render(), /Your device needs approval/);
+    assert.match(ready.render(), /Windows is asking for permission/);
     const context = { checkpointClass: 'partial', planDigest: digest(47) };
     const recovery = drive({ ...boot, readiness: { ...boot.readiness, technicalReview: digest(47) } });
     recovery.next('retry.proof', { ...context, planDigest: digest(48) });
@@ -749,7 +757,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     assert.equal(fields.disabled, false);
     fromHost(wire('lease-ready', { nextSeq: 2 }));
     fromHost(prompt('folder.select', { selectionId: null, label: null }, { seq: 2, request: id(22) }));
-    assert.match(html, /Use my Box folder/);
+    assert.match(html, />Box</);
     listeners.click({ target: { closest: () => ({ type: 'button', dataset: { action: 'pick-folder-box' } }) } });
     assert.deepEqual(outbound.at(-1), { type: 'folder-select', request: id(22), revision: 1, service: 'box' });
   });

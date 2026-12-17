@@ -48,6 +48,8 @@
       /^(?:resume-review|resumed|network|paused|native-recovery|help\.send)$/.test(key) ? (progress?.phase ?? 0) : prepared ? 1 : 0);
   }
 
+  const finishComplete = state => (global.SetupForms ?? require('./setup-forms.js')).finishComplete(state);
+
   // This is a count of checked milestones, never a clock or a percent of time.
   function journey(flow, progress, key, state, mode = 'joined') {
     const completed = new Set(progress?.completed ?? []);
@@ -70,12 +72,12 @@
     // These are display ticks; final completion still needs the checked answer receipt.
     if (mode === 'joined' && checked[0] && !state?.fault && currentPhase === 2) checked[1] = true;
     if (mode === 'joined' && state?.proof?.type === 'installation-finish' &&
-        (state.proof.connection === 'loading' || state.proof.google === 'pending'))
+        (state.proof.connection === 'loading' || state.msRequested || state.msBusy ||
+          (state.proof.google === 'pending' && state.msOperation!==state.proof.operation)))
       checked[1] = false;
     const final = mode === 'preview' ? !!flow.screens[key]?.requiresAllCompleted &&
       !!flow.screens[key]?.recordProgress && stepsFor(flow).every(step => completed.has(step.id)) :
-      !state?.fault && state?.proof?.kind === 'finish' &&
-      !!state.verifiedAnswer && state.verifiedAnswer === state.proof.answerReceipt;
+      finishComplete(state);
     // An accepted Ready receipt supersedes missing or deferred earlier display
     // ticks, including on a cold resume. It never bypasses answer approval.
     if (mode === 'joined' && key === 'finish' && final) checked[0] = checked[1] = true;
@@ -170,7 +172,7 @@
       const operation = '0'.repeat(32), receipt = '1'.repeat(32);
       const fixture = { ...forms.initial(), view: 'finish', boot: {}, verifiedAnswer: receipt,
         operations: [{ operation, view: 'finish', provider: 'brain', mode: 'browser' }],
-        proof: { kind: 'finish', type: 'installation-finish', operation, hostname: 'brain.example.invalid',
+        proof: { kind: 'finish', type: 'installation-finish', operation, hostname: 'cedar-family.example.com',
           files: 'indexed', fileCount: null, connection: 'verified', google: 'verified', answerReceipt: receipt } };
       return forms.render(fixture, flow.solo).replace(/data-action="([^"]+)"/g,
         'data-action="$1" data-preview="finish"');
@@ -187,9 +189,9 @@
   }
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
-    'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
+    'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'source-receipts', 'answer-preview', 'finish-ready',
     'finish-local-claude-opened', 'finish-live-status', 'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'daily-repair-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
-    'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress', 'setup-update-progress']);
+    'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress', 'setup-update-progress', 'microsoft-result', 'daily-folder-result']);
 
   function flowValid(flow, catalogue) {
     return flow?.schema === 1 && flow.screens && flow.solo?.paused && Array.isArray(flow.engineEmits) &&
@@ -311,7 +313,9 @@
         return;
       }
       const key = forms.viewKey(state);
-      const changed = key !== display;
+      const changed = key !== display || previous.collection?.step !== state.collection?.step ||
+        previous.ownerPage !== state.ownerPage || previous.dailyFolder !== state.dailyFolder || previous.dailyRequest !== state.dailyRequest || (!state.pending && previous.msBusy!==state.msBusy) ||
+        previous.backgroundOperation !== state.backgroundOperation;
       const taskChanged = key === 'prepare' && progress?.step !== displayedTask;
       // Keep transient paste boxes in place while late Finish receipts arrive.
       const bankUnchanged = key === 'finish' && previous.bank && previous.bank === state.bank &&
@@ -319,11 +323,12 @@
       const replace = !bankUnchanged && (changed || taskChanged || previous.browserStep !== state.browserStep || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
         ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone || previous.creationTiming !== state.creationTiming) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
-        previous.finishLive !== state.finishLive || previous.proof !== state.proof || previous.operation?.request !== state.operation?.request ||
+        (previous.finishLive !== state.finishLive && !state.ownerPage && !state.bank) ||
+        (previous.proof !== state.proof && !(state.ownerPage && key==="finish" && previous.proof?.operation===state.proof?.operation)) || previous.operation?.request !== state.operation?.request ||
         previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
-        (!state.pending && previous.sourceStates !== state.sourceStates &&
+        (!state.pending && (previous.sourceStates !== state.sourceStates || previous.loads !== state.loads) &&
           ['source-status', 'background', 'await-answer', 'finish'].includes(key)) ||
-        (state.pending?.key === 'folder.select' && previous.selectedFolder !== state.selectedFolder) ||
+        ((state.pending?.key === 'folder.select' || key==='choices') && previous.selectedFolder !== state.selectedFolder) ||
         // 18s: the optional Claude connector and QuickBooks steps are sub-pages of the finish.
         previous.bank !== state.bank || previous.remote !== state.remote || previous.remoteDone !== state.remoteDone || previous.quickbooks !== state.quickbooks || previous.finishUse !== state.finishUse || previous.finishLocalOpened !== state.finishLocalOpened || previous.finishOnboarding !== state.finishOnboarding);
       const subpage = value => value.bank ? 'bank-' + value.bank.stage : value.remote ? 'remote' : value.quickbooks ? 'quickbooks-' + (value.quickbooks.edition ?? '') : '';
@@ -337,7 +342,7 @@
       if (userAction && previous.finishUse !== state.finishUse && state.finishUse) focus('finish-use-title');
       if (userAction && previous.finishOnboarding !== state.finishOnboarding && state.finishOnboarding) focus('finish-onboarding-title');
       display = key;
-      const keyVisible = key === 'model.choice' && !state.help?.open && !state.sent && !state.fault;
+      const keyVisible = key === 'model.choice' && state.ownerPage!=='answer-choice' && !state.help?.open && !state.sent && !state.fault;
       const keyScope = keyVisible ? state.pending.request : null;
       if (keyScope !== keyScreen) {
         if (lookup('anthropicKeyText')) lookup('anthropicKeyText').value = '';
@@ -479,6 +484,7 @@
             data.completed.some(id => !flow.steps.some(step => step.id === id)))
           return dispatch({ type: 'host-lost' });
         savedCompleted = data.completed.slice();
+        state = {...state,canResume:savedCompleted.length>0};
         progress = null; // The host has cleared the prior engine; its new event sequence starts at one.
         reconnectProgress = false;
         showProgress();
@@ -566,17 +572,22 @@
         if (name === 'bank-keys-save') {
           if (state.bank.stage !== 'entry') { clientId=secret=null; return; }
           const registered = lookup('bankRegistered')?.checked === true;
-          const error = forms.bankInputError(clientId,secret,registered);
+          const error = forms.bankInputError(clientId,secret,registered) ||
+            (state.bank.environment === 'production' && !lookup('bankReal')?.checked ? 'Confirm that you want to connect your real bank.' : null);
           if (error) {
             clientId=secret=null; setText('bank-error',error); lookup('bank-error').hidden=false; return;
           }
-          const values = new Map([['bankEnvironment',lookup('bankEnvironment')?.value ?? state.bank.environment],['bankRegistered',registered]]);
+          const values = new Map([['bankRegistered',registered]]);
           const message = forms.actionMessage(state,name,values);
           const transient = {clientId,secret}; clientId=secret=null;
           dispatch(message,true,transient); return;
         }
         clientId=secret=null;
-        if (name === 'bank-keys-later') { dispatch(forms.actionMessage(state,name,new Map()),true); return; }
+        if (name === 'bank-keys-later') {
+          const answers = new Map([['bankRegistered',lookup('bankRegistered')?.checked === true],
+            ['bankReal',lookup('bankReal')?.checked === true]]);
+          dispatch(forms.actionMessage(state,name,answers),true); return;
+        }
       }
       if (['model-open','browser-return','browser-copy'].includes(name)) { dispatch(forms.actionMessage(state,name,new Data(),null),true); return; }
       if (state.pending?.key === 'model.choice') {
@@ -586,7 +597,7 @@
         if (state.sent || state.help?.open || state.fault) { secret = null; return; }
         if (name === 'submit' && !forms.validAnthropicMemoryKey(secret)) {
           secret = null;
-          setText('form-error', 'Paste the complete API key starting with sk-ant-. It stays hidden.');
+          setText('form-error', 'Paste the complete key you copied from Anthropic. It stays hidden.');
           lookup('form-error').hidden = false;
           return;
         }
@@ -598,7 +609,7 @@
         return;
       }
       const values = form ? new Data(form) : new Data();
-      dispatch(forms.actionMessage(state, name, values, name.startsWith('pick-folder') || name === 'send-help' || name.startsWith('prework-') ? newId() : null), true);
+      dispatch(forms.actionMessage(state, name, values, name.startsWith('pick-folder') || name === 'daily-pick' || name === 'ms-open' || name === 'send-help' || name.startsWith('prework-') ? newId() : null), true);
     }
 
     doc.addEventListener('submit', event => {

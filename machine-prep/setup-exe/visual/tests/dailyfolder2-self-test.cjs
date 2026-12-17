@@ -17,15 +17,18 @@ function state(daily){return forms.reduce(forms.reduce(forms.initial(),boot),{..
 test('Finish renders the product-verified next run',()=>{
   const s=state({state:'on',nextRun:'2030-01-02T09:00:00.000Z'});
   assert.equal(s.view,'finish','real reducer accepted the product Finish');
-  assert.match(forms.render(s,flow),/Daily refresh on - next run/);
+  assert.match(forms.render(s,flow),/Daily refresh scheduled[\s\S]*Next update/);
   assert.doesNotMatch(forms.render(s,flow),/data-action="finish-fix-daily"/);
 });
 for(const daily of [undefined,{state:'attention',nextRun:null},{state:'paused',nextRun:null}])test('unverified daily state has an honest line and a working fix action '+(daily?.state||'missing'),()=>{
   const s=state(daily);assert.equal(s.view,'finish','real Finish decision reached');
-  const page=forms.render(s,flow);assert.doesNotMatch(page,/Daily refresh on - next run/);
-  assert.match(page,/data-action="finish-fix-daily"/);
-  assert.deepEqual(forms.actionMessage(s,'finish-fix-daily'),{type:'finish-reconnect',operation,provider:'daily'});
-  const opening=forms.reduce(s,forms.actionMessage(s,'finish-fix-daily'));
+  const page=forms.render(s,flow);assert.doesNotMatch(page,/Daily refresh scheduled[\s\S]*Next update/);
+  assert.match(page,/data-action="daily-review"/);
+  assert.equal(forms.actionMessage(s,'finish-fix-daily'),null);
+  const review=forms.reduce(s,forms.actionMessage(s,'daily-review'));
+  assert.match(forms.render(review,flow),/data-action="finish-fix-daily"/);
+  assert.deepEqual(forms.actionMessage(review,'finish-fix-daily'),{type:'finish-reconnect',operation,provider:'daily'});
+  const opening=forms.reduce(review,forms.actionMessage(review,'finish-fix-daily'));
   assert.equal(opening.reconnect,'daily');
 });
 test('on without a next time cannot produce a success line',()=>{
@@ -52,7 +55,8 @@ test('the real choices disclosure fits the authenticated boot catalogue',()=>{
 });
 
 test('daily repair preserves the Finish capability when the helper fails',()=>{
-  const s=state({state:'attention',nextRun:null});
+  const prior=state({state:'attention',nextRun:null});
+  const s=forms.reduce(prior,forms.actionMessage(prior,'daily-review'));
   const click=forms.actionMessage(s,'finish-fix-daily');
   assert.equal(forms.reduce(s,{...click,operation:'4'.repeat(32)}),s,'stale Finish cannot repair');
   const starting=forms.reduce(forms.reduce(s,click),{...click,type:'finish-reconnect-started'});
@@ -60,7 +64,7 @@ test('daily repair preserves the Finish capability when the helper fails',()=>{
   assert.equal(starting.finishedConnection.provider,'daily');
   const restored=forms.reduce(starting,{...click,type:'finish-reconnect-unavailable'});
   assert.equal(restored.proof.operation,operation);assert.equal(restored.view,'finish');
-  assert.match(forms.render(restored,flow),/Fix daily refresh/);
+  assert.match(forms.render(restored,flow),/Review daily refresh/);
 });
 
 test('the new offline tests and native proof are required in the staged Windows gate',()=>{
