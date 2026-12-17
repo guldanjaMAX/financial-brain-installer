@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "reviewed_inventory_sha256": "f35e6a545439c49cf630218c0859b42cbc0d47b7fa97d4011e685030fc4d174a",
+  "files": [
+    {
+      "path": "worker/src/lib/gmail-shared/extract.mjs",
+      "source": "ingest/extract.mjs",
+      "source_sha256": "431cba68e8df9b98c2d9df3d1f2923325c4b8003bf534d187386ab621d3d1220",
+      "output_sha256": "eae252f1e71a21110950ef87270dbdb11809ee4e3cf41344776f3aa382b9774c"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/quality.mjs",
+      "source": "ingest/quality.mjs",
+      "source_sha256": "51cca3a1254869bf0b6a6ab763e90fcd3a73c386eddf1aab05c3437194d102ee",
+      "output_sha256": "5a72fc663ce60ab7fa4c7ef5fbee1b313141582886ff61d16f0c6fbc8fc73d86"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/office-readers.mjs",
+      "source": "ingest/office-readers.mjs",
+      "source_sha256": "4bbccfc392bc689337038c87e27a82ac96f4565cb588f0395d6f61a467443cef",
+      "output_sha256": "a920b185d5fad3641346c43b7c492d4a7089a6fff1e902c5e250fe7d00ad175e"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/pdf-result.mjs",
+      "source": "ingest/pdf-result.mjs",
+      "source_sha256": "3da660b2c522338a3a59a7dbf3e4cd2ddada67af6b91bf5e6be99bb99d95e68a",
+      "output_sha256": "96a6a0345f02aec00c7191de992d1b791bf6ca624d6f054ecf1d89953589ceaa"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/archive.mjs",
+      "source": "ingest/archive.mjs",
+      "source_sha256": "e26631acc5548c5c8aec6c62da50b87ddf8739bfabb143c461947c2447396b01",
+      "output_sha256": "c76b80cdb7700aa6e691ecb7cbe24c4ea59841489a0d4039759951e0fcc99196"
+    },
+    {
+      "path": "worker/src/lib/gmail-shared/envelope-batching.mjs",
+      "source": "ingest/envelope-batching.mjs",
+      "source_sha256": "9e67dd680d137026ce0545ce4b529f44551a965fb41ab24acbc44a86e5f8bcf6",
+      "output_sha256": "c9031bb129e210b591dbf69efd878de46807fd0e3651172ad76a6e6a9349aa00"
+    },
+    {
+      "path": "worker/src/vendor/gmail-fflate.mjs",
+      "source": "node_modules/fflate/esm/browser.js",
+      "source_sha256": "b7ca4450b19559a1d50eb381adcee94b82449674be4cd17789d9beba7e6122a1",
+      "output_sha256": "567e0c32d9affb5cea97c7961af50ac938ef5490e9410131b93cfb7564008e3c"
+    },
+    {
+      "path": "worker/src/vendor/gmail-xlsx.mjs",
+      "source": "node_modules/@e965/xlsx/xlsx.mjs",
+      "source_sha256": "1a0fb062ee9781b13f6687371b202aaefc53b6ce55b530c027e01f9c087b77db",
+      "output_sha256": "addc508f4fd530f812780d7645e38e3d654d74b0fe0ed56ee5412080a665ec7e"
+    },
+    {
+      "path": "worker/src/vendor/gmail-unpdf.mjs",
+      "source": "node_modules/unpdf/dist/index.mjs",
+      "source_sha256": "185ecf74bca64c58ca9c1b59ef6ea28e59d4f67ce638819ab42ce26617dcb053",
+      "output_sha256": "4f99c17fde579c4ee75388bcd723d2be8c71c13e6480f7ca7405b52ed139f330"
+    },
+    {
+      "path": "worker/src/vendor/gmail-pdfjs.mjs",
+      "source": "node_modules/unpdf/dist/pdfjs.mjs",
+      "source_sha256": "6c826bd6198f20a1ac5c7bf99649cee30a0cc5d0a0730f15f238d5523dcd30b8",
+      "output_sha256": "2dbbece6b83f6e231f33ed8bc464cd32e1921458b074cd1cb9b59ce3ae4ce3e2"
+    },
+    {
+      "path": "worker/src/vendor/gmail-fflate.LICENSE.txt",
+      "source": "node_modules/fflate/LICENSE",
+      "source_sha256": "0a1df3a083d0c010560aa342e87959c8c1070e6fd54545741f083f22d0c8b551",
+      "output_sha256": "0a1df3a083d0c010560aa342e87959c8c1070e6fd54545741f083f22d0c8b551"
+    },
+    {
+      "path": "worker/src/vendor/gmail-xlsx.LICENSE.txt",
+      "source": "node_modules/@e965/xlsx/LICENSE",
+      "source_sha256": "4d2a38ac35cda06a555c84074a819d413339cd3691b822cae50f8f322fe01f64",
+      "output_sha256": "4d2a38ac35cda06a555c84074a819d413339cd3691b822cae50f8f322fe01f64"
+    },
+    {
+      "path": "worker/src/vendor/gmail-unpdf.LICENSE.txt",
+      "source": "node_modules/unpdf/LICENSE",
+      "source_sha256": "4a57080b8ecdb3a53ec678828121849ce5df877a99b1ad8d50e165d8a2aded1b",
+      "output_sha256": "4a57080b8ecdb3a53ec678828121849ce5df877a99b1ad8d50e165d8a2aded1b"
+    }
+  ]
+}

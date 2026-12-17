@@ -21,14 +21,14 @@ export const MAX_DOC_CHARS = 400_000;
  * unit, but bytes are the request constraint, so multibyte text receives a
  * proportionally smaller character ceiling.
  */
-export function splitOversized(envelope, maxChars = MAX_DOC_CHARS) {
+export function splitOversized(envelope, maxChars = MAX_DOC_CHARS, {minimumChars=20_000} = {}) {
   // Establish the family before a part suffix changes storage identity. Every
   // split, retry and later chunk can then carry the original durable root.
   const rootedEnvelope = normalizeIngestEnvelopeProvenance(envelope);
   const text = rootedEnvelope.content || "";
-  const bytes = Buffer.byteLength(text, "utf8");
+  const bytes = new TextEncoder().encode(text).byteLength;
   const ratio = text.length ? bytes / text.length : 1;
-  const effective = ratio > 1.05 ? Math.max(20_000, Math.floor(maxChars / ratio)) : maxChars;
+  const effective = ratio > 1.05 ? Math.max(minimumChars, Math.floor(maxChars / ratio)) : maxChars;
   // effective already accounts for bytes. Multiplying the ratio back can
   // round below bytes at the exact ceiling and invent a #part1of1 family.
   if (text.length <= effective) return [rootedEnvelope];
@@ -43,6 +43,14 @@ export function splitOversized(envelope, maxChars = MAX_DOC_CHARS) {
     content,
     metadata: {
       ...(rootedEnvelope.metadata || {}),
+      ...(Array.isArray(rootedEnvelope.metadata?.attachment?.locations) ? {
+        attachment: { ...rootedEnvelope.metadata.attachment,
+          locations: rootedEnvelope.metadata.attachment.locations
+            .filter(location => location.start < (i + 1) * effective && location.end > i * effective)
+            .map(location => ({ ...location, start: Math.max(0, location.start - i * effective),
+              end: Math.min(content.length, location.end - i * effective) })),
+        },
+      } : {}),
       part: i + 1,
       part_count: parts.length,
       part_of: rootedEnvelope.source_id,

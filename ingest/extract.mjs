@@ -493,6 +493,8 @@ export async function extract(buf, name, opts = {}) {
         ...(out.retryable === true ? { retryable: true } : {}),
         provenance: out.provenance,
         ...(out.photo_original ? { photo_original: out.photo_original } : {}),
+        ...(opts.includeAttachments && out.email ? { email: out.email } : {}),
+        ...(opts.attachmentLocations && Array.isArray(out.locations) ? { locations: out.locations } : {}),
         ...(Array.isArray(out.ocr_page_request_ids)
           ? { ocr_page_request_ids: [...out.ocr_page_request_ids] }
           : {}),

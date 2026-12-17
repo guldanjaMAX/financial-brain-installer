@@ -23,11 +23,11 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { strFromU8 } from "fflate";
-import * as XLSX from "@e965/xlsx";
 import PostalMime from "postal-mime";
 import { extractZipEntries, validateZipArchive } from "./archive.mjs";
 import { photoMime, folderPhotoExtensions } from "../worker/src/lib/folder-photo-format.js";
+import { readWord, ooxmlToText, sheetsToText } from "./office-readers.mjs";
+export { readReportSheet } from "./office-readers.mjs";
 import { leadingReportCompany, register, renderTableResult } from "./extract.mjs";
 import { splitMbox } from "./mbox.mjs";
 import { isPptxSemanticEntry, renderPptxEntries } from "./pptx.mjs";
@@ -38,7 +38,8 @@ import { stripMarkup, textQuality } from "./quality.mjs";
  * Set an order of magnitude under the observed text-PDF floor so a genuinely
  * sparse document (a signature page, a cover sheet) is not misjudged.
  */
-export const MIN_CHARS_PER_PAGE = 100;
+import { MIN_CHARS_PER_PAGE, pdfOriginalObservation, pdfFailure, pdfResult, labelPdfPages, nativePdfReading } from "./pdf-result.mjs";
+export { MIN_CHARS_PER_PAGE } from "./pdf-result.mjs";
 export const PDF_PROCESS_TIMEOUT_MS = 120_000;
 export const PDF_PROCESS_MAX_OUTPUT_BYTES = 96 * 1024 * 1024;
 
@@ -53,52 +54,6 @@ const PDF_HANDSHAKE_MAX_BYTES = 4_096;
  * and callers must be able to discard extracted text without discarding those
  * facts. `page_count` is present only when the PDF parser itself returned it.
  */
-function pdfOriginalObservation(state, {
-  totalPages,
-  reasonCode = null,
-  textReliable = null,
-  extractionComplete = null,
-} = {}) {
-  return {
-    state,
-    format: "pdf",
-    ...(Number.isInteger(totalPages) && totalPages >= 1 && totalPages <= 10_000
-      ? { page_count: totalPages, page_count_authoritative: true }
-      : {}),
-    ...(typeof textReliable === "boolean" ? { text_reliable: textReliable } : {}),
-    ...(typeof extractionComplete === "boolean" ? { extraction_complete: extractionComplete } : {}),
-    ...(reasonCode ? { reason_code: reasonCode } : {}),
-  };
-}
-
-function pdfFailure(name = "unreadable") {
-  const safeName = typeof name === "string" && name ? name.slice(0, 80) : "unreadable";
-  if (/Password/i.test(safeName)) {
-    return {
-      text: null,
-      error: "the PDF is password protected",
-      observation: pdfOriginalObservation("password_protected", {
-        reasonCode: "password_protected",
-        extractionComplete: false,
-      }),
-    };
-  }
-  return {
-    text: null,
-    error: `the PDF could not be opened (${safeName})`,
-    observation: pdfOriginalObservation("extraction_failed", {
-      reasonCode: "extraction_failed",
-      extractionComplete: false,
-    }),
-  };
-}
-
-function pdfResult(text, totalPages) {
-  const body = text.trim();
-  const perPage = totalPages ? body.length / totalPages : 0;
-  return { body, totalPages, perPage };
-}
-
 function pdfSystemFailure(reason) {
   const error = new Error(`PDF parser is unavailable (${reason})`);
   error.name = "ExtractorSystemError";
@@ -135,12 +90,14 @@ export async function pdfPassIsolated(buf, {
   // normally pay nothing for a feature they do not use.
   withPageImages = 0,
   withPageText = false,
+  pageLabels = false,
 } = {}) {
   const bytes = Buffer.from(buf);
   const scriptPath = childPath instanceof URL ? fileURLToPath(childPath) : childPath;
   const args = [scriptPath];
   if (withPageImages) args.push(`--images=${withPageImages}`);
   if (withPageText) args.push('--page-text');
+  if (pageLabels) args.push('--page-labels');
 
   return await new Promise((resolve, reject) => {
     let child;
@@ -241,11 +198,15 @@ export async function pdfPassIsolated(buf, {
       if (code !== 0 || message?.ok === false) {
         finish(pdfFailure(message?.error_name || "parser process failed"));
       } else if (message?.ok === true) {
-        if (typeof message.text !== "string" || !Number.isInteger(message.totalPages) || message.totalPages < 0) {
+        if (typeof message.text !== "string" || !Number.isInteger(message.totalPages) || message.totalPages < 0 ||
+            (pageLabels && (!Array.isArray(message.page_text) || message.page_text.length !== message.totalPages ||
+              message.page_text.some(text => typeof text !== "string")))) {
           failSystem("invalid result protocol");
         } else finish({
           ...pdfResult(message.text, message.totalPages),
           ...(withPageText ? { pages: message.pages } : {}),
+          ...(pageLabels && message.text.trim() && Array.isArray(message.page_text)
+            ? labelPdfPages(message.page_text) : {}),
           pageImages: Array.isArray(message.pageImages) ? message.pageImages : null,
           imageError: typeof message.imageError === "string" ? message.imageError : null,
         });
@@ -367,7 +328,7 @@ async function ocrPdf(ocr, r, scanned, ocrDocument) {
  */
 export async function extractPdf(
   buf,
-  { reread, onRereadAccepted, ocr, ocrDocument } = {},
+  { reread, onRereadAccepted, ocr, ocrDocument, pageLabels = false } = {},
   { pdfPassImpl = pdfPassIsolated } = {},
 ) {
   // Rendering is requested up front only when there is somewhere to send the
@@ -377,7 +338,8 @@ export async function extractPdf(
   const wantImages = typeof ocr === "function" ? (ocr.maxPages || 0) || 1_000_000 : 0;
   let r;
   try {
-    r = await pdfPassImpl(buf, wantImages ? { withPageImages: wantImages } : undefined);
+    r = await pdfPassImpl(buf, wantImages || pageLabels
+      ? { ...(wantImages ? { withPageImages: wantImages } : {}), ...(pageLabels ? { pageLabels: true } : {}) } : undefined);
   } catch (e) {
     if (e?.fatal === true) throw e;
     const name = e?.name || "";
@@ -461,66 +423,14 @@ export async function extractPdf(
       }),
     };
   }
-  if (r.perPage < MIN_CHARS_PER_PAGE) {
-    // Returned rather than refused. There IS text; there is just not much, and
-    // saying so beats either silently indexing it or silently dropping it.
-    return {
-      text: r.body,
-      note: `only ${Math.round(r.perPage)} characters per page, so this PDF is probably a scan and most of its content is not searchable`,
-      incomplete: true,
-      observation: pdfOriginalObservation("native_readable", {
-        totalPages: r.totalPages,
-        reasonCode: "provenance_unassessed",
-        textReliable: false,
-        extractionComplete: false,
-      }),
-    };
-  }
-  return {
-    text: r.body,
-    observation: pdfOriginalObservation("native_readable", {
-      totalPages: r.totalPages,
-      reasonCode: "provenance_unassessed",
-      textReliable: true,
-      extractionComplete: true,
-    }),
-  };
+  return nativePdfReading(r, { pageLabels });
 }
 
 register(".pdf", extractPdf, "pdf", { binary: true });
 
 /* -------------------------------------------------------- ooxml (zip based) */
 
-function unzipText(buf, pick) {
-  const { entries } = extractZipEntries(buf, {
-    label: "Office archive",
-    select: (name) => pick(name),
-  });
-  const out = [];
-  for (const name of [...entries.keys()].sort()) out.push(strFromU8(entries.get(name)));
-  return out;
-}
-
-/** OOXML is XML; the text lives in runs. Paragraph ends become newlines. */
-function ooxmlToText(xml) {
-  return stripMarkup(
-    String(xml)
-      .replace(/<\/w:p>/g, "\n")
-      .replace(/<\/a:p>/g, "\n")
-      .replace(/<w:tab\/>/g, "\t")
-      .replace(/<w:br\/>/g, "\n")
-  );
-}
-
-register(".docx", (buf) => {
-  // Headers, footers, footnotes and endnotes are included deliberately: a
-  // contract's effective date and its parties are very often in a header.
-  const parts = unzipText(buf, (n) =>
-    /^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(n)
-  );
-  if (!parts.length) return { text: null, error: "no document body found inside the .docx" };
-  return { text: parts.map(ooxmlToText).join("\n\n").replace(/\n{3,}/g, "\n\n").trim() };
-}, "word", { binary: true });
+register(".docx", readWord, "word", { binary: true });
 
 register(".pptx", (buf) => {
   const { entries } = extractZipEntries(buf, {
@@ -541,68 +451,10 @@ register(".pptx", (buf) => {
  * the CSV path uses, so "what was the checking balance in March" can actually
  * match a row.
  */
-function printedWorkbookCompany(sheet) {
-  const range = XLSX.utils.decode_range(sheet["!ref"]);
-  const headerRange = { s: range.s, e: { ...range.e, r: Math.min(range.e.r, range.s.r + 63) } };
-  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: true, range: headerRange });
-  const header = leadingReportCompany(rows);
-  if (!header) return null;
-  const cell = sheet[XLSX.utils.encode_cell({ r: range.s.r + header.row, c: range.s.c + header.column })];
-  return cell?.t === "s" && cell.f === undefined && cell.F === undefined ? header.name : null;
-}
-
-function readSpreadsheet(buf, { zipped = false, cellFormula = false, cellStyles = false } = {}) {
-  // The spreadsheet reader owns workbook semantics, but its ZIP expansion is
-  // not a safety boundary. Stream and account for the complete OOXML package
-  // first so a workbook cannot allocate beyond the common archive limits.
-  if (zipped) validateZipArchive(buf, { label: "Spreadsheet archive" });
-  return XLSX.read(buf, { type: 'buffer', cellDates: true, cellFormula, cellStyles, cellHTML: false });
-}
-
-export function readReportSheet(buf) {
-  const wb = readSpreadsheet(buf, { zipped: true, cellFormula: true, cellStyles: true });
-  const [sheet] = wb.SheetNames;
-  const ws = wb.Sheets[sheet];
-  if (wb.SheetNames.length !== 1 || !ws?.['!ref'] || wb.Workbook?.Sheets?.[0]?.Hidden || ws['!merges']?.length ||
-      ws['!rows']?.some(row => row?.hidden) || ws['!cols']?.some(column => column?.hidden) ||
-      Object.values(ws).some(cell => cell && (cell.f !== undefined || cell.F !== undefined || cell.t === 'e'))) {
-    throw new Error('the workbook must contain one visible sheet with verified values');
-  }
-  const { s, e } = XLSX.utils.decode_range(ws['!ref']);
-  if (s.r !== 0 || s.c !== 0 || e.r >= 5000 || e.c > 2) throw new Error('unsupported report sheet range');
-  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: true });
-  return { sheet, rows };
-}
-
-function sheetsToText(buf, name, { zipped = false, readReportCompany = false } = {}) {
-  const wb = readSpreadsheet(buf, { zipped, cellFormula: readReportCompany });
-  const out = [];
-  const companies = new Set();
-  let truncated = 0;
-  for (const sheetName of wb.SheetNames) {
-    const ws = wb.Sheets[sheetName];
-    if (!ws) continue;
-    const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: "", blankrows: false });
-    if (!rows.length) continue;
-    if (readReportCompany) companies.add(printedWorkbookCompany(ws));
-    const rendered = renderTableResult(rows, {
-      label: `Sheet: ${sheetName}${name ? ` (${name})` : ""}`,
-    });
-    if (rendered.text) out.push(rendered.text);
-    truncated += rendered.omittedRows;
-  }
-  if (!out.length) return { text: null, error: "the workbook has no readable rows" };
-  return {
-    text: out.join("\n\n"),
-    note: truncated ? `${truncated} row(s) beyond the per-sheet limit were not indexed` : undefined,
-    ...(truncated ? { incomplete: true } : {}),
-    ...(companies.size === 1 && !companies.has(null) ? { reportCompany: companies.values().next().value } : {}),
-  };
-}
 
 for (const ext of [".xlsx", ".xlsm"]) {
-  register(ext, (buf, { name, readReportCompany } = {}) =>
-    sheetsToText(buf, name, { zipped: true, readReportCompany }), "spreadsheet", { binary: true });
+  register(ext, (buf, { name, readReportCompany, attachmentLocations = false, preserveNumericValues = false } = {}) =>
+    sheetsToText(buf, name, { zipped: true, readReportCompany, attachmentLocations, preserveNumericValues }), "spreadsheet", { binary: true });
 }
 register(".xls", (buf, { name } = {}) => sheetsToText(buf, name), "spreadsheet", { binary: true });
 
@@ -678,9 +530,25 @@ async function emailPdfAttachments(parts) {
  * second mail parser next to this one is how two parts of the product start
  * disagreeing about what a message says.
  */
-export async function parseEmailMessage(buf, { checkAttachments = false } = {}) {
-  const mail = await new PostalMime({ maxHeadersSize: 256 * 1024 }).parse(buf);
-  if (checkAttachments && mail.attachments?.some(part =>
+export async function parseEmailMessage(buf, { checkAttachments = false, includeAttachments = false } = {}) {
+  // PostalMime 4.2.1 exposes the parsed node tree to collectAttachment. Keep
+  // its decoding, but bind each attachment to its actual tree position rather
+  // than its filename or its position in the filtered attachment list. The
+  // pinned dependency and nested/duplicate-name fixtures guard this boundary.
+  class AttachmentMime extends PostalMime {
+    collectAttachment(node, ...args) {
+      super.collectAttachment(node, ...args);
+      const indices = [];
+      for (let child = node; child.parentNode; child = child.parentNode) {
+        indices.unshift(child.parentNode.childNodes.indexOf(child) + 1);
+      }
+      this.attachments.at(-1).mimePartPath = [1, ...indices].join('.');
+    }
+  }
+  const Parser = includeAttachments ? AttachmentMime : PostalMime;
+  const mail = await new Parser({ maxHeadersSize: 256 * 1024,
+    ...(includeAttachments ? { forceRfc822Attachments: true } : {}) }).parse(buf);
+  if (checkAttachments && !includeAttachments && mail.attachments?.some(part =>
     part.rfc822DepthExceeded || (part.filename && part.content?.byteLength === 0))) {
     return { text: null, error: "the message had an unreadable attachment", code: "email_attachment_unreadable" };
   }
@@ -702,7 +570,7 @@ export async function parseEmailMessage(buf, { checkAttachments = false } = {}) 
   // Only Gmail opts in through checkAttachments. Other email/archive readers
   // keep their existing behavior. Parts share their parent message's citation
   // and privacy gate; ordinal plus byte hash identifies the exact PDF evidence.
-  const pdfs = checkAttachments ? await emailPdfAttachments(mail.attachments || []) : null;
+  const pdfs = checkAttachments && !includeAttachments ? await emailPdfAttachments(mail.attachments || []) : null;
   const unreadAttachments = (mail.attachments?.length || 0) - (pdfs?.fullyRead || 0);
   const date = mail.date ? new Date(mail.date) : null;
   return {
@@ -717,14 +585,16 @@ export async function parseEmailMessage(buf, { checkAttachments = false } = {}) 
     from: mail.from?.name || mail.from?.address || null,
     messageId: mail.messageId || null,
     occurredAt: date && Number.isFinite(date.getTime()) ? date.toISOString() : null,
+    ...(includeAttachments ? { attachments: mail.attachments || [] } : {}),
   };
 }
 
-register(".eml", async (buf, { checkAttachments = false } = {}) => {
+register(".eml", async (buf, { checkAttachments = false, includeAttachments = false } = {}) => {
   try {
-    const parsed = await parseEmailMessage(buf, { checkAttachments });
+    const parsed = await parseEmailMessage(buf, { checkAttachments, includeAttachments });
     return parsed.error ? { text: null, error: parsed.error, code: parsed.code || "email_unreadable" } : {
       text: parsed.text,
+      ...(includeAttachments ? { email: parsed } : {}),
       ...(parsed.unread ? { unread: parsed.unread, incomplete: true } : {}),
       ...(parsed.attachment_extraction ? { attachment_extraction: parsed.attachment_extraction } : {}),
       ...(parsed.incomplete ? { incomplete: true, note: parsed.note } : {}),
