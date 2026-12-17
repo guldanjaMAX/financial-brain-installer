@@ -410,6 +410,38 @@ test('laptop daily rechecks a Plaid gap and clears it only after the missing deb
   assert.equal(await daily('05'),0,'a healthy item needs no additional laptop balance request');
 });
 
+test('a slow Plaid gap recheck cannot hold the completed laptop sync receipt', async t => {
+  const { f, bank, fetchImpl, saved } = await plaidGap(t);
+  f.raw("UPDATE bank_feed_items SET refresh_owner='laptop'");
+  bank.current = '100.00';
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const ctx = {
+    bankFeedNow:stamp('03'), jobs:[],
+    waitUntil(job) { this.jobs.push(job); },
+    async bankFeedFetchImpl(url) {
+      if (new URL(url).pathname === '/accounts/balance/get') {
+        entered.resolve();
+        await release.promise;
+      }
+      return fetchImpl(url);
+    },
+  };
+  const call = f.worker.fetch(new Request('https://brain.invalid/api/bank-feed/sync', {
+    method:'POST', headers:{'X-Admin-Key':f.env.ADMIN_KEY,'Content-Type':'application/json'},
+    body:JSON.stringify({daily:true,max_items:10}),
+  }), f.env, ctx);
+  await entered.promise;
+  const response = await Promise.race([call, new Promise(resolve => setImmediate(resolve))]);
+  assert.equal(saved().unresolved_gap,1);
+  release.resolve();
+  await call;
+  await Promise.all(ctx.jobs);
+  assert.equal(response?.status,200,'receipt must arrive while the balance read is blocked');
+  assert.equal((await response.json()).items[0].ok,true);
+  assert.equal(saved().state,'match');
+  assert.equal(saved().unresolved_gap,0);
+});
+
 test('a partial Plaid sync cannot spend the gap recheck before a same-day terminal retry', async t => {
   const { f, bank, cloud, saved, opening } = await plaidGap(t);
   bank.partial = true;

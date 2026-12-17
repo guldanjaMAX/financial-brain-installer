@@ -2163,13 +2163,21 @@ export async function runPlaidMaintenance(env, options = {}) {
 }
 
 async function checkPlaidBalances(env, sync, options, { gapsOnly = false } = {}) {
+  if (sync.paused) return;
+  for (const result of sync.items || []) {
+    // Don't hold the laptop's sync receipt for diagnostics. Start the independent
+    // Items together so serial provider timeouts can't consume the waitUntil window.
+    if (gapsOnly && options.waitUntil) options.waitUntil(checkItem(result));
+    else await checkItem(result);
+  }
+
   // One independent live balance read per due Item/day, after terminal sync.
   // /accounts/get remains the routine structural endpoint. This separate read
   // never writes a provider balance back into the money ledger.
-  if (!sync.paused) for (const result of sync.items || []) {
+  async function checkItem(result) {
     const { tenantId } = tenantReference(env), stamp = nowIso(options.now);
     const complete = result.ok && !result.partial && !result.has_more;
-    if (gapsOnly && !complete) continue;
+    if (gapsOnly && !complete) return;
     let reserved = false;
     try {
       const due = await env.DB.prepare(`SELECT i.access_ciphertext,i.access_iv,i.key_version,i.environment,
@@ -2177,11 +2185,11 @@ async function checkPlaidBalances(env, sync, options, { gapsOnly = false } = {})
             AND b.item_ref=i.item_ref AND b.provider='plaid' AND b.unresolved_gap=1) AS has_gap
         FROM bank_feed_items i WHERE i.tenant_id=? AND i.item_ref=? AND i.removed_at IS NULL`)
         .bind(tenantId,result.item_ref).first();
-      if (!due || (gapsOnly && !due.has_gap)) continue;
+      if (!due || (gapsOnly && !due.has_gap)) return;
       // Preserve the open gap and its one live read for a terminal retry.
-      if (due.has_gap && !complete) continue;
+      if (due.has_gap && !complete) return;
       reserved = await reserveBankBalanceCheck(env,result.item_ref,stamp);
-      if (!reserved) continue;
+      if (!reserved) return;
       let balances = [], observedAt = stamp;
       if (complete) {
         const accessToken = await decryptAccessReference(env, { ciphertext:due.access_ciphertext,iv:due.access_iv,keyVersion:due.key_version });
@@ -2195,7 +2203,7 @@ async function checkPlaidBalances(env, sync, options, { gapsOnly = false } = {})
       }
       await recordBankBalanceCheck(env, { itemRef:result.item_ref,provider:PROVIDER,now:observedAt,complete,balances });
     } catch {
-      if (gapsOnly && !reserved) continue;
+      if (gapsOnly && !reserved) return;
       try { await recordBankBalanceCheck(env, {itemRef:result.item_ref,provider:PROVIDER,now:stamp,complete:false}); } catch {}
     }
   }

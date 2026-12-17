@@ -1245,10 +1245,10 @@ export function classifyItemError(code) {
  * Returns a progress report rather than a checkmark, because the operator has
  * to be able to tell the client where the load has got to.
  */
-export async function runFeedSlice(env, { maxItems = 3, maxPages = MAX_PAGES_PER_SLICE, fetchImpl = fetch, now = null, daily = false, actor = null } = {}) {
+export async function runFeedSlice(env, { maxItems = 3, maxPages = MAX_PAGES_PER_SLICE, fetchImpl = fetch, now = null, daily = false, actor = null, waitUntil } = {}) {
   if (bankFeedConfig(env).provider === "plaid") {
     const { runPlaidFeedSlice } = await import("./plaid-bank-feed.js");
-    return runPlaidFeedSlice(env, { maxItems, fetchImpl, now, daily, actor });
+    return runPlaidFeedSlice(env, { maxItems, fetchImpl, now, daily, actor, waitUntil });
   }
   if (bankFeedConfig(env).provider === "simplefin") {
     const { runSimpleFinMaintenance } = await import("./simplefin-bank-feed.js");
@@ -2956,6 +2956,7 @@ export async function handleBankFeed(env, request, url, path, ctx) {
       return jsonResponse(await runFeedSlice(env, {
         daily: body.daily === true,
         actor: body.daily === true && env.BANK_FEED_PROVIDER === "plaid" ? "laptop" : null,
+        waitUntil: ctx?.waitUntil?.bind(ctx),
         fetchImpl: ctx?.bankFeedFetchImpl || fetch,
         now: ctx?.bankFeedNow || null,
         maxItems: Math.min(Number(body.max_items) || 3, 10),
