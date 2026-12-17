@@ -37,8 +37,8 @@ $script:Payload = @(
 $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
-    'brain-installer-0.4.48.tgz' = '345e88104543d9baa1694507e7b8bc3defbca61f8f9ca014db88345951a97d23'
-    'brain-installer-0.4.48-runtime-identity.json' = '0b1405227e24725e60c62cf8a56e9e8e8d420b70326e31cc67e5e77245ebb7e8'
+    'brain-installer-0.4.48.tgz' = '709b306542a5f2156221fc179d297e2f16c57ddf2536701497e3ac18ff04a6cf'
+    'brain-installer-0.4.48-runtime-identity.json' = '054bb3c6764be4be2032cb0ddb13b1a90cd3a6df293e8ffa26088c4d838c2cd0'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
@@ -379,12 +379,12 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
         $seen += $name
     }
     $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.48-runtime-identity.json') -Raw | ConvertFrom-Json
-    $archiveBytes=if ($legacy) { 8577048 } else { 10041247 }
-    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { '4981c66f2ab3a58a10dbdcda721e98afc35ae21c' }
-    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '3a9d0511c69ed04f18fc5edef765967b63262cd93c8bbfd891b71495372f2147' }
+    $archiveBytes=if ($legacy) { 8577048 } else { 10049456 }
+    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { '80c55c1230b2f7b44e4376b28bbc225c1dc83716' }
+    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '8ed6d8428b465908fbb97ceda879e16fd14b4c7efa85b6ee2ba1397f2047b53e' }
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
         $identity.package_version -cne '0.4.48' -or $identity.package_filename -cne 'brain-installer-0.4.48.tgz' -or
-        $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1547 -or
+        $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1548 -or
         $identity.package_sha256 -cne $pins['brain-installer-0.4.48.tgz'] -or
         $identity.source_sha -cne $sourceTag -or
         $identity.identity_scheme -cne 'brain.runtime-payload.sha256.v1' -or
@@ -393,7 +393,7 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
 }
 function Test-PackageArchive([string]$Tar, [string]$Archive) {
     $members = @(& $Tar -tf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1547) { throw 'ARCHIVE_COUNT' }
+    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1548) { throw 'ARCHIVE_COUNT' }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
     foreach ($member in $members) {
         if ($member -cnotmatch '^package/.+' -or $member -match '\\|:|[\x00-\x1f]|[. ](/|$)' -or
@@ -402,7 +402,7 @@ function Test-PackageArchive([string]$Tar, [string]$Archive) {
             -not $seen.Add($member)) { throw 'ARCHIVE_PATH' }
     }
     $details = @(& $Tar -tvf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1547) { throw 'ARCHIVE_DETAILS' }
+    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1548) { throw 'ARCHIVE_DETAILS' }
     if (@($details | Where-Object { $_ -notmatch '^-' }).Count -ne 0) { throw 'ARCHIVE_FILE_TYPE' }
 }
 

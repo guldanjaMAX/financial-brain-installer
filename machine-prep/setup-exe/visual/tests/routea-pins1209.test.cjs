@@ -14,11 +14,11 @@ test('the visual flow identifies Setup 0.4.48.12 and runtime package 0.4.48',()=
 test('the actual shared builder policy accepts every reviewed 0.4.48 pin',()=>{
  const {reviewed,validateCandidate}=policy();
  const accepted=validateCandidate(flow(),reviewed);
- assert.equal(accepted.package_sha256,'7d30820b6e1c4ee46114b0f7a729c5ea9baae3f9bad310215254bad3fd50bc10');
- assert.equal(accepted.package_bytes,10046916);
- assert.equal(accepted.identity_sha256,'f0280418a0c2a7e63f09bcfe65017450d1f431d03b23a498dc66ec1f7c36219a');
+ assert.equal(accepted.package_sha256,'709b306542a5f2156221fc179d297e2f16c57ddf2536701497e3ac18ff04a6cf');
+ assert.equal(accepted.package_bytes,10049456);
+ assert.equal(accepted.identity_sha256,'054bb3c6764be4be2032cb0ddb13b1a90cd3a6df293e8ffa26088c4d838c2cd0');
  assert.equal(accepted.identity_bytes,531);
- assert.equal(accepted.source_sha,'32dd0611ead7d8f46cface6c36684854b194a090');
+ assert.equal(accepted.source_sha,'80c55c1230b2f7b44e4376b28bbc225c1dc83716');
 });
 for(const [field,value] of [['version','0.4.36.2'],['packageVersion','0.4.36']]){
  test('the real policy rejects the old flow '+field+' after an accepted 0.4.48 control',()=>{

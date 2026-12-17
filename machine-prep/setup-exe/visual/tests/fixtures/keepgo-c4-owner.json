@@ -3,12 +3,12 @@
   "files": {
     "source/setup-exe/SetupTest.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "source/setup-exe/SetupTestJourney.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "source/setup-exe/VisualHost.cs": "86fbf3c1b2a5093c023221a4dcce64670f59056e7ab3e83f15c7498d0572879d",
+    "source/setup-exe/VisualHost.cs": "f197e28fa07d056a96796203c6304219d1ae55f7388252aab33feb2d12f826aa",
     "source/setup-exe/build.ps1": "6a38f5fa0f3f4b0f2a6405e6a7b110ce50ca8d68be71ed0e9af4f157deb0d817",
     "source/setup-exe/VisualLauncher.cs": "d89c4f90ec449c2cb1144860959770500b030bd4de4dd90a15bf26829237cb95",
     "source/setup-exe/verify-test-separation.ps1": "bd949b2c773c0678eefb51c0d76121c6ff2115b1e50e7b14c693e616229ed1bd",
-    "ui/app.js": "79bf395c6b89e6bb34fa0ac18338443cd85e922b37a1b4cd7859c7e8af43f253",
-    "ui/setup-forms.js": "03264d896c4ee547578527bb26e6c4984c16da4984ea0825618ccf27fc12cb4c",
+    "ui/app.js": "1644140746e3d674ef08d8672796d86d342e20bd65ddb623f22c9a68d8364c03",
+    "ui/setup-forms.js": "7e44cfb79686df4bdebdfb386ce54f359e83d296d8e9a2397cb3acc976c7763f",
     "contracts/setup-catalog-v2.json": "147c473e441067263a84bd91736fc90fb4cd0b732790e86e6924fe9cb62186e3"
   },
   "base_contract": "C9 candidate pins with reviewed Route A, Finish live status, the N5 bank return-address helper, and reproducible embedded owner builds"
