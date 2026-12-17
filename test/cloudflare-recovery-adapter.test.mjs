@@ -2541,8 +2541,8 @@ function providerHarness({
           protocol: bootstrapProtocol,
           cursor_value: bootstrapCursor,
         }];
-      } else if (/AS table_name,COUNT/.test(sql)) {
-        rows = [...sql.matchAll(/SELECT '([A-Za-z_][A-Za-z0-9_]*)' AS table_name/g)]
+      } else if (/^WITH coverage_counts\(/.test(sql)) {
+        rows = [...sql.matchAll(/\(\d+,'([a-z][a-z0-9_]*)',\(SELECT COUNT\(\*\) FROM "\1"\)\)/g)]
           .map((match) => ({ table_name: match[1], row_count: match[1] === "install_state" ? 1 : 0 }));
       } else if (/user_table_count/.test(sql)) {
         rows = [{ user_table_count: targetRestored

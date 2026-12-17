@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { recoveryCoverageSql, recoveryExportTables } from "../operations/cloudflare-recovery-adapter.mjs";
 import * as bankProvider from "../operations/bank-provider-command.mjs";
 import { forgetFamilies } from "../worker/src/lib/store-d1.js";
 import { classifiedMoneyCtes, CLEAN_MONEY_SNAPSHOT_SQL } from "../worker/src/lib/clean-money.js";
@@ -470,6 +471,22 @@ function packageSources() {
   for (const path of manifest.files) visit(path);
   return sources;
 }
+
+test("multipart recovery counts every current table in order in one bounded read", () => {
+  const db = migratedDatabase();
+  try {
+    const tables = ["install_state", ...recoveryExportTables()];
+    assert.ok(tables.length > 5);
+    const sql = recoveryCoverageSql(tables);
+    assertD1CompoundLimit(sql);
+    const expected = tables.map(table_name => ({
+      table_name, row_count: db.prepare(`SELECT COUNT(*) AS n FROM "${table_name}"`).get().n,
+    }));
+    assert.ok(expected.some(row => row.row_count > 0), "seeded tables reached");
+    assert.deepEqual(db.prepare(sql).all().map(row => ({ ...row })), expected);
+    assert.throws(() => recoveryCoverageSql(["invalid-name"]));
+  } finally { db.close(); }
+});
 
 test("package source compound-operator joins have a bounded execution probe", async () => {
   const builders = packageSources().filter(([, source]) =>
