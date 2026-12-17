@@ -4,6 +4,12 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.58 (2026-12-16)
+
+- Update with one step, including owners installed through Setup.
+- Ask now explains which records or checks are missing in plain language.
+- Drive lists files it set aside and keeps restoring files in batches. If a restore stalls, the check stays incomplete.
+
 ## 0.4.57 (2026-12-16)
 
 - Update with one step, including owners installed through Setup. When you save a note in chat, use the title or ID on the receipt to find it.
