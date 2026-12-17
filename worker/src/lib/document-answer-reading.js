@@ -748,6 +748,12 @@ const missingFor = (gap, docs) => {
   if (gap.type === 'search_unavailable') return 'A completed search over the requested sources and periods; matching records may still be missing.';
   if (gap.missing) return gap.missing;
   const source = gap.source || gap.source_name || '';
+  // The search diagnostics describe how matches were scored. The coverage
+  // section needs only what was found and what remains unverified.
+  if (gap.type === 'thin_coverage' && gap.count) return `Only ${gap.count} source${gap.count === 1 ? '' : 's'} matched.`;
+  if (gap.type === 'single_corpus' && source) return `All matches came from ${source}. Other sources may disagree.`;
+  if (gap.type === 'provenance_unknown') return 'I could not verify whether the matching records came from independent sources.';
+  if (gap.type === 'derived_evidence') return 'Some matches repeat information from other records.';
   if (/conflict/.test(gap.type || '')) return 'Owner confirmation reconciling the dated records that disagree.';
   if (/money|ledger/.test(gap.type || '')) return 'Matching bank rows for the requested payer, account and period; document terms alone do not prove payment.';
   if (/tax/.test(gap.type || '')) return 'The exact entity, year, filing type and a readable copy of the requested filing.';

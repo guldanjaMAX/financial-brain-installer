@@ -24,6 +24,7 @@ vi.mock("../lib/api", async (original) => ({
 import { api } from "../lib/api";
 import type { Answer } from "../lib/api";
 import { moneyQuestionHandoff } from "../../../worker/src/lib/money-handoff.js";
+import { finalizeDocumentAnswer, finalizeOwnerLedgerAnswer } from "../../../worker/src/lib/document-answer.js";
 import {
   ANSWER_ERROR_MESSAGES, answerText, confidenceText, documentResponseConfidence, nextActionText,
 } from "../lib/answer-render.js";
@@ -371,6 +372,34 @@ describe("calm Explore presentation", () => {
     expect(closed).toContain(coverage);
     expect(visible).not.toContain("Coverage:");
     expect(closed).not.toContain("Missing: A second statement.");
+  });
+
+  it("keeps scoring language out of both collapsed and expanded document and bank answers", () => {
+    const doc = { n: 1, source: "gmail", title: "Service memo", snippet: "The next review is on Friday.",
+      authority: { tier: "T3", rank: 3, name: "correspondence", reason: "email" } };
+    const document = finalizeDocumentAnswer({ docs: [doc], gaps: [
+      { type: "thin_coverage", count: 1, detail: "Only 1 source matched. Treat this as a weak signal." },
+      { type: "provenance_unknown", count: 1, total: 1, detail: "1 of 1 matched record has no recorded derivation family." },
+    ] });
+    const ledger = { from: "2026-11-01", to: "2026-11-30" };
+    const bank = (complete: boolean) => finalizeOwnerLedgerAnswer({
+      answer: "Recorded deposits total $246.80 [1].", ledger, evidence_gate: { complete },
+    });
+    const complete = bank(true);
+    expect(document.confidence.basis.join(" ")).toContain("T3 correspondence");
+    expect(complete.confidence.basis.join(" ")).toContain("confidence assessment");
+    const scoring = /\b(?:confidence|T\d+|corroboration credit|high-authority|agreement bonus|unknown lineage|derivation famil(?:y|ies)|weak signal|money-tool assessment)\b/i;
+    for (const result of [document, complete, bank(false)]) {
+      const answer = { ...supported(), ...result } as Answer;
+      const { visible, closed } = sections(ownerView(answer));
+      expect(visible).toContain("[1]");
+      expect(visible).toContain(result === document ? "The next review is on Friday." : "$246.80");
+      if (result === document) expect(visible).toContain("verify the date");
+      else expect((visible + closed).match(/bank records were last updated/g)).toHaveLength(1);
+      expect(closed).toMatch(/Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+      expect(visible).not.toMatch(scoring);
+      expect(visible + closed).not.toMatch(scoring);
+    }
   });
 
   it("keeps a distinct missing-evidence explanation when the body has no missing block", () => {

@@ -1,10 +1,17 @@
 // Presentation only. Canonical scores and their reasons remain available to
 // calibration, evidence gates and receipts; hiding a badge cannot change them.
-// Translate generated compatibility metadata, never source quotations. Keep
-// the specific account/date/movement gaps beside this plain evidence limit.
+// Both ledger readers can describe the same missing check. Translate before
+// deduplication, without touching the quoted records or transaction amounts.
+const bankCheck = 'I have not checked when bank records were last updated, whether any accounts or dates are missing, or which transactions need review.';
+const bankGap = 'The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements.';
 const evidenceWording = new Map([
-  ['The compatibility ledger reading has no money-tool confidence assessment.',
-    'The older money reading has not been checked against connected accounts, synced dates, missing periods and uncertain movements.'],
+  ['The compatibility ledger reading has no money-tool confidence assessment.', bankCheck],
+  ['The recorded ledger reading has no connection, freshness and ambiguity confidence assessment.', bankCheck],
+  [bankGap, bankCheck],
+  ['cited evidence is undated', 'I could not verify the date'],
+  ['a cited date is unverified', 'I could not verify the date of a cited record'],
+  ['current claim rests only on historical recollection, with no T1 or T2 authority',
+    'I found only past accounts and could not verify the current situation'],
   ['Other query shapes need their own reviewed proof before High confidence.',
     'Other query shapes still need their own reviewed evidence checks.'],
   ['the SQL is outside the explicit High-confidence allow-list.',
@@ -12,8 +19,16 @@ const evidenceWording = new Map([
   ['Resolve each contributing party, verify its SQL grouping, and read and reconcile its complete history before using High confidence.',
     'Resolve each contributing party, verify its SQL grouping, and read and reconcile its complete history before treating these figures as verified.'],
 ]);
-const metadataWording = text => text.split(/(?<=\n)/).map(line => /\[\d+\]/.test(line) ? line
-  : [...evidenceWording].reduce((value, [internal, owner]) => value.replaceAll(internal, owner), line)).join('');
+function metadataWording(text) {
+  if (/\[\d+\]/.test(text)) return text; // Source quotations keep their own wording.
+  if (/no high-authority agreement bonus|independent corroboration is not established|^single supporting document$/i.test(text))
+    return 'I could not confirm this with a second independent source';
+  if (/high-authority citations resolve/i.test(text)) return 'Some citations refer to the same original record';
+  // Positive scoring decisions and draft bookkeeping add no evidence gaps.
+  if (/^(?:\d+ source records? read;|Read \d+ of \d+ retrieved records;|evidence gate approved |strongest evidence is |every cited date is reliable|(?:two|\d+) independent source families agree)/i.test(text)) return '';
+  const plain = [...evidenceWording].reduce((value, [internal, owner]) => value.replaceAll(internal, owner), text);
+  return /\b(?:confidence|T\d+|unknown lineage|corroboration credit|high-authority|agreement bonus|derivation famil(?:y|ies)|weak signal)\b/i.test(plain) ? '' : plain;
+}
 
 export function ownerEvidenceNote(confidence, answer = '') {
   if (confidence?.percent === 100 && Array.isArray(confidence.missing) && confidence.missing.length === 0) return '';
@@ -23,11 +38,19 @@ export function ownerEvidenceNote(confidence, answer = '') {
   const shown = comparable(String(answer));
   const seen = new Set();
   const list = values => Array.isArray(values) ? values : [];
-  const connectorDetails = new Set(list(confidence?.deductions).filter(item => item?.connector === true || item?.private_detail === true)
-    .flatMap(item => [item.reason, item.missing]));
+  const omitted = new Set();
+  for (const item of list(confidence?.deductions)) {
+    if (item?.connector || item?.private_detail) {
+      omitted.add(item.reason);
+      omitted.add(item.missing);
+    } else if (item?.missing && String(answer).includes(item.missing)) {
+      // Coverage already names the missing evidence for this check.
+      omitted.add(item.reason);
+    }
+  }
   const remaining = values => (Array.isArray(values) ? values : []).filter(value => typeof value === 'string')
-    .filter(value => !connectorDetails.has(value))
-    .map(value => ownerOutputText(metadataWording(value))
+    .filter(value => !omitted.has(value))
+    .map(value => ownerOutputText(value).split(/(?<=\n)/).map(metadataWording).join('')
       .trim().replace(/[.!?;\s]+$/, ''))
     .filter(value => {
       const key = comparable(value);
@@ -60,6 +83,11 @@ export function ownerOutputText(answer) {
       .replace(/[*_]/g, '').trim();
     return serverLine.test(plain);
   };
+  // The ledger also uses its missing check as the default gap in incomplete
+  // readings. Match only that generated footer, leaving cited prose intact.
+  if (answer.includes('\nEstimates: Unproved movements are likely classifications based on the recorded ledger,')) {
+    answer = answer.replace('\nMissing or counted twice: ' + bankGap, '\nMissing or counted twice: ' + bankCheck);
+  }
   return answer.split(/(?<=\n)/).filter(line => !isServerLine(line)).join('');
 }
 

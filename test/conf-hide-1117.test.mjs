@@ -85,7 +85,7 @@ test('R3 F01 compatibility ledger notes translate internal assessment wording an
       .map(render => [render.answerText(body), render.evidenceNoteText(body)].join('\n'))]) {
       assert.match(output, /November 13 \[1\]/);
       assert.match(output, /The source search did not complete/);
-      assert.match(output, explicitMissing ? /A complete search of the requested sources/ : /connected accounts, synced dates, missing periods and uncertain movements/);
+      assert.match(output, explicitMissing ? /A complete search of the requested sources/ : /when bank records were last updated, whether any accounts or dates are missing, or which transactions need review/);
       assert.match(output, /may be incomplete/);
       assert.doesNotMatch(output, /\bconfidence\b|\b(?:High|Medium|Low)\b|\d+(?:\.\d+)?%/i);
     }

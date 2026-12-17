@@ -29,7 +29,8 @@ export function assertRemoteDocumentReading(result) {
     assertOwnerEvidence(result.remote_text);
   } else {
     assert.ok(result.remote_has_prose, 'remote ask retains the checked prose');
-    assertOwnerEvidence(result.remote_text, { percent: result.percent, basis: result.basis, missing: result.missing });
+    assertOwnerEvidence(result.remote_text, { percent: result.percent, basis: result.basis, missing: result.missing,
+      deductions: output.confidence.deductions });
   }
   assert.equal(result.remote_confidence, null, 'no computed score reaches the owner');
 }
