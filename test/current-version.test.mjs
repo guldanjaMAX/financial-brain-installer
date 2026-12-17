@@ -304,6 +304,8 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
   status: "up_to_date", latest_version: version,
 }), { full: true });
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
+assert.deepEqual([...currentNotesOnly.matchAll(/^## (\d+\.\d+\.\d+)\b/gmu)].map(match => match[1]), [version],
+  "whatsnew must show exactly one release heading for the installed version");
 assert.match(currentNotesOnly, /Update with one step, including owners installed through Setup/iu);
 assert.doesNotMatch(currentNotesOnly, /Save a dated correction beside the original bank or document figure/iu);
 assert.doesNotMatch(currentNotesOnly, /Owner notes can confirm a saved note after a brief database read lock/iu);
@@ -311,9 +313,9 @@ assert.doesNotMatch(currentNotesOnly, /Gmail adds new messages while it catches 
 assert.doesNotMatch(currentNotesOnly, /Gmail resumes saved imports when attachment contents still need review/iu);
 assert.doesNotMatch(currentNotesOnly, /Dropbox can read a selected team-space folder/iu);
 assert.doesNotMatch(currentNotesOnly, /Gmail and Drive keep importing available items/iu);
-assert.doesNotMatch(currentNotesOnly, /## 0\.4\.9/u,
+assert.doesNotMatch(currentNotesOnly, /## 0\.4\.9\b/u,
   "whatsnew must not repeat the already delivered 0.4.9 notes in the current entry");
-assert.doesNotMatch(currentNotesOnly, /## 0\.4\.6/u,
+assert.doesNotMatch(currentNotesOnly, /## 0\.4\.6\b/u,
   "whatsnew must print only the current version by default");
 const allNotes = await whatsnewStatusOutput(async () => ({
   status: "up_to_date", latest_version: version,
@@ -325,7 +327,7 @@ assert.match(allNotes, /Dropbox can read a selected team-space folder/iu);
 assert.match(allNotes, /Drive can load again after the first account binding/iu);
 assert.match(allNotes, /Gmail and Drive keep importing available items/iu);
 assert.match(allNotes, /Every source gets its turn in the daily refresh/iu, "the previous release notes remain available with --all");
-assert.match(allNotes, /## 0\.4\.6/u, "whatsnew --all must retain the full history");
+assert.match(allNotes, /## 0\.4\.6\b/u, "whatsnew --all must retain the full history");
 
 let checkedInstalledVersion = null;
 const heldOutput = await whatsnewStatusOutput(async ({ installedVersion }) => {

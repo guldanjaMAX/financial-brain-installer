@@ -4,6 +4,12 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.60 (2026-12-17)
+
+- Update with one step, including owners installed through Setup.
+- Gmail shows “Catching up” as it checks saved messages or loads older mail. When the daily update takes over, check the progress and the count of items still waiting for review.
+- After a full daily Plaid sync, check any balance difference against your bank. Your Brain keeps the difference visible until the posted transactions match the balance.
+
 ## 0.4.58 (2026-12-16)
 
 - Update with one step, including owners installed through Setup.
