@@ -2,7 +2,7 @@ import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { maskedDropboxScope, dropboxCursorCustody } from "./dropbox-configuration.js";
 import { ownerSourceStatus } from "./owner-source-status.js";
 import { sourceHealthProjection } from './health-causes.js';
-import { parseUnreadInputs, unreadInputsFields, unreadInputsOwnerCopy, unreadInputsRemedy } from "./unread-inputs.js";
+import { parseUnreadInputs, unreadInputsFields, unreadInputsOwnerCopy, unreadInputsPrevious, unreadInputsRemedy } from "./unread-inputs.js";
 import { GOOGLE_CONTENT_PENDING, attachGoogleContentCounts, googleContentSummary, attachGoogleContentDebt } from './google-content-debt.js';
 import { attachMicrosoftRetainedStatus } from "./microsoft-retained-status.js";
 import { sourceSignIns, signInCopy, reconnectUrl, signInProvider } from './provider-signin.js';
@@ -4305,6 +4305,31 @@ export function sourceRetirementState(row) {
   return { retired: retiredAt !== null, retiredAt };
 }
 
+const gmailIngestDetailSql = `CASE WHEN s.kind = 'gmail' THEN (
+  SELECT e.detail FROM source_events e WHERE e.source_name = s.name AND e.event = 'ingest'
+  ORDER BY e.at DESC, e.id DESC LIMIT 1
+) END AS gmail_ingest_detail`;
+const gmailPreviousGoodSql = `CASE WHEN s.kind = 'gmail' AND s.status = 'error' THEN (
+  SELECT CASE WHEN prev.error IS NULL AND prev.metrics_version = 1 AND prev.docs_failed = 0 THEN prev.finished_at END
+    FROM sync_runs prev WHERE prev.source = s.name
+    ORDER BY prev.started_at DESC, prev.run_id DESC LIMIT 1 OFFSET 1
+) END AS gmail_previous_good`;
+
+// Only the first failed read following a recent, confirmed write gets a
+// scheduled retry in the owner view. Both failures remain on the ledger.
+function gmailRetryFields(source, run, failure, now) {
+  const previous = timestampMs(source.gmail_previous_good);
+  const start = timestampMs(run?.started_at);
+  const finish = timestampMs(run?.finished_at);
+  return source.kind === "gmail" && source.status === "error" && source.stale_reason === "INGEST_FAILED" &&
+    run?.error === "INGEST_FAILED" && run.metrics_version === 1 && run.docs_failed === 0 &&
+    failure?.http_status === 400 && failure.operation_class === "gmail_saved_mail_check" &&
+    failure.checkpoint_readback === "verified" && failure.cursor_preservation !== "unverified" &&
+    previous === timestampMs(source.last_ingest_at) && previous < start && start <= finish && finish <= now &&
+    now - previous <= Math.min(source.expected_refresh_seconds * 1500, 48 * 3600000)
+    ? { gmail_retry_pending: true } : {};
+}
+
 // Event insertion order is the lifecycle authority. MAX(id) preserves that
 // rule without making SQLite sort every event for a long-lived source.
 export const sourceFreshnessSql = ({
@@ -4331,11 +4356,7 @@ export const sourceFreshnessSql = ({
       SELECT s.name, s.kind, s.zone, s.status, s.last_ingest_at, s.last_complete_sweep_at,
              s.expected_refresh_seconds, s.stale_reason, s.document_count,
              ${includeDetails
-               ? `CASE WHEN s.kind = 'gmail' THEN (
-                   SELECT e.detail FROM source_events e
-                    WHERE e.source_name = s.name AND e.event = 'ingest'
-                    ORDER BY e.at DESC, e.id DESC LIMIT 1
-                 ) END AS gmail_ingest_detail,
+               ? `${gmailIngestDetailSql}, ${includeGmailOmissions ? gmailPreviousGoodSql : "NULL AS gmail_previous_good"},
                  ${includeGmailOmissions ? `CASE WHEN s.kind = 'gmail' THEN ${gmailUnreadableCountSql} END`
                    : "NULL"} AS gmail_unreadable_count,
                  ${includeGmailSetAside ? gmailSetAsideSql + "," : ""} ${CUSTOM_API_ENDPOINT_EVENT_COLUMNS}`
@@ -4371,7 +4392,7 @@ export const sourceFreshnessSql = ({
              NULL AS expected_refresh_seconds, NULL AS stale_reason,
              NULL AS document_count,
              ${includeDetails
-               ? `NULL AS gmail_ingest_detail, NULL AS gmail_unreadable_count,
+               ? `NULL AS gmail_ingest_detail, NULL AS gmail_previous_good, NULL AS gmail_unreadable_count,
                   ${includeGmailSetAside ? "NULL AS gmail_set_aside," : ""}
                   NULL AS custom_api_ingest_detail, NULL AS custom_api_error_detail,`
                : ""}
@@ -4606,6 +4627,15 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
         }));
       }
       latestUnread = parseUnreadInputs(run?.refusal_reason);
+      // A saved page can be operationally healthy while a prior complete
+      // sweep says nothing about corrections in the unfinished mailbox.
+      if (source.kind === "gmail" && source.last_complete_sweep_at && run?.metrics_version === 1 && run.walk_complete === 0 &&
+          run.finished_at != null && !run.error && !latestUnread && !run.docs_refused && !run.docs_failed) {
+        assessment.gaps.push({ type: "history_unproven", source: source.name,
+          detail: "Gmail is still checking saved mail and older messages.",
+          missing: "Unchecked mail may contain additional facts or corrections.",
+          remedy: "Let the next Gmail refresh continue from its saved progress." });
+      }
       if (source.kind === "dropbox") {
         // A delta or quiet check cannot settle a previously unread revision.
         // Read the durable gap records themselves, so even a newer sweep
@@ -4752,12 +4782,18 @@ export function sourceRefreshContinuation(source, run, failure, now) {
     return "rate_limited";
   }
   // A previous run's continuation must never hide a newer incomplete run.
-  if (source.kind === "gmail" && !run.error && !run.refusal_reason && run.run_id &&
+  if (source.kind === "gmail" && !run.error && run.run_id &&
       Number(run.walk_complete) === 0 && Number(run.metrics_version) === 1 &&
-      run.docs_failed === 0 && run.docs_refused === 0 &&
+      run.docs_failed === 0 && Number.isSafeInteger(run.docs_refused) && run.docs_refused >= 0 &&
       source.gmail_ingest_detail?.endsWith(` run_id=${run.run_id}`)) {
-    if (source.gmail_ingest_detail.includes("; more_history=1; withheld_for_secrets=0 ")) return "catching_up";
-    if (source.gmail_ingest_detail.includes("; saved_mail_check=1 ")) return "checking_saved_mail";
+    const unread = parseUnreadInputs(run.refusal_reason);
+    if (unread && (unread.retrying || unread.reasons.attachment !== unread.count)) return null;
+    const withheld = parseProviderWithheldReason(run.refusal_reason, "gmail", run.docs_refused);
+    if (run.docs_refused ? withheld?.reasons.credential_detected !== run.docs_refused
+      : unreadInputsPrevious(run.refusal_reason)) return null;
+    if (source.gmail_ingest_detail.includes(`; more_history=1; withheld_for_secrets=${run.docs_refused} `)) return "catching_up";
+    if (source.gmail_ingest_detail.includes("; saved_mail_check=1 ") &&
+        (!run.docs_refused || source.gmail_ingest_detail.includes(`; withheld_for_secrets=${run.docs_refused}; saved_mail_check=1 `))) return "checking_saved_mail";
   }
   return null;
 }
@@ -5082,11 +5118,13 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           timestampMs(latestRun.finished_at) === last && s.status === "ready"
           ? { gmail_verified_run_id: latestRun.run_id } : {}),
         last_failure: lastFailure,
+        ...(state === "broken" && !cloudFailure ? gmailRetryFields(s, latestRun, lastFailure, now) : {}),
         ...(continuation ? { continuation } : {}),
         ...(continuation === "rate_limited"
           ? { retry_observed_at: new Date(timestampMs(latestRun.finished_at)).toISOString() } : {}),
         coverage: sourceCoverageFromEvidence({
           ...report,
+          ...(continuation ? { continuation } : {}),
           // Overdue display must not promote a held source's evidence state.
           state: attention ? "review" : report.state,
           live_updates_current: attention?.state === 'review',
@@ -5592,7 +5630,7 @@ export const sourceInventorySql = ({
          s.cursor_updated_at,
          s.expected_refresh_seconds,
          s.stale_reason,
-         ${includeGmailSetAside ? gmailSetAsideSql + "," : ""}
+         ${includeGmailSetAside ? [gmailSetAsideSql, gmailIngestDetailSql, gmailPreviousGoodSql].join(",") + "," : ""}
          s.document_count AS reported_logical_documents,
          CASE WHEN s.name IS NULL THEN 0 ELSE 1 END AS registered,
          COALESCE(d.physical_documents,0) AS physical_documents,
@@ -5927,7 +5965,12 @@ export async function sourceInventorySlice(env, {
       reason = sourceReceiptOwnerMessage(refreshFailure);
     }
     const repairAction = googleRefreshRecovery(row.kind, state, refreshFailure || row.stale_reason, lastFailure);
+    const gmailContinuation = row.kind === "gmail" && row.status === "ready" && !retirement.retired &&
+      !row.run_had_error && latestRun && !latestRun.provider_check_complete &&
+      sourceRefreshContinuation(row, { ...latestRun, refusal_reason: row.run_refusal_reason }, lastFailure, now);
     const freshness = {
+      ...(state === "broken" ? gmailRetryFields(row, { ...latestRun, error: row.run_error_code }, lastFailure, now) : {}),
+      ...(gmailContinuation ? { continuation: gmailContinuation } : {}),
       ...(row.stale_reason===GOOGLE_CONTENT_PENDING?{content_pending_count:row.content_pending_count,continuation:"catching_up"}:{}),
       ...(row.kind === "drive" && row.status === "ready" && state === "stale" &&
         row.stale_reason === DRIVE_CHECKPOINT_PENDING ? { reason_code: DRIVE_CHECKPOINT_PENDING } : {}),
@@ -5948,7 +5991,7 @@ export async function sourceInventorySlice(env, {
     freshness.coverage = sourceCoverageFromEvidence({
       kind: String(row.kind || "unregistered"),
       content_pending_count:row.content_pending_count,
-      continuation:row.stale_reason===GOOGLE_CONTENT_PENDING?"catching_up":null,
+      continuation: freshness.continuation,
       state: attention ? "review" : state,
       live_updates_current: attention?.state === 'review',
       documents: logicalDocuments,

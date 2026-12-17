@@ -19183,10 +19183,11 @@ export function describeLoadResult(result) {
         !refused && !excluded && !heldForRetry && !result.failed && !result.failures &&
         !result.review_required && !result.pending_removals && !result.recovery_pending &&
         !result.first_load_error && !result.cause && !result.unread_inputs?.count;
-      // A completed Drive check has already accounted for each scanner
-      // exclusion. Keep the refusal count without failing the refresh again.
+      // A completed provider check has accounted for each scanner exclusion.
+      // Keep the refusal count without failing the refresh again.
       const driveChecked = result.drive_feed_checked === true && result.complete === true;
-      const partial = !!((refused && !driveChecked) || excluded || incomplete);
+      const gmailChecked = result.complete === true && /^sync_[a-f0-9]{32}$/u.test(result.gmail_run_id);
+      const partial = !!((refused && !driveChecked && !gmailChecked) || excluded || incomplete);
       if (refused) extra.push(`${refused} refused, NOT indexed`);
       if (result.skipped) extra.push(`${result.skipped} skipped`);
       if (waitingCopy) extra.push(waitingCopy);
@@ -19286,11 +19287,14 @@ export function renderLoadReport(entries, { dryRun, totals, log: emit = console.
   log(`  ${c.bold(dryRun ? `WOULD LOAD (${loaded.length})` : `IN THE BRAIN (${loaded.length})`)}`);
   if (!loaded.length) log(`    ${c.dim("nothing")}`);
   for (const entry of loaded) {
-    log(`    ${LOAD_STATUS_LABEL[entry.status]()}  ${pad(entry.label, width)}  ${entry.summary}  ${c.dim(formatLoadElapsed(entry.elapsed_ms))}`);
+    const label = entry.gmail_catching_up ? "Catching up" : LOAD_STATUS_LABEL[entry.status]();
+    log(`    ${label}  ${pad(entry.label, width)}  ${entry.summary}  ${c.dim(formatLoadElapsed(entry.elapsed_ms))}`);
     for (const line of entry.legLines || []) {
       log(`             ${/NOT loaded/.test(line) ? c.yellow(line) : c.dim(line)}`);
     }
-    if (entry.status === "partial") {
+    if (entry.gmail_catching_up) {
+      log("             Gmail saved progress. The next run will continue checking older mail.");
+    } else if (entry.status === "partial") {
       log(`             ${c.yellow(entry.legFailures?.length
         ? `part of this source is NOT in the brain: ${entry.legFailures.length} of ${entry.legs?.length ?? entry.legFailures.length} did not load`
         : "part of this source is NOT in the brain, see the line above")}`);
@@ -19474,6 +19478,9 @@ export async function cmdLoad(manifestPath, options = {}) {
     if (entry.manifestKey === "gmail" && legResults.length) {
       if (legResults.length === 1 && !legFailures.length && legResults[0].gmail_budget_state) {
         entry.gmail_budget_state = legResults[0].gmail_budget_state;
+        if (!flags.limit && entry.gmail_budget_state === "progress" && !entry.gmail_window_stalled &&
+            (entry.more_history || entry.gmail_progress_deferred) && !entry.cause && !legResults[0].review_required &&
+            /^sync_[a-f0-9]{32}$/u.test(entry.gmail_run_id)) entry.gmail_catching_up = true;
       }
       entry.gmail_unreadable_count = legResults[0].gmail_unreadable_count;
       Object.assign(entry, gmailSetAsideFields(normalizeGmailSetAside(legResults[0].gmail_set_aside_reasons)));
@@ -19645,7 +19652,8 @@ export async function cmdLoad(manifestPath, options = {}) {
     !entry.drive_feed_checked && !entry.drive_first_load_started &&
     !entry.review_required && !(options.deferGmailRemovals && entry.manifestKey === "gmail" &&
       (entry.pending_removals || entry.gmail_review_count || entry.gmail_progress_deferred)));
-  const unexpectedPartial = entries.some(entry => entry.status === "partial" && !entry.gmail_quota_paused && !entry.drive_first_load_started);
+  const unexpectedPartial = entries.some(entry => entry.status === "partial" && !entry.gmail_quota_paused &&
+    !entry.gmail_catching_up && !entry.drive_first_load_started);
   if (unavailableCount || (!dryRun && partialCount &&
       (options.allowPartialRefresh !== true ? unexpectedPartial :
         (incompleteRefresh && !summary.more_history)))) {
@@ -22660,8 +22668,17 @@ const cmdIngestRemoteRun = async (
   const hasRemoteGap = itemGap || gmailMoreHistory || gmailReviewCount > 0 || !gmailProgressChecked;
   const gmailStalled = which === "gmail" && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
     JSON.stringify([...gmailRetriesAtStart]) === JSON.stringify(gmailRetryMessageIds(state, sourceName));
+  // A committed mailbox page and an unfinished saved-mail audit can coexist.
+  // When only the audit remains, advancing the live cursor is not audit progress.
+  let gmailBudgetState;
+  if (which === "gmail" && (gmailMoreHistory || !gmailProgressChecked) && !itemGap && !gmailReviewCount &&
+      !gmailBudgetBlockedByReview && !gmailLabelGaps && !gmailMeasuredFailure && !gmailOperationalFailure &&
+      !gmailQuotaPaused && scannerProgressCanCommit) {
+    gmailBudgetState = gmailAdvanced(state, { cursorCommitted: gmailMoreHistory && !!pendingCursor && cursorCanAdvance,
+      proofAdvanced: gmailProofAdvanced }) ? "progress" : "pending";
+  }
   const gmailHealthyContinuation = which === "gmail" && gmailProviderMore && cursorCanAdvance && !gmailStalled &&
-    !gmailWindowPaused && gmailProgressChecked && !gmailReviewCount && !gmailRetryBacklog &&
+    !gmailWindowPaused && (gmailProgressChecked || gmailBudgetState === "progress") && !gmailReviewCount && !gmailRetryBacklog &&
     (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit) && !tally.failed && !coverageGaps;
   const gmailSweepReady = Boolean(state.gmail_sweep_pending) && !state.gmail_sweep_pending.blocked;
   if (which === "gmail") {
@@ -22698,8 +22715,10 @@ const cmdIngestRemoteRun = async (
   const gmailYieldedCalmly = which === "gmail" && gmailYielded && !itemGap && !gmailReviewCount && !gmailRetryBacklog &&
     !tally.failed && !coverageGaps && !gmailLabelGaps && !gmailHistoryMarkerMissing && !gmailMeasuredFailure &&
     (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit);
+  // A yield before the first item is a clean handoff with no new progress.
+  const gmailPageAdvanced = gmailHealthyContinuation || (gmailYieldedCalmly && gmailBudgetState === "progress");
   const finalStatus = gmailProofCause || (hasRemoteGap && !gmailHealthyContinuation && !gmailYieldedCalmly &&
-    !(gmailOnlyProofDeferred && gmailProofAdvanced)) ? "error" : "ready";
+    !(gmailOnlyProofDeferred && gmailBudgetState === "progress")) ? "error" : "ready";
   assertLockOwned?.();
   await recordSourceReceipt({
     source: sourceName, kind: which, status: finalStatus, run_id: runId,
@@ -22713,7 +22732,7 @@ const cmdIngestRemoteRun = async (
     walk_complete: !gmailMoreHistory && (which !== "gmail" || gmailProgressChecked),
     ...(which === "gmail" ? { provider_check_complete: !hasRemoteGap && cursorCanAdvance,
       ...(finalStatus === "ready" && state.gmail_set_aside_measured ? { gmail_set_aside: gmailSetAside.reasons } : {}),
-      ...(totalRefused > 0 && !hasRemoteGap ? { refusal_reason: providerWithheldReason(totalRefused) } : {}) } : {}),
+      ...(totalRefused > 0 && finalStatus === "ready" ? { refusal_reason: providerWithheldReason(totalRefused) } : {}) } : {}),
     files_seen: scanned,
     docs_added: tally.created,
     docs_updated: tally.updated,
@@ -22740,7 +22759,7 @@ const cmdIngestRemoteRun = async (
             `policy_skipped=${policySkipped}; coverage_gaps=${coverageGaps}; ` +
             `source_resolved=${sourceResolvedSkipped}; adjudicated_skips=${adjudicatedSkipped}` +
             (which === "imap" ? `; folder_policy_skipped=${folderPolicySkipped}` : "") +
-            (which === "gmail" ? `; unreadable=${gmailUnreadableCount}${gmailHealthyContinuation || gmailYieldedCalmly ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}${gmailOnlyProofDeferred ? "; saved_mail_check=1" : ""}` : ""),
+            (which === "gmail" ? `; unreadable=${gmailUnreadableCount}${gmailPageAdvanced ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}${gmailOnlyProofDeferred ? "; saved_mail_check=1" : ""}` : ""),
         }),
   });
   runClosed = true;
@@ -22836,13 +22855,6 @@ const cmdIngestRemoteRun = async (
       `partial coverage: ${coverageGaps} Gmail message(s) had unresolved coverage gaps.\n` +
         "      Progress was saved. The cursor advances only when every message had trustworthy policy evidence.",
     );
-  }
-  // Report bounded work separately from the Worker receipt's coverage decisions.
-  let gmailBudgetState;
-  if (which === "gmail" && gmailMoreHistory && !itemGap && !gmailReviewCount && !gmailBudgetBlockedByReview &&
-      !gmailLabelGaps && !gmailMeasuredFailure && !gmailOperationalFailure && !gmailQuotaPaused && scannerProgressCanCommit) {
-    gmailBudgetState = gmailAdvanced(state, { cursorCommitted: !!pendingCursor && cursorCanAdvance,
-      proofAdvanced: gmailProofAdvanced }) ? "progress" : "pending";
   }
   // Returned for the same reason the local walker returns its tally: a sweep
   // that ran this leg can then report real counts rather than "unknown".
@@ -32389,18 +32401,27 @@ export async function refreshDailyBankFeed(manifestPath, options = {}) {
 // daily window's progress to excuse a different Worker run or refresh error.
 function gmailDailyCheckpointIssue(row, schedule, asOf) {
   const run = row?.receipt?.latest_run;
+  const unread = normalizeUnreadSummary(run?.unread_inputs);
   if (row?.kind !== "gmail" || !run?.run_id || run.metrics_version !== 1 || run.docs_failed !== 0 ||
-      run.walk_complete !== false || run.provider_check_complete !== false || run.unread_inputs?.count) return null;
+      run.walk_complete !== false || run.provider_check_complete !== false || row.last_failure?.http_status ||
+      (run.unread_inputs && (!unread || unread.retrying || unread.count !== (unread.reasons.attachment || 0)))) return null;
   const finish = Date.parse(run.finished_at);
   const start = Date.parse(run.started_at);
-  if (!(Date.parse(schedule.last_run_at) <= start && start <= finish && finish <= asOf && asOf - finish <= 86400000)) return null;
+  if (!(start <= finish && finish <= asOf && asOf - finish <= 86400000)) return null;
+  const afterDaily = Date.parse(schedule.last_run_at) <= start;
+  if (schedule.last_run_at != null && !afterDaily) return null;
   const boundedError = row.receipt.status === "error" && run.outcome === "failed" && row.freshness?.state === "broken" &&
     row.freshness.reason_code === "INGEST_FAILED" && row.freshness.repair_action !== "reconnect_google";
   const boundedReady = row.receipt.status === "ready" && !row.freshness?.repair_action &&
     ["ok", "stale", "review", "never_synced"].includes(row.freshness?.state) && ["partial", "empty", "refused"].includes(run.outcome);
   if (!boundedError && !boundedReady) return null;
-  return schedule.source_issues?.find(issue => issue.source === row.name && issue.gmail_run_id === run.run_id &&
+  const issue = afterDaily && schedule.source_issues?.find(issue => issue.source === row.name && issue.gmail_run_id === run.run_id &&
     ["GMAIL_CONTINUATION", "SOURCE_PROGRESS_STALLED"].includes(issue.issue_code))?.issue_code;
+  // A manual load has no daily journal entry. The Worker matches its
+  // own saved continuation to this exact run independently of the scheduler.
+  if (!issue && boundedReady && !row.freshness.content_pending_count &&
+      ["catching_up", "checking_saved_mail"].includes(row.freshness.continuation)) return "GMAIL_CONTINUATION";
+  return issue;
 }
 
 export function dailyFreshnessRows(plan, inventory, schedule = null) {
@@ -32452,6 +32473,7 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
     const drivePartialReason = receiptRows.find(row => row?.kind === "drive")?.freshness?.reason;
     const gmailSetAside = source.key === "gmail"
       ? normalizeGmailSetAside(receiptRows[0]?.receipt?.gmail_set_aside_reasons) : null;
+    const gmailUnread = source.key === "gmail" && names.length === 1 ? normalizeUnreadSummary(latestRuns[0]?.unread_inputs) : null;
     const currentState = folderReason?.startsWith("historical:") ? "manual"
       : source.class === "held" ? "held"
       : source.class === "connect-required" ? "skipped"
@@ -32483,6 +32505,7 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
       ownerStatuses.find(row => row.tier === "catching_up") || ownerStatuses[0];
     const checkpointIssue = source.key === "gmail" && source.class === "machine-pull" && dailyOwnedAndRunnable && names.length === 1
       ? gmailDailyCheckpointIssue(receiptRows[0], schedule, asOf) : null;
+    const retryPending = source.key === "gmail" && ownerStatus?.tier === "catching_up" && receiptRows[0]?.freshness?.gmail_retry_pending;
     const progressAt = checkpointIssue === "GMAIL_CONTINUATION" ? latestRuns[0].finished_at : null;
     const stalled = checkpointIssue === "SOURCE_PROGRESS_STALLED";
     if (stalled || progressAt) {
@@ -32500,7 +32523,7 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
         : ownerStatus?.tier === "catching_up"
           ? { ...ownerStatus, sentence: "This source is catching up across its connections; their combined caught-up-through date has not been recorded. It will continue on its scheduled runs and finish on its own." }
           : { ...ownerStatus, sentence: "This source is up to date across its connections; Sources has the details about any set-aside items." },
-      current_state: stalled ? "broken" : progressAt ? "catching_up" : currentState,
+      current_state: stalled ? "broken" : progressAt || retryPending ? "catching_up" : currentState,
       last_run_outcome: progressAt ? "partial" : lastRunOutcome,
       ...(progressAt ? { last_progress_at: progressAt, receipt_run_outcome: lastRunOutcome } : {}),
       docs_refused: measuredCount("docs_refused"),
@@ -32509,6 +32532,7 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
       last_withheld_count: receiptRows.reduce((sum, row) => sum + (row?.receipt?.last_withheld?.count || 0), 0),
       last_withheld_at: receiptRows.map(row => row?.receipt?.last_withheld?.at).filter(Boolean).sort().at(-1) || null,
       docs_failed: measuredCount("docs_failed"),
+      ...(gmailUnread?.count ? { unread_inputs: gmailUnread } : {}),
       ...gmailSetAsideFields(gmailSetAside),
       last_successful_run_at: newest,
       ...(dailyAttention ? { daily_attention: dailyAttention } : {}),

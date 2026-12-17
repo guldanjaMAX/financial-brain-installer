@@ -59,8 +59,14 @@ function omissions(source) {
   // file holds against the attention limit, including retained replacements.
   const policyOnly = source.kind === "drive" && withheld?.count === held &&
     Object.keys(withheld.reasons).every(key => key.startsWith("drive_file_"));
+  // Repeating a refresh cannot make a held credential safe or supply an
+  // unreadable attachment. Keep the counts and any other reasons visible.
+  const settledMail = source.kind === "gmail"
+    ? (withheld?.count === held ? positive(withheld.reasons.credential_detected) : 0) +
+      (legacyMailCount && legacyMailCount !== knownMail?.count ? 0 : positive(knownMail?.reasons.attachment_unreadable))
+    : 0;
   return { count, text: descriptions.join("; "), fileCount,
-    attentionCount: policyOnly ? mailCount + fileCount : count };
+    attentionCount: policyOnly ? mailCount + fileCount : count - settledMail };
 }
 
 export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This source", now = Date.now(),
@@ -109,6 +115,9 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   if (source.kind === "gmail" && ["source_progress_stalled", "source_progress_checkpoint_unavailable"].includes(code)) {
     return needs("Ask your installer to check the saved Gmail checkpoint.");
   }
+  if (source.kind === "gmail" && scheduled && source.gmail_retry_pending === true && code === "INGEST_FAILED") {
+    return make("catching_up", "Gmail could not finish checking saved mail. Some mail may be missing. The next scheduled update will try again.");
+  }
   if (source.kind === "gmail" && scheduled && code === "gmail_continuation_budget" && source.gmail_run_id) {
     const refused = positive(source.docs_refused);
     return make("catching_up", "Gmail saved progress. Some mail is still missing. The next scheduled update will continue." +
@@ -130,7 +139,11 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
     Number.isSafeInteger(days) && days >= 0 && days < freshWindow / 86400000);
   const retryObserved = source.continuation === "rate_limited" ? time(source.retry_observed_at, now) : null;
   const automaticRetry = code === "RATE_LIMITED" || retryObserved !== null;
-  const progress = (automaticRetry ? retryObserved : null) ?? time(source.coverage?.last_progress_at, now) ?? checked;
+  // A matched saved-mail check can advance without delivering any new mail.
+  const gmailProgress = source.kind === "gmail" && source.source_status === "ready" && !source.content_pending_count &&
+    ["catching_up", "checking_saved_mail"].includes(source.continuation)
+    ? time(source.finished_at ?? source.last_attempt_at, now) : null;
+  const progress = (automaticRetry ? retryObserved : null) ?? gmailProgress ?? time(source.coverage?.last_progress_at, now) ?? checked;
   const through = time(source.coverage?.confirmed_range?.through, now);
   const dateCopy = through === null ? "catching up; the caught-up-through date has not been recorded" : `caught up through ${new Date(through).toISOString().slice(0, 10)}`;
   const backlog = automaticRetry || source.state === "indexing" || ["catching_up", "checking_saved_mail", "rate_limited"].includes(source.continuation) ||
