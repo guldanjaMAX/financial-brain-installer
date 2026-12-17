@@ -9,14 +9,14 @@ $script:NodeSha256 = '4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f
 # Offline source proves this version's ZIP only. MAIN must verify the MSI row at:
 # https://nodejs.org/dist/v24.22.3/SHASUMS256.txt and confirm current v24 LTS.
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.48-0751cb1e443edbd6.zip'
-$script:BundleSha256 = '0751cb1e443edbd6925a3018841e0334f2974912d50d272563a59aa9f351b48b'
-$script:BundleBytes = 10229347
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.48-86a8aab2330c668d.zip'
+$script:BundleSha256 = '86a8aab2330c668dc6f5e655eec88e88a93e9a3e8f56ecf9b1de3ad84b822155'
+$script:BundleBytes = 10229484
 $script:BundleIsFixture = $false
 $script:RuntimePackageFilename = 'brain-installer-0.4.48.tgz'
 $script:RuntimePackageSha256 = '709b306542a5f2156221fc179d297e2f16c57ddf2536701497e3ac18ff04a6cf'
 $script:RuntimePackageBytes = 10049456
-$script:RuntimeBuildTag = '80c55c1230b2f7b44e4376b28bbc225c1dc83716'
+$script:RuntimeBuildTag = '1926e2a218c279e0fd8289075f7ca86dd024a1cb'
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.48-runtime-identity.json','brain-installer-0.4.48.tgz','company-google.mjs','google-desktop-client.json','pre-session-check.mjs','start.ps1','steps.ps1')
 $script:Stage = 'computer-check'
 $script:Next = 'Keep this window open and ask your installer to review this step before trying again.'

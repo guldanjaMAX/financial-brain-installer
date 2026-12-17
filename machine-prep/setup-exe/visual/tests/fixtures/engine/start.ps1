@@ -38,7 +38,7 @@ $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
     'brain-installer-0.4.48.tgz' = '709b306542a5f2156221fc179d297e2f16c57ddf2536701497e3ac18ff04a6cf'
-    'brain-installer-0.4.48-runtime-identity.json' = '054bb3c6764be4be2032cb0ddb13b1a90cd3a6df293e8ffa26088c4d838c2cd0'
+    'brain-installer-0.4.48-runtime-identity.json' = '7044a3d8f43ea96fe249f2ff25f266f09733f4cf50b72407c15e436e7dd40d09'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
@@ -380,7 +380,7 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
     }
     $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.48-runtime-identity.json') -Raw | ConvertFrom-Json
     $archiveBytes=if ($legacy) { 8577048 } else { 10049456 }
-    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { '80c55c1230b2f7b44e4376b28bbc225c1dc83716' }
+    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { '1926e2a218c279e0fd8289075f7ca86dd024a1cb' }
     $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '8ed6d8428b465908fbb97ceda879e16fd14b4c7efa85b6ee2ba1397f2047b53e' }
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
         $identity.package_version -cne '0.4.48' -or $identity.package_filename -cne 'brain-installer-0.4.48.tgz' -or
@@ -563,6 +563,8 @@ function Test-ExpandedPackage([string]$Tar,[string]$Archive,[string]$Folder) {
     $check=Join-Path $env:TEMP ('FinancialBrainVerify-'+[Guid]::NewGuid().ToString('N'))
     $null=Assert-LocalPath $check
     $null=New-Item -ItemType Directory -Path $check
+    # TEMP can use an 8.3 profile name while Get-ChildItem returns long paths.
+    $check=(Get-Item -LiteralPath $check -Force).FullName
     & $Tar -xf $Archive -C $check
     if ($LASTEXITCODE -ne 0) { throw 'EXTRACTION_FAILED' }
     $null=Assert-LocalPath (Join-Path $Folder 'package')

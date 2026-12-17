@@ -31,8 +31,8 @@ export function assembleOwnerKit(reference, archive, sourceSha) {
   const identityName = `brain-installer-${packageVersion}-runtime-identity.json`;
   const previous = verifyArchiveIdentity(member(packageName), member(identityName));
   assert.equal(previous.receipt.package_version, packageVersion, 'OWNER_REFERENCE_VERSION');
-  // The prior kit supplies only the reviewed wrappers. Rebind their start
-  // script's runtime identity without changing its owner directory or markers.
+  // Render the checked-in launcher so fixes to resume survive assembly.
+  // The verified reference kit still supplies the remaining wrappers.
   const receipt = createRuntimeIdentityReceipt({
     sourceSha,
     packageFilename: packageName,
@@ -46,7 +46,7 @@ export function assembleOwnerKit(reference, archive, sourceSha) {
   });
   const identity = runtimeIdentityReceiptBytes(receipt);
   const derived = verifyArchiveIdentity(archive, identity);
-  const start = renderOwnerStart(member('start.ps1'), derived).bytes;
+  const start = renderOwnerStart(readFileSync(join(visual, '../owner-kit-source/start.ps1')), derived).bytes;
   const payload = entries.filter(({ name }) => ![packageName, identityName, 'SHA256SUMS'].includes(name))
     .map(({ name, data }) => ({ name, data: name === 'start.ps1' ? start : data }));
   payload.push({ name: packageName, data: archive }, { name: identityName, data: identity });

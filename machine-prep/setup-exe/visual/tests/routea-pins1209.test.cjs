@@ -16,9 +16,9 @@ test('the actual shared builder policy accepts every reviewed 0.4.48 pin',()=>{
  const accepted=validateCandidate(flow(),reviewed);
  assert.equal(accepted.package_sha256,'709b306542a5f2156221fc179d297e2f16c57ddf2536701497e3ac18ff04a6cf');
  assert.equal(accepted.package_bytes,10049456);
- assert.equal(accepted.identity_sha256,'054bb3c6764be4be2032cb0ddb13b1a90cd3a6df293e8ffa26088c4d838c2cd0');
+ assert.equal(accepted.identity_sha256,'7044a3d8f43ea96fe249f2ff25f266f09733f4cf50b72407c15e436e7dd40d09');
  assert.equal(accepted.identity_bytes,531);
- assert.equal(accepted.source_sha,'80c55c1230b2f7b44e4376b28bbc225c1dc83716');
+ assert.equal(accepted.source_sha,'1926e2a218c279e0fd8289075f7ca86dd024a1cb');
 });
 for(const [field,value] of [['version','0.4.36.2'],['packageVersion','0.4.36']]){
  test('the real policy rejects the old flow '+field+' after an accepted 0.4.48 control',()=>{
