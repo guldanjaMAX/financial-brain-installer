@@ -563,6 +563,8 @@ function Test-ExpandedPackage([string]$Tar,[string]$Archive,[string]$Folder) {
     $check=Join-Path $env:TEMP ('FinancialBrainVerify-'+[Guid]::NewGuid().ToString('N'))
     $null=Assert-LocalPath $check
     $null=New-Item -ItemType Directory -Path $check
+    # TEMP can use an 8.3 profile name while Get-ChildItem returns long paths.
+    $check=(Get-Item -LiteralPath $check -Force).FullName
     & $Tar -xf $Archive -C $check
     if ($LASTEXITCODE -ne 0) { throw 'EXTRACTION_FAILED' }
     $null=Assert-LocalPath (Join-Path $Folder 'package')
