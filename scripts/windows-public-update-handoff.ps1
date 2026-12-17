@@ -113,16 +113,22 @@ function Claim-BrainUpdateStart([string]$File) {
   return $true
 }
 
-function Wait-BrainUpdateStart([string]$Run, [string]$Route, [int]$Seconds, [string]$Rejected) {
-  $clock = [Diagnostics.Stopwatch]::StartNew()
-  do {
+function Wait-BrainUpdateStart([string]$Run, [string]$Route, [int]$Seconds, [string]$Claim, $Clock, [string]$Rejected) {
+  $deadline = $Clock.Elapsed.TotalSeconds + $Seconds
+  while ($true) {
     if ([IO.File]::Exists((Join-Path $Run 'started.json')) -or
         [IO.File]::Exists((Join-Path $Run 'result.json'))) { return 'started' }
     if ($Rejected -and [IO.File]::Exists($Rejected)) { return 'rejected' }
     if ($Route -and [IO.File]::Exists((Join-Path $Run "$Route.packaged"))) { return 'packaged' }
+    if ($Claim -and $Clock.Elapsed.TotalSeconds -ge $deadline) {
+      # Close an unused request atomically. If the worker won the claim it
+      # may still be acquiring worker.lock, so wait for its actual receipt.
+      if (Claim-BrainUpdateStart $Claim) { return 'never_started' }
+      $Claim = $null
+    }
+    if ($Clock.Elapsed.TotalHours -ge 8) { return 'timeout' }
     Start-Sleep -Milliseconds 150
-  } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
-  return 'unverified'
+  }
 }
 
 function Start-BrainUpdateRun([string]$Helper, [string]$Request, [string]$Root, [string]$Id) {
@@ -188,7 +194,8 @@ function Read-BrainUpdateLog([string]$Path, [ref]$Position, [IO.TextWriter]$Writ
 }
 
 function Invoke-BrainUpdateHandoff([string]$Helper, [hashtable]$Release, [string]$ClaudeDirectory,
-    [scriptblock]$Schedule = ${function:Start-BrainUpdateScheduled}, [scriptblock]$Wmi = ${function:Start-BrainUpdateWmi}) {
+    [scriptblock]$Schedule = ${function:Start-BrainUpdateScheduled}, [scriptblock]$Wmi = ${function:Start-BrainUpdateWmi},
+    $Clock = [Diagnostics.Stopwatch]::StartNew()) {
   $root = Join-Path $env:USERPROFILE '.brain\update'
   if (![IO.Path]::IsPathRooted($root) -or $root -match '([\\/]|^)Packages([\\/]|$)') { return 1 }
   [void][IO.Directory]::CreateDirectory($root)
@@ -227,11 +234,11 @@ function Invoke-BrainUpdateHandoff([string]$Helper, [hashtable]$Release, [string
       $dispatch = if ($route -eq 'Scheduler') { $Schedule } else { $Wmi }
       try { & $dispatch $request $task $sid }
       catch {
-        if ([IO.File]::Exists($claim)) { $state = Wait-BrainUpdateStart $run '' 45; break }
+        if ([IO.File]::Exists($claim)) { $state = Wait-BrainUpdateStart $run -Clock $Clock; break }
         $state = 'refused'
         continue
       }
-      $state = Wait-BrainUpdateStart $run $route 45
+      $state = Wait-BrainUpdateStart $run $route 120 $claim $Clock
       if ($state -ne 'packaged') { break }
     }
     if ($state -in @('refused', 'packaged')) {
@@ -246,26 +253,30 @@ function Invoke-BrainUpdateHandoff([string]$Helper, [hashtable]$Release, [string
         }
         [Console]::WriteLine('WINDOWS_UPDATE_RUN_REQUIRED')
         [Console]::WriteLine("One thing I need from you: hold the Windows key and press R, press Ctrl+V, then press Enter. I'll take it from there.")
-        $state = Wait-BrainUpdateStart $run '' 1200 $rejected
-        if ($state -ne 'started') {
-          # Close the offer if the owner has yet to use it.
+        $state = Wait-BrainUpdateStart $run '' 1200 $runEntered $Clock $rejected
+        if ($state -eq 'rejected') {
           [void](Claim-BrainUpdateStart $runEntered)
-          $code = if ($state -eq 'rejected') { 'detached_run_unverified' } else { 'detached_start_unverified' }
-          [Console]::Error.WriteLine("PUBLIC_NPM_REFUSED $code")
+          [Console]::Error.WriteLine('PUBLIC_NPM_REFUSED detached_run_unverified')
           return 1
         }
       } else {
-        $state = Wait-BrainUpdateStart $run '' 45
+        $state = Wait-BrainUpdateStart $run -Clock $Clock
       }
     }
     if ($state -ne 'started') {
-      [Console]::Error.WriteLine('PUBLIC_NPM_REFUSED detached_start_unverified')
+      $code = if ($state -eq 'never_started') { 'detached_worker_never_started' } else { 'detached_worker_timeout' }
+      [Console]::Error.WriteLine("PUBLIC_NPM_REFUSED $code")
       return 1
     }
   } finally { $launch.Dispose() }
 
   $outPosition = $errPosition = [long]0
   while (![IO.File]::Exists($finished)) {
+    # Share the scheduled task's PT8H budget across startup and completion.
+    if ($Clock.Elapsed.TotalHours -ge 8) {
+      [Console]::Error.WriteLine('PUBLIC_NPM_REFUSED detached_worker_timeout')
+      return 1
+    }
     Read-BrainUpdateLog (Join-Path $run 'stdout.txt') ([ref]$outPosition) ([Console]::Out)
     Read-BrainUpdateLog (Join-Path $run 'stderr.txt') ([ref]$errPosition) ([Console]::Error)
     $available = Open-BrainUpdateLock $workerLock

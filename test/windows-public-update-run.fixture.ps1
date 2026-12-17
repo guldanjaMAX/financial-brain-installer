@@ -2,6 +2,7 @@ param(
   [Parameter(Mandatory)][string]$Scratch,
   [switch]$ProvePackaged,
   [switch]$NativeClipboard,
+  [ValidateSet('Late','Never','ClaimOnly','Stalled')][string]$Timing,
   [ValidateSet('Scheduler','WMI')][string]$AutomaticRoute,
   [ValidateSet(15700,122)][int]$CallerStatus = 15700,
   [switch]$NoClaudeMarker
@@ -65,4 +66,42 @@ if ($AutomaticRoute -or $ProvePackaged) {
   $wmi = { param($request) & $worker -Request $request -Route WMI }
 }
 $release = @{ Version = '0.4.40'; Archive = (Join-Path $Scratch 'unused.tgz'); ExpectedSha256 = ('0' * 64) }
+if ($Timing) {
+  $timer = @{ Elapsed = [TimeSpan]::Zero }
+  $scheduler = {
+    param($request)
+    $script:folder = [IO.Path]::GetDirectoryName($request)
+    [Console]::WriteLine('dispatch reached')
+  }
+  function Start-Sleep([int]$Milliseconds) {
+    $next = switch ($timer.Elapsed.TotalSeconds) {
+      0 { 46 }
+      46 {
+        if ($Timing -ne 'Never') { [void](Claim-BrainUpdateStart (Join-Path $folder 'claimed')) }
+        83
+      }
+      83 { 125 }
+      125 {
+        if ($Timing -eq 'ClaimOnly') { 28800; break }
+        $script:held = Open-BrainUpdateLock (Join-Path (Split-Path $folder) 'worker.lock')
+        Write-BrainUpdateReceipt (Join-Path $folder 'started.json') @{ route = 'Scheduler' }
+        150
+      }
+      150 {
+        if ($Milliseconds -ne 250) { throw 'The result loop was not reached.' }
+        if ($Timing -eq 'Late') {
+          [IO.File]::WriteAllText((Join-Path $folder 'stdout.txt'), 'worker completed')
+          Write-BrainUpdateReceipt (Join-Path $folder 'result.json') @{ exit_code = 7 }
+        }
+        28800
+      }
+      default { throw 'Worker wait exceeded its deadline.' }
+    }
+    $timer.Elapsed = [TimeSpan]::FromSeconds($next)
+    [Console]::WriteLine("poll reached $next")
+  }
+  try { $code = Invoke-BrainUpdateHandoff $helper $release $Scratch -Schedule $scheduler -Wmi $wmi -Clock $timer }
+  finally { if ($held) { $held.Dispose() } }
+  exit $code
+}
 exit (Invoke-BrainUpdateHandoff $helper $release $Scratch -Schedule $scheduler -Wmi $wmi)

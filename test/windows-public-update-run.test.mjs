@@ -18,6 +18,33 @@ const options = { skip: !windows, timeout: 90_000 };
 const nativeClipboard = process.env.BRAIN_TEST_WINDOWS_RUN_CLIPBOARD === "1";
 const fixture = fileURLToPath(new URL("./windows-public-update-run.fixture.ps1", import.meta.url));
 
+test("automatic dispatch allows the observed cold starts before closing an unclaimed request", () => {
+  const source = readFileSync(new URL("../scripts/windows-public-update-handoff.ps1", import.meta.url), "utf8");
+  const wait = source.match(/Wait-BrainUpdateStart \$run \$route (\d+)/u);
+  assert.ok(wait, "automatic route reaches its startup wait");
+  for (const delay of [63_352, 82_405]) assert.ok(Number(wait[1]) * 1000 > delay, `startup wait expires before ${delay} ms`);
+});
+
+for (const scenario of ["Late", "Never", "ClaimOnly", "Stalled"]) {
+  test(`detached worker receipts with a simulated clock: ${scenario}`, options, async t => {
+    const scratch = mkdtempSync(join(tmpdir(), "brain-update-clock-"));
+    t.after(() => rmSync(scratch, { recursive: true, force: true }));
+    const { code, out, err } = await launch(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+      "-File", fixture, "-Scratch", scratch, "-Timing", scenario]).completed;
+    assert.match(out, /dispatch reached/u);
+    assert.match(out, /poll reached 125/u, "crossed both observed startup delays");
+    if (scenario === "Late") {
+      assert.equal(code, 7, err);
+      assert.match(out, /worker completed/u);
+      assert.equal(err, "");
+    } else {
+      assert.equal(code, 1);
+      assert.match(err, scenario === "Never" ? /detached_worker_never_started/u : /detached_worker_timeout/u);
+      if (scenario !== "Never") assert.match(out, /poll reached 28800/u);
+    }
+  });
+}
+
 function launch(args, options) {
   const child = spawn(powershell, args, { windowsHide: true, ...options });
   let out = "", err = "";
