@@ -79,7 +79,7 @@ test("1 and 2: identity and plain-text hash match the desktop loader", async () 
   }
 });
 
-test("3: Worker requests structured mail and never fetches attachment bodies", async () => {
+test("3: the initial Worker message read returns structured metadata before the bounded child pass", async () => {
   const { deps, requests } = fixture(json(message({ headers, parts: [plain, attachment] })));
   await readMessage(id, deps);
   assert.equal(requests.length, 1);
@@ -186,7 +186,10 @@ test("HTML fallback, missing body and provider removal", async () => {
   const desktop = await desktopText(headers[0].value, "<p>One &amp; two</p><script>hidden</script>", "text/html");
   assert.equal(envelope.source_type + ":" + envelope.source_id, desktop.source_type + ":" + desktop.source_id);
   assert.match(envelope.content, /One & two$/);
-  assert.equal((await readMessage(id, input.deps)).outcome, "unsupported");
+  const onlyAttachment=await readMessage(id,input.deps);
+  assert.equal(onlyAttachment.outcome,'ok');
+  assert.equal(onlyAttachment.envelope.metadata.gmail_attachment_manifest.length,1,'attachment-only mail retains its explicit pending plan');
+  assert.equal(onlyAttachment.envelope.partial_flags.attachments_omitted,true);
   assert.equal((await readMessage(id, input.deps)).outcome, "removed");
   assert.equal((await readMessage(id, input.deps)).outcome, "removed");
   assert.equal(input.requests.length, 4);
@@ -226,13 +229,15 @@ test("the deadline covers a stalled response stream", async (t) => {
   assert.equal(requestSignal.aborted, true);
 });
 
-test("an unsupported message still describes omitted attachments", async () => {
+test("an attachment-only message describes its pending attachment reading", async () => {
   const input = fixture(json(message({ headers, parts: [attachment] })));
   const result = await readMessage(id, input.deps);
   assert.equal(input.requests.length, 1);
-  assert.equal(result.outcome, "unsupported");
-  assert.equal(result.partial_flags.attachments_omitted_count, 1);
-  assert.deepEqual(result.attachments, [{ name: "fixture.bin", type: attachment.mimeType, size: 42 }]);
+  assert.equal(result.outcome, "ok");
+  assert.equal(result.envelope.partial_flags.attachments_omitted_count, 1);
+  assert.deepEqual(result.envelope.metadata.attachments, [{ name: "fixture.bin", type: attachment.mimeType, size: 42 }]);
+  assert.equal(result.envelope.metadata.gmail_attachment_manifest[0].attachmentId,'fixture-attachment');
+  assert.doesNotMatch(result.envelope.content,/1234\.56/);
 });
 
 test("history includes IDs from deletions and label changes", async () => {

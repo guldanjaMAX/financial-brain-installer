@@ -1,6 +1,7 @@
 import { prepare } from './commit-boundary.js';
 
 export const GOOGLE_CONTENT_PENDING = 'GOOGLE_CONTENT_PENDING';
+export const GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED = 'GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED';
 
 // Reuse the managed-history item ledger. An accounted provider event can be
 // covered, but its missing content cannot disappear in a later quiet window.
@@ -11,7 +12,7 @@ export function googleContentObligation(source, id, obligation) {
         VALUES(?,?,0,'blocked',?) ON CONFLICT(source,item_id) DO UPDATE SET
         state='blocked',obligation=excluded.obligation`).bind(source,id,obligation)
     : prepare(`DELETE FROM refresh_history_items WHERE source=? AND item_id=?
-        AND state='blocked' AND obligation GLOB '*_CLOUD_*'`).bind(source,id);
+        AND state='blocked' AND (obligation GLOB '*_CLOUD_*' OR obligation='GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED')`).bind(source,id);
 }
 
 export const googlePendingSql = source =>
@@ -43,7 +44,12 @@ export async function attachGoogleContentDebt(env, rows) {
     try {
       const result=await env.DB.prepare(`/* google_content_status */ SELECT d.doc_uid,h.obligation
         FROM documents d JOIN refresh_history_items h ON h.source=d.source AND h.state='blocked'
-        AND h.item_id=CASE WHEN json_valid(d.meta) AND json_type(d.meta,'$.part_of')='text'
+        AND h.item_id=CASE WHEN json_valid(d.meta) AND json_extract(d.meta,'$.extracted_as')='gmail_attachment'
+          AND json_type(d.meta,'$.attachment.parent_message_id')='text'
+          AND json_extract(d.meta,'$.family_of')=d.source||':'||json_extract(d.meta,'$.attachment.parent_message_id')
+          AND substr(d.source_id,1,length(json_extract(d.meta,'$.attachment.parent_message_id'))+5)=json_extract(d.meta,'$.attachment.parent_message_id')||'#mime'
+          THEN json_extract(d.meta,'$.attachment.parent_message_id')
+          WHEN json_valid(d.meta) AND json_type(d.meta,'$.part_of')='text'
           THEN CASE WHEN substr(json_extract(d.meta,'$.part_of'),1,length(d.source)+1)=d.source||':'
             THEN substr(json_extract(d.meta,'$.part_of'),length(d.source)+2) ELSE json_extract(d.meta,'$.part_of') END
           ELSE d.source_id END

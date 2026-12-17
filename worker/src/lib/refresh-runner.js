@@ -53,6 +53,14 @@ export function createRefreshBudget({limits={},now=()=>performance.now(),transpo
     return Object.freeze({signal:controller.signal,
       get providerHold() { return providerHold; },
       check,
+      requireStatements(n) {
+        check();
+        if(!Number.isSafeInteger(n)||n<1||counts.statements+n>cap.statements-15)throw stop('budget');
+      },
+      requireBytes(n) {
+        check();
+        if(!Number.isSafeInteger(n)||n<0||counts.bytes+n>cap.bytes)throw stop('budget');
+      },
       page() {check();if(pages>=cap.pages) throw stop('budget');pages++;counts.pages++;},
       admit(item) {
         check();if(items>=cap.sourceItems || counts.items>=cap.items) throw stop('budget');
@@ -62,9 +70,10 @@ export function createRefreshBudget({limits={},now=()=>performance.now(),transpo
         items++;counts.items++;counts.chunks+=item.chunks;
       },
       canAdmit() {check();return items<cap.sourceItems && counts.items<cap.items;},
-      async request(url,options={}, {metadata=false,scopedPermission=false}={}) {
+      async request(url,options={}, {metadata=false,scopedPermission=false,base64=false}={}) {
         check();const parsed=new URL(url);
         if(parsed.protocol!=='https:' || !origins.includes(parsed.origin) || parsed.username || parsed.password) throw stop('origin');
+        if(base64&&(parsed.origin!=='https://gmail.googleapis.com'||!/^\/gmail\/v1\/users\/me\/messages\/[A-Za-z0-9_-]+\/attachments\/[A-Za-z0-9_%-]+$/.test(parsed.pathname)))throw stop('origin');
         if(requests>=cap.sourceRequests || counts.requests>=cap.requests) throw stop('budget');
         requests++;counts.requests++;
         return timed(async signal=>{
@@ -76,7 +85,8 @@ export function createRefreshBudget({limits={},now=()=>performance.now(),transpo
           try {if(reader) for(;;) {
             const {done,value}=await reader.read();if(done) break;
             length+=value.byteLength;counts.bytes+=value.byteLength;
-            if(length>cap.itemBytes || metadata && length>cap.metadataBytes || counts.bytes>cap.bytes) throw stop('budget');
+            const itemLimit=base64?Math.ceil(cap.itemBytes*4/3)+4096:cap.itemBytes;
+            if(length>itemLimit || metadata && length>cap.metadataBytes || counts.bytes>cap.bytes) throw stop('budget');
             if(signal.aborted) throw stop('timeout');chunks.push(value);
           }} finally {if(reader){void reader.cancel().catch(()=>{});reader.releaseLock();}}
           const body=new Uint8Array(length);let offset=0;for(const chunk of chunks){body.set(chunk,offset);offset+=chunk.length;}

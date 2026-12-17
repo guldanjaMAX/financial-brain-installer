@@ -46,9 +46,17 @@ export function sourceProgress(previous, evidence, now) {
 /** Only committed provider positions count; volatile receipt counters do not. */
 export function refreshCheckpoint(cursor) {
   let c; try { c = JSON.parse(cursor); } catch { return { position: cursor, phase: 'unknown', queued_work: null }; }
+  if(c?.pending?.attachments&&['inventory','catchup'].includes(c.phase))return {
+    position:[c.phase,c.epoch,c.history,c.pageToken,c.pending.ids,
+      c.pending.attachments.revision,c.pending.attachments.index,c.pending.attachments.part,c.pending.attachments.parts],
+    phase:'history',queued_work:c.pending.ids.length-1+c.pending.attachments.total-c.pending.attachments.index+
+      Math.max(0,c.pending.attachments.parts-c.pending.attachments.part-1)};
   if (c && Object.hasOwn(c,'history') && Object.hasOwn(c,'active')) return {
-    position: [c.history,c.pageToken,c.pending?.ids ?? null,c.pending?.nextPageToken ?? null],
-    phase: 'live', queued_work: c.pending?.ids?.length ?? (c.active ? null : 0) };
+    position: [c.history,c.pageToken,c.pending?.ids ?? null,c.pending?.nextPageToken ?? null,
+      ...(c.pending?.attachments?[[c.pending.attachments.revision,c.pending.attachments.index,c.pending.attachments.part,c.pending.attachments.parts]]:[])],
+    phase: 'live', queued_work: c.pending?.attachments
+      ?c.pending.ids.length-1+c.pending.attachments.total-c.pending.attachments.index+Math.max(0,c.pending.attachments.parts-c.pending.attachments.part-1)
+      :c.pending?.ids?.length ?? (c.active ? null : 0) };
   if (c && ['start','walk','delta'].includes(c.phase)) return {
     position: c.work ? [c.phase,c.feed,c.folders,c.work] : [c.phase,c.feed,c.folders],
     phase: c.phase === 'delta' ? 'live' : 'history', queued_work: c.review ? null : c.folders?.length ?? null,

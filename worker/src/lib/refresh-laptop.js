@@ -9,6 +9,8 @@ export const LAPTOP_REFRESH_ROUTE='/api/admin/brain/refresh-laptop';
 const sameAdapter=(row,adapter)=>adapter && adapter.binding===row.binding && adapter.cursorFormat===row.cursor_format && adapter.bridgeVersion===row.bridge_version;
 const publicState=row=>({source:row.source,kind:row.kind,binding:row.binding,cursor:row.cursor,
   cursorFormat:row.cursor_format,bridgeVersion:row.bridge_version,generation:row.generation});
+const proposalContext=async(adapter,cursor)=>typeof adapter.proposalContext==='function'
+  ?await adapter.proposalContext(cursor):adapter.proposalContext;
 
 // An owner-key-only protocol, not a SQL endpoint. The reviewed Worker adapter
 // prepares each unit from bounded JSON; the laptop never supplies SQL or debt.
@@ -43,7 +45,7 @@ export async function handleLaptopRefresh(env,request,adapters) {
       if(!body.expected || Object.keys(state).some(k=>body.expected[k]!==state[k])) return respond({code:'binding'},409);
       const owned=await acquireSource(scoped,row,'laptop');if(!owned)return respond({code:'busy'},409);
       return respond({code:'claimed',...publicState(owned),leaseId:owned.lease_id,
-        ...(adapter.proposalContext?{proposalContext:adapter.proposalContext}:{})});
+        ...(adapter.proposalContext?{proposalContext:await proposalContext(adapter,owned.cursor)}:{})});
     }
     if(!exactText(body.leaseId,256) || !Number.isSafeInteger(body.generation) || row.generation!==body.generation ||
       row.lease_id!==body.leaseId || row.lease_actor!=='laptop') return respond({code:'fenced'},409);
@@ -60,7 +62,7 @@ export async function handleLaptopRefresh(env,request,adapters) {
     if(unit.item)budget.source().admit({...unit.item,statements:[...unit.item.statements,...(unit.guards??[])]});
     const outcome=await completeUnit(scoped,row,{...unit,cursor:row.cursor});
     return respond({code:'covered',outcome,cursor:unit.nextCursor,complete:unit.complete,...(unit.coverage?{coverage:unit.coverage}:{}),
-      ...(adapter.proposalContext?{proposalContext:adapter.proposalContext}:{})});
+      ...(adapter.proposalContext?{proposalContext:await proposalContext(adapter,unit.nextCursor)}:{})});
   } catch(error) {if(error.code==='too_large')return respond({code:'too_large'},413);return respond({code:['fenced','conflict','cursor','budget'].includes(error.code)?error.code:'unavailable'},409);}
   finally {budget.close();}
 }

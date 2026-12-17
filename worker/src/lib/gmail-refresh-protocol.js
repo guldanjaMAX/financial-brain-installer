@@ -1,5 +1,5 @@
 import { normalizeGmailSince } from './gmail-policy.js';
-import { listChangePage, readMailboxProfile, readMessage } from './cloud-gmail-reader.js';
+import { listChangePage, readMailboxProfile, readMessage, readAttachment } from './cloud-gmail-reader.js';
 import { providerAuthCode } from './provider-signin.js';
 import { gmailProviderFailureCode } from './gmail-refresh-failure.js';
 
@@ -15,6 +15,31 @@ const runId=value=>typeof value==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f
 const token=value=>value===null || typeof value==='string' && value.trim().length>0 && value.length<=4096;
 const exactKeys=(value,keys)=>value && typeof value==='object' && !Array.isArray(value) &&
   Object.keys(value).length===keys.length && keys.every(k=>Object.hasOwn(value,k));
+
+export function validGmailAttachmentPosition(a) {
+  return exactKeys(a,['index','total','part','parts','bytes','count','revision'])&&
+    [a.index,a.total,a.part,a.parts,a.bytes,a.count].every(Number.isSafeInteger)&&
+    a.total>=1&&a.total<=1000&&a.index>=0&&a.index<a.total&&a.parts>=0&&a.parts<=1000&&a.part>=0&&
+    (a.part===0?a.parts===0:a.part<a.parts)&&a.bytes>=0&&a.bytes<=24*1024*1024+1&&a.count>=0&&a.count<=1000&&
+    /^[a-f0-9]{64}$/.test(a.revision??'');
+}
+export function initialGmailAttachmentPosition(result) {
+  const manifest=result?.envelope?.metadata?.gmail_attachment_manifest;
+  if(!Array.isArray(manifest)||!manifest.length||manifest.length>1000||
+    !/^[a-f0-9]{64}$/.test(result.envelope.metadata.gmail_attachment_revision??''))throw gmailRefreshError();
+  return {index:0,total:manifest.length,part:0,parts:0,bytes:0,count:0,revision:result.envelope.metadata.gmail_attachment_revision};
+}
+export function advanceGmailAttachmentPosition(a,r) {
+  if(!Number.isSafeInteger(r?.partCount)||r.partCount<0||r.partCount>1000||!Number.isSafeInteger(r.size)||r.size<0)throw gmailRefreshError();
+  if(a.part===0) {
+    a.bytes=Math.min(24*1024*1024+1,a.bytes+r.size);a.count+=Number(r.counted===true);
+    if(r.partCount>1){a.parts=r.partCount;a.part=1;}else a.index++;
+  } else {
+    if(r.partCount!==a.parts)throw gmailRefreshError();
+    if(++a.part===a.parts){a.index++;a.part=0;a.parts=0;}
+  }
+  return a.index===a.total;
+}
 
 export async function gmailDigest(value) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(x=>x.toString(16).padStart(2,'0')).join('');
@@ -35,10 +60,13 @@ export function parseGmailCursor(raw) {
       !Number.isSafeInteger(c.run.startedAt) || c.run.startedAt<0))throw gmailRefreshError();
   if(c.pending!==null) {
     const p=c.pending;
-    if(!c.active || !exactKeys(p,['ids','nextPageToken','endHistory','observedAt']) || !Array.isArray(p.ids) || p.ids.length<1 || p.ids.length>100 ||
+    if(!c.active || !(exactKeys(p,['ids','nextPageToken','endHistory','observedAt']) || exactKeys(p,['ids','nextPageToken','endHistory','observedAt','attachments'])) || !Array.isArray(p.ids) || p.ids.length<1 || p.ids.length>100 ||
       p.ids.some(id=>typeof id!=='string' || !/^[A-Za-z0-9_-]{1,256}$/.test(id)) || new Set(p.ids).size!==p.ids.length ||
       !token(p.nextPageToken) || !history(p.endHistory) || BigInt(p.endHistory)<BigInt(c.history) ||
       !Number.isSafeInteger(p.observedAt) || p.observedAt<0)throw gmailRefreshError();
+    if(p.attachments) {
+      if(!validGmailAttachmentPosition(p.attachments))throw gmailRefreshError();
+    } else if(Object.hasOwn(p,'attachments'))throw gmailRefreshError();
   }
   return c;
 }
@@ -56,7 +84,7 @@ export function parseGmailBinding(raw) {
 export function createGmailProposalReader({binding,sourceName,deps,verifyMailbox=true}) {
   const bound=parseGmailBinding(binding);let verified=false;
   if(bound.source!==sourceName)throw gmailRefreshError();
-  return async({cursor,budget})=>{
+  return async({cursor,budget,context,loadContext})=>{
     const c=parseGmailCursor(cursor);
     if(!c.active)return {from:cursor,type:'start',observedAt:Date.now(),runId:crypto.randomUUID()};
     if(verifyMailbox && !verified) {
@@ -69,9 +97,21 @@ export function createGmailProposalReader({binding,sourceName,deps,verifyMailbox
       budget.page();
       const page=await listChangePage({cursor:c.history,pageToken:c.pageToken,pageSize:10},deps(budget));
       if(page.code || page.nextPageToken!==null && c.seenTokens.includes(page.nextPageToken))throw gmailRefreshError(page);
+      const retryIds=context?.attachmentRetryIds??[];
+      if(!Array.isArray(retryIds)||retryIds.length>2||retryIds.some(id=>typeof id!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(id)))throw gmailRefreshError();
+      page.messageIds=[...new Set([...page.messageIds,...retryIds])].slice(0,100);
       return {from:cursor,type:'page',page,observedAt:Date.now()};
     }
-    const result=await readMessage(c.pending.ids[0],{...deps(budget),sourceName,policy:{since:bound.since}});
+    if(c.pending.attachments) {
+      const result=await readAttachment(c.pending.ids[0],c.pending.attachments,context,{...deps(budget),sourceName,policy:{since:bound.since}});
+      if(result.code)throw gmailRefreshError(result);
+      return {from:cursor,type:'attachment',result};
+    }
+    const result=context?.removed?{outcome:'excluded',source_id:c.pending.ids[0],source_type:sourceName,reason:'owner_removed'}:
+      await readMessage(c.pending.ids[0],{...deps(budget),sourceName,policy:{since:bound.since}});
+    if(result.envelope?.metadata?.gmail_attachment_manifest&&!context&&loadContext)context=await loadContext();
+    if(context?.complete&&context.meta.gmail_attachment_revision===result.envelope?.metadata?.gmail_attachment_revision)
+      result.attachmentsComplete=true;
     if(result.code || result.cursor_blocking)throw gmailRefreshError(result,
       result.cursor_blocking ? 'unreadable' : undefined);
     return {from:cursor,type:'message',result};
@@ -94,7 +134,14 @@ export function transitionGmailProposal(proposal,cursor) {
     c.pending={ids:p.messageIds,nextPageToken:p.nextPageToken,endHistory:p.nextCursor,observedAt:proposal.observedAt};
   } else if(proposal.type==='message' && c.pending) {
     if(!exactKeys(proposal,['from','type','result']))throw gmailRefreshError();
-    c.pending.ids=c.pending.ids.slice(1);
+    const manifest=proposal.result?.envelope?.metadata?.gmail_attachment_manifest;
+    if(manifest?.length && !proposal.result.attachmentsComplete) {
+      if(c.pending.attachments)throw gmailRefreshError();
+      c.pending.attachments=initialGmailAttachmentPosition(proposal.result);
+    } else c.pending.ids=c.pending.ids.slice(1);
+  } else if(proposal.type==='attachment'&&c.pending?.attachments) {
+    if(!exactKeys(proposal,['from','type','result']))throw gmailRefreshError();
+    if(advanceGmailAttachmentPosition(c.pending.attachments,proposal.result)){delete c.pending.attachments;c.pending.ids=c.pending.ids.slice(1);}
   } else throw gmailRefreshError();
   let complete=false;
   if(c.pending?.ids.length===0) {

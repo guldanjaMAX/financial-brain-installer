@@ -2,6 +2,7 @@ import { createLaptopRefreshBridge } from './laptop-refresh-bridge.mjs';
 import { loadTokensReadOnly, createTokenProvider } from '../connectors/google-auth.mjs';
 import { chunkText } from '../worker/src/lib/store.js';
 import { normalizeGmailSince } from '../worker/src/lib/gmail-policy.js';
+import {attachmentParts} from '../worker/src/lib/gmail-attachment-state.js';
 import { GMAIL_CURSOR_FORMAT, GMAIL_BRIDGE_VERSION, GMAIL_ORIGINS, parseGmailBinding,
   createGmailProposalReader, transitionGmailProposal, gmailRefreshError } from '../worker/src/lib/gmail-refresh-protocol.js';
 
@@ -24,15 +25,18 @@ export async function createGmailLaptopBridge({client,state,transport=globalThis
     return provider();
   }
   const reader=createGmailProposalReader({binding:state.binding,sourceName:state.source,deps:budget=>({
+    reserveBytes:n=>budget.requireBytes(n),
     accessToken:'local-provider',transport:async(url,options)=>budget.request(url,{...options,
       headers:{...options.headers,Authorization:'Bearer '+await access(budget)}},
-    {metadata:/\/(history|profile)$/.test(new URL(url).pathname)})})});
+    {metadata:/\/(history|profile)$/.test(new URL(url).pathname),base64:/\/attachments\//.test(new URL(url).pathname)})})});
   const adapter={binding:state.binding,cursorFormat:GMAIL_CURSOR_FORMAT,bridgeVersion:GMAIL_BRIDGE_VERSION,origins:GMAIL_ORIGINS,
     async next(args) {
       const proposal=await reader(args),transition=transitionGmailProposal(proposal,args.cursor);
-      const envelope=proposal.result?.envelope;
+      const envelope=proposal.type==='attachment'
+        ? proposal.result?.envelope?attachmentParts(proposal.result.envelope,args.context?.geometry)[0]:args.context?.stagedPart
+        :proposal.result?.envelope;
       return {proposal,...transition,textBytes:envelope?new TextEncoder().encode(envelope.content).length:0,
-        chunks:envelope?chunkText(envelope.content,{header:envelope.title?'['+envelope.title+']':''}).length:0};
+        chunks:envelope?chunkText(envelope.content,{header:envelope.title?'['+envelope.title+']':'',...(args.context?.geometry??{})}).length:0};
     }};
   // The shared bridge meters all acquisition; pass its transport explicitly.
   const bridge=createLaptopRefreshBridge({client,adapter,now,limits,transport});
