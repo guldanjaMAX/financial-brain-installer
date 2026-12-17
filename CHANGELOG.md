@@ -4,6 +4,11 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.61 (2026-12-17)
+
+- Update with one step, including owners installed through Setup.
+- Windows updates now wait for a slow start instead of stopping early.
+
 ## 0.4.60 (2026-12-17)
 
 - Update with one step, including owners installed through Setup.

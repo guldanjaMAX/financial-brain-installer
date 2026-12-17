@@ -306,6 +306,7 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
 assert.deepEqual([...currentNotesOnly.matchAll(/^## (\d+\.\d+\.\d+)\b/gmu)].map(match => match[1]), [version],
   "whatsnew must show exactly one release heading for the installed version");
+assert.match(currentNotesOnly, /^- Windows updates now wait for a slow start instead of stopping early\.$/mu);
 assert.match(currentNotesOnly, /Update with one step, including owners installed through Setup/iu);
 assert.doesNotMatch(currentNotesOnly, /Save a dated correction beside the original bank or document figure/iu);
 assert.doesNotMatch(currentNotesOnly, /Owner notes can confirm a saved note after a brief database read lock/iu);
