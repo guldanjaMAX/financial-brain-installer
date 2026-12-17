@@ -123,6 +123,8 @@ const legacyReplacementReviewValuesSql = pendingReplacementEventsSql+legacyRepla
 // Materialize the journal projections once per account snapshot. Re-expanding
 // recursive identity/head views for each held event grows rapidly after moves
 // and repeated connection replacements, despite the small number of rows.
+// Carry the event through both walks so the final join doesn't expand roots
+// and the forward walk again for every reference to lineage.
 const occurrenceReviewValuesSql = pendingReplacementEventsSql+`,
 retained_identities AS MATERIALIZED (SELECT * FROM plaid_occurrence_identities WHERE tenant_id=a.tenant_id),
 retained_links AS MATERIALIZED (SELECT origin_row_id,successor_row_id FROM plaid_occurrence_links WHERE tenant_id=a.tenant_id),
@@ -145,19 +147,16 @@ roots AS MATERIALIZED (
       AND i.item_ref IN (SELECT item_ref FROM retained_items WHERE tenant_id=v.tenant_id AND operation_ref=v.operation_ref)
       AND i.provider_id IN (v.provider_id,json_extract(v.payload_json,'$.pending_id')))
 ), forward AS (
-  SELECT DISTINCT origin_row_id,origin_row_id AS head_row_id FROM roots
-  UNION SELECT w.origin_row_id,l.successor_row_id FROM forward w JOIN retained_links l ON l.origin_row_id=w.head_row_id
-), root_heads AS MATERIALIZED (
-  SELECT w.origin_row_id,w.head_row_id FROM forward w
-  WHERE NOT EXISTS(SELECT 1 FROM retained_links l WHERE l.origin_row_id=w.head_row_id)
+  SELECT operation_ref,revision,event_index,origin_row_id AS row_id FROM roots
+  UNION SELECT w.operation_ref,w.revision,w.event_index,l.successor_row_id
+  FROM forward w JOIN retained_links l ON l.origin_row_id=w.row_id
 ), history AS (
-  SELECT DISTINCT head_row_id,head_row_id AS row_id FROM root_heads
-  UNION SELECT b.head_row_id,l.origin_row_id FROM history b JOIN retained_links l ON l.successor_row_id=b.row_id
+  SELECT * FROM forward w WHERE NOT EXISTS(SELECT 1 FROM retained_links l WHERE l.origin_row_id=w.row_id)
+  UNION SELECT b.operation_ref,b.revision,b.event_index,l.origin_row_id
+  FROM history b JOIN retained_links l ON l.successor_row_id=b.row_id
 ), lineage AS MATERIALIZED (
-  SELECT DISTINCT r.operation_ref,r.revision,r.event_index,t.account_slug,t.posted_on,t.currency,t.direction,t.amount_minor
-  FROM roots r JOIN root_heads h ON h.origin_row_id=r.origin_row_id
-  JOIN history ON history.head_row_id=h.head_row_id
-  JOIN main.fin_transactions t ON t.tenant_id=a.tenant_id AND t.id=history.row_id
+  SELECT DISTINCT h.operation_ref,h.revision,h.event_index,t.account_slug,t.posted_on,t.currency,t.direction,t.amount_minor
+  FROM history h JOIN main.fin_transactions t ON t.tenant_id=a.tenant_id AND t.id=h.row_id
 )`+replacementEffectsSql;
 
 export function moneyConfidenceSnapshotSql(replacementTables=false,occurrenceTables=replacementTables) {
