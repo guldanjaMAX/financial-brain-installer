@@ -109,6 +109,9 @@ const cmdUpgrade = (manifestPath, options = {}) => cmdUpgradeWithRealQuiescence(
   manifestPath,
   {
     saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
+    // Unrelated suites use the same synthetic account and database IDs.
+    // Keep the persistent history witness with this disposable installation.
+    corpusGuardOptions: { directory: join(dirname(manifestPath), "corpus-history") },
     waitForVectorDrainQuiescence: async () => {},
     cmdBootstrap: async () => bootstrapCompletion(),
     cmdDrain: async () => {},

@@ -67,6 +67,11 @@ test('confidence-only evidence failures preserve successful amounts; amount-read
   f.account('deposit'); f.row('earned', 'deposit', '2025-12-10', 240000, 'inflow', { description: 'Payroll income' });
   const sql = "SELECT SUM(income_minor) AS total FROM txn WHERE posted_on BETWEEN '2025-12-01' AND '2025-12-31'";
   assert.equal((await queryMoney(f.env, { sql })).rows[0].total, 240000, 'amount control reaches real clean SQL');
+  const windowed = await queryMoney(f.env, { sql, from: '2025-12-01', through: '2025-12-31' },
+    { now: () => Date.parse('2025-12-31T18:00:00Z') });
+  assert.equal(windowed.rows[0].total, 240000);
+  assert.ok(f.calls.some(q => q.includes("'confidence_accounts'") && q.includes('mq_history_limit')), 'windowed evidence snapshot reached');
+  assert.equal(windowed.confidence.percent, 60, 'the evidence read must complete as well as the amount read');
   const prepare = f.env.DB.prepare;
   let failed = 0;
   f.env.DB.prepare = statement => {
@@ -87,6 +92,21 @@ test('confidence-only evidence failures preserve successful amounts; amount-read
   const remote = await rpc(f.env, 'tools/call', { name: 'brain_money_query', arguments: { sql } });
   assert.notEqual(remote.result.isError, true, 'operational read failures remain answerable through the remote tool');
   assert.equal(JSON.parse(remote.result.content[0].text).confidence.percent, 0);
+
+  const depth = 'VIEWs and/or subqueries nested too deep';
+  let snapshots = 0;
+  f.env.DB.prepare = statement => {
+    if (!statement.includes('AS mq_snapshot')) return prepare(statement);
+    snapshots++;
+    throw new Error('D1_ERROR: ' + depth + ' synthetic private context');
+  };
+  await assert.rejects(queryMoney(f.env, { sql }), { code: 'MONEY_QUERY_UNAVAILABLE', reason: 'read_failed', detail: depth });
+  const httpGap = await (await worker.fetch(request(f.env, { sql }), f.env, {})).json();
+  const mcpGap = await rpc(f.env, 'tools/call', { name: 'brain_money_query', arguments: { sql } });
+  assert.equal(snapshots, 3, 'each surface reached the same clean snapshot');
+  assert.equal(httpGap.status, 'partial');
+  assert.equal(JSON.parse(mcpGap.result.content[0].text).status, 'partial');
+  assert.doesNotMatch(JSON.stringify([httpGap, mcpGap]), /nested too deep|synthetic private/);
 });
 
 test('a stalled optional confidence read cannot time out a readable money amount', async t => {

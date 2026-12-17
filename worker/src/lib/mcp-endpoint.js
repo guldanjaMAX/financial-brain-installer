@@ -391,7 +391,10 @@ async function runSearch(deps, args, origin) {
       confidence,
       results: found.status === COVERAGE_INCOMPLETE ? results : [],
       ...(found.status === COVERAGE_INCOMPLETE ? newestSearchRecord(results) : {}),
-      note: answerText(found),
+      // Legacy search rows have no citation numbers. Number before
+      // filtering so each attribution points to the returned result.
+      note: answerText({ ...found, results: (found.results || []).map((row, index) =>
+        row.n == null ? { ...row, n: index + 1 } : row) }),
       gaps: found.gaps || [],
       retrieval_coverage: found.retrieval_coverage,
       answer: found.answer, answer_contract: found.answer_contract, confidence_text:ownerConfidenceLine(confidence),

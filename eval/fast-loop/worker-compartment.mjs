@@ -40,7 +40,8 @@ export async function workerCompartment({ root, clock, fail, hooks, trace = true
   };
   function load(path, original = false) {
     const local = relative(base, path);
-    if (!local || local === '..' || local.startsWith(`..${sep}`) || !local.endsWith('.js') || realpathSync(path) !== path) return fail('CAPABILITY_DENIED', 'module');
+    const sharedReasons = local === `lib${sep}answer-selfcheck-reasons.mjs`;
+    if (!local || local === '..' || local.startsWith(`..${sep}`) || (!local.endsWith('.js') && !sharedReasons) || realpathSync(path) !== path) return fail('CAPABILITY_DENIED', 'module');
     const id = path + (original ? ':original' : '');
     if (cache.has(id)) return cache.get(id);
     let source = sourceOverrides[local.split(sep).join('/').replace(/^lib\//, '')] ?? readFileSync(path, 'utf8');

@@ -699,6 +699,15 @@ test("ranked search flags a complete OCR read and carries the results notice", a
   assert.deepEqual(scannedGapOf(body), { type: "scanned_evidence", count: 1, total: 2, detail: RESULTS_NOTICE });
 });
 
+// The reviewed single-record disclosure used the title before numbered
+// references. Require the new wording, then compare every historical byte.
+function originalPartialReference(value, title, serialized = false) {
+  const encode = text => serialized ? JSON.stringify(text).slice(1, -1) : text;
+  assert.ok(value.includes('The remaining readable text of cited record 1'));
+  return value.replaceAll('Cited record 1 was only partly read', encode(`The record "${title}" was only partly read`))
+    .replaceAll('The remaining readable text of cited record 1', encode(`The remaining readable text of "${title}"`));
+}
+
 test("native and partial ranked search responses are unchanged, byte for byte", async () => {
   const native = await unified({ rows: [contractRow("native")] }, Q_SEARCH);
   assertNoScannedTrace(native.text);
@@ -707,7 +716,7 @@ test("native and partial ranked search responses are unchanged, byte for byte", 
 
   const partial = await unified({ rows: [contractRow("ocr_partial")] }, Q_SEARCH);
   assertNoScannedTrace(partial.text);
-  assert.equal(digest(partial.text), "6aa21f82790670cdf999a4da1c85409d092b90bb8c410212ffb46004d2888270", "partial /unified response bytes");
+  assert.equal(digest(originalPartialReference(partial.text, partial.body.results[0].title, true)), "6aa21f82790670cdf999a4da1c85409d092b90bb8c410212ffb46004d2888270", "partial /unified response bytes");
 });
 
 /* ------------------------------------------ every surface that shows it */
@@ -1161,13 +1170,13 @@ test("a scanned filing whose cited chunk carries an unreadable mark keeps the me
   assertNoScannedTrace(text);
   assertTaxResponseDigest(text, PINNED.markedTax.response, "marked tax /think response bytes");
   assertTaxPromptDigests(prompts, PINNED.markedTax.prompts);
-  assertTaxResponseDigest(disclosureOf(body), PINNED.markedTaxGateRefusal,
+  assertTaxResponseDigest(originalPartialReference(disclosureOf(body), row.title, true), PINNED.markedTaxGateRefusal,
     "the evidence-gate disclosure retains the reviewed wording");
 
   const modelRefusal = await think({ rows: [row], answer: REFUSAL }, Q_TAX);
   // 0.4.28 a rejected model draft still yields a source-bound owner reading before the disclosure pin.
   assertDocumentAnswer(modelRefusal.body, {provisional:true, empty:!modelRefusal.body.results?.length});
-  assertTaxResponseDigest(disclosureOf(modelRefusal.body), "6f6144d0b3711d988122ff65b28506f2b021831ecae9c15aba7c0832fd666917",
+  assertTaxResponseDigest(originalPartialReference(disclosureOf(modelRefusal.body), row.title, true), "6f6144d0b3711d988122ff65b28506f2b021831ecae9c15aba7c0832fd666917",
     "the model-refusal disclosure retains the reviewed wording");
 });
 
@@ -1266,13 +1275,13 @@ test("an answer citing a scan that is not proof keeps main's OCR label on every 
   assert.equal(mcp.includes("(scanned)"), false);
   assert.equal(mcp.includes(ANSWER_NOTICE), false);
   assert.match(mcp, /OCR text, verify key details/);
-  assert.equal(digest(beforeFinalInvitation(mcp)), PINNED.markedGeneralMcpAsk, "original remote MCP facts match the frozen bytes");
+  assert.equal(digest(originalPartialReference(nativeSnapshotText(mcp, body), body.citations[0].title)), PINNED.markedGeneralMcpAsk, "original remote MCP facts match the frozen bytes");
 
   const printed = await askCli(body);
   assert.equal(printed.includes("(scanned)"), false);
   assert.equal(printed.includes(ANSWER_NOTICE), false);
   assert.match(printed, /OCR text, verify key details/);
-  assert.equal(digest(beforeFinalInvitation(printed, true)), PINNED.markedGeneralCli, "original CLI facts match the frozen bytes");
+  assert.equal(digest(originalPartialReference(nativeSnapshotText(printed, body, true), body.citations[0].title)), PINNED.markedGeneralCli, "original CLI facts match the frozen bytes");
 
   const html = reportFor(body);
   assert.equal(html.includes("(scanned)"), false);

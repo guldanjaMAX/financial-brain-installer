@@ -341,7 +341,7 @@ test('in-memory provider projections change the real empty-history coverage deci
   assert.equal(refused.trace.sql[0].rows[0].empty_provider_from, null);
   assert.equal(refused.trace.source_row_counts.plaid_sync_windows, 1);
 });
-test('private replay requires versioned SimpleFIN evidence with real refusal and green peers', async () => {
+test('private replay retains observed spending but cannot certify incomplete SimpleFIN evidence', async () => {
   const f = await fixture(), r = request(f);
   Object.assign(r.tables.fin_accounts[0], { feed_mode: 'live', source_feed: 'bank-feed:synthetic-item', external_ref: 'synthetic-account' });
   Object.assign(r.tables.fin_account_coverage[0], { provenance: 'feed', source_feed: 'bank-feed:synthetic-item' });
@@ -357,9 +357,20 @@ test('private replay requires versioned SimpleFIN evidence with real refusal and
     r.tables.simplefin_sync_windows = [{ ...proof, ...fault }];
     const refused = f.api.runPrivateArm(ROOT, r).observations[0];
     assert.equal(refused.execution_status, 'complete');
-    assert.equal(refused.body.answer, null);
+    // Missing history cannot erase the two posted October expenses. Neither
+    // the pending posting nor the November posting belongs in this amount.
+    for (const result of [green, refused]) {
+      assert.equal(result.body.ledger.expense_total_minor, 12345 + 2345);
+      assert.equal(result.trace.sql[0].rows[0].gross_history_review_required, 1);
+      assert.match(result.body.answer, /Complete gross history is unverified/);
+    }
     assert.equal(refused.trace.sql[0].row_count, 1, 'invalid evidence reaches the same nonempty inventory');
+    assert.equal(green.trace.sql[0].rows[0].coverage_review_required, 0);
     assert.equal(refused.trace.sql[0].rows[0].coverage_review_required, 1);
+    const empty = f.api.runPrivateArm(ROOT, { ...r, tables: { ...r.tables, fin_transactions: [] } }).observations[0];
+    assert.equal(empty.execution_status, 'complete');
+    assert.equal(empty.trace.sql[0].rows[0].coverage_review_required, 1);
+    assert.equal(empty.body.answer, null, 'without readable postings incomplete history cannot prove zero');
   }
 });
 

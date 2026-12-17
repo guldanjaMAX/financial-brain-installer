@@ -4547,6 +4547,15 @@ export const V048_RECOVERY_DURABLE_TABLES = Object.freeze(
   expectedRecoveryTables([{ version: 48 }]),
 );
 
+// Keep all counts in one read snapshot without exceeding D1's five-term
+// compound SELECT limit. The verified manifest requires the original order.
+export function recoveryCoverageSql(tables) {
+  const counts = tables.map((table, index) =>
+    `(${index},'${table}',(SELECT COUNT(*) FROM ${quoteIdentifier(table)}))`);
+  return `WITH coverage_counts(ordinal,table_name,row_count) AS (VALUES ${counts.join(",")})
+    SELECT table_name,row_count FROM coverage_counts ORDER BY ordinal`;
+}
+
 export function recoveryExportTables(
   migrations,
   { excludeBankItems = false, excludeLlmCallLog = false } = {},
@@ -7262,9 +7271,7 @@ export function createCloudflareRecoveryFieldGateAdapters(configInput, dependenc
   }
 
   async function coverageCounts(binding, tables) {
-    const rows = await d1Rows(binding, tables.map((table) =>
-      `SELECT '${table}' AS table_name,COUNT(*) AS row_count FROM ${quoteIdentifier(table)}`,
-    ).join(" UNION ALL "));
+    const rows = await d1Rows(binding, recoveryCoverageSql(tables));
     if (rows.length !== tables.length || rows.some((row, index) =>
       row.table_name !== tables[index] || !Number.isSafeInteger(Number(row.row_count)) || Number(row.row_count) < 0)) {
       refuse("RECOVERY_MULTIPART_COVERAGE_INVALID");

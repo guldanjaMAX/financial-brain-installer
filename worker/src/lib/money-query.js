@@ -461,7 +461,11 @@ export async function queryMoney(env, body, { timeoutMs = 10000, supportTimeoutM
         const membershipFields=['id','classification','money_kind','estimated','estimate_reason','uncertain_kind','processor_name',...CONTRIBUTION_FIELDS];
         const omitted=partial?` UNION ALL SELECT 'missing',json_object('currency',currency,'direction',direction,'n',count(*),'minor',SUM(amount_minor),'first',MIN(posted_on),'last',MAX(posted_on)),NULL
           FROM (${input.base}) WHERE pending=0 ${window?`AND posted_on BETWEEN '${(readPeriod||scored||{from:window.from}).from}' AND '${(readPeriod||scored||{to:window.through}).to}'`:''} AND id NOT IN (SELECT id FROM (${input.base} ORDER BY id LIMIT ${limit})) GROUP BY currency,direction`:'';
-        baseSnapshotSql=`WITH ${input.ctes},mq_membership(${membershipFields.join(',')}) AS (SELECT ${membershipFields.map(()=>'NULL').join(',')} WHERE 0),${cleanMoneyCtes(window)},mq_read_guard AS MATERIALIZED (${budgetGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
+        // Keep the in-statement overflow check on the materialized input, but
+        // expand it once in the guard instead of at every transaction reference.
+        const snapshotInput=partial?input.ctes:`fin_transactions AS MATERIALIZED (${input.base} LIMIT ${limit+1})`;
+        const readGuard=partial?budgetGuard:`SELECT CASE WHEN (SELECT count(*) FROM fin_transactions)>${limit} THEN json_extract('!', '$') ELSE ok END AS ok FROM (${budgetGuard})`;
+        baseSnapshotSql=`WITH ${snapshotInput},mq_membership(${membershipFields.join(',')}) AS (SELECT ${membershipFields.map(()=>'NULL').join(',')} WHERE 0),${cleanMoneyCtes(window)},mq_read_guard AS MATERIALIZED (${readGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
 SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${CLEAN_MONEY_SNAPSHOT_SQL}${omitted} UNION ALL ${SIMPLEFIN_MINOR_UNIT_SNAPSHOT_SQL}) AS mq_snapshot WHERE mq_read_guard.ok AND mq_pair_guard.ok`;
         snapshot=snapshotOf(await read(baseSnapshotSql));snapshot.partial=partial;snapshot.readFrom=window?.scanFrom ?? null;
         decisions=moneyMembershipDecisions(snapshot);
@@ -963,7 +967,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     if (e?.[internalError]) throw e;
     if(/(?:bad JSON path:|JSON path error near) 'mq_history_limit'/.test(String(e?.message??'')))throw error('MONEY_QUERY_HISTORY_LIMIT');
     if(/string or blob too big|SQLITE_TOOBIG/i.test(String(e?.message??'')))throw error('MONEY_QUERY_INVALID','value_too_big');
-    throw error('MONEY_QUERY_UNAVAILABLE', 'read_failed');
+    throw error('MONEY_QUERY_UNAVAILABLE', 'read_failed', /VIEWs and\/or subqueries nested too deep/.exec(e?.message)?.[0]);
   } finally { clearTimeout(timer); }
 }
 

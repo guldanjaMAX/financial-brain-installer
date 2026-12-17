@@ -57,7 +57,7 @@ export async function runMultipartAdapterCases({ sandbox, baseConfig, providerHa
           result.stdout = JSON.stringify([{ success: true, results: [{ user_table_count: 1 }] }]);
         }
       }
-      if (arm === "wrong-final" && provider.importCalls > 0 && call.args.some((value) => /AS table_name,COUNT/.test(value))) {
+      if (arm === "wrong-final" && provider.importCalls > 0 && call.args.some((value) => /^WITH coverage_counts\(/.test(value))) {
         const payload = JSON.parse(result.stdout.toString());
         payload[0].results.find(({ table_name }) => table_name === "documents").row_count++;
         changedReadbacks++;
