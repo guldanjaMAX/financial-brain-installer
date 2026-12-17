@@ -802,7 +802,11 @@ await test("remote incomplete coverage retains newest metadata and unavailable s
   assert.equal(partial.results.length, 2);
   assert.deepEqual(partial.gaps, gaps);
   // 0.4.28 keeps readable candidates as attributed, likely statements with gaps.
-  assert.match(partial.note, /^Likely relevant:/);
+  assert.match(partial.note, /^The retrieved records provide dated statements below;/);
+  const reading = partial.note.split("\nWhat it read:\n")[1].split("\nMissing or counted twice:")[0];
+  assert.match(reading, /^Likely relevant:/);
+  assert.match(reading, /Fixture unreliable" says: "Fixture record" \[1\]\.\nLikely relevant: .*Fixture reliable" says: "Fixture record" \[2\]\.$/);
+  assert.match(partial.note, /Fixture history is incomplete\./);
   const unavailable = await remoteCall({ status: "search_unavailable", results: [], gaps: [] }, "search");
   assert.deepEqual(Object.keys(unavailable).sort(), ["confidence", "confidence_text", "gaps", "note", "results"]);
   assert.equal(unavailable.confidence.band, "Low");
