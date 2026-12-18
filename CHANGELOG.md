@@ -4,6 +4,14 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.63 (2026-12-17)
+
+- Update with one step, including owners installed through Setup.
+- Windows updates now wait for a slow start instead of stopping early.
+- Daily imports you approved keep running when you change sources. Paused imports stay paused.
+- You can search supported Gmail attachments. Check the cited file and message for the original amount.
+- While older imports continue, daily updates check for new Gmail messages and Drive changes first. Check import progress to see what remains.
+
 ## 0.4.62 (2026-12-17)
 
 - Update with one step, including owners installed through Setup.
