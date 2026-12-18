@@ -264,3 +264,20 @@ control, and ownership/checkpoint stops. Verify actual later acceptance, retaine
 prior text, retry reason/class/version, offset/token readback and incomplete
 receipts. All backup, paired-runtime, dry-run, semantic-readiness and rollback
 requirements above continue to apply. No lane result supplies a host or field gate.
+
+### Optional local history verification
+
+After an approved local Drive catch-up, use
+`brain ingest <manifest> --from drive --verify-drive-history` for a separate
+history check. This runs ordinary incremental ingest first. On a quiet,
+complete window it compares the approved folders and files against the
+indexed inventory, saved revisions and exact readable parts. The comparison
+reads metadata only and leaves the change cursor alone. It cannot authorize
+deletion. A provider-only dry run never records coverage.
+
+A clean check needs a bound account, a nonempty set of single-part documents,
+a stable database and no changes during the walk. Missing pages, exclusions,
+split files, held or retained copies, unread items, unavailable proof or a
+timeout leave history unverified. Keep the existing records. Check the
+source inventory for a new complete-history date before reporting success.
+Search readiness and the accuracy of a figure still need independent checks.

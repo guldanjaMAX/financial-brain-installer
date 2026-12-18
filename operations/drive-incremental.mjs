@@ -802,7 +802,7 @@ export async function driveIncrementalCommand({
   maxMinutes = 30, bootstrapLimit = 0, folderLoadCounts, folderLoadId, dailyRecent,
   isOwnerRemoved = async () => false,
   readDriveFamily = readDriveSingleFamily, readCurrentParts = readCurrentIngestParts, request = fetch,
-  readStoredFamilies, readStoredPage, firstLoadInventory, rerunAnswerSelfcheck,
+  readStoredFamilies, readStoredPage, firstLoadInventory, readStoredInventory, rerunAnswerSelfcheck,
 }) {
   save = checkpointWriter(save);
   const started = now();
@@ -1046,10 +1046,30 @@ export async function driveIncrementalCommand({
     // current feed unverified.
     const checkpointPending = ready && !result.complete;
     const metrics = driveReceiptMetrics(state);
-    await receipt({ source: sourceName, kind: "drive", status: ready ? "ready" : "error", lane: "incremental",
-      started_at: startedAt, completed_at: new Date(now()).toISOString(), walk_complete: result.complete, complete_sweep: false,
-      files_seen: result.scanned, docs_added: result.created, docs_updated: result.updated,
-      docs_unchanged: result.unchanged,
+    // Verify a quiet window only. Never count a just-written file twice.
+    let reviewed = 0;
+    const verifyHistory = flags["verify-drive-history"] === true;
+    if (verifyHistory && result.complete && result.drive_feed_checked && !result.scanned &&
+        !result.created && !result.updated && !result.unchanged && !result.first_load_error &&
+        !metrics.counters.docs_failed && !metrics.counters.docs_refused && !unreadInputSummary(state).count) {
+      const {verifyDriveHistory} = await import('./drive-reviewed-history.mjs');
+      try {
+        reviewed = await verifyDriveHistory({drive, getToken, state, policy, sourceName, policyFingerprint,
+          scannerFingerprint, readStoredInventory, deadlineAt, now, assertOwned,
+          readFamily: id => readDriveFamily({base, adminKey, source:sourceName, id, request, assertOwned}),
+          readParts: proof => readCurrentParts({base, adminKey, source:sourceName, proof, request, assertOwned, deadlineAt, now}),
+        });
+      } catch (error) {
+        if (error?.code === 'source_ingest_lock_lost') throw error;
+        // An unavailable review cannot certify history or erase a feed check.
+      }
+      assertOwned?.();
+    }
+    const historyUnproven = verifyHistory ? !reviewed : firstLoadPending(state) || !result.first_load;
+    await receipt({ source: sourceName, kind: "drive", status: ready ? "ready" : "error", lane: reviewed ? "sweep" : "incremental",
+      started_at: startedAt, completed_at: new Date(now()).toISOString(), walk_complete: result.complete, complete_sweep: reviewed > 0,
+      files_seen: result.scanned + reviewed, docs_added: result.created, docs_updated: result.updated,
+      docs_unchanged: result.unchanged + reviewed,
       // The checkpoint receipt measures only accepted work. Publish the
       // saved set-aside tally when the provider check finishes.
       ...(checkpointPending ? { docs_refused: 0, docs_failed: 0 } : metrics.counters),
@@ -1058,7 +1078,7 @@ export async function driveIncrementalCommand({
       detail: [
         firstLoadMessage(result.first_load),
         result.first_load_error,
-        result.complete ? `Drive is up to date; pending_owner_decisions=${result.pending_removals}; historical_backfill_unproven=${firstLoadPending(state) || !result.first_load ? 1 : 0}`
+        result.complete ? `Drive is up to date; pending_owner_decisions=${result.pending_removals}; historical_backfill_unproven=${Number(historyUnproven)}`
           : ready ? result.cause?.stage === "approved_root" ? ROOT_VERIFICATION_TIMEOUT
             : "Drive checkpoint saved; the bounded changes check will resume." : null,
         metrics.detail,
@@ -1068,6 +1088,9 @@ export async function driveIncrementalCommand({
           error: result.cause ? {driveCause:result.cause} : null,
           blocked:Boolean(result.progress_checked !== true || result.recovery_pending || state.drive_change_page || state.drive_removal_recheck_error || driveRepairPending(state))}),
       } : {}) });
+    if (verifyHistory) write(reviewed
+      ? `Drive history checked against current stored copies (${reviewed} files). Verify the history date in source status.`
+      : "Drive history remains unverified. Check pending files, folder access and saved copies, then retry during a quiet window.");
     if (state.drive_last_spend_hold && result.complete) { delete state.drive_last_spend_hold; save(); }
     if (state.drive_repair?.selfcheck_pending && result.complete && typeof rerunAnswerSelfcheck === 'function' && now() < deadlineAt) {
       const checked = await rerunAnswerSelfcheck();

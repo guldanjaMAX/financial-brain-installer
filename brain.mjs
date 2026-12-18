@@ -15063,6 +15063,11 @@ async function cmdIngestMonthlyReportPack(m, manifestPath, flags, options) {
 export async function cmdIngest(manifestPath, options = {}) {
   const captureFlags = options.flags || parseFlags(process.argv.slice(4));
   const raw = options.rawArgs ?? (IS_MAIN ? process.argv.slice(4) : null);
+  if (Object.hasOwn(captureFlags, "verify-drive-history") && (captureFlags["verify-drive-history"] !== true ||
+      captureFlags.from !== "drive" ||
+      Object.keys(captureFlags).some(key => !["from", "source", "max-minutes", "verify-drive-history"].includes(key)))) {
+    die("--verify-drive-history requires an ordinary Drive sync without a file limit, reset or removal options.");
+  }
   const captureRequested = Object.hasOwn(captureFlags, "scheduled-capture") ||
     Array.isArray(raw) && raw.some(argument => /^--scheduled-capture(?:=|$)/u.test(argument));
   if (captureRequested) {
@@ -20226,6 +20231,8 @@ const cmdIngestRemoteRun = async (
           throw error;
         }),
         readStoredFamilies, firstLoadInventory:readStoredFamilies,
+        readStoredInventory: ({deadlineAt, now}) => listPreparedSourceFamilies({base, adminKey, source:sourceName,
+          requireIndexed:true, includeServerObservedAt:true, deadlineAt, now}),
         readStoredPage: pageCursor => listPreparedSourceFamilies({base,adminKey,source:sourceName,
           requireIndexed:true,singlePage:true,pageCursor,deadlineAt:options.ingestDeadlineAt,now:options.driveNow ?? Date.now}),
         rerunAnswerSelfcheck: () => (options.readAnswerSelfcheck ?? readAnswerSelfcheck)({
@@ -42296,6 +42303,8 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            default sync adds/updates only; --reset retries
                                            held failures; --full-walk-review requires
                                            --dry-run for read-only provider review
+                                           --verify-drive-history checks a quiet sync
+                                           against every approved folder and stored copy
     brain ingest     <manifest> --from gmail  sync connected Gmail (--dry-run to preview;
                                            --pace-vectors-per-minute N bounds new vector work)
     brain ingest     <manifest> --from calendar  sync Google Calendar (--dry-run to preview)
