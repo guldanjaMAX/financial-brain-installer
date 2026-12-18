@@ -5,12 +5,12 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { CURRENT_VERSION, PREVIOUS_VERSION as version } from "./helpers/package-version.mjs";
 import { installerDigest, installerManifestIdentities } from "../operations/installer-session.mjs";
 import { PRIVATE_OFFER_PUBLIC_KEY } from "../operations/private-update-offer.mjs";
 import { checkPointer, checkReceipts, locations, sha, verifyGrant } from "../operations/setup-first-proof.mjs";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-const version = "0.4.71";
 const grant = {
   purpose: "setup_0436_first", from: "0.4.36", guide: "https://financialbrain.ai/update/agent.md",
   witness: "finish-normal-exit-inventory-clear", build: "0.4.36", issued: 100, expires: 200,
@@ -18,7 +18,7 @@ const grant = {
   host: sha("sample.example.invalid"), path: sha("path"), principal: sha("principal"),
   start: sha("start"), manifest: sha("manifest"), manifestIdentity: sha("identity"),
   release: { version, platform: "win32-x64", entry: "brain.mjs", tag: "v" + version,
-    url: "https://github.com/guldanjaMAX/financial-brain-installer/releases/download/v0.4.71/brain-installer-0.4.71.tgz",
+    url: `https://github.com/guldanjaMAX/financial-brain-installer/releases/download/v${version}/brain-installer-${version}.tgz`,
     bytes: 1000, sha256: sha("archive"), runtime: sha("runtime") },
 };
 const signed = grant => ({ grant, signature: sign(null, Buffer.from(JSON.stringify(grant)), privateKey).toString("base64") });
@@ -62,7 +62,7 @@ test("only a valid independent witness for this exact reviewed release passes", 
 for (const [field, value] of Object.entries({
   purpose: "setup", witness: "created", guide: "https://example.invalid/update", from: "0.4.48",
   baseRuntime: null, host: "*", principal: null, start: false, manifest: "", manifestIdentity: true, path: null,
-  expires: 90000000, "release.version": "0.4.72", "release.platform": "darwin", "release.tag": "latest",
+  expires: 90000000, "release.version": CURRENT_VERSION, "release.platform": "darwin", "release.tag": "latest",
   "release.url": "https://example.invalid/archive", "release.entry": "other.mjs", "release.bytes": -1,
   "release.sha256": "bad", "release.runtime": "",
 })) test("no writes on signed grant refusal for " + field, t => {
