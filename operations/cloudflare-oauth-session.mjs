@@ -1153,8 +1153,8 @@ export async function preflightCloudflareOAuthAccount(token, account, options = 
   if (options.preflightMode === "passkey-recovery") return Object.freeze({
     status: "ready", account: reached, checks: Object.freeze(["account"]),
   });
-  // Wrangler's OAuth scopes omit Billing Read. Setup checks the plan in
-  // the dashboard and binds the owner's confirmation to this verified ID.
+  // Legacy callers review the dashboard before the product checks. Fresh
+  // installer sessions need the verified subdomain for their plan check.
   await options.beforeProductPreflight?.(reached);
   const checks = ["account"];
   let workersSubdomain = null;
@@ -1310,6 +1310,14 @@ export async function withCloudflareOAuthSession({
       let preflight;
       try {
         preflight = await preflightCloudflareOAuthAccount(token, account, options);
+        if (options.installerSession && options.registrationContext === "setup" && options.reviewSetupPlan) {
+          // Keep account switching inside the sign-in loop. Only the status
+          // travels with the receipt, never the short-lived credential.
+          const { workersPlan, workersPlanCleanup } = await options.reviewSetupPlan(preflight, token);
+          preflight = Object.freeze({
+            ...preflight, workersPlan, ...(workersPlanCleanup ? { workersPlanCleanup } : {}),
+          });
+        }
       } catch (error) {
         if (options.installerSession && error?.code === "INSTALLER_CLOUDFLARE_SWITCH") {
           needsSignIn = true;

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { cloudflareOAuthChildEnvironment, cloudflareOAuthProfileName, withCloudflareOAuthSession } from "../operations/cloudflare-oauth-session.mjs";
 import { cloudflareOAuthFailureMessage, cmdSetupInteractive, confirmCloudflareWorkersPaidAccount } from "../brain.mjs";
+import { createTerminalInstallerSession } from "../operations/installer-session.mjs";
 
 const profile = cloudflareOAuthProfileName("synthetic-device-install");
 const accounts = [
@@ -402,6 +403,72 @@ test("guided setup uses a device code and a numbered pick before any provisionin
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+for (const plan of ["free", "paid", "unknown"]) {
+  test(`fresh installer sign-in shares ${plan} before the existing plan question and in preflight`, async t => {
+    const directory = mkdtempSync(join(tmpdir(), "fb-plan-signin-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const events = [], warnings = [];
+    let review, receipt;
+    const session = createTerminalInstallerSession({
+      terminal: { isTTY: true }, output: { isTTY: true },
+      askSetup(key, context) {
+        events.push(key);
+        if (key === "cloudflare.account") return { action: "submit", value: context.choices[0].id };
+        assert.equal(key, "cloudflare.paid");
+        return { action: "paid", value: true };
+      },
+    });
+    t.after(() => session.close());
+    t.mock.method(console, "warn", line => warnings.push(line));
+    t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected global fetch"); });
+    const f = fixture({ missingAddress: true });
+    const token = "t".repeat(40);
+    const fetchImpl = async (url, init) => {
+      const target = new URL(url);
+      if (!target.pathname.includes("/workers/scripts/fb-plancheck-")) {
+        return f.oauthOptions.fetchImpl(target, init);
+      }
+      assert.ok(init.headers.Authorization === "Bearer " + token);
+      assert.equal(f.requests.at(-1)[1], `/accounts/${accounts[0].id}/workers/subdomain`);
+      events.push(init.method);
+      if (init.method === "PUT") return plan === "free" ? refusal(400, 100328) : success({});
+      if (init.method === "DELETE") return plan === "unknown" ? refusal(403, 10000) : success(null);
+      return refusal(404, 10007);
+    };
+    await cmdSetupInteractive(join(directory, "brain.manifest.json"), {
+      installerSession: session, installerBinding: { revision: 1, digest: "a".repeat(64) },
+      flags: { "cloudflare-callback": true, name: "Fixture", slug: "fixture" },
+      folderSelection: { mode: "skip" }, ocr: false, environment: {}, localPreflight: async () => [],
+      // Exercise real account selection and preflight with a synthetic in-memory profile.
+      withOAuthSession: options => withCloudflareOAuthSession({
+        ...options, reauthorize: false, readOnlyExistingProfile: true,
+        action: session => { receipt = session.preflight; return options.action(session); },
+      }),
+      oauthOptions: {
+        ...f.oauthOptions, fetchImpl,
+        processRunner: () => ({ status: 0, stdout: Buffer.from(JSON.stringify({ type: "oauth", token })) }),
+      },
+      reviewWorkersPlan(account, status) {
+        assert.equal(account.id, accounts[0].id);
+        events.push("review");
+        review = status;
+      },
+      authorizeCreation() { events.push("approve"); },
+      cmdSetup() { events.push("setup"); },
+    });
+    const methods = plan === "free" ? ["PUT"] : plan === "paid" ? ["PUT", "DELETE", "GET"] : ["PUT", "DELETE"];
+    assert.deepEqual(events, ["cloudflare.account", ...methods, "review", "cloudflare.paid", "approve", "setup"]);
+    assert.equal(review.workersPlan, plan);
+    assert.equal(receipt.workersPlan, plan);
+    assert.doesNotMatch(JSON.stringify([review, receipt, warnings]), new RegExp(token));
+    if (plan === "unknown") {
+      assert.equal(receipt.workersPlanCleanup.supportCode, "CLOUDFLARE_PLAN_CHECK_CLEANUP");
+      assert.deepEqual(review.workersPlanCleanup, receipt.workersPlanCleanup);
+      assert.ok(warnings[0].includes(receipt.workersPlanCleanup.worker));
+    } else assert.equal(receipt.workersPlanCleanup, undefined);
+  });
+}
 
 test("pinned Wrangler uses its device endpoints and saves to the named slot", () => {
   const launcher = new URL("../operations/wrangler-named-device.mjs", import.meta.url).href;

@@ -2034,6 +2034,8 @@ async function cfOnce(path, {
   method = "GET",
   body,
   raw,
+  fetchImpl,
+  strictResponse = false,
   timeoutMs = HTTP_TIMEOUT_MS,
   what = "the request",
   // true returns { result, result_info } so a list caller can tell a complete
@@ -2043,13 +2045,13 @@ async function cfOnce(path, {
 } = {}) {
   const res = await http(API + path, {
     method,
-    ...(boundedPreview ? { redirect: "error" } : {}),
+    ...(boundedPreview || strictResponse ? { redirect: "error" } : {}),
     headers: {
       Authorization: `Bearer ${token()}`,
       ...(body && !raw ? { "Content-Type": "application/json" } : {}),
     },
     body: raw ? body : body ? JSON.stringify(body) : undefined,
-  }, { timeoutMs, what });
+  }, { timeoutMs, what, fetchImpl });
   if (boundedPreview) {
     if (!res.ok) throw Object.assign(new Error("Cloudflare health read refused"), { status: res.status });
     const json = await readUpdatePreviewAggregateResponse(res);
@@ -2065,7 +2067,7 @@ async function cfOnce(path, {
     error.status = res.status;
     throw error;
   }
-  if (!json.success) {
+  if (!json.success || (strictResponse && (!res.ok || json.success !== true || json.errors?.length))) {
     const errs = (json.errors || []).map((e) => `${e.code}: ${e.message}`).join("; ");
     const error = new Error(`${method} ${path} failed (${res.status}): ${errs || text.slice(0, 200)}`);
     error.status = res.status;
@@ -3037,6 +3039,82 @@ async function reserveWorkersDevAddress(options) {
   }
 }
 
+function hasOnlyCloudflareCode(error, code) {
+  const codes = error?.cloudflareErrorCodes;
+  return codes?.length === 1 && codes[0] === code;
+}
+
+// 10063 means the account needs a workers.dev address. Read it again even
+// when sign-in found one, and let the reservation helper prove any new label.
+async function withSubdomainRetry(accountId, operation, request = cf) {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!hasOnlyCloudflareCode(error, 10063)) throw error;
+    try {
+      await reserveWorkersDevAddress({
+        accountId, request, registrationContext: "setup", secrets: [activeCloudflareToken()],
+      });
+    } catch (registrationError) {
+      throwWorkersSubdomainRegistrationFailure(registrationError);
+    }
+    return operation();
+  }
+}
+
+/** A capability check for the selected Setup account. No routes, bindings or billing access. */
+export async function detectWorkersPlan(account, {
+  fetchImpl, preflight, warn = console.warn, onCleanupFailure,
+} = {}) {
+  const accountId = account?.id;
+  if (!/^[a-f0-9]{32}$/.test(accountId)) return "unknown";
+  const request = (path, options) => cf(path, { ...options, fetchImpl, strictResponse: true, timeoutMs: 10_000 });
+  try {
+    if (preflight?.account?.id !== accountId || !preflight.workersSubdomain) {
+      await reserveWorkersDevAddress({
+        accountId, request, registrationContext: "setup", secrets: [activeCloudflareToken()],
+      });
+    }
+  } catch {
+    return "unknown";
+  }
+
+  const name = "fb-plancheck-" + randomBytes(16).toString("hex");
+  const path = `/accounts/${accountId}/workers/scripts/${name}`;
+  const body = new FormData();
+  body.append("metadata", new Blob([JSON.stringify({
+    main_module: "index.js", limits: { cpu_ms: 50 },
+  })], { type: "application/json" }));
+  body.append("index.js", new Blob(["export default { fetch() { return new Response(null, { status: 204 }); } };"],
+    { type: "application/javascript+module" }), "index.js");
+
+  let accepted = false;
+  try {
+    await withSubdomainRetry(accountId, () => request(path, { method: "PUT", raw: true, body }), request);
+    accepted = true;
+  } catch (error) {
+    if (error.code === "CLOUDFLARE_WORKERS_SUBDOMAIN_REGISTER_FAILED") return "unknown";
+    if (hasOnlyCloudflareCode(error, 100328)) return "free";
+    // A refused upload created nothing. A lost response may hide a successful
+    // write, so clean up that exact random name without inferring a plan.
+    if (error.status >= 400 && error.status < 500 && error.cloudflareErrorCodes?.length) return "unknown";
+  }
+
+  let deleted = false;
+  try {
+    await request(path, { method: "DELETE" });
+    deleted = true;
+    await request(path);
+  } catch (error) {
+    if (deleted && error.status === 404) return accepted ? "paid" : "unknown";
+  }
+  // Nonfatal Setup diagnostic only. Keep the random name out of the support journal.
+  const supportCode = "CLOUDFLARE_PLAN_CHECK_CLEANUP";
+  warn(`Setup could not confirm removal of temporary Worker ${name}. Check Workers & Pages in the selected account. Support code ${supportCode}.`);
+  onCleanupFailure?.(Object.freeze({ supportCode, worker: name }));
+  return "unknown";
+}
+
 // The exact phrase token() dies with when no Cloudflare credential at all is
 // available, and the exact shape cfOnce() throws for a denied read. Matched
 // narrowly on purpose: a caller-supplied `readSubdomain` can fail for reasons
@@ -3641,16 +3719,16 @@ export async function ensureVectorDrainSchedule({ accountId, scriptName, cfg, co
     const schedulePath = `/accounts/${accountId}/workers/scripts/${scriptName}/schedules`;
     const readSchedules = async () => workerScheduleRows(await cf(schedulePath));
     const setupRetryMessage = "Setup could not confirm your Brain's indexing schedule. Nothing needs undoing. Wait a minute, then run the same setup command again.";
-    let schedules;
-    try { schedules = await readSchedules(); } catch {
-      if (context === "setup") die(setupRetryMessage);
-      die("The Worker was uploaded, but its schedule inventory could not be verified. No schedules were replaced. Retry this same command after schedule access is available.");
-    }
-    const existing = schedules.some(row => row.cron === schedule && activeWorkerSchedule(row));
-    if (existing) {
-      ok(`vector drain already scheduled (${schedule})`);
-    } else {
-      try {
+    let readingInventory;
+    try {
+      await withSubdomainRetry(accountId, async () => {
+        readingInventory = true;
+        const schedules = await readSchedules();
+        readingInventory = false;
+        if (schedules.some(row => row.cron === schedule && activeWorkerSchedule(row))) {
+          ok(`vector drain already scheduled (${schedule})`);
+          return;
+        }
         // The API replaces the entire collection. Retain every observed cron.
         const desired = [...new Set([...schedules.map(row => row.cron), schedule])];
         await cf(schedulePath, { method: "PUT", body: desired.map(cron => ({ cron })) });
@@ -3660,35 +3738,40 @@ export async function ensureVectorDrainSchedule({ accountId, scriptName, cfg, co
           throw new Error("the required schedules did not read back after the write");
         }
         ok(`vector drain scheduled (${schedule}); schedule presence read back`);
-      } catch (e) {
-        const message = String(e.message || e);
-        // The free plan allows everything up to this exact call. A client who
-        // reaches it has a complete brain except for the schedule, ten minutes
-        // in, and the fix is the plan, not a reinstall. Say that.
-        if (/10063|Workers Paid/i.test(message)) {
-          if (context === "setup") {
-            die("Your Cloudflare account needs the Workers Paid plan so your Brain can index new documents. Nothing is broken and nothing needs undoing. Turn on the plan, then run the same setup command again.");
-          }
-          die(
-            "the drain cron needs the Cloudflare Workers Paid plan (about five dollars a month).\n" +
-              "  Everything else is in place: the database, the search index, the migrations and\n" +
-              "  the Worker are all deployed. Only this schedule is missing.\n" +
-              "  Upgrade the plan at dash.cloudflare.com (Workers & Pages, Plans), then run the same\n" +
-              "  command again; every step before this one is skipped as already done."
-          );
-        }
+      });
+    } catch (e) {
+      if (hasOnlyCloudflareCode(e, 10063) || e.code === "CLOUDFLARE_WORKERS_SUBDOMAIN_REGISTER_FAILED") {
+        dieWithSupportCode("Cloudflare could not confirm the workers.dev subdomain needed for your Brain's indexing schedule. Check the subdomain under Workers & Pages, then run the same command again.",
+          "CLOUDFLARE_WORKERS_SUBDOMAIN_REGISTER_FAILED");
+      }
+      if (readingInventory) {
         if (context === "setup") die(setupRetryMessage);
+        die("The Worker was uploaded, but its schedule inventory could not be verified. No schedules were replaced. Retry this same command after schedule access is available.");
+      }
+      const message = String(e.message || e);
+      if (/Workers Paid/i.test(message)) {
+        if (context === "setup") {
+          die("Your Cloudflare account needs the Workers Paid plan so your Brain can index new documents. Nothing is broken and nothing needs undoing. Turn on the plan, then run the same setup command again.");
+        }
         die(
-          `could not set the drain cron: ${message.slice(0, 120)}\n` +
-            "  The Worker code was uploaded, but a D1 install without this required schedule\n" +
-            "  accumulates text that is keyword-searchable and NOT semantically searchable.\n" +
-            "  Fix Worker schedule access, then run the SAME command again in an interactive\n" +
-            "  terminal; it reads your stored credential, and every completed step is skipped.\n" +
-            "  Do not switch to setup here: this deploy also runs inside `brain update`, where the\n" +
-            "  writer is paused and only update can finish it. (`brain deploy` alone needs\n" +
-            "  CLOUDFLARE_API_TOKEN in the environment.)"
+          "the drain cron needs the Cloudflare Workers Paid plan (about five dollars a month).\n" +
+            "  Everything else is in place: the database, the search index, the migrations and\n" +
+            "  the Worker are all deployed. Only this schedule is missing.\n" +
+            "  Upgrade the plan at dash.cloudflare.com (Workers & Pages, Plans), then run the same\n" +
+            "  command again; every step before this one is skipped as already done."
         );
       }
+      if (context === "setup") die(setupRetryMessage);
+      die(
+        `could not set the drain cron: ${message.slice(0, 120)}\n` +
+          "  The Worker code was uploaded, but a D1 install without this required schedule\n" +
+          "  accumulates text that is keyword-searchable and NOT semantically searchable.\n" +
+          "  Fix Worker schedule access, then run the SAME command again in an interactive\n" +
+          "  terminal; it reads your stored credential, and every completed step is skipped.\n" +
+          "  Do not switch to setup here: this deploy also runs inside `brain update`, where the\n" +
+          "  writer is paused and only update can finish it. (`brain deploy` alone needs\n" +
+          "  CLOUDFLARE_API_TOKEN in the environment.)"
+      );
     }
   }
 }
@@ -34383,6 +34466,7 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}, depen
     return await (dependencies.withCredentialBoundary ?? runCliCommandWithCredentialBoundary)("setup", () => (dependencies.setupInteractive ?? cmdSetupInteractive)(manifest, {
       flags, installerSession:session, installerBinding:binding, installerCostRevision:kit.costRevision,
       folderSelection:kit.choices.folderSelection, ocr:kit.choices.ocr,
+      reviewWorkersPlan: dependencies.reviewWorkersPlan,
       authorizeCreation: async account => {
         unchanged();
         if (state && account.id !== state.identity.accountId) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
@@ -34745,7 +34829,7 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
     });
     if (!authProfile) die("Setup needs the browser sign-in for this Brain. Nothing was created.");
   }
-  const confirmSelectedWorkersPaid = async (selectedAccount) => {
+  const confirmSelectedWorkersPaid = async (selectedAccount, planStatus) => {
     const selectedId = installer ? selectedAccount.id : String(selectedAccount.id).toLowerCase();
     if (installer) {
       if (!/^[a-f0-9]{32}$/.test(selectedId) || (accountId && selectedId !== accountId)) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
@@ -34761,7 +34845,7 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
         if (chosen !== selectedId) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
         reviewedSavedAccountId = selectedId;
       }
-      await options.reviewWorkersPlan?.(selectedAccount);
+      await options.reviewWorkersPlan?.(selectedAccount, planStatus);
       const reply = await installer.askSetup("cloudflare.paid", {accountId: selectedId, label: selectedAccount.name,
         authAttempt, costRevision: options.installerCostRevision ?? 1}, pin);
       if (reply.action === "switch") throw installerPause("INSTALLER_CLOUDFLARE_SWITCH");
@@ -34780,12 +34864,24 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
     paidAccountId = selectedId;
   };
   let authorizedAccountId = null;
-  const authorizeSelectedCreation = async selectedAccount => {
-    await confirmSelectedWorkersPaid(selectedAccount);
+  const authorizeSelectedCreation = async (selectedAccount, planStatus) => {
+    await confirmSelectedWorkersPaid(selectedAccount, planStatus);
     if (!installer || !options.authorizeCreation || authorizedAccountId === selectedAccount.id) return;
     if (authorizedAccountId) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
     await options.authorizeCreation(selectedAccount);
     authorizedAccountId = selectedAccount.id;
+  };
+  // Only fresh installer sign-in probes. Keep the owner's existing plan and
+  // creation decisions independent of the signal until the UI consumes it.
+  const reviewSetupPlan = async (preflight, token) => {
+    let cleanup;
+    const workersPlan = await cloudflareTokenSession.run(token, () => detectWorkersPlan(preflight.account, {
+      preflight, fetchImpl: setupOAuthOptions.fetchImpl,
+      onCleanupFailure: details => { cleanup = details; },
+    }));
+    const status = Object.freeze({ workersPlan, ...(cleanup ? { workersPlanCleanup: cleanup } : {}) });
+    await authorizeSelectedCreation(preflight.account, status);
+    return status;
   };
   const setupAction = createSetupControlAction({
     readCurrentManifest: () => existsSync(target) ? loadManifest(target).m : null,
@@ -34868,7 +34964,8 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
         r2Required: Boolean(r2BucketRequested(manifest?.infrastructure?.cloudflare)),
         showApprovalProgress: !tokenPath,
         refreshExpiredApproval: !tokenPath,
-        beforeProductPreflight: authorizeSelectedCreation,
+        beforeProductPreflight: installer && !resumed ? undefined : authorizeSelectedCreation,
+        reviewSetupPlan: installer && !resumed ? reviewSetupPlan : undefined,
       },
       interactive: interactive || browserSignIn,
       askFn,

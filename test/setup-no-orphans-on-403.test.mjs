@@ -27,7 +27,9 @@ import {
   cmdProvision,
   cmdSetup,
   commandPath,
+  detectWorkersPlan,
   displayPathForTesting,
+  ensureVectorDrainSchedule,
   persistWorkersDevDomain,
   renderCliCommands,
   withCloudflareControlCredential,
@@ -119,6 +121,9 @@ function harness({ subdomainRead, health = null, initialSchedules = [], schedule
     }
     if (path.endsWith(`/workers/scripts/${SCRIPT_NAME}/schedules`) && method === "PUT") {
       if (scheduleInventory === "paid-required") {
+        return apiResponse(null, { success: false, status: 400, message: "Workers Paid required" });
+      }
+      if (scheduleInventory === "missing-subdomain") {
         return apiResponse(null, { success: false, status: 400, code: 10063 });
       }
       if (scheduleInventory !== "lost-write") schedules = JSON.parse(init.body);
@@ -176,6 +181,8 @@ for (const { arm, initialSchedules, methods, failure } of [
   { arm: "empty", initialSchedules: [], methods: ["GET", "PUT", "GET"] },
   { arm: "present", initialSchedules: ["* * * * *"], methods: ["GET"] },
   { arm: "paid-required", initialSchedules: [], methods: ["GET", "PUT"], failure: SETUP_SCHEDULE_PAID },
+  { arm: "missing-subdomain", initialSchedules: [], methods: ["GET", "PUT", "GET", "PUT"],
+    failure: "Cloudflare could not confirm the workers.dev subdomain needed for your Brain's indexing schedule. Check the subdomain under Workers & Pages, then run the same command again." },
   { arm: "unreadable", initialSchedules: [], methods: ["GET"], failure: SETUP_SCHEDULE_RETRY },
   { arm: "lost-write", initialSchedules: [], methods: ["GET", "PUT", "GET"], failure: SETUP_SCHEDULE_RETRY },
 ]) {
@@ -222,6 +229,120 @@ for (const { arm, initialSchedules, methods, failure } of [
     assert.equal(lines.some(line => line.includes("Brain setup complete")), !failure);
   });
 }
+
+const workerRoot = `/client/v4/accounts/${ACCOUNT_ID}/workers`;
+const refused = (code, status = 400) => apiResponse(null, { success: false, status, code });
+
+test("10063 reserves and verifies a subdomain, then rereads schedules before retrying once", async () => {
+  const calls = [];
+  let label, schedules;
+  const fetchImpl = async (url, { method, body }) => {
+    const path = new URL(url).pathname.slice(workerRoot.length);
+    calls.push(method + " " + path);
+    if (path === "/subdomain") {
+      if (method === "PUT") label = JSON.parse(body).subdomain;
+      return label ? apiResponse({ subdomain: label }) : refused(10007, 404);
+    }
+    if (method === "PUT") {
+      if (!label) return refused(10063);
+      schedules = JSON.parse(body);
+    }
+    return apiResponse(schedules ?? (label ? [{ cron: "5 6 * * *" }] : []));
+  };
+  await withFixture(fetchImpl, () => ensureVectorDrainSchedule({
+    accountId: ACCOUNT_ID, scriptName: SCRIPT_NAME, cfg: {}, context: "setup",
+  }));
+  const path = "/scripts/" + SCRIPT_NAME + "/schedules";
+  assert.deepEqual(calls, ["GET " + path, "PUT " + path, "GET /subdomain", "PUT /subdomain",
+    "GET /subdomain", "GET " + path, "PUT " + path, "GET " + path]);
+  assert.deepEqual(schedules, [{ cron: "5 6 * * *" }, { cron: "* * * * *" }]);
+});
+
+async function probe(...responses) {
+  const calls = [], warnings = [];
+  let cleanup;
+  const plan = await withFixture(async (url, init) => {
+    calls.push({ path: new URL(url).pathname, method: init.method, body: init.body });
+    const reply = responses.shift();
+    if (reply instanceof Error) throw reply;
+    return reply;
+  }, () => detectWorkersPlan({ id: ACCOUNT_ID }, {
+    warn: line => warnings.push(line), onCleanupFailure: value => { cleanup = value; },
+  }));
+  assert.equal(responses.length, 0);
+  assert.equal(calls[0].path, workerRoot + "/subdomain");
+  const scripts = calls.filter(call => call.path !== workerRoot + "/subdomain");
+  for (const call of scripts) {
+    assert.match(call.path, new RegExp("^" + workerRoot + "/scripts/fb-plancheck-[a-f0-9]{32}$"));
+    assert.equal(call.path, scripts[0].path);
+  }
+  return { plan, warnings, cleanup, calls, methods: calls.map(call => call.method) };
+}
+
+const address = () => apiResponse({ subdomain: SUBDOMAIN_LABEL });
+test("plan probe recognizes only a structured 100328 and leaves Free alone", async () => {
+  const result = await probe(address(), refused(100328));
+  assert.equal(result.plan, "free");
+  assert.deepEqual(result.methods, ["GET", "PUT"]);
+  const form = result.calls[1].body;
+  const metadata = JSON.parse(await form.get("metadata").text());
+  assert.deepEqual(metadata, { main_module: "index.js", limits: { cpu_ms: 50 } });
+  assert.equal(form.get(metadata.main_module).type, "application/javascript+module");
+  const other = await probe(address(), apiResponse(null, { status: 400, success: false, message: "100328" }));
+  assert.equal(other.plan, "unknown");
+  assert.deepEqual(other.methods, ["GET", "PUT"]);
+});
+
+test("plan probe requires DELETE and a 404 for the same random script before Paid", async () => {
+  const result = await probe(address(), apiResponse({}), apiResponse(null), refused(10007, 404));
+  assert.equal(result.plan, "paid");
+  assert.deepEqual(result.methods, ["GET", "PUT", "DELETE", "GET"]);
+  assert.deepEqual(result.warnings, []);
+});
+
+test("plan probe rechecks the subdomain on 10063 and retries the same upload once", async () => {
+  const result = await probe(address(), refused(10063), address(), apiResponse({}), apiResponse(null), refused(10007, 404));
+  assert.equal(result.plan, "paid");
+  assert.deepEqual(result.methods, ["GET", "PUT", "GET", "PUT", "DELETE", "GET"]);
+  assert.equal(result.calls[2].path, workerRoot + "/subdomain");
+});
+
+test("a failed 10063 repair is unknown and cannot trigger a delete or a Free result", async () => {
+  const result = await probe(address(), refused(10063), refused(100328));
+  assert.equal(result.plan, "unknown");
+  assert.deepEqual(result.methods, ["GET", "PUT", "GET"]);
+  assert.deepEqual(result.warnings, []);
+});
+
+test("a 404 on DELETE cannot stand in for a confirmed readback", async () => {
+  const result = await probe(address(), apiResponse({}), refused(10007, 404));
+  assert.equal(result.plan, "unknown");
+  assert.equal(result.warnings.length, 1);
+});
+
+for (const failure of ["delete refused", "still present", "readback denied"]) {
+  test("plan cleanup reports the exact Worker and support code when " + failure, async () => {
+    const responses = failure === "delete refused" ? [refused(10000, 403)]
+      : [apiResponse(null), failure === "still present" ? apiResponse({}) : refused(10000, 403)];
+    const result = await probe(address(), apiResponse({}), ...responses);
+    assert.equal(result.plan, "unknown");
+    assert.equal(result.calls[2].method, "DELETE");
+    assert.equal(result.cleanup.worker, result.calls[1].path.split("/").at(-1));
+    assert.equal(result.cleanup.supportCode, "CLOUDFLARE_PLAN_CHECK_CLEANUP");
+    assert.equal(result.warnings.length, 1);
+    assert.ok(result.warnings[0].includes(result.cleanup.worker));
+    assert.ok(result.warnings[0].includes(result.cleanup.supportCode));
+  });
+}
+
+test("plan network failures stay unknown, including an upload whose reply was lost", async () => {
+  const offline = await probe(new Error("offline"));
+  assert.equal(offline.plan, "unknown");
+  assert.deepEqual(offline.methods, ["GET"]);
+  const lost = await probe(address(), new Error("offline"), apiResponse(null), refused(10007, 404));
+  assert.equal(lost.plan, "unknown");
+  assert.deepEqual(lost.methods, ["GET", "PUT", "DELETE", "GET"]);
+});
 
 async function withFixture(fetchImpl, run, { workersSubdomain = SUBDOMAIN_LABEL } = {}) {
   namedProfileTokenReReads = 0;
