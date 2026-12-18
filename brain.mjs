@@ -8268,15 +8268,30 @@ export async function cmdUpgrade(manifestPath, options = {}) {
         // falls back to the full wait inside waitForVectorDrainCutover.
         const leaseAware = Number(before?.schema_version || 0) >= 11;
         let verifiedEmptyWriterReadings = 0;
+        let writerRenewalAttempted = false;
         const cutover = await runStage("vector-drain quiescence", () =>
           waitForVectorDrainCutover(waitForVectorDrainQuiescence, {
             probe: leaseAware ? async () => {
-              const r = await queryDatabase(accountId, dbId,
+              const readWriterState = () => queryDatabase(accountId, dbId,
                 `SELECT vector_drain_lease_owner AS owner,
                         vector_drain_lease_expires_at AS expires_at,
                         (SELECT COUNT(*) FROM vector_outbox
                           WHERE submitted_mutation_id IS NOT NULL) AS in_flight
                    FROM install_state WHERE id = 1`);
+              let r;
+              try {
+                r = await readWriterState();
+              } catch (error) {
+                // 7403 can also mean a real permission denial. Only this SELECT
+                // is safe to replay, and only once with a different bearer.
+                if (writerRenewalAttempted || error?.status !== 403 ||
+                    !error.cloudflareErrorCodes?.some(code => String(code) === "7403") ||
+                    !cloudflareAccessUsesBrowserProfile()) throw error;
+                writerRenewalAttempted = true;
+                if (renewWranglerSessionToken() !== "changed") throw error;
+                info("Refreshed your Cloudflare sign-in. Checking the writer state again.");
+                r = await readWriterState();
+              }
               const row = r?.results?.[0];
               if (!row) throw new Error("install_state row missing");
               const expires = Number(row.expires_at || 0);

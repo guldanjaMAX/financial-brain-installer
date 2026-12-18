@@ -1276,6 +1276,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node test/bootstrap-retrying.test.mjs",
   "node test/acceptance-version.test.mjs",
   "node test/wrangler-session-retry.test.mjs",
+  "node --test test/writer-state-session.test.mjs",
   "node test/schedule-platform.test.mjs",
   "node test/database-read-failure.test.mjs",
   "node test/schema-ahead-guard.test.mjs",
