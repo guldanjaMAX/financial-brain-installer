@@ -5,7 +5,7 @@ import { openBrowser as openDesktopBrowser } from "./desktop-browser.mjs";
 
 const DURATION = String.raw`(?:\d+ minutes?(?: and \d+ seconds?)?|\d+ seconds?)`;
 const PROMPT = new RegExp(
-  String.raw`To authorize Wrangler, please visit:\s+(https:\/\/[^\s]+)\s+and enter the code:\s+([A-Z0-9-]{4,32})\s+You have (${DURATION}) to approve this request\.`,
+  String.raw`To authorize Wrangler, please visit:\s+(https:\/\/[^\s]+)\s+and enter the code:\s+([A-Za-z0-9-]{4,32})\s+You have (${DURATION}) to approve this request\.`,
 );
 const EXPIRY = /Device code expired before the request was approved\.|Device authorization timed out after \d/;
 
@@ -45,7 +45,7 @@ export async function runCloudflareDeviceApproval({
       else stdout = window.slice(-4096);
       const clean = stripVTControlCharacters(window);
       if (EXPIRY.test(clean)) expired = true;
-      if (diagnostic || promptShown) return;
+      if (promptShown) return;
       const match = PROMPT.exec(clean);
       if (!match) return;
       const [, link, code, duration] = match;
