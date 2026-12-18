@@ -55,7 +55,7 @@ const DAILY_PEER_RESERVE_MS = 5 * 60_000;
 const turnDigest = value => `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
 const turnKey = source => turnDigest([source.key, source.run_key, source.source_names || []]);
 
-function dailyPeerReserve(remainingMs, waiting, isGmail, turn, pairedTurns, scheduled) {
+function dailyPeerReserve(remainingMs, waiting, isGmail, turn, pairedTurns, scheduled, driveBeforeCalendar) {
   // In scheduled runs split the time available to Drive and Gmail evenly.
   // Cap a busy source before or between them too, or it could take the share
   // reserved for the second provider. Short slots are shared proportionally.
@@ -68,7 +68,11 @@ function dailyPeerReserve(remainingMs, waiting, isGmail, turn, pairedTurns, sche
   // Gmail always leaves time for peers, capped at half its remaining slot.
   const limit = isGmail ? Math.floor(remainingMs / 2) : remainingMs;
   const waitingPair = pairedTurns.filter(index => index > turn).length;
-  if (!waitingPair && !isGmail) return 0;
+  // Gmail may already cover this slot. Reserve Calendar time even then.
+  // In manual runs keep the shared deadline for multiple remaining peers,
+  // but protect the final Calendar turn after Drive.
+  if (!waitingPair && !isGmail) return driveBeforeCalendar && (scheduled || waiting === 1)
+    ? Math.min(DAILY_PEER_RESERVE_MS, Math.floor(remainingMs / (waiting + 1))) : 0;
   if (!pairedTurns.length) return Math.min(limit, waiting * DAILY_PEER_RESERVE_MS);
 
   // Set aside five minutes for each pending Gmail or Drive turn, including
@@ -530,6 +534,8 @@ export async function runDailyRefresh({
     const turnsByProvider = ["gmail", "google_drive"].map(key => runnable.findIndex(source =>
       source.run_key === key && sourceRetryPermitted(progressLedger.sources[turnKey(source)], deadlineAt - 1)));
     const pairedTurns = turnsByProvider.includes(-1) ? [] : turnsByProvider;
+    const calendarTurn = runnable.findIndex(source => source.run_key === "calendar" &&
+      sourceRetryPermitted(progressLedger.sources[turnKey(source)], deadlineAt - 1));
     for (const [turn, source] of runnable.entries()) {
       lock.assertOwned();
       const sourceStartedAt = timestamp(now);
@@ -614,7 +620,7 @@ export async function runDailyRefresh({
         const isGmail = source.key === "gmail";
         const isDrive = !isGmail && source.run_key === "google_drive";
         const sourceDeadlineAt = deadlineAt - dailyPeerReserve(deadlineAt - Date.parse(sourceStartedAt),
-          runnable.length - turn - 1, isGmail, turn, pairedTurns, scheduledInvocation);
+          runnable.length - turn - 1, isGmail, turn, pairedTurns, scheduledInvocation, isDrive && calendarTurn > turn);
         let recent = null;
         let windows = 0;
         let gmailUnreadable = 0;
