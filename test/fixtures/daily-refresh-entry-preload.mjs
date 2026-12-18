@@ -40,6 +40,24 @@ if (isMainThread) {
 }
 
 export async function load(url, context, nextLoad) {
+  if (url === new URL("../../operations/brain-lifecycle-lock.mjs", import.meta.url).href) {
+    return { format: "module", shortCircuit: true, source: `
+      import { acquireBrainLifecycleLock, withBrainLifecycleLockWait as wait } from ${JSON.stringify(`${url}?fixture-real`)};
+      export * from ${JSON.stringify(`${url}?fixture-real`)};
+      import { appendFileSync, readFileSync } from 'node:fs';
+      const fixture = JSON.parse(readFileSync(process.env.DAILY_ENTRY_FIXTURE, 'utf8'));
+      export async function withBrainLifecycleLockWait(options, task) {
+        if (!fixture.mode.startsWith('update-')) return wait(options, task);
+        // The updater keeps its lease through finish checks, even after
+        // clearing the transaction. Exercise the real timeout without sleeping.
+        const updater = acquireBrainLifecycleLock(options);
+        try {
+          appendFileSync(fixture.events, 'update-locked\\n');
+          return await wait({ ...options, waitMs: 0 }, task);
+        } finally { updater.release(); }
+      }
+    ` };
+  }
   if (url === new URL("../../operations/current-user-file.mjs", import.meta.url).href) {
     return { format: "module", shortCircuit: true, source: `
       import assert from 'node:assert/strict';
@@ -92,7 +110,14 @@ export async function load(url, context, nextLoad) {
       // Preserve those exports while substituting only this fixture's reads.
       export * from ${JSON.stringify(`${url}?fixture-real`)};
       const fixture = JSON.parse(readFileSync(process.env.DAILY_ENTRY_FIXTURE, 'utf8'));
-      export function readDailyRefreshUpdateTransaction() { return null; }
+      let detected = false;
+      export function readDailyRefreshUpdateTransaction() {
+        if (!fixture.mode.startsWith('update-')) return null;
+        if (detected && fixture.mode === 'update-cleared') return null;
+        detected = true;
+        appendFileSync(fixture.events, 'transaction-open\\n');
+        return { phase: 'recovery_required', snapshot: { definition: fixture.registered } };
+      }
       export function statusDailyRefreshSchedule() {
         appendFileSync(fixture.events, 'schedule-read\\n');
         if (fixture.mode === 'generic') throw new Error(fixture.privateError);

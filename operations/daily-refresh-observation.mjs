@@ -18,6 +18,7 @@ export const DAILY_REENABLE = "Needs you: turn daily imports back on";
 const OWNER_REVIEW = "A source needs your review.";
 const ERRORS = new Set([DAILY_RUN_ERROR, "One or more daily sources failed or did not prove freshness.", "Daily refresh was deferred by another operation or recovery.", "A source is waiting for owner approval of removals.", OWNER_REVIEW]);
 export const DAILY_CATCHUP_REASONS = Object.freeze({
+  daily_update_finishing: "The update was finishing. Sources will be checked at the next scheduled run.",
   daily_no_source_check: "No source check was confirmed in this run.",
   daily_slot_already_checked: "Every eligible source was already checked for this daily slot.",
   daily_slot_retry_cooldown: "The daily slot was attempted recently and is eligible again after a 15-minute cooldown.",

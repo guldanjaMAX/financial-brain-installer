@@ -1157,8 +1157,12 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
     identity: plan.identity, home: options.home, platform: options.platform,
     machineLockRoot: options.machineLockRoot, brainModule: options.brainModule,
     readTransaction: options.readUpdateTransaction,
+    scheduledDaily: Boolean(options.expectedDefinitionHash),
     ...options.updateRecoveryOptions,
   });
+  if (pendingRecovery.deferred) {
+    return { status: "deferred", reason_code: "daily_update_finishing", sources: [], schedule_attention: [] };
+  }
   if (pendingRecovery.recovered) {
     m = JSON.parse(readFileSync(path, "utf8"));
     plan = await buildPlan(m, path, planOptions);

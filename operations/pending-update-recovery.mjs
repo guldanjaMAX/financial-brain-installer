@@ -98,7 +98,9 @@ export async function runPendingUpdateRecovery(manifestPath, options = {}) {
   const lockOptions = { home, platform, machineLockRoot: options.machineLockRoot,
     ...options.lifecycleLockOptions, manifestPath, operation: "update", recoverDeadHolder: true,
     waitMs: options.waitMs ?? 55_000, retryMs: 500 };
-  return (options.withLock ?? withBrainLifecycleLockWait)(lockOptions, async lease => {
+  let entered = false;
+  const recover = async lease => {
+    entered = true;
     lease.assertOwned();
     const pending = readTransaction(options.identity, transactionOptions);
     if (!pending) return { recovered: false };
@@ -139,5 +141,16 @@ export async function runPendingUpdateRecovery(manifestPath, options = {}) {
       throw new Error("the saved update did not finish exact scheduler reconciliation");
     }
     return { recovered: true, previous_definition_hash: previousHash };
-  });
+  };
+  try {
+    return await (options.withLock ?? withBrainLifecycleLockWait)(lockOptions, recover);
+  } catch (error) {
+    // RunAtLoad can see a transaction that clears while the updater still
+    // holds the lease for finish checks. Never mask a failure inside recovery.
+    if (options.scheduledDaily && !entered && error?.code === "brain_lifecycle_busy" &&
+        readTransaction(options.identity, transactionOptions) === null) {
+      return { recovered: false, deferred: true };
+    }
+    throw error;
+  }
 }

@@ -9,7 +9,7 @@ import test from "node:test";
 import { buildConfiguredDailyPlan } from "../brain.mjs";
 import { runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
 import { buildDailyRefreshDefinition } from "../operations/daily-refresh-scheduler.mjs";
-import { dailyHelpProbeStore } from "../operations/daily-refresh-observation.mjs";
+import { dailyHelpProbeStore, dailyObservationStatus } from "../operations/daily-refresh-observation.mjs";
 import { dailyHelpIntakeRow } from "../operations/daily-help-intake.mjs";
 import { renderCliCommands } from "../operations/cli-guidance.mjs";
 import { quotePosixArgument, quotePowerShellArgument } from "../operations/command-display.mjs";
@@ -54,8 +54,30 @@ function subprocess(f, mode) {
   ], { env: { ...env, HOME: f.home, USERPROFILE: f.home, TMPDIR: tmpdir(), TMP: tmpdir(), TEMP: tmpdir(),
     BRAIN_NO_WRANGLER_LOGIN: "1", BRAIN_LIFECYCLE_LOCK_ROOT: join(f.root, "lifecycle-locks"), DAILY_ENTRY_FIXTURE: config, DAILY_ENTRY_PLATFORM: f.plan.platform,
     SystemRoot: process.env.SystemRoot || "C:/Windows",
-  }, encoding: "utf8", timeout: 15_000 });
+  }, encoding: "utf8", timeout: process.platform === "win32" ? 60_000 : 15_000 });
+  assert.ifError(child.error);
   return { child, events: readFileSync(events, "utf8").trim().split("\n") };
+}
+
+for (const cleared of [true, false]) {
+  test(`scheduled entry times out behind an update whose transaction ${cleared ? "cleared" : "still needs recovery"}`, async () => {
+    const f = await fixture();
+    const { child, events } = subprocess(f, cleared ? "update-cleared" : "update-pending");
+    assert.deepEqual(events.slice(0, 2), ["transaction-open", "update-locked"]);
+    assert.ok(!events.includes("source-run") && !events.includes("help-probe"));
+    const root = join(f.home, ".brain", "logs");
+    const [id] = readdirSync(root);
+    const rows = readFileSync(join(root, id, "daily.log"), "utf8").trim().split("\n").map(JSON.parse);
+    assert.deepEqual({ exit: child.status, results: rows.map(row => row.result) },
+      cleared ? { exit: 0, results: ["deferred"] } : { exit: 1, results: ["running", "failed"] }, child.stderr);
+    if (cleared) {
+      const status = dailyObservationStatus({ ...f.plan, identity: { id } }, {},
+        { known: true, exit_code: child.status }, true, { home: f.home });
+      assert.equal(status.last_result, "deferred");
+      assert.equal(status.last_error_line, null);
+      assert.equal(status.source_issues, undefined);
+    }
+  });
 }
 
 test("scheduled entry exits zero for a partial refresh", async () => {
