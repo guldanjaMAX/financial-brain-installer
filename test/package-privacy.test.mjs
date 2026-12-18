@@ -1553,6 +1553,8 @@ const expected = [
   // Instance identities and provider state remain injected, never packaged.
   "docs/gmail-bounded-rollout.md",
   "operations/drive-incremental.mjs",
+  // Required by the explicit history check. The walk receives all evidence at runtime.
+  "operations/drive-reviewed-history.mjs",
   // Reviewed bounded additions repair; runtime identities stay in private checkpoints.
   "operations/drive-repair.mjs",
   "operations/folder-load.mjs",
