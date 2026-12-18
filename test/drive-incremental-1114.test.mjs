@@ -97,7 +97,8 @@ async function dailyDrive(h, now = () => Date.parse(stamp), laterSources = []) {
       sources: [{ key: "google_drive", source_names: ["drive"], run_key: "google_drive",
         class: "machine-pull", owner: "daily-task", status: "ready" }, ...laterSources] },
     acquireLock: () => ({ assertOwned() {}, release() {} }),
-    runSource: (source, lease) => source.run_key === "gmail" ? h.runGmail(lease) : cmdLoad(h.manifestPath, {
+    runSource: (source, lease) => source.run_key === "gmail" ? h.runGmail(lease) :
+      source.run_key === "calendar" && h.runCalendar ? h.runCalendar(lease) : cmdLoad(h.manifestPath, {
       flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true,
       ingestDeadlineAt: lease.deadlineAt, log() {},
       probes: { google_drive: async () => ({ connected: true }) },
@@ -107,7 +108,8 @@ async function dailyDrive(h, now = () => Date.parse(stamp), laterSources = []) {
     readFreshness: h.readFreshness ?? (async () => {
       const receipt = h.receipts.at(-1);
       const accepted = h.receipts.findLast(row => row.status === "ready" && row.docs_added > 0);
-      return { drive: { kind: "drive", last_successful_run_at: accepted?.completed_at || prior,
+      return { ...(h.runCalendar ? { calendar: { kind: "calendar", last_successful_run_at: h.calendarAt || prior } } : {}),
+        drive: { kind: "drive", last_successful_run_at: accepted?.completed_at || prior,
         status: receipt?.status, state: receipt?.failure_evidence?.error_class === 'file_attention' ? 'review' : null,
         last_failure: receipt?.failure_evidence,
         latest_run: receipt && { ...receipt, metrics_version: 1, finished_at: receipt.completed_at,
@@ -262,7 +264,8 @@ for (const pageCount of [10, 1]) {
 }
 
 test("daily Drive runtime budget saves the page and stops between files", () => checkDriveBudget("gmail", 40));
-test("daily Drive keeps the full slot when only Calendar waits", () => checkDriveBudget("calendar", 45));
+test("daily Drive keeps the full slot when only an unreserved peer waits", () => checkDriveBudget("upload", 45));
+test("daily Drive saves its page and leaves the last five minutes to Calendar", () => checkDriveBudget("calendar", 40));
 
 async function checkDriveBudget(peer, driveMinutes) {
   const pages = driveBacklog(2);
@@ -286,17 +289,32 @@ async function checkDriveBudget(peer, driveMinutes) {
     elapsed = end;
     return { status: "partial", more_history: true, entries: [{ key: "gmail", gmail_budget_state: "progress" }] };
   };
+  const calendarTurns = [];
+  if (peer === "calendar") h.runCalendar = ({ deadlineAt }) => {
+    const end = deadlineAt - Date.parse(stamp);
+    calendarTurns.push({ start: elapsed, end });
+    elapsed = end;
+    h.calendarAt = new Date(deadlineAt).toISOString();
+    return { status: "complete", entries: [{ key: "calendar", status: "loaded" }] };
+  };
   const daily = await dailyDrive(h, () => Date.parse(stamp) + elapsed, [
     { key: peer, run_key: peer, class: "machine-pull", owner: "daily-task", status: "ready" },
   ]);
   assert.deepEqual(gmailTurns, peer === "gmail" ? [{ start: driveBudget, end: 45 * 60_000 }] : []);
+  assert.deepEqual(calendarTurns, peer === "calendar" ? [{ start: driveBudget, end: 45 * 60_000 }] : []);
   assert.equal(daily.status, "partial");
   assert.equal(daily.sources[0].status, "deferred");
   assert.equal(daily.sources[0].reason_code, "drive_continuation_budget");
   assert.equal(daily.sources[0].freshness_advanced, false);
-  assert.equal(daily.sources[1].status, "deferred");
-  assert.equal(daily.sources[1].reason_code, peer === "gmail" ? "gmail_continuation_budget" : "daily_runtime_budget");
-  assert.equal(daily.sources[1].freshness_advanced, false);
+  if (peer === "calendar") {
+    assert.equal(daily.sources[1].source, "calendar");
+    assert.equal(daily.sources[1].status, "complete");
+    assert.equal(daily.sources[1].freshness_advanced, true);
+  } else {
+    assert.equal(daily.sources[1].status, "deferred");
+    assert.equal(daily.sources[1].reason_code, peer === "gmail" ? "gmail_continuation_budget" : "daily_runtime_budget");
+    assert.equal(daily.sources[1].freshness_advanced, false);
+  }
   assert.deepEqual(h.sent.map(doc => doc.source_id), expected.slice(0, 57));
   assert.equal(h.saves.at(-1).sync_token, "page-1");
   assert.equal(h.saves.at(-1).drive_change_page.offset, 7);
