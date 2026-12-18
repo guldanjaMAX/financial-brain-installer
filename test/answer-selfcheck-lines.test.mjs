@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
 import { answerSelfcheckLines, readAnswerSelfcheck } from '../operations/answer-selfcheck.mjs';
+import { PRIVATE_UPDATE_OUTCOME_ENV } from '../operations/private-update-recovery.mjs';
 import { recordSupportEvent, previewSupportJournal, previewSupportEvent } from '../support-journal.mjs';
 
 const receipt = () => ({ money: Array.from({ length: 10 }, (_, i) => ({
@@ -193,26 +194,38 @@ test('real update and doctor input builder wire the local support callback and d
   assert.equal(recorded[0].command, 'doctor');
   assert.equal(recorded[0].errorCode, 'SAFETY_REVIEW_REQUIRED');
   assert.equal(recorded[0].answerSelfcheck.question, 4);
-  const start = source.indexOf('  safelyReportUpdateResult(options.reportUpdateFinish ?? printOwnerChecklist,\n    [closing,');
+  // Before completion took responsibility for the advisory, the closing always included it.
+  const completionHandlesAnswers = source.includes('answers: answerSelfcheckResult,');
+  const start = source.indexOf(completionHandlesAnswers ? '  const showAnswerRows ='
+    : '  safelyReportUpdateResult(options.reportUpdateFinish ?? printOwnerChecklist,\n    [closing,');
   const end = source.indexOf('  safelyReportUpdateResult(options.reportUpdateSchedulers', start);
   assert.ok(start >= 0 && end > start, 'the production update closing decision was located');
+  const normal = await harness(mismatch()).run();
+  assert.match(normal.lines[0], /installer review/);
   const green = harness(receipt()), greenResult = await green.run();
   assert.equal(green.requests.length, 1, 'the green classified receipt was read');
-  const rendered = [];
-  let decisions = 0;
-  for (const classified of [result, greenResult]) {
+  const closing = 'Synthetic update closing';
+  for (const [classified, details, expectedRows] of [
+    [normal, false, completionHandlesAnswers ? [] : normal.lines],
+    [result, true, result.lines],
+    [greenResult, false, greenResult.lines],
+  ]) {
+    const rendered = [];
+    let decisions = 0;
     vm.runInNewContext(source.slice(start, end), {
       safelyReportUpdateResult: (report, message) => { decisions++; report(message); },
-      options: { reportUpdateFinish: message => rendered.push(message) },
+      options: { details, reportUpdateFinish: message => rendered.push(message) },
+      process: { exitCode: 0, env: {} }, PRIVATE_UPDATE_OUTCOME_ENV,
+      reconcileOwnerAgents: true, ownerAgentRefreshResult: { status: 'ready' },
       printOwnerChecklist: () => assert.fail('the injected output boundary must be used'),
-      closing: 'Synthetic update closing', answerSelfcheckResult: classified,
+      closing, answerSelfcheckResult: classified,
       customApiMoveLine: undefined, finishedBrain: undefined,
       finishedBrainLines: () => assert.fail('no independent finish reading was supplied'),
     });
+    assert.equal(decisions, 1, 'the closing decision was reached once');
+    assert.deepEqual(rendered, [[closing, ...expectedRows].join('\n')]);
+    assert.doesNotMatch(rendered[0], /confidence|High|\d+%/u);
   }
-  assert.equal(decisions, 2, 'both mismatch and green closing decisions were reached');
-  assert.deepEqual(rendered, [result, greenResult].map(value => ['Synthetic update closing', ...value.lines].join('\n')));
-  assert.doesNotMatch(rendered.join('\n'), /confidence|High|\d+%/u);
 });
 
 test('doctor dispatcher accepts and forwards details through the production branch', async () => {
