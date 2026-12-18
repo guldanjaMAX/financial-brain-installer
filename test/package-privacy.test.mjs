@@ -1167,6 +1167,9 @@ const expected = [
   "operations/current-user-file.mjs",
   "operations/drive-removal-plan.mjs",
   "operations/drive-scheduler.mjs",
+  // The Windows Setup bootstrap reads the signed witness and owner receipts at runtime.
+  "operations/setup-first-proof.mjs",
+  "operations/setup-first-update.mjs",
   "operations/update-compatibility.mjs",
   "operations/update-connection-rollback.mjs",
   "operations/update-scheduler-inventory.mjs",
