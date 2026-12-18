@@ -13,7 +13,7 @@
  * A constant in the source cannot drift from the source. Health reports this,
  * and says so when the deploy-time variable disagrees.
  */
-export const WORKER_VERSION = "0.4.65";
+export const WORKER_VERSION = "0.4.66";
 
 // Help intake v1 accepts numbered alpha, beta and rc labels. Preserve the
 // package version locally and identify a bare development label on the wire.

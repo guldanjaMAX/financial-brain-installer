@@ -306,6 +306,7 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
 assert.deepEqual([...currentNotesOnly.matchAll(/^## (\d+\.\d+\.\d+)\b/gmu)].map(match => match[1]), [version],
   "whatsnew must show exactly one release heading for the installed version");
+assert.match(currentNotesOnly, /^- If your Brain is briefly paused during an update, the update now tries again to confirm your daily import settings\. Check that your schedule still matches your choice\.$/mu);
 assert.match(currentNotesOnly, /^- If an update is still finishing, daily imports may wait until the next scheduled run\. Check import progress after that run\.$/mu);
 assert.match(currentNotesOnly, /^- If a daily update fails to start, you can still see when Gmail is catching up\. Check the failed update separately\.$/mu);
 assert.match(currentNotesOnly, /^- Setup shows your Cloudflare sign-in code with the original capital and lowercase letters\. Enter it exactly as shown\.$/mu);
