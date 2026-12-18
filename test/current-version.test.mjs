@@ -312,6 +312,8 @@ assert.match(currentNotesOnly, /^- If your Brain is briefly paused during an upd
 assert.match(currentNotesOnly, /^- If an update is still finishing, daily imports may wait until the next scheduled run\. Check import progress after that run\.$/mu);
 assert.match(currentNotesOnly, /^- If a daily update fails to start, you can still see when Gmail is catching up\. Check the failed update separately\.$/mu);
 assert.match(currentNotesOnly, /^- Setup shows your Cloudflare sign-in code with the original capital and lowercase letters\. Enter it exactly as shown\.$/mu);
+assert.equal(currentNotesOnly.match(/^- Setup shows your Cloudflare sign-in code /gmu)?.length, 1,
+  "the current release notes must show the device code guidance exactly once");
 assert.match(currentNotesOnly, /^- Setup checks the Workers plan for your selected Cloudflare account\. If the result is unclear, confirm the plan yourself\.$/mu);
 assert.match(currentNotesOnly, /^- When you approve using the bank feed for overlapping dates, each bank debit can replace only one old file entry\. Check repeated purchases against your statement\.$/mu);
 assert.match(currentNotesOnly, /^- While older imports continue, daily updates check for new Gmail messages and Drive changes first\. Check import progress to see what remains\.$/mu);
