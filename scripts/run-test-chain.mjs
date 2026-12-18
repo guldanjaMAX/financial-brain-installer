@@ -344,6 +344,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test worker/test/expected-income.test.mjs worker/test/expected-income-recovery.test.mjs worker/test/expected-income-mutants.test.mjs",
   "node --test worker/test/store-routes.test.mjs",
   RUNNER_TEST_COMMAND,
+  "node --test test/writer-state-session.test.mjs",
   "node --test worker/test/ledger-unconnected-payment.test.mjs",
   "node --test worker/test/ledger-unconnected-payment-channels.test.mjs",
   "node --test worker/test/ledger-unconnected-payment-mutants.test.mjs",
