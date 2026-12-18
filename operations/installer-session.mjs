@@ -150,8 +150,9 @@ function connectionContext(v) {
     Array.isArray(v.summary) && v.summary.length <= 25 && v.summary.every(s =>
       exact(s,['changeKind','targetLabel']) && ['add','update','replace','remove','unchanged'].includes(s.changeKind) && label(s.targetLabel));
 }
-function replyAllowed(key, context, action, value) {
+function replyAllowed(key, context, action, value, freePlan) {
   if (action === 'pause') return value === null;
+  if (key === 'cloudflare.paid' && freePlan) return action === 'recheck' && value === null;
   if (['setup.name','setup.slug','slug.collision','setup.ocr'].includes(key)) {
     if (action !== 'submit') return false;
     return key === 'setup.name' ? label(value) : key === 'setup.ocr' ? typeof value === 'boolean' : slug(value);
@@ -208,6 +209,7 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
     !(typeof pipe==='string' ? /^\\\\\.\\pipe\\[A-Za-z0-9._-]{1,120}$/.test(pipe) : object(pipe) && typeof pipe.connect==='function')) stop('INSTALLER_SESSION_INVALID');
   let stream, lease, nextSeq, pending=false, failed=null, readyPromise, waiter=null, bytes=Buffer.alloc(0), expected=0;
   let handshakeTimer, frameTimer;
+  let freePlan = null;
   function fail(code) {
     failed??=installerPause(code);clearTimeout(handshakeTimer);clearTimeout(frameTimer);bytes=Buffer.alloc(0);expected=0;
     const current=waiter;waiter=null;current?.reject(failed);stream?.destroy();
@@ -265,6 +267,9 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
     if(!Object.hasOwn(contexts,key) || !contexts[key](context))stop('INSTALLER_PROMPT_INVALID');
     // Snapshot before asynchronous IO. Caller mutation cannot broaden an approval.
     const snapshot=JSON.parse(JSON.stringify(context));pending=true;
+    const checkedFree = key === 'cloudflare.paid' && freePlan?.accountId === snapshot.accountId &&
+      freePlan.authAttempt === snapshot.authAttempt;
+    freePlan = null;
     const request=randomBytes(16).toString('hex'),seq=nextSeq;
     try {
       const response=receive();send({v:2,type:'prompt',run,lease,seq,request,key,revision:pin.revision,binding:pin.digest,context:snapshot});
@@ -272,7 +277,7 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
       const frame=await response;
       if(!exact(frame,['v','type','run','lease','seq','request','key','revision','binding','action','value']) ||
         frame.v!==2 || frame.type!=='reply' || frame.run!==run || frame.lease!==lease || frame.seq!==seq || frame.request!==request ||
-        frame.key!==key || frame.revision!==pin.revision || frame.binding!==pin.digest || !replyAllowed(key,snapshot,frame.action,frame.value))stop('INSTALLER_REPLY_INVALID');
+        frame.key!==key || frame.revision!==pin.revision || frame.binding!==pin.digest || !replyAllowed(key,snapshot,frame.action,frame.value,checkedFree))stop('INSTALLER_REPLY_INVALID');
       const outcome=['pause','needs-help'].includes(frame.action)?'paused':['decline','free'].includes(frame.action)?'declined':'accepted';
       if (outcome === 'paused' && pipe.native) {
         send({v:2,type:'consumed',run,lease,seq,request,outcome});
@@ -288,6 +293,7 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
   }
   async function openProvider(operation) {
     await ready();if(pending)stop('INSTALLER_BUSY');
+    freePlan = null;
     if(!exact(operation,['operation','provider','binding','mode']) || !id(operation.operation) || !digest(operation.binding) ||
       !['cloudflare','google','claude','brain'].includes(operation.provider) || operation.mode!=='browser')stop('INSTALLER_OPERATION_INVALID');
     if(typeof pipe.navigate!=='function')stop('INSTALLER_PROVIDER_TRANSPORT_REQUIRED');
@@ -384,10 +390,15 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
     const reasonValid = pipe.native ? ['none','awaiting-input','awaiting-provider','cancelled','expired','failed',
       'host-lost','invalid','offline','setup-paused','timed-out','unavailable','unverified'].includes(status.reason)
       : ['started','awaiting_owner','provider_verified','provider_cancelled','provider_expired','provider_failed','paused'].includes(status.reason);
-    if(!exact(status,['operation','state','reason','workTick']) || !operationValid ||
+    const fields = ['operation','state','reason','workTick'];
+    const plan = pipe.native && !pending && exact(status,[...fields,'accountId','authAttempt','workersPlan']) &&
+      status.operation === 'cloudflare' && status.state === 'verified' && status.reason === 'none' &&
+      id(status.accountId) && id(status.authAttempt) && ['free','paid','unknown'].includes(status.workersPlan);
+    if((!plan && !exact(status,fields)) || !operationValid ||
       !['running','waiting','verified','paused','failed'].includes(status.state) ||
       !reasonValid ||
       !Number.isSafeInteger(status.workTick)||status.workTick<0)stop('INSTALLER_STATUS_INVALID');
+    if (plan) freePlan = status.workersPlan === 'free' ? {accountId:status.accountId,authAttempt:status.authAttempt} : null;
     send({v:2,type:'status',run,lease,...status});
   }
   function sendPresentation(payload) {
@@ -404,7 +415,7 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
         ack.run!==run || ack.lease!==lease) stop('INSTALLER_SEQUENCE_INVALID');
     stream.end();
   }
-  const session=Object.freeze({run,askSetup,openProvider,reportStatus,sendPresentation,ready,returnToKit,close:()=>fail('INSTALLER_PAUSED')});
+  const session=Object.freeze({run,native:Boolean(pipe.native),askSetup,openProvider,reportStatus,sendPresentation,ready,returnToKit,close:()=>fail('INSTALLER_PAUSED')});
   created.add(session); active.set(session,()=>!failed && Boolean(lease));
   return session;
 }

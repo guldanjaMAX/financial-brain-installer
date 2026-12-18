@@ -34846,8 +34846,13 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
         reviewedSavedAccountId = selectedId;
       }
       await options.reviewWorkersPlan?.(selectedAccount, planStatus);
+      if (installer.native && planStatus) {
+        await installer.reportStatus({operation: "cloudflare", state: "verified", reason: "none", workTick: Date.now(),
+          accountId: selectedId, authAttempt, workersPlan: planStatus.workersPlan});
+      }
       const reply = await installer.askSetup("cloudflare.paid", {accountId: selectedId, label: selectedAccount.name,
         authAttempt, costRevision: options.installerCostRevision ?? 1}, pin);
+      if (reply.action === "recheck") return "recheck";
       if (reply.action === "switch") throw installerPause("INSTALLER_CLOUDFLARE_SWITCH");
       if (reply.action !== "paid" || reply.value !== true) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
       paidAccountId = selectedId; return;
@@ -34865,23 +34870,24 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
   };
   let authorizedAccountId = null;
   const authorizeSelectedCreation = async (selectedAccount, planStatus) => {
-    await confirmSelectedWorkersPaid(selectedAccount, planStatus);
+    if (await confirmSelectedWorkersPaid(selectedAccount, planStatus) === "recheck") return "recheck";
     if (!installer || !options.authorizeCreation || authorizedAccountId === selectedAccount.id) return;
     if (authorizedAccountId) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
     await options.authorizeCreation(selectedAccount);
     authorizedAccountId = selectedAccount.id;
   };
-  // Only fresh installer sign-in probes. Keep the owner's existing plan and
-  // creation decisions independent of the signal until the UI consumes it.
+  // askSetup consumes the reply and waits for the next grant. A recheck
+  // repeats only the probe, before any creation approval, on the same login.
   const reviewSetupPlan = async (preflight, token) => {
-    let cleanup;
-    const workersPlan = await cloudflareTokenSession.run(token, () => detectWorkersPlan(preflight.account, {
-      preflight, fetchImpl: setupOAuthOptions.fetchImpl,
-      onCleanupFailure: details => { cleanup = details; },
-    }));
-    const status = Object.freeze({ workersPlan, ...(cleanup ? { workersPlanCleanup: cleanup } : {}) });
-    await authorizeSelectedCreation(preflight.account, status);
-    return status;
+    for (;;) {
+      let cleanup;
+      const workersPlan = await cloudflareTokenSession.run(token, () => detectWorkersPlan(preflight.account, {
+        preflight, fetchImpl: setupOAuthOptions.fetchImpl,
+        onCleanupFailure: details => { cleanup = details; },
+      }));
+      const status = Object.freeze({ workersPlan, ...(cleanup ? { workersPlanCleanup: cleanup } : {}) });
+      if (await authorizeSelectedCreation(preflight.account, status) !== "recheck") return status;
+    }
   };
   const setupAction = createSetupControlAction({
     readCurrentManifest: () => existsSync(target) ? loadManifest(target).m : null,

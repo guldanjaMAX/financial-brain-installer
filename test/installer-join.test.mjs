@@ -17,7 +17,7 @@ const frame = value => {
   const body = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(4);
   header.writeUInt32LE(body.length); return Buffer.concat([header,body]);
 };
-async function host({stale = false, lost = false} = {}) {
+async function host({stale = false, lost = false, planReply} = {}) {
   const {createInstallerSession} = await sessionModule();
   const log = [], stream = new EventEmitter();
   const send = value => queueMicrotask(() => stream.emit('data', frame(value)));
@@ -30,6 +30,10 @@ async function host({stale = false, lost = false} = {}) {
       else send({v:2,type:'hello-ack',run:stale?'e'.repeat(32):run,build:'join-test',catalog,lease,nextSeq:1});
     }
     if (got.type === 'operation-result') send(got);
+    if (got.key === 'cloudflare.paid' && planReply) {
+      const {context,...reply}=got;
+      send({...reply,type:'reply',...planReply});
+    }
     if (got.type === 'prompt' && got.key === 'answer.check') {
       const {context,...reply}=got;
       send({...reply,type:'reply',action:'matched',value:true});
@@ -43,6 +47,39 @@ async function host({stale = false, lost = false} = {}) {
   }});
   return {session,log,stream};
 }
+
+test('only the next matching native Free prompt accepts recheck and it cannot accept paid', async t => {
+  const context = {accountId:'a'.repeat(32),authAttempt:'b'.repeat(32),label:'Fixture',costRevision:catalog};
+  const free = {operation:'cloudflare',state:'verified',reason:'none',workTick:1,
+    accountId:context.accountId,authAttempt:context.authAttempt,workersPlan:'free'};
+  const retry = {action:'recheck',value:null};
+  for (const [status,planReply] of [
+    [free,retry], [free,{action:'paid',value:true}], [null,retry],
+    [{...free,workersPlan:'unknown'},retry], [{...free,workersPlan:'paid'},retry],
+    [{...free,accountId:'e'.repeat(32)},retry], [{...free,authAttempt:run},retry],
+  ]) {
+    const {session,log} = await host({planReply});
+    t.after(() => session.close());
+    if (status) await session.reportStatus(status);
+    const ask = () => session.askSetup('cloudflare.paid',context,binding);
+    if (status === free && planReply === retry) {
+      assert.deepEqual(await ask(),retry);
+      assert.equal(log.at(-1).type,'consumed');
+      assert.equal(log.at(-1).outcome,'accepted');
+    }
+    await assert.rejects(ask(),{code:'INSTALLER_REPLY_INVALID'});
+  }
+});
+
+test('native plan status has a closed shape and no local cleanup details', async t => {
+  const {session} = await host();
+  t.after(() => session.close());
+  const status = {operation:'cloudflare',state:'verified',reason:'none',workTick:1,
+    accountId:run,authAttempt:lease,workersPlan:'paid'};
+  for (const patch of [{operation:'creation'},{state:'failed'},{reason:'offline'},{authAttempt:'bad'},
+    {accountId:'bad'},{workersPlan:'Paid'},{workersPlanCleanup:{}}])
+    await assert.rejects(session.reportStatus({...status,...patch}),{code:'INSTALLER_STATUS_INVALID'});
+});
 
 test('packed runtime supplies all three owner-shell APIs', () => {
   const observed = ['createNumberedInstallerSession','runNumberedKitSetup','runNumberedKitOperation']
