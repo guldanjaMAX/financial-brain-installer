@@ -4,6 +4,21 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.67 (2026-12-18)
+
+- Update with one step, including owners installed through Setup.
+- Windows updates now wait for a slow start instead of stopping early.
+- Daily imports you approved keep running when you change sources. Paused imports stay paused.
+- You can search supported Gmail attachments. Check the cited file and message for the original amount.
+- While older imports continue, daily updates check for new Gmail messages and Drive changes first. Check import progress to see what remains.
+- If a daily update fails to start, you can still see when Gmail is catching up. Check the failed update separately.
+- Setup shows your Cloudflare sign-in code with the original capital and lowercase letters. Enter it exactly as shown.
+- Setup checks the Workers plan for your selected Cloudflare account. If the result is unclear, confirm the plan yourself.
+- When you approve using the bank feed for overlapping dates, each bank debit can replace only one old file entry. Check repeated purchases against your statement.
+- If an update is still finishing, daily imports may wait until the next scheduled run. Check import progress after that run.
+- If your Brain is briefly paused during an update, the update now tries again to confirm your daily import settings. Check that your schedule still matches your choice.
+- If a money check needs a review, the update now tells you in one line. Please ask your installer to review it, even if a help note was sent.
+
 ## 0.4.66 (2026-12-17)
 
 - Update with one step, including owners installed through Setup.
