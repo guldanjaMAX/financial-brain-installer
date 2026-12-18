@@ -1,0 +1,63 @@
+name: Wrap one signed Mac setup key
+on: workflow_dispatch
+permissions: {}
+jobs:
+  wrap:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' &&
+      vars.SIGNING_REPOSITORY != '' &&
+      github.repository == vars.SIGNING_REPOSITORY &&
+      github.run_attempt == '1'
+    runs-on: macos-15
+    environment: artifact-signing
+    timeout-minutes: 10
+    steps:
+      - name: Compile the reviewed one-recipient wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_SHA" == "$GITHUB_WORKFLOW_SHA" ]]
+          cd "$RUNNER_TEMP"
+          cat > wrap.swift <<'SWIFT'
+          import Foundation
+          import CryptoKit
+
+          func wrap() throws {
+              let env = ProcessInfo.processInfo.environment
+              guard let repo = env["GITHUB_REPOSITORY"],
+                    let raw = env["STORE_KEY"],
+                    let pub = Data(base64Encoded: "4RHTtkub1jRXeDZ/+0u1s5kjSkeu8/VylOmGu24431I=") else { exit(2) }
+              let material = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+              guard !material.isEmpty else { exit(2) }
+              let info = Data("\(repo)/19562ab007f52158856f301c0b29c4fb016ce78c/50207666288/1/signed".utf8)
+              let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: Data(material.utf8)),
+                  salt: Data("mac-setup-artifact-v1".utf8), info: info, outputByteCount: 32)
+              let recipient = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: pub)
+              var sender = try HPKE.Sender(recipientKey: recipient,
+                  ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info)
+              let sealed = try sender.seal(key.withUnsafeBytes { Data($0) })
+              try (sender.encapsulatedKey + sealed).write(to: URL(fileURLWithPath: "signed.hpke"),
+                  options: .withoutOverwriting)
+          }
+          do { try wrap() } catch { exit(1) }
+          SWIFT
+          xcrun swiftc wrap.swift -o wrap
+      - name: Wrap only the original signed key
+        shell: bash
+        env:
+          STORE_KEY: ${{ secrets.MAC_SETUP_STORE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          cd "$RUNNER_TEMP"
+          exec ./wrap
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mac-envelope-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/signed.hpke
+          if-no-files-found: error
+          retention-days: 1
