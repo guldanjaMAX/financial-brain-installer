@@ -38612,6 +38612,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     try {await progress?.mark(phase);} catch {finishObservations.push({state: 'not_finished'});}
   };
   const persistFinish = state => persistUpdateFinishResult({state,
+    answers: answerSelfcheckResult,
     connectionsPending: Boolean(selfcheck && (selfcheckReport?.status !== 'passed' || selfcheckReport?.receipt_pending)),
     openRecheck: () => openUpdateFinishRecheck(pin.target, loadManifest(pin.target).m, PRODUCT_VERSION, {
       home: options.home ?? options.installedManifestOptions?.home, ...options.updateFinishRecheckOptions,
@@ -39454,8 +39455,13 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       ? " The Worker pull schedule is off."
       : " The Worker pull schedule could not be verified.";
   }
+  // Completion carries the single advisory, including for quiet and Windows updates.
+  // Keep the original rows if completion cannot run or details were requested.
+  const showAnswerRows = options.details === true || answerSelfcheckResult?.passed ||
+    process.exitCode || process.env[PRIVATE_UPDATE_OUTCOME_ENV] !== undefined ||
+    (reconcileOwnerAgents && ownerAgentRefreshResult?.status !== 'ready');
   safelyReportUpdateResult(options.reportUpdateFinish ?? printOwnerChecklist,
-    [closing, ...(answerSelfcheckResult?.lines ?? []), ...(customApiMoveLine ? [customApiMoveLine] : []),
+    [closing, ...(showAnswerRows ? answerSelfcheckResult?.lines ?? [] : []), ...(customApiMoveLine ? [customApiMoveLine] : []),
       ...(finishedBrain?.finished ? finishedBrainLines(finishedBrain) : [])].join("\n"));
   safelyReportUpdateResult(options.reportUpdateSchedulers ?? (() => {}), schedulerResults);
   let restartCommand;

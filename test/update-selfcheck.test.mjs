@@ -50,6 +50,18 @@ test('FINISHOK missing reply preference reaches validation without looking up a 
   assert.equal(requests, 0);
 });
 
+test('unconfirmed delivery and failed local support storage stay distinct', async () => {
+  const {persistUpdateFinishResult} = await import('../operations/update-finish-checks.mjs');
+  const result = await persistUpdateFinishResult({
+    state: 'mismatch', answers: {state: 'mismatch', moneyMismatch: true, noteSaved: false},
+    openRecheck: () => ({reconcile() {}, connectionsComplete() {}, save() {},
+      claimHelp: () => false, helpResult: () => ({status: 'unconfirmed'})}),
+  });
+  assert.equal(result.recheckScheduled, true);
+  assert.equal(result.note, 'Please ask your installer to review a money check. ' +
+    'We could not confirm delivery of the help note. The local support note could not be saved.');
+});
+
 test('FINISHOK successful update resolves only captured stale upgrade failures, preserving immutable evidence', async () => {
   const {mkdtempSync, readFileSync, readdirSync} = await import('node:fs');
   const {tmpdir} = await import('node:os');

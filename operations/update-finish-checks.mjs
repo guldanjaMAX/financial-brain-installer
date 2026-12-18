@@ -176,7 +176,7 @@ export function freshnessFinishState(sources) {
 /** Best effort evidence belongs to a finished runtime. Its storage or help
  * delivery can change the note, never the update's completion or exit code.
  */
-export async function persistUpdateFinishResult({state, openRecheck, connectionsPending, sendMismatch}) {
+export async function persistUpdateFinishResult({state, openRecheck, connectionsPending, sendMismatch, answers}) {
   let queued = false, help;
   try {
     const recheck = openRecheck();
@@ -192,11 +192,19 @@ export async function persistUpdateFinishResult({state, openRecheck, connections
       help = recheck.helpResult();
     }
   } catch { /* Keep the available evidence and report the missing proof below. */ }
-  const note = state === 'mismatch'
-    ? UPDATE_FINISH_MISMATCH + (help?.status === 'sent' ? ' A help note was sent.'
-      : queued ? ' A help note could not be confirmed sent; the check is saved for review.'
-        : ' A help note could not be confirmed sent; the review could not be saved.')
-    : state === 'not_finished' ? (queued ? UPDATE_FINISH_PENDING
-      : 'Some checks did not finish. Their automatic recheck could not be saved.') : '';
+  // The journal, recheck and delivery receipt are independent proofs.
+  let note = '';
+  if (state === 'mismatch') {
+    note = answers?.state === 'mismatch'
+      ? `Please ask your installer to review a ${answers.moneyMismatch ? 'money' : 'document'} check.`
+      : UPDATE_FINISH_MISMATCH;
+    note += help?.status === 'sent' ? ' A help note was sent.'
+      : help?.status === 'not_sent' ? ' No help note was sent.'
+      : ' We could not confirm delivery of the help note.';
+    if (!queued) note += ' The review could not be saved.';
+  } else if (state === 'not_finished') {
+    note = queued ? UPDATE_FINISH_PENDING : 'Some checks did not finish. Their automatic recheck could not be saved.';
+  }
+  if (answers?.noteSaved === false) note += ' The local support note could not be saved.';
   return {note, recheckScheduled: queued};
 }

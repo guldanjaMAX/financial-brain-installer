@@ -207,6 +207,7 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
       ['small', 'large'].includes(row.difference) && row.confidence !== 'unknown' &&
       ['verified', 'limited'].includes(row.coverage)));
   return { lines: answerSelfcheckLines(receipt, { details, noteSaved }), state, passed: state === 'passed', figureMismatchOnly, diagnostics,
+    noteSaved, moneyMismatch: Array.isArray(receipt?.money) && receipt.money.some(mismatch),
     diagnosticDocument: typeof receipt?.document === 'boolean' ? receipt.document : undefined,
     diagnosticReceiptCode: collectionError ?? (validReceipt(receipt) ? 'CHECK_OK' : receipt ? 'RECEIPT_INVALID' : 'TRANSPORT_FAILED') };
 }

@@ -559,8 +559,44 @@ test('FINISHOK a real mismatch sends only the fixed help note once through the n
   assert.equal(received[0].note, UPDATE_MISMATCH_HELP_NOTE);
   assert.equal(received[0].reply_to, 'owner@example.invalid');
   assert.doesNotMatch(JSON.stringify(received), /private fixture|749\.51|High|confidence/u);
-  assert.match(completion[0].message, /^Done\..*\nOne check needs a review\. A help note was sent\./u);
-  assert.doesNotMatch(completion[1].message, /could not be confirmed sent/u, 'a confirmed help receipt survives a repeat update');
+  for (const result of completion) {
+    assert.match(result.message, /^Done\..*\nPlease ask your installer to review a money check\. A help note was sent\./u);
+  }
+  assert.doesNotMatch(f.closing.join('\n'), /money check|help note/iu);
+});
+
+test('a limited payer disagreement keeps the private issues and one owner advisory', async t => {
+  const f = updateFixture(t, {installedVersion: '0.4.51', acceptanceOptions: {healthyRetrieval: true}});
+  const journal = [], calls = [], completed = [];
+  f.options.selfcheckReaders = {bank: async () => [], sources: async () => [],
+    secrets: async () => ['ADMIN_KEY'], claude: async () => ({present: false})};
+  f.options.selfcheckCheckpointOptions = {directory: join(f.root, 'selfcheck'), macAcl() {}, windowsAcl() {}};
+  f.options.reportUpdateCompletion = result => completed.push(result);
+  f.options.recordAnswerSelfcheckNote = event => {
+    journal.push(event);
+    return {event_id: 'evt_' + 'a'.repeat(32)};
+  };
+  f.options.answerSelfcheckOptions = {resolveKey: () => KEY, request: async (_url, init) => {
+    const {question} = JSON.parse(init.body);
+    calls.push(question);
+    return Response.json({protocol: 2, checked_at: '2026-12-17T12:00:00.000Z',
+      document: question === 1 ? false : null, document_not_finished: question === 1,
+      money: [{question, pass: question === 7, confidence: 'Low',
+        difference: [4, 7].includes(question) ? 'none' : 'unknown',
+        coverage: question === 4 ? 'no_records' : [5, 7].includes(question) ? 'limited' : 'incomplete',
+        ...(question === 5 ? {reason_code: 'RESULT_KEYS_MISMATCH'} : {})}]});
+  }};
+  await f.run();
+  assert.deepEqual(calls, [1,2,3,4,5,6,7,8,9,10]);
+  assert.deepEqual(journal.map(e => e.answerSelfcheck.question), [1,2,3,4,5,6,8,9,10,'document']);
+  for (const e of journal) assert.equal(e.errorCode, e.answerSelfcheck.question === 5
+    ? 'SAFETY_REVIEW_REQUIRED' : 'UPDATE_SELFCHECK_NOT_CHECKED');
+  assert.equal(completed[0].finishChecks, 'mismatch');
+  assert.equal(completed[0].recheckScheduled, true);
+  const output = [...f.closing, ...f.guidance, ...completed.map(r => r.message)].join('\n');
+  assert.deepEqual(output.split('\n').filter(line => /money check|needs a review|help note|support note/iu.test(line)),
+    ['Please ask your installer to review a money check. No help note was sent.']);
+  assert.doesNotMatch(output, /passed its checks|SAFETY_REVIEW_REQUIRED|UPDATE_SELFCHECK|RESULT_KEYS|confidence/iu);
 });
 
 test('FINISHOK switches tool launchers before daily restoration and all finish observations', async t => {
