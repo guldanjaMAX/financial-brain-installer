@@ -82,6 +82,45 @@ test('confirmed spending replaces only the linked March debits and undo restores
   assert.deepEqual(await ledger(),beforeLedger);
 });
 
+test('confirmed spending uses each live debit once even when the earlier import is outside the read', async t=>{
+  const f=fixture(t); account(f,'3333');
+  const manual='manual3333', live='live3333';
+  post(f,'second',manual,'2026-03-14',5000);
+  post(f,'first',manual,'2026-03-04',5000);
+  post(f,'bank',live,'2026-03-09',5000);
+  post(f,'end',live,'2026-03-20',1200);
+  const ids=async (start=from,end=through)=>{
+    const r=await query(f,{from:start,through:end,sql:'SELECT txn_uid FROM txn ORDER BY txn_uid'});
+    const ledger=await readEffectiveTransactions(f.env,await readEffectiveAccounts(f.env),{from:start,to:end});
+    const uid=f.db.prepare('SELECT txn_uid FROM fin_transactions WHERE id=?');
+    const result=r.rows.map(x=>x.txn_uid);
+    assert.deepEqual(ledger.map(x=>uid.get(x.id).txn_uid).sort(),result);
+    return result;
+  };
+  const before=await ids();
+  assert.deepEqual(before,['bank','end','first','second']);
+  await decide(f,live,'--yes');
+  assert.deepEqual(await ids(),['bank','end','second']);
+  assert.deepEqual(await ids('2026-03-14','2026-03-14'),['second']);
+  assert.match((await query(f)).feed_replacement_notes[0],/1 old file entry \(\$50\.00\) was excluded.*1 entry \(\$50\.00\).*still counted/);
+  post(f,'bank2',live,'2026-03-09',5000);
+  assert.deepEqual(await ids(),['bank','bank2','end']);
+  await decide(f,live,'--undo');
+  assert.deepEqual(await ids(),['bank','bank2','end','first','second']);
+});
+
+test('a live debit already matching a file row beyond the agreed end cannot pay for another exclusion', async t=>{
+  const f=fixture(t); account(f,'3333');
+  post(f,'early','manual3333','2026-03-04',2000);
+  post(f,'bank','live3333','2026-03-09',2000,{memo:'Known purchase'});
+  await decide(f,'3333','--yes');
+  post(f,'late','manual3333','2026-03-10',2000,{memo:'Known purchase'});
+  const result=await query(f,{sql:'SELECT txn_uid FROM txn ORDER BY txn_uid'});
+  assert.deepEqual(result.rows.map(x=>x.txn_uid),['bank','early']);
+  const ledger=await readEffectiveTransactions(f.env,await readEffectiveAccounts(f.env),{from,to:through});
+  assert.deepEqual(ledger.map(x=>x.posted_on),['2026-03-04','2026-03-09']);
+});
+
 test('linked feed decision respects the five-day lead, missing live postings, currency and frozen consent dates', async t=>{
   const f=fixture(t); account(f,'3333');
   const m='manual3333',l='live3333';

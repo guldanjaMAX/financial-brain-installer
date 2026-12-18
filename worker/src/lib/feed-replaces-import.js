@@ -29,31 +29,65 @@ const legacyDebit = t => `${t}.direction='outflow' AND ${t}.provenance<>'feed'
 // links is a current, owner-approved account pair. The first and last feed
 // postings must be computed before any question window or amount selection.
 function feedHistoryCtes(links, environment) {
-  return `mq_feed_live AS MATERIALIZED (
-    SELECT p.tenant_id,p.account_slug,p.posted_on,p.direction,p.currency,p.amount_minor
+  return `mq_feed_history AS MATERIALIZED (
+    SELECT p.id,l.id AS link_id,l.tenant_id,l.live_account_slug AS account_slug,
+      p.posted_on,p.direction,p.currency,p.amount_minor,p.account_slug=l.live_account_slug AS live,
+      l.feed_replaces_import_from AS since,l.feed_replaces_import_through AS until_day,
+      (${legacyDebit('p')}) AS legacy
     FROM ${links} l CROSS JOIN main.fin_transactions p INDEXED BY idx_fin_transactions_account
-      ON p.tenant_id=l.tenant_id AND p.account_slug=l.live_account_slug
+      ON p.tenant_id=l.tenant_id AND p.account_slug IN (l.live_account_slug,
+        CASE WHEN l.feed_replaces_import_from IS NOT NULL THEN l.manual_account_slug END)
     WHERE p.pending=0 AND p.removed_at IS NULL AND p.superseded_by_id IS NULL
-      AND (p.provenance='feed' OR p.source_provider IN ('simplefin','plaid'))
+      AND ((p.account_slug=l.live_account_slug AND (p.provenance='feed' OR p.source_provider IN ('simplefin','plaid')))
+        OR (p.account_slug=l.manual_account_slug AND p.direction='outflow'))
       AND p.amount_minor IS NOT NULL AND p.direction IS NOT NULL AND p.currency IS NOT NULL
       AND date(p.posted_on,'+0 days')=p.posted_on AND ${moneyLedgerScopeSql('fin_transactions','p',environment)}
   ), mq_feed_span AS MATERIALIZED (
     SELECT tenant_id,account_slug,date(min(posted_on),'-5 days') AS first_day,max(posted_on) AS last_day
-    FROM mq_feed_live GROUP BY tenant_id,account_slug
+    FROM mq_feed_history WHERE live GROUP BY tenant_id,account_slug
   )`;
 }
 
 export function feedImportCtes(links, imports, environment) {
-  return `${feedHistoryCtes(links,environment)}, mq_feed_imports AS MATERIALIZED (
+  // Allocate against the whole approved history. A six-day query margin
+  // cannot see a chain of equal postings straddling a question boundary.
+  return `${feedHistoryCtes(links,environment)}, mq_feed_interval AS (
+    SELECT *,posted_on BETWEEN since AND until_day AND posted_on BETWEEN
+      date(min(posted_on) FILTER (WHERE live) OVER link,'-5 days') AND max(posted_on) FILTER (WHERE live) OVER link AS in_span
+    FROM mq_feed_history WHERE since IS NOT NULL WINDOW link AS (PARTITION BY link_id)
+  ), mq_feed_debits AS (
+    -- A file row outside this choice can still use the original three-day
+    -- mirror rule. Reserve any live posting it could have claimed.
+    SELECT *,max(NOT live AND NOT (legacy AND in_span)) OVER (
+      PARTITION BY link_id,currency,amount_minor ORDER BY julianday(posted_on)
+      RANGE BETWEEN 3 PRECEDING AND 3 FOLLOWING) AS reserved
+    FROM mq_feed_interval WHERE direction='outflow' AND amount_minor>0
+  ), mq_feed_ordered AS MATERIALIZED (
+    SELECT id,link_id,currency,amount_minor,live,julianday(posted_on) AS day,
+      row_number() OVER postings AS position,lead(id) OVER postings AS next_id
+    FROM mq_feed_debits
+    WHERE in_span AND ((NOT live AND legacy) OR (live AND NOT reserved))
+    WINDOW postings AS (PARTITION BY link_id,currency,amount_minor,live ORDER BY posted_on,id)
+  ), mq_feed_walk(old_id,bank_id,matched_id,peer_id) AS (
+    SELECT max(CASE WHEN NOT live THEN id END),max(CASE WHEN live THEN id END),NULL,NULL
+    FROM mq_feed_ordered WHERE position=1 GROUP BY link_id,currency,amount_minor HAVING count(*)=2
+    UNION ALL
+    -- Consume both heads on a match. Otherwise only the earlier head
+    -- expires, since it cannot match any later row on the opposite side.
+    SELECT CASE WHEN i.day<=b.day+5 THEN i.next_id ELSE i.id END,
+      CASE WHEN b.day<=i.day+5 THEN b.next_id ELSE b.id END,
+      CASE WHEN abs(i.day-b.day)<=5 THEN i.id END,
+      CASE WHEN abs(i.day-b.day)<=5 THEN b.id END
+    FROM mq_feed_walk w JOIN mq_feed_ordered i ON i.id=w.old_id JOIN mq_feed_ordered b ON b.id=w.bank_id
+  ), mq_feed_imports AS MATERIALIZED (
     SELECT t.id,l.tenant_id,l.manual_account_slug,l.live_account_slug,l.mask,l.label,t.currency,t.posted_on,t.amount_minor,
       coalesce(l.feed_replaces_import_from,s.first_day) AS first_day,
       coalesce(l.feed_replaces_import_through,s.last_day) AS last_day,
       l.feed_replaces_import_from IS NOT NULL AS decided,
-      EXISTS(SELECT 1 FROM mq_feed_live p WHERE p.tenant_id=l.tenant_id AND p.account_slug=l.live_account_slug
-        AND p.direction=t.direction AND p.currency=t.currency AND p.amount_minor=t.amount_minor
-        AND p.posted_on BETWEEN date(t.posted_on,'-5 days') AND date(t.posted_on,'+5 days')) AS twin
+      w.peer_id IS NOT NULL AS twin
     FROM ${links} l JOIN mq_feed_span s ON s.tenant_id=l.tenant_id AND s.account_slug=l.live_account_slug
     JOIN ${imports} t ON t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
+    LEFT JOIN mq_feed_walk w ON w.matched_id=t.id
     WHERE ${legacyDebit('t')} AND t.currency IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on
       AND t.posted_on BETWEEN s.first_day AND s.last_day
       AND (l.feed_replaces_import_from IS NULL OR t.posted_on BETWEEN l.feed_replaces_import_from AND l.feed_replaces_import_through)

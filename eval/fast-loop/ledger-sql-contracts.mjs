@@ -1,6 +1,8 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // One-to-one approved debit allocation retains the same bounded six binds.
+  ['a89d01315ea90b36aa8a117efed46e034e6857dcaef3a74e4e373111ad0436c7', 'transactions'],
   // Confirmed spending choices use only the linked feed in its approved interval.
   ['b6f65dd7c09978ab285458008e8eaa2707ce6d06f4fa0729c79afecfb5520fb6', 'transactions'],
   ['eec25afccb581b47c07cd97c60117c4f3818a153d2b7bbd0817dda21e9d26466', 'transactions'],
