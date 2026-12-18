@@ -349,6 +349,7 @@ $installLock = $null
 $archiveHandle = $null
 $prefixRepairScript = $null
 $promoted = $null
+$firstLoader = $null
 try {
   try {
     $installLock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
@@ -540,6 +541,20 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   $prefixPlanJson = & $node.Path $prefixRepairScript 'plan' $prefix $Version $actual $local
   if ($LASTEXITCODE -ne 0) { Refuse-PublicNpmContract 'existing_tools_unverified' }
   $prefixPlan = $prefixPlanJson | ConvertFrom-Json
+  # The witnessed kit must get a new isolated loader even on recovery.
+  # A stamp inside a partially claimed prefix cannot authorize execution.
+  $legacyManifest = Join-Path $local 'FinancialBrainClient\0436\brain.manifest.json'
+  $legacyUpdate = $false
+  if ($Update -and (!$ManifestPath -or $ManifestPath -ieq $legacyManifest) -and
+      [IO.File]::Exists($legacyManifest)) {
+    $old = [IO.File]::ReadAllText($legacyManifest) | ConvertFrom-Json
+    $oldPackage = [IO.File]::ReadAllText((Join-Path $local 'FinancialBrainClient\0436\package\package.json')) | ConvertFrom-Json
+    $legacyUpdate = $old.brain.version -ceq '0.4.36' -or ($oldPackage.version -ceq '0.4.36' -and $old.brain.version -ceq $Version)
+    if ($legacyUpdate -and $Archive -cne (Join-Path $local "FinancialBrain\state\setup-first-offer\brain-installer-$Version.tgz")) {
+      Refuse-PublicNpmContract 'update_check_unavailable'
+    }
+  }
+  if ($legacyUpdate) { $prefixPlan.action = 'stage' }
   if ($prefixPlan.action -eq 'reuse') {
     $candidate = $prefix
   } else {
@@ -550,6 +565,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     $candidate = Join-Path $stageRoot (".financial-brain-stage-$Version-" + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($candidate) | Out-Null
     Confirm-PhysicalToolsFolder $candidate
+    if ($legacyUpdate) { $firstLoader = $candidate }
     $arguments[6] = $candidate
     $oldNpmConfig = $env:NPM_CONFIG_USERCONFIG
     $npmConfig = Join-Path $candidate '.brain-install.npmrc'
@@ -578,6 +594,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } catch {
     [Console]::Error.WriteLine("Financial Brain tools were not found at the installed path.")
     Refuse-PublicNpmContract "installed_tools_unreadable"
+  }
+  if ($legacyUpdate) {
+    # Only the target's guarded transaction can publish this prefix.
+    & $node.Path (Join-Path $runtime 'brain.mjs') update $legacyManifest
+    exit $LASTEXITCODE
   }
   if ($candidate -ine $prefix) {
     [IO.File]::WriteAllText((Join-Path $candidate $stamp), $actual)
@@ -627,6 +648,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   [Console]::WriteLine("Financial Brain $Version is installed and Windows can read its tools.")
 } finally {
+  if ($firstLoader -and [IO.Directory]::Exists($firstLoader)) {
+    $owned = (Resolve-Path -LiteralPath $firstLoader -ErrorAction Stop).ProviderPath
+    if ($owned -ceq $firstLoader -and [IO.Path]::GetDirectoryName($owned) -ceq $stageRoot -and
+        [IO.Path]::GetFileName($owned) -cmatch '^\.financial-brain-stage-\d+\.\d+\.\d+-[0-9a-f]{32}$' -and
+        !([IO.File]::GetAttributes($owned) -band [IO.FileAttributes]::ReparsePoint)) {
+      Confirm-PhysicalToolsFolder $owned
+      Remove-Item -LiteralPath $owned -Force -Recurse -ErrorAction Stop
+    }
+  }
   if ($prefixRepairScript -and [IO.File]::Exists($prefixRepairScript)) { [IO.File]::Delete($prefixRepairScript) }
   if ($archiveHandle) { $archiveHandle.Dispose() }
   if ($installLock) { $installLock.Dispose() }

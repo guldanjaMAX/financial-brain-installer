@@ -224,7 +224,7 @@ function verifyTarHeader(header) {
 }
 
 /** Parse the deliberately narrow regular-file npm tarball shape. */
-export function inspectNpmArchiveBytes(archive) {
+export function inspectNpmArchiveBytes(archive, { includeContent = false } = {}) {
   if (!Buffer.isBuffer(archive) || archive.length < 1 || archive.length > MAX_ARCHIVE_BYTES) {
     refuse("PACKAGE_BUNDLE_ARCHIVE_INVALID");
   }
@@ -280,6 +280,7 @@ export function inspectNpmArchiveBytes(archive) {
         bytes,
         mode,
         sha256: digest("sha256", content),
+        ...(includeContent ? { content: Buffer.from(content) } : {}),
       }));
       if (path === "package.json") {
         try { packageJson = JSON.parse(UTF8.decode(content)); }

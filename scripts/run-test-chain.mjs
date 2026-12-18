@@ -18,6 +18,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/cloudflare-device-approval-1217.test.mjs",
   "node --test test/gmail-status-progress.test.mjs",
   "node --test test/update-compatibility.test.mjs",
+  "node --test test/setup-first-update.test.mjs",
   "node --test test/update-local-compatibility-1212.test.mjs",
   "node --test test/update-autorecovery-1211.test.mjs",
   "node --test test/helpdiag-1211.test.mjs",

@@ -383,10 +383,14 @@ export function withWindowsTaskMutationLock(home, identity, task, {
     .map(([signal, code]) => [signal, () => { release(); process.exit(code); }]);
   process.once("exit", release);
   for (const [signal, handler] of signals) process.once(signal, handler);
-  try { return task(); }
-  finally {
+  const finish = () => {
     process.removeListener("exit", release);
     for (const [signal, handler] of signals) process.removeListener(signal, handler);
     release();
-  }
+  };
+  let result;
+  try { result = task(); } catch (error) { finish(); throw error; }
+  if (result instanceof Promise) return result.finally(finish);
+  finish();
+  return result;
 }

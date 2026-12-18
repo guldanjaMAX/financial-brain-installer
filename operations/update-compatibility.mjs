@@ -18,6 +18,7 @@ import { validateMigrationLedger } from "./migration-ledger.mjs";
 import { readStableRegularFile } from "./package-bundle-verifier.mjs";
 import { checkStableRuntimeLauncher } from "./stable-runtime.mjs";
 import { expectedWindowsNodeLauncherBytes } from "./update-preview.mjs";
+import { committedSetup, inspectSetupFirst } from "./setup-first-update.mjs";
 
 const unknown = "unknown";
 const stat = path => lstatSync(path, { throwIfNoEntry: false });
@@ -64,6 +65,9 @@ function installedLayout(pin, runtime, options) {
   const folder = dirname(pin.target), run = basename(folder);
   const setup = platform === "win32" && isAbsolute(environment.LOCALAPPDATA || "") &&
     samePath(dirname(folder), join(environment.LOCALAPPDATA, "FinancialBrainClient"), platform);
+  if (setup && run === "0436" && !["0.4.36", "0.4.48"].includes(pin.manifest.brain.version)) {
+    return committedSetup(pin, runtime, options);
+  }
   const root = setup ? join(folder, "package") : runtime && dirname(dirname(runtime));
   if (!root || !samePath(realpathSync(root), root, platform)) throw new Error("unbound runtime");
   const pkg = JSON.parse(bytes(join(root, "package.json"), 65536));
@@ -137,7 +141,7 @@ function launcherEvidence(install, settings) {
   let stable;
   try { stable = checkStableRuntimeLauncher({ ...settings, runtimeRoot: install.root }); }
   catch (error) { stable = error.code === "STABLE_LAUNCHER_MISMATCH" ? "mismatch" : unknown; }
-  const command = install.layout.startsWith("Setup ") ? "setup_handoff" : observed(() => {
+  const command = install.committed ? "stable_verified" : install.layout.startsWith("Setup ") ? "setup_handoff" : observed(() => {
     if (!npmLauncherMatches(install, settings)) return "mismatch";
     return install.layout === "npm Mac" ? "npm_link_matches" : "npm_bytes_match";
   });
@@ -182,6 +186,9 @@ function dailyInventory(identity, pin, install, options) {
       if (typeof state?.definition?.native_contract?.task_enabled === "boolean" ||
           (platform === "darwin" && state?.exists)) task.enabled = state.enabled;
       if (id === identity.id && state?.owned && install) {
+        if (install.layout === "Setup 0436" && pin.manifest.brain.version === "0.4.36") {
+          options.setupTask = state.definition;
+        }
         task.matches = dailyTaskInvokesRuntime(state, { platform, manifestPath: pin.target, root: install.root, identity, name,
           schedule: pin.manifest.operations?.daily_refresh });
       }
@@ -209,6 +216,10 @@ function decision(e, targetCompatible) {
   if (e.layout.startsWith("Setup ") && (e.layout !== "Setup 0436" || e.installed_version !== "0.4.48" ||
       e.manifest_pointer !== "selected" || e.receipts.setup_finished !== true ||
       e.launcher_bytes.setup_adapter !== "present")) return ["NEEDS-HELP", "setup_hold"];
+  return commonDecision(e, targetCompatible);
+}
+
+function commonDecision(e, targetCompatible) {
   const missing = Object.keys(e).filter(key => e[key] === unknown);
   if (e.node.runtime === unknown) missing.push("node");
   if (Object.values(e.launcher_bytes).includes(unknown)) missing.push("launcher_bytes");
@@ -313,7 +324,7 @@ async function readRemote(pin, deps, evidence) {
 export async function inspectUpdateCompatibility(explicit, deps, options = {}) {
   const platform = options.platform ?? process.platform, environment = options.environment ?? process.env;
   const home = options.home ?? homedir(), node = options.nodeVersion ?? process.versions.node;
-  const settings = { ...options, environment, platform, home, spawn: options.spawn ?? spawnSync };
+  const settings = { ...options, environment, platform, home, spawn: options.spawn ?? spawnSync, deps };
   const evidence = {
     installed_version: unknown, layout: unknown, node: { version: node, platform, supported: checkNode(node).status === "ok",
       runtime: platform === "win32" ? observed(() => deps.checkWindowsRuntime(environment)) : platform === "darwin" ? "verified" : unknown },
@@ -322,6 +333,7 @@ export async function inspectUpdateCompatibility(explicit, deps, options = {}) {
     credential_store: unknown, native_principal: unknown, bindings: unknown, source_ownership: unknown,
   };
   let compatible = false;
+  let first;
   try {
     const path = selectedManifest(explicit, settings, evidence);
     const pin = deps.pin(path), m = pin.manifest;
@@ -337,7 +349,15 @@ export async function inspectUpdateCompatibility(explicit, deps, options = {}) {
       install = installedLayout(pin, runtime, settings);
       evidence.layout = install.layout;
       evidence.launcher_bytes = launcherEvidence(install, settings);
-    } catch { /* Unreadable package or launcher cannot pass. */ }
+    } catch {
+      // A damaged old kit remains a Setup hold even with an explicit path.
+      if (platform === "win32" && evidence.installed_version === "0.4.36" &&
+          isAbsolute(environment.LOCALAPPDATA || "") && samePath(pin.target,
+            join(environment.LOCALAPPDATA, "FinancialBrainClient", "0436", "brain.manifest.json"), platform)) {
+        evidence.layout = "Setup 0436";
+        evidence.setup_guard = "base_layout";
+      }
+    }
     try {
       const principal = dailyRefreshPrincipal(settings);
       evidence.native_principal = digest(principal);
@@ -364,6 +384,15 @@ export async function inspectUpdateCompatibility(explicit, deps, options = {}) {
       // The installed reader requires Finish and agreement from every surviving
       // receipt. Read this after the remote probes, against the closing pin.
       evidence.receipts.setup_finished = observed(() => setupReceiptsMatch(pin)) === true;
+      if (install.layout === "Setup 0436" && evidence.installed_version === "0.4.36" &&
+          evidence.manifest_pointer === "selected") {
+        try {
+          const proof = await inspectSetupFirst(pin, runtime, settings, evidence, explicit);
+          deps.revalidate(pin, "Setup first update");
+          evidence.launcher_bytes.setup_adapter = "absent";
+          first = proof;
+        } catch (error) { evidence.setup_guard = error.guard ?? "unverified"; }
+      }
       if (install.layout === "Setup 0436" && evidence.installed_version === "0.4.48") {
         const pointer = installedManifestPointerPath(settings);
         const adapter = join(install.root, "scripts", "run-approved-release-update.mjs");
@@ -373,12 +402,18 @@ export async function inspectUpdateCompatibility(explicit, deps, options = {}) {
         evidence.launcher_bytes.setup_adapter = present === true ? "present" : "unverified";
       }
     }
+    if (install?.committed) {
+      await deps.setupHealth(pin);
+      deps.revalidate(pin, "committed Setup update");
+      evidence.setup_current = true;
+    }
   } catch {
     // A failed closing pin or pointer invalidates collected evidence for a READY verdict.
     compatible = false;
     evidence.resource = unknown;
   }
-  const [verdict, step] = decision(evidence, compatible);
+  const [verdict, step] = first ? commonDecision(evidence, compatible) : decision(evidence, compatible);
+  if (first && verdict === "READY") evidence.setup_0436_first = first;
   const owner = verdict === "READY" ? (evidence.layout.startsWith("Setup ")
     ? "This Brain meets the installation checks for the finished Setup pilot. Follow the approved update guide."
     : "Your Brain is ready for the update.")

@@ -175,7 +175,7 @@ export function installerBinding(value) {
 }
 
 /** Detect duplicate keys before JSON.parse; decode escapes before comparing keys. */
-function parseFrame(bytes) {
+export function parseFrame(bytes) {
   let source;
   try { source = new TextDecoder('utf-8',{fatal:true}).decode(bytes); } catch { stop('INSTALLER_FRAME_INVALID'); }
   let at=0;

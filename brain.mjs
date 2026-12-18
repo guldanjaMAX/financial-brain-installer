@@ -36946,9 +36946,8 @@ function compatibilityAssistant(pin, settings) {
   return { recognised, runtime: recognised && paths.size === 1 ? [...paths][0] : null };
 }
 
-async function updateCompatibilityDryRun(path, options) {
-  const { inspectUpdateCompatibility } = await import("./operations/update-compatibility.mjs");
-  const report = await inspectUpdateCompatibility(path, {
+function compatibilityReaders(options) {
+  return {
     version: PRODUCT_VERSION, pin: pinUpdateManifest, revalidate: revalidateUpdateManifest,
     validate: validateLocalUpdatePreviewManifest, versionCompatible: v => compareSemver(v, PRODUCT_VERSION) <= 0,
     loadMigrations, readAssistant: compatibilityAssistant,
@@ -36957,8 +36956,31 @@ async function updateCompatibilityDryRun(path, options) {
     withAccess: (read, binding) => withUpdateKeyPreviewCloudflare(read, { ...binding, allowCachedLegacySession: true }),
     desiredBindings: (m, manifestPath) => workerBindings(updateAnswerManifest(m, { legacyModelSwitch: true }),
       m.infrastructure.cloudflare, { manifestPath }),
+    async setupHealth(pin) {
+      const version = pin.manifest.brain.version;
+      const url = updatePreviewDocumentsUrl(pin.manifest);
+      const health = await readLiveWorkerHealthBody(pin.target);
+      if (health?.ok !== true || health.version !== version || health.version_mismatch ||
+          health.brain !== pin.manifest.client.slug || health.vector_drain_mode !== "active" ||
+          health.accepting_documents !== true || health.rollback_write_fence) throw new Error("Setup health unavailable");
+      revalidateUpdateManifest(pin, "Setup authenticated read");
+      const key = resolveAdminKey(pin.target, { ignoreEnvironment: true });
+      const response = await http(url, { headers: { "X-Admin-Key": key }, redirect: "error" },
+        { timeoutMs: UPDATE_PREVIEW_HTTP_TIMEOUT_MS, what: "Setup projection" });
+      if (response.status !== 200) throw new Error("Setup projection unavailable");
+      const projection = (await updatePreviewLib()).validateVectorProjectionAggregateReceipt(
+        await readUpdatePreviewAggregateResponse(response),
+        { expectedVersion: version, expectedBackend: "d1", expectedDrainMode: "active" });
+      if (!projection.query_ready || projection.queue.pending !== 0 ||
+          projection.expected_vectors !== projection.actual_vectors) throw new Error("Setup indexing unfinished");
+    },
     ...options.compatibilityReaders,
-  }, options.compatibilityOptions);
+  };
+}
+
+async function updateCompatibilityDryRun(path, options) {
+  const { inspectUpdateCompatibility } = await import("./operations/update-compatibility.mjs");
+  const report = await inspectUpdateCompatibility(path, compatibilityReaders(options), options.compatibilityOptions);
   const write = options.write ?? console.log;
   report.planned_selfcheck = [];
   previewUpdateSelfcheck(line => report.planned_selfcheck.push(line));
@@ -37034,6 +37056,8 @@ export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
   }
   return cmdUpdate(updateCommandTarget(argv[0], flags), {
     ...(options.updateOptions || {}),
+    compatibilityReaders: options.compatibilityReaders, compatibilityOptions: options.compatibilityOptions,
+    fromUpdateDispatch: true,
     windowsPublicUpdate,
     reportUpdateGuidance: options.updateOptions?.reportUpdateGuidance ?? options.write,
     adoptConsent: cloudflareAdoptionConsent(flags),
@@ -38416,8 +38440,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const installedManifest = keyPreflightPin.manifest;
   const modelSwitch = legacyModelSwitchFor(installedManifest);
   assertReviewedAnswerModels(updateAnswerManifest(installedManifest, { legacyModelSwitch: true }), { manifestPath: installed.path });
-  const switchStableRuntime = IS_MAIN || options.pendingUpdateRecovery;
-  const switchCurrentLaunchers = options.activateCurrentLaunchers || (ownerUpdate && process.platform === "win32");
+  const switchStableRuntime = !options.setupCutover && (IS_MAIN || options.pendingUpdateRecovery);
+  const switchCurrentLaunchers = !options.setupCutover && (options.activateCurrentLaunchers || (ownerUpdate && process.platform === "win32"));
   const currentLauncherOptions = {
     platform: process.platform, localAppData: process.env.LOCALAPPDATA,
     scriptPath: fileURLToPath(import.meta.url), version: PRODUCT_VERSION,
@@ -38885,8 +38909,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           waitForUpdateQueue,
           scheduledQueueUpdate: options.scheduledQueueUpdate,
           proveFirstReads: ownerUpdate || options.upgradeOptions?.proveFirstReads === true,
-          completeLocalAfterAcceptanceFailure: true,
-          deferFinishAcceptance: check => {deferredFinishAcceptance = check;},
+          completeLocalAfterAcceptanceFailure: !options.setupCutover,
+          deferFinishAcceptance: options.setupCutover ? undefined : check => {deferredFinishAcceptance = check;},
           applyKnownCustomApiMoves: true,
           applyScanReadingDefault: true,
           ...(modelSwitch ? { legacyModelSwitch: true } : {}),
@@ -38901,6 +38925,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
             onSelfcheckReceipt: save => { saveSelfcheck = save; },
           } : {}),
           beforeRemoteMutation: () => {
+            options.setupCutover?.beforeRemote();
             failureState.remote = "unknown";
             if (dailyTransactionActive) persistDailyTransaction("paused", true);
             remoteMutationMayHaveStarted = true;
@@ -38938,6 +38963,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       throw error;
     }
     failureState.remote = "verified";
+    if (options.setupCutover && acceptance?.passed !== true) throw new Error("Setup acceptance is incomplete");
     if (switchStableRuntime) {
       try { activateStableRuntime({ home: options.home }); }
       catch (error) {
@@ -39052,7 +39078,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         if (selfcheck && bridgeGuard) afterBridgeObservation = bridgeGuard.observe(bridgeSnapshots);
         if (dailyTransactionActive) {
           await verifyUpdateSchedulerInventory(afterUpdateManifest, pin.target, legacySnapshots, { nativeSchedulerInventory: ownerUpdate, ...(options.dailyRefreshOptions || {}) });
-          clearDailyRefreshUpdateTransaction(dailyPlan.identity, dailyTransactionOptions);
+          if (options.setupCutover) options.setupCutover.daily = dailyPlan.identity;
+          else clearDailyRefreshUpdateTransaction(dailyPlan.identity, dailyTransactionOptions);
           dailyTransactionActive = false;
         }
         if (!manageAnyLocalSchedule) await verifyUpdateSchedulerInventory(afterUpdateManifest, pin.target, legacySnapshots, { nativeSchedulerInventory: ownerUpdate, ...(options.dailyRefreshOptions || {}) });
@@ -39158,7 +39185,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     } finally {
       releaseUpdateSchedulerReservations(legacySnapshots);
     }
-    if (installed.source !== "remembered") {
+    if (!options.setupCutover && installed.source !== "remembered") {
       try {
         const rememberManifest = options.rememberInstalledManifest ?? rememberInstalledManifest;
         rememberManifest(pin.target, {
@@ -39272,7 +39299,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       // A late optional task or diagnostic writer must not overturn independently
       // verified runtime, schema, daily and assistant readbacks. Lease failures
       // still revoke this authority in cmdUpdateCore before its error handler.
-      failureState.localComplete = true;
+      failureState.localComplete = !options.setupCutover;
       failureState.finishAfterError = async () => {
         const state = finishCheckState([...finishObservations, {state: 'not_finished'}]);
         const {note, recheckScheduled} = await persistFinish(state);
@@ -39464,6 +39491,11 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   }
   if (deferredAcceptanceFailure) finishObservations.push({state: 'mismatch'});
   const finishState = finishCheckState(finishObservations);
+  if (options.setupCutover) {
+    if (finishState !== "passed" || !finishedBrain?.finished || ownerAgentRefreshResult?.status !== "ready" ||
+        !options.setupCutover.daily) throw new Error("Setup update readback is incomplete. Keep the recovery fence.");
+    await options.setupCutover.finish(options.setupCutover.daily);
+  }
   const setupFinishFingerprint = setupAttempt && pinUpdateManifest(pin.target).fingerprint;
   const {note: finishNote, recheckScheduled} = await persistFinish(finishState);
   const sessionFolderLabel = ownerSessionFolderLabel(pin.target, options);
@@ -39577,6 +39609,53 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
 /** Release shared prompt state after every update outcome, including local
  * assistant refresh warnings that happen after the verified upgrade. */
 export async function cmdUpdate(manifestPath, options = {}) {
+  // Intercept before the help journal, lifecycle lock or pointer repair. The
+  // verified target is imported under the lease and has no CLI dispatch.
+  if (process.platform === "win32" && (IS_MAIN || options.fromUpdateDispatch)) {
+    const settings = { platform: process.platform, environment: process.env, home: homedir(), ...options.compatibilityOptions };
+    const local = settings.environment.LOCALAPPDATA;
+    if (local && isAbsolute(local)) {
+      const run = join(local, "FinancialBrainClient", "0436");
+      const canonical = join(run, "brain.manifest.json");
+      const installed = discoverInstalledManifest(manifestPath, settings);
+      const selected = existsSync(canonical) && discoverInstalledManifest(undefined, settings);
+      if (!installed && existsSync(canonical) && pinUpdateManifest(canonical).manifest.brain.version === "0.4.36") {
+        throw Object.assign(new Error("The Setup owner was not selected."), { guard: "pointer" });
+      }
+      if (installed && (sameInstallerPath(installed.path, canonical) ||
+          (existsSync(canonical) && sameInstallerPath(realpathSync.native(installed.path), canonical)))) {
+        const pin = pinUpdateManifest(installed.path);
+        const pkg = JSON.parse(readFileSync(join(run, "package", "package.json"), "utf8"));
+        if (pkg.version === "0.4.36" || pin.manifest.brain.version === "0.4.36") {
+          const { inspectUpdateCompatibility } = await import("./operations/update-compatibility.mjs");
+          const { applySetupFirst } = await import("./operations/setup-first-update.mjs");
+          const deps = compatibilityReaders(options);
+          if (pin.manifest.brain.version !== "0.4.36") {
+            const report = await inspectUpdateCompatibility(manifestPath, deps, settings);
+            if (report.verdict === "READY" && report.evidence.setup_current) {
+              if (report.evidence.installed_version === PRODUCT_VERSION) {
+                if (IS_MAIN) console.log("Your Brain tools, daily imports and Claude connection are already up to date.");
+                return { status: "current" };
+              }
+              return cmdUpdateCore(canonical, { ...options, preDiscoveredInstalled: { source: "remembered", path: canonical } });
+            }
+          }
+          if (options.forceQueuedUpdate || options.adoptConsent || options.finishAtNextDailyRun ||
+              options.scheduledQueueUpdate || options.lifecycleLockHeld) throw new Error("Setup first update needs review.");
+          const result = await applySetupFirst(manifestPath, { ...settings, deps }, { ...options, fromUpdateDispatch: false,
+            pendingUpdateRecovery: IS_MAIN }, inspectUpdateCompatibility);
+          if (IS_MAIN && result.status === "rolled-back") {
+            console.log("The interrupted staging was rolled back. Run the approved update again.");
+            process.exitCode = 1;
+          }
+          return result;
+        }
+      } else if (selected && sameInstallerPath(selected.path, canonical) &&
+          pinUpdateManifest(canonical).manifest.brain.version === "0.4.36") {
+        throw Object.assign(new Error("The saved Setup location does not match."), { guard: "pointer" });
+      }
+    }
+  }
   if (options.checkDeferredQueueOnly || (!IS_MAIN && !options.scheduledQueueUpdate && !options.helpRunOptions)) {
     return cmdUpdateCore(manifestPath, options);
   }
@@ -42564,6 +42643,11 @@ if (IS_MAIN) {
     // this boundary is the final guard for every installed CLI command.
     closePrompts();
   }).catch((e) => {
+    if (cmd === "update" && e?.guard) {
+      console.log("Keep this installation on its current version until its Setup update is reviewed.");
+      process.exitCode = 1;
+      return;
+    }
     if (cmd === "tools" && e instanceof InstallerClaudeCheckPending) {
       console.log(e.message);
       process.exitCode = 42;
