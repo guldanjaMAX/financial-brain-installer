@@ -837,6 +837,66 @@ test("real health and drain propagation retries restore only after bounded succe
   });
 });
 
+for (const outcome of ["active after pause", "still paused", "other 503", "wrong interval", "authorization denied", "lost reply"]) {
+  test(`update source expectation after native readback: ${outcome}`, async t => {
+    const { createProductFixture } = await import("../worker/test/product-contract-fixture.mjs");
+    const product = await createProductFixture();
+    t.after(() => product.close());
+    await withFixture(async ({ manifestPath }) => {
+      const h = productionHarness(manifestPath);
+      // Task registration never launches a daily process in this fixture.
+      h.plan.sources[0].source_names = ["first", "second"];
+      const calls = [], waits = [];
+      Object.assign(h.options.dailyRefreshOptions, {
+        syncSourceExpectations: true,
+        resolveAdminKey: () => product.env.ADMIN_KEY,
+        sleep: async ms => { waits.push(ms); },
+      });
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        assert.equal(new URL(url).pathname, "/api/admin/brain/source-expectation");
+        assert.ok(h.events.includes("health:active-final") && h.state().enabled);
+        assert.deepEqual(bridgeTransaction(h, manifestPath).reconciliation,
+          { daily_definition: "verified", source_expectations: "pending" });
+        const request = JSON.parse(init.body);
+        calls.push(request.source);
+        if (request.source === "second") {
+          if (outcome === "wrong interval") return response({ ...request, expected_refresh_seconds: null });
+          if (outcome === "authorization denied") return response({}, 401);
+          if (outcome === "other 503") return response({ paused: true, error: "unrelated" }, 503);
+          product.env.VECTOR_DRAIN_MODE = outcome === "still paused" || (outcome === "active after pause" && calls.length === 2)
+            ? "paused-for-upgrade" : "active";
+        }
+        const reply = await product.worker.fetch(new Request(url, init), product.env, {});
+        if (request.source === "second" && outcome === "lost reply") {
+          assert.equal(reply.status, 200);
+          throw Object.assign(new Error("response lost after commit"), { code: "ECONNRESET" });
+        }
+        return reply;
+      });
+      if (outcome === "active after pause") {
+        await cmdUpdate(manifestPath, h.options);
+        assert.deepEqual(calls, ["first", "second", "second"]);
+        assert.deepEqual(waits, [2_000]);
+        assert.equal(h.events.filter(event => event === "deploy:active").length, 1);
+        assert.equal(bridgeTransaction(h, manifestPath), null);
+        assert.equal(h.finish.length, 1);
+        assert.equal(product.first("SELECT expected_refresh_seconds AS seconds FROM sources WHERE name='second'").seconds, 86_400);
+      } else {
+        await assert.rejects(cmdUpdate(manifestPath, h.options), /daily_recovery_unverified/);
+        const exhausted = outcome === "still paused";
+        assert.deepEqual(calls, ["first", ...Array(exhausted ? 5 : 1).fill("second")]);
+        assert.deepEqual(waits, exhausted ? [2_000, 4_000, 8_000, 16_000] : []);
+        const pending = bridgeTransaction(h, manifestPath);
+        assert.equal(pending.phase, "recovery_required");
+        assert.deepEqual(pending.reconciliation, { daily_definition: "verified", source_expectations: "pending" });
+        assert.equal(h.finish.length, 0);
+      }
+      assert.equal(product.rows("SELECT event FROM source_events WHERE event='schedule'").length,
+        outcome === "active after pause" || outcome === "lost reply" ? 2 : 1, "never replay an accepted source");
+    });
+  });
+}
+
 test("production native restore failure rejects with visible daily recovery and remains recoverable", async () => {
   await withFixture(async ({ manifestPath }) => {
     const harness = productionHarness(manifestPath, { failRestore: true });

@@ -17038,6 +17038,14 @@ export async function postSourceRegistration(base, adminKey, {
   return body;
 }
 
+function isPausedCorpusWrite(status, body) {
+  return status === 503 && body?.paused === true &&
+    (body.code === undefined || body.code === "corpus_writes_paused") &&
+    body.error === "brain corpus writes are paused for a verified upgrade or rollback";
+}
+
+class PausedSourceExpectationError extends Error {}
+
 /** Set or clear the freshness expectation owned by an installed scheduler. */
 export async function postSourceExpectation(base, adminKey, {
   source,
@@ -17062,7 +17070,8 @@ export async function postSourceExpectation(base, adminKey, {
   try { body = JSON.parse(raw); } catch { /* checked below */ }
   if (!res.ok || !body || body.source !== normalizedSource ||
       body.expected_refresh_seconds !== expected_refresh_seconds) {
-    throw new Error(
+    const Failure = isPausedCorpusWrite(res.status, body) ? PausedSourceExpectationError : Error;
+    throw new Failure(
       `source freshness expectation was not accepted (${res.status}): ${body?.error || raw.slice(0, 160) || "invalid response"}`
     );
   }
@@ -31502,11 +31511,9 @@ export async function cmdDrain(manifestPath, options = {}) {
       continue;
     }
     consecutiveBusyReceipts = 0;
-    const stalePausedGeneration = res.status === 503 && body?.paused === true &&
-      (body?.error === "vector drain is paused for a verified upgrade" ||
-        (options.retryPausedCorpusPropagation === true &&
-          (body?.code === undefined || body?.code === "corpus_writes_paused") &&
-          body?.error === "brain corpus writes are paused for a verified upgrade or rollback"));
+    const stalePausedGeneration = (res.status === 503 && body?.paused === true &&
+      body.error === "vector drain is paused for a verified upgrade") ||
+      (options.retryPausedCorpusPropagation === true && isPausedCorpusWrite(res.status, body));
     if (stalePausedGeneration &&
         pausedPropagationRetries < 24) {
       const delayMs = Math.min(5_000, Math.max(0, deadline - now()));
@@ -32931,14 +32938,23 @@ async function syncDailySourceExpectations(m, manifestPath, plan, expectedRefres
   const resolveBase = options.resolveBaseUrl ?? resolveBaseUrl;
   const base = await resolveBase(m, null);
   const post = options.postSourceExpectation ?? postSourceExpectation;
+  // A paused generation refuses before D1. A lost response could already
+  // have recorded a schedule event. Share one retry budget across all sources.
+  let retriesLeft = options.retryPausedCorpusPropagation === true ? 4 : 0;
   for (const source of sources) {
-    await post(base, key, {
+    const expectation = {
       source,
       kind: (() => {
         const key = plan.sources.find((entry) => (entry.source_names || []).includes(source))?.key || source;
         return DAILY_PLAN_KEY_WORKER_KIND[key] ?? key;
       })(),
       expected_refresh_seconds: expectedRefreshSeconds,
+    };
+    await retryTransient(() => post(base, key, expectation), {
+      attempts: retriesLeft + 1,
+      sleep: options.sleep,
+      shouldRetry: error => error instanceof PausedSourceExpectationError,
+      onRetry: () => { retriesLeft--; },
     });
   }
   return sources;
@@ -38933,7 +38949,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
             pin.target,
             updatedPlan,
             86_400,
-            options.dailyRefreshOptions || {},
+            { ...options.dailyRefreshOptions, retryPausedCorpusPropagation: true },
           );
           dailyReconciliation = { daily_definition: "verified", source_expectations: "verified" };
           if (dailyTransactionActive) persistDailyTransaction("recovery_required");
@@ -38959,7 +38975,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
             pin.target,
             updatedPlan,
             null,
-            options.dailyRefreshOptions || {},
+            { ...options.dailyRefreshOptions, retryPausedCorpusPropagation: true },
           );
           dailyReconciliation = { daily_definition: "verified", source_expectations: "verified" };
           if (dailyTransactionActive) persistDailyTransaction("recovery_required");
