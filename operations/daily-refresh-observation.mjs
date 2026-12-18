@@ -356,6 +356,7 @@ export function readDailyObservation(identity, options = {}) {
     }
     const records = [];
     let sourceFailures = [];
+    let gmailCheckpoint;
     for (const path of [paths.history_path, paths.log_path]) {
       const info = assertFile(path, { platform: options.platform ?? process.platform });
       if (!info) continue;
@@ -390,6 +391,7 @@ export function readDailyObservation(identity, options = {}) {
             ...(record.attention ? { attention: record.attention } : {}),
             ...failureFields(record, options),
           });
+          if (record.source === "gmail") gmailCheckpoint = undefined;
           continue;
         }
         if (record.schema_version !== 1 || !RESULTS.has(record.result) || !validTime(record.started_at) ||
@@ -397,6 +399,17 @@ export function readDailyObservation(identity, options = {}) {
             (record.error !== null && !ERRORS.has(record.error)) ||
             !validRunReason(record)) throw new Error("invalid log record");
         if (record.result === "running") sourceFailures = [];
+        // A failed launch can supersede a partial daily without attempting
+        // Gmail. Keep the completed run's proof separate from process issues.
+        if (record.result === "complete") gmailCheckpoint = undefined;
+        if (record.result === "partial" && record.completed_at && records.at(-1)?.result === "running" &&
+            records.at(-1).started_at === record.started_at) {
+          const gmail = sourceFailures.filter(issue => issue.source === "gmail");
+          const issue = gmail.length === 1 ? gmail[0] : null;
+          if (issue?.issue_code === "GMAIL_CONTINUATION" && issue.gmail_run_id && !issue.http_status) {
+            gmailCheckpoint = { started_at: record.started_at, gmail_run_id: issue.gmail_run_id, attention: dailySourceAttention(issue) };
+          }
+        }
         records.push({ started_at: record.started_at, completed_at: record.completed_at, result: record.result, error: record.error,
           ...(record.reason_code ? { reason_code: record.reason_code } : {}) });
       }
@@ -407,6 +420,7 @@ export function readDailyObservation(identity, options = {}) {
       record,
       last_error: record?.result === "complete" ? null : record?.error ?? null,
       ...(sourceFailures.length ? { source_failures: sourceFailures } : {}),
+      ...(gmailCheckpoint ? { gmail_checkpoint: gmailCheckpoint } : {}),
     };
   } catch {
     return { ...paths, record: null, last_error: "Daily run diagnostics could not be read safely.", unreadable: true };
@@ -459,6 +473,7 @@ export async function observeDailyRun(identity, run, options = {}) {
 export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, options = {}) {
   const settings = { ...options, manifestPath: plan.manifest_path };
   let observed = readDailyObservation(plan.identity, settings);
+  const checkpoint = observed.gmail_checkpoint;
   if (plan.manifest_path) {
     const entry = readDailyObservation(dailyEntryIdentity(plan.manifest_path), settings);
     if (entry.record && (!observed.record || Date.parse(entry.record.completed_at || entry.record.started_at) >
@@ -507,6 +522,9 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
   return { log_path: observed.log_path, last_run_at: newerNativeRun ? nativeTime : row?.started_at || nativeTime,
     ...(result === "waiting_for_owner" ? { status: result, reason_code: row?.error === OWNER_REVIEW ? "drive_owner_review" : "removal_review" } : {}),
     ...(result === "deferred" && row?.reason_code ? { reason_code: row.reason_code } : {}),
+    ...(result === "failed" && checkpoint && !latestIssues.some(issue => issue.source === "gmail") &&
+      Date.parse(checkpoint.started_at) < Date.parse(newerNativeRun ? nativeTime : row?.started_at)
+      ? { gmail_checkpoint: checkpoint } : {}),
     last_result: result, next_run_at: schedule.enabled ? next : null,
     next_run: !schedule.enabled ? "not scheduled" : next || (schedule.plan_matches_registered_definition
       ? `${plan.cron} ${plan.timezone} (planned)` : "unknown (schedule needs repair)"),

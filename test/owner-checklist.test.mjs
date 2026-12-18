@@ -379,6 +379,54 @@ test("the freshness read projects only the matching Gmail continuation receipt",
   assert.equal((await freshnessReport(fixture.env, { now })).sources[0]?.continuation, undefined);
 });
 
+test("doctor uses the same bounded Gmail receipt as schedule status and keeps newer failures visible", async t => {
+  const { cmdDoctor } = await import("../brain.mjs");
+  const { manifest } = ownerFixture(t);
+  const { createProductFixture } = await import("../worker/test/product-contract-fixture.mjs");
+  const { freshnessReport, sourceInventory } = await import("../worker/src/lib/store-d1.js");
+  const { unreadInputsReason } = await import("../worker/src/lib/unread-inputs.js");
+  const product = await createProductFixture();
+  t.after(() => product.close());
+  const runId = "sync_" + "a".repeat(32);
+  const start = STATUS_NOW - 5 * 3600000;
+  product.raw(`INSERT INTO sources (name, kind, status, created_at, last_ingest_at, expected_refresh_seconds, stale_reason)
+    VALUES ('gmail','gmail','error',?,?,86400,'INGEST_FAILED')`, start - 86400000, start - 3600000);
+  product.raw(`INSERT INTO sync_runs (run_id, source, lane, started_at, finished_at, walk_complete, metrics_version,
+    docs_failed, docs_refused, error, refusal_reason) VALUES (?, 'gmail', 'history', ?, ?, 0, 1, 0, 2, 'INGEST_FAILED', ?)`,
+    runId, start, start + 60000, unreadInputsReason({ version: 1, count: 100, reasons: { attachment: 100 }, retrying: 0, review: 100 }));
+  const { rows: inventory } = await sourceInventory(product.env, { now: STATUS_NOW });
+  const [source] = (await freshnessReport(product.env, { now: STATUS_NOW, includeStorageCounts: false })).sources;
+  assert.equal(source.owner_status.tier, "needs_you");
+  assert.equal(inventory[0].receipt.latest_run.run_id, runId);
+  const issue = { source: "gmail", issue_code: "GMAIL_CONTINUATION", gmail_run_id: runId };
+  const original = { last_run_at: "2026-12-05T09:00:00.000Z", reasonEvidence: { issues: [issue] } };
+  const later = { last_result: "failed", last_run_at: "2026-12-05T14:00:00.000Z",
+    gmail_checkpoint: { started_at: original.last_run_at, gmail_run_id: runId } };
+  for (const [daily, patch, expected] of [[original, {}, "Catching up"], [later, {}, "Catching up"],
+    [later, { last_attempt_at: later.last_run_at }, "Needs you"], [later, { last_failure: { http_status: 400 } }, "Needs you"],
+    [later, { reason_code: "AUTH_EXPIRED" }, "Needs you"], [{ ...later, runnable: false }, {}, "Needs you"]]) {
+    const rows = [];
+    let reads = 0;
+    await cmdDoctor(manifest, {
+      doctorRunAll: async () => [], withAvailableCloudflareToken: async run => run(),
+      buildUpgradePauseCheck: async () => ({ name: "upgrade state", status: "ok" }),
+      buildAnthropicWorkerSecretCheck: async () => ({ name: "Anthropic Worker key", status: "ok" }),
+      buildChecksumDriftCheck: async () => ({ name: "migration checksums", status: "ok" }),
+      finishedBrainReaders: { daily: () => null, bank: () => [], claude: () => null,
+        sources: () => { reads++; return { complete: true, as_of: new Date(STATUS_NOW).toISOString(), sources: inventory }; } },
+      readOwnerDaily: () => ({ runnable: true, sourceNames: ["gmail"], ...daily }),
+      readOwnerFreshness: () => [{ ...source, ...patch }],
+      reportChecklist: line => rows.push(line),
+    });
+    assert.equal(reads, 1);
+    assert.ok(rows.some(line => line.startsWith("100 files could not be fully read")));
+    const gmail = rows.filter(line => /^(Catching up|Needs you): Gmail/.test(line));
+    assert.equal(gmail.length, 1);
+    assert.ok(gmail[0].startsWith(expected), gmail[0]);
+    if (expected === "Catching up") assert.match(gmail[0], /saved progress.*2 refused items/);
+  }
+});
+
 test("Check my Brain prints passes first and keeps a broken check to one calm line", async t => {
   const { cmdDoctor } = await import("../brain.mjs");
   const { manifest } = ownerFixture(t);

@@ -25959,8 +25959,13 @@ async function runDoctor(manifestPath, options) {
 }
 
 async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPath, options, existingBrain, workerSchedule }) {
+  let gmailInventory;
   const finishedBrain = existingBrain && (IS_MAIN || options.finishedBrainReaders)
-    ? await readFinishedBrain(manifestPath, options) : null;
+    ? await readFinishedBrain(manifestPath, options, inventory => {
+        if (inventory?.complete === true && Array.isArray(inventory.sources)) {
+          gmailInventory = inventory.sources.find(row => row?.name === "gmail" && row.registered === true);
+        }
+      }) : null;
   const s = doctorSummarize(checks);
   if (options.helpCheckup) options.helpCheckup.checks = checks.slice();
   if (ownerChecklist) {
@@ -26019,7 +26024,8 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
       checklist.push("Source updates could not be checked. Ask your installer to check the Brain connection.");
     } else if (sources.value) {
       const now = (options.helpCheckupOptions?.now ?? Date.now)();
-      checklist.push(...ownerSourceRows(sources.value, { daily: dailyEvidence, workerSchedule, now }));
+      const rows = sources.value.map(source => doctorGmailProgress(source, gmailInventory, dailyEvidence, now));
+      checklist.push(...ownerSourceRows(rows, { daily: dailyEvidence, workerSchedule, now }));
       checklist.push(...ownerCloudSyncRows(cloudConnections));
       checklist.push(...(bankBalanceLines || []));
     }
@@ -32719,6 +32725,21 @@ export async function refreshDailyBankFeed(manifestPath, options = {}) {
   return refresh({base,adminKey,request:options.request ?? http,...(options.now ? {now:options.now} : {})});
 }
 
+// Doctor already reads inventory for the completion check. Its later freshness
+// read must still describe that attempt before we use the journal proof.
+function doctorGmailProgress(source, row, daily, now) {
+  const run = row?.receipt?.latest_run;
+  if (source.kind !== "gmail" || !run || source.name !== row.name || daily?.runnable !== true ||
+      !daily.sourceNames?.includes(source.name) || source.state !== "broken" || source.source_status !== "error" ||
+      source.reason_code !== "INGEST_FAILED" || source.last_attempt_code !== "INGEST_FAILED" ||
+      source.issue_code || source.refresh_mode === "cloud" || source.repair_action === "reconnect_google" || source.last_failure?.http_status ||
+      source.last_attempt_at !== run.started_at || source.failed_documents !== 0 ||
+      source.last_attempt_refused !== run.docs_refused ||
+      gmailDailyCheckpointIssue(row, { ...daily, source_issues: daily.reasonEvidence?.issues }, now) !== "GMAIL_CONTINUATION") return source;
+  return { ...source, owner_status: ownerSourceStatus({ ...source, reason_code: "gmail_continuation_budget",
+    gmail_run_id: run.run_id, docs_refused: run.docs_refused }, { now, scheduled: true }) };
+}
+
 // Reconcile the two reports for display only. Never borrow a previous
 // daily window's progress to excuse a different Worker run or refresh error.
 function gmailDailyCheckpointIssue(row, schedule, asOf) {
@@ -32731,12 +32752,20 @@ function gmailDailyCheckpointIssue(row, schedule, asOf) {
   const start = Date.parse(run.started_at);
   if (!(start <= finish && finish <= asOf && asOf - finish <= 86400000)) return null;
   const afterDaily = Date.parse(schedule.last_run_at) <= start;
-  if (schedule.last_run_at != null && !afterDaily) return null;
   const boundedError = row.receipt.status === "error" && run.outcome === "failed" && row.freshness?.state === "broken" &&
     row.freshness.reason_code === "INGEST_FAILED" && row.freshness.repair_action !== "reconnect_google";
   const boundedReady = row.receipt.status === "ready" && !row.freshness?.repair_action &&
     ["ok", "stale", "review", "never_synced"].includes(row.freshness?.state) && ["partial", "empty", "refused"].includes(run.outcome);
   if (!boundedError && !boundedReady) return null;
+  if (schedule.last_run_at != null && !afterDaily) {
+    // A failed daily launch is not a Gmail attempt. Only the still-current
+    // receipt can use the earlier journal entry, under the same safety checks.
+    const saved = schedule.gmail_checkpoint;
+    return boundedError && row.name === "gmail" && schedule.last_result === "failed" &&
+      saved?.gmail_run_id === run.run_id && Date.parse(saved.started_at) <= start &&
+      finish <= Date.parse(schedule.last_run_at) && !schedule.source_issues?.some(issue => issue.source === row.name)
+      ? "GMAIL_CONTINUATION" : null;
+  }
   const issue = afterDaily && schedule.source_issues?.find(issue => issue.source === row.name && issue.gmail_run_id === run.run_id &&
     ["GMAIL_CONTINUATION", "SOURCE_PROGRESS_STALLED"].includes(issue.issue_code))?.issue_code;
   // A manual load has no daily journal entry. The Worker matches its
@@ -32750,7 +32779,7 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
   const inventoryRows = new Map((inventory?.sources || []).map((row) => [row.name, row]));
   return plan.sources.map((source) => {
     const names = source.source_names?.length ? source.source_names : [source.key];
-    const dailyAttention = schedule?.schedule_attention?.find(message =>
+    let dailyAttention = schedule?.schedule_attention?.find(message =>
       [source.key, ...names, ...(source.key === "bank_feed" ? ["bank_activity"] : [])]
         .some(name => message.startsWith(`${name}: `)));
     const receiptRows = names.map((name) => inventoryRows.get(name === 'bank_feed' ? 'bank_activity' : name));
@@ -32829,6 +32858,9 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
       ? gmailDailyCheckpointIssue(receiptRows[0], schedule, asOf) : null;
     const retryPending = source.key === "gmail" && ownerStatus?.tier === "catching_up" && receiptRows[0]?.freshness?.gmail_retry_pending;
     const progressAt = checkpointIssue === "GMAIL_CONTINUATION" ? latestRuns[0].finished_at : null;
+    if (progressAt && schedule.gmail_checkpoint?.gmail_run_id === latestRuns[0].run_id) {
+      dailyAttention ??= schedule.gmail_checkpoint.attention;
+    }
     const stalled = checkpointIssue === "SOURCE_PROGRESS_STALLED";
     if (stalled || progressAt) {
       ownerStatus = ownerSourceStatus({ kind: "gmail", reason_code: stalled ? "source_progress_stalled" : "gmail_continuation_budget",
@@ -37818,6 +37850,7 @@ async function readOwnerDailySchedule(manifest, manifestPath, settings = {}, obs
     job.next_run_at = status.next_run_at;
     job.last_run_at = status.last_run_at;
     job.last_result = status.last_result;
+    if (status.gmail_checkpoint) job.gmail_checkpoint = status.gmail_checkpoint;
     job.reason_code = status.reason_code;
     const trigger = status.state?.definition?.native_contract;
     const triggerEnabled = platform === "win32" ? trigger?.trigger_enabled === true
@@ -37974,7 +38007,7 @@ function updateAnswerSelfcheckInputs(manifestPath, manifest, options) {
  * Reads the saved address only, never discovers an account or starts login.
  * Dependencies stay injectable so tests cannot reach a machine's credentials.
  */
-export async function readFinishedBrain(manifestPath, options = {}) {
+export async function readFinishedBrain(manifestPath, options = {}, observeInventory) {
   let manifest;
   try {
     manifest = loadManifest(manifestPath).m;
@@ -37992,9 +38025,7 @@ export async function readFinishedBrain(manifestPath, options = {}) {
     }
     return `https://${domain}`;
   };
-  return checkFinishedBrain({ manifest,
-    ...(options.afterUpdate ? {finishOptions: {...options.updateReadRetryOptions, ...options.updateFinishCheckOptions,
-      retryHandled: ['bank', 'sources'].filter(key => !options.finishedBrainReaders?.[key])}} : {}), readers: {
+  const readers = {
     async daily() {
       const settings = options.dailyRefreshOptions || {};
       const platform = settings.platform ?? process.platform;
@@ -38052,7 +38083,18 @@ export async function readFinishedBrain(manifestPath, options = {}) {
       return { reachable: runtimeVerified && (!desktopEntry || mcpRegistrationIsExact(desktopEntry, desired)) };
     },
     ...options.finishedBrainReaders,
-  } });
+  };
+  if (observeInventory) {
+    const read = readers.sources;
+    readers.sources = async () => {
+      const inventory = await read();
+      observeInventory(inventory);
+      return inventory;
+    };
+  }
+  return checkFinishedBrain({ manifest,
+    ...(options.afterUpdate ? {finishOptions: {...options.updateReadRetryOptions, ...options.updateFinishCheckOptions,
+      retryHandled: ['bank', 'sources'].filter(key => !options.finishedBrainReaders?.[key])}} : {}), readers });
 }
 
 /** Stable, read-only Setup entry point. Incomplete is a result, not an error.

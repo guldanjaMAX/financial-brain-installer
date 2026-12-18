@@ -6,7 +6,7 @@ import test from "node:test";
 import * as brain from "../brain.mjs";
 import { dailySlotCovered } from "../operations/daily-catchup.mjs";
 import { runDailyRefresh } from "../operations/daily-refresh-run.mjs";
-import { appendDailySourceFailure, dailyObservationStatus, observeDailyRun } from "../operations/daily-refresh-observation.mjs";
+import { appendDailySourceFailure, dailyEntryIdentity, dailyObservationStatus, observeDailyRun } from "../operations/daily-refresh-observation.mjs";
 import { ownerSourceStatus } from "../worker/src/lib/owner-source-status.js";
 import { checkpointGmailBatch } from "../operations/gmail-batch-window.mjs";
 import { SOURCE_STALL_LIMIT } from "../operations/source-progress-policy.mjs";
@@ -64,7 +64,7 @@ function fixture(t) {
     const row = { name: "gmail", kind: "gmail", freshness: { state: "broken", reason_code: "INGEST_FAILED" },
       receipt: { status: "error", last_successful_run_at: lastGood, latest_run: run } };
     const project = (s = schedule, r = row, asOf = iso(clock)) => brain.dailyFreshnessRows(plan, { as_of: asOf, sources: [r] }, s)[0];
-    return { daily: daily.sources[0], project, row, run, schedule, lastGood, attempts };
+    return { daily: daily.sources[0], project, row, run, schedule, lastGood, attempts, options };
   };
 }
 
@@ -279,6 +279,52 @@ for (const [cause, count, label, pendingFamily = false, unreadableCount = 0] of 
 }
 
 const attachments = count => ({ version: 1, count, reasons: { attachment: count }, review: count, retrying: 0 });
+
+test("a failed daily start preserves only the matching Gmail checkpoint", async t => {
+  const f = await fixture(t)();
+  assert.equal(f.attempts, 1);
+  const run = { ...f.run, unread_inputs: attachments(100) };
+  const row = { ...f.row, receipt: { ...f.row.receipt, latest_run: run } };
+  const before = f.project(f.schedule, row);
+  assert.equal(before.current_state, "catching_up");
+  assert.match(before.daily_attention, /Bounded Gmail progress was saved/);
+  const now = start + 12 * 3600000;
+  const options = { ...f.options, now: () => new Date(now) };
+  const manifest_path = join(options.home, "fixture.json");
+  const status = (current = plan) => ({ ...native, ...dailyObservationStatus(current, native, { known: true, exit_code: 1 }, true, options) });
+  await assert.rejects(observeDailyRun(dailyEntryIdentity(manifest_path), async () => { throw new Error("entry"); }, options), /entry/);
+  const entry = status({ ...plan, manifest_path });
+  assert.equal(entry.last_result, "failed");
+  assert.equal(entry.last_run_at, iso(now));
+  assert.deepEqual(f.project(entry, row, iso(now)), before);
+  await assert.rejects(observeDailyRun(plan.identity, async () => { throw new Error("startup"); }, options), /startup/);
+  const failed = status();
+  assert.equal(failed.last_result, "failed");
+  assert.equal(failed.last_run_at, iso(now));
+  assert.equal(failed.last_error_line, "Daily process exited with code 1.");
+  assert.equal(failed.source_issues, undefined);
+  const after = f.project(failed, row, iso(now));
+  assert.deepEqual(after, before);
+  for (const result of [
+    f.project(failed, { ...row, receipt: { ...row.receipt, latest_run: { ...run, run_id: syncId(0, 3) } } }, iso(now)),
+    f.project(failed, { ...row, last_failure: { http_status: 400 } }, iso(now)),
+    f.project(failed, row, iso(now + 86400000)),
+    f.project({ ...failed, enabled: false }, row, iso(now)),
+  ]) {
+    assert.equal(result.source, "gmail");
+    assert.equal(result.current_state, "broken");
+    assert.equal(result.last_run_outcome, "failed");
+    assert.equal(result.daily_attention, undefined);
+  }
+  await observeDailyRun(plan.identity, async () => {
+    appendDailySourceFailure(plan.identity, { source: "gmail", observed_at: iso(now),
+      issue_code: "AUTH_EXPIRED", detail: "Reconnect" }, options);
+    return { status: "failed" };
+  }, options);
+  const newer = status();
+  assert.equal(newer.source_issues[0].issue_code, "AUTH_EXPIRED");
+  assert.equal(f.project(newer, row, iso(now)).current_state, "broken");
+});
 
 test("only settled attachments can accompany the matching daily checkpoint", async t => {
   const f = await fixture(t)();
