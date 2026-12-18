@@ -16954,6 +16954,14 @@ export async function postSourceReceipt(base, adminKey, receipt, request = http,
   retryWhileRunning = false,
 } = {}) {
   const url = `${base}/api/admin/brain/source-receipt`;
+  // A pre-update Worker has a closed v2 vocabulary. Keep the finer local
+  // reason, but send both unreadable variants in its existing parse bucket.
+  const detail = receipt.failure_evidence;
+  if (receipt.kind === "drive" && detail?.version === 2 && detail.reason_counts?.unread_hold) {
+    const { unread_hold, ...counts } = detail.reason_counts;
+    counts.parse = (counts.parse ?? 0) + unread_hold;
+    receipt = { ...receipt, failure_evidence: { ...detail, reason_counts: counts } };
+  }
   let res, raw;
   try {
     ({ res, raw } = await retryTransient(async () => {

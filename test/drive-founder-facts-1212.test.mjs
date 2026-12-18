@@ -3,7 +3,9 @@ import test from 'node:test';
 import { mkdtempSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cmdLoad, dailyFreshnessRows, describeLoadResult } from '../brain.mjs';
+import { cmdLoad, dailyFreshnessRows, describeLoadResult, postSourceReceipt } from '../brain.mjs';
+import { normalizeSourceFailureEvidence } from '../worker/src/lib/source-receipt.js';
+import { ownerSourceStatus } from '../worker/src/lib/owner-source-status.js';
 import { driveIncrementalCommand } from '../operations/drive-incremental.mjs';
 import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
 import { recordUnreadInput, unreadInputSummary } from '../ingest/unread-inputs.mjs';
@@ -91,7 +93,7 @@ function harness(state, replayed = []) {
   return { state, receipts, sent, downloads, args, run: () => driveIncrementalCommand(args) };
 }
 
-async function daily(t, h) {
+async function daily(t, h, minutes = 45) {
   const product = await createProductFixture();
   t.after(() => product.close());
   const NativeDate = Date;
@@ -133,18 +135,19 @@ async function daily(t, h) {
   t.mock.method(console, 'warn', () => {});
   const failures = [];
   const result = await runDailyRefresh({
-    plan: { ready: true, enabled: true, identity: { id: 'v1-drivefail' }, max_runtime_minutes: 45,
+    plan: { ready: true, enabled: true, identity: { id: 'v1-drivefail' }, max_runtime_minutes: minutes,
       sources: [{ key: 'google_drive', run_key: 'google_drive', source_names: ['drive'],
         class: 'machine-pull', owner: 'daily-task', status: 'ready' }] },
     acquireLock: () => ({ assertOwned() {}, release() {} }),
     writeFailureLog: record => failures.push(record),
-    runSource: async () => {
+    runSource: async (_source, lease) => {
       run++;
+      if (h.args.dailyRecent !== undefined) h.args.dailyRecent = lease.dailyRecent;
       return cmdLoad(manifestPath, { flags: { only: 'google_drive' }, lifecycleLockHeld: true,
         allowPartialRefresh: true, log() {}, probes: { google_drive: async () => ({ connected: true }) },
         commands: { ingestRemote: () => h.run() } });
     },
-    readFreshness: inventory, now: () => new Date(NOW),
+    readFreshness: inventory, now: () => new Date(h.args.now()),
   });
   const freshness = (await freshnessReport(product.env, { now: NOW })).sources.find(source => source.name === 'drive');
   const last = h.receipts.at(-1);
@@ -357,4 +360,374 @@ test('the same totals cannot clear unclassified reads or stale replacements', as
   assert.equal(result.complete, false);
   assert.equal(describeLoadResult(result).partial, true);
   assert.equal(done['drive:download_limit0'], 'older');
+});
+
+// The six size holds also count as refused. Four paired KEEP reviews
+// contribute to failures, but not to the ten unreadable replacements.
+function retainedDrive(restores = 0) {
+  const state = { version: 1, sync_token: 'before', done: {}, drive_failures: {}, drive_pending_removals: {},
+    drive_restore_pending: Object.fromEntries(Array.from({ length: restores }, (_, i) =>
+      ['drive:restore' + i, { id: 'restore' + i, reason: 'current_database_unconfirmed' }])) };
+  for (const [code, count] of [['non_text_media', 7317], ['download_limit', 6], ['extraction_refused', 2],
+    ['parse', 1], ['unread_input_held', 1], ['file_unavailable', 4]]) {
+    for (let i = 0; i < count; i++) {
+      const id = code + i, uid = 'drive:' + id;
+      state.drive_failures[uid] = { id, code, retryable: false, version: 'replacement', observed_at: iso(NOW - DAY),
+        ...(['extraction_refused', 'parse'].includes(code) ? { failure_class: 'parse' } : {}) };
+      if (code === 'file_unavailable') state.drive_pending_removals[uid] =
+        { id, reason: 'removed_or_access_lost', resolution: 'keep', stored_verified: true };
+      else if (code !== 'non_text_media') state.done[uid] = 'older';
+    }
+  }
+  assert.equal(Object.keys(state.drive_failures).length, 7331);
+  const h = harness(state);
+  h.args.dailyRecent = true;
+  return h;
+}
+
+test('daily Drive admits a new file before proof and removal reads can spend the window', async t => {
+  const h = retainedDrive(198);
+  const { args, state } = h;
+  const calls = [];
+  let clock = NOW;
+  args.now = () => clock;
+  args.firstLoadInventory = () => new Set();
+  args.drive.listFolderPage = () => assert.fail('history must wait for the next window');
+  state.drive_accepted_parts = { 'drive:parse0': { revision: 'older', policy_fingerprint: POLICY, parts: [{ source_id: 'parse0' }] } };
+  const read = args.readCurrentParts, page = args.drive.listChangePage;
+  args.readCurrentParts = input => {
+    if (input.proof) { calls.push('proof'); clock += 20_000; }
+    return read(input);
+  };
+  args.readStoredFamilies = uids => { calls.push('decisions'); clock += 40_000; return new Set(uids); };
+  args.drive.listChangePage = (...input) => { calls.push('feed'); return page(...input); };
+  const d = await daily(t, h, 1);
+  const run = state.drive_incremental_last_run;
+  const { recent_pass, pages, scanned, failed, failures, retryable_failures, recovery_pending,
+    progress_checked, drive_feed_checked, more_history, complete } = run;
+  process.stderr.write('WINDOW ' + JSON.stringify({ calls, recent_pass, pages, scanned, failed, failures,
+    retryable_failures, recovery_pending, progress_checked, drive_feed_checked, more_history, complete }) + '\n');
+  assert.equal(recent_pass, true);
+  assert.equal(recovery_pending, 198);
+  assert.equal(failures, 14);
+  assert.deepEqual(calls, ['feed', 'proof', 'decisions']);
+  assert.deepEqual(h.sent, ['fresh']);
+  assert.equal(state.sync_token, 'after');
+  assert.equal(run.feed_caught_up, true);
+  assert.equal(more_history, true);
+  assert.equal(h.receipts.at(-1).checkpoint_pending, true);
+  assert.equal(drive_feed_checked, false);
+  assert.equal(complete, false);
+  assert.equal(d.source.status, 'deferred');
+  assert.equal(d.source.reason_code, 'drive_continuation_budget');
+  assert.equal(d.source.freshness_advanced, false);
+  assert.equal(d.observed.sweep_error, false);
+  assert.notEqual(d.observed.freshness, 'broken');
+});
+
+test('a quiet first daily Drive page gives queued restores a continuation without claiming coverage', async () => {
+  const h = retainedDrive(198);
+  const pages = [];
+  h.state.drive_retry_feed_pending = true;
+  h.args.drive.listChangePage = (_, token) => {
+    pages.push(token);
+    return { changes: [], nextToken: token, terminal: true };
+  };
+  const recent = await h.run();
+  assert.deepEqual(pages, ['before']);
+  assert.equal(recent.recovery_pending, 198);
+  assert.equal(recent.more_history, true);
+  assert.equal(recent.drive_feed_checked, false);
+  assert.equal(h.receipts.at(-1).checkpoint_pending, true);
+  h.args.dailyRecent = false;
+  const resumed = await h.run();
+  assert.equal(resumed.recovery_pending, 188);
+  assert.equal(h.sent.length, 10);
+  assert.equal(resumed.complete, false);
+});
+
+test('a checked daily Drive feed keeps ten older copies visible without failing the source', async t => {
+  const h = retainedDrive();
+  const older = { ...h.state.done };
+  const d = await daily(t, h);
+  assert.deepEqual(h.sent, ['fresh']);
+  assert.equal(h.state.drive_incremental_last_run.drive_feed_checked, true);
+  assert.equal(h.state.drive_incremental_last_run.complete, false);
+  assert.equal(d.observed.failed, 10);
+  assert.equal(d.observed.refused, 7323);
+  for (const uid of Object.keys(older)) {
+    assert.equal(h.state.done[uid], 'older');
+    assert.equal(h.state.drive_failures[uid].observed_at, iso(NOW - DAY));
+  }
+  assert.equal(d.source.status, 'partial');
+  assert.equal(d.source.check_verified, true);
+  assert.equal(d.observed.freshness, 'review');
+  assert.equal(h.receipts.at(-1).failure_evidence.retained_old_count, 10);
+  assert.deepEqual(h.receipts.at(-1).failure_evidence.reason_counts, { oversize: 6, parse: 3, unread_hold: 1, removal_kept: 4 });
+  assert.equal(d.owner.tier, 'ok', d.owner.sentence);
+  assert.equal(d.row.owner_status.tier, 'ok', d.row.owner_status.sentence);
+  assert.match(d.owner.sentence, /10 .*older cop/);
+  assert.doesNotMatch(d.owner.sentence, /up to date|undefined/);
+});
+
+test('the daily feed can settle the last queued restore without scheduling it twice', async () => {
+  const h = harness({ sync_token: 'before', drive_restore_pending: { 'drive:fresh': { id: 'fresh' } } });
+  h.args.dailyRecent = true;
+  const page = h.args.drive.listChangePage;
+  const writesBeforeFeed = [];
+  h.args.drive.listChangePage = (...args) => { writesBeforeFeed.push(h.sent.length); return page(...args); };
+  const result = await h.run();
+  assert.deepEqual(writesBeforeFeed, [0]);
+  assert.deepEqual(h.sent, ['fresh']);
+  assert.equal(result.feed_caught_up, true);
+  assert.equal(result.recovery_pending, 0);
+  assert.equal(result.complete, true);
+  assert.equal(result.more_history, false);
+});
+
+test('an invalid proof after a daily change preserves the page for recovery', async () => {
+  const h = harness({ sync_token: 'before', done: { 'drive:old': 'v1' }, drive_accepted_parts: {
+    'drive:old': { revision: 'v1', policy_fingerprint: POLICY, parts: [{ source_id: 'old' }] } } });
+  h.args.dailyRecent = true;
+  const read = h.args.readCurrentParts;
+  let probes = 0;
+  h.args.readCurrentParts = input => {
+    if (input.proof) { probes++; return { database: {}, parts: [] }; }
+    return read(input);
+  };
+  await assert.rejects(h.run, /progress proof is invalid/);
+  assert.equal(probes, 1);
+  assert.deepEqual(h.sent, ['fresh']);
+  assert.equal(h.state.sync_token, 'before');
+  assert.equal(h.state.drive_change_page.offset, 1);
+  assert.equal(h.receipts.at(-1).provider_check_complete, false);
+});
+
+test('unconfirmed, new and retryable failures cannot borrow an old reader hold', async () => {
+  for (const [retained, change] of [[false, {}], [true, { observed_at: iso(NOW) }],
+    [true, { retryable: true }], [true, { code: 'ingest_write_failed' }]]) {
+    const failure = { id: 'held', code: 'unread_input_held', observed_at: iso(NOW - DAY), retryable: false, ...change };
+    const h = harness({ sync_token: 'before', done: retained ? { 'drive:held': 'old' } : {}, drive_failures: { 'drive:held': failure } });
+    h.state.drive_retry_feed_pending = true;
+    const run = await h.run();
+    const receipt = h.receipts.at(-1);
+    assert.equal(run.feed_caught_up, true);
+    assert.equal(receipt.docs_failed, 1);
+    assert.equal(receipt.failure_evidence.error_class, 'unknown');
+    assert.equal(run.complete, false);
+  }
+});
+
+test('one daily command gives 198 restores a turn after one quiet feed, then stops polling', async () => {
+  const h = retainedDrive(198);
+  h.args.deadlineAt = Infinity; // exercise the command's own bounded drain
+  h.state.drive_retry_feed_pending = true;
+  const remaining = [];
+  h.args.drive.listChangePage = (_, token) => {
+    remaining.push(Object.keys(h.state.drive_restore_pending).length);
+    assert.ok(remaining.length <= 22, 'one feed turn, twenty restore batches and one final proof slice');
+    return { changes: [], nextToken: token, terminal: true };
+  };
+  const result = await h.run();
+  assert.equal(h.args.dailyRecent, true);
+  assert.deepEqual(remaining.slice(0, 2), [198, 188]);
+  assert.equal(result.recovery_pending, 0);
+  assert.equal(result.drive_feed_checked, true);
+  assert.equal(result.complete, false, 'the ten old holds still count');
+  assert.equal(h.sent.length, 198);
+  assert.equal(new Set(h.sent).size, 198);
+});
+
+test('daily scheduler hands a quiet first pass to a bounded restore window in the same run', async t => {
+  const h = retainedDrive(198);
+  const turns = [];
+  const run = h.run;
+  h.run = () => {
+    turns.push(h.args.dailyRecent);
+    assert.ok(turns.length <= 2);
+    return run();
+  };
+  let clock = NOW;
+  h.args.now = () => clock;
+  h.args.write = line => { if (turns.length === 2 && line.startsWith("Drive window")) clock += 60_000; };
+  h.args.drive.listChangePage = (_, token) => {
+    return { changes: [], nextToken: token, terminal: true };
+  };
+  const d = await daily(t, h, 1);
+  assert.deepEqual(turns, [true, false]);
+  assert.equal(h.sent.length, 10);
+  assert.equal(h.state.drive_incremental_last_run.recovery_pending, 188);
+  assert.equal(d.source.status, 'deferred');
+  assert.equal(h.receipts.at(-1).provider_check_complete, false);
+});
+
+for (const [status, cls] of [[401, 'auth'], [503, 'network']]) {
+  test('a failed Drive feed still fails the daily beside old retained holds, HTTP ' + status, async t => {
+    const h = retainedDrive();
+    let calls = 0;
+    h.args.drive.listChangePage = () => {
+      calls++;
+      throw Object.assign(new Error('synthetic feed error'), { status, needsReauth: status === 401 });
+    };
+    const d = await daily(t, h);
+    assert.equal(calls, 1);
+    assert.equal(h.receipts.at(-1).failure_evidence.error_class, cls);
+    assert.equal(h.receipts.at(-1).failure_evidence.retained_old_count, 10);
+    assert.equal(d.source.status, 'failed');
+    assert.equal(d.owner.tier, 'needs_you');
+    assert.doesNotMatch(d.owner.sentence, /up to date/i);
+  });
+}
+
+test('invalid proof pins page one of two and the next command sends only the second item', async () => {
+  const h = harness({ sync_token: 'before', done: { 'drive:old': 'v1' }, drive_accepted_parts: {
+    'drive:old': { revision: 'v1', policy_fingerprint: POLICY, parts: [{ source_id: 'old' }] } } });
+  h.args.dailyRecent = true;
+  const pages = [];
+  h.args.drive.listChangePage = (_, token) => {
+    pages.push(token);
+    const first = token === 'before';
+    return { changes: [{ fileId: first ? 'first' : 'second' }], nextToken: first ? 'middle' : 'end', terminal: !first };
+  };
+  const read = h.args.readCurrentParts;
+  let probes = 0;
+  h.args.readCurrentParts = input => {
+    if (input.proof) { probes++; return { database: {}, parts: [] }; }
+    return read(input);
+  };
+  await assert.rejects(h.run, /progress proof is invalid/);
+  assert.equal(probes, 1);
+  assert.deepEqual(pages, ['before']);
+  assert.deepEqual(h.sent, ['first']);
+  assert.equal(h.state.sync_token, 'before');
+  const page = h.state.drive_change_page;
+  assert.deepEqual([page.token, page.offset, page.nextToken, page.terminal], ['before', 1, 'middle', false]);
+  assert.equal(h.receipts.at(-1).provider_check_complete, false);
+  h.args.readCurrentParts = read;
+  const result = await h.run();
+  assert.equal(result.pages, 2);
+  assert.equal(result.complete, true);
+  assert.equal(h.state.sync_token, 'end');
+  assert.equal(h.state.drive_change_page, undefined);
+  assert.deepEqual(pages, ['before', 'middle']);
+  assert.deepEqual(h.sent, ['first', 'second']);
+});
+
+test('one new retryable item cannot veto the next daily restore window', async t => {
+  const h = retainedDrive(198);
+  let clock = NOW, attempts = 0;
+  h.args.now = () => clock;
+  h.args.write = line => { if (line.startsWith('Drive window')) clock += 60_000; };
+  const read = h.args.drive.toEnvelope;
+  h.args.drive.toEnvelope = (get, file) => {
+    if (file.id !== 'fresh') return read(get, file);
+    attempts++;
+    throw new Error('synthetic item failure');
+  };
+  const d = await daily(t, h, 1);
+  assert.equal(attempts, 1);
+  assert.equal(h.state.drive_failures['drive:fresh'].retryable, true);
+  assert.equal(h.state.drive_incremental_last_run.recovery_pending, 198);
+  assert.equal(h.state.drive_incremental_last_run.more_history, true);
+  assert.equal(h.receipts.at(-1).checkpoint_pending, true);
+  assert.equal(d.source.status, 'deferred');
+  assert.equal(d.source.reason_code, 'drive_continuation_budget');
+  assert.equal(h.receipts.at(-1).provider_check_complete, false);
+  assert.equal(d.source.freshness_advanced, false);
+});
+
+test('a legacy Worker accepts the posted receipt while a current Worker also accepts unread_hold', async () => {
+  const h = retainedDrive();
+  await h.run();
+  const receipt = h.receipts.at(-1);
+  const evidence = receipt.failure_evidence;
+  const metrics = { status: 'error', kind: 'drive', metricsVersion: 1,
+    measuredDocsFailed: receipt.docs_failed, measuredDocsRefused: receipt.docs_refused };
+  assert.equal(evidence.reason_counts.unread_hold, 1);
+  assert.deepEqual(normalizeSourceFailureEvidence(evidence, metrics), evidence);
+  // The old closed reason set rejects unread_hold before validating the totals.
+  const oldWorker = detail => {
+    for (const key of Object.keys(detail.reason_counts)) {
+      if (!['parse', 'oversize', 'removal_kept'].includes(key)) throw new TypeError('unsupported legacy reason');
+    }
+    return normalizeSourceFailureEvidence(detail, metrics);
+  };
+  assert.throws(() => oldWorker(evidence), /unsupported legacy reason/);
+  const requests = [];
+  await postSourceReceipt('https://fixture.invalid', 'synthetic', receipt, async (_, init) => {
+    const posted = JSON.parse(init.body);
+    requests.push(posted);
+    return Response.json(posted);
+  });
+  assert.equal(requests.length, 1);
+  const wire = oldWorker(requests[0].failure_evidence);
+  assert.deepEqual(wire, { ...evidence, reason_counts: { oversize: 6, parse: 4, removal_kept: 4 } });
+  assert.equal(evidence.reason_counts.unread_hold, 1);
+});
+
+test('day two repeated size holds and fewer older copies than kept removals use independent counts', () => {
+  const describe = (reason_counts, retained_old_count, failed_documents, repeated) =>
+    ownerSourceStatus({ kind: 'drive', state: 'review', checked_at: iso(NOW), failed_documents,
+      documents: 100, documents_with_searchable_text: 90, docs_withheld: repeated,
+      withheld_reasons: repeated ? { drive_file_too_large: repeated } : null,
+      last_failure: { version: 2, operation_class: 'drive_changes_check', error_class: 'file_attention',
+        retry_state: 'owner_action', feed_caught_up: true, reason_counts, retained_old_count } }, { now: NOW });
+  const sizes = describe({ oversize: 6 }, 6, 6, 6);
+  assert.equal(sizes.tier, 'ok');
+  assert.equal(sizes.sentence, 'We checked Google Drive for changes. 6 files set aside (6 exceeds the size limit); 6 older copies are kept; nothing you need to do.');
+  const mixed = describe({ parse: 2, unread_hold: 1, removal_kept: 4 }, 3, 3, 0);
+  assert.equal(mixed.tier, 'ok');
+  assert.equal(mixed.sentence, 'We checked Google Drive for changes. 7 files were set aside (2 files in an unreadable format, 4 saved copies kept after removal review, 1 held because the contents could not be read); 3 older copies are kept; nothing you need to do.');
+});
+
+test('a saved partial page gets a recovery turn even before the first page completes', async () => {
+  const h = retainedDrive(198);
+  h.args.limits = { maxFiles: 1 };
+  h.args.drive.listChangePage = () => ({ changes: [{ fileId: 'fresh' }, { fileId: 'later' }], nextToken: 'after', terminal: true });
+  const result = await h.run();
+  assert.deepEqual(h.sent, ['fresh']);
+  assert.equal(h.state.drive_change_page.offset, 1);
+  assert.equal(result.pages, 0);
+  assert.equal(result.recovery_pending, 198);
+  assert.equal(result.more_history, true);
+  assert.equal(result.drive_feed_checked, false);
+});
+
+test('a fresh retryable item does not stop successful restores in later windows', async () => {
+  const h = retainedDrive(21);
+  h.args.deadlineAt = Infinity;
+  const read = h.args.drive.toEnvelope;
+  let attempts = 0, pages = 0;
+  h.args.drive.toEnvelope = (get, file) => {
+    if (file.id !== 'fresh') return read(get, file);
+    attempts++;
+    throw new Error('synthetic retryable item');
+  };
+  const page = h.args.drive.listChangePage;
+  h.args.drive.listChangePage = (...args) => { assert.ok(++pages <= 4); return page(...args); };
+  const result = await h.run();
+  assert.ok(attempts >= 1);
+  assert.equal(result.recovery_pending, 0);
+  assert.equal(result.retryable_failures, 1);
+  assert.equal(result.complete, false);
+  assert.equal(h.sent.length, 21);
+  assert.equal(h.receipts.at(-1).docs_failed, 11);
+});
+
+test('an expired first window with a saved page and queued restores cannot certify a check', async () => {
+  const h = retainedDrive(198);
+  let clock = NOW, calls = 0;
+  h.args.now = () => clock;
+  h.args.drive.listChangePage = () => {
+    calls++;
+    clock += 60_000;
+    return { changes: [{ fileId: 'later' }], nextToken: 'after', terminal: true };
+  };
+  const result = await h.run();
+  assert.equal(calls, 1);
+  assert.equal(h.state.drive_change_page.offset, 0);
+  assert.equal(h.state.sync_token, 'before');
+  assert.equal(result.more_history, true);
+  assert.equal(result.drive_feed_checked, false);
+  assert.equal(h.receipts.at(-1).checkpoint_pending, true);
 });

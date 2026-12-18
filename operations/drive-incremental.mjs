@@ -243,7 +243,7 @@ export async function runDriveIncremental({
   drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile,
   now = Date.now, deadlineAt = Infinity, limits = {}, retryFailures = false, display = String,
   requested = new Set(), onWindow, folderLoadCounts, folderLoadId, bootstrapLimit = 0, retryUnread = () => false,
-  dailyRecent = false, validateProgress = async () => true,
+  dailyRecent = false, priorTerminalToken, validateProgress = async () => true,
   // "Clean my Brain": true when the owner removed this file from the Brain.
   isOwnerRemoved = async () => false,
   readStoredFamilies, readStoredPage, firstLoadInventory,
@@ -282,9 +282,11 @@ export async function runDriveIncremental({
   const windowDeadline = Math.min(deadlineAt, started + budget.timeBudgetMs);
   const withinBudget = () => result.scanned < budget.maxFiles && now() < windowDeadline;
   const firstChecked = driveFirstLoadProgress(state)?.checked || 0;
+  const initialRestores = Object.keys(state.drive_restore_pending).length;
   const startOffset = state.drive_change_page?.offset || 0;
   let progressChecked = false;
   let feedStarted = false;
+  let retriesDeferred = false;
   let windowFailed = false;
   let changesScanned = 0;
   const failure = (file, reason, code = "file_failed", retryable = true, details = {}) => {
@@ -540,9 +542,9 @@ export async function runDriveIncremental({
     }
     if (bootstrapLimit) return result;
     feedStarted = true;
-    // Let the first daily window consume the saved changes page before
-    // opening a folder, repair or retry. The next window resumes those queues.
-    const feedFirst = dailyRecent && (firstLoadPending(state) || driveRepairPending(state));
+    // Proof and removal inventory can spend the whole window, even with
+    // retries disabled. Give every daily its changes turn before those reads.
+    const feedFirst = dailyRecent;
     if (feedFirst) result.recent_pass = true;
     if (!feedFirst && canWalk && firstLoadPending(state) && withinBudget()) {
       // A saved, covered page anchors this new work to the existing feed.
@@ -562,8 +564,11 @@ export async function runDriveIncremental({
       if (budget.maxFiles === 1) { state.drive_first_load_feed_turn = !feedTurn; save(); }
       if (!feedTurn) await firstLoad(Math.max(1,Math.floor(budget.maxFiles / 2)), Math.min(windowDeadline,started + budget.timeBudgetMs / 2));
     }
-    progressChecked = await validateProgress({deadlineAt:Math.min(deadlineAt, started + budget.timeBudgetMs / 3), maxEntries:100});
-    await recheckDecisions();
+    const checkProgress = () => validateProgress({deadlineAt:Math.min(deadlineAt, started + budget.timeBudgetMs / 3), maxEntries:100});
+    if (!feedFirst) {
+      progressChecked = await checkProgress();
+      await recheckDecisions();
+    }
     // A held-family repair can spend the entire time budget at any file limit.
     // Persist alternating turns so it cannot starve the saved change page.
     const repairTurn = !feedFirst && state.drive_repair_feed_turn !== true;
@@ -585,27 +590,28 @@ export async function runDriveIncremental({
       await runDriveRepair({drive,getToken,state,sourceName,policy,policyFingerprint,process,readStoredPage,save,now,
         deadlineAt:windowDeadline,maxFiles:Math.max(1,Math.floor(budget.maxFiles/2)),maxPages:budget.maxPages});
     }
-    {
+    const retryCandidates = () => [...new Set([
+      ...Object.keys(state.drive_failures).filter(uid => state.drive_failures[uid].id !== null &&
+        state.drive_failures[uid].code !== 'first_load_folder_scope' &&
+        (retryFailures || state.drive_failures[uid].retryable === true || retryUnread(uid)) &&
+        (retryFailures || !unreadEntry(state,uid) || unreadEntry(state,uid).status === "retrying" || retryUnread(uid))),
+      ...Object.keys(state.drive_pending_removals).filter(uid =>
+        state.drive_pending_removals[uid].reason === 'replacement_family_needs_review'),
+      ...Object.keys(state.drive_restore_pending),
+    ])].filter(uid => !state.drive_change_page?.changes.slice(state.drive_change_page.offset)
+      .some(change => `${sourceName}:${change.fileId}` === uid));
+    if (!feedFirst) {
       // Rotate over every held identity, retaining entries and checkpointing
       // admission BEFORE a request can interrupt. A failed prefix cannot own
       // every later run. Ordinary runs also resolve old false family holds.
-      const candidates = [...new Set([
-        ...Object.keys(state.drive_failures).filter(uid => state.drive_failures[uid].id !== null &&
-          state.drive_failures[uid].code !== 'first_load_folder_scope' &&
-          (retryFailures || state.drive_failures[uid].retryable === true || retryUnread(uid)) &&
-          (retryFailures || !unreadEntry(state,uid) || unreadEntry(state,uid).status === "retrying" || retryUnread(uid))),
-        ...Object.keys(state.drive_pending_removals).filter(uid =>
-          state.drive_pending_removals[uid].reason === 'replacement_family_needs_review'),
-        ...Object.keys(state.drive_restore_pending),
-      ])].filter(uid => !state.drive_change_page?.changes.slice(state.drive_change_page.offset)
-        .some(change => `${sourceName}:${change.fileId}` === uid)).sort();
+      const candidates = retryCandidates().sort();
       const after = candidates.findIndex(uid => uid > (state.drive_retry_after || ''));
       const start = after < 0 ? 0 : after;
       // At the one-slot minimum, persist alternating turns so a genuine
       // family hold cannot monopolize ordinary runs and starve the feed.
-      const feedTurn = feedFirst || state.drive_retry_feed_pending === true ||
+      const feedTurn = state.drive_retry_feed_pending === true ||
         (budget.maxFiles === 1 && state.drive_retry_single_turn === 'feed');
-      if (!feedFirst && feedTurn) { state.drive_retry_single_turn = 'retry'; save(); }
+      if (feedTurn) { state.drive_retry_single_turn = 'retry'; save(); }
       // Reserve an admission for the feed except at the one-item minimum.
       const retryLimit = feedTurn ? 0 : Math.min(10, budget.maxFiles > 1 ? budget.maxFiles - 1 : 1, candidates.length);
       for (let i = 0; i < retryLimit; i++) {
@@ -621,6 +627,14 @@ export async function runDriveIncremental({
         await process({ fileId: entry.id, file: { id: entry.id, name: entry.name } }, { recovery:true });
         save();
       }
+    }
+    // While draining a single command, a proof-only slice can use the
+    // preceding terminal page. Never advance the check time or certify the
+    // feed here. Poll again when proof finishes or a restore needs work.
+    if (priorTerminalToken === state.sync_token && !progressChecked && !result.scanned &&
+        !state.drive_change_page && !Object.keys(state.drive_restore_pending).length) {
+      result.feed_caught_up = true;
+      return result;
     }
     const roots = [...new Set([...(policy.rootFolderIds || []), ...(policy.includeMyDriveRootFiles ? ["root"] : [])])];
     const scopeKey = createHash("sha256").update(JSON.stringify([policyFingerprint, roots])).digest("hex");
@@ -699,6 +713,10 @@ export async function runDriveIncremental({
         result.cause = cause;
         break;
       }
+      // Take the bounded proof slice before crossing even the first token.
+      // A throw leaves the accepted offset intact. An unfinished slice still
+      // blocks coverage and resumes at its own checkpoint in the next window.
+      if (feedFirst && result.pages === 0) progressChecked = await checkProgress();
       const previousCheckedAt = state.drive_change_token_at;
       const previousFeedTurn = state.drive_retry_feed_pending;
       state.drive_retry_feed_pending = false;
@@ -733,6 +751,11 @@ export async function runDriveIncremental({
     // Otherwise a harmless event could ask for owner attention until tomorrow.
     await recheckDecisions();
     settleWaitingRemovals({decisions:state.drive_pending_removals,sourceName,now:now(),save});
+    // A saved page can be unfinished or contain a retryable item. Neither
+    // means that the independent restore queue has had a turn yet.
+    if (feedFirst && !result.cause && (result.pages || state.drive_change_page)) {
+      retriesDeferred = retryCandidates().length > 0;
+    }
     if (result.feed_caught_up) result.complete = canComplete();
     return result;
   } catch (error) {
@@ -777,7 +800,12 @@ export async function runDriveIncremental({
     // restore. Allow another window on measured progress, never completion.
     const advancing = result.created + result.updated > 0 || result.first_load?.checked > firstChecked ||
       state.drive_change_page?.offset > startOffset || (result.pages > 0 && !result.feed_caught_up);
-    const restoring = result.recovery_pending > 0 && advancing && !result.retryable_failures;
+    // A quiet daily page deliberately gave restores no turn. Hand them
+    // one ordinary window, still subject to the usual progress and error gates.
+    const restoreAdvanced = Object.keys(state.drive_restore_pending).length < initialRestores &&
+      !Object.keys(state.drive_restore_pending).some(uid => state.drive_failures[uid]?.retryable === true);
+    const restoring = result.recovery_pending > 0 &&
+      (retriesDeferred || restoreAdvanced || advancing && !result.retryable_failures);
     const continuationBlocked = (result.recovery_pending > 0 && !restoring) ||
       (checking.size > 0 && Boolean(state.drive_removal_recheck_error));
     // Generic unread holds left by an older replay are rechecked ten per window.
@@ -786,8 +814,8 @@ export async function runDriveIncremental({
       failure.code === "unread_input_held" && failure.id !== null && retryUnread(uid));
     result.more_history = (feedStarted || result.seeded && (checking.size > 0 || result.first_load)) &&
       !windowFailed && !continuationBlocked && !result.first_load_error &&
-      (restoring || !result.feed_caught_up || !progressChecked || driveRepairPending(state) || firstLoadPending(state) || checking.size > 0 || holdRecheckPending);
-    state.drive_incremental_last_run = { ...result, completed_at: timestamp() };
+      (retriesDeferred || restoring || !result.feed_caught_up || !progressChecked || driveRepairPending(state) || firstLoadPending(state) || checking.size > 0 || holdRecheckPending);
+    state.drive_incremental_last_run = { ...result, started_at: new Date(started).toISOString(), completed_at: timestamp() };
     save();
     onWindow?.(result, changesScanned);
   }
@@ -1004,7 +1032,11 @@ export async function driveIncrementalCommand({
     do {
       const { after, fingerprint } = state.drive_progress_recheck || {};
       result = await runDriveIncremental({
-        drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread, dailyRecent,
+        drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread,
+        // Leased daily runs already make this distinction in the scheduler.
+        dailyRecent: dailyRecent && windowNumber === 0,
+        priorTerminalToken: drainingRestores && result?.feed_caught_up && !result.recovery_pending &&
+          !result.progress_checked ? state.sync_token : undefined,
         folderLoadCounts, folderLoadId,
         readStoredFamilies, readStoredPage, firstLoadInventory,
         onWindow: (window, changesScanned) => {
@@ -1035,7 +1067,7 @@ export async function driveIncrementalCommand({
       (!result.feed_caught_up || continueAfterFeed) && now() < deadlineAt);
     windowsFinished = true;
     Object.assign(result, totals);
-    state.drive_incremental_last_run = { ...result, completed_at: new Date(now()).toISOString() };
+    state.drive_incremental_last_run = { ...result, started_at: startedAt, completed_at: new Date(now()).toISOString() };
     state.drive_policy_fingerprint = policyFingerprint;
     // Incremental work does not prove every old document passed a new scanner.
     // Retain the old global fingerprint until a separately reviewed migration.

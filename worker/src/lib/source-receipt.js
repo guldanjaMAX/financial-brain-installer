@@ -345,13 +345,13 @@ export const SOURCE_DETAIL_OPERATIONS = Object.freeze([
 ]);
 export const SOURCE_DETAIL_CLASSES = Object.freeze([
   "auth", "quota", "network", "parse", "credential_hold", "oversize", "no_text_layer",
-  "write", "verify", "removal_hold", "removal_kept", "identity_review", "family_review", "item_retry", "file_attention", "unknown",
+  "write", "verify", "removal_hold", "removal_kept", "identity_review", "family_review", "item_retry", "unread_hold", "file_attention", "unknown",
 ]);
 const DETAIL_RETRIES = ["owner_action", "retry_pending", "unknown"];
 const DETAIL_KEYS = ["version", "operation_class", "error_class", "retry_state", "reason_counts",
   "feed_caught_up", "retained_old_count"];
 const reviewClasses = ["removal_hold", "removal_kept", "identity_review", "family_review"];
-const attentionClasses = ["parse", "credential_hold", "oversize", "no_text_layer", "item_retry", ...reviewClasses];
+const attentionClasses = ["parse", "credential_hold", "oversize", "no_text_layer", "item_retry", "unread_hold", ...reviewClasses];
 const boundedCount = n => Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000_000;
 
 export function normalizeSourceFailureDetail(value) {
@@ -448,6 +448,10 @@ export function driveFailureDetail(state = {}, {feedCaughtUp = false, blocked = 
       else if (["download_limit", "export_limit"].includes(failure.code)) cls = "oversize";
       else if (failure.code === "extraction_refused") {
         cls = driveScanOnly(failure) ? "no_text_layer" : "parse";
+      } else if (older && Date.parse(failure.observed_at) < Date.parse(state.drive_incremental_last_run?.started_at)) {
+        // A saved reader hold explains an older copy, never a live read or write failure.
+        if (failure.code === "parse" && failure.failure_class === "parse") cls = "parse";
+        if (failure.code === "unread_input_held") cls = "unread_hold";
       }
     }
     counts[cls] = (counts[cls] || 0) + 1;
@@ -459,7 +463,9 @@ export function driveFailureDetail(state = {}, {feedCaughtUp = false, blocked = 
       ? 'family_review' : ['removed_or_access_lost', 'trashed', 'source_policy', 'left_configured_roots'].includes(decision?.reason)
         ? decision?.resolution === 'keep' ? 'removal_kept' : 'removal_hold' : 'unknown';
     counts[cls] = (counts[cls] || 0) + 1;
-    if (state.done?.[uid] || state.drive_accepted_parts?.[uid] || state.drive_restore_pending?.[uid]) retained++;
+    // Settled removals are already counted as kept. They do not describe
+    // an unread replacement, even when a local done marker also survives.
+    if (cls !== 'removal_kept' && (state.done?.[uid] || state.drive_accepted_parts?.[uid] || state.drive_restore_pending?.[uid])) retained++;
   }
   const attentionOnly = Object.keys(counts).length > 0 && Object.keys(counts).every(key=>attentionClasses.includes(key)) &&
     !blocked && !error && !state.drive_incremental_error && !Object.keys(state.drive_restore_pending || {}).length;
@@ -486,9 +492,9 @@ export function driveFileAttentionPresentation(evidence, run, now, cadence = 864
     removal_hold:"removal reviews, copies retained; new and changed files continue; safe default after 7 days is KEEP",
     removal_kept:"removal reviews resolved KEEP after 7 days; nothing deleted",
     identity_review:"changes with unidentified items, held for review",
-    family_review:"document-family checks pending, copies retained",item_retry:"files held for retry"};
+    family_review:"document-family checks pending, copies retained",item_retry:"files held for retry",unread_hold:"files held unread"};
   const total = Object.values(evidence.reason_counts).reduce((a,b)=>a+b,0);
-  const detail = ["no_text_layer", "oversize", "credential_hold", "parse", "item_retry", ...reviewClasses].filter(key=>evidence.reason_counts[key])
+  const detail = ["no_text_layer", "oversize", "credential_hold", "parse", "item_retry", "unread_hold", ...reviewClasses].filter(key=>evidence.reason_counts[key])
     .map(key=>`${evidence.reason_counts[key]} ${labels[key]}`).join(", ");
   const stale = now - finished > cadence * 1500;
   return {state: stale ? "stale" : "review", checked_at: new Date(finished).toISOString(), reason:

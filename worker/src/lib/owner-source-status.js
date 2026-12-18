@@ -49,11 +49,15 @@ function omissions(source) {
       removal_hold: "awaiting removal review",
       removal_kept: files.reason_counts.removal_kept === 1 ? "saved copy kept after removal review" : "saved copies kept after removal review",
       family_review: "awaiting a check of related files", identity_review: "that could not be identified",
-      item_retry: "waiting to be tried again" };
+      item_retry: "waiting to be tried again", unread_hold: "held because the contents could not be read" };
     const remaining = { ...files.reason_counts, oversize: positive(files.reason_counts.oversize) - repeatedOversize };
     const shown = fileCount - repeatedOversize;
     descriptions.push(`${shown} ${shown === 1 ? "file was" : "files were"} set aside (${Object.entries(remaining).filter(([, n]) => n > 0)
       .map(([key, n]) => `${n} ${reasons[key]}`).join(", ")})`);
+  }
+  if (fileCount && files.retained_old_count) {
+    const n = files.retained_old_count;
+    descriptions.push(n === 1 ? "1 older copy is kept" : `${n} older copies are kept`);
   }
   // A measured Drive policy exclusion needs no retry. Count only actual
   // file holds against the attention limit, including retained replacements.
@@ -193,7 +197,9 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   const omissionFollowup = source.documents_with_searchable_text === null
     ? ". This check did not measure how many records have readable text."
     : "; nothing you need to do.";
-  return make("ok", (olderScheduledCheck || `${label} is up to date.`) + (attachmentNote ? ` ${OUTLOOK_ATTACHMENT_NOTE}` : "") + (aside.text ? ` ${aside.text}${omissionFollowup}` : ""));
+  const checkedCopy = routineFileHold && source.last_failure.retained_old_count > 0
+    ? `We checked ${label} for changes.` : `${label} is up to date.`;
+  return make("ok", (olderScheduledCheck || checkedCopy) + (attachmentNote ? ` ${OUTLOOK_ATTACHMENT_NOTE}` : "") + (aside.text ? ` ${aside.text}${omissionFollowup}` : ""));
 }
 
 export function sourceStatusSummary(counts) {

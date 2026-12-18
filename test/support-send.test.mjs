@@ -479,7 +479,7 @@ test("the shared help schema matches the site revision and the product's diagnos
     "91715cc86d230be0aa30bf78fe11a5a77629f884b0f1bb03a0c9c50bae7f46c1",
     "Copy the same schema and update both repos' contract pins together");
   assert.deepEqual(SOURCE_DETAIL_OPERATIONS, sourceReceipt.SOURCE_DETAIL_OPERATIONS);
-  const localReviewClasses = ["removal_hold", "removal_kept", "identity_review", "family_review", "item_retry"];
+  const localReviewClasses = ["removal_hold", "removal_kept", "identity_review", "family_review", "item_retry", "unread_hold"];
   assert.deepEqual(SOURCE_DETAIL_CLASSES, sourceReceipt.SOURCE_DETAIL_CLASSES.filter(code => !localReviewClasses.includes(code)));
   assert.deepEqual(sourceReceipt.SOURCE_DETAIL_CLASSES.filter(code => !SOURCE_DETAIL_CLASSES.includes(code)), localReviewClasses);
   assert.deepEqual(GOOGLE_PROVIDER_REASON_CODES, sourceReceipt.GOOGLE_PROVIDER_REASON_CODES);
