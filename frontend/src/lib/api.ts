@@ -346,7 +346,7 @@ export type SourceRow = {
   reconnect_url?: string;
   repair_action?: string;
   refresh_mode?: string;
-  owner_status?: { tier: "ok" | "catching_up" | "needs_you" | null; label: string; sentence: string };
+  owner_status?: { delayed?: boolean; tier: "ok" | "catching_up" | "needs_you" | null; label: string; sentence: string };
   label: string; kind: string; state: string; documents: number;
   days_since_ingest: number | null; reason: string | null; automatable: boolean;
   coverage?: SourceCoverageDetail;
@@ -359,6 +359,7 @@ export type SourceRow = {
 /** Keys are ABSENT when their read failed — never zero, never []. Anything
  *  optional here is optional because its absence is meaningful. */
 export type SystemStatus = {
+  source_status_summary?: string;
   accepting_documents: boolean | null;
   status: string | null;
   drain_mode: string | null;

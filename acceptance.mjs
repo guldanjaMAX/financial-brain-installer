@@ -38,7 +38,7 @@ import { fetchBrainWithAdminKey } from "./components/brain-http.mjs";
 import { answerSetupOf, resolvedAnswerModels } from "./operations/answer-setup.mjs";
 import { safeAnswerErrorText } from "./worker/src/lib/answer-render.js";
 import { ownerConfidenceLine } from "./worker/src/lib/confidence.js";
-import { DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentRecordTitle, documentResultTitle, isConnectorGap, markerSafe } from "./worker/src/lib/document-answer.js";
+import { DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentGapSummary, documentRecordTitle, documentResultTitle, isConnectorGap, markerSafe } from "./worker/src/lib/document-answer.js";
 import { DOCUMENT_SET_ASIDE_EMPTY } from "./worker/src/lib/think-candidate-policy.js";
 import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
 import { projectionQueryCatchupEligible } from "./worker/src/lib/store-d1.js";
@@ -147,7 +147,10 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
   const substantiveMissing = new Set(deductions.filter(deduction => deduction && deduction.connector !== true)
     .map(deduction => deduction.missing));
   const ownerMissing = c.missing.filter(detail => !privateMissing.has(detail) || substantiveMissing.has(detail));
-  const footerFor = missing => `\n\nCoverage: ${coverage}\nMissing or counted twice: ${missing.join(" ")} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: ${estimates}\nHow to check: ${read ? "Open the cited originals and reconcile their dates, subjects and figures" : "Complete the source search and read the matching originals"}.`;
+  const summary = contract.gap_summary === true && !contract.smoke_reading
+    ? documentGapSummary(ownerMissing, payload.gaps, docs) : null;
+  if (contract.gap_summary === true && !summary) return "the Worker returned an unsupported document gap summary";
+  const footerFor = missing => `\n\nCoverage: ${coverage}\nMissing or counted twice: ${summary || missing.join(" ") + " Any monetary impact or duplicate amount is unknown unless stated in the quoted records."}\nEstimates: ${estimates}\nHow to check: ${read ? "Open the cited originals and reconcile their dates, subjects and figures" : "Complete the source search and read the matching originals"}.`;
   const ownerFooter = footerFor(ownerMissing);
   const footer = answer.endsWith(ownerFooter) ? ownerFooter : footerFor(c.missing);
   if (!answer.endsWith(footer)) return "the Worker returned an incompatible document boundary footer";

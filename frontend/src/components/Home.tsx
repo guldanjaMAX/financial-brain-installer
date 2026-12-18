@@ -572,7 +572,7 @@ export function SourcesStatus() {
 
 export function SourceCoverage({ status }: { status: SystemStatus | null }) {
   return (
-    <Section title="What it has read" blurb="Where your Brain's records come from.">
+    <Section title="What it has read" blurb={status?.source_status_summary || "Where your Brain's records come from."}>
       {!status?.sources ? (
         <Note>The source list could not be read, so this screen cannot say what the brain has.</Note>
       ) : status.sources.length === 0 ? (
@@ -598,7 +598,7 @@ export function SourceCoverage({ status }: { status: SystemStatus | null }) {
               <p key={checkIndex} className="mt-1 text-[13px] text-ink-soft">{check.label} · {check.line}</p>
             ))}
           </div>
-          {source.owner_status ? <span className={`text-[13px] ${COVERAGE_TONE_CLASS[source.owner_status.tier === "ok" ? "good" : source.owner_status.tier === "catching_up" ? "work" : source.owner_status.tier === "needs_you" ? "attention" : "quiet"]}`}>{source.owner_status.label}</span>
+          {source.owner_status?.delayed ? null : source.owner_status ? <span className={`text-[13px] ${COVERAGE_TONE_CLASS[source.owner_status.tier === "ok" ? "good" : source.owner_status.tier === "catching_up" ? "work" : source.owner_status.tier === "needs_you" ? "attention" : "quiet"]}`}>{source.owner_status.label}</span>
             : <SourceChip state={source.state} />}
         </Row>
         );

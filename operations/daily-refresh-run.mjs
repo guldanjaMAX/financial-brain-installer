@@ -1,4 +1,4 @@
-import { CLOUD_OWNED_REFRESH_REASON, inventoryOwnerSourceStatus, ownerSourceStatus } from "../worker/src/lib/owner-source-status.js";
+import { CLOUD_OWNED_REFRESH_REASON, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
 import { sourceProgress, sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.mjs';
@@ -1436,8 +1436,8 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
           last_good_run_at: saved.last_successful_run_at,
         }, { now: displayNow, scheduled: entry?.owner === "worker-cron" || (entry?.owner === "daily-task" && dailyScheduled) });
       });
-      const tier = scheduleAttention.length || displayRows.some(row => row.tier === "needs_you") ? "Needs you"
-        : displayRows.some(row => row.tier === "catching_up") ? "Catching up" : displayRows.length ? "OK" : "Needs you";
+      const tier = scheduleAttention.length || displayRows.some(row => row.tier === "needs_you" && !row.delayed) ? "Needs you"
+        : displayRows.some(row => row.tier === "catching_up" || row.delayed) ? "Catching up" : displayRows.length ? "OK" : "Needs you";
       const headline = result.reason_code === "brain_lifecycle_busy" ? "Catching up"
         : result.reason_code === "daily_no_source_check" && !displayRows.length ? "No sources scheduled"
         : result.reason_code === "daily_no_source_check" && displayRows.every(row => row.label === "Held") ? "No laptop updates"
@@ -1455,7 +1455,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
           const failure = source.status === "failed" ? "The source refresh failed or refused its work. Try this source again. " : "";
           log(`Needs you: ${source.source}. ${failure}${action} | source_inventory_unavailable: source freshness could not be read. Help: ${SOURCE_INVENTORY_HELP_URL}`);
         } else {
-          const line = `${row.label}: ${row.sentence}` + (source.check_verified ? ` Checked ${source.last_check_at_after}.` : "");
+          const line = ownerStatusLine(row) + (source.check_verified ? ` Checked ${source.last_check_at_after}.` : "");
           log(renderCliCommands(line, { platform: options.platform ?? process.platform }));
         }
       }

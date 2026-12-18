@@ -830,9 +830,41 @@ function documentFallbackReason({ rung, written, connectorNote, gaps, degraded, 
   return undefined;
 }
 
-export function documentAnswerFooter({ read, retrieved, sources, dates, missing, rung, reading }) {
+// Only collapse reading diagnostics. A quoted amount, a numbered citation or
+// a specific money qualification must never be rewritten as a generic gap.
+// Acceptance independently rebuilds this line from the same full evidence.
+export function documentGapSummary(missing, gaps, docs) {
+  const figure = /\p{Sc}|\b(?:USD|CAD|EUR|GBP|AUD|JPY|CHF|NZD|CNY|INR|dollars?|euros?|pounds?|yen|cents?)\b|\[\d+\]/iu;
+  if (missing.some(line => figure.test(line) || /(?:exact figure|heading .+scale|reconcile the answer with)/i.test(line)) ||
+      gaps.some(gap => /ledger|money|bank|payment|tax|duplicate|cancel/.test(gap?.type) ||
+        (gap?.reason_code !== 'unread_inputs' && gap?.type !== 'keyword_only_indexing' &&
+          !isConnectorGap(gap) && /\d/.test(gap?.missing || gap?.detail)))) return null;
+  // Unrelated gaps must retain their own missing evidence, even if they
+  // contain no figures (for example, an uncertain date or a repeated record).
+  if (gaps.some(gap => !isConnectorGap(gap) && gap?.reason_code !== 'unread_inputs' &&
+      !['keyword_only_indexing', 'search_unavailable'].includes(gap?.type))) return null;
+  const unread = gaps.some(gap => gap?.reason_code === 'unread_inputs' &&
+    missing.includes(gap.missing || gap.detail));
+  const partial = missing.filter(line => /^The remaining readable text of cited records? \d/.test(line));
+  const indexing = gaps.some(gap => gap?.type === 'keyword_only_indexing');
+  // An indexing notice by itself cannot replace an independent evidence
+  // check (for example, a cancelled event or a disputed effective date).
+  if (!unread && (partial.length < 2 || gaps.some(gap => !isConnectorGap(gap) && gap?.type !== 'keyword_only_indexing') ||
+      docs.some(doc => doc.text_reliable !== true || doc.date_reliable !== true))) return null;
+  // Keep the exact citation list when the stored text itself was bounded.
+  const bounded = missing.find(line => /^Cited records? [\d, and]+ (?:was|were) only partly read\.$/.test(line));
+  const conflict = gaps.some(gap => /conflict/.test(gap?.type)) ||
+    missing.some(line => /reconcile|disagree|conflicting/i.test(line));
+  const limitation = unread ? 'Some files could not be fully read' : 'Only part of the cited text was read';
+  const effect = missing.some(line => /^A completed search/.test(line)) ? 'the search is incomplete'
+    : conflict ? 'the records still need to be reconciled'
+    : indexing ? 'search may miss other wording' : 'this answer may miss details';
+  return [bounded, `${limitation}, and ${effect}. Any financial impact is unknown.`].filter(Boolean).join(' ');
+}
+
+export function documentAnswerFooter({ read, retrieved, sources, dates, missing, rung, reading, summary }) {
   const coverage = `Read ${read} of ${retrieved} retrieved records from ${sources.join(', ') || 'sources unverified'}, dated ${dates.join(', ') || 'dates unverified'}.`;
-  return `\n\nCoverage: ${coverage}${reading ? `\nWhat it read:\n${reading}` : ''}\nMissing or counted twice: ${missing.join(' ')} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: ${rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.' : 'Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.'}\nHow to check: ${read ? 'Open the cited originals and reconcile their dates, subjects and figures' : 'Complete the source search and read the matching originals'}.`;
+  return `\n\nCoverage: ${coverage}${reading ? `\nWhat it read:\n${reading}` : ''}\nMissing or counted twice: ${summary || missing.join(' ') + ' Any monetary impact or duplicate amount is unknown unless stated in the quoted records.'}\nEstimates: ${rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.' : 'Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.'}\nHow to check: ${read ? 'Open the cited originals and reconcile their dates, subjects and figures' : 'Complete the source search and read the matching originals'}.`;
 }
 
 export const smokeSearchGap = 'Independent verification and a complete search of the relevant source periods.';
@@ -1236,14 +1268,18 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   const connectorNote = smokeFacts ? null : rung === 4 ? unreadConnectorNote
     : connectorCoverageNote(gaps, used, question, requestedSource, coverage);
   if (connectorNote) answer += `\n\n${connectorNote}`;
+  const ownerMissing = missingFrom(deductions.filter(deduction => !deduction.connector));
+  const details = /\b(?:full|all|detailed|show|list) (?:the )?(?:gap details|gaps|missing evidence|coverage details|reading details|details)\b/i.test(question);
+  const summary = !smokeFacts && !details ? documentGapSummary(ownerMissing, gaps, used) : null;
   answer += documentAnswerFooter({ read: used.length, retrieved: retrievedCount, sources, dates,
-    missing: missingFrom(deductions.filter(deduction => !deduction.connector)), ...smokeFacts, rung, reading });
+    missing: ownerMissing, ...smokeFacts, rung, reading, summary });
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('DOCUMENT_ANSWER_EMPTY');
   return { answer, confidence, confidence_text: ownerConfidenceLine(confidence),
     documents_set_aside: screenedCount || undefined,
     fallback_reason: documentFallbackReason({ rung, written, connectorNote, gaps, degraded, searchComplete, screenedCount, failures, cleaned }),
     source_coverage_note: connectorNote || undefined,
     answer_contract: {version:1, kind:'document', rung, read_count:used.length, retrieved_count:retrievedCount,
+      ...(summary ? { gap_summary: true } : {}),
       ...(written ? { written: true } : {}),
       ...(written && passageDraft ? { passage_checked: true } : {}),
       ...(fallbackReason ? { fallback_reason: fallbackReason } : {}),

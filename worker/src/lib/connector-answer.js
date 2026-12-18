@@ -107,7 +107,9 @@ export function connectorDocumentAnswer(body, question = '') {
   // evidence-note renderer may otherwise join these facts with semicolons.
   // This service detail was built above from reviewed copy, never the raw
   // provider error. Keep the recovery facts and support code in the answer.
-  const details = gaps.filter(gap => !isPrivateDocumentGap(gap) || gap.type === 'connector_answer_service')
+  const details = gaps.filter(gap => !reading.answer_contract.gap_summary ||
+      (gap.reason_code !== 'unread_inputs' && gap.type !== 'keyword_only_indexing'))
+    .filter(gap => !isPrivateDocumentGap(gap) || gap.type === 'connector_answer_service')
     .map(gap => typeof gap?.detail === 'string' ? separateOffers(gap.detail).facts : '').filter(Boolean);
   reading.answer = reading.answer.replace('\nMissing or counted twice: ', `\nMissing or counted twice: ${details.join(' ')} `);
   const action = nextActionText(input);

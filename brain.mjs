@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { gmailAttachmentBudget, gmailAttachmentPrefix, recordGmailAttachments, gmailAttachmentMissing, runGmailAttachmentBackfill, settleGmailAttachments } from './operations/gmail-attachments.mjs';
-import { inventoryOwnerSourceStatus, ownerSourceStatus, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
+import { inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
@@ -4768,7 +4768,7 @@ export function vectorCountMismatchFailure(expected, actual, {
     "      The count receipt contradicts its mismatch reason. Run `brain diagnose <manifest>` and keep this brain out of service.";
 }
 
-export function localUnreadInputHealth(manifestPath) {
+export function localUnreadInputHealth(manifestPath, { details = true } = {}) {
   const rows = [];
   const total = { version: 1, count: 0, reasons: {}, retrying: 0, review: 0 };
   try {
@@ -4785,7 +4785,7 @@ export function localUnreadInputHealth(manifestPath) {
     }
     if (names.length > 1000) rows.push("Additional unread file recovery counts have not been checked.");
   } catch { rows.push("Unread file recovery counts could not be checked on this computer."); }
-  if (total.count) rows.unshift(unreadInputsOwnerCopy(total), unreadInputsRemedy(total));
+  if (total.count) rows.unshift(unreadInputsOwnerCopy(total), ...(details ? [unreadInputsRemedy(total)] : []));
   return [...new Set(rows)];
 }
 
@@ -4807,7 +4807,7 @@ export async function cmdHealth(manifestPath, {
   healthOutput = null,
 } = {}) {
   const { m } = loadManifest(manifestPath);
-  for (const row of localUnreadInputHealth(manifestPath)) logDailyAttention(row);
+  for (const row of localUnreadInputHealth(manifestPath, { details: false })) logDailyAttention(row);
   const checkDaily = !installerReceipt && !expectVersion && !expectDrainMode && m.operations?.daily_refresh?.enabled === true;
   let observed;
   if (checkDaily) {
@@ -4960,7 +4960,9 @@ export async function cmdHealth(manifestPath, {
   ];
   if (healthSourceCounts.every((value) => Number.isSafeInteger(value) && value >= 0) &&
       healthReceipt.sources_stale + healthReceipt.sources_unscheduled <= healthReceipt.sources_total) {
-    (healthOutput ?? info)(sourceStatusSummary({ total: healthReceipt.sources_total, stale: healthReceipt.sources_stale, unscheduled: healthReceipt.sources_unscheduled }));
+    (healthOutput ?? info)(healthReceipt.sources_stale || healthReceipt.sources_unscheduled
+      ? sourceStatusSummary({ total: healthReceipt.sources_total, stale: healthReceipt.sources_stale, unscheduled: healthReceipt.sources_unscheduled })
+      : "No overdue source refresh was reported.");
   }
   // Public reachability is not readiness evidence on its own. Bind even a
   // reach-only probe to the authenticated receipt so two rolling Worker
@@ -5368,7 +5370,8 @@ export async function cmdAsk(manifestPath, options = {}) {
   const scanned = scannedEvidenceNotice(body);
   if (scanned) print(`  ${scanned}\n`);
   const refused = body.evidence_gate?.supported === false || typeof body.answer !== "string" || !body.answer.trim() || /^The documents do not answer/i.test(body.answer.trim());
-  const trust = ownerEvidenceNote(documentResponseConfidence(body), lines.join('\n'));
+  const summarized = body.answer_contract?.kind === "document" && body.answer_contract.gap_summary === true;
+  const trust = summarized ? "" : ownerEvidenceNote(documentResponseConfidence(body), lines.join('\n'));
   if (trust) print(`  ${c.dim(trust)}\n`);
   // Say WHY when the answer was refused or cut short. The gate already
   // records it; hiding it left the owner with one sentence that meant five
@@ -5409,8 +5412,8 @@ export async function cmdAsk(manifestPath, options = {}) {
         total: body.meaning_search.total,
       })
     : null;
-  if (searchLine) print(`  ${c.dim(searchLine)}\n`);
-  else if (body.degraded) warn(`search is degraded: ${ownerOutputText(String(body.degraded)).slice(0, 80)}`);
+  if (searchLine && !summarized) print(`  ${c.dim(searchLine)}\n`);
+  else if (body.degraded && !summarized) warn(`search is degraded: ${ownerOutputText(String(body.degraded)).slice(0, 80)}`);
   const citations = Array.isArray(body.citations) ? body.citations : [];
   if (citations.length) {
     print(`  ${c.bold("Sources")}`);
@@ -12686,22 +12689,20 @@ export async function cmdSources(manifestPath, options = {}) {
       `checked ${receipt.last_check_at}; no changes; last ingest ${receipt.last_successful_run_at || "never"}`;
 
     if (!flags.diagnostics && !sourceRegistryWrite) {
-      console.log("Your sources");
-      if (!inventory.sources.length) console.log("No sources are listed yet.");
-      for (const row of inventory.sources) {
+      const statuses = inventory.sources.map(row => inventoryOwnerSourceStatus(row, { now: Date.parse(inventory.as_of) }));
+      console.log(statuses.length ? ownerStatusSummary(statuses) : "No sources are listed yet.");
+      for (const [index, row] of inventory.sources.entries()) {
         const readable = row.storage.readable_documents;
         const records = readable > 0 ? ` · ${num(readable)} readable ${readable === 1 ? "record" : "records"}` : "";
         console.log(`  ${row.name} (${row.kind})${records}`);
+        // Manual imports, quiet provider checks and a supersedable stuck
+        // Drive run carry distinct evidence outside the general grade.
+        const status = statuses[index];
         const retry = driveRetry(row);
-        if ((row.freshness.state === "manual" || retry) && row.freshness.reason) {
-          console.log(`    ${row.freshness.reason}`);
-        }
-        if (providerNoChangeCheckAt(row.kind, row.receipt?.latest_run)) {
-          console.log(`    ${checkedWithoutChanges(row.receipt)}`);
-        } else if (row.receipt?.last_successful_run_at) {
-          console.log(`    last ingest ${row.receipt.last_successful_run_at}`);
-        }
-        if (retry) console.log(`    ${retry}`);
+        const manual = row.freshness.state === "manual" && row.freshness.reason;
+        const quiet = providerNoChangeCheckAt(row.kind, row.receipt?.latest_run);
+        const line = manual || (retry ? `${row.freshness.reason} ${retry}` : ownerStatusLine(status));
+        console.log(`    ${line}${quiet ? " " + checkedWithoutChanges(row.receipt) : ""}`);
       }
       if (mailTransition) info(`${mailTransition.source}: ${microsoftMailTransitionSummary(mailTransition)}`);
       return inventory;
@@ -26056,6 +26057,7 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
         ] };
     }
     const dailyEvidence = daily.value;
+    let sourceSummary;
     if (daily.status === "rejected") checklist.push("Daily update could not be checked. Ask your installer to check it.");
     const dailyRow = ownerDailyRefreshRow(dailyEvidence);
     if (dailyRow) checklist.push(dailyRow);
@@ -26064,11 +26066,13 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
     } else if (sources.value) {
       const now = (options.helpCheckupOptions?.now ?? Date.now)();
       const rows = sources.value.map(source => doctorGmailProgress(source, gmailInventory, dailyEvidence, now));
-      checklist.push(...ownerSourceRows(rows, { daily: dailyEvidence, workerSchedule, now }));
+      checklist.push(...ownerSourceRows(rows, { daily: dailyEvidence, workerSchedule, now, details: options.details,
+        onSummary: line => { sourceSummary = line; } }));
       checklist.push(...ownerCloudSyncRows(cloudConnections));
       checklist.push(...(bankBalanceLines || []));
     }
     const write = options.reportChecklist ?? printOwnerChecklist;
+    if (sourceSummary) write(sourceSummary);
     for (const row of new Set(checklist.filter(row => row.startsWith("✔ ")))) write(row);
     if (dailyEvidence?.helpIntake !== undefined) write(dailyHelpIntakeRow(dailyEvidence.helpIntake));
     for (const row of answers.value?.lines || []) write(row);
@@ -32942,9 +32946,10 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
 }
 
 function renderDailyFreshnessRows(rows, log = console.log) {
+  if (rows.length > 1) log(ownerStatusSummary(rows.map(row => row.owner_status)));
   for (const row of rows) {
     const status = row.owner_status || ownerSourceStatus({ kind: row.source, state: "unavailable" });
-    log(status.label === "Skipped" ? status.sentence : `${status.label}: ${status.sentence}`);
+    log(ownerStatusLine(status));
   }
 }
 
@@ -33121,6 +33126,8 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
     plan,
     schedule,
     sources,
+    ...(!inventory?.local_only && !inventory?.freshness_unavailable && sources.length
+      ? { source_status_summary: ownerStatusSummary(sources.map(row => row.owner_status)) } : {}),
     daily_coverage: coverage,
     freshness: inventory?.local_only
       ? { state: "unknown", reason_code: "local_only" }

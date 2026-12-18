@@ -466,8 +466,10 @@ test('a checked daily Drive feed keeps ten older copies visible without failing 
   assert.deepEqual(h.receipts.at(-1).failure_evidence.reason_counts, { oversize: 6, parse: 3, unread_hold: 1, removal_kept: 4 });
   assert.equal(d.owner.tier, 'ok', d.owner.sentence);
   assert.equal(d.row.owner_status.tier, 'ok', d.row.owner_status.sentence);
-  assert.match(d.owner.sentence, /10 .*older cop/);
-  assert.doesNotMatch(d.owner.sentence, /up to date|undefined/);
+  const sentence = 'Google Drive is up to date. 10 files could not be read (6 too large, 4 unreadable); older copies are kept.';
+  assert.equal(d.owner.sentence, sentence);
+  assert.equal(d.row.owner_status.sentence, sentence);
+  process.stderr.write('FOUNDER ' + d.owner.sentence + '\n');
 });
 
 test('the daily feed can settle the last queued restore without scheduling it twice', async () => {
@@ -672,12 +674,15 @@ test('day two repeated size holds and fewer older copies than kept removals use 
       withheld_reasons: repeated ? { drive_file_too_large: repeated } : null,
       last_failure: { version: 2, operation_class: 'drive_changes_check', error_class: 'file_attention',
         retry_state: 'owner_action', feed_caught_up: true, reason_counts, retained_old_count } }, { now: NOW });
+  const repeated = describe({ oversize: 6, parse: 3, unread_hold: 1, removal_kept: 4 }, 10, 10, 6);
+  assert.equal(repeated.tier, 'ok');
+  assert.equal(repeated.sentence, 'Google Drive is up to date. 10 files could not be read (6 too large, 4 unreadable); older copies are kept.');
   const sizes = describe({ oversize: 6 }, 6, 6, 6);
   assert.equal(sizes.tier, 'ok');
-  assert.equal(sizes.sentence, 'We checked Google Drive for changes. 6 files set aside (6 exceeds the size limit); 6 older copies are kept; nothing you need to do.');
+  assert.equal(sizes.sentence, 'Google Drive is up to date. 6 files could not be read (6 too large); older copies are kept.');
   const mixed = describe({ parse: 2, unread_hold: 1, removal_kept: 4 }, 3, 3, 0);
   assert.equal(mixed.tier, 'ok');
-  assert.equal(mixed.sentence, 'We checked Google Drive for changes. 7 files were set aside (2 files in an unreadable format, 4 saved copies kept after removal review, 1 held because the contents could not be read); 3 older copies are kept; nothing you need to do.');
+  assert.equal(mixed.sentence, 'Google Drive is up to date. 3 files could not be read (3 unreadable); older copies are kept.');
 });
 
 test('a saved partial page gets a recovery turn even before the first page completes', async () => {

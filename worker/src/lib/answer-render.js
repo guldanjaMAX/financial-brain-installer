@@ -216,6 +216,7 @@ export function confidenceText(r) {
 }
 
 export function evidenceNoteText(r) {
+  if (r.answer_contract?.kind === "document" && r.answer_contract.gap_summary === true) return "";
   return ownerEvidenceNote(documentResponseConfidence(r), answerText(r));
 }
 

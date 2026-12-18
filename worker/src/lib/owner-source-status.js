@@ -1,3 +1,5 @@
+import { validSourceProgress } from "./source-progress-policy.js";
+import { normalizeUnreadSummary } from "./unread-inputs.js";
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { DRIVE_CHECKPOINT_PENDING, normalizeGmailSetAside, normalizeProviderWithheldReasons, normalizeSourceFailureDetail, providerSetAsideOwnerCopy,
   providerNoChangeCheckAt, providerWithheldCheckAt, driveFileAttentionPresentation } from "./source-receipt.js";
@@ -15,6 +17,7 @@ const time = (value, now) => {
   const ms = typeof value === "string" ? Date.parse(value) : NaN;
   return Number.isFinite(ms) && ms <= now ? ms : null;
 };
+const number = n => n.toLocaleString("en-US");
 const positive = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
 
 function omissions(source) {
@@ -45,7 +48,7 @@ function omissions(source) {
     : `${held} ${held === 1 ? "item" : "items"} set aside (the reasons could not be confirmed)`);
   if (fileCount > repeatedOversize) {
     const reasons = { no_text_layer: "image-only PDFs", oversize: "files above the size limit",
-      parse: "files in an unreadable format", credential_hold: "files held for safety",
+      parse: files.reason_counts.parse === 1 ? "file in an unreadable format" : "files in an unreadable format", credential_hold: "files held for safety",
       removal_hold: "awaiting removal review",
       removal_kept: files.reason_counts.removal_kept === 1 ? "saved copy kept after removal review" : "saved copies kept after removal review",
       family_review: "awaiting a check of related files", identity_review: "that could not be identified",
@@ -55,9 +58,9 @@ function omissions(source) {
     descriptions.push(`${shown} ${shown === 1 ? "file was" : "files were"} set aside (${Object.entries(remaining).filter(([, n]) => n > 0)
       .map(([key, n]) => `${n} ${reasons[key]}`).join(", ")})`);
   }
-  if (fileCount && files.retained_old_count) {
+  if (fileCount && files.retained_old_count > 0 && fileCount > positive(files.reason_counts.removal_kept)) {
     const n = files.retained_old_count;
-    descriptions.push(n === 1 ? "1 older copy is kept" : `${n} older copies are kept`);
+    descriptions.push(n === 1 ? "1 older copy is kept" : `${number(n)} older copies are kept`);
   }
   // A measured Drive policy exclusion needs no retry. Count only actual
   // file holds against the attention limit, including retained replacements.
@@ -69,26 +72,62 @@ function omissions(source) {
     ? (withheld?.count === held ? positive(withheld.reasons.credential_detected) : 0) +
       (legacyMailCount && legacyMailCount !== knownMail?.count ? 0 : positive(knownMail?.reasons.attachment_unreadable))
     : 0;
-  return { count, text: descriptions.join("; "), fileCount,
+  return { count, text: descriptions.join("; "), fileCount, files, repeatedOversize, policyOnly,
     attentionCount: policyOnly ? mailCount + fileCount : count - settledMail };
+}
+
+// A failed file count says nothing about the success of the feed check.
+// The reason split and retention must describe that same measured set.
+function driveHolds(source, aside) {
+  if (source.kind !== "drive") return null;
+  const n = positive(source.failed_documents ?? source.docs_failed ?? source.drive_partial_failed_count);
+  if (!n) return null;
+  const detail = aside.files;
+  const counts = detail?.reason_counts;
+  // KEEP decisions have their own count. They never contribute to docs_failed.
+  const typed = detail?.operation_class === "drive_changes_check" && counts &&
+    Object.keys(counts).every(k => ["oversize", "parse", "unread_hold", "unknown", "removal_kept"].includes(k)) &&
+    Object.values(counts).reduce((sum, value) => sum + value, 0) - positive(counts.removal_kept) === n;
+  const subject = number(n) + (n === 1 ? " file" : " files");
+  if (!typed) return subject + (n === 1 ? " still needs an update" : " still need an update");
+  const unreadable = positive(counts.parse) + positive(counts.unread_hold);
+  const reasons = [[counts.oversize, "too large"], [unreadable, "unreadable"], [counts.unknown, "other"]]
+    .filter(([count]) => count).map(([count, label]) => number(count) + " " + label);
+  const kept = detail.retained_old_count;
+  const copies = !kept || kept > n ? "" : kept === 1 ? "; 1 older copy is kept" :
+    kept === n ? "; older copies are kept" : "; " + number(kept) + " older copies are kept";
+  const action = counts.unknown ? (n === 1 ? " needs" : " need") + " an update" : " could not be read";
+  return subject + action + " (" + reasons.join(", ") + ")" + copies;
+}
+
+function lastUpdate(checked, days, now) {
+  if (checked !== null) {
+    const date = new Date(checked);
+    return date.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC",
+      ...(date.getUTCFullYear() !== new Date(now).getUTCFullYear() ? { year: "numeric" } : {}) });
+  }
+  return positive(days) ? days + (days === 1 ? " day ago" : " days ago") : null;
+}
+
+function pendingCount(source) {
+  if (source.kind === "gmail" && source.reason_code === "gmail_continuation_budget" &&
+      source.status === "deferred" && validSourceProgress(source.progress)) {
+    // On the local runner this is remaining_ids, not all outstanding history.
+    return positive(source.progress.queued_work);
+  }
+  return positive(source.content_pending_count);
+}
+
+function catchingUp(label, source, count) {
+  const unit = source.kind === "gmail" ? "message" : "file";
+  const batch = source.reason_code === "gmail_continuation_budget" ? " in this batch" : "";
+  return `${label} is catching up with ${number(count)} ${unit}${count === 1 ? "" : "s"} left${batch} for the next scheduled update.`;
 }
 
 export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This source", now = Date.now(),
   scheduled = Number(source.expected_every_days) > 0 } = {}) {
   scheduled = scheduled === true;
   const make = (tier, sentence) => ({ tier, label: { ok: "OK", catching_up: "Catching up", needs_you: "Needs you" }[tier], sentence });
-  const drivePending = source.kind === "drive" && !source.issue_code && (
-    (source.status === "deferred" && source.reason_code === "brain_request_timeout") ||
-    (source.source_status === "ready" && source.state === "stale" && source.reason_code === DRIVE_CHECKPOINT_PENDING &&
-      scheduled && now - (time(source.last_good_run_at, now) ?? -Infinity) <= MAX_IDLE_MS));
-  if (drivePending || (source.status === "deferred" && source.reason_code === "source_continuation_budget" && source.budget_continuation)) {
-    const { files_loaded: loaded, files_total: total } = source.budget_continuation ?? {};
-    const count = Number.isSafeInteger(loaded) && loaded > 0
-      ? `${loaded.toLocaleString("en-US")}${Number.isSafeInteger(total) && total >= loaded ? ` of ${total.toLocaleString("en-US")}` : ""} ${loaded === 1 && !total ? "file" : "files"} loaded.`
-      : "Progress was saved.";
-    const next = scheduled ? "It will continue automatically at the next run." : "Run the daily update again to continue.";
-    return make("catching_up", `${label}: Still loading. ${count} ${next}`);
-  }
   const days = source.days_since_ingest;
   if (source.state === "manual") {
     return { tier: null, label: "Saved copy", sentence: `${label} is a saved copy${Number.isSafeInteger(days) && days >= 0 ? ` last loaded ${days} days ago` : ""}; add it again when you want newer records.` };
@@ -116,20 +155,43 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
       ["SAFETY_REVIEW_REQUIRED", "removal_review", "drive_owner_review"].includes(code)) {
     return needs("Review the saved connection request with your installer.");
   }
-  if (source.kind === "gmail" && ["source_progress_stalled", "source_progress_checkpoint_unavailable"].includes(code)) {
+  if (source.kind === "gmail" && (["SOURCE_PROGRESS_STALLED", "source_progress_stalled", "source_progress_checkpoint_unavailable"].includes(code) ||
+      (validSourceProgress(source.progress) && source.progress.reason_code === "stalled"))) {
     return needs("Ask your installer to check the saved Gmail checkpoint.");
+  }
+  const drivePending = source.kind === "drive" && !source.issue_code && (
+    (source.status === "deferred" && source.reason_code === "brain_request_timeout") ||
+    (source.source_status === "ready" && source.state === "stale" && source.reason_code === DRIVE_CHECKPOINT_PENDING &&
+      scheduled && now - (time(source.last_good_run_at, now) ?? -Infinity) <= MAX_IDLE_MS));
+  if (drivePending || (source.status === "deferred" && source.reason_code === "source_continuation_budget" && source.budget_continuation)) {
+    const { files_loaded: loaded, files_total: total } = source.budget_continuation ?? {};
+    const count = Number.isSafeInteger(loaded) && loaded > 0
+      ? `${loaded.toLocaleString("en-US")}${Number.isSafeInteger(total) && total >= loaded ? ` of ${total.toLocaleString("en-US")}` : ""} ${loaded === 1 && !total ? "file" : "files"} loaded.`
+      : "Progress was saved.";
+    const next = scheduled ? "It will continue automatically at the next run." : "Run the daily update again to continue.";
+    return make("catching_up", `${label}: Still loading. ${count} ${next}`);
+  }
+  const pending = pendingCount(source);
+  const dailyGmail = source.kind === "gmail" && scheduled && code === "gmail_continuation_budget" &&
+    !source.cause && !source.issue_code && !source.last_failure?.http_status;
+  if (dailyGmail && pending && ["progress", "unreadable"].includes(source.progress?.reason_code)) {
+    return make("catching_up", catchingUp(label, source, pending) + (aside.text ? " " + aside.text + "." : ""));
   }
   if (source.kind === "gmail" && scheduled && source.gmail_retry_pending === true && code === "INGEST_FAILED") {
     return make("catching_up", "Gmail could not finish checking saved mail. Some mail may be missing. The next scheduled update will try again.");
   }
-  if (source.kind === "gmail" && scheduled && code === "gmail_continuation_budget" && source.gmail_run_id) {
+  if (dailyGmail && source.gmail_run_id) {
     const refused = positive(source.docs_refused);
-    return make("catching_up", "Gmail saved progress. Some mail is still missing. The next scheduled update will continue." +
+    return make("catching_up", "Gmail saved progress. Some mail is waiting for the next scheduled update." +
       (refused ? ` This run recorded ${refused} refused ${refused === 1 ? "item" : "items"}.` : "") +
       (aside.text ? ` ${aside.text}.` : ""));
   }
   if (source.kind === "drive" && source.drive_partial_failed_count > 0 && !aside.fileCount) {
     const n = source.drive_partial_failed_count;
+    if (positive(n) && n <= SMALL_SET_ASIDE_LIMIT && (!code || code === "INGEST_FAILED") && !source.cause) {
+      return { ...make("needs_you", `${label} saved some files; ${n} ${n === 1 ? "file still needs" : "files still need"} attention.`),
+        delayed: true, pending_files: n };
+    }
     return needs(`saved some files; ${n} ${n === 1 ? "file still needs" : "files still need"} attention. Ask your installer to retry those files.`);
   }
   const checked = time(source.checked_at, now) ??
@@ -154,9 +216,34 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
     source.more_history === true || source.reason_code === "gmail_proof_deferred";
   if (backlog && !invalidCheck && ((progress !== null && now - progress <= MAX_IDLE_MS) || (automaticRetry && currentCheck)) && scheduled &&
       (!source.issue_code || automaticRetry) && (!source.cause || source.cause.issue_code === "RATE_LIMITED")) {
+    if (pending && !automaticRetry && ["gmail", "drive"].includes(source.kind)) {
+      return make("catching_up", catchingUp(label, source, pending) + (aside.text ? " " + aside.text + "." : ""));
+    }
     return make("catching_up", `${label} is ${dateCopy}; it will continue on its next scheduled run and finish on its own.` +
       (automaticRetry ? " The service asked us to wait." : "") +
       (aside.text ? ` ${aside.text}.` : ""));
+  }
+
+  const last = !invalidCheck && lastUpdate(checked, days, now);
+  const held = driveHolds(source, aside);
+  const late = ["stale", "broken"].includes(source.state) || source.status === "failed";
+  const retryable = !code || ["NOT_RECORDED", "CHECK_OK", "INGEST_FAILED", DRIVE_CHECKPOINT_PENDING,
+    "NETWORK_UNREACHABLE", "REMOTE_UNAVAILABLE", "UNKNOWN"].includes(code);
+  if (last && late && (scheduled || held) && retryable && !source.last_failure?.http_status && !source.cause &&
+      !(aside.fileCount && source.checked_at) && !source.gmail_review_count) {
+    const records = { gmail: "mail", drive: "files", calendar: "events", imessage: "messages", upload: "files" }[source.kind] || "records";
+    const checkpoint = source.kind === "drive" && code === DRIVE_CHECKPOINT_PENDING;
+    const retry = scheduled ? " until the next scheduled update" : "";
+    const update = checkpoint ? " and saved its place" + (scheduled ? " for the next scheduled update" : "") :
+      `, so newer ${records} may be missing${retry}`;
+    const gap = held || aside.text;
+    // Keep the diagnostic tier for unverified attempts. A delayed refresh
+    // with an automatic retry is not itself an instruction to reconnect.
+    const sentence = held && !checkpoint
+      ? `${label} last updated ${last}. ${held}.` + (scheduled ? " The next scheduled update checks for new files." : "")
+      : `${label} last updated ${last}${gap ? " (" + gap + ")" : ""}${update}.`;
+    return { ...make("needs_you", sentence), delayed: true,
+      ...(held ? { pending_files: source.failed_documents ?? source.docs_failed ?? source.drive_partial_failed_count } : {}) };
   }
 
   if (code === "NETWORK_UNREACHABLE") return needs("The network is unavailable; check the connection, then retry this source.");
@@ -181,10 +268,14 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   const informationalReason = attachmentNote || (code === "bank_safety_net_checked" && source.kind === "bank_activity" &&
     source.status === "complete" && source.check_verified === true) ||
     (code === "refresh_owner_held" && source.reason === CLOUD_OWNED_REFRESH_REASON);
+  const unread = normalizeUnreadSummary(source.unread_inputs);
+  const attachments = source.kind === "gmail" && unread?.count && unread.count === unread.reasons.attachment &&
+    source.state === "ok" && source.coverage?.live_updates?.state === "current" &&
+    source.documents > 0 && source.failed_documents === 0 && !source.content_pending_count && !aside.count;
   const failed = (source.failed_documents > 0 && !routineFileHold) || source.status === "failed" ||
     ["broken", "stale", "review", "never_synced", "unscheduled"].includes(source.state) && !routineFileHold ||
     source.source_status === "ready_with_warnings" || backlog ||
-    (source.coverage?.history?.state === "needs_attention" && aside.count === 0) ||
+    (source.coverage?.history?.state === "needs_attention" && aside.count === 0 && !attachments) ||
     (code && !["CHECK_OK", "NOT_RECORDED"].includes(code) && !routineFileHold && !informationalReason);
   if (failed) return needs("Ask your installer to check the refresh; your saved records are still available.");
   if (source.state !== "ok" && source.check_verified !== true && !routineFileHold) {
@@ -194,12 +285,54 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
     ? `${label} was last checked on ${new Date(checked).toISOString().slice(0, 10)}; updates are planned every ${cadenceDays} days, and newer records have not been checked yet.`
     : Number.isSafeInteger(days) && days >= 2
       ? `${label} was last checked ${days} days ago, within its planned update interval; newer records have not been checked yet.` : null;
+  if (attachments && !olderScheduledCheck) {
+    return { ...make("ok", `${label} is up to date. ${number(unread.count)} ${unread.count === 1 ? "email has" : "emails have"} unread attachments.`),
+      unread_reported: true };
+  }
+  const retained = routineFileHold && aside.files.retained_old_count > 0;
+  // The unread inventory spans other versions, excluded media and removals.
+  // Use only this checked replacement set. Keep separate policy details
+  // available in the underlying receipt and the detailed checklist.
+  if (retained && held && !olderScheduledCheck && aside.files.retained_old_count <= fileFailed &&
+      Object.keys(reasons).every(k => ["oversize", "parse", "unread_hold", "removal_kept"].includes(k)) &&
+      (positive(source.docs_withheld) === aside.repeatedOversize || aside.policyOnly &&
+        Object.keys(source.withheld_reasons).every(k => ["drive_file_too_large", "drive_file_no_text"].includes(k)))) {
+    // A single unreadable file and a separate removal are two distinct events.
+    const detail = kept && fileFailed === 1 ? aside.text : held;
+    return { ...make("ok", `${label} is up to date. ${detail}.`), pending_files: fileFailed,
+      ...(unread?.count ? { unread_reported: true } : {}) };
+  }
+  const count = positive(source.documents);
+  const unit = source.kind === "drive" || source.kind === "upload" ? "file" : "record";
+  const total = count && !aside.text && !unread?.count ? ` (${number(count)} ${unit}${count === 1 ? "" : "s"})` : "";
   const omissionFollowup = source.documents_with_searchable_text === null
     ? ". This check did not measure how many records have readable text."
     : "; nothing you need to do.";
-  const checkedCopy = routineFileHold && source.last_failure.retained_old_count > 0
-    ? `We checked ${label} for changes.` : `${label} is up to date.`;
+  const checkedCopy = retained
+    ? `We checked ${label} for changes.` : `${label} is up to date${total}.`;
   return make("ok", (olderScheduledCheck || checkedCopy) + (attachmentNote ? ` ${OUTLOOK_ATTACHMENT_NOTE}` : "") + (aside.text ? ` ${aside.text}${omissionFollowup}` : ""));
+}
+
+export function ownerStatusLine(status) {
+  return status.delayed || status.label === "Skipped" ? status.sentence : `${status.label}: ${status.sentence}`;
+}
+
+// Count source rows, never add overlapping file, refusal or attachment counts.
+export function ownerStatusSummary(statuses) {
+  const groups = { current: 0, "catching up": 0, behind: 0, "waiting for a check": 0 };
+  for (const status of statuses) {
+    if (status?.tier === "ok") groups.current++;
+    else if (status?.delayed) groups.behind++;
+    else if (status?.tier === "catching_up") groups["catching up"]++;
+    else if (status?.tier === "needs_you") groups["waiting for a check"]++;
+  }
+  const parts = Object.entries(groups).filter(([, n]) => n).map(([state, n], i) =>
+    `${number(n)}${i === 0 ? (n === 1 ? " source" : " sources") : ""} ${n === 1 ? "is" : "are"} ${state}`);
+  const pending = statuses.filter(s => positive(s?.pending_files));
+  const files = pending.length === 1 ? pending[0].pending_files : null;
+  const note = files ? ` Drive has ${number(files)} ${files === 1 ? "file" : "files"} awaiting updates.` : "";
+  return parts.length ? "In your Brain, " + new Intl.ListFormat("en-US").format(parts) + "." + note
+    : "No automatic source updates were reported.";
 }
 
 export function sourceStatusSummary(counts) {

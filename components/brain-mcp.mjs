@@ -35,7 +35,7 @@ import { DOCUMENT_SET_ASIDE_NOTICE } from '../worker/src/lib/think-candidate-pol
 import { boundMoneyMcpReply, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION, MONEY_MCP_PAGE_HEADER } from "../worker/src/lib/money-query-contract.js";
 import { unavailableMoneySummary } from '../worker/src/lib/money-query-summary.js';
 import { documentConfidence, unansweredDocumentConfidence, ownerConfidence, documentResponseConfidence, ownerConfidenceLine } from "../worker/src/lib/confidence.js";
-import { ownerSourceStatus } from "../worker/src/lib/owner-source-status.js";
+import { ownerSourceStatus, ownerStatusSummary } from "../worker/src/lib/owner-source-status.js";
 import { ownerOutputText } from '../worker/src/lib/owner-evidence.js';
 import { REPORT_TOOLS, REPORT_ROUTE, REPORT_INSTRUCTIONS, reportAction, unavailableSavedReport, boundSavedReportReply } from '../worker/src/lib/saved-report-contract.js';
 import {
@@ -1258,7 +1258,7 @@ case "brain_remember": {
         if (freshness?.unavailable || !Array.isArray(freshness?.sources)) throw new Error("freshness unavailable");
         const statuses = freshness.sources.map(source => source.owner_status || ownerSourceStatus(source));
         return withStatus({ source_statuses: statuses,
-          source_status_summary: `${statuses.filter(source => source.tier === "needs_you").length} source updates need a check; ${statuses.filter(source => source.tier === "catching_up").length} are catching up. Saved records remain available; these tiers do not prove complete history. Full source details are in Sources.` });
+          source_status_summary: ownerStatusSummary(statuses) });
       } catch {
         return withStatus({ source_status_summary: "Source updates could not be checked; saved records remain available." });
       }

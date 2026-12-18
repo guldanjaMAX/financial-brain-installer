@@ -53,7 +53,9 @@ export function dailySourceAttention({ source, issue_code, attention, cause }) {
 
 export function dailyOwnerAttention(issues) {
   return issues.filter(issue => !["DAILY_SOURCE_PARTIAL", "GMAIL_CONTINUATION", "DAILY_SOURCE_DEFERRED"].includes(issue.issue_code))
-    .map(dailySourceAttention);
+    .map(issue => issue.issue_code === "UNKNOWN" && !issue.attention
+      ? `${issue.source}: the last update did not finish. Newer records may be missing.`
+      : dailySourceAttention(issue));
 }
 
 function reviewFields(record, options) {

@@ -202,7 +202,13 @@ export function confidenceText(r) {
 }
 
 export function evidenceNoteText(r) {
-  return ownerEvidenceNote(documentResponseConfidence(r), answerText(r));
+  const answer = answerText(r);
+  // The app folds coverage into Details. Show its one-line caution above it.
+  if (r.answer_contract?.kind === "document" && r.answer_contract.gap_summary === true) {
+    const gap = answer.match(/\nMissing or counted twice: ([^\n]+)\nEstimates:/);
+    if (gap) return gap[1];
+  }
+  return ownerEvidenceNote(documentResponseConfidence(r), answer);
 }
 
 /** Render only locally reviewed actions; older Workers fall back by status. */

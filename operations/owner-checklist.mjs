@@ -1,7 +1,7 @@
 import { unreadInputsOwnerCopy, unreadInputsRemedy } from "../worker/src/lib/unread-inputs.js";
 import { DAILY_REENABLE } from "./daily-refresh-observation.mjs";
 import { customApiMoveMessage, customApiRedirectMessage } from "../worker/src/lib/custom-api-visibility.js";
-import { ownerSourceStatus } from "../worker/src/lib/owner-source-status.js";
+import { ownerSourceStatus, ownerStatusLine, ownerStatusSummary } from "../worker/src/lib/owner-source-status.js";
 import { gmailSetAsideOwnerCopy } from "../worker/src/lib/source-receipt.js";
 import { ACCEPTANCE_REASON_CODES, isHelpAcceptanceName } from "../help-intake-contract.mjs";
 export { ACCEPTANCE_REASON_CODES } from "../help-intake-contract.mjs";
@@ -9,7 +9,7 @@ import { cloudSyncLine, cloudSyncStatus } from "../worker/src/lib/cloud-sync-sta
 
 const sourceLabels = {
   gmail: "Gmail", drive: "Google Drive", calendar: "Calendar", imap: "Email",
-  outlook: "Outlook", folder: "Watched folder", zoom: "Zoom", quickbooks: "QuickBooks",
+  upload: "Saved files", bank_activity: "Bank activity", outlook: "Outlook", folder: "Watched folder", zoom: "Zoom", quickbooks: "QuickBooks",
   whatsapp: "WhatsApp", imessage: "iMessage", custom_api: "Business data connection",
 };
 
@@ -49,23 +49,27 @@ function localSourceScheduled(daily, name) {
     daily?.replacementSources?.includes(name);
 }
 
-export function ownerSourceRows(sources, { daily, workerSchedule, now = Date.now() } = {}) {
-  return checksFirst(sources.flatMap(source => {
+export function ownerSourceRows(sources, { daily, workerSchedule, now = Date.now(), details = false, onSummary } = {}) {
+  const statuses = [];
+  const rows = checksFirst(sources.flatMap(source => {
     const kind = source.kind;
     const label = Object.hasOwn(sourceLabels, kind) ? sourceLabels[kind] : "Source";
     const unreadCopy = unreadInputsOwnerCopy(source.unread_inputs);
-    const unread = unreadCopy ? [unreadCopy, unreadInputsRemedy(source.unread_inputs)] : [];
+    const unread = !unreadCopy ? [] : details ? [unreadCopy, unreadInputsRemedy(source.unread_inputs)] : [unreadCopy];
     const scheduled = workerKinds.has(kind)
       ? workerSchedule === true && source.worker_refresh === "active"
       : localSourceScheduled(daily, source.name);
-    const status = source.owner_status && (source.owner_status.tier !== "catching_up" || scheduled)
+    const status = source.owner_status && ((!source.owner_status.delayed && source.owner_status.tier !== "catching_up") || scheduled)
       ? source.owner_status : ownerSourceStatus(source, { label, scheduled: scheduled === true, now });
+    statuses.push(status);
     const moves = kind === "custom_api" && Array.isArray(source.endpoint_moves)
       ? source.endpoint_moves.filter(isEndpointMove).map(move => singleLine(customApiMoveMessage(move))) : [];
     const redirect = kind === "custom_api" && typeof source.redirect_address === "string"
       ? [singleLine(customApiRedirectMessage(source.redirect_address))] : [];
-    return [`${status.tier === "ok" ? "✔ " : ""}${status.label}: ${status.sentence}`, ...unread, ...redirect, ...moves];
+    return [`${status.tier === "ok" ? "✔ " : ""}${ownerStatusLine(status)}`, ...(status.unread_reported && !details ? [] : unread), ...redirect, ...moves];
   }));
+  if (statuses.length > 1) onSummary?.(ownerStatusSummary(statuses));
+  return rows;
 }
 
 export function ownerCloudSyncRows(connections) {

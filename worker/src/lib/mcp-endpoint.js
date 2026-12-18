@@ -311,7 +311,8 @@ async function runAsk(env, deps, args, profile) {
   const answerStatus = thought.answer_contract?.kind === 'document' && typeof thought.answer === 'string' && thought.answer.trim()
     ? undefined : answerServiceOwnerStatus(body);
   const sourceStatuses = thought.source_statuses;
-  const statusLines = [answerStatus, ...(sourceStatuses || [])].filter(Boolean).map(row => `${row.label}: ${row.sentence}`);
+  const summarized = thought.answer_contract?.kind === "document" && thought.answer_contract.gap_summary === true;
+  const statusLines = [answerStatus, ...(summarized ? [] : sourceStatuses || [])].filter(Boolean).map(row => row.delayed ? row.sentence : `${row.label}: ${row.sentence}`);
   const aside = {
     ...(setAside ? { documents_set_aside: setAside } : {}),
     ...(answerStatus ? { answer_status: answerStatus } : {}),
@@ -353,7 +354,7 @@ async function runAsk(env, deps, args, profile) {
     const finalLine = thought.answer.split('\n').at(-1);
     const finalInvitation = finalLine === selectedOffer || separateOffers(finalLine).offers.length > 0;
     const coverageNote = thought.answer_contract.written ? null : documentExcerptCoverageNote(thought);
-    const trust = ownerEvidenceNote(documentResponseConfidence(thought), thought.answer);
+    const trust = summarized ? "" : ownerEvidenceNote(documentResponseConfidence(thought), thought.answer);
     const addenda = [...[coverageNote, trust].filter(Boolean), ...sources];
     const reading = finalInvitation ? thought.answer.slice(0, -(finalLine.length + 1)) : thought.answer;
     const lines = finalInvitation

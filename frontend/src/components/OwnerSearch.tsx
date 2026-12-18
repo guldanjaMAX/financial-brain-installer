@@ -134,7 +134,7 @@ export function OwnerSearch({ accounts, banks, sources, connections, summary, se
   const found: Result[] = [];
   if (q.length >= 2) {
     for (const [index, source] of (sources || []).entries()) {
-      const context = [sourceGroup(source), source.owner_status?.label].filter(Boolean).join(" · ");
+      const context = [sourceGroup(source), source.owner_status?.delayed ? "Behind" : source.owner_status?.label].filter(Boolean).join(" · ");
       if (matchesSearch(q, sourceTitle(source), source.kind, context, repairLink(source) ? "reconnect" : "")) found.push({
         id: "source:" + index, title: sourceTitle(source), context, selected: { kind: "source", row: source },
       });

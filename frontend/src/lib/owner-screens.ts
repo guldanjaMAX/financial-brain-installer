@@ -49,7 +49,7 @@ export function unassignedCount(list?: AccountList | null) {
 
 export function overview(banks: BankStatus | undefined, system: SystemStatus | undefined, connections: Connection[] | undefined, unassigned: number | null) {
   const sources = system?.sources;
-  const needs = sources?.some(s => s.owner_status?.tier === "needs_you" || repairLink(s));
+  const needs = sources?.some(s => (s.owner_status?.tier === "needs_you" && !s.owner_status.delayed) || repairLink(s));
   const items = banks?.connections;
   if (needs || items?.some(b => b.action || b.accounts_needing_owner || b.health?.needs_sign_in || b.health?.needs_reconnect) ||
       (unassigned ?? 0) > 0) return "A connection needs your attention.";
@@ -58,7 +58,9 @@ export function overview(banks: BankStatus | undefined, system: SystemStatus | u
   if (unassigned === null) return "Account assignments could not be confirmed.";
   if (banks.writes_paused || system?.drain_mode === "paused-for-upgrade" ||
       items.some(b => b.status !== "removed" && bankRowOutcome(b, Date.now(), banks.needs_attention?.some(n => n.item_ref === b.item_ref)) !== "CURRENT") ||
-      sources.some(s => s.coverage?.waiting_on_owner_machine || (s.owner_status?.tier !== "ok" && s.state !== "manual"))) return "Some connection checks are still open.";
+      sources.some(s => s.coverage?.waiting_on_owner_machine)) return "Some connection checks are still open.";
+  if (system?.source_status_summary && sources.length) return system.source_status_summary;
+  if (sources.some(s => s.owner_status?.tier !== "ok" && s.state !== "manual")) return "Some connection checks are still open.";
   return "Nothing needs you right now.";
 }
 

@@ -482,7 +482,8 @@ Ask once: "Microsoft needs your sign-in again. Reconnect it now?" On yes, explai
 
 ## Updates and checkups
 
-- Show checkmarks first, one per verified pass. Use a line per source catching up or retrying and per issue (what needs attention and what to ask the installer). Keep internal codes or scores in diagnostics.
+- Give the summary, then verified checkmarks first. Use `owner_status.sentence` once per source. Suggest action only for a stop or review. Keep internal codes or scores private.
+- Mention missing history once, only when it changes the answer. Keep five parts, figures and citations. Give one short gap line, with detail on request.
 - Follow the update feed. For an existing-Brain checkup, start with `brain doctor <manifest>`. If an update is indicated, return to the feed before downloads or changes.
 - With provisioned Cloudflare resource identities and successful `codex login
   status`, Codex can run read-only doctor/handoff with Claude Code unavailable. Report the advisory Claude gap and continue health/source proof. Fresh setup and `brain tools` still require signed-in Claude Code. Read-only checks grant no skill or MCP repair approval.

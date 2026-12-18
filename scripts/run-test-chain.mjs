@@ -11,6 +11,7 @@ const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
+  "node --test test/statusgrade2-1218.test.mjs",
   "node --test test/google-preflight.test.mjs",
   "node --test test/drive-reviewed-history.test.mjs",
   "node --test test/daily-drive-calendar.test.mjs",
