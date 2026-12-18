@@ -306,6 +306,10 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
 assert.deepEqual([...currentNotesOnly.matchAll(/^## (\d+\.\d+\.\d+)\b/gmu)].map(match => match[1]), [version],
   "whatsnew must show exactly one release heading for the installed version");
+assert.match(currentNotesOnly, /^- If a daily update fails to start, you can still see when Gmail is catching up\. Check the failed update separately\.$/mu);
+assert.match(currentNotesOnly, /^- Setup shows your Cloudflare sign-in code with the original capital and lowercase letters\. Enter it exactly as shown\.$/mu);
+assert.match(currentNotesOnly, /^- Setup checks the Workers plan for your selected Cloudflare account\. If the result is unclear, confirm the plan yourself\.$/mu);
+assert.match(currentNotesOnly, /^- When you approve using the bank feed for overlapping dates, each bank debit can replace only one old file entry\. Check repeated purchases against your statement\.$/mu);
 assert.match(currentNotesOnly, /^- While older imports continue, daily updates check for new Gmail messages and Drive changes first\. Check import progress to see what remains\.$/mu);
 assert.match(currentNotesOnly, /^- Daily imports you approved keep running when you change sources\. Paused imports stay paused\.$/mu);
 assert.match(currentNotesOnly, /^- You can search supported Gmail attachments\. Check the cited file and message for the original amount\.$/mu);
