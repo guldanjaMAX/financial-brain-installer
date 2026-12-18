@@ -111,6 +111,23 @@ for (const [kind, label, days, patch] of behind) test(label + " reports the actu
   assert.doesNotMatch(lines[0], /installer|stopped|history|Full Disk|up to date|Needs you|tonight/i);
 });
 
+test("a scheduled source stays delayed for at most seven days after its last success", () => {
+  const source = { kind: "gmail", state: "broken", reason_code: "INGEST_FAILED", expected_every_days: 1 };
+  for (const days of [6, 7, 8]) {
+    for (const age of [{ last_good_run_at: new Date(now - days * 86400000).toISOString() }, { days_since_ingest: days }]) {
+      const status = ownerSourceStatus({ ...source, ...age }, options);
+      if (days <= 7) {
+        assert.equal(status.delayed, true);
+        assert.match(status.sentence, /until the next scheduled update/);
+      } else {
+        assert.equal(status.tier, "needs_you");
+        assert.match(status.sentence, /Ask your installer to check the refresh/);
+        assert.equal(status.delayed, undefined);
+      }
+    }
+  }
+});
+
 test("a verified recent bank refresh is independent of a missing history sweep", () => {
   const [line] = ownerSourceRows([{ ...fresh, kind: "bank_activity", coverage: { history: { state: "unknown" } } }], { now });
   assert.match(line, /Bank activity is up to date/);

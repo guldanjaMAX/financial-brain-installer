@@ -229,7 +229,8 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   const late = ["stale", "broken"].includes(source.state) || source.status === "failed";
   const retryable = !code || ["NOT_RECORDED", "CHECK_OK", "INGEST_FAILED", DRIVE_CHECKPOINT_PENDING,
     "NETWORK_UNREACHABLE", "REMOTE_UNAVAILABLE", "UNKNOWN"].includes(code);
-  if (last && late && (scheduled || held) && retryable && !source.last_failure?.http_status && !source.cause &&
+  if (last && late && (checked !== null ? now - checked <= 7 * 86400000 : days <= 7) &&
+      (scheduled || held) && retryable && !source.last_failure?.http_status && !source.cause &&
       !(aside.fileCount && source.checked_at) && !source.gmail_review_count) {
     const records = { gmail: "mail", drive: "files", calendar: "events", imessage: "messages", upload: "files" }[source.kind] || "records";
     const checkpoint = source.kind === "drive" && code === DRIVE_CHECKPOINT_PENDING;
