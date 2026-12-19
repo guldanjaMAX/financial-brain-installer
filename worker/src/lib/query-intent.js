@@ -183,7 +183,8 @@ export function retrievalTimeWindow(query, { now = Date.now(), timeZone = "UTC" 
   } else if (/\b(?:this|last)\s+month\b/i.test(text)) {
     const last = /\blast\s+month\b/i.test(text);
     startDay = shiftCalendarMonths({ ...today, day: 1 }, last ? -1 : 0);
-    endDay = shiftCalendarMonths(startDay, 1);
+    const both = /\b(?:this\s+month\s+(?:vs\.?|versus|with|and|to)\s+last\s+month|last\s+month\s+(?:vs\.?|versus|with|and|to)\s+this\s+month)\b/i.test(text);
+    endDay = shiftCalendarMonths(startDay, both ? 2 : 1);
   } else {
     return null;
   }

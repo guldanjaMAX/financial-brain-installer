@@ -23,3 +23,15 @@ test('profit fallback distinguishes sales from earnings and keeps the sales sour
   const control = finalizeDocumentAnswer({question:'Which locations have sales?',docs});
   assert.doesNotMatch(control.answer,/expenses.*profit/i);
 });
+
+test('a month comparison includes both months across a year boundary', () => {
+  const range = q => retrievalTimeWindow(q, {now, timeZone:zone});
+  const start = Date.parse('2025-12-01T07:00:00Z');
+  const end = Date.parse('2026-02-01T07:00:00Z');
+  for (const q of ['Sales this month vs last month', 'Last month versus this month', 'Compare this month with last month']) {
+    assert.deepEqual(range(q), {start,end,timeZone:zone});
+  }
+  assert.equal(range('Last month').end, Date.parse('2026-01-01T07:00:00Z'));
+  assert.equal(range('This month').start, range('Last month').end);
+  assert.equal(range('This month vs last month in 2025'), null);
+});
