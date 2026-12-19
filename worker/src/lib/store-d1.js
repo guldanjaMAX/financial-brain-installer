@@ -626,7 +626,9 @@ const FTS_STOPWORDS = new Set([
 ]);
 
 const KEYWORD_INITIAL_CANDIDATES = 400;
-const KEYWORD_MAX_CANDIDATES = 25_600;
+// Bound the speculative page. If visibility removes too many hits, the
+// exact eligible query below still owns the result and the requested limit.
+const KEYWORD_MAX_CANDIDATES = 800;
 const KEYWORD_RECOVERY_CANDIDATES = 400;
 
 function keywordCandidateLimit(value) {

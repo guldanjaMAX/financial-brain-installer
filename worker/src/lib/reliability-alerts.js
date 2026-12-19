@@ -14,7 +14,7 @@ export async function ownerReliabilityAlerts(env, { now = Date.now() } = {}) {
   const alerts = [];
   let freshness;
   try {
-    freshness = await freshnessReport(env, { now });
+    freshness = await freshnessReport(env, { now, includeStorageCounts: false });
     if (freshness?.unavailable) throw new Error("freshness unavailable");
     const stale = (freshness?.sources || []).filter((source) => SOURCE_ATTENTION_STATES.has(source.state));
     if (stale.length) {

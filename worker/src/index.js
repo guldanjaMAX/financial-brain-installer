@@ -4964,7 +4964,11 @@ return {
         if (sealedHelp && (!ownerKeyAuthorized || !scopeIsUnrestricted(scope))) {
           return privateNoStore(jsonResponse({ error: "owner authorization required" }, 403));
         }
-        const report = await freshnessReport(env, { includeStorageCounts: params.get("status_only") !== "1" });
+        // Ordinary status reads must not walk every document and chunk.
+        // Reserve the exact text census for an explicit owner diagnostic.
+        const census = ownerKeyAuthorized && scopeIsUnrestricted(scope) &&
+          params.get("storage_counts") === "1" && params.get("status_only") !== "1";
+        const report = await freshnessReport(env, { includeStorageCounts: census });
         // Cadence is written by both manual and scheduled pulls. Only the
         // deployed source configuration proves this Worker can run that pull.
         if (Array.isArray(report.sources) && env.CUSTOM_API_CONFIG &&
