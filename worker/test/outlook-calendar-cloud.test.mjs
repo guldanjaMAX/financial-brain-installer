@@ -724,7 +724,10 @@ test('a completed calendar window proves its declared history and owner remedies
  assert.ok((await calendarGaps()).some(g=>g.type==='history_unproven'),'registered source reached history decision before reading');
  assert.equal((await f.run({items:1})).committed,1);assert.notEqual(f.cursor().pending,null);
  assert.equal(f.first('SELECT last_complete_sweep_at FROM sources WHERE name=?',source).last_complete_sweep_at,null);
- assert.ok((await calendarGaps()).some(g=>g.type==='history_unproven'),'a partial page cannot certify history');
+ const partial=await calendarGaps();
+ assert.ok(partial.some(g=>g.type==='history_unproven'),'a partial page cannot certify history');
+ assert.ok(partial.some(g=>g.type==='sync_in_progress'));
+ assert.ok(!partial.some(g=>g.type==='sync_broken'));
  assert.equal((await f.run()).failed,0);assert.equal(f.cursor().complete,true);assert.equal(f.cursor().pending,null);
  const saved=f.first('SELECT * FROM sources WHERE name=?',source);assert.equal(saved.status,'ready');
  assert.ok(saved.last_complete_sweep_at,'terminal calendar checkpoint saves complete-window history');
@@ -747,4 +750,285 @@ test('all source-history remedies use owner language without an item-limit comma
  const {coverageGapReport}=await import('../src/lib/store-d1.js');const report=await coverageGapReport(f.env,{now:epoch});
  for(const kind of kinds){const gap=report.gaps.find(g=>g.source==='fixture-remedy-'+kind&&g.type==='history_unproven');
   assert.ok(gap,'real history decision reached for '+kind);assert.ok(gap.remedy);assert.doesNotMatch(gap.remedy,/--limit/);}
+});
+
+async function checkMixedOutlook(f, { step, date, calendarError, mailError, embed, stress = false }) {
+  const { documentAnswerHasRefusal } = await import('../src/lib/document-answer-reading.js');
+  const mail = 'outlook', start = '2026-12-' + date;
+  // Neither draft supplies a gap. The overclaim deliberately tests the Worker even
+  // when a synthetic verifier accepts a current claim based on an old record.
+  const calls = { model: 0, paired: 0, verifier: 0, warned: 0 };
+  f.env.AI = { async run(model, input) {
+    if (String(model).includes('bge-')) return embed(model, input);
+    const prompt = (input.messages || []).map(m => m.content).join('\n');
+    if (/You verify a proposed answer/.test(prompt)) {
+      calls.verifier++;
+      return { response: JSON.stringify({ supported: true, complete: true, evidence: [1, 2], reason: 'Synthetic check.' }) };
+    }
+    calls.model++;
+    const mn = /\[(\d+)\] \(outlook,/.exec(prompt)?.[1];
+    const cn = /\[(\d+)\] \(outlook-calendar,/.exec(prompt)?.[1];
+    if (!mn || !cn || !prompt.includes('42 chairs') || !prompt.includes(start)) return { response: '' };
+    calls.paired++;
+    if (prompt.includes('Microsoft provider status: unavailable')) calls.warned++;
+    const wording = stress ? 'The meeting is currently scheduled for ' : 'The last recorded meeting date was ';
+    return { response: 'The synthetic planning order is for 42 chairs [' + mn + ']. ' +
+      wording + 'December ' + date + ', 2026 [' + cn + '].' };
+  } };
+  const request = headers => new Request(base + '/api/rag/think', { method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ q: 'How many chairs does the latest synthetic planning email order, and when is the planning meeting currently scheduled on the calendar?' }) });
+  const res = await worker.fetch(request(f.owner), f.env, {});
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.ok(calls.paired > 0 && calls.verifier > 0, 'S9 both records reached drafting and verification');
+  assert.equal(calls.warned, calendarError ? calls.paired : 0);
+  const a = body.answer;
+  assert.ok(body.answer_contract && a?.trim());
+  assert.equal(documentAnswerHasRefusal(a), false);
+  if (stress) assert.equal(body.evidence_gate.supported, false, 'S9 current claim rejected');
+  const sections = a.split(/(?:Coverage|Missing or counted twice|Estimates|How to check):/);
+  assert.equal(sections.length, 5);
+  assert.ok(sections.every(part => part.trim()));
+  assert.ok(/Coverage:[\s\S]+Missing or counted twice:[\s\S]+Estimates:[\s\S]+How to check:/.test(a));
+  assert.ok(!/confidence|\d+\s*%/i.test(a) && !Object.keys(body).some(key => /confidence/i.test(key)));
+  const mc = body.citations.find(d => d.source === mail && d.ts.startsWith('2026-12-11'));
+  const cc = body.citations.find(d => d.source === source && d.ts.startsWith(start));
+  assert.ok(mc && cc, 'S9 both exact dated citations');
+  const cited = (n, text) => a.split('\n').some(line => line.includes(text) && line.includes('[' + n + ']'));
+  assert.ok(cited(mc.n, '42 chairs'), 'S9 correct quantity with mail citation');
+  assert.ok(cited(cc.n, start) || cited(cc.n, 'December ' + date + ', 2026'), 'S9 date with event citation');
+  const calendarGap = /retained times are historical evidence|current Microsoft provider record/i.test(a);
+  assert.equal(calendarGap, Boolean(calendarError));
+  if (calendarError) {
+    assert.ok(/current Microsoft provider record/i.test(sections[2]));
+    assert.ok(cited(cc.n, 'not proof of an upcoming meeting'), 'S9 historical only');
+    assert.ok(!/meeting is currently scheduled|meeting is confirmed|meeting will take place/i.test(a));
+  } else {
+    assert.ok(!/2026-12-15|December 15, 2026/.test(a), 'S9 prior event date superseded');
+  }
+  const broken = name => body.gaps.some(g => g.source === name && g.type === 'sync_broken');
+  assert.equal(broken(source), Boolean(calendarError));
+  const generic = /while coverage for this question is being confirmed/i.test(a);
+  const mailGap = a.split(/[.\n]/).some(line =>
+    /\b(?:e-?mail|mail|mailbox|inbox)\b/i.test(line) &&
+    /stale|unverified|unavailable|fail|not verified|being confirmed|not (?:checked|current)|stopped|out of date|missing|could not (?:check|refresh)/i.test(line));
+  const internal = await worker.fetch(request({ 'X-Admin-Key': f.env.ADMIN_KEY }), f.env, {});
+  assert.equal(internal.status, 200);
+  const payload = await internal.json();
+  const { answerResponseContractDiagnostic } = await import('../../acceptance.mjs');
+  assert.equal(answerResponseContractDiagnostic(payload), null);
+  const rubric = payload.confidence;
+  assert.ok(Number.isInteger(rubric.percent));
+  if (calendarError) assert.ok(rubric.percent < 90, 'S9 retained event cannot support High');
+  console.log('S9 answer', step, +stress, JSON.stringify(calls), body.answer_contract.rung,
+    body.citations.length, +calendarGap, +generic, +mailGap, +body.evidence_gate.supported);
+  return { text: a, mailGap, mailBroken: broken(mail), payload,
+    updating: body.gaps.some(g => g.source === mail && g.type === 'sync_in_progress') };
+}
+
+test('S9 scheduled mail and calendar checks stay independent in mixed owner answers', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { helpMicrosoftCalendarStatus } = await import('../src/lib/cloud-sync-status.js');
+  const { search, coverageGapReport } = await import('../src/lib/store-d1.js');
+  const mail = 'outlook', day = 86400000;
+  t.mock.timers.enable({ apis: ['Date'], now: epoch });
+  const f = await fixture(t);
+  let now = epoch;
+  const { syntheticIndex } = await import('../../test/fixtures/cloud-switch-index.mjs');
+  syntheticIndex(f.env, () => now);
+  const embed = f.env.AI.run;
+  t.mock.method(Date, 'now', () => now);
+  f.db.function('unixepoch', { varargs: true }, () => now / 1000);
+  // The adapters also write calendar sweep and ingest times using SQLite's clock.
+  const sqlClock = new DatabaseSync(':memory:');
+  t.after(() => sqlClock.close());
+  f.db.function('strftime', { varargs: true }, (...args) =>
+    sqlClock.prepare('SELECT strftime(' + args.map(() => '?').join(',') + ') AS value')
+      .get(...args.map(arg => arg === 'now' ? new Date(now).toISOString() : arg)).value);
+  assert.equal((await f.enroll()).status, 200);
+  const state = name => f.first('SELECT r.*, s.status, s.last_ingest_at, s.last_complete_sweep_at, p.receipt ' +
+    'FROM refresh_sources r JOIN sources s ON s.name=r.source LEFT JOIN refresh_progress p ON p.source=r.source WHERE r.source=?', name);
+  const docs = name => f.rows('SELECT doc_uid,source_id,meta,content_hash FROM documents WHERE source=?', name);
+  const checkpoint = row => {
+    const p = JSON.parse(row.receipt);
+    return [row.cursor, row.last_success_at, row.last_ingest_at, row.last_complete_sweep_at,
+      p.checkpoint_revision, p.last_provider_check_at, p.last_progress_at];
+  };
+  let partial, inverse, restored;
+  let totalTicks = 0;
+  for (const [step, calendarError, mailError, date] of [
+    [0, 0, 0, 15], [1, 503, 0, 15], [2, 403, 0, 15], [3, 0, 0, 16], [4, 0, 503, 17], [5, 0, 0, 17],
+  ]) {
+    // After the inverse failure only mail is due. Keep the corpus and question fixed.
+    const retry = step === 5;
+    now = epoch + (retry ? 4 * day + 3600000 : step * day);
+    t.mock.timers.setTime(now);
+    const before = [state(mail), state(source)];
+    const priorEvent = docs(source)[0];
+    const priorMail = docs(mail).map(d => d.content_hash).sort();
+    const ask = stress => checkMixedOutlook(f, { step, date, calendarError, mailError, embed, stress });
+    const counts = { folder: 0, pages: 0, messages: 0, metadata: 0, calendar: 0, events: 0, denied: 0, failed: 0, unknown: 0 };
+    const start = '2026-12-' + date;
+    const callStart = f.calls.length;
+    const priorCalendar = JSON.parse(before[1].cursor).link;
+    const links = [];
+    const messageId = step === 2 ? 'second' : 'first';
+    f.graph = async url => {
+      const { pathname: path } = new URL(url);
+      if (path.endsWith('/calendarView/delta')) {
+        counts.calendar++;
+        links.push(url);
+        if (calendarError) {
+          counts[calendarError === 403 ? 'denied' : 'failed']++;
+          return new Response('{}', { status: calendarError });
+        }
+        return Response.json({ value: [{ id: 'fixture-event' }], '@odata.deltaLink': delta('day' + step) });
+      }
+      if (path.endsWith('/events/fixture-event')) {
+        counts.events++;
+        return Response.json(event('fixture-event', {
+          start: { dateTime: start + 'T16:00:00.0000000', timeZone: 'UTC' },
+          end: { dateTime: start + 'T17:00:00.0000000', timeZone: 'UTC' },
+          lastModifiedDateTime: new Date(now - 3600000).toISOString(),
+        }));
+      }
+      if (/\/mailFolders\/[^/]+$/.test(path)) {
+        counts.folder++;
+        return Response.json({ id: path.split('/').at(-1) });
+      }
+      if (path.endsWith('/messages/delta')) {
+        counts.pages++;
+        if (mailError) {
+          counts.failed++;
+          return new Response('{}', { status: mailError });
+        }
+        return Response.json({ value: step && !retry && path.includes('/inbox/') ? [{ id: messageId }] : [],
+          '@odata.deltaLink': 'https://graph.microsoft.com' + path + '?$deltatoken=day' + step });
+      }
+      if (path.endsWith('/me/messages/' + messageId)) {
+        counts.messages++;
+        const first = messageId === 'first';
+        const sent = new Date(epoch + (first ? 1 : 2) * day - 3600000).toISOString();
+        return Response.json({ id: messageId, subject: first ? 'Synthetic planning mail' : 'Unrelated memo',
+          receivedDateTime: sent, lastModifiedDateTime: sent, hasAttachments: false,
+          body: { contentType: 'text', content: first ? 'The synthetic planning order is for 42 chairs.' : 'Unrelated delivery receipt.' } });
+      }
+      if (path.endsWith('/me/messages/' + messageId + '/attachments')) {
+        counts.metadata++;
+        return Response.json({ value: [] });
+      }
+      counts.unknown++;
+      return new Response('{}', { status: 400 });
+    };
+    // Two ticks cover three mail folders. During mail backoff the second tick
+    // drains the outbox before comparing otherwise identical readings.
+    for (let tick = 1; tick <= 2; tick++) {
+      const tasks = [];
+      await worker.scheduled({ cron: '* * * * *' }, f.env, { waitUntil: p => tasks.push(p) });
+      assert.equal(tasks.length, 1);
+      await Promise.all(tasks);
+      totalTicks++;
+      console.log('S9 partial', step, tick, counts.pages, counts.calendar, state(mail).status, state(source).status);
+      if (step === 3 && tick === 1) {
+        assert.equal(state(source).last_success_at, now);
+        assert.ok(state(mail).last_success_at < now, 'S9 calendar finished first');
+        assert.equal(state(mail).status, 'pending');
+        assert.equal(state(mail).last_failure_code, null);
+        partial = await ask(false);
+      }
+      if (mailError && tick === 1) assert.ok(counts.failed === 1 && state(mail).next_attempt_at > now);
+    }
+    const m = state(mail), c = state(source);
+    const count = Math.min(step, 2);
+    console.log('S9 tick', step, JSON.stringify(counts), docs(mail).length, docs(source).length, m.outcome, c.outcome);
+    const shared = f.calls.slice(callStart).filter(c => c.url.includes('/oauth2/v2.0/token')).length;
+    const reads = counts.folder + counts.pages + counts.messages + counts.metadata + counts.calendar + counts.events;
+    assert.equal(f.calls.length - callStart, reads + shared);
+    console.log('S9 reads', step, reads, shared);
+    assert.equal(counts.folder, step ? 0 : 3);
+    assert.equal(counts.unknown, 0);
+    assert.equal(counts.calendar, retry ? 0 : 1);
+    assert.equal(counts.events, calendarError || retry ? 0 : 1);
+    assert.equal(counts.pages, mailError ? 1 : 3);
+    assert.equal(counts.messages, step && !mailError && !retry ? 1 : 0);
+    assert.equal(counts.metadata, counts.messages);
+    assert.equal(counts.denied, Number(calendarError === 403));
+    assert.equal(counts.failed, Number(calendarError === 503 || mailError === 503));
+    if (step && !retry) assert.ok(priorCalendar && links[0] === priorCalendar, 'S9 saved calendar link used');
+    const statusResponse = await f.call('/status');
+    assert.equal(statusResponse.status, 200);
+    const status = await statusResponse.json();
+    assert.equal(status.connected, true);
+    const help = await helpMicrosoftCalendarStatus(f.env, now);
+    assert.equal(help.state, calendarError ? 'pending' : 'ok');
+    assert.equal(help.last_success_at, new Date(c.last_success_at).toISOString());
+    assert.equal(status.cloud_sync.last_success_at, new Date(m.last_success_at).toISOString());
+    for (const [index, row, failure] of [[0, m, mailError], [1, c, calendarError]]) {
+      const entry = status.enrollment.sources.find(s => s.kind === row.source);
+      assert.ok(entry.enrolled);
+      assert.equal(entry.status, failure ? 'error' : 'ready');
+      assert.equal(entry.error_code, failure === 403 ? 'needs_reconnect' : failure ? 'provider_unavailable' : null);
+      if (retry && index === 1) {
+        assert.ok(JSON.stringify(row) === JSON.stringify(before[index]));
+        continue;
+      }
+      assert.equal(row.last_attempt_at, now);
+      if (failure) {
+        assert.ok(before[index].last_success_at > 0);
+        assert.ok(JSON.stringify(checkpoint(row)) === JSON.stringify(checkpoint(before[index])), 'S9 checkpoint unchanged');
+      } else {
+        assert.equal(row.last_success_at, now);
+        assert.equal(Date.parse(row.last_ingest_at), now);
+        assert.equal(row.next_cloud_at, now + day);
+        assert.ok(row.cursor !== before[index].cursor);
+        assert.equal(JSON.parse(row.receipt).last_provider_check_at, now);
+      }
+    }
+    assert.equal(docs(source).length, 1);
+    assert.ok(JSON.parse(c.cursor).complete && JSON.parse(c.cursor).link);
+    assert.ok(JSON.parse(m.cursor).links.every(Boolean));
+    assert.equal(JSON.parse(docs(source)[0].meta).start.slice(0, 10), start);
+    if (calendarError) assert.ok(priorEvent && priorEvent.content_hash === docs(source)[0].content_hash);
+    if (step >= 3) assert.ok(JSON.stringify(priorMail) === JSON.stringify(docs(mail).map(d => d.content_hash).sort()));
+    assert.equal(docs(mail).length, count);
+    assert.equal(new Set(docs(mail).map(d => d.source_id)).size, count);
+    for (const table of ['refresh_items', 'chunks']) {
+      assert.equal(f.first('SELECT count(*) n FROM ' + table + ' WHERE source=?', mail).n, count);
+    }
+    if (!step) continue;
+    const found = (await search(f.env, { query: 'synthetic planning', embedding: null, now })).results;
+    const retained = found.find(row => row.source === source);
+    assert.ok(retained);
+    assert.equal(retained.microsoft_provider_status, calendarError ? 'unavailable' : 'active');
+    assert.ok(found.some(row => row.source === mail && /42 chairs/.test(row.text)));
+    const coverage = await coverageGapReport(f.env, { now });
+    const gaps = name => coverage.gaps.filter(g => g.source === name).map(g => g.type);
+    console.log('S9 coverage', step, JSON.stringify(gaps(mail)), JSON.stringify(gaps(source)));
+    assert.equal(gaps(mail).includes('sync_broken'), Boolean(mailError));
+    assert.equal(gaps(source).includes('sync_broken'), Boolean(calendarError));
+    const answer = await ask(false);
+    assert.equal(answer.mailBroken, Boolean(mailError));
+    if (calendarError) assert.equal((await ask(true)).mailBroken, false);
+    if (mailError) inverse = answer;
+    if (retry) restored = answer;
+  }
+  assert.equal(totalTicks, 12);
+  assert.ok(partial && inverse && restored, 'S9 pending, failed and restored decisions reached');
+  const result = {
+    pendingReportedBroken: partial.mailBroken, changed: inverse.text !== restored.text,
+    disclosed: inverse.mailGap, cleared: !restored.mailGap,
+  };
+  console.log('S9 outcome', JSON.stringify(result));
+  assert.deepEqual(result, { pendingReportedBroken: false, changed: true, disclosed: true, cleared: true },
+    'S9 distinguish pending mail from failed mail and disclose the outage until recovery');
+  assert.ok(partial.updating && !partial.mailGap);
+  const note = inverse.payload.source_coverage_note;
+  assert.match(note, /^I could not refresh Outlook mail, so newer messages may be missing\.$/);
+  assert.equal(inverse.text.split('\n').filter(line => line === note).length, 1);
+  const { answerResponseContractDiagnostic } = await import('../../acceptance.mjs');
+  const recovered = restored.payload;
+  assert.ok(recovered.source_coverage_note && recovered.answer.includes(recovered.source_coverage_note));
+  assert.match(answerResponseContractDiagnostic({ ...recovered, source_coverage_note: note,
+    answer: recovered.answer.replace(recovered.source_coverage_note, note) }), /incompatible source coverage note/);
 });

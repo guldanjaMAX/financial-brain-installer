@@ -4209,6 +4209,11 @@ function operationalFreshness(s, now) {
   const started = timestampMs(s.indexing_started_at);
   const indexingMs = Number.isFinite(started) ? Math.max(0, now - started) : null;
 
+  if (status === 'pending' && s.kind === 'microsoft' &&
+      ((s.name === 'outlook' && s.stale_reason === 'OUTLOOK_REFRESH_PENDING') ||
+       (s.name === 'outlook-calendar' && s.stale_reason === 'OUTLOOK_CALENDAR_REFRESH_PENDING'))) {
+    return { state: 'indexing', reason: null, indexingMs };
+  }
   if (s.name === 'outlook' && s.kind === 'microsoft' && s.stale_reason === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' && ['ready','pending'].includes(status)) {
     return { state: status === 'ready' ? null : 'indexing', reason: OUTLOOK_ATTACHMENT_NOTE, indexingMs };
   }

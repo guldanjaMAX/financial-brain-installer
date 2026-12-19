@@ -783,7 +783,16 @@ export function documentConnectorCoverageLine(kind) {
     : "For now, I'm using the saved records I can check while coverage for this question is being confirmed.";
 }
 
+// Mail and calendar share a provider but refresh independently.
+export function mixedOutlookCoverageNote(gaps, used) {
+  return gaps.some(gap => gap.source === 'outlook' && gap.type === 'sync_broken' && isConnectorGap(gap)) &&
+    used.some(doc => doc.source === 'outlook') && used.some(doc => doc.source === 'outlook-calendar')
+    ? 'I could not refresh Outlook mail, so newer messages may be missing.' : null;
+}
+
 function connectorCoverageNote(gaps, used, question, requestedSource, coverage) {
+  const outlookNote = mixedOutlookCoverageNote(gaps, used);
+  if (outlookNote) return outlookNote;
   const currentOrComplete = /\b(?:all|any|complete|current|currently|latest|newest|recent|still|today|yet|this (?:week|month)|last (?:week|month)|upcoming)\b/i.test(question);
   const named = {
     gmail: /\b(?:gmail|e-?mails?(?! addresses?\b)|inbox|mailbox)\b/i,
