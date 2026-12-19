@@ -863,7 +863,7 @@ function questionRetrievalWindow(env, url, question) {
 function applyQuestionRetrievalWindow(rows, window) {
   if (!window) return { rows, dropped: 0 };
   const labeled = rows.map(row => {
-    const time = reliableDocumentTime(row);
+    const time = reliableDocumentTime(row, window.timeZone);
     return { ...row, question_time: time === null ? 'date unverified'
       : time >= window.start && time < window.end ? 'inside requested period'
       : `outside requested period by ${Math.max(1, Math.ceil((time < window.start ? window.start-time : time-window.end)/86400000))} days` };

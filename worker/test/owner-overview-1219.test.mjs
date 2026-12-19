@@ -35,3 +35,11 @@ test('a month comparison includes both months across a year boundary', () => {
   assert.equal(range('This month').start, range('Last month').end);
   assert.equal(range('This month vs last month in 2025'), null);
 });
+
+test('a store period at midnight UTC retains its calendar day for west-of-UTC comparisons', () => {
+  const row = {ts:'2026-01-01T00:00:00.000Z',date_source:'custom_api:period',date_reliable:true};
+  assert.equal(reliableDocumentTime(row, zone), Date.parse('2026-01-01T07:00:00Z'));
+  assert.equal(reliableDocumentTime({...row,date_reliable:false}, zone), null);
+  assert.equal(reliableDocumentTime({...row,date_source:'gmail:internalDate'}, zone), Date.parse(row.ts));
+  assert.equal(reliableDocumentTime(row), Date.parse(row.ts));
+});

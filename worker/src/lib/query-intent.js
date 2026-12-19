@@ -326,12 +326,20 @@ export function queryEntityAnchors(query, filters = {}, { owner = null } = {}) {
   return [...new Set(anchors)];
 }
 
-export function reliableDocumentTime(row) {
+export function reliableDocumentTime(row, periodZone) {
   const reliable = row?.date_reliable === true || row?.date_reliable === 1 || row?.date_reliable === "1";
   if (!reliable) return null;
   const raw = row?.document_date ?? row?.ts;
   const value = typeof raw === "number" ? raw : parseCanonicalEvidenceDate(raw);
   if (!Number.isFinite(value) || !Number.isFinite(new Date(value).getTime())) return null;
+  // Custom API period keys are calendar days stored at UTC midnight.
+  // Only window comparisons use local midnight. Preserve true event clocks.
+  if (typeof periodZone === "string" && row.date_source === "custom_api:period" && value % 86400000 === 0) {
+    const day = new Date(value);
+    const local = localMidnight({ year:day.getUTCFullYear(), month:day.getUTCMonth()+1, day:day.getUTCDate() },
+      retrievalTimeZone(periodZone));
+    return Number.isFinite(local) ? local : null;
+  }
   return value;
 }
 
