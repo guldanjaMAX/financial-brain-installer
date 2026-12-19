@@ -721,3 +721,23 @@ test('connected bank inventory uses bound items and successful updates without e
   assert.match(unbound.answer, /no confirmed bank connections/i);
   assert.doesNotMatch(unbound.answer, /1234|Example Bank/);
 });
+
+test('month-to-date cash movement uses posted cents and keeps income and missing history unverified', async t => {
+  t.mock.method(Date, 'now', () => Date.parse(stamp('19')));
+  const { f, row } = await setup(t, { provider: 'simplefin' });
+  row('credit', 2091, 'inflow');
+  row('debit', 905);
+  row('pending', 1203, 'outflow', 1);
+  const question = 'What was my cash flow this month?';
+  const result = await askOwner(f, question);
+  assert.match(result.answer.split('\n')[0], /\+\$11\.86.*\$20\.91.*\$9\.05.*\[1\].*\[2\]/);
+  assert.match(result.answer, /partial month/i);
+  assert.match(result.answer, /income.*unverified/i);
+  assert.equal(result.ledger.net_minor, 1186);
+  assert.equal(result.evidence_gate.complete, false);
+  assert.deepEqual(result.citations.map(c => c.amount_minor).sort(), [2091, 905]);
+  row('other', 1300);
+  const loss = await askOwner(f, question);
+  assert.match(loss.answer, /^.*-\$1\.14/);
+  assert.equal(loss.ledger.net_minor, -114);
+});

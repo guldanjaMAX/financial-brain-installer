@@ -1140,7 +1140,7 @@ const observedSpendingPeriod = (intent, scope) => scope && !scope.coverage.compl
   (intent.kind === 'category' || intent.kind === 'merchant' && intent.observedSpending);
 
 async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evidence, onRefundCandidates) {
-  if (intent.measure === "cash_flow") return { reason: "cash_flow_unsupported" };
+  if (intent.measure === "cash_flow" && !intent.postedMovement) return { reason: "cash_flow_unsupported" };
   if (intent.measure && !accounts.some(a => moveKind(a.account_kind))) return { reason: "unsupported_question" };
   if (intent.kind === "balance") {
     const observed = await readEffectiveBalances(env, inventory, { ...intent, mask: null, accountKind: null,
@@ -1254,6 +1254,8 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
           account_mask: citations[index].account_mask })) } };
   }
   if (!intent.observedCoverage && accounts.some(a => a.members.some(m => m.coverage_review_required))) return { reason: "coverage_review_required" };
+  if (intent.postedMovement && !intent.observedCoverage && !scope.coverage.complete)
+    return { reason: 'period_outside_coverage' };
   const requestedAccounts = scope.requested;
   const namedOutflowRequest = intent.kind === "merchant" && intent.direction === "outflow" && Boolean(intent.match);
   const omittedAccounts = scope.omitted;
@@ -1307,6 +1309,25 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
   if (windowRows.some(row => row.export_overlap_review)) return { reason: "bank_export_overlap_review_required" };
   if (windowRows.some(row => !readableRow(row))) return { reason: "unreadable_transactions" };
   const bySlug = new Map(inventory.map(a => [a.account_slug, a]));
+  // Cash moves on the bank posting date. Count the bank leg of a card
+  // payment once, never the card purchase or the credit on the card.
+  if (intent.postedMovement) {
+    const cash = accounts.filter(a => ['checking', 'savings'].includes(a.account_kind) && a.balance_role === 'asset');
+    const rows = windowRows.filter(row => cash.includes(bySlug.get(row.effective_account_slug)));
+    const citations = rows.map((row, i) => citation(row, bySlug.get(row.effective_account_slug), i, intent.presentation));
+    const credits = sumMinor(rows.filter(row => row.direction === 'inflow'));
+    const debits = sumMinor(rows.filter(row => row.direction === 'outflow'));
+    const net = credits - debits;
+    const lead = rows.length
+      ? `Posted bank movement: ${net > 0 ? '+' : ''}${money(net)} (${money(credits)} in, ${money(debits)} out) ${citations.map(c => '[' + c.n + ']').join(' ')}.`
+      : 'No posted checking or savings entries were found. The net amount is unknown.';
+    return { answer: lead + '\nPartial month, ' + intent.presentation.period(intent.from, intent.to) +
+        '. Only posted checking and savings entries count. Transfers are included. Income is unverified. Pending items and card purchases are excluded.',
+      citations, ledger: { kind: 'totals', measure: 'posted_bank_movement', from: intent.from, to: intent.to,
+        accounts: accountCoverage(cash), row_count: rows.length, complete: false,
+        credits_minor: rows.length ? credits : null, debits_minor: rows.length ? debits : null,
+        net_minor: rows.length ? net : null } };
+  }
   // Identity belongs to the authorized unfiltered window. A partition may
   // empty a known selection, but cannot authorize a different payee or category.
   const identityRows = windowRows;
@@ -3309,6 +3330,10 @@ async function withParsedLedgerAnswer(options, next, intent) {
     intent.partialFuturePeriod = true;
   }
   intent.presentation = moneyPresentation({ now, timeZone });
+  if (intent.measure === 'cash_flow' && intent.kind === 'totals' && ownerTime &&
+      intent.from === ownerTime.day.slice(0, 7) + '-01' && intent.to === ownerTime.day &&
+      /^(?:what (?:was|is) (?:my |our )?)?cash flow this month\??$/i.test(question))
+    intent.postedMovement = true;
   let accounts = [], gap;
   const unrestrictedOwnerPath = !access && Boolean(grantScope) && scopeIsUnrestricted(grantScope) &&
     scopePrincipalKind === "owner" && !entityScope?.applied && Object.keys(filters).length === 0;
@@ -3732,7 +3757,7 @@ async function withParsedLedgerAnswer(options, next, intent) {
         let observed;
         try { observed = await ledgerAnswer(env, { ...intent, observedCoverage: true }, accounts, inventory); }
         catch { observed = {}; }
-        const hasObservedRows = observed.ledger?.row_count > 0 ||
+        const hasObservedRows = observed.ledger?.measure === 'posted_bank_movement' || observed.ledger?.row_count > 0 ||
           observed.ledger?.kind === 'totals' && observed.ledger.accounts.some(account => account.transaction_count > 0) ||
           observed.ledger?.kind === 'largest' && observed.ledger.lead_rows?.length > 0 ||
           observed.ledger?.kind === 'recurring' && observed.ledger.recurring?.some(series => series.occurrence_count >= 3) ||
