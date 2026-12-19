@@ -3083,7 +3083,7 @@ async function withHeadLedgerAnswer(options, next) {
     }
     let accounts = [], observations = null;
     const intent = { ...original, onBalanceObservations: rows => { observations = rows; } };
-    const response = await withParsedLedgerAnswer({ ...evaluated, onAccountScope: rows => { accounts = rows; } },
+    const response = await withParsedLedgerAnswer({ ...evaluated, onAccountScope: rows => { accounts = rows; options.onAccountScope?.(rows); } },
       async gap => Response.json({ ledger: null, citations: [], gaps: gap ? [gap] : [],
         evidence_gate: { supported: false, complete: false } }), intent);
     return { part: await response.json(), accounts, observations, exclusions: balanceExclusionLines(intent) };

@@ -1863,6 +1863,7 @@ async function withParsedLedgerAnswer(options, next, intent) {
         accounts: accounts.map(account => ({ account_mask: /^\d{1,4}$/.test(account.mask || '') ? account.mask : null,
           covered_from: account.covered_from || null, covered_to: account.covered_to || null,
           complete: effectivePeriodCovered(account, intent.from, intent.to) })) };
+      options.onAccountScope?.(accounts);
       const identity = accountIdentityDecision(accounts, intent);
       if (identity) return Response.json(identityClarificationAnswer(identity));
       if (!accounts.length) {

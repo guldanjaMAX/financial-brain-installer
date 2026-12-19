@@ -471,3 +471,43 @@ test('a failed Plaid gap recheck uses one request and cannot clear or retry the 
   assert.equal(saved().anchor_json,opening);
   assert.equal(await bankBalanceCheckReason(f.env),'tie_out_gap');
 });
+
+test('owner coverage keeps cited spending separate from a scoped bank gap and later net match', async t => {
+  const {f,row,capture} = await setup(t);
+  let day = '02';
+  t.mock.method(Date,'now',() => Date.parse(stamp(day)));
+  row('opening',2500,'outflow',0,'01');
+  await capture('01');
+  row('known',500);
+  await capture('02',8500);
+  f.raw(`INSERT INTO fin_account_coverage(account_slug,coverage_status,covered_from,covered_to,computed_at,provenance,basis_state,recorded_at)
+    VALUES ('checking','complete','2026-12-01','2026-12-09',?,'owner_stated','confirmed',?)`,stamp(day),stamp(day));
+  async function ask(total) {
+    const headers = await f.ownerHeaders();
+    const start = f.seen.sql.length;
+    const response = await f.post('/api/rag/think',{q:'How much did I spend on account ending 1234 this month?'},headers);
+    assert.equal(response.status,200);
+    const body = await response.json();
+    assert.equal(body.ledger.total_minor,total);
+    assert.equal(body.citations.reduce((sum,r)=>sum+r.amount_minor,0),total);
+    assert.ok(body.answer.split('\n')[0].includes('$'+(total/100).toFixed(2)));
+    assert.ok(f.seen.sql.slice(start).some(sql=>sql.includes('bank_balance_checks')));
+    assert.doesNotMatch(body.answer,/\b(?:confidence|high|medium|low|refused)\b|\d+\s*%/i);
+    assert.ok(!('confidence' in body || 'confidence_text' in body));
+    return body;
+  }
+  const gap = await ask(3000);
+  assert.match(gap.answer,/Coverage:.*Account ending 1234: Off by USD 10\.00 as of 2026-12-02/);
+  assert.equal(gap.ledger.complete,false);
+  assert.equal(gap.evidence_gate.complete,false);
+  assert.match(gap.answer,/Missing or counted twice:.*unknown/i);
+  f.control.failOn = /bank_balance_checks/;
+  assert.match((await ask(3000)).answer,/comparison could not be read/);
+  f.control.failOn = null;
+  day = '09';
+  row('late',1000);
+  await capture(day,8500);
+  const recovered = await ask(4000);
+  assert.match(recovered.answer,/Matches the bank as of 2026-12-09.*Matching net balances do not prove every deposit or payment was recorded/);
+  assert.doesNotMatch(recovered.answer,/Off by/);
+});

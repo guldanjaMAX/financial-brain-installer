@@ -13,7 +13,16 @@ import { unknownMoneyConfidence } from './money-confidence.js';
 // Keep the compatibility reader's arithmetic. It does not return the money
 // tools' feed/freshness confidence assessment, so that missing assessment is
 // scored zero rather than inferring certainty from a successful ledger read.
-export function finalizeOwnerLedgerAnswer(body) {
+export function finalizeOwnerLedgerAnswer(body, comparison = null) {
+  const unverified = comparison?.unavailable || comparison?.checks.some(check => check.state !== 'match');
+  if (unverified) {
+    const detail = comparison.reason === 'tie_out_gap'
+      ? 'A bank balance difference remains unresolved. The effect on this total is unknown.'
+      : 'The bank balance comparison is unverified. The dollar impact is unknown.';
+    body = {...body, ledger:{...body.ledger, complete:false},
+      evidence_gate:{...body.evidence_gate, complete:false, partial:true, reason:detail},
+      gaps:[...(body.gaps || []), {type:'bank_balance_unverified', detail, missing:detail}]};
+  }
   const unassessed = unknownMoneyConfidence(
     'The recorded ledger reading has no connection, freshness and ambiguity confidence assessment.',
     'The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements.');
@@ -30,11 +39,17 @@ export function finalizeOwnerLedgerAnswer(body) {
   const dates = scope.from || scope.to ? `Dates: ${scope.from || 'from date unverified'} through ${scope.to || 'through date unverified'}.`
     : snapshots.length ? `Recorded snapshot dates: ${snapshots.join('; ')}.` : 'From/through dates unverified.';
   const dataLabel = body.data_label ? ` The Plaid figures are ${body.data_label}.` : '';
-  const coverage = `Accounts: ${masks.length ? masks.map(m => `ending ${m}`).join(', ') : 'account scope unverified'}. ${dates}${dataLabel}`;
+  const coverage = [`Accounts: ${masks.length ? masks.map(m => `ending ${m}`).join(', ') : 'account scope unverified'}. ${dates}${dataLabel}`,
+    comparison?.coverage_text].filter(Boolean).join(' ');
   const refusal = refusalGap?.detail?.trim()
     || 'This bank reading contains no quantified amount for the requested scope; the account or period evidence is incomplete.';
   const moreGaps = refusalGap && body.gaps.length > 1 ? '\nAdditional evidence gaps were found.' : '';
-  const answer = hasAnswer ? body.answer : refusal + moreGaps;
+  let answer = hasAnswer ? body.answer : refusal + moreGaps;
+  if (comparison?.coverage_text && ledger.kind === 'expense_summary') {
+    // Lead with the already qualified subtotal and keep the account exclusions.
+    answer = answer.replace(/^(Partial view using [^\n]+)\n((?:Spending|Money out) I could check: [^\n]+)/, '$2\n$1');
+    if (unverified) answer = answer.replace(/^You spent /, 'Recorded spending: ');
+  }
   const paymentParts = ledger.parts || ledger.months || [ledger];
   const payments = paymentParts.flatMap(part => {
     const primary = [...(part.possible_payments || []), ...(part.possible_transfers || [])];

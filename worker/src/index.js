@@ -1379,7 +1379,14 @@ async function handleThinkRoute(
     return answerRequestedBankActivityRow(env, requestedRow, new URL(request.url).origin, includeProbe);
   }
   let documentResponse = null;
+  // Keep exact source identities request-local. Display masks can collide,
+  // and a covered subtotal can omit a requested account.
+  const bankSlugs = new Set();
   const response = await withLedgerAnswer({ env, question: q, access, grantScope, scopePrincipalKind,
+    onAccountScope(accounts) {
+      for (const account of accounts) for (const member of account.members)
+        if (member.feed_mode === 'live') bankSlugs.add(member.account_slug);
+    },
     filters: filtersFrom(url), entityScope, ledgerEligible: !taxQuestion.applicable }, async (ledgerGap) => {
       documentResponse = await handleDocumentThink(
         env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion,
@@ -1392,7 +1399,9 @@ async function handleThinkRoute(
   if (response !== documentResponse && response.ok) {
     const body = await response.json();
     if (body.mode === 'think' && !body.answer_contract) {
-      return finalizedThink(finalizeOwnerLedgerAnswer(body));
+      const comparison = body.ledger && bankSlugs.size
+        ? await readBankBalanceChecks(env, { accountSlugs: [...bankSlugs], owner:true }) : null;
+      return finalizedThink(finalizeOwnerLedgerAnswer(body, comparison));
     }
     const parsed = new Response(JSON.stringify(body), {status:response.status,headers:response.headers});
     thinkResponseBodies.set(parsed, body);

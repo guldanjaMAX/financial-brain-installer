@@ -161,7 +161,7 @@ function accountLabel(row) {
   if (/^\d{4}$/.test(row.mask || '')) return `Account ending ${row.mask}${row.shared_mask ? ` (${row.label || row.account_slug})` : ''}`;
   return `${row.label || row.provider_label || 'Bank account'} (${row.institution || row.bank_label || 'bank not recorded'}; last four not recorded)`;
 }
-function describe(row) {
+function describe(row, owner) {
   const date = instant(row.as_of) ? row.as_of.slice(0,10) : 'an unavailable date';
   const money = n => `${row.currency} ${moneyMinorText(Math.abs(n),row.currency)}`;
   const label = accountLabel(row);
@@ -176,12 +176,17 @@ function describe(row) {
   if (row.state === 'pending_gap') text += ' The gap equals the net pending holds; that may explain it, but does not prove a match.';
   text += row.provider === 'simplefin' ? ' Pending is not collected by this feed; its amount is unknown.'
     : ` Pending holds are excluded from the computed balance${exact(row.pending_net_minor) ? ` (${row.pending_count} holds, net ${row.currency} ${moneyMinorText(row.pending_net_minor,row.currency)})` : '; their amount is unknown'}.`;
-  if (row.anchor_json) text += ` Net change checked since ${JSON.parse(row.anchor_json).asOf}; matching net balances do not prove complete income or spending history.`;
+  if (row.anchor_json) {
+    const opening = JSON.parse(row.anchor_json).asOf;
+    text += owner
+      ? ` Net change checked since ${opening.slice(0,10)}. Matching net balances do not prove every deposit or payment was recorded.`
+      : ` Net change checked since ${opening}; matching net balances do not prove complete income or spending history.`;
+  }
   return `${label}: ${text}`;
 }
 
 /** Read-only, scoped negative evidence. A failed diagnostic never blocks money. */
-export async function readBankBalanceChecks(env, { read = dbReader(env), now = Date.now(), accountSlugs = null, filters = null, includeConnectionRefs = false } = {}) {
+export async function readBankBalanceChecks(env, { read = dbReader(env), now = Date.now(), accountSlugs = null, filters = null, includeConnectionRefs = false, owner = false } = {}) {
   try {
     const rows = await read(inventorySql(moneyPlaidEnvironment(env)), [tenant(env)]);
     if (rows.length > MAX_ACCOUNTS) throw Error('Bank balance account bound exceeded');
@@ -213,7 +218,7 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
       }
       a.shared_mask = (masks.get(a.mask)?.size || 0)>1;
       checks.push({ label:accountLabel(a),tenant_id:a.tenant_id,...(includeConnectionRefs ? {item_ref:a.item_ref} : {}),account_slug:a.account_slug || null,state,
-        unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state}) });
+        unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state},owner) });
     }
     return { checks, checkup_lines:checkupLines, reason:checks.some(c => gapState(c.state) || c.unresolved_gap) ? 'tie_out_gap' : null,
       coverage_text:checks.map(c => c.text).join('\n') };
