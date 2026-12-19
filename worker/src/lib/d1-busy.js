@@ -4,9 +4,9 @@ import { jsonResponse, privateNoStore } from './core.js';
 // is not evidence of D1 contention. Never publish the exception's text or SQL.
 export function isD1Busy(error) {
   for (let depth = 0; error && depth < 4; depth++, error = error.cause) {
-    if (error.code === 7429 || error.code === '7429' || error.code === 'SQLITE_BUSY') return true;
+    if ([7429, '7429', 'SQLITE_BUSY', 'D1_BUSY'].includes(error.code)) return true;
     const message = typeof error.message === 'string' ? error.message.slice(0, 1024) : '';
-    if (/\bSQLITE_BUSY\b/i.test(message) ||
+    if (/\b(?:SQLITE_BUSY|D1_BUSY|7429)\b/i.test(message) ||
         (/\bD1(?:_ERROR|_EXEC_ERROR| DB)?\b/i.test(message) && /\b(?:overloaded|busy|database is locked)\b/i.test(message))) return true;
   }
   return false;

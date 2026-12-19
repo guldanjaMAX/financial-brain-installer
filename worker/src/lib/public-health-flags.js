@@ -80,10 +80,10 @@ function publicBankReason(row, keyConfigured, now) {
   return 'overdue';
 }
 
-async function readBankFlag(db, tenant, keyConfigured, now) {
+function bankStatement(db, tenant) {
   // The live-item index scopes the scan. Each joined status row is keyed by
   // tenant and item. Keep account, institution and credential columns out.
-  const { results } = await db.prepare(`
+  return db.prepare(`
     SELECT i.status,i.connected_at,h.last_attempt_at,h.last_successful_sync_at,
       CASE WHEN r.last_error_code='BANK_ACCESS_REFERENCE_UNREADABLE'
         THEN r.last_error_code ELSE h.last_error_code END AS last_error_code,
@@ -94,7 +94,9 @@ async function readBankFlag(db, tenant, keyConfigured, now) {
     LEFT JOIN plaid_reconciliation r ON r.tenant_id=i.tenant_id AND r.item_ref=i.item_ref
     LEFT JOIN simplefin_connections c ON c.tenant_id=i.tenant_id AND c.item_ref=i.item_ref
     WHERE i.tenant_id=? AND i.removed_at IS NULL LIMIT ?
-  `).bind(tenant, MAX_BANK_LINKS + 1).all();
+  `).bind(tenant, MAX_BANK_LINKS + 1);
+}
+function bankFlag({ results }, keyConfigured, now) {
   if (results.length === 0) return {bank:'none',bank_reason:'none',bank_links_needing_attention:0};
   const reasons=results.filter(row=>!keyConfigured || !healthyBankLink(row,now)).map(row=>publicBankReason(row,keyConfigured,now));
   const overflow=results.length>MAX_BANK_LINKS;
@@ -104,14 +106,16 @@ async function readBankFlag(db, tenant, keyConfigured, now) {
     bank_links_needing_attention:overflow?null:reasons.length};
 }
 
-async function readAnswerFlag(db, configuration, now, causesEnabled) {
+function answerStatement(db) {
   // Walk the existing integer primary key backwards. The check label has no
   // index, so limit the tail before filtering, including when no check exists.
-  const row = await db.prepare(`
+  return db.prepare(`
     SELECT ts,model,status FROM (
       SELECT id,ts,label,model,status FROM llm_call_log ORDER BY id DESC LIMIT ?
     ) WHERE label=? ORDER BY id DESC LIMIT 1
-  `).bind(ANSWER_LOG_WINDOW, ANSWER_CHECK_LABEL).first();
+  `).bind(ANSWER_LOG_WINDOW, ANSWER_CHECK_LABEL);
+}
+function answerFlag(row, configuration, now, causesEnabled) {
   const age=row?.model === configuration && Number.isFinite(evidenceTime(row?.ts)) ? healthAge(row.ts,now) : null;
   let answers=row?.model !== configuration ? 'unknown' : row?.status === 'ok' ? 'ok'
     : ['blocked','error','timeout'].includes(row?.status) ? 'needs_attention' : 'unknown';
@@ -138,10 +142,25 @@ export async function publicHealthFlags(env, activeD1, now = Date.now()) {
     return cached.flags;
   }
 
-  const [bank, answers] = await Promise.all([
-    readBankFlag(db, tenant, keyConfigured, now).catch(() => ({bank:'unknown',bank_reason:'unknown',bank_links_needing_attention:null})),
-    readAnswerFlag(db, configuration, now, causesEnabled).catch(() => ({answers:'unknown',answers_reason:'unknown',answers_check_age_h:null,answers_check_kind:'model_access'})),
-  ]);
+  let bank = {bank:'unknown',bank_reason:'unknown',bank_links_needing_attention:null};
+  let answers = {answers:'unknown',answers_reason:'unknown',answers_check_age_h:null,answers_check_kind:'model_access'};
+  let singles = typeof db.batch !== 'function';
+  if (!singles) {
+    try {
+      const [items, logs] = await db.batch([bankStatement(db, tenant), answerStatement(db)]);
+      bank = bankFlag(items, keyConfigured, now);
+      answers = answerFlag(logs.results[0], configuration, now, causesEnabled);
+    } catch (error) {
+      // During a rolling migration a missing table should not hide the
+      // independent flag. Never fan out on overload.
+      if (!/no such (table|column)/i.test(error?.message || '')) return unknownFlags;
+      singles = true;
+    }
+  }
+  if (singles) {
+    try { bank = bankFlag(await bankStatement(db, tenant).all(), keyConfigured, now); } catch {}
+    try { answers = answerFlag(await answerStatement(db).first(), configuration, now, causesEnabled); } catch {}
+  }
   const flags = causesEnabled ? {...bank,...answers} : {bank:bank.bank,answers:answers.answers};
   // Cache settled flag values. D1 promises belong to the request that starts them.
   cache.set(db, { tenant, keyConfigured, configuration, causesEnabled, created:now, expires: now + CACHE_MS, flags });

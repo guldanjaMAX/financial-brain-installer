@@ -9,6 +9,7 @@ import { validateFolderPhoto, retainFolderPhoto } from "./lib/folder-photo-origi
 import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
 import { isD1Busy, d1BusyResponse } from "./lib/d1-busy.js";
+import { admitD1, resilientEnv } from "./lib/d1-turns.js";
 import { sourceStatusSummary } from "./lib/owner-source-status.js";
 import { answerServiceOwnerStatus } from "./lib/connector-answer.js";
 import { CONNECTOR_READ_SCOPE } from "./lib/connector-read-boundary.js";
@@ -4034,6 +4035,9 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
 return {
   async fetch(request, env, ctx, timingOptions = {}) {
     env = auditRequestEnv(env, ctx);
+    if (env.STORAGE === 'd1' && env.VECTOR_DRAIN_MODE !== 'paused-for-upgrade') {
+      env = resilientEnv(env);
+    }
     const timingPath = new URL(request.url).pathname;
     const timingRoute = timingPath === "/api/rag/think" ? "think"
       : timingPath === "/api/rag/unified" ? "unified" : timingPath === "/mcp" ? "mcp" : null;
@@ -4051,6 +4055,9 @@ return {
       return new Response(null, { status: 302, headers: { Location: "/app", "Cache-Control": "private, no-store", Vary: "Accept" } });
     }
 
+    if (env.D1_TURNS === 'on' && (request.headers.get('X-Brain-Finish') === '1' ||
+        url.searchParams.get('update_selfcheck') === '1') && validateAdminKey(request, env) &&
+        !await admitD1(env, 'finish')) return d1BusyResponse();
     if (path === "/health") {
       // ok reports whether this brain can do its job, not whether the Worker
       // is running. A paused install returns 503 on eight write paths
@@ -4405,6 +4412,7 @@ return {
         });
       }
       if (transport.response) return transport.response;
+      await admitD1(env, 'interactive');
       const internalJson = (targetPath, body) =>
         new Request(url.origin + targetPath, {
           method: "POST",
@@ -4523,11 +4531,13 @@ return {
       }
       if (!owner) return privateNoStore(jsonResponse({ error: "unauthorized" }, 401));
       const options = { waitUntil: ctx?.waitUntil?.bind(ctx) };
+      await admitD1(env, 'interactive');
       return path === "/api/admin/brain/money-overview" ? handleMoneyOverview(env, request, options) : handleMoneyQuery(env, request, options);
     }
 
     if (path === LAPTOP_REFRESH_ROUTE) {
       if (!validateAdminKey(request, env)) return privateNoStore(jsonResponse({ code: "unauthorized" }, 401));
+      if (!await admitD1(env, 'background')) return d1BusyResponse();
       return handleLaptopRefresh(env, request, sourceRefreshAdapters);
     }
 
@@ -4630,6 +4640,12 @@ return {
     }
 
     try {
+      if (readRoute) await admitD1(env, 'interactive');
+      if (request.method === 'POST' && [SOURCE_INGEST_ROUTE, '/api/admin/brain/ingest',
+          '/api/admin/brain/ingest/batch', '/api/agent/brain/ingest/batch',
+          '/api/admin/brain/drain'].includes(path) && !await admitD1(env, 'background')) {
+        return d1BusyResponse();
+      }
       if (path === SOURCE_INGEST_ROUTE && request.method !== 'POST') return privateNoStore(jsonResponse({ error: 'Use POST.' }, 405));
       if (corpusWritesPaused(env, path, request.method)) {
         return jsonResponse({
@@ -5332,6 +5348,8 @@ return {
     // maintenance passes would still write, so the whole cycle stands down.
     // Expired auth state is inert and can wait for the first active cron.
     if (env.VECTOR_DRAIN_MODE === "paused-for-upgrade") return;
+    env = resilientEnv(env);
+    if (!await admitD1(env, 'background')) return;
     // Promise.all, not three arguments: waitUntil takes ONE promise and would
     // silently drop the rest, leaving both maintenance passes floating.
     ctx.waitUntil(Promise.all([
@@ -5352,7 +5370,7 @@ return {
             // slice in this same scheduled invocation. Keep the drain to one
             // batch so the two writers stay comfortably below the shared D1
             // invocation budget even when the source is due.
-            maxBatches: env.CUSTOM_API_CONFIG ? 1 : 10,
+            maxBatches: env.CUSTOM_API_CONFIG || env.D1_TURNS === 'on' ? 1 : 10,
           }),
           cleanupPublicAuthState(env),
           cleanupQuickBooksOAuthIntents(env),

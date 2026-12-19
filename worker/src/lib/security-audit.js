@@ -1,6 +1,8 @@
 // Offline-reviewed pilot. MAIN provisions the independent signing key and
 // separate owner-account spool before enabling AUDIT_ENABLED=1. Neither the
 // admin key nor the session signing key is an audit-key fallback.
+import { withBindings } from './worker-env.js';
+
 const VERSION = 1;
 const ZERO = '0'.repeat(64);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -22,10 +24,10 @@ export class SecurityAuditError extends Error {
 }
 const fail = code => { throw new SecurityAuditError(code); };
 export const auditEnabled = env => env?.AUDIT_ENABLED === '1';
-export const auditRequestEnv = (env, ctx) => auditEnabled(env) ? {
-  ...env, AUDIT_REQUEST_ID: crypto.randomUUID(),
+export const auditRequestEnv = (env, ctx) => auditEnabled(env) ? withBindings(env, {
+  AUDIT_REQUEST_ID: crypto.randomUUID(),
   AUDIT_WAIT_UNTIL: ctx?.waitUntil ? work => ctx.waitUntil(work) : undefined,
-} : env;
+}) : env;
 
 async function signingKey(env) {
   const key = env.AUDIT_SIGNING_KEY;

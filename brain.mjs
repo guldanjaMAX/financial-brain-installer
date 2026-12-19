@@ -25779,7 +25779,8 @@ export async function readOwnerCheckupEvidence(manifestPath, base, options = {})
     });
   }
   const read = (path, what, retry) => retryUpdateRead(async timeoutMs => {
-    const response = await (options.request ?? http)(`${url}${path}`, { headers: { "X-Admin-Key": key } },
+    const response = await (options.request ?? http)(`${url}${path}`, {
+      headers: { "X-Admin-Key": key, ...(options.updateRetry ? { "X-Brain-Finish": "1" } : {}) } },
       { timeoutMs, what });
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
