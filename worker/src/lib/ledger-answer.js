@@ -684,7 +684,9 @@ function expenseSummary({ intent, accounts, requestedAccounts, omittedAccounts, 
     matched_transfer_count: ownTransfers.size,
     candidate_transfer_count: pairing.pairs.length,
   };
-  const partial = complete ? "" : " (some accounts missing dates)";
+  const observed = !coverageComplete && omittedAccounts.some(omitted =>
+    accounts.some(account => account.account_slug === omitted.account_slug));
+  const partial = complete ? "" : observed ? " (history unverified)" : " (some accounts missing dates)";
   // A went-out question asks for money out; its lead never says "spent".
   if (moneyOut) ledger.outflow_measure = "money_out";
   let answer = classificationUncertain
@@ -697,7 +699,7 @@ function expenseSummary({ intent, accounts, requestedAccounts, omittedAccounts, 
   if (classificationUncertain) answer += `\nHere is the money out I could check, with spending still unconfirmed. The account types for ${accountEndings([...bySlug.values()].filter(account =>
     account.account_kind === "other" || account.balance_role !==
       (["card", "loan", "line_of_credit"].includes(account.account_kind) ? "liability" : "asset")))} have not been confirmed, so some payments may be between your own accounts.\n${balanceSuggestion}`;
-  if (!coverageComplete) answer += `\nHere is a partial view using ${accounts.length} of ${requestedAccounts.length} accounts for ${intent.presentation.period(intent.from, intent.to)}; ${accountEndings(omittedAccounts)} ${omittedAccounts.length === 1 ? "is" : "are"} missing some dates.\n${balanceSuggestion}`;
+  if (!coverageComplete && !observed) answer += `\nHere is a partial view using ${accounts.length} of ${requestedAccounts.length} accounts for ${intent.presentation.period(intent.from, intent.to)}; ${accountEndings(omittedAccounts)} ${omittedAccounts.length === 1 ? "is" : "are"} missing some dates.\n${balanceSuggestion}`;
   if (displayedGroups.length) {
     answer += "\nMerchant groups:";
     for (const group of displayedGroups) {
@@ -724,6 +726,8 @@ function expenseSummary({ intent, accounts, requestedAccounts, omittedAccounts, 
   answer += `\nEvidence: ${citations.length} of ${ordinary.length} expense rows cited${omittedRowCount ? `, and ${omittedRowCount} more rows` : ""}.`;
   answer += coverageComplete
     ? `\nBank history: all ${accounts.length} accounts include ${intent.presentation.period(intent.from, intent.to)}.`
+    : observed
+    ? `\nBank history: saved payments are included. Full history is unverified for ${omittedAccounts.map(masked).join(", ")}.`
     : `\nBank history: ${accounts.length} of ${requestedAccounts.length} accounts include ${intent.presentation.period(intent.from, intent.to)}; excluded ${omittedAccounts.map(masked).join(", ")}.`;
   return { answer, citations, ledger };
 }

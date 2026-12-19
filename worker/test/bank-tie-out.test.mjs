@@ -529,6 +529,21 @@ test('a positive difference is directional only while the saved comparison still
   assert.doesNotMatch((await read()).coverage_text, /\$105\.00|\$95\.00/);
 });
 
+test('observed spending does not call its own source account excluded', async t => {
+  const {f,row,capture} = await setup(t,{provider:'simplefin'});
+  t.mock.method(Date,'now',() => Date.parse(stamp('02')));
+  await capture('01');
+  row('known',500);
+  await capture('02',9500);
+  f.raw("INSERT INTO fin_account_coverage(account_slug,coverage_status,covered_from,covered_to,computed_at,provenance,basis_state,recorded_at) VALUES ('checking','complete','2026-12-01','2026-12-02',?,'owner_stated','confirmed',?)",stamp('02'),stamp('02'));
+  const ask = async q => (await f.post('/api/rag/think',{q},await f.ownerHeaders())).json();
+  const body = await ask('How much did I spend this month?');
+  assert.equal(body.ledger.total_minor,500);
+  assert.equal(body.ledger.complete,false);
+  assert.match(body.answer,/Bank history:.*1234.*incomplete|Bank history:.*unverified.*1234/);
+  assert.doesNotMatch(body.answer,/excluded your account ending 1234/);
+});
+
 test('omitting the scan window uses the bounded snapshot plan at mismatch and recovery', async t => {
   const {f,row,capture} = await setup(t);
   row('opening',2500,'outflow',0,'01');
