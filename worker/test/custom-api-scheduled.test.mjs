@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
+import { createProductFixture } from "./product-contract-fixture.mjs";
 import { runCustomApiWorker } from "../src/lib/custom-api.js";
 import { freshnessReport } from "../src/lib/store-d1.js";
 
@@ -26,7 +28,7 @@ function databaseBinding(database) {
   };
 }
 
-function scheduledEnv() {
+function scheduledDatabase() {
   const database = new DatabaseSync(":memory:");
   database.exec(`
     CREATE TABLE sources (
@@ -53,11 +55,15 @@ function scheduledEnv() {
     );
   `);
   database.exec(readFileSync(new URL("../../migrations/d1/0048_custom_api_source.sql", import.meta.url), "utf8"));
+  return database;
+}
+
+function scheduledEnv(database = scheduledDatabase(), DB = databaseBinding(database)) {
   return {
     database,
     env: {
       STORAGE: "d1",
-      DB: databaseBinding(database),
+      DB,
       CUSTOM_API_TOKEN_STORE_DASHBOARD: TOKEN,
       CUSTOM_API_CONFIG: JSON.stringify({
         enabled: true,
@@ -171,14 +177,61 @@ test("a scheduled authorization failure keeps its closed detail in freshness", a
   assert.match(freshness.sources[0].reason, /store dashboard refused the key/i);
 });
 
-test("a configured custom API tick reserves the D1 budget by shrinking the vector drain", () => {
-  const source = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
-  assert.match(
-    source,
-    /maxBatches:\s*env\.CUSTOM_API_CONFIG\s*\?\s*1\s*:\s*10/,
-    "the scheduled decision point limits vector drain work on custom API ticks",
-  );
-});
+// Observe the requested limit before the drain applies its own queue and query budgets.
+async function scheduledWorker() {
+  const entry = new URL("../src/index.js?scheduled-budget", import.meta.url).href;
+  const store = new URL("../src/lib/store-d1.js", import.meta.url).href;
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const resolved = nextResolve(specifier, context);
+      if (context.parentURL !== entry || resolved.url !== store) return resolved;
+      const stub = `
+        export * from ${JSON.stringify(store)};
+        export async function drainOutbox(env, { maxBatches }) {
+          env.drainCalls.push(maxBatches);
+          return { drained: 0 };
+        }
+      `;
+      return { url: "data:text/javascript," + encodeURIComponent(stub), shortCircuit: true };
+    },
+  });
+  try {
+    return (await import(entry)).default;
+  } finally {
+    hook.deregister();
+  }
+}
+
+const worker = await scheduledWorker();
+for (const [configured, turns, expected] of [
+  [false, "off", 10],
+  [false, "on", 1],
+  [true, "off", 1],
+  [true, "on", 1],
+]) {
+  const settings = `custom API ${configured ? "set" : "unset"}, D1 turns ${turns}`;
+  test(`scheduled vector drain (${settings}) requests maxBatches=${expected}`, async (t) => {
+    const { sqlite, DB, close } = await createProductFixture();
+    t.after(close);
+    const { env } = scheduledEnv(sqlite, DB);
+    env.D1_TURNS = turns;
+    env.drainCalls = [];
+    if (!configured) delete env.CUSTOM_API_CONFIG;
+
+    // Admit the background turn and keep any configured pull within its daily cadence.
+    const at = "2026-09-24T00:00:00Z";
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(at) });
+    sqlite.exec("CREATE TABLE d1_turn (id INTEGER PRIMARY KEY, minute INTEGER, role TEXT, quiet_until INTEGER)");
+    sqlite.exec("INSERT INTO d1_turn VALUES (1, -1, NULL, 0)");
+    sqlite.prepare("INSERT INTO custom_api_schedule_state (source,last_success_at) VALUES ('store-dashboard',?)").run(at);
+
+    const pending = [];
+    await worker.scheduled({}, env, { waitUntil: (job) => pending.push(job) });
+    await Promise.all(pending);
+    assert.deepEqual(env.drainCalls, [expected]);
+  });
+}
+
 test("source freshness shows setup failures even before the custom source can be registered", async (t) => {
   const { database, env } = scheduledEnv();
   t.after(() => database.close());
