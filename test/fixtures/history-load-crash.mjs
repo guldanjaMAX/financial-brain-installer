@@ -52,7 +52,7 @@ const read=async({operation,id})=>{
  return operation==='profile'?{mailbox:'fixture@example.invalid',historyId:'100'}:
  operation==='inventory'?{ids:['m1','m2','m3'],nextPageToken:null}:
  operation==='history'?{ids:[],deletedIds:[],historyId:'200',expired:false,continuation:null}:
- {envelope:{source_type:'gmail',source_id:id,title:'Synthetic evidence',content:'Synthetic service cost is USD 42 for December 2026.',
+ {envelope:{source_type:'gmail',source_id:id,title:'Synthetic evidence',content:`Synthetic service ${id} cost is USD 42 for December 2026.`,
    text_reliable:true,metadata:{labels:['INBOX']},occurred_at:new Date(time).toISOString(),date_source:'gmail_internal',date_reliable:true}};};
 await runHistoryLoadSlice({client,read,now:Date.now});
 // Inject the derived-index receipt only in this offline harness. The product

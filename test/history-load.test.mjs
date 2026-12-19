@@ -27,7 +27,8 @@ async function fixture(t) {
   return {...f,client,requests,cloudMailbox:value=>cloudMailbox=value,cloudCalls:()=>cloudCalls,historyCalls:()=>historyCalls,cloudHistory:({id='200',profileId=id,records=[],expired=false,status=200,retryAfter=null,nextPageToken=null}={})=>{cloudHistoryId=id;cloudProfileId=profileId;cloudRecords=records;historyExpired=expired;historyStatus=status;historyRetryAfter=retryAfter;historyNextPage=nextPageToken;},advance:ms=>time+=ms,clock:()=>time,row:()=>f.first("SELECT * FROM refresh_sources WHERE source='gmail'")};
 }
 async function start(f) {return f.client.startHistory('gmail',{mailbox:'fixture@example.invalid',since:null,writersQuiescent:true});}
-const envelope=id=>({source_type:'gmail',source_id:id,title:'Synthetic evidence',content:'Synthetic service cost is USD 42 for December 2026.',
+// History and crash recovery count three independent physical chunks.
+const envelope=id=>({source_type:'gmail',source_id:id,title:'Synthetic evidence',content:`Synthetic service ${id} cost is USD 42 for December 2026.`,
   occurred_at:new Date(START).toISOString(),date_source:'gmail_internal',date_reliable:true,text_reliable:true,metadata:{labels:['INBOX']}});
 function provider(f,{count=3}={}) {
   let failure=null,expired=false;const calls=[];
@@ -241,6 +242,23 @@ test('fresh managed Gmail captures H0, commits canonical records and derives pro
   assert.equal(f.first('SELECT count(*) n FROM documents').n,3);assert.equal(f.first('SELECT count(*) n FROM chunks').n,3);
   assert.equal(f.first('SELECT count(*) n FROM vector_outbox').n,3);assert.equal(f.row().mode,'laptop');
   assert.equal(f.first("SELECT status FROM sources WHERE name='gmail'").status,'error','partial history is never ready before indexing and promotion');
+});
+test('identical Gmail history bodies keep all three receipts and share one indexed copy',async t=>{
+  const f=await fixture(t);await start(f);const p=provider(f),read=p.read;
+  p.read=async args=>{
+    const result=await read(args);
+    if(result.envelope) result.envelope.content='Synthetic service cost is USD 42 for December 2026.';
+    return result;
+  };
+  const r=await slice(f,p);
+  assert.equal(r.loaded,3);
+  assert.equal(f.first("SELECT count(*) n FROM refresh_history_items WHERE state='loaded'").n,3);
+  assert.equal(f.first("SELECT count(*) n FROM documents").n,3);
+  assert.equal(f.first("SELECT count(*) n FROM chunks").n,1);
+  assert.equal(f.first(`SELECT count(*) n FROM documents d JOIN chunks c
+    ON c.doc_uid=json_extract(d.meta,'$.duplicate_of') WHERE d.source='gmail' AND c.source='gmail'`).n,2);
+  assert.equal(f.first("SELECT count(*) n FROM vector_outbox").n,1);
+  assert.equal((await f.client.historyProgress('gmail')).indexPending,1);
 });
 test('429 storm beyond three attempts retains retry-at across restart and eventually continues',async t=>{
   const f=await fixture(t);await start(f);const p=provider(f);p.fail(Object.assign(new Error('synthetic quota'),{status:429,retryAfter:'600'}));
