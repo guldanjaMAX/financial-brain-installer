@@ -707,7 +707,41 @@ function requestedAmountClause(question, docs) {
   return direct.test(clause) && moneyTokens(clause).length === 1 && primary.includes(clause) ? {doc,clause} : null;
 }
 
-function documentReadingLead(question, readable, used, requested) {
+// Copy cells only from the standard monthly history layout. No sums,
+// inferred zeroes, cross-document joins or promotion of the evidence grade.
+function monthlySalesReading(question, used, asOf) {
+  if (!/^(?:compare )?net sales this month (?:vs\.?|versus|with) last month by store[?.]?$/i.test(text(question))) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf) || !Number.isFinite(Date.parse(asOf))) return null;
+  const current = asOf.slice(0, 7) + '-01';
+  const previous = new Date(Date.parse(current) - 86400000).toISOString().slice(0, 7) + '-01';
+  const stores = new Set(), lines = [];
+  for (const doc of used) {
+    if (doc.date_source !== 'custom_api:fetched_date' || !/ sales by month$/i.test(doc.title)) continue;
+    const store = doc.title.slice(0, -' sales by month'.length);
+    const body = text(doc.snippet);
+    if (doc.date_reliable !== true || String(doc.ts).slice(0,10) !== asOf ||
+        doc.text_reliable !== true || doc.text_source !== 'native' || doc.read_complete !== true ||
+        ['unresolved', 'superseded'].includes(doc.selection?.state) ||
+        !/^[\p{L}\d][\p{L}\d &'.-]{0,79}$/u.test(store) || stores.has(store.toLowerCase()) ||
+        !body.startsWith('[' + doc.title + '] ' + store + ' monthly sales history through ' + asOf + '. | period | net_sales | ')) return null;
+    const cells = [];
+    for (const date of [previous, current]) {
+      const parts = body.split('| ' + date + ' | ');
+      if (parts.length !== 2) return null;
+      const amount = parts[1].split(' |')[0];
+      if (amount.length > 32 || !currencyCell.test(amount)) return null;
+      cells.push(date + ' ' + amount);
+    }
+    stores.add(store.toLowerCase());
+    lines.push(store + ' ' + cells.join(', ') + ' [' + doc.n + '].');
+  }
+  if (!lines.length) return null;
+  return 'Net sales in the store reports through ' + asOf + '. This month is partial. Other stores may be missing.\n' + lines.join('\n');
+}
+
+function documentReadingLead(question, readable, used, requested, asOf) {
+  const sales = monthlySalesReading(question, used, asOf);
+  if (sales) return sales;
   if (requested && used.includes(requested.doc) && moneyTokens(requested.row).length === 1) {
     const date = /\b\d{4}-\d{2}-\d{2}\b/.test(requested.row) ? '' : `As of ${dateLabel(requested.doc)}, `;
     return `${date}${date ? 'the' : 'The'} requested row says: ${markerSafe(JSON.stringify(requested.row))} [${requested.doc.n}].`;
@@ -1277,7 +1311,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     // into coverage. A brief attributed lead cannot approve applicability or
     // silently discard an inconvenient record, row, qualifier or excerpt.
     reading = answer;
-    answer = documentReadingLead(question, readable, used, requested);
+    answer = documentReadingLead(question, readable, used, requested, asOf);
   }
   // Installation reconnects verify the canonical smoke footer from structured
   // evidence. The same coverage limits are already represented in smokeFacts.
