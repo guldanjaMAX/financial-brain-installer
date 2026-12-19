@@ -511,3 +511,37 @@ test('owner coverage keeps cited spending separate from a scoped bank gap and la
   assert.match(recovered.answer,/Matches the bank as of 2026-12-09.*Matching net balances do not prove every deposit or payment was recorded/);
   assert.doesNotMatch(recovered.answer,/Off by/);
 });
+
+test('omitting the scan window uses the bounded snapshot plan at mismatch and recovery', async t => {
+  const {f,row,capture} = await setup(t);
+  row('opening',2500,'outflow',0,'01');
+  await capture('01');
+  row('known',500);
+  for (const day of ['02','09']) {
+    if (day === '09') row('late',1000);
+    await capture(day,8500);
+    const through = stamp(day).slice(0,10);
+    const args = {period_from:'2026-12-01',period_to:through,account_slugs:['checking'],
+      sql:`SELECT SUM(amount_minor) AS total FROM txn WHERE account_slug='checking' AND currency='USD'
+        AND posted_on BETWEEN '2026-12-01' AND '${through}' AND direction='outflow'`};
+    const options = {now:()=>Date.parse(stamp(day))};
+    const bounded = await queryMoney(f.env,{...args,from:args.period_from,through},options);
+    const start = f.seen.sql.length;
+    const result = await queryMoney(f.env,args,options);
+    assert.equal(bounded.rows[0].total,day === '02' ? 3000 : 4000);
+    assert.deepEqual(result.rows,bounded.rows);
+    assert.equal(result.evidence.accounts.length,1);
+    assert.deepEqual(result.bank_tie_out,bounded.bank_tie_out);
+    // Older SQLite versions compile plans that fail before executing on 3.54.
+    // Reserve 512 of the 4096 cursor IDs for compiler and guard expansion.
+    const snapshots = f.seen.sql.slice(start).filter(sql=>sql.includes('AS mq_snapshot'));
+    assert.ok(snapshots.length);
+    for (const sql of new Set(snapshots)) {
+      const ops = f.sqlite.prepare('EXPLAIN '+sql).all().filter(r=>/^(Open|SorterOpen|VOpen)/.test(r.opcode));
+      assert.ok(ops.length);
+      const highest = Math.max(...ops.map(r=>r.p1));
+      t.diagnostic('highest guarded cursor '+highest);
+      assert.ok(highest < 4096-512, 'snapshot opens cursor '+highest);
+    }
+  }
+});

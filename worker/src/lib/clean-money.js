@@ -238,25 +238,24 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
     max(CASE WHEN proved=1 THEN evidence END) AS transfer_basis
   FROM mq_pair_ends GROUP BY id
 ), mq_coverage_rows AS MATERIALIZED (
+  -- Group kept and excluded postings together. SQLite expands the entire
+  -- source-matching graph for each reference before materializing it.
   SELECT t.tenant_id,t.account_slug,
-    min(CASE WHEN ${within('t')} THEN t.posted_on END) AS first_row,
-    max(CASE WHEN ${within('t')} THEN t.posted_on END) AS last_row,
-    count(CASE WHEN ${within('t')} THEN 1 END) AS row_count,
-    count(CASE WHEN t.posted_on<t.opened_on OR t.posted_on>t.closed_on OR t.account_status='closed' AND t.closed_on IS NULL
-      OR t.coverage_verified AND t.posted_on NOT BETWEEN t.effective_from AND t.effective_to THEN 1 END) AS rows_outside_account_dates
-  FROM mq_kept t GROUP BY t.tenant_id,t.account_slug
+    min(t.posted_on) FILTER (WHERE t.kept AND ${within('t')}) AS first_row,
+    max(t.posted_on) FILTER (WHERE t.kept AND ${within('t')}) AS last_row,
+    count(*) FILTER (WHERE t.kept AND ${within('t')}) AS row_count,
+    count(*) FILTER (WHERE t.kept AND (t.posted_on<t.opened_on OR t.posted_on>t.closed_on OR t.account_status='closed' AND t.closed_on IS NULL
+      OR t.coverage_verified AND t.posted_on NOT BETWEEN t.effective_from AND t.effective_to)) AS rows_outside_account_dates,
+    count(*) FILTER (WHERE NOT t.kept AND t.reason IN ('duplicate_feed','owner_replaced_by_feed') AND ${within('t')}) AS duplicate_rows_removed,
+    count(*) FILTER (WHERE NOT t.kept AND t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed')) AS excluded_rows,
+    sum(t.amount_minor) FILTER (WHERE NOT t.kept AND t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') AND t.direction='inflow') AS excluded_inflow_minor,
+    sum(t.amount_minor) FILTER (WHERE NOT t.kept AND t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') AND t.direction='outflow') AS excluded_outflow_minor
+  FROM mq_row_status t GROUP BY t.tenant_id,t.account_slug
 ), mq_coverage_pending AS MATERIALIZED (
   SELECT tenant_id,account_slug,count(*) AS pending_rows,min(posted_on) AS pending_oldest_on,
     sum(CASE WHEN direction='inflow' THEN amount_minor END) AS pending_in_minor,
     sum(CASE WHEN direction='outflow' THEN amount_minor END) AS pending_out_minor
   FROM mq_pending GROUP BY tenant_id,account_slug
-), mq_coverage_excluded AS MATERIALIZED (
-  SELECT t.tenant_id,t.account_slug,
-    count(CASE WHEN t.reason IN ('duplicate_feed','owner_replaced_by_feed') AND ${within('t')} THEN 1 END) AS duplicate_rows_removed,
-    count(CASE WHEN t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') THEN 1 END) AS excluded_rows,
-    sum(CASE WHEN t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') AND t.direction='inflow' THEN t.amount_minor END) AS excluded_inflow_minor,
-    sum(CASE WHEN t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') AND t.direction='outflow' THEN t.amount_minor END) AS excluded_outflow_minor
-  FROM mq_row_status t WHERE t.reason IS NOT NULL AND NOT t.kept GROUP BY t.tenant_id,t.account_slug
 ), mq_tagged AS MATERIALIZED (
   SELECT t.*,
     COALESCE(${membership('money_kind')},'ordinary') AS movement_kind,
@@ -293,7 +292,7 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
         AND t.account_slug=a.account_slug AND t.source_provider IS NOT NULL LIMIT 1),'live') AS feed_kind,
     r.first_row,r.last_row,COALESCE(r.row_count,0) AS row_count,
     COALESCE(h.raw_row_count,0) AS raw_row_count,
-    COALESCE(x.duplicate_rows_removed,0) AS duplicate_rows_removed,
+    COALESCE(r.duplicate_rows_removed,0) AS duplicate_rows_removed,
     (SELECT count(*) FROM mq_duplicate_rows t WHERE t.tenant_id=a.tenant_id AND t.account_slug=a.account_slug
       AND (t.possible_duplicate OR EXISTS(SELECT 1 FROM mq_source_matches p WHERE p.id=t.id
         UNION ALL SELECT 1 FROM mq_source_matches p WHERE p.peer_id=t.id))
@@ -305,8 +304,8 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
     a.last_sync,CASE WHEN a.last_sync IS NOT NULL THEN 'successful_feed_sync' ELSE 'unavailable' END AS sync_basis,
     ${frozenInputs ? 'a.last_observed_at' : lastObservedSql(scope)} AS last_observed_at,
     COALESCE(c.mq_verified,0) AS coverage_verified,
-    COALESCE(x.excluded_rows,0) AS excluded_rows,COALESCE(x.excluded_inflow_minor,0) AS excluded_inflow_minor,
-    COALESCE(x.excluded_outflow_minor,0) AS excluded_outflow_minor,
+    COALESCE(r.excluded_rows,0) AS excluded_rows,COALESCE(r.excluded_inflow_minor,0) AS excluded_inflow_minor,
+    COALESCE(r.excluded_outflow_minor,0) AS excluded_outflow_minor,
     c.computed_at AS coverage_computed_at,c.basis_state AS coverage_basis_state,c.coverage_status,
     ${historyCoverageStartSql('a','h.first_posted','c.mq_verified')} AS covered_from,c.covered_to,
     'recorded' AS pending_collection,0 AS pending_stale_rows,0 AS pending_stale_in_minor,0 AS pending_stale_out_minor,0 AS history_gap_days,
@@ -315,7 +314,6 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
   FROM mq_accounts a LEFT JOIN mq_history h ON h.tenant_id=a.tenant_id AND h.account_slug=a.account_slug
   LEFT JOIN mq_coverage_rows r ON r.tenant_id=a.tenant_id AND r.account_slug=a.account_slug
   LEFT JOIN mq_coverage_pending pending ON pending.tenant_id=a.tenant_id AND pending.account_slug=a.account_slug
-  LEFT JOIN mq_coverage_excluded x ON x.tenant_id=a.tenant_id AND x.account_slug=a.account_slug
   LEFT JOIN mq_coverage_proof c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug
 )`;
 }
