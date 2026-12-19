@@ -154,7 +154,7 @@ const post = async (docs) => {
   return response.json();
 };
 
-const envelope = (sourceId, content = "Synthetic ordinary correspondence with no credential material.", sourceType = "message") => ({
+const envelope = (sourceId, content = `Synthetic ordinary correspondence ${sourceId} with no credential material.`, sourceType = "message") => ({
   source_type: sourceType,
   source_id: sourceId,
   title: `Synthetic ${sourceId}`,
@@ -449,7 +449,7 @@ const assertOneUpsert = (docUid) => {
 }
 
 async function stageMetadataRace(sourceId) {
-  const content = "Synthetic shared content whose metadata revisions differ.";
+  const content = `Synthetic shared content whose metadata revisions differ for ${sourceId}.`;
   const alpha = {
     ...envelope(sourceId, content),
     title: "Synthetic alpha title",

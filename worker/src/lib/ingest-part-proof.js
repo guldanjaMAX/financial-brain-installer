@@ -1,3 +1,4 @@
+import { pointer } from './dedupe.js';
 import { jsonResponse, privateNoStore } from './core.js';
 import { chunkGeometry } from './store.js';
 import { activeChunkSql } from './retained-ingest.js';
@@ -42,8 +43,11 @@ export async function handleIngestPartProof(env, request, { writesPaused = false
     env.DB.prepare(`SELECT d.source_id,d.content_hash,
       ${calendarRevision ? "d.document_date, json_extract(d.meta, '$.calendar_revision') AS calendar_revision," : ""}
       (SELECT json_object('n',count(*),'distinct_n',count(DISTINCT chunk_ix),'first',min(chunk_ix),'last',max(chunk_ix))
-       FROM (SELECT c.chunk_ix FROM chunks c WHERE c.doc_uid=d.doc_uid${activeChunkSql('c','d')} ORDER BY c.chunk_ix LIMIT 513)) AS chunk_range
+       FROM (SELECT c.chunk_ix FROM chunks c WHERE c.doc_uid=head.doc_uid${activeChunkSql('c','head')} ORDER BY c.chunk_ix LIMIT 513)) AS chunk_range
       FROM json_each(?1) j CROSS JOIN documents d ON d.doc_uid=?2 || ':' || j.value
+      JOIN documents head ON head.doc_uid=coalesce(${pointer('d')},d.doc_uid)
+        AND head.source=d.source AND head.zone IS d.zone AND head.content_hash=d.content_hash
+        AND head.deleted_at IS NULL AND ${pointer('head')} IS NULL
       WHERE d.source=?2 AND d.source_id=j.value AND d.deleted_at IS NULL`).bind(JSON.stringify(body.source_ids),body.source),
     ...(gmailWitness ? [
       env.DB.prepare("SELECT nonce FROM gmail_saved_proof_witness WHERE source=?1").bind(body.source),

@@ -1,3 +1,4 @@
+import { aliasGuard, existingContent, hasCopies, promoteCopies } from './dedupe.js';
 import { prepare as prepareWrite } from "./commit-boundary.js";
 import { activeChunkSql, retainedIngestRequested, checkpointRetainedIngest, retainedActivationStatements, RetainedIngestAdmissionError } from "./retained-ingest.js";
 import { withContentFreshness } from './content-freshness.js';
@@ -190,9 +191,10 @@ async function prepareD1Envelope(env, submittedEnvelope, {
   if (validationError) throw new TypeError(validationError);
   envelope = withContentFreshness(envelope);
   // Only the writer can define the active range of retained physical chunks.
-  if (Object.hasOwn(envelope.metadata || {}, "brain_active_chunk_count")) {
+  if (["brain_active_chunk_count", "duplicate_of"].some(k => Object.hasOwn(envelope.metadata || {}, k))) {
     const metadata = { ...envelope.metadata };
     delete metadata.brain_active_chunk_count;
+    delete metadata.duplicate_of;
     envelope = { ...envelope, metadata };
   }
   const { source_type, source_id, content, title } = envelope;
@@ -586,6 +588,12 @@ async function d1RevisionUnchanged(env, prior, prepared) {
   const expectedChunks = chunkText(prepared.content, {
     header: effectiveTitle ? `[${effectiveTitle}]` : "", ...prepared.geometry,
   }).length;
+  if (jsonValue(prior.meta).duplicate_of && !prior.physical_chunk_count) {
+    const pieces = chunkText(prepared.content, { header: effectiveTitle ? '['+effectiveTitle+']' : '', ...prepared.geometry,
+      locations: prepared.md?.extracted_as === 'gmail_attachment' ? prepared.md.attachment?.locations : null });
+    const head = await existingContent(env, prepared, prior, pieces, effectiveTitle);
+    return head?.doc_uid === jsonValue(prior.meta).duplicate_of;
+  }
   if (Number(prior.stored_chunk_count) !== expectedChunks) return false;
   if (prepared.sourceOriginalIdentity) {
     // Schema 44 deliberately leaves already-bound schema-43 chunks unclaimed.
@@ -895,7 +903,7 @@ const d1Backend = {
       docDate, geometry, hash,
     } = input;
 
-    const prior = Object.prototype.hasOwnProperty.call(input, "prior")
+    const snapshot = Object.prototype.hasOwnProperty.call(input, "prior")
       ? input.prior
       : await env.DB.prepare(
         `SELECT content_hash, title, uri, document_date, date_source, date_reliable,
@@ -914,9 +922,15 @@ const d1Backend = {
                     AND receipt_page.result_chunk_receipt_hash IS NOT NULL) AS bound_chunk_receipt_count,
                 (SELECT COUNT(*) FROM (SELECT 1 FROM chunks
                   WHERE doc_uid=documents.doc_uid ORDER BY chunk_ix LIMIT 513)) AS physical_chunk_count,
+                ${hasCopies("documents")} AS has_copies,
+                EXISTS (SELECT 1 FROM documents peer INDEXED BY idx_documents_live_content_hash WHERE peer.deleted_at IS NULL
+                  AND peer.content_hash!='' AND peer.content_hash=?2 AND peer.source=?3
+                  AND peer.doc_uid<>?1) AS has_peer,
                 ${sourceOriginalBindingReadbackSql()} AS bound_binding_receipt
-         FROM documents WHERE doc_uid = ?1`
-      ).bind(docUid).first();
+         FROM (SELECT 1) LEFT JOIN documents ON documents.doc_uid = ?1`
+      ).bind(input.docUid,input.hash,input.source_type).first();
+    if (input !== prepared) input.hasPeer = snapshot?.has_peer;
+    const prior = snapshot?.content_hash == null ? null : snapshot;
     if (Number(prior?.physical_chunk_count ?? prior?.stored_chunk_count) > 512) {
       throw new RetainedIngestAdmissionError('retained_prior_revision_limit');
     }
@@ -931,10 +945,21 @@ const d1Backend = {
     const now = atomicRefresh?.observedAt ?? Date.now();
     const persisted = d1PersistedState(prior, input);
     const retained = retainedIngestRequested(input, prior);
-    const pieces = chunkText(content, { header: persisted.title ? `[${persisted.title}]` : "", ...geometry,
+    let pieces = chunkText(content, { header: persisted.title ? `[${persisted.title}]` : "", ...geometry,
       ...(persisted.writeMeta?.extracted_as === 'gmail_attachment'
         ? { locations: persisted.writeMeta.attachment?.locations } : {}),
     });
+    const db = atomicRefresh?.preparedDB ?? (prepareRefresh ? {prepare:prepareWrite} : env.DB);
+    const {statements:before, successor} = prior?.has_copies
+      ? await promoteCopies(env, db, docUid, [], d1.vectorIdFor, now) : {statements:[]};
+    const head = await existingContent(env, input, prior, pieces, persisted.title, successor);
+    delete persisted.writeMeta.duplicate_of;
+    const aliasProof = [];
+    if (head) {
+      persisted.writeMeta.duplicate_of = head.doc_uid;
+      aliasProof.push(aliasGuard(db,head,docUid,pieces.length));
+      pieces = [];
+    }
     if (retained) {
       persisted.writeMeta = { ...persisted.writeMeta, brain_retained_ingest: 1, brain_active_chunk_count: pieces.length };
     }
@@ -980,7 +1005,9 @@ const d1Backend = {
          category=CASE WHEN ?17 = 1 THEN excluded.category ELSE documents.category END,
          top_folder=CASE WHEN ?18 = 1 THEN excluded.top_folder ELSE documents.top_folder END,
          platform=CASE WHEN ?19 = 1 THEN excluded.platform ELSE documents.platform END,
-         ingested_at=excluded.ingested_at, content_hash=excluded.content_hash,
+         ingested_at=excluded.ingested_at,
+         content_hash=CASE WHEN ${hasCopies("documents")}
+           THEN json_extract('{}','dedupe-stale') ELSE excluded.content_hash END,
          -- Last write wins, unlike the filter columns above. Provenance
          -- describes THIS extraction, so preserving an older value would keep
          -- asserting a reading that has since been redone.
@@ -1067,7 +1094,7 @@ const d1Backend = {
       });
       const revision = {doc_uid:docUid,source:source_type,hash,pending_marker:pendingHash,ingested_at:now,
         document_revision_id:revisionId,provenance_receipt_digest:persisted.provenance_receipt_digest,source_original_binding:null};
-      const statements = [...stage.statements,
+      const statements = [...before,...stage.statements,...aliasProof,
         atomicRefresh.convert(sourceStatsCommitStatement(env,source_type,[revision])),
         atomicRefresh.convert(revisionCommitStatement(env,revision)),
         atomicRefresh.preparedDB.prepare(`/* refresh_document_readback */ INSERT INTO corpus_stats(source)
@@ -1101,7 +1128,7 @@ const d1Backend = {
           AND document_revision_id=? AND provenance_receipt_digest=? AND deleted_at IS NULL)
           THEN ? ELSE json_extract('{}','refresh-fence') END,? ON CONFLICT(source) DO NOTHING`)
         .bind(docUid,hash,revisionId,persisted.provenance_receipt_digest,source_type,now);
-      return {doc_uid:docUid,action:prior?"updated":"created",chunks:baseChunks.length,refreshWrites:[...stage.statements,
+      return {doc_uid:docUid,action:prior?"updated":"created",chunks:baseChunks.length,refreshWrites:[...before,...stage.statements,...aliasProof,
         sourceStatsCommitStatement(inert,source_type,[revision]),revisionCommitStatement(inert,revision),proof]};
     }
 
@@ -1110,7 +1137,16 @@ const d1Backend = {
         ingested_at: now, document_revision_id: revisionId,
         provenance_receipt_digest: persisted.provenance_receipt_digest, source_original_binding: sourceOriginalBinding };
       const stage = await checkpointRetainedIngest(env, { docUid, envelope, chunks: baseChunks, revision, prior, vectorIdFor: d1.vectorIdFor });
-      const statements = retainedActivationStatements(env, { stage, revision, documentStatement });
+      const statements = [...before,...retainedActivationStatements(env, { stage, revision, documentStatement })];
+      if (head && prior?.physical_chunk_count) {
+        // The retained checkpoint already captured the old physical text.
+        // Retire its projection through the normal outbox delete statements.
+        const retirement = await d1.prepareDocumentRevisionStatements(env, {
+          documentStatement,docUid,chunks:[],expectedContentHash:pendingHash,queuedAt:now,
+        });
+        statements.push(...retirement.statements.slice(1));
+      }
+      statements.push(...aliasProof);
       statements.push(sourceStatsCommitStatement(env, source_type, [revision]));
       const cas = statements.length;
       statements.push(revisionCommitStatement(env, revision));
@@ -1127,16 +1163,31 @@ const d1Backend = {
       return { doc_uid: docUid, action: prior ? "updated" : "created", chunks: baseChunks.length, queued: baseChunks.length };
     }
 
+    // Don't leave an alias under a pending marker. A promotion and the
+    // alias proof must see the same snapshot as the final commit.
+    if (head) {
+      const revision = { doc_uid: docUid, source: source_type, hash, pending_marker: pendingHash,
+        ingested_at: now, document_revision_id: revisionId,
+        provenance_receipt_digest: persisted.provenance_receipt_digest, source_original_binding: null };
+      const stage = await d1.prepareDocumentRevisionStatements(env, {
+        documentStatement,docUid,chunks:[],expectedContentHash:pendingHash,queuedAt:now,
+      });
+      const results = await env.DB.batch([...before, ...stage.statements, ...aliasProof,
+        sourceStatsCommitStatement(env,source_type,[revision]), revisionCommitStatement(env,revision)]);
+      if (!revisionCommitReturned(results.at(-1),revision)) throw new Error('Duplicate commit could not be verified');
+      return {doc_uid:docUid,action:prior?'updated':'created',chunks:0,queued:0};
+    }
+
     let chunks = baseChunks;
     let w;
-    if (deferFinalize && d1.canStageDocumentRevision(baseChunks.length)) {
+    if (deferFinalize && d1.canStageDocumentRevision(baseChunks.length + Math.ceil(before.length/2))) {
       // Small changed documents are the dominant email/message migration case.
       // Stage one document per D1 transaction so a bad row cannot roll back a
       // neighbour. Chunk INSERT ... SELECT statements read the just-merged
       // document metadata inside that transaction, preserving rich migrated
       // filters without the previous extra service-binding read.
       w = await d1.stageDocumentRevision(env, {
-        documentStatement,
+        before, documentStatement,
         docUid,
         chunks: baseChunks,
         expectedContentHash: pendingHash,
@@ -1146,7 +1197,8 @@ const d1Backend = {
       // Larger documents cannot fit their chunk and outbox statements under
       // our conservative 100-statement transaction slice. Keep the original
       // resumable sequence rather than couple its fate to another file.
-      await documentStatement.run();
+      if (before.length) await env.DB.batch([...before,documentStatement]);
+      else await documentStatement.run();
 
       // Replace rather than merge. A shorter revision must not leave the tail
       // of the previous version behind, answering from text that is gone.
@@ -1293,9 +1345,13 @@ const d1Backend = {
                     AND receipt_page.result_chunk_receipt_hash IS NOT NULL) AS bound_chunk_receipt_count,
                 (SELECT COUNT(*) FROM (SELECT 1 FROM chunks
                   WHERE doc_uid=documents.doc_uid ORDER BY chunk_ix LIMIT 513)) AS physical_chunk_count,
+                ${hasCopies("documents")} AS has_copies,
+                EXISTS (SELECT 1 FROM documents peer INDEXED BY idx_documents_live_content_hash WHERE peer.deleted_at IS NULL
+                  AND peer.content_hash!='' AND peer.content_hash=?2 AND peer.source=?3
+                  AND peer.doc_uid<>?1) AS has_peer,
               ${sourceOriginalBindingReadbackSql()} AS bound_binding_receipt
-       FROM documents WHERE doc_uid = ?1`
-    ).bind(input.docUid)));
+       FROM (SELECT 1) LEFT JOIN documents ON documents.doc_uid = ?1`
+    ).bind(input.docUid,input.hash,input.source_type)));
 
     if (!Array.isArray(priorResults) || priorResults.length !== prepared.length) {
       throw new Error("D1 batch preflight returned an incomplete result set");
@@ -1304,7 +1360,8 @@ const d1Backend = {
     return Promise.all(prepared.map(async (input, index) => {
       const rows = priorResults[index]?.results;
       if (!Array.isArray(rows)) throw new Error("D1 batch preflight returned an invalid row set");
-      const prior = rows[0] || null;
+      const prior = rows[0]?.content_hash == null ? null : rows[0];
+      input.hasPeer = rows[0]?.has_peer;
       const state = { ...input, prior };
       return {
         unchanged: await d1RevisionUnchanged(env, prior, input),

@@ -1,6 +1,6 @@
 import { readMailboxProfile, listChangePage } from './cloud-gmail-reader.js';
 import { gmailDigest } from './gmail-refresh-protocol.js';
-import { activeChunkSql } from './retained-ingest.js';
+import {historyChunks} from './dedupe.js';
 import { gmailRefreshBinding, gmailAuthority, authorizationGuard } from './gmail-refresh.js';
 import { gmailRefreshError, GMAIL_CURSOR_FORMAT, GMAIL_BRIDGE_VERSION } from './gmail-refresh-protocol.js';
 import { HISTORY_CURSOR_FORMAT, HISTORY_BRIDGE_VERSION, initialHistoryCursor, parseHistoryCursor, cloudCursorFromHistory } from './gmail-history-protocol.js';
@@ -115,9 +115,7 @@ export async function promoteGmailHistory(env,source,expected) {
       OR state='blocked' AND COALESCE(obligation,'')<>?))
     AND NOT EXISTS(SELECT 1 FROM refresh_history_items h WHERE h.source=? AND h.state IN ('loaded','blocked') AND NOT EXISTS(
       SELECT 1 FROM documents d WHERE d.source=h.source AND d.source_id=h.item_id AND d.content_hash=h.content_hash AND d.deleted_at IS NULL
-      AND h.expected_chunks>0 AND h.expected_chunks=(SELECT count(*) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
-      AND 0=(SELECT min(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
-      AND h.expected_chunks-1=(SELECT max(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
+      AND h.expected_chunks>0 AND ${historyChunks("h.expected_chunks","d")}
       AND ${gmailAttachmentFamilyCurrentSql('d',{allowSkipped:true})}))
     AND NOT EXISTS(SELECT 1 FROM vector_outbox)
     AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND vector_projection_status='verified')

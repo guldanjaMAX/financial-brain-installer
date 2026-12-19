@@ -1,3 +1,4 @@
+import { check, hasCopies, promoteCopies, readableCopy, pointer } from './dedupe.js';
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { emailAttachmentPart } from './email-attachment-identity.js';
 import { maskedDropboxScope, dropboxCursorCustody } from "./dropbox-configuration.js";
@@ -2044,7 +2045,8 @@ export async function stageDocumentRevision(env, input) {
   // The refresh coordinator commits these inert writes with its cursor fence.
   if (input.prepareOnly === true) return { statements };
 
-  const results = await env.DB.batch(statements);
+  const before = input.before || [];
+  const results = (await env.DB.batch([...before,...statements])).slice(before.length);
   if (!Array.isArray(results) || results.length !== statements.length) {
     throw new Error("atomic D1 staging returned an incomplete result set");
   }
@@ -3528,12 +3530,12 @@ export async function diagnose(env, {
   await safe("empty_documents", async () => {
     const n = Number((await one(
       `SELECT count(*) n FROM documents d LEFT JOIN chunks c ON c.doc_uid = d.doc_uid
-       WHERE d.deleted_at IS NULL AND c.chunk_uid IS NULL`))?.n || 0);
+       WHERE d.deleted_at IS NULL AND c.chunk_uid IS NULL AND NOT ${readableCopy("d")}`))?.n || 0);
     if (!n) return;
     const rows = await all(
       `SELECT d.doc_uid, d.title, d.uri FROM documents d
        LEFT JOIN chunks c ON c.doc_uid = d.doc_uid
-       WHERE d.deleted_at IS NULL AND c.chunk_uid IS NULL LIMIT ?1`, sampleLimit);
+       WHERE d.deleted_at IS NULL AND c.chunk_uid IS NULL AND NOT ${readableCopy("d")} LIMIT ?1`, sampleLimit);
     add({ id: "empty_documents", area: "coverage", severity: "crit", count: n,
       title: `${n} document(s) were indexed but hold no text`,
       detail: "The brain believes it has these and can never answer from them. Almost always a scanned PDF with no text layer, or a format that extracted nothing.",
@@ -3846,13 +3848,13 @@ export async function diagnose(env, {
        FROM (
          SELECT content_hash, count(*) n FROM documents
          WHERE deleted_at IS NULL AND content_hash IS NOT NULL AND content_hash != ''
-         GROUP BY content_hash HAVING count(*) > 1
+         AND ${pointer("documents")} IS NULL GROUP BY content_hash HAVING count(*) > 1
        )`);
     const extra = Number(summary?.extra || 0);
     if (extra) add({ id: "duplicate_documents", area: "integrity", severity: "warn", count: extra,
       title: `${extra} duplicate document(s) are stored more than once`,
       detail: `${Number(summary?.groups || 0)} exact-content group(s) contain redundant documents under different identities. Each copy competes for the same retrieval slots, so one can push out a different and better source.`,
-      action: "Do not delete them blindly. Review their source and path aliases first. Retrieval collapses safe same-source, same-date copies, but physical cleanup needs to preserve update, deletion, and citation identity." });
+      action: "Daily cleanup checks for identical chunks within each source and zone. Preview a page with brain dedupe <manifest> --dry-run. Protected evidence and differing chunks stay separate." });
   });
 
   /* ---------------- EFFICIENCY: is it stored well ---------------- */
@@ -8686,7 +8688,7 @@ export async function forget(env, {
       `SELECT chunk_uid, vector_id FROM chunks WHERE doc_uid IN (${marks})`
       ).bind(...group).all(),
       env.DB.prepare(
-        `SELECT doc_uid, source FROM documents WHERE doc_uid IN (${marks})`
+        `SELECT doc_uid, source, ${hasCopies("documents")} AS has_copies FROM documents WHERE doc_uid IN (${marks})`
       ).bind(...group).all(),
     ]);
     chunkRows.push(...(results || []));
@@ -8721,6 +8723,15 @@ export async function forget(env, {
   // the cost that made one 50-document removal take ~35 s on a large Gmail
   // Brain. Keep the recount only where those triggers are not in force.
   const triggerMaintainedCounters = await countersMaintainedByTriggers(env);
+  // Delete targeted aliases first, so a multi-page forget never elects a
+  // successor scheduled to disappear in a later page. A promotion adds four
+  // statements. Keep even a page made entirely of heads under 100.
+  const heads = new Set(documentRows.filter(d => d.has_copies).map(d => d.doc_uid));
+  if (heads.size) {
+    groups.length = 0;
+    const ordered = [...targets].sort((a,b) => Number(heads.has(a))-Number(heads.has(b)));
+    for (let i=0; i<ordered.length; i+=20) groups.push(ordered.slice(i,i+20));
+  }
   for (const group of groups) {
     const marks = group.map((_, i) => "?" + (i + 1)).join(",");
     const groupSet = new Set(group);
@@ -8771,8 +8782,20 @@ export async function forget(env, {
        ON CONFLICT(family_uid) DO UPDATE SET restored_at = NULL, removed_at = excluded.removed_at,
          run_id = excluded.run_id, batch_no = excluded.batch_no, reason = excluded.reason`,
     ).bind(...group, queuedAt, rememberRemoval.runId, rememberRemoval.batchNo, rememberRemoval.reason)] : [];
+    const promotions = [];
+    for (const row of documentRows) {
+      if (row.has_copies && groupSet.has(row.doc_uid)) {
+        const promotion = await promoteCopies(env,env.DB,row.doc_uid,group,vectorIdFor,queuedAt);
+        promotions.push(...promotion.statements);
+      }
+    }
+    promotions.push(check(env.DB,`NOT EXISTS(SELECT 1 FROM documents d JOIN documents a
+      ON a.content_hash=d.content_hash AND a.content_hash!='' AND a.deleted_at IS NULL AND a.zone IS d.zone
+      AND a.source=d.source AND ${pointer('a')}=d.doc_uid
+      WHERE d.doc_uid IN (${marks}) AND a.doc_uid NOT IN (${marks}))`,...group));
     const receipts = await env.DB.batch([
       ...fenceStatements,
+      ...promotions,
       ...ledgerStatements,
       env.DB.prepare(
         `INSERT INTO vector_outbox (chunk_uid, vector_id, op, queued_at, attempts, last_error)
@@ -8814,6 +8837,7 @@ export async function forget(env, {
       receipts.shift();
       receipts.pop();
     }
+    receipts.splice(0,promotions.length);
     if (!Array.isArray(receipts) || receipts.length < 3 + ledgerStatements.length) {
       throw new Error("the forget delete receipts were incomplete");
     }

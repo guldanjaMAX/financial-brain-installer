@@ -1,5 +1,5 @@
 import {splitOversized} from './gmail-shared/envelope-batching.mjs';
-import {activeChunkSql} from './retained-ingest.js';
+import {historyChunks} from './dedupe.js';
 import {prepare} from './commit-boundary.js';
 import {chunkGeometry} from './store.js';
 
@@ -32,9 +32,7 @@ export function attachmentProofPredicate(proofs) {
   return `?1=(SELECT count(*) FROM json_each(?2) p JOIN documents d ON d.source=?3
     AND d.source_id=json_extract(p.value,'$.source_id') AND d.content_hash=json_extract(p.value,'$.hash') AND d.deleted_at IS NULL
     WHERE json_extract(p.value,'$.chunks')>0
-      AND json_extract(p.value,'$.chunks')=(SELECT count(*) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
-      AND 0=(SELECT min(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
-      AND json_extract(p.value,'$.chunks')-1=(SELECT max(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')}))`;
+      AND ${historyChunks("json_extract(p.value,'$.chunks')","d")})`;
 }
 /** The promotion transaction must recheck every child, not just the email's
  * body proof. This SQL uses no external identities, binds or provider state. */
@@ -57,9 +55,7 @@ export function gmailAttachmentFamilyCurrentSql(d='d',{allowSkipped=false}={}) {
             AND json_extract(ad.meta,'$.family_of')=${d}.source||':'||${d}.source_id
             AND json_extract(ad.meta,'$.attachment.parent_message_id')=${d}.source_id
             AND json_extract(p.value,'$.chunks')>0
-            AND json_extract(p.value,'$.chunks')=(SELECT count(*) FROM chunks ac WHERE ac.doc_uid=ad.doc_uid${activeChunkSql('ac','ad')})
-            AND 0=(SELECT min(ac.chunk_ix) FROM chunks ac WHERE ac.doc_uid=ad.doc_uid${activeChunkSql('ac','ad')})
-            AND json_extract(p.value,'$.chunks')-1=(SELECT max(ac.chunk_ix) FROM chunks ac WHERE ac.doc_uid=ad.doc_uid${activeChunkSql('ac','ad')}))))))))`;
+            AND ${historyChunks("json_extract(p.value,'$.chunks')","ad")})))))))`;
 }
 export function attachmentProofGuard(source,proofs) {
   return prepare(`/* gmail_attachment_readback_guard */ INSERT INTO sources(name,kind,status,created_at)

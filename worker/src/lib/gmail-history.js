@@ -1,4 +1,4 @@
-import { activeChunkSql } from './retained-ingest.js';
+import {historyChunks} from './dedupe.js';
 import { prepare, preparedPayloadDigest } from './commit-boundary.js';
 import { prepareD1RefreshDocument, expectedD1ContentHash, chunkText, chunkGeometry } from './store.js';
 import { sanitizeEnvelope, scanEnvelope } from './secret-scan.js';
@@ -159,9 +159,7 @@ export function createGmailHistoryAdapter({env,row}) {
       const receipt=prepare(`UPDATE refresh_history_items SET state=?,content_hash=?,expected_chunks=?,obligation=? WHERE source=? AND item_id=? AND epoch=?`)
         .bind(coverage,hash,expectedChunks,obligation,row.source,id,c.epoch);
       if(outcome==='loaded')tail.unshift(guard(`EXISTS(SELECT 1 FROM documents d WHERE d.source=? AND d.source_id=? AND d.content_hash=?
-        AND d.deleted_at IS NULL AND ?4>0 AND ?4=(SELECT count(*) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
-        AND 0=(SELECT min(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
-        AND ?4-1=(SELECT max(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')}))`,row.source,id,hash,expectedChunks));
+        AND d.deleted_at IS NULL AND ?4>0 AND ${historyChunks("?4","d")})`,row.source,id,hash,expectedChunks));
       // A canonical accepted-part proof and the obligation receipt are in the
       // same item transaction, after text/chunks/outbox finalization.
       const statements=prepared?.atomic_statements;

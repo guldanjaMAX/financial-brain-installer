@@ -17,8 +17,12 @@ test('production scheduled registry imports Gmail text, canonical chunks, debt a
   const f=await setup(t);f.env.AI={run(){throw Error('synthetic index unavailable');}};
   await f.scheduled();
   assert.equal(f.calls.filter(x=>x.endsWith('/history')).length,1);
-  assert.equal(f.docs().length,3);assert.equal(f.first("SELECT count(*) n FROM chunks WHERE source='gmail'").n,3);
-  assert.equal(f.first('SELECT count(*) n FROM vector_outbox').n,3);
+  assert.equal(f.docs().length,3);
+  assert.equal(f.first("SELECT count(DISTINCT content_hash) n FROM documents WHERE source='gmail'").n,1);
+  assert.equal(f.first("SELECT count(*) n FROM chunks WHERE source='gmail'").n,1);
+  assert.equal(f.first(`SELECT count(*) n FROM documents d JOIN chunks c
+    ON c.doc_uid=json_extract(d.meta,'$.duplicate_of') WHERE d.source='gmail' AND c.source='gmail'`).n,2);
+  assert.equal(f.first('SELECT count(*) n FROM vector_outbox').n,1);
   assert.equal(JSON.parse(f.saved().cursor).history,'200');
   assert.equal(f.saved().outcome,'complete');assert.ok(f.seen.sql.some(x=>/AS refresh_guard/.test(x)));
   assert.equal(f.first("SELECT status FROM sources WHERE name='gmail'").status,'ready');

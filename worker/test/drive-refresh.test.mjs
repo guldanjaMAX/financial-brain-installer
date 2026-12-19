@@ -181,7 +181,10 @@ test('a new shared subfolder saves scoped reconciliation and admits nested pages
   assert.deepEqual(docs(f),['item1','later','nestedchild','newchild']);
   assert.deepEqual(folderJobs(f),[]);
   assert.equal(f.first('SELECT count(*) AS n FROM refresh_items').n,4);
-  assert.equal(f.first('SELECT count(*) AS n FROM vector_outbox').n,4);
+  // The four fixture files carry identical text. All provider receipts
+  // remain independent, but only the oldest file needs a vector.
+  assert.equal(f.first('SELECT count(*) AS n FROM vector_outbox').n,1);
+  assert.equal(f.first("SELECT count(*) AS n FROM documents WHERE json_extract(meta,'$.duplicate_of')='drive:item1'").n,3);
   const proof=JSON.parse(f.first("SELECT meta FROM documents WHERE source_id='nestedchild'").meta).folder_proof;
   assert.deepEqual(proof.path.map(n=>n.id),['inner','newfolder','allowed']);
   assert.ok(f.calls.some(c=>c.query.q?.includes("'inner'") && c.query.pageToken==='p1'));

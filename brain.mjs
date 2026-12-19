@@ -31412,6 +31412,40 @@ export function renderCompletedDrainResult(result) {
   return `vector index is query-ready (${total}; ${result.confirmed_this_run} newly confirmed this run)`;
 }
 
+export async function cmdDedupe(manifestPath, { confirm=false, daily=false, request=http,
+    log=console.log, lock=withBrainLifecycleLockWait, read=loadManifest, resolveKey=resolveAdminKey }={}) {
+  return lock({manifestPath,operation:daily?'daily':'dedupe',waitMs:0}, async () => {
+    const {m}=read(manifestPath);
+    if (daily && !m.brain?.domain) throw new Error('Missing saved Brain domain');
+    const base=await resolveBaseUrl(m);
+    const key=resolveKey(manifestPath,{ignoreEnvironment:true});
+    if (!key) throw new Error('Missing durable admin key');
+    const call=async apply=>{
+      const response=await request(base+'/api/admin/brain/dedupe',{
+        method:'POST',headers:{'X-Admin-Key':key,'Content-Type':'application/json'},
+        body:JSON.stringify({confirm:apply}),
+      },{timeoutMs:35000,what:'duplicate cleanup'});
+      if (!response.ok) throw new Error('Duplicate cleanup unavailable ('+response.status+')');
+      const receipt=await response.json();
+      if (receipt?.dry_run!==!apply || ![receipt.chunks,receipt.copies].every(n=>Number.isSafeInteger(n)&&n>=0)
+          || receipt.copies>200 || receipt.chunks>2048 || typeof receipt.yielded!=='boolean')
+        throw new Error('Invalid duplicate cleanup receipt');
+      return receipt;
+    };
+    const preview=await call(false);
+    if (!daily) log('would free '+preview.chunks+' chunks from '+preview.copies+' copies');
+    if (!confirm || preview.yielded) {
+      if (preview.yielded) log('Cleanup yielded. The next daily run will retry.');
+      return preview;
+    }
+    const result=await call(true);
+    if (!daily || result.chunks || result.yielded)
+      log('Freed '+result.chunks+' chunks from '+result.copies+' copies. Vector deletions queued.'+
+        (result.yielded?' The next daily run will resume.':''));
+    return result;
+  });
+}
+
 async function cmdReindex(manifestPath) {
   const flags = parseFlags(process.argv.slice(3));
   const { m } = loadManifest(manifestPath);
@@ -39934,7 +39968,7 @@ export async function recheckPendingUpdateFinishChecks(manifestPath, options = {
         pending.recordHelp(sent);
       }
       if (state === 'passed') pending.clear();
-      return {state, pending: state !== 'passed'};
+      return {state, pending: state !== 'passed', observed: true};
     });
   } catch {return {state: 'not_finished', pending: true};}
 }
@@ -42105,6 +42139,12 @@ const commands = {
     return withManifestCloudflareControl(path, () => cmdForget(path));
   },
   drain: cmdDrain,
+  dedupe: path => {
+    const flags = process.argv.slice(4);
+    if (flags.length>1 || flags.some(flag=>!['--confirm','--dry-run'].includes(flag)))
+      throw new Error('Use brain dedupe <manifest> [--dry-run|--confirm]');
+    return cmdDedupe(path,{confirm:flags.includes('--confirm')});
+  },
   reindex: cmdReindex,
   diagnose: cmdDiagnose,
   check: cmdCheckInteractive,
@@ -42196,9 +42236,10 @@ const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
 // These commands can use the Brain's saved HTTPS address and durable key.
 // Legacy installs without an address still need the control-plane lookup for
 // their workers.dev subdomain.
-const WRANGLER_SESSION_EXEMPT_WITH_SAVED_DOMAIN = new Set(["health", "mcp-config"]);
+const WRANGLER_SESSION_EXEMPT_WITH_SAVED_DOMAIN = new Set(["health", "mcp-config", "dedupe"]);
 
 const REPAIR_GUARDED_COMMANDS = new Set([
+  "dedupe",
   "forget", "rollback", "secrets", "connect", "disconnect", "grant", "grants",
   "zone", "invite", "devices", "token", "bank", "bank-provider", "money", "ledger",
   "quickbooks", "quickbooks-run", "custom-api", "clean", "recover-passkey", "cloud-refresh", "chat-summaries",
@@ -42331,6 +42372,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            join native ownership with one freshness line per source
     brain canary     <manifest> [--json] [--receipt <path>]  observe checks without changing the Brain
     brain drain      <manifest>            finish the vector embedding now, with a live ETA
+    brain dedupe     <manifest> [--dry-run|--confirm]   preview or free one page of exact copies
     brain reindex    <manifest>            rebuild the vector index from D1, no source files needed
     brain diagnose   <manifest>            what is missing, stored wrong, or stored wastefully
     brain check      <manifest>            read-only provenance conflicts and access-zone readiness;

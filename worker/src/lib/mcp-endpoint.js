@@ -1,3 +1,4 @@
+import { pointer as duplicatePointer, sameGroup } from './dedupe.js';
 import {OWNER_SAVE_DESCRIPTION} from './save-anything-schema.js';
 import {withOwnerCorrections,correctionTargets} from './save-anything.js';
 import { attachGoogleContentDebt, withGoogleContentNotice } from './google-content-debt.js';
@@ -576,10 +577,19 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
   try {
     // Retained tails are recovery material. Exclude them before both reading
     // the text and counting the active revision for its whole-record receipt.
+    // Keep the requested citation and revision. Only borrow a live head's
+    // active text after proving its source, zone, visibility and hash.
+    const shared = typeof doc.meta === "string" && doc.meta.includes('"duplicate_of"');
     chunks = await readWithCustomApiVisibility(env, pointer => env.DB.prepare(
       `SELECT c.text,c.chunk_ix,d.content_hash,COUNT(*) OVER() AS total_chunks
-       FROM chunks c JOIN documents d ON d.doc_uid=c.doc_uid
-       WHERE c.doc_uid=?1 AND d.deleted_at IS NULL${activeChunkSql('c','d')}${customApiVisibilitySql('d',pointer)}
+       ${shared ? `FROM documents copy
+         JOIN documents d ON d.doc_uid=coalesce(${duplicatePointer('copy')},copy.doc_uid)
+         JOIN chunks c ON c.doc_uid=d.doc_uid
+         WHERE copy.doc_uid=?1 AND copy.deleted_at IS NULL
+           AND (copy.doc_uid=d.doc_uid OR (${sameGroup('copy','d')} AND ${duplicatePointer('d')} IS NULL))
+           ${customApiVisibilitySql('copy',pointer)}`
+         : 'FROM chunks c JOIN documents d ON d.doc_uid=c.doc_uid WHERE c.doc_uid=?1'}
+         AND d.deleted_at IS NULL${activeChunkSql('c','d')}${customApiVisibilitySql('d',pointer)}
        ORDER BY c.chunk_ix LIMIT 501`,
     ).bind(doc.doc_uid || docUid).all());
   } catch (error) {

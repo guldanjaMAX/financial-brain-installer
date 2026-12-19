@@ -1347,8 +1347,17 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
     const finishedSourcePass = result.status !== "deferred" || result.reason_code === "daily_no_source_check";
     const routeRetryAllowed = finishedSourcePass || result.reason_code === "daily_slot_already_checked";
     if (routeRetryAllowed && brain.recheckPendingUpdateFinishChecks) {
-      try {await brain.recheckPendingUpdateFinishChecks(path, {home: options.home,
-        ...options.updateFinishRecheckOptions});}
+      try {
+        const check = await brain.recheckPendingUpdateFinishChecks(path, {home: options.home,
+          ...options.updateFinishRecheckOptions});
+        // Only the no-pending fast path can schedule maintenance. A real
+        // finish observation gets the entire run to itself.
+        if (finishedSourcePass && !check?.observed && check?.pending === false && check.state === 'passed' && brain.cmdDedupe) {
+          const log = options.silent ? () => {} : options.log || console.log;
+          try { await brain.cmdDedupe(path,{daily:true,confirm:true,log}); }
+          catch { log('Duplicate cleanup deferred until the next daily run.'); }
+        }
+      }
       catch { /* An unfinished observation never changes the daily source outcome. */ }
     }
     if (routeRetryAllowed && brain.resumeClaudeRouteAfterCommand) {

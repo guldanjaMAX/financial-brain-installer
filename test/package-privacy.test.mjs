@@ -1541,6 +1541,8 @@ const expected = [
   "migrations/d1/0098_plaid_refresh_owner.sql",
   "worker/src/lib/plaid-refresh.js",
   "worker/src/lib/stored-family-identity.js",
+  "worker/src/lib/dedupe.js",
+  "worker/src/lib/dedupe-cleanup.js",
   "worker/src/lib/store-d1.js",
   "worker/src/lib/source-family-index.js",
   "worker/src/lib/store.js",

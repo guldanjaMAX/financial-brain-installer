@@ -1,3 +1,8 @@
+import {cleanupDuplicates} from './lib/dedupe-cleanup.js';
+// Local activity is a courtesy signal. The lifecycle lock, upgrade stamp
+// and D1 writer epoch provide the durable update exclusion.
+let lastInteractive = 0;
+let lastFinishCheck = 0;
 import { FOLDER_PHOTO_MAX_BYTES } from "./lib/folder-photo-format.js";
 import { SAVE_IMAGE_BASE64_CHARS } from "./lib/save-anything-schema.js";
 import { validateFolderPhoto, retainFolderPhoto } from "./lib/folder-photo-original.js";
@@ -2889,6 +2894,13 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
     }
   }
 
+  // A same-request peer must see its committed head, never a pending marker.
+  const hashes = new Set(), repeated = new Set();
+  for (const {prepared} of preflightByInput.values()) {
+    if (prepared?.hasPeer == null || prepared.sourceOriginalIdentity) continue;
+    if (hashes.has(prepared.hash)) repeated.add(prepared.hash);
+    hashes.add(prepared.hash);
+  }
   for (const { inputIndex, envelope, slot, docUid } of eligible) {
     const preflight = preflightByInput.get(inputIndex);
     if (preflight?.unchanged) {
@@ -2903,7 +2915,9 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
     }
 
     try {
-      const deferFinalize = canOptimizeD1 && identityCounts.get(docUid) === 1;
+      const repeatedContent = repeated.has(preflight?.prepared?.hash);
+      if (repeatedContent) preflight.prepared.hasPeer = true;
+      const deferFinalize = canOptimizeD1 && identityCounts.get(docUid) === 1 && !repeatedContent;
       const out = await store.ingest(env, envelope, { deferFinalize, prepared: preflight?.prepared || null });
       const action = out.action || "created";
       results[inputIndex] = { ...slot, status: action, chunks: out.chunks ?? null, doc_uid: out.doc_uid ?? out.brain_doc_id ?? null };
@@ -3971,6 +3985,7 @@ const PAUSED_CORPUS_MUTATION_PATHS = new Set([
   "/api/admin/brain/zones",
   "/api/admin/brain/forget",
   "/api/admin/brain/reindex",
+  "/api/admin/brain/dedupe",
   // vector-retry stays available while paused. Its confirmed form deletes the
   // selected retry-state rows, including their stored failure and backoff
   // evidence, and resets matching outbox attempts/errors. It does not write the
@@ -4022,6 +4037,9 @@ return {
     const timingPath = new URL(request.url).pathname;
     const timingRoute = timingPath === "/api/rag/think" ? "think"
       : timingPath === "/api/rag/unified" ? "unified" : timingPath === "/mcp" ? "mcp" : null;
+    if (timingRoute) lastInteractive = Date.now();
+    if (timingPath === '/api/admin/brain/answer-check' || timingPath === '/api/admin/brain/answer-selfcheck')
+      lastFinishCheck = Date.now();
     const timing = timingRoute ? createQueryTiming({ route: timingRoute, now: timingOptions.now }) : null;
     if (timingRoute !== "mcp" && validateAdminKey(request, env)) timing?.expose();
     const response = await (async () => {
@@ -5165,6 +5183,18 @@ return {
       // Force a drain. The cron normally does this, but when the cron is wedged
       // the backlog only clears by hand, and the alternative for whoever is
       // holding the pager is waiting and hoping.
+      if (path === "/api/admin/brain/dedupe" && request.method === "POST") {
+        if (!ownerKeyAuthorized || !scopeIsUnrestricted(scope) || backendOf(env)!==D1)
+          return privateNoStore(jsonResponse({error:"Full D1 administrator required"},403));
+        const body = await request.json().catch(()=>null);
+        if (typeof body?.confirm !== 'boolean') return jsonResponse({error:"Expected confirm boolean"},400);
+        const started = Date.now();
+        const result = await cleanupDuplicates(env,{confirm:body.confirm,
+          shouldYield:()=>Date.now()-started>25000 ||
+            (lastInteractive>0 && Date.now()-lastInteractive<5000) ||
+            (lastFinishCheck>0 && Date.now()-lastFinishCheck<60000)});
+        return privateNoStore(jsonResponse(result));
+      }
       if (path === "/api/admin/brain/reindex" && request.method === "POST") {
         if (backendOf(env) !== D1) return jsonResponse({ error: "reindex applies to the d1 backend only" }, 400);
         const body = await request.json().catch(() => ({}));

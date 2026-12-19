@@ -659,9 +659,12 @@ test('FINISHOK the next daily refresh retries the saved checks without updating 
     readFinishedBrainForRecheck: async () => ({finished: true, missing: []}),
   };
   const plan = await f.options.dailyRefreshOptions.planDailyRefresh();
-  const result = await runDailyRefreshCli(f.manifestPath, {
+  const maintenance = [];
+  const run = () => runDailyRefreshCli(f.manifestPath, {
     home: f.root, platform: 'darwin', principal: 'uid:501', silent: true,
-    brainModule: {recheckPendingUpdateFinishChecks: async path => {
+    brainModule: {cmdDedupe: async (path, options) => {
+      maintenance.push({path, sourceLease, daily:options.daily, confirm:options.confirm});
+    }, recheckPendingUpdateFinishChecks: async path => {
       assert.equal(sourceLease, false, 'the source lease was released before the finish recheck');
       rechecks++; return recheckPendingUpdateFinishChecks(path, retryOptions);
     }},
@@ -672,10 +675,14 @@ test('FINISHOK the next daily refresh retries the saved checks without updating 
     runSource: async () => {dailySources++; return {status: 'complete'};},
     writeReceipt() {}, writeFailureLog() {}, reportHealth() {},
   });
+  const result = await run();
   assert.equal(result.status, 'complete');
   assert.equal(dailySources, 1);
   assert.equal(rechecks, 1);
   assert.equal(pending(), false);
+  assert.deepEqual(maintenance, [], 'a real finish check gets the whole run');
+  await run();
+  assert.deepEqual(maintenance, [{path:f.manifestPath, sourceLease:false, daily:true, confirm:true}]);
   for (const event of ['migration', 'deploy:active', 'daily:install', 'assistants:refresh']) {
     assert.equal(f.events.filter(row => row === event).length, before.filter(row => row === event).length, event);
   }

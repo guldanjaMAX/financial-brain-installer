@@ -8,7 +8,7 @@ import {createDriveHistoryAdapter,driveHistoryAuthority} from './drive-history.j
 import {DRIVE_HISTORY_FORMAT,DRIVE_HISTORY_BRIDGE,DRIVE_ORIGINS,driveHistoryError,driveId,reviewedDriveScope,initialDriveHistoryCursor,parseDriveHistoryCursor,resolvedDriveRoots} from './drive-history-protocol.js';
 import {sourceState,enrollRefreshSources,saveRefreshState,acquireSource,completeUnit,releaseSource} from './refresh-store.js';
 import {prepare} from './commit-boundary.js';
-import {activeChunkSql} from './retained-ingest.js';
+import {historyChunks} from './dedupe.js';
 import {normalizeLocalDriveScope,sameDriveScope} from './drive-source-scope.js';
 const guard=(sql,...args)=>prepare(`INSERT INTO refresh_run_lock(id) VALUES(CASE WHEN ${sql} THEN 1 ELSE json_extract('{}','refresh-fence') END) ON CONFLICT(id) DO NOTHING`).bind(...args);
 // Delay importing the budget until execution: refresh-runner registers Drive.
@@ -111,9 +111,7 @@ export async function promoteDriveHistory(env,source,expected) {
  AND NOT EXISTS(SELECT 1 FROM refresh_history_items WHERE source='drive' AND (state IN ('pending','blocked') OR epoch<>?4))
  AND NOT EXISTS(SELECT 1 FROM refresh_history_items h WHERE h.source='drive' AND h.state='loaded' AND NOT EXISTS(
  SELECT 1 FROM documents d WHERE d.source='drive' AND d.source_id=h.item_id AND d.content_hash=h.content_hash AND d.deleted_at IS NULL AND h.expected_chunks>0
- AND h.expected_chunks=(SELECT count(*) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
- AND 0=(SELECT min(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
- AND h.expected_chunks-1=(SELECT max(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})))
+ AND ${historyChunks("h.expected_chunks","d")}))
  AND NOT EXISTS(SELECT 1 FROM vector_outbox) AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND vector_projection_status='verified')`,row.binding,row.cursor,row.generation,c.epoch),
  prepare('INSERT INTO refresh_commit_guard VALUES(?,?,?)').bind(source,row.generation,'history-promote'),
  prepare("UPDATE refresh_sources SET lease_id='history-promote',lease_actor='laptop',expires_at=CAST(unixepoch('subsec')*1000 AS INTEGER)+150000 WHERE source='drive'"),

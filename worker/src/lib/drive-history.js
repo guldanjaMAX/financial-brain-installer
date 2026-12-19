@@ -1,7 +1,7 @@
 import { driveContentObligation } from './google-content-debt.js';
 import {prepare,preparedPayloadDigest} from './commit-boundary.js';
 import {prepareD1RefreshDocument,expectedD1ContentHash,chunkText,chunkGeometry} from './store.js';
-import {activeChunkSql} from './retained-ingest.js';
+import {historyChunks} from './dedupe.js';
 import {sanitizeEnvelope,scanEnvelope} from './secret-scan.js';
 import {restampFirstPartySourceProvenance} from './provenance-receipt.js';
 import {gmailAuthority,installationAuthority} from './gmail-refresh.js';
@@ -188,9 +188,7 @@ export function createDriveHistoryAdapter({env,row,reader}) {
  const receipt=prepare("UPDATE refresh_history_items SET state=?,content_hash=?,expected_chunks=?,obligation=? WHERE source='drive' AND item_id=?")
  .bind(coverage,hash,expectedChunks,coverage==='blocked'?(row.mode==='cloud'?driveContentObligation(r.reason):'DRIVE_HISTORY_CONTENT_PENDING'):null,p.id);
  if(coverage==='loaded')tail.unshift(guard(`EXISTS(SELECT 1 FROM documents d WHERE d.source='drive' AND d.source_id=? AND d.content_hash=? AND d.deleted_at IS NULL
- AND ?3>0 AND ?3=(SELECT count(*) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
- AND 0=(SELECT min(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')})
- AND ?3-1=(SELECT max(ch.chunk_ix) FROM chunks ch WHERE ch.doc_uid=d.doc_uid${activeChunkSql('ch','d')}))`,p.id,hash,expectedChunks));
+ AND ?3>0 AND ${historyChunks("?3","d")})`,p.id,hash,expectedChunks));
  const statements=prepared?.atomic_statements;
  if(!statements)return {...next,coverage,guards:[...guards,...tail,receipt,...receipts()]};
  return {...next,coverage,guards,item:{id:p.id,revision:String(c.sequence)+':'+hash,order:c.sequence,payloadHash:await preparedPayloadDigest(statements),

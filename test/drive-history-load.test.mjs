@@ -322,7 +322,8 @@ for(const scenario of ['blocked','indexing'])test(`Drive keeps later healthy cha
  let r=await slice(f,{read});const loaded=scenario==='blocked'?1:2;assert.equal(r.loaded,loaded);assert.equal(r.phase,scenario==='blocked'?'coverage_pending':'indexing');
  f.files.set('f3',{...f.files.get('f2'),id:'f3'});f.delta([{fileId:'f3',file:f.files.get('f3')}],'covered_3');r=await slice(f,{read});
  assert.equal(f.requests.filter(x=>x==='claim').length,2);assert.ok(f.calls.some(x=>x.path==='/drive/v3/files/f3'));assert.equal(r.loaded,loaded+1);assert.equal(r.blocked,scenario==='blocked'?1:0);
- assert.equal(f.first('SELECT count(*) n FROM documents').n,loaded+1);assert.equal(f.first('SELECT count(*) n FROM vector_outbox').n,loaded+1);
+ assert.equal(f.first('SELECT count(*) n FROM documents').n,loaded+1);assert.equal(f.first('SELECT count(*) n FROM vector_outbox').n,1);
+ assert.equal(f.first("SELECT count(*) n FROM documents WHERE json_extract(meta,'$.duplicate_of') IS NOT NULL").n,loaded);
 });
 
 import {historyLoadMain} from '../operations/history-load-run.mjs';
