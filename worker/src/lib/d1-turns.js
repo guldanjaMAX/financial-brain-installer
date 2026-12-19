@@ -5,11 +5,28 @@ export function resilientEnv(env) {
   return withBindings(env, { get DB() { return resilientDB(env.DB); } });
 }
 
+// A caller with its own query plan and attempt budget must see the first
+// refusal. Remove only our retry wrapper, retaining the same binding/session.
+const unwrapped = new WeakMap();
+export function singleAttemptEnv(env) {
+  return withBindings(env, { get DB() {
+    const db = env.DB;
+    return unwrapped.get(db) ?? db;
+  } });
+}
+
+export async function waitForD1(minMs, maxMs, { deadline = Infinity,
+  sleep = ms => new Promise(r => setTimeout(r, ms)), random = Math.random, now = Date.now } = {}) {
+  const delay = minMs + Math.floor(random() * (maxMs - minMs + 1));
+  if (now() + delay >= deadline) return false;
+  await sleep(delay);
+  return now() < deadline;
+}
+
 // Keep the original error for the route's own recovery or Retry-After decision.
 // D1 may already have retried internally. Do not replay a write on an ambiguous
 // acknowledgement, or replace a slow in-flight call with a concurrent copy.
-export async function retryD1(call, { sleep = ms => new Promise(r => setTimeout(r, ms)),
-  random = Math.random, now = Date.now } = {}) {
+export async function retryD1(call, { sleep, random, now = Date.now } = {}) {
   const deadline = now() + 1600;
   for (let attempt = 0; ; attempt++) {
     try { return await call(); } catch (error) {
@@ -20,10 +37,8 @@ export async function retryD1(call, { sleep = ms => new Promise(r => setTimeout(
       }
       console.warn(JSON.stringify({event:'d1_pressure',code:overload ? 7429 : 'busy',attempt:attempt+1}));
       if (attempt >= 2) throw error;
-      const delay = Math.floor((1 + random()) * (attempt ? 500 : 200));
-      if (now() + delay >= deadline) throw error;
-      await sleep(delay);
-      if (now() >= deadline) throw error;
+      const min = attempt ? 500 : 200;
+      if (!await waitForD1(min, 2 * min - 1, { sleep, random, now, deadline })) throw error;
     }
   }
 }
@@ -68,6 +83,7 @@ export function resilientDB(db) {
   } });
   wrappers.set(db, proxy);
   wrappers.set(proxy, proxy);
+  unwrapped.set(proxy, db);
   return proxy;
 }
 

@@ -43,6 +43,7 @@ async function routeFixture(t) {
       bind: (...args) => wrap(statement.bind(...args)),
       ...Object.fromEntries(['all', 'first'].map(method => [method, async () => {
         if (stage) counts[stage]++;
+        if (stage === 'keyword' && faults.delete('keyword-timeout')) throw new Error('D1_ERROR: query timed out');
         if (faults.has(stage)) throw Object.assign(new Error('D1_ERROR: overloaded; '+PRIVATE+'; '+sql), {code:7429});
         return statement[method]();
       }])),
@@ -176,4 +177,43 @@ test('projected timing and MCP retain closed kinds, strip content carriers, and 
   const oversized=structuredClone(receipt);
   oversized.stages.keyword.error_kinds=Array(100).fill(PRIVATE);
   assert.equal(projectQueryTiming(oversized),null,'oversized remote diagnostics are rejected');
+});
+
+test('a short D1 overload clears before the single bounded fallback', async t => {
+  const { faults, counts, request } = await routeFixture(t);
+  const waits = [];
+  const original = globalThis.setTimeout;
+  faults.add('keyword');
+  t.mock.method(globalThis, 'setTimeout', (resolve, delay, ...args) => {
+    if (delay >= 150 && delay <= 350) {
+      waits.push(delay);
+      faults.delete('keyword');
+      return queueMicrotask(resolve);
+    }
+    return original(resolve, delay, ...args);
+  });
+  const body = await request();
+  assert.equal(counts.keyword, 2);
+  assert.equal(body.retrieval_coverage.state, 'completed');
+  assert.equal(waits.length, 1);
+  assert.equal(counts.exactNote, 0);
+  assert.equal(body.retrieval_coverage.relevant_coverage, 'unknown');
+  assert.ok(body.results.length);
+});
+
+test('keyword timeout switches plans without overload backoff', async t => {
+  const { faults, counts, request } = await routeFixture(t);
+  const original = globalThis.setTimeout;
+  const waits = [];
+  t.mock.method(globalThis, 'setTimeout', (resolve, delay, ...args) => {
+    if (delay >= 150 && delay < 1000) waits.push(delay);
+    return original(resolve, delay, ...args);
+  });
+  faults.add('keyword-timeout');
+  const body = await request();
+  assert.deepEqual(waits, []);
+  assert.equal(counts.keyword, 2);
+  assert.deepEqual(body.retrieval_coverage.attempted, ['standard', 'bounded_keyword']);
+  assert.equal(body.retrieval_coverage.state, 'completed');
+  assert.equal(body.retrieval_coverage.relevant_coverage, 'unknown');
 });

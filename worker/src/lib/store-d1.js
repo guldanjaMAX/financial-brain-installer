@@ -1,4 +1,5 @@
 import { check, hasCopies, promoteCopies, readableCopy, pointer } from './dedupe.js';
+import { singleAttemptEnv, waitForD1 } from './d1-turns.js';
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { emailAttachmentPart } from './email-attachment-identity.js';
 import { maskedDropboxScope, dropboxCursorCustody } from "./dropbox-configuration.js";
@@ -1092,6 +1093,9 @@ export async function search(env, {
     throw retrievalFilterError("invalid_supplemental_filters", "supplemental retrieval filters are invalid");
   }
   for (const hint of supplementalFilters) validatedFilterDates(hint);
+  // Search owns the two keyword plans. Hydration and readiness also have
+  // single-read budgets and must not replay independently under pressure.
+  env = singleAttemptEnv(env);
   const pool = RETRIEVAL_CANDIDATE_DEPTH;
   let retrievalProjectionIncomplete = keywordQueryPlan(query).truncated;
   const onIncompleteProjection = () => { retrievalProjectionIncomplete = true; };
@@ -1120,8 +1124,14 @@ export async function search(env, {
     let attempt = await runKeyword(readPlan);
     // Only classified overload/timeouts admit an alternate plan. Schema and
     // correction-authority failures retain their existing protected behavior.
-    if (!recovery && !memorySupersessionIntegrityFailure(attempt.error) && ["d1_overloaded", "d1_timeout"].includes(searchFailureCategory(attempt.error).category)) {
+    const failure = attempt.error && searchFailureCategory(attempt.error).category;
+    if (!recovery && !memorySupersessionIntegrityFailure(attempt.error) && ["d1_overloaded", "d1_timeout"].includes(failure)) {
       recovery = true;
+      // Space simultaneous readers after an admission refusal. A timeout
+      // has already consumed wall time. Never add another database attempt.
+      if (failure === "d1_overloaded") {
+        await waitForD1(150, 350);
+      }
       attempt = await runKeyword("bounded_keyword");
     }
     if (recovery) retrievalCoverage = {
