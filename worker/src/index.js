@@ -1793,12 +1793,35 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   let modelDeclaredNoEvidence = false;
   const [answerModel, gateModel] = answerCheckModels(env);
   let anthropicKeyMissing = false;
+  // Only calls in this answer can establish access to its configured pair.
+  // Ordinary spend rows can contain provider aliases or unreadable replies.
+  let answerReached = false;
+  const callObservedModel = async options => {
+    const gate = options.model === gateModel && gateModel !== answerModel;
+    let reached = false;
+    try {
+      const result = await callLLM(env, options);
+      reached = Boolean(llmText(result).trim()) &&
+        (!options.model.startsWith("@cf/") || result.provider === "cloudflare-workers-ai");
+      return result;
+    } finally {
+      if (!gate) answerReached = reached;
+      const both = answerReached && (gate || answerModel === gateModel);
+      if ((!reached || both) && backendOf(env) === D1 && env.VECTOR_DRAIN_MODE !== "paused-for-upgrade") {
+        // A failed check must supersede cached green even if its sibling
+        // never ran. Recording is best effort and never changes the answer.
+        const status = reached && both ? "ok" : "error";
+        await recordAnswerCheck(env.DB, { model: answerModel, status },
+          { model: gateModel, status }).catch(() => {});
+      }
+    }
+  };
   try {
     let repairInstruction = "";
     for (let attempt = 0; !observedAnswer && !factAnswer && attempt < 2; attempt++) {
       let data;
       try {
-        data = await callLLM(env, {
+        data = await callObservedModel({
           model: answerModel,
           max_tokens: 1000,
           anthropic_max_tokens: ANTHROPIC_ANSWER_MAX_TOKENS,
@@ -1874,7 +1897,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       synthesis = await verifySynthesis({ question: q, answer, docs, owner,
         verify: async ({ system, prompt }) => {
           try {
-            const response = await callLLM(env, {
+            const response = await callObservedModel({
               model: gateModel, max_tokens: 2000,
               anthropic_max_tokens: ANTHROPIC_SYNTHESIS_GATE_MAX_TOKENS,
               label: "rag-synthesis-gate", timing, timingStage: "verifier_llm", timeoutMs: 45_000,
@@ -1982,7 +2005,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
           if (!(observedAnswer || factAnswer || (synthesis && !datedStatus.evidence.length))) {
             const callVerifier = async () => {
               try {
-                const response = await callLLM(env, verifierRequest);
+                const response = await callObservedModel(verifierRequest);
                 return { response, unreadable: false };
               } catch (error) {
                 if (isUnreadableAnthropicReply(error)) return { response: null, unreadable: true };

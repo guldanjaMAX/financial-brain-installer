@@ -651,3 +651,42 @@ for (const [index, [role, outcome]] of ["answer", "check"].flatMap(role =>
     assert.equal(body.answers, outcome === "built_in" ? "unknown" : "needs_attention");
   });
 }
+
+for (const scenario of ["pair", "answer failure", "gate failure", "shared model"]) {
+  test(`ordinary model access reaches public health: ${scenario}`, async t => {
+    const { env, db } = flagFixture(t);
+    t.mock.method(globalThis, "fetch", () => assert.fail("unexpected network"));
+    env.ANSWER_MODEL = "@cf/synthetic-answer";
+    env.GATE_MODEL = scenario === "shared model" ? env.ANSWER_MODEL : "@cf/synthetic-gate";
+    const calls = [];
+    env.AI = { async run(model) {
+      if (model.includes("bge-")) return { data: [[0.1, 0.2, 0.3]] };
+      calls.push(model);
+      if (scenario === "answer failure" || (scenario === "gate failure" && model === env.GATE_MODEL))
+        throw new Error("synthetic failure");
+      return { response: calls.length === 1 ? "The cobalt project is active [1]."
+        : '{"supported":true,"complete":true,"evidence":[1]}' };
+    } };
+    env.VECTORIZE = { async query() { return { matches: [] }; }, async describe() { return { vectorCount: 0 }; } };
+    db.exec(`INSERT INTO sources(name,kind,status,created_at) VALUES ('records','upload','ready','2026-12-01');
+      INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash,meta)
+      VALUES ('memo','records','1','Synthetic memo',1796000000000,'hash','{}');
+      INSERT INTO chunks(chunk_uid,doc_uid,chunk_ix,text,source,title)
+      VALUES ('chunk','memo',0,'The cobalt project is active.','records','Synthetic memo');`);
+    assert.equal((await health(env)).body.answers, "unknown");
+    const response = await worker.fetch(new Request("https://b.example/api/rag/think", {
+      method: "POST", headers: { "X-Admin-Key": env.ADMIN_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({ q: "Explain the cobalt project", rerank: 0 }),
+    }), env, {});
+    assert.equal(response.status, 200);
+    assert.equal(calls[0], env.ANSWER_MODEL);
+    if (scenario !== "answer failure") assert.ok(calls.includes(env.GATE_MODEL));
+    const n = calls.length;
+    const { body } = await health(env);
+    assert.equal(calls.length, n);
+    assert.equal(body.answers, scenario.includes("failure") ? "needs_attention" : "ok");
+    assert.equal(body.answers_check_age_h, 0);
+    assert.equal(body.answers_check_kind, "model_access");
+    assert.equal((await health({ ...env, GATE_MODEL: "@cf/other" })).body.answers, "unknown");
+  });
+}
