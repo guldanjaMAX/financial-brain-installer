@@ -15,6 +15,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { splitStatements } from "../brain.mjs";
+import { resilientEnv, singleAttemptEnv } from "../worker/src/lib/d1-turns.js";
 import {
   customApiPointerTablesPresent,
   readWithCustomApiVisibility,
@@ -124,6 +125,20 @@ test("a pre-0048 Brain reads documents without the custom API tables and probes 
     "a reader after the cached probe must not reference a table the schema lacks");
   assert.equal(env.prepared.filter((sql) => PROBE_SQL.test(sql)).length, 1,
     "the table-existence check is cached for this isolate");
+});
+
+test("single-attempt and retrying readers share one pointer probe per D1 session", async (t) => {
+  for (const present of [false, true]) {
+    const db = migratedDb(present ? 48 : 47);
+    t.after(() => db.close());
+    const env = resilientEnv(d1(db));
+    const search = singleAttemptEnv(env);
+    const now = () => 1_000_000;
+    for (const reader of present ? [search, env] : [env, search]) {
+      assert.equal(await customApiPointerTablesPresent(reader, { now }), present);
+    }
+    assert.equal(env.prepared.filter((sql) => PROBE_SQL.test(sql)).length, 1);
+  }
 });
 
 test("an older Brain gains 0048 mid-upgrade and the absent answer is rechecked", async () => {

@@ -5,14 +5,15 @@ export function resilientEnv(env) {
   return withBindings(env, { get DB() { return resilientDB(env.DB); } });
 }
 
-// A caller with its own query plan and attempt budget must see the first
-// refusal. Remove only our retry wrapper, retaining the same binding/session.
+// Remove only our retry wrapper, preserving distinct D1 sessions.
 const unwrapped = new WeakMap();
+export function d1SessionIdentity(db) {
+  return unwrapped.get(db) ?? db;
+}
+
+// A caller with its own query plan and attempt budget must see the first refusal.
 export function singleAttemptEnv(env) {
-  return withBindings(env, { get DB() {
-    const db = env.DB;
-    return unwrapped.get(db) ?? db;
-  } });
+  return withBindings(env, { get DB() { return d1SessionIdentity(env.DB); } });
 }
 
 export async function waitForD1(minMs, maxMs, { deadline = Infinity,

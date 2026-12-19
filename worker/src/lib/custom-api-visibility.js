@@ -1,3 +1,5 @@
+import { d1SessionIdentity } from "./d1-turns.js";
+
 /** SQL shared by every document reader that can expose custom API content. */
 export function currentCustomApiDocumentSql(alias = "d") {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new TypeError("invalid SQL alias");
@@ -84,15 +86,15 @@ export function customApiVisibilitySql(alias, pointerTablesPresent) {
 const CUSTOM_API_POINTER_TABLES = Object.freeze(["custom_api_current_jobs", "custom_api_document_versions"]);
 // A present answer is permanent: migrations only move forward. An absent answer
 // is rechecked, because an older Brain gains 0048 mid-upgrade while this
-// isolate may still be serving. Keyed by the D1 binding so separate databases
-// never share an answer.
+// isolate may still be serving. Share the cache across retry policies for
+// the same session, but always execute the probe through the caller's DB.
 const CUSTOM_API_ABSENT_RECHECK_MS = 60_000;
 const pointerTableState = new WeakMap();
 
 function cachedCustomApiPointerTables(env, now = Date.now) {
   const db = env?.DB;
   if (!db || (typeof db !== "object" && typeof db !== "function")) return null;
-  const cached = pointerTableState.get(db);
+  const cached = pointerTableState.get(d1SessionIdentity(db));
   if (cached?.present === true) return true;
   if (cached?.present === false && now() - cached.checkedAt < CUSTOM_API_ABSENT_RECHECK_MS) return false;
   return null;
@@ -121,7 +123,7 @@ export async function customApiPointerTablesPresent(env, { now = Date.now } = {}
   if (!Array.isArray(rows) || rows.some((row) => typeof row?.name !== "string")) return null;
   const names = new Set(rows.map((row) => row.name));
   const present = CUSTOM_API_POINTER_TABLES.every((name) => names.has(name));
-  pointerTableState.set(db, { present, checkedAt: now() });
+  pointerTableState.set(d1SessionIdentity(db), { present, checkedAt: now() });
   return present;
 }
 
@@ -142,14 +144,14 @@ export async function readWithCustomApiVisibility(env, run, { probe = true } = {
     const result = await run(true);
     const db = env?.DB;
     if (!probe && db && (typeof db === "object" || typeof db === "function")) {
-      pointerTableState.set(db, { present: true, checkedAt: Date.now() });
+      pointerTableState.set(d1SessionIdentity(db), { present: true, checkedAt: Date.now() });
     }
     return result;
   } catch (error) {
     if (!customApiPointerTableMissing(error)) throw error;
     const db = env?.DB;
     if (db && (typeof db === "object" || typeof db === "function")) {
-      pointerTableState.set(db, { present: false, checkedAt: Date.now() });
+      pointerTableState.set(d1SessionIdentity(db), { present: false, checkedAt: Date.now() });
     }
     return run(false);
   }
