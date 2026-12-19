@@ -3,6 +3,13 @@ import { createHash } from 'node:crypto';
 import { canonicalSourceIngestStatePath } from './source-ingest-lock.mjs';
 const digest = value => 'sha256:' + createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+// Held-family checks can spend a whole window without a write or a folder
+// scan. Count committed movement, never a page fetch or a turn flag alone.
+export const driveRepairPosition = repair => digest([
+  repair.phase, repair.held_cursor, repair.held_page?.offset ?? 0, repair.scanned,
+  repair.folders?.[0]?.id, repair.folders?.[0]?.page_token,
+]);
+
 /** Project committed resume positions, never file mtimes, run IDs or raw errors.
  * The projection is hashed in memory; no provider IDs enter the progress ledger. */
 export function readSourceCheckpoint(plan, source) {
@@ -23,6 +30,7 @@ export function readSourceCheckpoint(plan, source) {
         gmailCheck ? [gmailCheck.after,gmailCheck.complete,gmailCheck.verified] : null,
       ] : []),
       page ? [page.token,page.offset,page.nextPageToken] : null,state.drive_change_feed_position ?? null,
+      ...(state.drive_repair ? [driveRepairPosition(state.drive_repair)] : []),
       ...(firstLoad ? [firstLoad.map(({id,shallow,walk}) => [id,shallow,
         walk?.folders.map(folder => [folder.id,folder.page_token ?? null]),walk?.page?.offset ?? null])] : [])],
       phase: w?.mode === 'bootstrap' || (gmailRecovery && gmailRecovery.complete !== true && !gmailRecovery.awaiting_owner) ||

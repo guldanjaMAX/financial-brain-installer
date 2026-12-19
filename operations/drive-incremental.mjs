@@ -6,6 +6,7 @@ import { extname } from "node:path";
 import { triage, validDriveChangeId } from '../connectors/google-drive.mjs';
 import { driveScanOnly, driveFailureDetail, driveFileAttentionPresentation, pairedDriveRemovalFailure, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
 import { readCurrentIngestParts, revalidateIngestProgress } from './ingest-part-proof.mjs';
+import { driveRepairPosition } from './source-progress-checkpoint.mjs';
 import { reconcileDriveRemovalDecisions, runDriveRepair, driveRepairPending, pendingDriveDecisionChecks,
   syncDriveFirstLoad, driveFirstLoadProgress, runDriveFirstLoad } from './drive-repair.mjs';
 import { removalKept, removalObservation, settleWaitingRemovals } from './removal-review-policy.mjs';
@@ -287,6 +288,7 @@ export async function runDriveIncremental({
   let progressChecked = false;
   let feedStarted = false;
   let retriesDeferred = false;
+  let repairAdvanced = false;
   let windowFailed = false;
   let changesScanned = 0;
   const failure = (file, reason, code = "file_failed", retryable = true, details = {}) => {
@@ -587,8 +589,11 @@ export async function runDriveIncremental({
       if (!validChangeCheckpoint(checkedPage,state.sync_token)) throw new Error('Drive saved page checkpoint is invalid; preserve it for review');
       if (!cached) {state.drive_change_page = checkedPage;requested.add(state.sync_token);save();}
       state.drive_repair_feed_turn = true; save();
+      const repair = state.drive_repair;
+      const before = driveRepairPosition(repair);
       await runDriveRepair({drive,getToken,state,sourceName,policy,policyFingerprint,process,readStoredPage,save,now,
         deadlineAt:windowDeadline,maxFiles:Math.max(1,Math.floor(budget.maxFiles/2)),maxPages:budget.maxPages});
+      repairAdvanced = repair === state.drive_repair && driveRepairPosition(repair) !== before;
     }
     const retryCandidates = () => [...new Set([
       ...Object.keys(state.drive_failures).filter(uid => state.drive_failures[uid].id !== null &&
@@ -798,7 +803,7 @@ export async function runDriveIncremental({
     // file; only an unconfirmed database or decision read holds the checkpoint.
     // Only ten restores can run per window. Queued work is not a failed
     // restore. Allow another window on measured progress, never completion.
-    const advancing = result.created + result.updated > 0 || result.first_load?.checked > firstChecked ||
+    const advancing = repairAdvanced || result.created + result.updated > 0 || result.first_load?.checked > firstChecked ||
       state.drive_change_page?.offset > startOffset || (result.pages > 0 && !result.feed_caught_up);
     // A quiet daily page deliberately gave restores no turn. Hand them
     // one ordinary window, still subject to the usual progress and error gates.

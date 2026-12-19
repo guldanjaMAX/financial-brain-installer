@@ -7,7 +7,7 @@ import { cmdLoad } from '../brain.mjs';
 import { DriveError, FOLDER_MIME, isPermanentFileFailure } from '../connectors/google-drive.mjs';
 import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
 import { driveIncrementalStatus, runDriveIncremental } from '../operations/drive-incremental.mjs';
-import { syncDriveFirstLoad } from '../operations/drive-repair.mjs';
+import { requestDriveRepair, syncDriveFirstLoad } from '../operations/drive-repair.mjs';
 
 import { createProductFixture } from '../worker/test/product-contract-fixture.mjs';
 import { backfillSourceFamilyIndex } from '../worker/src/lib/source-family-index.js';
@@ -204,4 +204,83 @@ test('a first-load miss keeps the restore when it has no removal review', async 
   assert.equal(state.drive_failures['drive:held'].retryable, false);
   assert.deepEqual(state.drive_pending_removals, {});
   assert.equal(state.drive_restore_pending['drive:held'].id, 'held');
+});
+
+test('daily resumes a parked feed when a whole window went to held-family repair beside queued restores', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'drive-repair-progress-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const manifest = join(dir, 'brain.json');
+  writeFileSync(manifest, JSON.stringify({ corpora: { google_drive: { enabled: true } } }));
+  const state = { sync_token: 'before', drive_restore_pending: { 'drive:restore': { id: 'restore' } } };
+  requestDriveRepair(state, 'policy');
+  const save = () => writeFileSync(join(dir, '.brain-ingest-drive.json'), JSON.stringify(state));
+  save();
+  const reads = [], windows = [];
+  const stamp = '2026-12-13T18:00:00Z';
+  let clock = Date.parse(stamp);
+  const drive = {
+    FOLDER_MIME, isPermanentFileFailure,
+    listChangePage: () => ({ changes: [{ fileId: 'media' }, { fileId: 'fresh', time: stamp }],
+      nextToken: 'after', terminal: true }),
+    getFileMetadata: (_, id) => ({ id, name: id, mimeType: 'text/plain' }),
+    changeScope: () => ({ inScope: true }), folderPathFor: () => '', exclusionReason: () => null,
+    driveVersion: file => file.id,
+  };
+  const daily = await runDailyRefresh({
+    plan: { ready: true, enabled: true, identity: { id: 'test-drive' }, manifest_path: manifest,
+      sources: [{ key: 'google_drive', run_key: 'google_drive', source_names: ['drive'],
+        class: 'machine-pull', owner: 'daily-task', status: 'ready' }] },
+    now: () => new Date(clock), acquireLock: () => ({ assertOwned() {}, release() {} }),
+    readFreshness: () => ({}),
+    runSource: (source, lease) => cmdLoad(manifest, {
+      flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, log() {},
+      probes: { google_drive: () => ({ connected: true }) },
+      commands: { ingestRemote: async () => {
+        const result = await runDriveIncremental({ drive, state, save, sourceName: 'drive', policy: {},
+          policyFingerprint: 'policy', dailyRecent: lease.dailyRecent, now: () => clock, deadlineAt: lease.deadlineAt,
+          readStoredPage: () => ({ families: new Set(['drive:held', 'drive:later']), nextCursor: null }),
+          processFile: file => {
+            reads.push(file.id);
+            if (['media', 'held'].includes(file.id)) clock += 60_000;
+            if (file.id === 'media') return { skip: { code: 'non_text_media', reason: 'No text' } };
+            return file.id === 'held' ? { unchanged: 1 } : { created: 1 };
+          } });
+        windows.push(result);
+        if (windows.length === 3) clock = lease.deadlineAt;
+        return result;
+      } },
+    }),
+  });
+  assert.deepEqual(reads.slice(0, 2), ['media', 'held']);
+  assert.equal(state.drive_repair.held_page.offset, 1);
+  const repair = windows[1];
+  assert.deepEqual([repair.pages, repair.unchanged, repair.recovery_pending, repair.set_aside], [0, 1, 1, 1]);
+  assert.equal(repair.complete, false);
+  assert.equal(daily.sources[0].status, 'deferred', daily.sources[0].detail);
+  assert.equal(repair.more_history, true);
+  assert.deepEqual(reads, ['media', 'held', 'restore', 'fresh']);
+  assert.equal(state.sync_token, 'after');
+  assert.equal(state.drive_change_feed_position, stamp);
+  assert.equal(daily.sources[0].freshness_advanced, false);
+});
+
+test('fetching a repair page alone cannot qualify a stalled restore for continuation', async () => {
+  const state = { sync_token: 'before', drive_restore_pending: { 'drive:restore': { id: 'restore' } } };
+  requestDriveRepair(state, 'policy');
+  let clock = 0, reads = 0;
+  const result = await runDriveIncremental({
+    state, sourceName: 'drive', policy: {}, policyFingerprint: 'policy', save() {}, now: () => clock,
+    drive: { listChangePage: () => ({ changes: [], nextToken: 'after', terminal: true }) },
+    readStoredPage: () => {
+      reads++;
+      clock += 60_000;
+      return { families: new Set(['drive:held']), nextCursor: null };
+    },
+  });
+  assert.equal(reads, 1);
+  assert.equal(state.drive_repair.held_page.offset, 0);
+  assert.equal(result.recovery_pending, 1);
+  assert.equal(result.more_history, false);
+  assert.equal(result.complete, false);
+  assert.equal(state.sync_token, 'before');
 });
