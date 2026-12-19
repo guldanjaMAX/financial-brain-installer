@@ -717,6 +717,13 @@ function documentReadingLead(question, readable, used, requested) {
   const amount = /\|/.test(question) ? null : requestedAmountClause(question, readable);
   if (amount && used.includes(amount.doc))
     return `As of ${dateLabel(amount.doc)}, the requested record says: ${markerSafe(JSON.stringify(amount.clause))} [${amount.doc.n}].`;
+  // A sales table can be the strongest search hit for a location's P&L.
+  // Keep its attribution below without treating gross receipts as earnings.
+  if (/\b(?:p\s*&\s*l|profit(?:s|ability)?)\b/i.test(question) &&
+      used.some(doc => /\bnet[ _]sales\b/i.test(doc.snippet || '')) &&
+      !used.some(doc => /\b(?:expenses?|profit|net income|costs?)\b/i.test(doc.snippet || ''))) {
+    return 'These records show sales. I still need the related costs and expenses to verify profit.';
+  }
   return /\bamount\b/i.test(question)
     ? DOCUMENT_AMOUNT_NO_MATCH
     : DOCUMENT_READING_NO_MATCH;
