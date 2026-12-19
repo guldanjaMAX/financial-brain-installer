@@ -45,6 +45,7 @@ async function productionAdapter(f, health, onDispatch = () => {}) {
   };
   const modules = {
     'node:child_process': { execFile },
+    'node:fs': { lstatSync },
     'node:path': await import('node:path'),
     'node:url': await import('node:url'),
     // Preserve execFile's special promisify result shape without launching it.
@@ -53,6 +54,7 @@ async function productionAdapter(f, health, onDispatch = () => {}) {
     '../doctor.mjs': { localToolEnvironment },
     '../operations/approved-release-update.mjs': { runApprovedReleaseUpdate },
     '../operations/installed-active-runtime.mjs': runtime,
+    '../operations/manifest-settings-lock.mjs': await import('../operations/manifest-settings-lock.mjs'),
     '../operations/npm-cli-runtime.mjs': { resolveWindowsPowerShellPath: () => 'fixture-powershell' },
     '../operations/windows-runtime-context.mjs': { verifyWindowsRuntime: () => 'verified' },
     './check-install-page-version.mjs': { publicBytes },
