@@ -214,6 +214,29 @@ test('migration preserves existing file grants and owner writes on the previous 
   assert.equal(owner.status, 200); assert.equal((await owner.json()).created, 1);
 });
 
+test('duplicate owner writes keep both documents and share chunks only from schema 104', async t => {
+  for (const migrationThrough of [85, 103, 104, 105, 106]) {
+    const f = await createProductFixture({ migrationThrough }); t.after(f.close);
+    for (const source_id of ['first', 'second']) {
+      const response = await f.post('/api/admin/brain/ingest/batch', {
+        docs: [document({ source_id })],
+      }, headers(f.env.ADMIN_KEY));
+      assert.equal(response.status, 200);
+      const { created, failed } = await response.json();
+      assert.deepEqual({ created, failed }, { created: 1, failed: 0 }, `schema ${migrationThrough}, ${source_id} write`);
+    }
+    const stored = f.rows(`SELECT doc_uid, source_id, json_extract(meta,'$.duplicate_of') AS duplicate_of,
+      (SELECT count(*) FROM chunks WHERE doc_uid=documents.doc_uid) AS chunks
+      FROM documents ORDER BY source_id`);
+    assert.deepEqual(stored.map(row => row.source_id), ['first', 'second']);
+    const [first, second] = stored;
+    assert.equal(first.duplicate_of, null);
+    assert.equal(first.chunks, 1);
+    assert.equal(second.chunks, migrationThrough < 104 ? 1 : 0);
+    assert.equal(second.duplicate_of, migrationThrough < 104 ? null : first.doc_uid);
+  }
+});
+
 test('preflight cannot relabel an existing document or inherit its trusted evidence flags', async t => {
   const f = await fixture(t), grant = await issue(f);
   for (const extra of [

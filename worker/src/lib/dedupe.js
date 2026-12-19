@@ -34,6 +34,14 @@ export const hasCopies = d => `EXISTS (SELECT 1 FROM documents a INDEXED BY idx_
   WHERE a.content_hash=${d}.content_hash AND a.content_hash!='' AND a.deleted_at IS NULL
   AND a.source=${d}.source AND a.zone IS ${d}.zone AND ${pointer('a')}=${d}.doc_uid)`;
 
+// Keep the table check in the existing read to preserve refresh statement budgets.
+// NULL also keeps same-batch peers out of dedupe until all alias guards can run.
+export const hasPeer = `CASE WHEN (SELECT count(*) FROM sqlite_master WHERE type='table'
+  AND name IN ('documents','chunks','sources','corpus_stats','source_original_result_family_members','owner_saved_images'))=6
+  THEN EXISTS (SELECT 1 FROM documents peer INDEXED BY idx_documents_live_content_hash
+    WHERE peer.deleted_at IS NULL AND peer.content_hash!='' AND peer.content_hash=?2
+      AND peer.source=?3 AND peer.doc_uid<>?1) END`;
+
 export const count=d=>`(SELECT count(*) FROM (SELECT 1 FROM chunks WHERE doc_uid=${d}.doc_uid LIMIT 513))`;
 export const samePhysical=(d,h)=>`${count(d)} BETWEEN 1 AND 512 AND ${count(d)}=${count(h)}
   AND coalesce(json_extract(${d}.meta,'$.brain_active_chunk_count'),${count(d)})=${count(d)}

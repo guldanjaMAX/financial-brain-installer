@@ -1,4 +1,4 @@
-import { aliasGuard, existingContent, hasCopies, promoteCopies } from './dedupe.js';
+import { aliasGuard, existingContent, hasCopies, hasPeer, promoteCopies } from './dedupe.js';
 import { prepare as prepareWrite } from "./commit-boundary.js";
 import { activeChunkSql, retainedIngestRequested, checkpointRetainedIngest, retainedActivationStatements, RetainedIngestAdmissionError } from "./retained-ingest.js";
 import { withContentFreshness } from './content-freshness.js';
@@ -923,9 +923,7 @@ const d1Backend = {
                 (SELECT COUNT(*) FROM (SELECT 1 FROM chunks
                   WHERE doc_uid=documents.doc_uid ORDER BY chunk_ix LIMIT 513)) AS physical_chunk_count,
                 ${hasCopies("documents")} AS has_copies,
-                EXISTS (SELECT 1 FROM documents peer INDEXED BY idx_documents_live_content_hash WHERE peer.deleted_at IS NULL
-                  AND peer.content_hash!='' AND peer.content_hash=?2 AND peer.source=?3
-                  AND peer.doc_uid<>?1) AS has_peer,
+                ${hasPeer} AS has_peer,
                 ${sourceOriginalBindingReadbackSql()} AS bound_binding_receipt
          FROM (SELECT 1) LEFT JOIN documents ON documents.doc_uid = ?1`
       ).bind(input.docUid,input.hash,input.source_type).first();
@@ -1346,9 +1344,7 @@ const d1Backend = {
                 (SELECT COUNT(*) FROM (SELECT 1 FROM chunks
                   WHERE doc_uid=documents.doc_uid ORDER BY chunk_ix LIMIT 513)) AS physical_chunk_count,
                 ${hasCopies("documents")} AS has_copies,
-                EXISTS (SELECT 1 FROM documents peer INDEXED BY idx_documents_live_content_hash WHERE peer.deleted_at IS NULL
-                  AND peer.content_hash!='' AND peer.content_hash=?2 AND peer.source=?3
-                  AND peer.doc_uid<>?1) AS has_peer,
+                ${hasPeer} AS has_peer,
               ${sourceOriginalBindingReadbackSql()} AS bound_binding_receipt
        FROM (SELECT 1) LEFT JOIN documents ON documents.doc_uid = ?1`
     ).bind(input.docUid,input.hash,input.source_type)));
