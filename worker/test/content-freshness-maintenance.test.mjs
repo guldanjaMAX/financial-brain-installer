@@ -100,10 +100,12 @@ test('domain rescue retrieves a direct record beyond generic keyword and vector 
     for (let i = 0; i < 20; i++) {
       const id = `newsletter-${i}`;
       await storeFor(f.env).ingest(f.env, { source_type: 'messages', source_id: id, title: `Industry newsletter ${i}`,
-        content: 'This newsletter mentions bloodwork and supplements as industry keywords.', metadata: {},
+        content: `This newsletter mentions bloodwork and supplements as industry keywords. Issue ${i}.`, metadata: {},
         text_source: 'native', text_reliable: true });
-      ids.push(f.first('SELECT chunk_uid FROM chunks WHERE doc_uid=?', `messages:${id}`).chunk_uid);
+      const chunk = f.first('SELECT chunk_uid FROM chunks WHERE doc_uid=?', `messages:${id}`);
+      if (chunk) ids.push(chunk.chunk_uid);
     }
+    assert.equal(new Set(ids).size, 20, 'all newsletters must supply distinct physical vector candidates');
     await storeFor(f.env).ingest(f.env, { source_type: 'files', source_id: 'results', title: 'Owner panel results.md',
       content: 'Panel results are filed here.', metadata: {}, text_source: 'native', text_reliable: true });
     f.env.VECTORIZE.query = async () => ({ matches: ids.map(id => ({ id })) });
