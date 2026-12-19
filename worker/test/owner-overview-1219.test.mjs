@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { answerResponseContractDiagnostic } from '../../acceptance.mjs';
 import assert from 'node:assert/strict';
 import { finalizeDocumentAnswer, finalizeOwnerLedgerAnswer } from '../src/lib/document-answer.js';
 import { classifyLedgerQuestion } from '../src/lib/ledger-question.js';
@@ -97,4 +98,60 @@ test('a two-month reading quotes only unambiguous store rows and retains the evi
     assert.doesNotMatch(read({...two,...change}).answer.split('\n')[0],/net sales/i);
   }
   assert.doesNotMatch(read(two,'Compare net sales this month vs last month by store excluding refunds.').answer.split('\n')[0],/net sales/i);
+});
+
+const leadReading = (question, doc, other = docs[1]) => {
+  const result = finalizeDocumentAnswer({ question, docs:[other, doc], asOf:'2026-01-17', searchComplete:true });
+  assert.equal(result.answer_contract.reading_in_coverage, true);
+  assert.notEqual(result.answer_contract.written, true);
+  assert.match(result.answer, /What it read:.*\[3\]/s);
+  const payload = { ...result, mode:'think', gaps:[], results:[docs[0], other, doc].map((row,i) =>
+    ({...row, chunk_uid:'record-' + i})), citations:result.usedDocs.map(({n,title,source}) => ({n,title,source})) };
+  if (other.n === 2 && result.answer.split('\n')[0].includes('[3]')) {
+    assert.equal(answerResponseContractDiagnostic(payload), null);
+    const tampered = result.answer.replace(/\d+/, '9999');
+    assert.ok(answerResponseContractDiagnostic({...payload, answer:tampered}));
+    if (/\$|USD /.test(result.answer.split('\n')[0])) {
+      const altered = result.answer.replace(/(\$|USD )[\d,.]+/, '$1999.99');
+      assert.notEqual(altered, result.answer);
+      assert.ok(answerResponseContractDiagnostic({...payload, answer:altered}));
+    }
+  }
+  return result.answer.split('\n\nCoverage:')[0];
+};
+
+test('a named email fee or scheduled Drive event leads with its single literal statement', () => {
+  const fee = { ...docs[0], n:3, source_kind:'gmail', title:'Example service fee', date_source:'gmail:internalDate',
+    snippet:'[Example service fee] The Example service fee is USD 42.09 for January 2026.' };
+  const event = { ...docs[0], n:3, source_kind:'drive', title:'North inventory count.txt', date_reliable:false, date_source:'content',
+    snippet:'[North inventory count.txt] The North inventory count is scheduled for January 28, 2026.' };
+  const q = 'According to the Example service fee email, what is the January 2026 fee?';
+  assert.match(leadReading(q, fee), /USD 42\.09.*January 2026.*\[3\]/);
+  assert.match(leadReading('When is the North inventory count scheduled in Drive?', event), /January 28, 2026.*\[3\]/);
+  for (const change of [{ read_complete:false }, { source_kind:'drive' }, { selection:{state:'superseded'} },
+    { snippet:fee.snippet+' Corrected to USD 80.' }, { snippet:fee.snippet.replace('January','February') }])
+    assert.doesNotMatch(leadReading(q, { ...fee, ...change }), /42\.09/);
+  assert.doesNotMatch(leadReading(q, fee, {...fee, n:4}), /42\.09/);
+});
+
+test('month and store questions cite only the requested report or cells, retaining partial dates', () => {
+  const report = { ...docs[0], n:3, title:'2025-12-01 sales across all stores', ts:'2025-12-01T00:00:00Z',
+    snippet:'[2025-12-01 sales across all stores] 2025-12-01: net sales $1,204.12 across 1 store and stream rows. '+
+      '| store | revenue_stream | net_sales | transactions | units | | --- | --- | --- | --- | --- | '+
+      '| East | goods | $1,204.12 | 1 | 4 | | Grand total | all | $1,204.12 | 1 | 4 |' };
+  const q = 'What were net sales across all stores in December 2025?';
+  assert.match(leadReading(q,report), /2025-12.*\$1,204\.12.*\[3\]/);
+  assert.doesNotMatch(leadReading(q,{...report,snippet:report.snippet.replace('all | $1,204.12','all | $1,204.11')}), /1,204/);
+  const history = { ...docs[0], n:3, title:'East sales by month', ts:'2026-01-17T00:00:00Z', date_source:'custom_api:fetched_date',
+    snippet:'[East sales by month] East monthly sales history through 2026-01-17. '+
+      '| period | net_sales | transactions | units | | --- | --- | --- | --- | '+
+      '| 2025-12-01 | $705.02 | 1 | 4 | | 2026-01-01 | $320.07 | 3 | 6 |' };
+  assert.match(leadReading('Show me East sales by month.',history), /\$705\.02.*\$320\.07.*\[3\]/s);
+  const single = 'How much did East sell in January 2026?';
+  const lead = leadReading(single,history);
+  assert.match(lead, /2026-01-17.*partial.*\$320\.07.*\[3\]/is);
+  assert.doesNotMatch(lead, /705/);
+  for (const change of [{date_reliable:false}, {snippet:history.snippet.replace('2025-12-01','2026-01-01')},
+    {title:'West sales by month'}, {snippet:history.snippet+' Revised amounts pending.'}])
+    assert.doesNotMatch(leadReading(single, {...history,...change}), /320/);
 });

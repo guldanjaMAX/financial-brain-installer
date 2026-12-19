@@ -739,7 +739,114 @@ function monthlySalesReading(question, used, asOf) {
   return 'Net sales in the store reports through ' + asOf + '. This month is partial. Other stores may be missing.\n' + lines.join('\n');
 }
 
+// Select only a unique, cited, fully read record. The complete reading and
+// its evidence checks stay in coverage, including contrary material.
+function citedRecord(readable, used, kind, title) {
+  const matches = readable.filter(d => {
+    const name = text(d.title).toLowerCase();
+    return d.source_kind === kind && (kind === 'drive' ? name.replace(/\.txt$/, '') : name) === title.toLowerCase();
+  });
+  if (matches.length !== 1) return null;
+  const doc = matches[0];
+  if (!used.includes(doc) || doc.read_complete !== true || doc.text_source !== 'native' ||
+      doc.text_reliable !== true || doc.retrieval_excerpts?.length ||
+      doc.selection?.state && doc.selection.state !== 'unknown' ||
+      doc.selection?.reason === 'discovery_unavailable') return null;
+  const header = '[' + doc.title + '] ';
+  const body = text(doc.snippet);
+  return body.startsWith(header) ? { doc, body:body.slice(header.length) } : null;
+}
+
+const reportMonths = 'january february march april may june july august september october november december'.split(' ');
+function reportMonth(period) {
+  const [name, year] = period.toLowerCase().split(' ');
+  const month = reportMonths.indexOf(name) + 1;
+  return month ? year + '-' + String(month).padStart(2,'0') + '-01' : null;
+}
+
+function statementLead(question, readable, used) {
+  const fee = /^according to the (.{1,90} fee) email, what is the ([a-z]+ \d{4}) fee\??$/i.exec(question);
+  const event = /^when is the (.{1,90}) scheduled in drive\??$/i.exec(question);
+  const subject = (fee || event)?.[1];
+  if (!subject || !/^[\p{L}\d][\p{L}\d &'.-]*$/u.test(subject)) return null;
+  const record = citedRecord(readable, used, fee ? 'gmail' : 'drive', subject);
+  if (!record) return null;
+  const {doc, body} = record;
+  const prefix = 'The ' + subject + (fee ? ' is ' : ' is scheduled for ');
+  if (!body.toLowerCase().startsWith(prefix.toLowerCase()) || !body.endsWith('.')) return null;
+  const value = body.slice(prefix.length, -1);
+  if (fee) {
+    const suffix = ' for ' + fee[2];
+    if (!reportMonth(fee[2]) || !value.toLowerCase().endsWith(suffix.toLowerCase()) ||
+        !currencyCell.test(value.slice(0, -suffix.length))) return null;
+  } else {
+    const date = /^([A-Za-z]+) ([1-9]\d?), (\d{4})$/.exec(value);
+    if (!date) return null;
+    const month = reportMonth(date[1] + ' ' + date[3]);
+    if (!month || Number(date[2]) > new Date(Date.UTC(+date[3], +month.slice(5,7), 0)).getUTCDate()) return null;
+  }
+  return 'As of ' + dateLabel(doc) + ', the requested record says: ' + markerSafe(JSON.stringify(body)) + ' [' + doc.n + '].';
+}
+
+// Read net_sales by column from the template reports. Never sum a mix of
+// detail, subtotal and grand total rows, or substitute a different month.
+function storeReportLead(question, readable, used, asOf) {
+  const total = /^what were net sales across all stores in ([a-z]+ \d{4})\??$/i.exec(question);
+  const series = /^show (?:me )?(.{1,80}) sales by month[.?]?$/i.exec(question);
+  const single = /^how much did (.{1,80}) sell in ([a-z]+ \d{4})\??$/i.exec(question);
+  if (!total && !series && !single) return null;
+  const period = series ? null : reportMonth(total ? total[1] : single[2]);
+  if (!series && (!period || period > asOf)) return null;
+  const store = (series || single)?.[1];
+  if (store && !/^[\p{L}\d][\p{L}\d &'.-]*$/u.test(store)) return null;
+  const title = total ? period + ' sales across all stores' : store + ' sales by month';
+  const record = citedRecord(readable, used, 'custom_api', title);
+  if (!record) return null;
+  const {doc, body} = record;
+  if (doc.date_reliable !== true || String(doc.ts).slice(0,10) !== (total ? period : asOf) ||
+      doc.date_source !== (total ? 'custom_api:period' : 'custom_api:fetched_date')) return null;
+  const start = body.indexOf(' | ');
+  if (start < 0 || !body.endsWith(' |')) return null;
+  const intro = body.slice(0, start);
+  const [header, divider, ...rows] = body.slice(start + 3, -2).split(' | | ').map(row => row.split(' | '));
+  const fields = total ? 'store revenue_stream net_sales transactions units' : 'period net_sales transactions units';
+  if (![fields, fields + ' puppies_sold'].includes(header.join(' ')) ||
+      divider?.length !== header.length || !divider.every(cell => cell === '---') || !rows.length) return null;
+  const column = header.indexOf('net_sales');
+  if (rows.some(row => row.length !== header.length || !currencyCell.test(row[column]) ||
+      !row.slice(column + 1).every(cell => /^\d+$/.test(cell)))) return null;
+  if (total) {
+    const grand = rows.filter(row => row[0] === 'Grand total');
+    if (grand.length !== 1 || grand[0] !== rows.at(-1) || grand[0][1] !== 'all') return null;
+    const amount = grand[0][column];
+    const count = rows.filter(row => row[1] !== 'all').length;
+    if (!count || intro !== period + ': net sales ' + amount + ' across ' + count + ' store and stream rows.') return null;
+    return 'As of ' + dateLabel(doc) + ', the requested record says: ' + markerSafe(JSON.stringify(intro)) + ' [' + doc.n + '].';
+  }
+  if (intro.toLowerCase() !== store.toLowerCase() + ' monthly sales history through ' + asOf + '.' ||
+      rows.some(([day], i) => !/^\d{4}-(0[1-9]|1[0-2])-01$/.test(day) || day > asOf || i && day <= rows[i-1][0])) return null;
+  const selected = rows.filter(([day]) => !period || day === period);
+  if (!selected.length) return null;
+  const partial = selected.some(([day]) => day.slice(0,7) === asOf.slice(0,7)) ? ' This month is partial.' : '';
+  return doc.title.slice(0, -' sales by month'.length) + ' net sales through ' + asOf + '.' + partial + ' ' +
+    selected.map(([day, amount]) => day + ' ' + amount).join(', ') + ' [' + doc.n + '].';
+}
+
+// Rebuild a single-store lead from its numbered result for the acceptance
+// boundary. Never authorize prose or a value merely because it has a marker.
+export function verifiedStoreLead(lead, results, cited) {
+  const match = /^(.{1,80}) net sales through (\d{4}-\d{2}-\d{2})\. (?:This month is partial\. )?(\d{4})-(\d{2})-01 .+ \[(\d+)\]\.$/.exec(lead);
+  if (!match || !cited.includes(+match[5])) return false;
+  const [, store, asOf, year, month] = match;
+  const records = results.map((row, i) => ({ ...row, n:i+1 }));
+  const used = [records[+match[5]-1]];
+  return storeReportLead('Show me ' + store + ' sales by month', records, used, asOf) === lead ||
+    storeReportLead('How much did ' + store + ' sell in ' + reportMonths[Number(month)-1] + ' ' + year, records, used, asOf) === lead;
+}
+
 function documentReadingLead(question, readable, used, requested, asOf) {
+  const fact = statementLead(text(question), readable, used) || storeReportLead(text(question), readable, used, asOf);
+  if (fact) return fact;
   const sales = monthlySalesReading(question, used, asOf);
   if (sales) return sales;
   if (requested && used.includes(requested.doc) && moneyTokens(requested.row).length === 1) {

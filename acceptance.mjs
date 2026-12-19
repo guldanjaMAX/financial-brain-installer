@@ -38,7 +38,7 @@ import { fetchBrainWithAdminKey } from "./components/brain-http.mjs";
 import { answerSetupOf, resolvedAnswerModels } from "./operations/answer-setup.mjs";
 import { safeAnswerErrorText } from "./worker/src/lib/answer-render.js";
 import { ownerConfidenceLine } from "./worker/src/lib/confidence.js";
-import { DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentGapSummary, documentRecordTitle, documentResultTitle, isConnectorGap, markerSafe, mixedOutlookCoverageNote } from "./worker/src/lib/document-answer.js";
+import { verifiedStoreLead, DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentGapSummary, documentRecordTitle, documentResultTitle, isConnectorGap, markerSafe, mixedOutlookCoverageNote } from "./worker/src/lib/document-answer.js";
 import { DOCUMENT_SET_ASIDE_EMPTY } from "./worker/src/lib/think-candidate-policy.js";
 import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
 import { projectionQueryCatchupEligible } from "./worker/src/lib/store-d1.js";
@@ -242,7 +242,9 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
       allowed.push(`An additional retrieved excerpt from the same record says: ${match[1]} [${n}].`);
     }
   }
-  let remaining = prose;
+  const first = prose.split('\n', 1)[0];
+  let remaining = movedReading && verifiedStoreLead(first, payload.results, cited)
+    ? prose.slice(first.length + 1) : prose;
   while (remaining) {
     const next = allowed.find(value => remaining === value || remaining.startsWith(value + "\n"));
     if (!next) return "the Worker returned prose outside the finalized source-reading shapes";
