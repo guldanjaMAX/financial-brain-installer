@@ -1,10 +1,13 @@
 #!/usr/bin/env node
+import { lstatSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { localToolEnvironment } from '../doctor.mjs';
+import { withManifestSettingsLock } from '../operations/manifest-settings-lock.mjs';
 import { runApprovedReleaseUpdate } from '../operations/approved-release-update.mjs';
 import {
+  readApprovedUpdateOwner, readActiveRuntimeState, publishActiveRuntimeState,
   applyEvidencePrefix, approvedReleaseError, isSetupOwnedManifest, resolveInstalledActiveRuntime,
   writeApprovedReleaseIncomplete,
 } from '../operations/installed-active-runtime.mjs';
@@ -131,11 +134,48 @@ export function runSetupApprovedReleaseUpdate(options, dependencies) {
   return run(options, dependencies);
 }
 
-export function runOwnerApprovedReleaseUpdate(options, dependencies) {
+// Only the verified kit supplies this pin. Never infer it from the installed files.
+export function seedSetupActiveRuntime(options) {
+  const input = context({ ...options, setupWindowsOwner: true });
+  if (input.base?.runDirectory !== '0436' || input.base.version !== '0.4.48') {
+    throw approvedReleaseError('APPROVED_RELEASE_OWNER');
+  }
+  const owner = readApprovedUpdateOwner(input);
+  return withManifestSettingsLock(owner.statePath, () => {
+    const observe = () => {
+      const current = readApprovedUpdateOwner(input);
+      if (current.identity !== owner.identity || current.manifestSha256 !== owner.manifestSha256 ||
+          current.setupProof !== owner.setupProof) throw approvedReleaseError('APPROVED_RELEASE_OWNER');
+      return readActiveRuntimeState(input, current);
+    };
+    const { stored, state } = observe();
+    if (stored) return; // Includes an active newer release or an interrupted update.
+    if (owner.version !== state.base.version) throw approvedReleaseError('APPROVED_RELEASE_OWNER');
+    publishActiveRuntimeState(owner, state, () => {
+      if (observe().stored) throw approvedReleaseError('APPROVED_RELEASE_STATE');
+    });
+    const saved = observe();
+    if (!saved.stored || JSON.stringify(saved.state) !== JSON.stringify(state)) {
+      throw approvedReleaseError('APPROVED_RELEASE_STATE');
+    }
+  });
+}
+
+export async function runOwnerApprovedReleaseUpdate(options, dependencies) {
   const { manifestPath, environment } = context(options);
   const local = environment.LOCALAPPDATA;
   const legacyManifest = local && join(local, 'FinancialBrainClient', '0436', 'brain.manifest.json');
   const base = legacyManifest && resolve(manifestPath).toLowerCase() === legacyManifest.toLowerCase() ? legacyBase : undefined;
+  if (base && !Object.hasOwn(options, 'base')) {
+    const input = context(options);
+    const owner = readApprovedUpdateOwner(input);
+    if (lstatSync(owner.statePath, { throwIfNoEntry: false })) {
+      const { state } = readActiveRuntimeState(input, owner);
+      if (state.base.runDirectory === '0436' && state.base.version === '0.4.48') {
+        return run({ ...options, base: state.base, setupWindowsOwner: true }, dependencies);
+      }
+    }
+  }
   return run({ base, ...options }, dependencies);
 }
 
@@ -159,6 +199,9 @@ async function main([mode, manifestPath, directory, version, runtimeSha256, ...e
       : (await readFinishedBrain(manifestPath)).finished === true);
     const completion = readApprovedReleaseUpdateCompletion(manifestPath);
     return { completion, [beforeLoads ? 'prepared' : 'finished']: ready && before === completion };
+  }
+  if (mode === '--seed-finish' && directory === '0436' && version === '0.4.48' && /^[a-f0-9]{64}$/u.test(runtimeSha256)) {
+    return seedSetupActiveRuntime({ manifestPath, base: { runDirectory: directory, version, runtimeSha256 } });
   }
   if (mode === '--owner' && directory === undefined) return runOwnerApprovedReleaseUpdate({ manifestPath });
   if (['--finish', '--finish-before-first-load', '--resolve'].includes(mode) && directory && version && runtimeSha256) {

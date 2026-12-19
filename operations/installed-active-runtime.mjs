@@ -126,7 +126,7 @@ export function readApprovedUpdateOwner(options) {
           (receipt.hostname !== undefined && receipt.hostname !== manifest.hostname)) throw new Error('Setup saved a different Brain');
       return receipt.digest;
     });
-    if (!receipts.some(Boolean) || (options.expectedArchiveSha256 && !receipts[1])) {
+    if (!receipts.some(Boolean) || ((options.expectedArchiveSha256 || options.setupWindowsOwner) && !receipts[1])) {
       throw new Error('Setup has no required saved Brain identity');
     }
     return Object.freeze({ local, manifestPath, domain: manifest.hostname.toLowerCase(), version: manifest.version,

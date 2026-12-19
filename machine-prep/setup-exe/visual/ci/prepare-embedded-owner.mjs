@@ -47,8 +47,25 @@ export function assembleOwnerKit(reference, archive, sourceSha) {
   const identity = runtimeIdentityReceiptBytes(receipt);
   const derived = verifyArchiveIdentity(archive, identity);
   const start = renderOwnerStart(readFileSync(join(visual, '../owner-kit-source/start.ps1')), derived).bytes;
+  // Bind Finish to the external kit receipt, outside the payload it authenticates.
+  const wrapper = member('steps.ps1').toString('utf8');
+  const anchor = "        } catch { $script:Reached.Add('finished-context-unavailable') }";
+  assert.equal(wrapper.split(anchor).length, 2, 'OWNER_FINISH_ANCHOR');
+  const steps = Buffer.from(wrapper.replace(anchor, () => `        } catch {
+            if ($status -ceq 'verified') { throw }
+            $script:Reached.Add('finished-context-unavailable')
+        }
+        if ($status -ceq 'verified') {
+            $adapter=Join-Path $script:Run 'package\\scripts\\run-approved-release-update.mjs'
+            $seed=New-SetupBackgroundStartInfo @($adapter,'--seed-finish',$script:Manifest,'0436','${packageVersion}','${receipt.runtime_payload_sha256}')
+            $child=Invoke-SetupBackgroundProcess $seed
+            try {
+                $child.WaitForExit()
+                if ($child.ExitCode -ne 0) { throw 'APPROVED_RELEASE_OWNER' }
+            } finally { $child.Dispose() }
+        }`));
   const payload = entries.filter(({ name }) => ![packageName, identityName, 'SHA256SUMS'].includes(name))
-    .map(({ name, data }) => ({ name, data: name === 'start.ps1' ? start : data }));
+    .map(({ name, data }) => ({ name, data: name === 'start.ps1' ? start : name === 'steps.ps1' ? steps : data }));
   payload.push({ name: packageName, data: archive }, { name: identityName, data: identity });
   payload.push({ name: 'SHA256SUMS', data: checksums(payload) });
   payload.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
@@ -56,7 +73,7 @@ export function assembleOwnerKit(reference, archive, sourceSha) {
   const readback = readOwnerZip(kit);
   assert.deepEqual(readback, payload, 'OWNER_KIT_READBACK');
   assert.equal(verifyChecksums(readback), 13, 'OWNER_KIT_CHECKSUM_COUNT');
-  return { kit, derived, start, steps: member('steps.ps1'), names: payload.map(({ name }) => name) };
+  return { kit, derived, start, steps, names: payload.map(({ name }) => name) };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

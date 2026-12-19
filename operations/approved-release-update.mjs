@@ -171,6 +171,7 @@ export async function runApprovedReleaseUpdate(options, deps) {
   const initialOwner = readApprovedUpdateOwner(options);
   // Reject unsafe owner/runtime evidence before even creating the delivery lock.
   const { state, stored, runtime } = readActiveRuntimeState(options, initialOwner);
+  if (options.setupWindowsOwner) requireRelease(stored, 'STATE');
   return withManifestSettingsLock(initialOwner.statePath, async () => {
     const pending = state.pending;
     let expectedState = state;
@@ -214,7 +215,17 @@ export async function runApprovedReleaseUpdate(options, deps) {
         (owner.version === runtime.version || owner.version === target.release), 'STATE');
     } else {
       const feed = await boundary('CHANNEL', async () => JSON.parse(await deps.read(ENDPOINTS.manifest, limit)));
-      target = validateTarget(feed, owner, runtime.version, options.expectedArchiveSha256);
+      let offer = feed;
+      if (options.setupWindowsOwner) {
+        requireRelease(feed?.release_state === 'stable' && feed.available === true, 'UNAPPROVED');
+        try { validatePublicManifest(feed); }
+        catch { throw approvedReleaseError('APPROVED_RELEASE_METADATA'); }
+        const win = feed?.platform_releases?.['windows-x64'];
+        requireRelease(win?.update_url === 'https://financialbrain.ai/update/existing/agent.md', 'METADATA');
+        // Keep the canonical URL used by the existing validator and pending records.
+        offer = { ...win, update_url: 'https://financialbrain.ai/update' };
+      }
+      target = validateTarget(offer, owner, runtime.version, options.expectedArchiveSha256);
       const worker = observeWorker(await boundary('HEALTH', () => deps.readHealth(owner))).version;
       requireRelease(owner.version === runtime.version && worker === runtime.version, 'INELIGIBLE');
     }

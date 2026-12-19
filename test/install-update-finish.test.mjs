@@ -4,7 +4,7 @@ import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, 
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { feature, fixture, LATER, N, NEXT, writeFiles } from './approved-release-update.test.mjs';
+import { feature, fixture, LATER, N, NEXT, release, writeFiles } from './approved-release-update.test.mjs';
 
 const runFeature = reason => feature('../operations/approved-release-update.mjs', 'runApprovedReleaseUpdate', reason);
 const setupFeature = reason => feature('../scripts/run-approved-release-update.mjs', 'runSetupApprovedReleaseUpdate', reason);
@@ -187,3 +187,84 @@ for (const [boundary, checkpoint] of [
     if (boundary === 'verified') assert.ok(!f.calls.some(([name]) => name === 'update'));
   });
 }
+
+function embeddedSetup(t) {
+  const f = fixture(t);
+  const initial = release(LATER), target = release('0.4.72');
+  writeFiles(f.baseRoot, initial.files);
+  const manifest = f.readJson(f.manifestPath);
+  manifest.brain.version = LATER;
+  save(f.manifestPath, manifest);
+  save(f.remote, { version: LATER, complete: true, migrations: 0 });
+  const finish = join(f.setup, 'SETUP-FINISHED.json');
+  save(finish, { schema: 1, hostname: manifest.brain.domain, identity: f.readJson(f.creation).identity });
+  const { base, ...options } = f.options;
+  const pin = { ...base, version: LATER, runtimeSha256: initial.feed.runtime_identity.runtime_payload_sha256 };
+  target.feed.eligibility.eligible_from.windows = [LATER];
+  const windows = { ...target.feed, update_url: 'https://financialbrain.ai/update/existing/agent.md' };
+  const root = { ...release('0.4.51').feed, platform_releases: { 'windows-x64': windows } };
+  delete root.eligibility.windows_setup_update_contract;
+  f.controls.channel = { feed: root };
+  f.controls.releases = [target];
+  return { f, options, pin, root, windows, finish };
+}
+
+test('ordinary owner uses the finished embedded pin with no base argument and never falls back to root', async t => {
+  const { f, options, pin, root, windows, finish } = embeddedSetup(t);
+  const { runOwnerApprovedReleaseUpdate: update } = await import('../scripts/run-approved-release-update.mjs');
+  const { readActiveRuntimeState, publishActiveRuntimeState, readApprovedUpdateOwner } =
+    await import('../operations/installed-active-runtime.mjs');
+  assert.equal(Object.hasOwn(options, 'base'), false);
+  const run = () => update(options, f.deps);
+  await assert.rejects(run, { code: 'APPROVED_RELEASE_OWNER' });
+  const input = { ...options, base: pin };
+  publishActiveRuntimeState(readApprovedUpdateOwner(input), readActiveRuntimeState(input).state, () => {});
+  const bytes = readFileSync(record(f));
+  renameSync(finish, finish + '.bak');
+  await assert.rejects(run, { code: 'APPROVED_RELEASE_OWNER' });
+  renameSync(finish + '.bak', finish);
+  assert.deepEqual(f.calls, []);
+  for (const [change, code] of [
+    [{ available: false }, 'UNAPPROVED'], [{ schema_version: 0 }, 'METADATA'],
+    [{ platform_releases: {} }, 'METADATA'],
+    [{ platform_releases: { 'windows-x64': { ...windows, update_url: root.update_url } } }, 'METADATA'],
+  ]) {
+    f.controls.channel.feed = { ...root, ...change };
+    await assert.rejects(run, { code: 'APPROVED_RELEASE_' + code });
+    assert.deepEqual(f.calls.splice(0).map(([name]) => name), ['select']);
+    assert.deepEqual(readFileSync(record(f)), bytes);
+  }
+  f.controls.channel.feed = root;
+  assert.equal((await run()).status, 'updated');
+  assert.equal((await run()).status, 'current');
+  assert.deepEqual(f.calls.filter(([name]) => name === 'update'), [['update', windows.release]]);
+});
+
+test('verified Finish seeds once from the external pin and preserves interrupted delivery', async t => {
+  const { f, options, pin, root, windows } = embeddedSetup(t);
+  const { seedSetupActiveRuntime, runOwnerApprovedReleaseUpdate: update } =
+    await import('../scripts/run-approved-release-update.mjs');
+  const seed = base => seedSetupActiveRuntime({ ...options, base });
+  assert.throws(() => seed({ ...pin, runtimeSha256: '0'.repeat(64) }), { code: 'APPROVED_RELEASE_OWNER' });
+  assert.equal(lstatSync(record(f), { throwIfNoEntry: false }), undefined);
+  seed(pin);
+  const state = f.readJson(record(f));
+  assert.deepEqual(state.base, { layout: 'setup', ...pin });
+  assert.deepEqual(state.active, state.base);
+  assert.equal(state.schemaVersion, 1);
+  assert.equal(state.pending, null);
+  const inode = lstatSync(record(f)).ino;
+  seed(pin);
+  assert.equal(lstatSync(record(f)).ino, inode);
+  const run = () => update(options, f.deps);
+  f.deps.afterCheckpoint = phase => { if (phase === 'staged') throw new Error('interrupt'); };
+  await assert.rejects(run, /interrupt/u);
+  const recovery = readFileSync(record(f));
+  seed(pin);
+  assert.deepEqual(readFileSync(record(f)), recovery);
+  f.calls.length = 0;
+  delete root.platform_releases;
+  assert.equal((await run()).versions.cli, windows.release);
+  assert.ok(!f.calls.some(([name]) => name === 'select'));
+  assert.equal(f.readJson(record(f)).pending, null);
+});
