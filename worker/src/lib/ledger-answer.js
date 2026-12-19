@@ -3754,9 +3754,26 @@ async function withParsedLedgerAnswer(options, next, intent) {
           accounts.length && accounts.every(usableAccount)) {
         // A failed observation read must preserve the original qualification.
         // In particular, uncertain twin precedence must not become a new error.
-        let observed;
-        try { observed = await ledgerAnswer(env, { ...intent, observedCoverage: true }, accounts, inventory); }
-        catch { observed = {}; }
+        let observed, payeeLead;
+        try {
+          observed = await ledgerAnswer(env, { ...intent, observedCoverage: true }, accounts, inventory);
+          // "On" can name a payee. Keep a resolved category, and only
+          // substitute a guarded, exact payee reading for an unknown one.
+          if (intent.kind === 'category' && intent.merchantPreposition === 'on' &&
+              intent.direction === 'outflow' && observed.ledger?.selector_unresolved && !observed.reason) {
+            const vendor = await ledgerAnswer(env, { ...intent, kind: 'merchant', observedCoverage: true }, accounts, inventory);
+            const book = vendor.ledger;
+            if (book?.kind === 'merchant' && book.match_basis === 'exact' && !book.family_ambiguous &&
+                book.row_count > 0 && book.groups?.length === 1 && !book.omitted_row_count &&
+                !book.groups[0].possible_transfer_citations.length && !vendor.reason) {
+              const group = book.groups[0];
+              const refs = group.citations.map(n => '[' + n + ']').join(' ');
+              const count = book.row_count === 1 ? 'one posted debit' : book.row_count + ' posted debits';
+              payeeLead = `${money(group.total_minor)} in ${count} to ${group.merchant} ${refs}. The full amount is unverified.\n`;
+              observed = vendor;
+            }
+          }
+        } catch { observed = {}; }
         const hasObservedRows = observed.ledger?.measure === 'posted_bank_movement' || observed.ledger?.row_count > 0 ||
           observed.ledger?.kind === 'totals' && observed.ledger.accounts.some(account => account.transaction_count > 0) ||
           observed.ledger?.kind === 'largest' && observed.ledger.lead_rows?.length > 0 ||
@@ -3796,7 +3813,7 @@ async function withParsedLedgerAnswer(options, next, intent) {
               ? `${money(observedMinor)} estimated monthly recurring amount, based on observed charges ${intent.presentation.period(intent.from, intent.to)}.\n`
               : `${money(observedMinor)} ${label} for ${intent.presentation.period(intent.from, intent.to)}.\n` : '';
           return Response.json(finalLedgerOffer({ mode: 'think', code: reason,
-            answer: heading + observed.answer + '\n' + detail, citations: observed.citations,
+            answer: (payeeLead || heading) + observed.answer + '\n' + detail, citations: observed.citations,
             results: [], ledger: observed.ledger,
             gaps: [...(observed.gaps || []), { ...observationGap, reason,
               detail: [observationGap.detail, detail].filter(Boolean).join('\n'),

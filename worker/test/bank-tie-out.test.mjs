@@ -741,3 +741,21 @@ test('month-to-date cash movement uses posted cents and keeps income and missing
   assert.match(loss.answer, /^.*-\$1\.14/);
   assert.equal(loss.ledger.net_minor, -114);
 });
+
+test('an exact posted payee answers spend-on when category and history are unverified', async t => {
+  t.mock.method(Date, 'now', () => Date.parse(stamp('19')));
+  const { f, row } = await setup(t, { provider: 'simplefin' });
+  row('utility', 8081);
+  row('unnamed', 4500);
+  f.raw("UPDATE fin_transactions SET payee='Example Utility' WHERE txn_uid='utility'");
+  const question = 'How much did I spend on Example Utility this month?';
+  const result = await askOwner(f, question);
+  assert.match(result.answer.split('\n')[0], /\$80\.81.*posted debit.*Example Utility.*\[1\]/i);
+  assert.equal(result.citations[0].amount_minor, 8081);
+  assert.match(result.answer, /history is unverified/i);
+  assert.equal(result.evidence_gate.complete, false);
+  f.raw("UPDATE fin_transactions SET payee=NULL,description='Example Utility' WHERE txn_uid='utility'");
+  const memo = await askOwner(f, question);
+  assert.equal(memo.gaps[0].reason, 'coverage_review_required');
+  assert.doesNotMatch(memo.answer.split('\n')[0], /\$80\.81/);
+});
