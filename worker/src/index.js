@@ -11,6 +11,7 @@ import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./li
 import { isD1Busy, d1BusyResponse } from "./lib/d1-busy.js";
 import { admitD1, resilientEnv } from "./lib/d1-turns.js";
 import { sourceStatusSummary } from "./lib/owner-source-status.js";
+import { ownerStatusAnswer } from "./lib/owner-status-answer.js";
 import { answerServiceOwnerStatus } from "./lib/connector-answer.js";
 import { CONNECTOR_READ_SCOPE } from "./lib/connector-read-boundary.js";
 import { handleInstallerAttempt, INSTALLER_ATTEMPT_PATH, INSTALLER_PASSKEY_PAGE } from "./lib/installer-passkey.js";
@@ -1377,6 +1378,12 @@ async function handleThinkRoute(
   const taxQuestion = measureQueryStage(timing, "premise_temporal", () => taxQuestionScopeAssessment(q, {
     owner: env.BRAIN_OWNER, now: Date.now(), timeZone: env.BRAIN_TIMEZONE,
   }));
+  if (!access && scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) &&
+      !env[CONNECTOR_READ_SCOPE] && !entityScope?.applied && !taxQuestion.applicable &&
+      backendOf(env) === D1 && Object.keys(filtersFrom(url)).length === 0) {
+    const status = await ownerStatusAnswer(env, q);
+    if (status) return finalizedThink(status);
+  }
   const requestedRow = requestedBankActivityRow(q);
   if (requestedRow && !access && scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) &&
       !entityScope?.applied && !taxQuestion.applicable && Object.keys(filtersFrom(url)).length === 0) {

@@ -699,3 +699,25 @@ test('the overview and a scoped answer keep the figure and just one dated differ
   assert.equal(partial.bank_tie_out.coverage_text,'Account ending 1234: Checking again after the next complete bank update. The last difference was USD 20.00 on 2026-12-02. The current difference is unknown.');
   assert.doesNotMatch(partial.bank_tie_out.coverage_text,/confidence|%|everything else is current/i);
 });
+
+
+async function askOwner(f, q) {
+  const response = await f.post('/api/rag/think', { q }, await f.ownerHeaders());
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+test('connected bank inventory uses bound items and successful updates without exposing a balance', async t => {
+  t.mock.method(Date, 'now', () => Date.parse(stamp('19')));
+  const { f } = await setup(t);
+  f.raw("UPDATE bank_feed_items SET last_synced_at=?, institution_label='Example Bank'", stamp('14'));
+  const question = 'Which of my bank accounts are connected?';
+  const result = await askOwner(f, question);
+  assert.match(result.answer, /Example Bank.*1234.*2026-12-14.*\[1\]/);
+  assert.equal(result.citations.length, 1);
+  assert.doesNotMatch(result.answer, /\$|%|Confidence:|synthetic-item/);
+  f.raw("UPDATE fin_accounts SET external_ref='other'");
+  const unbound = await askOwner(f, question);
+  assert.match(unbound.answer, /no confirmed bank connections/i);
+  assert.doesNotMatch(unbound.answer, /1234|Example Bank/);
+});

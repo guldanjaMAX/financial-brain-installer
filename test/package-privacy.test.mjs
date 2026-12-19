@@ -1553,6 +1553,7 @@ const expected = [
   "worker/src/lib/documents-summary.js",
   "worker/src/lib/system-status.js",
   "worker/src/lib/owner-source-status.js",
+  "worker/src/lib/owner-status-answer.js",
   "worker/src/lib/supabase.js",
   "worker/src/lib/vtt.js",
   "worker/src/lib/zoom.js",
