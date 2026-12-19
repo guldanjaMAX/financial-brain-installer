@@ -74,7 +74,7 @@ export function finalizeOwnerLedgerAnswer(body, comparison = null) {
   const missingText = body.evidence_gate?.complete === true && !body.gaps?.length && !missing.length && !paymentImpact ? ' none'
     : ' ' + [...(missing.length ? missing : unassessed.missing), paymentImpact || 'Missing or duplicate dollar impact is unknown.'].join(' ');
   return {...body,answer_error:undefined,status:undefined,
-    answer:answer + `\n\nCoverage: ${coverage}\nMissing or counted twice:${missingText}\nEstimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons; completeness remains unverified. Lifecycle exclusion impact is unassessed unless separately checked.\nHow to check: A supporting-row comparison is unavailable in this reading. I can check the supporting transactions for the named accounts and period against original statements.`,
+    answer:answer + `\n\nCoverage: ${coverage}\nMissing or counted twice:${missingText}\nEstimates: Transaction categories may be estimates. I have not checked for missing records or how changes to earlier transactions affect these figures.\nHow to check: A full statement comparison is unavailable here. I can check the transactions for these accounts and dates against the original statements.`,
     confidence,confidence_text:ownerConfidenceLine(confidence),answer_contract:{version:1,kind:'ledger'}};
 }
 

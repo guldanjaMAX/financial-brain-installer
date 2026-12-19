@@ -66,3 +66,13 @@ test('cash in each bank account asks for recorded balances without a mixed-date 
   assert.ok(!result.cashOnlyBalance);
   assert.notEqual(classifyLedgerQuestion('How much cash is in each bank account for taxes?').kind,'balance');
 });
+
+test('the ledger footer explains uncertainty and a check in everyday language', () => {
+  const result = finalizeOwnerLedgerAnswer({answer:'Recorded spending: $2.00.',ledger:{kind:'expense_summary'},
+    gaps:[{missing:'The last statement.'}]});
+  assert.doesNotMatch(result.answer,/lifecycle|unproved movements|supporting-row/i);
+  assert.match(result.answer,/Estimates:.*categories.*missing/i);
+  assert.match(result.answer,/How to check:.*comparison.*unavailable.*statements/i);
+  assert.match(result.answer,/Missing or counted twice: The last statement/);
+  assert.equal(result.confidence.percent,0);
+});
