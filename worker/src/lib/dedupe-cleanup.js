@@ -7,7 +7,7 @@ const clock="CAST(unixepoch('subsec')*1000 AS INTEGER)";
 const idle=`NOT EXISTS (SELECT 1 FROM install_state WHERE id=1 AND
     unixepoch(last_upgraded_at)>=unixepoch()-60)
   AND NOT EXISTS (SELECT 1 FROM source_original_result_family_recovery_state WHERE id=1)`;
-const head=`(SELECT h.doc_uid FROM documents h INDEXED BY idx_documents_live_content_hash WHERE h.content_hash=d.content_hash
+const head=`(SELECT h.doc_uid FROM documents h WHERE h.content_hash=d.content_hash
   AND h.source=d.source AND h.zone IS d.zone AND ${eligible('h')} AND ${pointer('h')} IS NULL
   ORDER BY h.ingested_at,h.doc_uid LIMIT 1)`;
 
@@ -36,7 +36,7 @@ async function plan(env,start,shouldYield) {
       ), candidates AS MATERIALIZED (
         SELECT p.pos,d.doc_uid,d.source,d.zone,d.content_hash FROM page p JOIN documents d ON d.rowid=p.pos
         WHERE d.deleted_at IS NULL AND d.content_hash!='' AND ${pointer('d')} IS NULL
-          AND EXISTS (SELECT 1 FROM documents peer INDEXED BY idx_documents_live_content_hash WHERE peer.content_hash=d.content_hash
+          AND EXISTS (SELECT 1 FROM documents peer WHERE peer.content_hash=d.content_hash
             AND peer.content_hash!='' AND peer.deleted_at IS NULL AND ${sameGroup('d','peer')}
             AND ${pointer('peer')} IS NULL)
       ), heads AS MATERIALIZED (

@@ -1,4 +1,4 @@
-import { check, hasCopies, promoteCopies, readableCopy, pointer } from './dedupe.js';
+import { promoteCopies, readableCopy, pointer } from './dedupe.js';
 import { singleAttemptEnv, waitForD1 } from './d1-turns.js';
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { emailAttachmentPart } from './email-attachment-identity.js';
@@ -8610,6 +8610,20 @@ async function countersMaintainedByTriggers(env) {
   }
 }
 
+// Visit each target hash once per page, even when every target has the same
+// content. Apply the exclusion list only to actual references, not every
+// physical document with that hash.
+function pageCopiesSql(marks, zoned) {
+  return `WITH copies AS MATERIALIZED (
+    SELECT d.doc_uid AS head, a.doc_uid AS copy
+    FROM documents a CROSS JOIN documents d ON d.doc_uid=${pointer("a")}
+    WHERE a.content_hash IN (SELECT content_hash FROM documents WHERE doc_uid IN (${marks}))
+      AND a.content_hash!='' AND a.deleted_at IS NULL AND a.meta IS NOT NULL
+      AND d.doc_uid IN (${marks}) AND a.content_hash=d.content_hash AND a.source=d.source
+      ${zoned ? "AND a.zone IS d.zone" : ""}
+  )`;
+}
+
 /**
  * Remove documents from D1 and durably queue their Vectorize cleanup.
  *
@@ -8691,15 +8705,24 @@ export async function forget(env, {
   for (let i = 0; i < targets.length; i += TARGET_BATCH) groups.push(targets.slice(i, i + TARGET_BATCH));
   const chunkRows = [];
   const documentRows = [];
+  let zoned = true;
   for (const group of groups) {
     const marks = group.map((_, i) => "?" + (i + 1)).join(",");
+    const readDocuments = async () => env.DB.prepare(
+      `SELECT doc_uid, source, doc_uid IN (${pageCopiesSql(marks, zoned)} SELECT head FROM copies) AS has_copies
+       FROM documents WHERE doc_uid IN (${marks})`
+    ).bind(...group).all();
     const [{ results }, { results: documents }] = await Promise.all([
       env.DB.prepare(
       `SELECT chunk_uid, vector_id FROM chunks WHERE doc_uid IN (${marks})`
       ).bind(...group).all(),
-      env.DB.prepare(
-        `SELECT doc_uid, source, ${hasCopies("documents")} AS has_copies FROM documents WHERE doc_uid IN (${marks})`
-      ).bind(...group).all(),
+      readDocuments().catch(error => {
+        // Before migration 0016 there is no zone column. Still guard every
+        // same-source reference, including copies created after this read.
+        if (!zoned || !/no such column: a\.zone\b/i.test(error.message)) throw error;
+        zoned = false;
+        return readDocuments();
+      }),
     ]);
     chunkRows.push(...(results || []));
     documentRows.push(...(documents || []));
@@ -8799,10 +8822,10 @@ export async function forget(env, {
         promotions.push(...promotion.statements);
       }
     }
-    promotions.push(check(env.DB,`NOT EXISTS(SELECT 1 FROM documents d JOIN documents a
-      ON a.content_hash=d.content_hash AND a.content_hash!='' AND a.deleted_at IS NULL AND a.zone IS d.zone
-      AND a.source=d.source AND ${pointer('a')}=d.doc_uid
-      WHERE d.doc_uid IN (${marks}) AND a.doc_uid NOT IN (${marks}))`,...group));
+    promotions.push(env.DB.prepare(
+      `SELECT CASE WHEN EXISTS(${pageCopiesSql(marks, zoned)} SELECT 1 FROM copies WHERE copy NOT IN (${marks}))
+        THEN json_extract('{}','dedupe-stale') ELSE 1 END AS verified`
+    ).bind(...group));
     const receipts = await env.DB.batch([
       ...fenceStatements,
       ...promotions,

@@ -30,7 +30,7 @@ export const historyChunks = (expected,d="d") => `EXISTS (SELECT 1 FROM document
   AND ${pointer('head')} IS NULL AND (SELECT count(*)=${expected} AND min(ch.chunk_ix)=0
     AND max(ch.chunk_ix)=${expected}-1 FROM chunks ch WHERE ch.doc_uid=head.doc_uid${activeChunkSql('ch','head')}))`;
 
-export const hasCopies = d => `EXISTS (SELECT 1 FROM documents a INDEXED BY idx_documents_live_content_hash
+export const hasCopies = d => `EXISTS (SELECT 1 FROM documents a
   WHERE a.content_hash=${d}.content_hash AND a.content_hash!='' AND a.deleted_at IS NULL
   AND a.source=${d}.source AND a.zone IS ${d}.zone AND ${pointer('a')}=${d}.doc_uid)`;
 
@@ -38,7 +38,7 @@ export const hasCopies = d => `EXISTS (SELECT 1 FROM documents a INDEXED BY idx_
 // NULL also keeps same-batch peers out of dedupe until all alias guards can run.
 export const hasPeer = `CASE WHEN (SELECT count(*) FROM sqlite_master WHERE type='table'
   AND name IN ('documents','chunks','sources','corpus_stats','source_original_result_family_members','owner_saved_images'))=6
-  THEN EXISTS (SELECT 1 FROM documents peer INDEXED BY idx_documents_live_content_hash
+  THEN EXISTS (SELECT 1 FROM documents peer
     WHERE peer.deleted_at IS NULL AND peer.content_hash!='' AND peer.content_hash=?2
       AND peer.source=?3 AND peer.doc_uid<>?1) END`;
 
@@ -68,7 +68,7 @@ export async function existingContent(env, input, prior, pieces, title, successo
       (SELECT json_group_array(json_array(chunk_ix,text,source,zone,bound_document_revision_id,result_chunk_receipt_hash))
         FROM (SELECT * FROM chunks WHERE doc_uid=h.doc_uid ORDER BY chunk_ix LIMIT 513)) AS parts,
       h.zone,json_extract(h.meta,'$.brain_active_chunk_count') AS active
-    FROM documents h INDEXED BY idx_documents_live_content_hash WHERE h.content_hash=?1 AND h.source=?2 AND h.doc_uid${transferring ? '=' : '<>'}?3
+    FROM documents h WHERE h.content_hash=?1 AND h.source=?2 AND h.doc_uid${transferring ? '=' : '<>'}?3
       AND h.zone IS (SELECT zone FROM sources WHERE name=?2)
       AND ${eligible('h')} AND ${pointer('h')} IS NULL
     ORDER BY h.ingested_at,h.doc_uid LIMIT 1`).bind(input.hash,input.source_type,input.docUid).first();
@@ -104,7 +104,7 @@ export async function promoteCopies(env, db, uid, excluding, vectorIdFor, now) {
   const next=await env.DB.prepare(`SELECT a.doc_uid,h.content_hash,h.document_revision_id,
       a.document_revision_id AS successor_revision, ${pointer('a')} IS NULL AS materialized,
       (SELECT count(*) FROM chunks WHERE doc_uid=h.doc_uid) n
-    FROM documents h JOIN documents a INDEXED BY idx_documents_live_content_hash ON ${sameGroup('h','a')}
+    FROM documents h JOIN documents a ON ${sameGroup('h','a')}
     WHERE h.doc_uid=?1 AND ${eligible('h')} AND ${eligible('a')}
       AND (${pointer('a')}=h.doc_uid OR (${pointer('a')} IS NULL AND ${samePhysical('a','h')}))
       AND a.doc_uid NOT IN (SELECT value FROM json_each(?2))

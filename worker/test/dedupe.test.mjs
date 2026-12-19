@@ -69,6 +69,42 @@ async function seed(f,source,id,hash,n=2,zone=null) {
   }
 }
 
+test('duplicate lookup, promotion and cleanup work without the optional content hash index',async t=>{
+  const f=await createProductFixture();t.after(()=>f.close());
+  f.raw('DROP INDEX idx_documents_live_content_hash');
+  const store=storeFor(f.env);
+  for(const id of ['a','b']) await store.ingest(f.env,doc(id));
+  assert.equal(alias(f,'drive:b'),'drive:a');
+  counter(f,2,2);
+  const removed=await forget(f.env,{docUids:['drive:a'],dryRun:false});
+  assert.equal(removed.documents,1);
+  assert.equal(alias(f,'drive:b'),null);
+  counter(f,1,2);
+  f.sequence=0;
+  for(const id of ['c','d','e','f','g','h']) await seed(f,'drive',id,'legacy');
+  const preview=await cleanupDuplicates(f.env);
+  assert.equal(preview.verified,10);
+  assert.equal(preview.copies,1);
+});
+
+test('a copy added after the removal read aborts the delete transaction',async t=>{
+  const f=await createProductFixture();t.after(()=>f.close());
+  f.sequence=0;
+  await seed(f,'drive','a','same');
+  await seed(f,'drive','b','same',0);
+  const db=f.env.DB;
+  let batches=0;
+  const env={...f.env,DB:{...db,batch(entries){
+    batches++;
+    f.raw(`UPDATE documents SET meta='{"duplicate_of":"drive:a"}' WHERE doc_uid='drive:b'`);
+    return db.batch(entries);
+  }}};
+  await assert.rejects(forget(env,{docUids:['drive:a'],dryRun:false}),/dedupe-stale/);
+  assert.equal(batches,1);
+  assert.equal(alias(f,'drive:b'),'drive:a');
+  counter(f,2,2);
+});
+
 test('leased legacy sweep, exact preview, protected rows, counter rollback and real outbox drain',async t=>{
   const f=await createProductFixture();t.after(()=>f.close());
   f.sequence=0;
