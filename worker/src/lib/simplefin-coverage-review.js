@@ -21,16 +21,7 @@ const snapshotSql = `SELECT json_object('identity',json_array(a.id,a.account_slu
   WHERE a.tenant_id=?1 AND a.external_ref=?2 AND a.superseded_by_id IS NULL AND a.basis_state='confirmed'
     AND a.source_feed=('bank-feed:'||s.item_ref) AND s.connection_id IS NOT NULL`;
 
-// The owner compares their bank's record, not merely another SimpleFIN page.
-// Preview hashes the exact rows and source revisions; a stale approval refuses.
-export async function maintainSimpleFinCoverage(env, { tenantId = env.BANK_FEED_TENANT || 'primary',
-  accountRef, from, to, dryRun = true, approve, confirmSourceComparison = false,
-  now = new Date().toISOString() } = {}) {
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(tenantId) || !/^sfa_[a-f0-9]{32}$/.test(accountRef || '') ||
-      !validDay(from) || !validDay(to) || from>to || typeof dryRun !== 'boolean' ||
-      !Number.isFinite(Date.parse(now))) throw Error('Invalid SimpleFIN coverage review scope');
-  const record = await env.DB.prepare(snapshotSql).bind(tenantId,accountRef,from,to).first();
-  if (!record?.snapshot) throw Error('SimpleFIN coverage account unavailable');
+function reviewScope(record,from,to) {
   const snapshot = JSON.parse(record.snapshot);
   const windows = snapshot.windows.filter(w => w[3] === 1 && w[2] === w[4] && w[4] === w[5] && w[6] === 'promoted' &&
     w[7] === '[]' && w[4].startsWith(SIMPLEFIN_POSTED_HISTORY_REVISION))
@@ -42,6 +33,47 @@ export async function maintainSimpleFinCoverage(env, { tenantId = env.BANK_FEED_
   }
   const unread = snapshot.transactions.some(t => t[10] !== 'confirmed' || t[2] === null || t[9] !== 0 || t[11] !== null);
   const blocked = !snapshot.owned || snapshot.pending_identity || !through || through<to || unread || snapshot.transactions.length>10000;
+  return {snapshot,blocked};
+}
+
+// Diagnostic reviews share exact row and promotion checks with the existing
+// owner review, but never certify or rewrite gross history coverage.
+export async function openingEvidence(read,account,from,to) {
+  const binds = [account.tenant_id,account.account_ref,from,to];
+  const rows = await read(snapshotSql,binds);
+  if (rows.length !== 1 || !rows[0].snapshot) return null;
+  const {snapshot,blocked} = reviewScope(rows[0],from,to);
+  if (blocked || snapshot.identity[0] !== account.id || snapshot.item_ref !== account.item_ref ||
+      snapshot.windows.some(w => w[3] !== 1 || w[2] !== w[4] || w[4] !== w[5] || w[6] !== 'promoted' || w[7] !== '[]')) return null;
+  const opening = new Set();
+  for (const row of snapshot.transactions) {
+    if (row[12] !== null) return null;
+    if (row[2] !== from) continue;
+    const key = JSON.stringify([row[3],row[4]]);
+    if (opening.has(key)) return null;
+    opening.add(key);
+  }
+  if (!opening.size) return null;
+  const proof = await digest(JSON.stringify([binds,snapshot.identity,snapshot.transactions,account.connection_id,account.provider_source_id]));
+  return {proof,count:snapshot.transactions.length, snapshot:rows[0].snapshot,binds};
+}
+
+export function openingReviewGuard(env,evidence) {
+  return env.DB.prepare(`SELECT CASE WHEN (${snapshotSql.replace(' AS snapshot','')})=?5 THEN 1
+    ELSE json_extract('opening review changed','$') END AS verified`).bind(...evidence.binds,evidence.snapshot);
+}
+
+// The owner compares their bank's record, not merely another SimpleFIN page.
+// Preview hashes the exact rows and source revisions; a stale approval refuses.
+export async function maintainSimpleFinCoverage(env, { tenantId = env.BANK_FEED_TENANT || 'primary',
+  accountRef, from, to, dryRun = true, approve, confirmSourceComparison = false,
+  now = new Date().toISOString() } = {}) {
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(tenantId) || !/^sfa_[a-f0-9]{32}$/.test(accountRef || '') ||
+      !validDay(from) || !validDay(to) || from>to || typeof dryRun !== 'boolean' ||
+      !Number.isFinite(Date.parse(now))) throw Error('Invalid SimpleFIN coverage review scope');
+  const record = await env.DB.prepare(snapshotSql).bind(tenantId,accountRef,from,to).first();
+  if (!record?.snapshot) throw Error('SimpleFIN coverage account unavailable');
+  const {snapshot,blocked} = reviewScope(record,from,to);
   const planHash = await digest(JSON.stringify(['simplefin-coverage-review-v1',tenantId,accountRef,from,to,record.snapshot]));
   const receipt = { dry_run: dryRun, blocked: Boolean(blocked), complete: false, plan_hash: planHash,
     from,to,account_ref:accountRef,transaction_count:snapshot.transactions.filter(t => t[12] === null).length,

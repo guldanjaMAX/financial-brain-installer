@@ -1,3 +1,5 @@
+import { openingEvidence, openingReviewGuard } from './simplefin-coverage-review.js';
+import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { moneyFromDecimal } from './financial-money.js';
 import { moneyMinorText } from './money-format.js';
 import { moneyItemEnvironmentSql, moneyPlaidEnvironment, moneyLedgerScopeSql } from './money-feed-assignment.js';
@@ -35,6 +37,54 @@ export function bankPositionMinor(value, currency, negate = false) {
   } catch { return null; }
 }
 
+// Only an independent bank-history review of these exact rows can distinguish
+// an opening-day listing from a real missing offset. Reuse the money reader's
+// account, revision, revocation and transaction checks, including on readback.
+async function reviewedHistory(read, account, from, through, proof) {
+  if (account.provider !== 'simplefin' || account.connection_id == null || !through) return false;
+  if (proof) return (await openingEvidence(read,account,from,through))?.proof === proof;
+  // An old opening stored no row IDs. Do not reinterpret a withdrawal or
+  // two identical signed amounts as a single newly listed payment.
+  const rows = await read(`SELECT 1 AS reviewed FROM fin_accounts a JOIN fin_account_coverage c
+    ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug AND c.source_feed=a.source_feed
+    WHERE a.tenant_id=? AND a.id=? AND a.external_ref=? AND a.source_feed=? AND a.superseded_by_id IS NULL
+      AND a.basis_state='confirmed' AND c.superseded_by_id IS NULL AND c.basis_state='confirmed'
+      AND c.coverage_status='complete' AND c.covered_from<=? AND c.covered_to>=?
+      AND ${simpleFinHistoryCoverageSql()}
+      AND NOT EXISTS (SELECT 1 FROM fin_transactions t
+        WHERE t.tenant_id=a.tenant_id AND t.account_slug=a.account_slug AND t.posted_on=?
+        GROUP BY t.amount_minor,t.direction
+        HAVING COUNT(*)>1 OR COUNT(t.removed_at)>0 OR COUNT(t.superseded_by_id)>0)
+    LIMIT 1`,
+    [account.tenant_id,account.id,account.account_ref,account.source_feed,from,through,from]);
+  return rows[0]?.reviewed === 1;
+}
+
+function openingExplains(anchor,snapshot,gap) {
+  const day = anchor.asOf.slice(0,10);
+  let net = 0n, count = 0;
+  for (const r of snapshot.rows) if (r.posted_on === day) {
+    net += BigInt(r.amount_minor) * (r.direction === 'inflow' ? 1n : -1n);
+    count++;
+  }
+  return count > 0 && BigInt(anchor.posted) - net === BigInt(gap);
+}
+
+// Require the same signed gap on two cuts. The bank history review must
+// cover the entire first cut. Later movement must reconcile on its own.
+async function reviewedOpening(read, a, anchor, snapshot, asOf, gap, intervalGap) {
+  const day = anchor.asOf.slice(0,10);
+  if (intervalGap !== 0n || !a.unresolved_gap || gap !== a.gap_minor || snapshot.count ||
+      !instant(a.as_of) || a.as_of.slice(0,10) <= day || Date.parse(a.as_of) >= Date.parse(asOf) ||
+      !exact(a.bank_position_minor) || snapshot.balance?.as_of_date !== asOf.slice(0,10)) return null;
+  const through = a.as_of.slice(0,10);
+  const proof = anchor.pendingReview?.through === through ? anchor.pendingReview.proof : null;
+  if (!openingExplains(anchor,snapshot,gap) || !await reviewedHistory(read,a,day,through,proof)) return null;
+  // Freeze once. Recomputing this adjustment from a later listing could
+  // silently absorb the loss or duplication of a previously reviewed row.
+  return { adjustment:gap, through, ...(proof && {proof}) };
+}
+
 async function ledgerSnapshot(read, a, environment, asOf) {
   if (!a.id || !a.account_slug) return null;
   const opening = a.anchor_json ? JSON.parse(a.anchor_json) : null;
@@ -66,6 +116,49 @@ async function ledgerSnapshot(read, a, environment, asOf) {
 }
 const dbReader = env => async (sql, binds = []) => (await env.DB.prepare(sql).bind(...binds).all()).results;
 
+// Installed owner only. A balance assertion alone cannot prove the history.
+// Bind the answer to the exact question, listing and independent comparison.
+// Save no owner text and never modify financial rows or general coverage.
+export async function reviewBankOpening(env,args) {
+  const blocked = {saved:false,blocked:true,note:'The opening review is unconfirmed. Check the latest bank history before trying again.'};
+  if (args.kind !== 'bank_opening' || env.BANK_FEED_PROVIDER !== 'simplefin' || typeof args.dry_run !== 'boolean' ||
+      typeof args.account_slug !== 'string' || !args.account_slug || args.account_slug.length > 64 ||
+      Object.keys(args).some(k => !['kind','account_slug','dry_run','approve','statement'].includes(k))) return blocked;
+  const read = dbReader(env), environment = moneyPlaidEnvironment(env);
+  const inventory = await read(inventorySql(environment),[tenant(env)]);
+  const accounts = inventory.filter(a => a.account_slug === args.account_slug);
+  const a = accounts[0];
+  if (inventory.length > MAX_ACCOUNTS || accounts.length !== 1 || a.provider !== 'simplefin' || a.connection_id == null ||
+      a.state !== 'gap' || !a.unresolved_gap || a.identity_json !== identity(a) || !instant(a.as_of) ||
+      !exact(a.gap_minor) || !a.gap_minor || inventory.filter(b => b.account_ref === a.account_ref).length !== 1) return blocked;
+  const anchor = JSON.parse(a.anchor_json);
+  if (anchor?.identity !== a.identity_json || anchor.reviewedOpening || !instant(anchor.asOf)) return blocked;
+  const from = anchor.asOf.slice(0,10), through = a.as_of.slice(0,10);
+  const snapshot = await ledgerSnapshot(read,a,environment,a.as_of);
+  if (from >= through || !snapshot || snapshot.count || snapshot.fingerprint !== a.ledger_fingerprint ||
+      !openingExplains(anchor,snapshot,a.gap_minor)) return blocked;
+  const evidence = await openingEvidence(read,a,from,through);
+  if (!evidence) return blocked;
+  const amount = n => a.currency+' '+moneyMinorText(n,a.currency);
+  const postings = evidence.count === 1 ? '1 saved posting' : `${evidence.count} saved postings`;
+  const question = `For ${accountLabel(a)}, the opening balance was ${amount(anchor.position)} on ${from}. ` +
+    `Did it already include the ${amount(Math.abs(a.gap_minor))} net ${a.gap_minor > 0 ? 'debit' : 'credit'}, ` +
+    `and have you checked the ${postings} against the full bank history from ${from} through ${through} with nothing missing or repeated?`;
+  const plan = JSON.stringify([question,a.anchor_json,a.checked_at,a.ledger_fingerprint,a.gap_minor,evidence.proof,evidence.snapshot]);
+  const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(plan));
+  const plan_hash = [...new Uint8Array(hash)].map(n => n.toString(16).padStart(2,'0')).join('');
+  if (args.dry_run) return {saved:false,blocked:false,plan_hash,question,from,through,transaction_count:evidence.count};
+  if (args.approve !== plan_hash || typeof args.statement !== 'string' || !/^that['’]s right[.!]?$/i.test(args.statement)) return blocked;
+  const updated = JSON.stringify({...anchor,pendingReview:{through,proof:evidence.proof}});
+  const result = await env.DB.batch([openingReviewGuard(env,evidence),
+    env.DB.prepare(`UPDATE bank_balance_checks SET anchor_json=?
+      WHERE tenant_id=? AND item_ref=? AND account_ref=? AND state='gap' AND unresolved_gap=1
+        AND checked_at=? AND anchor_json=? AND ledger_fingerprint=? RETURNING anchor_json`)
+      .bind(updated,a.tenant_id,a.item_ref,a.account_ref,a.checked_at,a.anchor_json,a.ledger_fingerprint)]);
+  if (result[1]?.results?.[0]?.anchor_json !== updated) return blocked;
+  return {saved:true,kind:args.kind,from,through,note:'I saved your opening review. The next complete bank update will check the difference again.'};
+}
+
 export async function reserveBankBalanceCheck(env,itemRef,now) {
   if (!instant(now)) return false;
   const result = await env.DB.prepare(`INSERT INTO bank_balance_check_attempts(tenant_id,item_ref,attempt_day)
@@ -80,13 +173,39 @@ export async function reserveBankBalanceCheck(env,itemRef,now) {
 export function moneyBankBalanceChecks(result) {
   const groups = new Map();
   for (const check of result.checks) {
-    const label = check.label, detail = check.text.slice(label.length+2);
+    const label = check.label, detail = (check.owner_text || check.text).slice(label.length+2);
     if (!groups.has(detail)) groups.set(detail,[]);
     groups.get(detail).push(label);
   }
   return {...(result.reason ? {reason:result.reason} : {}), ...(result.unavailable ? {unavailable:true} : {}),
     coverage_text:groups.size ? [...groups].map(([detail,labels]) => (labels.length>1 && labels.every(l => /^Account ending \d{4}$/.test(l))
       ? 'Accounts ending '+labels.map(l => l.slice('Account ending '.length)).join(', ') : labels.join('; '))+': '+detail).join('\n') : result.coverage_text};
+}
+
+// Keep the last comparable position and signed difference together. A partial
+// listing cannot replace them with a new balance, even if the amount looks right.
+export async function markBankGapChecking(env,itemRef,now,state='ledger_unverified',accountRef=null) {
+  await env.DB.prepare(`UPDATE bank_balance_checks SET state=?,checked_at=?
+    WHERE tenant_id=? AND item_ref=? AND unresolved_gap=1 AND checked_at<?
+      AND (? IS NULL OR account_ref=?)`)
+    .bind(state,now,tenant(env),itemRef,now,accountRef,accountRef).run();
+}
+
+// Start a fresh interval at the last comparable bank position. Re-read the
+// earlier rows too: a backfilled debit can close the old difference, whereas
+// a balanced new interval alone must carry it forward, cent for cent.
+function recheckedPosition(a,anchor,snapshot,current) {
+  const opening = BigInt(anchor.position) - BigInt(anchor.posted);
+  if (!a.unresolved_gap || !instant(a.as_of) || !exact(a.gap_minor) || !exact(a.bank_position_minor))
+    return {original:opening + BigInt(snapshot.posted)};
+  const cut = a.as_of.slice(0,10);
+  let recent = 0n;
+  for (const r of snapshot.rows) if (!r.pending && r.posted_on > cut)
+    recent += BigInt(r.amount_minor) * (r.direction === 'inflow' ? 1n : -1n);
+  const previous = BigInt(a.bank_position_minor);
+  const remaining = previous - (opening + BigInt(snapshot.posted) - recent);
+  const intervalGap = BigInt(current) - (previous + recent);
+  return {original:BigInt(current) - (remaining + intervalGap), intervalGap};
 }
 
 /** Capture only a terminal current provider response. A prior bank position and
@@ -119,11 +238,27 @@ export async function recordBankBalanceCheck(env, { itemRef, provider, balances 
       const unplaced = snapshot.rows.some(r => !r.pending && (r.posted_on > asOf?.slice(0,10) ||
         r.posted_on === asOf?.slice(0,10) && Date.parse(asOf) !== Date.parse(now)));
       if (!instant(asOf) || !instant(now) || Date.parse(asOf) > Date.parse(now) ||
-          Date.parse(now)-Date.parse(asOf) > 86400000 || unplaced || anchor && Date.parse(asOf) <= Date.parse(anchor.asOf)) state = 'time_unverified';
+          Date.parse(now)-Date.parse(asOf) > 86400000 || unplaced ||
+          anchor && Date.parse(asOf) <= Date.parse(anchor.asOf) ||
+          a.unresolved_gap && exact(a.gap_minor) && Date.parse(asOf) <= Date.parse(a.as_of)) state = 'time_unverified';
       else if (!anchor) anchor = { identity:boundIdentity, position:b.positionMinor, posted:snapshot.posted, asOf };
       else {
-        computed = Number(BigInt(anchor.position) + BigInt(snapshot.posted) - BigInt(anchor.posted));
+        const {original,intervalGap} = recheckedPosition(a,anchor,snapshot,b.positionMinor);
+        const placed = anchor.reviewedOpening;
+        computed = Number(original + BigInt(placed?.adjustment || 0));
         gap = b.positionMinor - computed;
+        let placement = null;
+        if (placed && gap === 0 && !await reviewedHistory(read,a,anchor.asOf.slice(0,10),placed.through,placed.proof)) {
+          // Losing the review cannot turn the original discrepancy green.
+          computed = Number(original);
+          gap = b.positionMinor - computed;
+        } else if (!placed && provider === 'simplefin' && gap && exact(gap) && exact(computed)) {
+          placement = await reviewedOpening(read,a,anchor,snapshot,asOf,gap,intervalGap);
+          if (placement) {
+            computed = Number(original + BigInt(placement.adjustment));
+            gap = b.positionMinor - computed;
+          }
+        }
         // The public balance tool reads its latest saved observation. Net
         // agreement cannot certify a stale/wrong cached balance headline.
         const observed = snapshot.balance;
@@ -135,7 +270,13 @@ export async function recordBankBalanceCheck(env, { itemRef, provider, balances 
         }
         if (!exact(computed) || !exact(gap)) { computed = null; gap = null; state = 'ledger_unverified'; }
         else if (state !== 'ledger_unverified') state = gap === 0 ? 'match' : provider === 'plaid' && snapshot.count && gap === snapshot.pending ? 'pending_gap' : 'gap';
+        if (state === 'match' || gapState(state)) delete anchor.pendingReview;
+        if (state === 'match' && placement) anchor.reviewedOpening = placement;
       }
+    }
+    if (a.unresolved_gap && !gapState(state) && state !== 'match') {
+      await markBankGapChecking(env,itemRef,now,state === 'opening_required' ? 'ledger_unverified' : state,a.account_ref);
+      continue;
     }
     await env.DB.prepare(`INSERT INTO bank_balance_checks
       (tenant_id,item_ref,account_ref,provider,checked_at,as_of,currency,account_slug,identity_json,anchor_json,
@@ -172,12 +313,27 @@ function describe(row, owner) {
       time_unverified:'The bank balance and posted ledger cannot be placed at the same time.',
       ledger_unverified:'The posted ledger comparison is unavailable or has changed since the bank check.',
       stale:'The daily bank comparison is out of date.', unchecked:'The daily bank comparison has not run.'})[row.state];
-  if (row.unresolved_gap && !gapState(row.state)) text += ' An earlier bank balance gap is still unresolved.';
+  if (row.unresolved_gap && !gapState(row.state)) {
+    const prior = exact(row.gap_minor) && instant(row.as_of) && row.identity_json === identity(row)
+      ? ` The last difference was ${money(row.gap_minor)} on ${date}.` : '';
+    const checking = `Checking again after the next complete bank update.${prior} The current difference is unknown.`;
+    if (owner) return `${label}: ${checking}`;
+    text = checking + ' ' + text;
+  }
+  if (owner && gapState(row.state)) {
+    const since = row.anchor_json && JSON.parse(row.anchor_json).asOf;
+    const records = instant(since) ? `the records since ${since.slice(0,10)}` : 'the saved records';
+    if (row.state === 'pending_gap') text += ' Pending holds may explain the difference.';
+    return `${label}: ${text} I’ll recheck your bank balance against ${records} after the next complete update.`;
+  }
   if (row.state === 'pending_gap') text += ' The gap equals the net pending holds; that may explain it, but does not prove a match.';
   text += row.provider === 'simplefin' ? ' Pending is not collected by this feed; its amount is unknown.'
     : ` Pending holds are excluded from the computed balance${exact(row.pending_net_minor) ? ` (${row.pending_count} holds, net ${row.currency} ${moneyMinorText(row.pending_net_minor,row.currency)})` : '; their amount is unknown'}.`;
   if (row.anchor_json) {
-    const opening = JSON.parse(row.anchor_json).asOf;
+    const {asOf:opening, reviewedOpening} = JSON.parse(row.anchor_json);
+    if (reviewedOpening && row.state === 'match') {
+      text += ` Based on your review, I counted the ${money(reviewedOpening.adjustment)} difference for ${opening.slice(0,10)} as part of the opening balance.`;
+    }
     text += owner
       ? ` Net change checked since ${opening.slice(0,10)}. Matching net balances do not prove every deposit or payment was recorded.`
       : ` Net change checked since ${opening}; matching net balances do not prove complete income or spending history.`;
@@ -203,7 +359,10 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
       let state = counts.get(a.account_ref) > 1 ? 'ledger_unverified' : !a.id ? 'account_missing' : a.state || 'unchecked';
       if (a.state && a.id && counts.get(a.account_ref) === 1) {
         const snapshot = await ledgerSnapshot(read,a,moneyPlaidEnvironment(env),a.as_of);
+        const anchor = a.anchor_json && JSON.parse(a.anchor_json);
         if (a.identity_json !== identity(a) || !snapshot || snapshot.fingerprint !== a.ledger_fingerprint) state = 'ledger_unverified';
+        else if (state === 'match' && anchor?.reviewedOpening &&
+          !await reviewedHistory(read,a,anchor.asOf.slice(0,10),anchor.reviewedOpening.through,anchor.reviewedOpening.proof)) state = 'ledger_unverified';
         else if (['match','opening_required'].includes(state) && (!instant(a.checked_at) || Date.parse(a.checked_at)>now || now-Date.parse(a.checked_at)>86400000 ||
           !instant(a.as_of) || now-Date.parse(a.as_of)>86400000)) state = gapState(a.state) ? a.state : 'stale';
       }
@@ -218,6 +377,7 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
       }
       a.shared_mask = (masks.get(a.mask)?.size || 0)>1;
       checks.push({ label:accountLabel(a),tenant_id:a.tenant_id,...(includeConnectionRefs ? {item_ref:a.item_ref} : {}),account_slug:a.account_slug || null,state,
+        ...(!owner && a.unresolved_gap ? {owner_text:describe({...a,state},true)} : {}),
         unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state},owner) });
     }
     return { checks, checkup_lines:checkupLines, reason:checks.some(c => gapState(c.state) || c.unresolved_gap) ? 'tie_out_gap' : null,

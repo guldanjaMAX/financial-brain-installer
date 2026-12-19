@@ -59,7 +59,16 @@ const MAX_DERIVED_FROM = 16;
 const MAX_DERIVED_FROM_CHARS = 512;
 const DERIVED_FROM_CONTROL = /[\u0000-\u001f\u007f]/;
 
-export function rememberInputSchema() {
+export function rememberInputSchema({bankOpening=false}={}) {
+  const forms = ownerSaveSchema();
+  if (bankOpening) forms.push({
+    type:'object', additionalProperties:false, required:['kind','account_slug','dry_run'],
+    properties:{
+      kind:{const:'bank_opening'},account_slug:{type:'string',minLength:1,maxLength:64},
+      dry_run:{type:'boolean'},approve:{type:'string',pattern:'^[a-f0-9]{64}$'},
+      statement:{type:'string',maxLength:32},
+    },
+  });
   const recordProperties = {
     title: {
       type: "string", minLength: 1, maxLength: REMEMBER_LIMITS.title,
@@ -103,8 +112,8 @@ export function rememberInputSchema() {
       "Use kind=correction for a dated corrected figure, or kind=photo for actual PNG/JPEG/HEIC bytes. Ordinary text notes use one record with title, body, and confidence, or records for one owner-approved batch. Never mix forms.",
     properties: {
       ...recordProperties,
-      ...Object.assign({}, ...ownerSaveSchema().map(s => s.properties)),
-      kind: { enum: ["correction", "photo"] },
+      ...Object.assign({}, ...forms.map(s => s.properties)),
+      kind: { enum: forms.map(s => s.properties.kind.const) },
       records: {
         type: "array",
         minItems: 1,
@@ -115,7 +124,7 @@ export function rememberInputSchema() {
       },
     },
     anyOf: [
-      ...ownerSaveSchema(),
+      ...forms,
       { required: ["title", "body", "confidence"] },
       { required: ["records"] },
     ],

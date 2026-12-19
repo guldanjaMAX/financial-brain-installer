@@ -17,7 +17,7 @@ export function finalizeOwnerLedgerAnswer(body, comparison = null) {
   const unverified = comparison?.unavailable || comparison?.checks.some(check => check.state !== 'match');
   if (unverified) {
     const detail = comparison.reason === 'tie_out_gap'
-      ? 'A bank balance difference remains unresolved. The effect on this total is unknown.'
+      ? 'The effect on this total is unknown.'
       : 'The bank balance comparison is unverified. The dollar impact is unknown.';
     body = {...body, ledger:{...body.ledger, complete:false},
       evidence_gate:{...body.evidence_gate, complete:false, partial:true, reason:detail},

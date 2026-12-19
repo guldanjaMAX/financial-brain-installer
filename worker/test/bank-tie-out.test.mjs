@@ -545,3 +545,102 @@ test('omitting the scan window uses the bounded snapshot plan at mismatch and re
     }
   }
 });
+
+// Keep the independent bank-history review cases in the existing chain.
+import './bank-reviewed-opening.test.mjs';
+
+test('a partial Plaid pull checks again from the last comparable balance without spending the live read', async t => {
+  const {f,bank,cloud,saved,opening} = await plaidGap(t);
+  bank.partial = true;
+  assert.equal((await cloud(stamp('03'))).partial,true);
+  assert.deepEqual(bank.calls.filter(path => path.endsWith('/sync')),['/transactions/sync']);
+  assert.equal(bank.calls.includes('/accounts/balance/get'),false);
+  const held = await readBankBalanceChecks(f.env,{now:Date.parse(stamp('03')),owner:true});
+  assert.equal(held.reason,'tie_out_gap');
+  assert.equal(held.checks[0].gap_minor,null);
+  assert.match(held.coverage_text,/Checking.*USD 10\.00.*2026-12-02.*current difference is unknown/);
+  assert.equal(saved().anchor_json,opening);
+  bank.partial = false;
+  bank.current = '85.00';
+  bank.added = [{transaction_id:'new-debit',account_id:'synthetic-account',amount:'5.00',iso_currency_code:'USD',
+    date:'2026-12-03',pending:false,name:'Synthetic debit'}];
+  assert.equal((await cloud('2026-12-03T20:00:00.000Z')).ok,true);
+  assert.equal(bank.calls.filter(path => path.endsWith('/balance/get')).length,1);
+  assert.equal(saved().gap_minor,-1000,'the new $5 interval balances but the missing $10 still matters');
+  assert.equal(saved().unresolved_gap,1);
+  assert.equal(saved().anchor_json,opening);
+  bank.added = [{...bank.added[0],transaction_id:'missing-debit',date:'2026-12-02',amount:'10.00'}];
+  assert.equal((await cloud(stamp('04'))).ok,true);
+  assert.equal(saved().state,'match');
+  assert.equal(await bankBalanceCheckReason(f.env),null);
+});
+
+for (const provider of ['simplefin','plaid']) {
+  test(provider+' keeps an open difference through incomplete and out-of-order balances',async t=>{
+    const s = await setup(t,{provider});
+    await s.capture('01');
+    await s.capture('02',8000);
+    assert.equal((await s.read()).checks[0].gap_minor,-2000);
+    await s.capture('03',10000,{complete:false,now:'2026-12-03T11:00:00.000Z'});
+    const held = await s.read('03');
+    assert.equal(held.reason,'tie_out_gap');
+    assert.match(held.coverage_text,/Checking.*USD 20\.00.*2026-12-02/);
+    await s.capture('03',10000,{now:stamp('03'),balances:[{
+      providerAccountId:'synthetic-account',currency:'USD',positionMinor:10000,asOf:stamp('02')}]});
+    assert.equal((await s.read('03')).reason,'tie_out_gap');
+    assert.equal((await s.read('03')).checks[0].state,'time_unverified');
+    assert.equal((await s.capture('04',8000)).accounts,1);
+    assert.equal((await s.read('04')).checks[0].gap_minor,-2000);
+    s.row('arrived',2000);
+    await s.capture('05',8000);
+    assert.equal((await s.read('05')).checks[0].state,'match');
+  });
+
+  for (const scenario of ['duplicate','overwrite','missing']) test(provider+' retains '+scenario+' across a balanced new interval',async t=>{
+    const s = await setup(t,{provider});
+    await s.capture('01');
+    s.row('first',2000);
+    await s.capture('02',8000);
+    assert.equal((await s.read()).checks[0].state,'match');
+    if (scenario==='duplicate') s.row('copy',2000);
+    if (scenario==='overwrite') s.f.raw("UPDATE fin_transactions SET amount_minor=700, posted_on='2026-12-03' WHERE txn_uid='first'");
+    const bank = scenario==='duplicate' ? 8000 : scenario==='overwrite' ? 7300 : 6000;
+    const gap = scenario==='duplicate' ? 2000 : -2000;
+    await s.capture('03',bank);
+    assert.equal((await s.read('03')).checks[0].gap_minor,gap);
+    await s.capture('04',bank,{complete:false});
+    s.row('next',500,'outflow',0,'05');
+    await s.capture('05',bank-500);
+    const result = await s.read('05');
+    assert.equal(result.checks[0].gap_minor,gap);
+    assert.equal(result.reason,'tie_out_gap');
+    assert.match(result.coverage_text,/Off by USD 20\.00 as of 2026-12-05/);
+  });
+}
+
+test('the overview and a scoped answer keep the figure and just one dated difference per account',async t=>{
+  const {f,row,capture} = await setup(t);
+  await capture('01');
+  row('purchase',750);
+  await capture('02',7250);
+  const now = () => Date.parse(stamp('02'));
+  const ask = () => queryMoney(f.env,{sql:'SELECT SUM(amount_minor) AS total FROM fin_transactions',period_end:'2026-12-02'},{now});
+  const query = await ask();
+  assert.equal(query.rows[0].total,750);
+  const overview = await overviewMoney(f.env,{now});
+  const line = 'Account ending 1234: Off by USD 20.00 as of 2026-12-02. I’ll recheck your bank balance against the records since 2026-12-01 after the next complete update.';
+  for (const result of [query,overview]) {
+    assert.equal(result.bank_tie_out.reason,'tie_out_gap');
+    assert.ok(result.confidence.percent<90);
+    assert.equal(result.bank_tie_out.coverage_text,line);
+  }
+  assert.equal(overview.coverage_text.split(line).length,2);
+  assert.equal((await readBankBalanceChecks(f.env,{owner:true,now:now()})).coverage_text,line);
+  const privateRead = await readBankBalanceChecks(f.env,{now:now()});
+  assert.match(privateRead.coverage_text,/Off by USD 20\.00 as of 2026-12-02.*Net change checked since 2026-12-01T/);
+  await capture('03',7250,{complete:false});
+  const partial = await ask();
+  assert.equal(partial.rows[0].total,750);
+  assert.equal(partial.bank_tie_out.coverage_text,'Account ending 1234: Checking again after the next complete bank update. The last difference was USD 20.00 on 2026-12-02. The current difference is unknown.');
+  assert.doesNotMatch(partial.bank_tie_out.coverage_text,/confidence|%|everything else is current/i);
+});

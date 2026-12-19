@@ -1,4 +1,4 @@
-import { recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
+import { markBankGapChecking, recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
 import { BANK_SYNC_SECONDS, bankAttemptStatement, bankErrorStatement, bankHealthMap, bankOwnerRecoveryRequired, reconcileBankFeedHealth } from './bank-feed-health.js';
 import { providerJson, ProviderSyncError } from "./provider-sync.js";
 import {
@@ -2177,7 +2177,6 @@ async function checkPlaidBalances(env, sync, options, { gapsOnly = false } = {})
   async function checkItem(result) {
     const { tenantId } = tenantReference(env), stamp = nowIso(options.now);
     const complete = result.ok && !result.partial && !result.has_more;
-    if (gapsOnly && !complete) return;
     let reserved = false;
     try {
       const due = await env.DB.prepare(`SELECT i.access_ciphertext,i.access_iv,i.key_version,i.environment,
@@ -2187,7 +2186,10 @@ async function checkPlaidBalances(env, sync, options, { gapsOnly = false } = {})
         .bind(tenantId,result.item_ref).first();
       if (!due || (gapsOnly && !due.has_gap)) return;
       // Preserve the open gap and its one live read for a terminal retry.
-      if (due.has_gap && !complete) return;
+      if (due.has_gap && !complete) {
+        await markBankGapChecking(env,result.item_ref,stamp);
+        return;
+      }
       reserved = await reserveBankBalanceCheck(env,result.item_ref,stamp);
       if (!reserved) return;
       let balances = [], observedAt = stamp;

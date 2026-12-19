@@ -29,6 +29,10 @@ export async function saveOwnerInput(env,args,{channel,write,ingestEnvelope,now=
  const provenance=ownerNoteWriteProvenance(channel);
  if(!provenance)return fail('OWNER_SAVE_CHANNEL_INVALID');
  if(!await ownerSaveInstalled(env))return fail('OWNER_SAVE_NOT_INSTALLED');
+ if(args.kind==='bank_opening' && channel==='local_mcp'){
+  const {reviewBankOpening}=await import('./bank-balance-tie-out.js');
+  return reviewBankOpening(env,args);
+ }
  const keys=ownerSaveSchema().find(s=>s.properties.kind.const===args.kind)?.properties;
  if(!keys||Object.keys(args).some(k=>!Object.hasOwn(keys,k)))return fail('OWNER_SAVE_INVALID');
  if(args.kind==='correction'){
