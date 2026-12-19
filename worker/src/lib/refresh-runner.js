@@ -1,7 +1,7 @@
 import { sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.js';
 import { plaidRefreshRegistration } from './plaid-refresh.js';
 import { driveRefreshRegistration } from './drive-refresh.js';
-import { acquireRun, releaseRun, acquireSource, releaseSource, sourceState, completeUnit } from './refresh-store.js';
+import { acquireRun, releaseRun, acquireSource, releaseSource, sourceState, completeUnit, retryEligibleSql } from './refresh-store.js';
 import { providerAuthCode } from './provider-signin.js';
 import { gmailRefreshFailureCode } from './gmail-refresh-failure.js';
 export { enrollRefreshSource, returnRefreshToLaptop } from './refresh-store.js';
@@ -208,6 +208,7 @@ async function runDocumentCloudRefresh(env,{adapters,...options}) {
     const rows = kinds.length ? await scoped.DB.prepare(`SELECT source,kind FROM refresh_sources
       WHERE mode='cloud' AND next_cloud_at<=${now} AND next_attempt_at<=${now} AND expires_at<=${now}
       AND kind IN (${kinds.map(() => '?').join(',')})
+      AND ${retryEligibleSql}
       ORDER BY COALESCE(last_attempt_at,0),source LIMIT 2`).bind(...kinds).all() : { results: [] };
     for(const row of rows.results??[]) {
       budget.check();result.sources++;

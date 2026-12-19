@@ -306,3 +306,20 @@ test('a successor lease fences both the old progress ledger and source-status fi
   assert.equal(f.db.prepare("SELECT receipt FROM refresh_progress WHERE source='fixture'").get().receipt,successor);
   assert.equal(f.rows().length,0);
 });
+
+test('two exhausted sources cannot reserve both cloud turns ahead of eligible work', async t => {
+  const f = fixture(t), r = await enrolled(f);
+  for (const source of ['held', 'ready', 'waiting']) {
+    await r.enrollRefreshSource(f.env, { source, kind: 'fake', binding,
+      cursorFormat: 'fixture-v1', cursor: '0', bridgeVersion: 'fixture-v1', mode: 'cloud' });
+  }
+  f.db.exec("UPDATE refresh_sources SET attempts=3, outcome='held' WHERE source IN ('fixture','held')");
+  const before = f.state();
+  const peer = { binding, cursorFormat:'fixture-v1', bridgeVersion:'fixture-v1',
+    async next() { return { nextCursor: '1', complete: true }; } };
+  const result = await r.runCloudRefresh(f.env, { adapters: { fake: peer }, now: () => 0 });
+  assert.equal(result.sources, 2);
+  assert.deepEqual(f.db.prepare("SELECT source FROM refresh_sources WHERE cursor='1' ORDER BY source")
+    .all().map(row => row.source), ['ready', 'waiting']);
+  assert.deepEqual(f.state(), before, 'exhausted source keeps its cursor, lease and retry debt');
+});

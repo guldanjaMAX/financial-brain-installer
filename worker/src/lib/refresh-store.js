@@ -5,6 +5,12 @@ import { gmailRefreshFailureCode } from './gmail-refresh-failure.js';
 
 export const REFRESH_LEASE_MS = 150_000;
 const clock = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+// Filter before allocating scarce cron turns, then enforce the same rule
+// again inside the atomic lease guard in case eligibility changed.
+export const retryEligibleSql = `(attempts<3 OR cursor_format IN ('gmail-history-v1','drive-history-v1') OR EXISTS(
+  SELECT 1 FROM refresh_progress p WHERE p.source=refresh_sources.source
+    AND json_extract(p.receipt,'$.reason_code') IN ('stalled','provider_cooldown')
+    AND json_extract(p.receipt,'$.next_retry_at')<=${clock}))`;
 const closed = code => Object.assign(new Error('Refresh state could not be verified.'), { code });
 export const exactText = (v, max = 16384) => typeof v === 'string' && v.length > 0 && v.length <= max;
 const guard = (predicate, args) => prepare(`/* AS refresh_guard */ INSERT INTO refresh_run_lock(id)
@@ -123,8 +129,7 @@ export async function acquireSource(env,row,actor) {
   try {
     await save(env,[guard(`EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND mode=? AND generation=?
       AND binding=? AND cursor=? AND expires_at<=${clock}
-      AND (attempts<3 OR cursor_format IN ('gmail-history-v1','drive-history-v1') OR EXISTS(SELECT 1 FROM refresh_progress p WHERE p.source=refresh_sources.source
-        AND json_extract(p.receipt,'$.reason_code') IN ('stalled','provider_cooldown') AND json_extract(p.receipt,'$.next_retry_at')<=${clock}))
+      AND ${retryEligibleSql}
       AND next_attempt_at<=${clock}
       AND (?='laptop' OR next_cloud_at<=${clock}))`,
       [row.source,actor,row.generation,row.binding,row.cursor,actor]),
