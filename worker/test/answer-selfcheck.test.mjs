@@ -144,3 +144,179 @@ test('admin citation receipt distinguishes D1 keyword overload from a permanent 
   fault = null;
   assert.equal((await read()).document, true);
 });
+
+// Q5 expectations are authored from postings, without consulting a classifier.
+const q5Now = () => Date.parse('2026-12-18T19:00:00Z');
+const day = '2026-11-12';
+function payerBook(t) {
+  const f = fixture(t);
+  f.env.BRAIN_TIMEZONE = 'America/Phoenix';
+  f.account('cash');
+  f.row('a1', 'cash', 25000, { day: '2026-11-01', payee: 'Row A' });
+  f.row('a2', 'cash', 35000, { day: '2026-11-30', payee: ' row a ' });
+  return f;
+}
+
+async function checkPayers(f, expected, change = () => {}) {
+  const start = f.calls.length, grouped = [];
+  const result = await answerSelfcheck(f.env, { question: 5, now: q5Now, query: async (env, body, options) => {
+    const answer = await queryMoney(env, body, options);
+    grouped.push([body.from, body.through, answer.rows.map(r => [r.currency, r.label, r.figure])]);
+    change(answer);
+    return answer;
+  } });
+  const raw = f.calls.slice(start).filter(sql => sql.startsWith('WITH posted AS MATERIALIZED'));
+  assert.deepEqual(grouped, [['2026-11-01', '2026-11-30', expected]]);
+  assert.ok(raw.length && raw.every(sql => sql.includes('fin_transactions') && !/\btxn\b/.test(sql)));
+  assert.deepEqual(result.money.map(r => r.question), [5]);
+  return { row: result.money[0], reads: raw.length, result };
+}
+
+const winner = ['USD', 'row a', 60000];
+const identities = ['Stripe', 'Square', 'PayPal', 'Shopify', 'Etsy', 'eBay', 'DoorDash'];
+const cases = [
+  ...identities.map(payee => [payee]),
+  ...identities.map(name => [name + ' Plumbing', null, true]),
+  ['E.T.S.Y., Inc.'], ['EBAY PAYMENTS'], [null, 'ACH CREDIT DoorDash Payments PAYOUT 123'],
+  ['Row C', 'Shopify Inc Deposit 123'], ['Row C', 'ORIG CO NAME PAYPAL ORIG ID 12 AB CO ENTRY DESCR PAYOUT'],
+  [null, 'Transfer from Etsy'], ['Row C', 'SQUARE INC SQ123456 AB12'], ['Row C', 'Stripe Payout 1'],
+  [null, 'EBAY rolling reserve 2'], ['Row C', 'Etsy Transfer 42'], ['Row C', 'Square Refund 123'],
+  ['Row C', 'Shopify Dispute 123'], ['Row C', 'PayPal Chargeback 123'],
+  ['Row B', null, true], ['Squarely', null, true], [null, 'Square Plumbing', true],
+  ['Row B', 'Etsy Payouts Studio', true], ['Row B', 'Square Inc Depositworks', true],
+  [null, 'Etsy', true], ['Row B', 'transfer from etsy services', true], ['Row B', 'SQUARE INC SQ12345 AB12', true],
+  ['Square', 'Capital Advance', true], ['Stripe', 'loan funding', true],
+  ['Row B', 'ACH Credit PayPal Payout loan', true], ['DoorDash', 'loan funding'], ['PayPal', 'ACH Credit payout'],
+];
+for (const [index, [payee, memo, ordinary]] of cases.entries()) {
+  test('Q5 recorded payer and descriptor boundaries ' + (index + 1), async t => {
+    const f = payerBook(t);
+    f.row('b', 'cash', 90000, { day, payee, memo });
+    const { row, reads } = await checkPayers(f, ordinary ? [['USD', (payee || memo).toLowerCase(), 90000]] : [winner]);
+    assert.deepEqual([row.pass, row.reason_code, reads], [true, 'CHECK_OK', 1]);
+  });
+}
+
+test('Q5 separates postings before grouping and retains all tied winners per currency', async t => {
+  const f = payerBook(t);
+  f.account('other', { currency: 'CAD', entity: 'household', mask: '2222' });
+  f.row('c', 'other', 50000, { day, payee: 'Row A', currency: 'CAD' });
+  f.row('b', 'cash', 60000, { day, payee: 'Square Plumbing' });
+  f.row('payout', 'cash', 90000, { day, payee: 'Row A', memo: 'Etsy payout' });
+  for (const date of ['2026-10-31', '2026-12-01']) f.row(date, 'cash', 180000, { day: date, payee: 'Row C' });
+  f.row('pending', 'cash', 180000, { day, payee: 'Row C', pending: 1 });
+  for (const uid of ['removed', 'wrong-feed', 'superseded']) f.row(uid, 'cash', 180000, { day, payee: 'Row C' });
+  f.run("UPDATE fin_transactions SET removed_at='2026-11-19',removal_reason='withdrawn' WHERE txn_uid='removed'");
+  f.run("UPDATE fin_transactions SET source_feed='bank-feed:unassigned' WHERE txn_uid='wrong-feed'");
+  f.run("UPDATE fin_transactions SET superseded_by_id=(SELECT id FROM fin_transactions WHERE txn_uid='b') WHERE txn_uid='superseded'");
+  const { row, reads } = await checkPayers(f, [['CAD', 'row a', 50000], winner, ['USD', 'square plumbing', 60000]]);
+  assert.deepEqual([row.pass, reads], [true, 1]);
+});
+
+for (const [fault, change, code, difference] of [
+  ['key', r => { r.rows[0].label = 'row z'; }, 'RESULT_KEYS_MISMATCH', 'unknown'],
+  ['cent', r => { r.rows[0].figure++; }, 'FIGURE_MISMATCH', 'small'],
+  ['unit', r => { r.rows[0].figure += 100; }, 'FIGURE_MISMATCH', 'large'],
+  ['platform promoted', r => { Object.assign(r.rows[0], { label: 'etsy', figure: 90000 }); }, 'RESULT_KEYS_MISMATCH', 'unknown'],
+]) test('Q5 preserves a real review beside a platform: ' + fault, async t => {
+  const f = payerBook(t);
+  f.row('b', 'cash', 90000, { day, payee: 'Etsy' });
+  const { row, reads, result } = await checkPayers(f, [winner], change);
+  assert.deepEqual([reads, row.pass, row.reason_code, row.difference], [2, false, code, difference]);
+  assert.deepEqual(answerSelfcheckLines(result), ['A money check needs an installer review.']);
+});
+
+test('Q5 losing one equal winner still requires review', async t => {
+  const f = payerBook(t);
+  f.row('b', 'cash', 60000, { day, payee: 'Square Plumbing' });
+  const { row, reads, result } = await checkPayers(f, [winner, ['USD', 'square plumbing', 60000]], r => r.rows.pop());
+  assert.deepEqual([reads, row.pass, row.reason_code], [2, false, 'RESULT_KEYS_MISMATCH']);
+  assert.deepEqual(answerSelfcheckLines(result), ['A money check needs an installer review.']);
+});
+
+test('Q5 never certifies absent, truncated or unread evidence', async t => {
+  const f = payerBook(t);
+  const incomplete = await checkPayers(f, [winner], r => { r.complete = false; });
+  const truncated = await checkPayers(f, [winner], r => { r.truncated = true; });
+  assert.deepEqual([incomplete.row.pass, incomplete.row.reason_code], [false, 'ENGINE_INCOMPLETE']);
+  assert.deepEqual([truncated.row.pass, truncated.row.reason_code], [false, 'ENGINE_TRUNCATED']);
+  f.run("UPDATE fin_transactions SET payee='Etsy'");
+  const empty = await checkPayers(f, []);
+  assert.deepEqual([empty.row.pass, empty.row.reason_code], [false, 'NO_RECORDS']);
+  const prepare = f.env.DB.prepare.bind(f.env.DB);
+  let attempts = 0;
+  f.env.DB.prepare = sql => {
+    if (sql.startsWith('WITH posted AS MATERIALIZED')) { attempts++; throw new Error(); }
+    return prepare(sql);
+  };
+  const { money: [row] } = await answerSelfcheck(f.env, { question: 5, now: q5Now });
+  assert.deepEqual([attempts, row.pass, row.reason_code], [1, false, 'SELFCHECK_QUERY_FAILED']);
+});
+
+test('Q5 keeps unresolved movement beside a platform incomplete and preserves disagreement on a failed reread', async t => {
+  const f = payerBook(t);
+  f.account('home', { entity: 'household', mask: '4444' });
+  f.row('out', 'home', 100000, { day, direction: 'outflow', memo: 'TRANSFER TO ACCOUNT 1111' });
+  f.row('in', 'cash', 100000, { day, memo: 'TRANSFER FROM ACCOUNT 4444' });
+  f.row('b', 'cash', 90000, { day, payee: 'Etsy' });
+  const open = await checkPayers(f, [winner]);
+  assert.deepEqual([open.reads, open.row.pass, open.row.reason], [2, false, 'movement_unsettled']);
+  const prepare = f.env.DB.prepare.bind(f.env.DB);
+  let attempts = 0;
+  f.env.DB.prepare = sql => {
+    const statement = prepare(sql);
+    if (sql.includes('mirrored AS MATERIALIZED')) { attempts++; throw new Error(); }
+    return statement;
+  };
+  const failed = await checkPayers(f, [winner]);
+  assert.deepEqual([attempts, failed.row.pass, failed.row.reason_code], [1, false, 'RESULT_KEYS_MISMATCH']);
+});
+
+test('Q5 rejects missing or partial raw readings even if only a platform was dropped', async t => {
+  const f = payerBook(t);
+  f.row('b', 'cash', 90000, { day, payee: 'Etsy' });
+  const prepare = f.env.DB.prepare.bind(f.env.DB);
+  const counts = [];
+  f.env.DB.prepare = sql => {
+    const statement = prepare(sql);
+    if (!sql.startsWith('WITH posted AS MATERIALIZED')) return statement;
+    return { bind: (...values) => ({ all: async () => {
+      const response = await statement.bind(...values).all();
+      counts.push(response.results.length);
+      response.results = counts.length === 1 ? [] : response.results.filter(r => r.figure !== 90000);
+      return response;
+    } }) };
+  };
+  for (let i = 0; i < 2; i++) {
+    const { money: [row] } = await answerSelfcheck(f.env, { question: 5, now: q5Now });
+    assert.deepEqual([counts[i], row.pass, row.reason_code], [3, false, 'SELFCHECK_QUERY_FAILED']);
+  }
+});
+
+test('Q5 owner payer list cites both figures and discloses remaining gaps', async t => {
+  t.mock.method(Date, 'now', q5Now);
+  const f = payerBook(t);
+  f.coverage('cash', '2026-11-01', '2026-11-30');
+  f.row('b', 'cash', 90000, { day, payee: 'Square Plumbing' });
+  const { row } = await checkPayers(f, [['USD', 'square plumbing', 90000]]);
+  assert.equal(row.pass, true);
+  const key = crypto.randomUUID(), start = f.calls.length;
+  const response = await worker.fetch(new Request('https://fixture.invalid/api/rag/think', {
+    method: 'POST', headers: { 'X-Admin-Key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ q: 'Who paid me last month?' }),
+  }), { ...f.env, ADMIN_KEY: key, AI: { async run() { throw new Error(); } } }, {});
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.ok(f.calls.slice(start).some(sql => sql.includes('fin_transactions')));
+  assert.equal(body.answer_contract.kind, 'ledger');
+  assert.equal(body.ledger.total_minor, 150000);
+  assert.deepEqual(body.ledger.groups.map(g => g.citations.map(n => body.citations.find(c => c.n === n)?.amount_minor)),
+    [[25000, 35000], [90000]]);
+  const group = body.ledger.groups.find(g => g.total_minor === 90000);
+  const { answerText, evidenceNoteText } = await import('../src/lib/answer-render.js');
+  const rendered = [answerText(body), evidenceNoteText(body)].join('\n');
+  assert.ok(rendered.includes('$900.00 [' + group.citations[0] + ']'));
+  assert.match(rendered, /Coverage:.*2026-11-01 through 2026-11-30.*Missing or counted twice:.*unknown.*Estimates:.*How to check:/s);
+  assert.match(rendered, /sender.*unconfirmed/i);
+  assert.doesNotMatch(rendered, /confidence|\b(?:high|medium|low)\b|\d+%|cannot answer|can't answer|unable to answer/i);
+});

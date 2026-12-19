@@ -1,4 +1,6 @@
 import { queryMoney } from './money-query.js';
+import { normalizeLedgerText } from './money-analysis.js';
+import { PLATFORM_NAMES } from './money-platform.js';
 import { localDateFor } from './money-query-contract.js';
 import { DEFAULT_TENANT } from './fin-d1.js';
 import { answerSelfcheckErrorReason } from './answer-selfcheck-reasons.mjs';
@@ -46,8 +48,8 @@ async function boundedRead(action, ms = 10000) {
 const openWords = ['transfer', 'loan payment', 'card payment', 'credit card', 'payment thank you'];
 const returnedWords = ['refund', 'reversal', 'return'];
 const worded = words => words.map(word => `p.wording LIKE '%${word}%'`).join(' OR ');
-const raw = (environment, open = false) => `WITH posted AS MATERIALIZED (
-  SELECT t.id,t.account_slug,t.posted_on,t.amount_minor,t.direction,t.currency,t.description,${open ? `
+const raw = (environment, open, payerDetails) => `WITH posted AS MATERIALIZED (
+  SELECT t.id,t.account_slug,t.posted_on,t.amount_minor,t.direction,t.currency,t.description,${payerDetails ? 't.payee,' : ''}${open ? `
     lower(replace(coalesce(t.category,'') || ' ' || coalesce(t.description,''),'_',' ')) AS wording,` : ''}
     a.account_kind,a.entity_slug,a.mask,
     lower(trim(coalesce(nullif(trim(t.payee),''),t.description,t.payee))) AS payer
@@ -104,6 +106,55 @@ const raw = (environment, open = false) => `WITH posted AS MATERIALIZED (
 
 const grouped = (measure, table, where = '') =>
   `SELECT currency, ${measure} AS figure, count(*) AS evidence FROM ${table} ${where} GROUP BY currency ORDER BY currency`;
+
+// Q5 shares the vocabulary, never the engine's processor or movement decisions.
+// Only the structured payee can be an exact identity. A memo needs bank wording.
+const platform = `(?:${PLATFORM_NAMES.join('|')})`;
+const recorded = new RegExp(`^${platform}(?: inc| payments)?$`);
+const descriptor = new RegExp([
+  `^(?:ach credit )?${platform}(?: inc| payments)? (?:payout|transfer|refunds?|dispute|chargeback|(?:rolling )?reserve)(?: |$)`,
+  `^${platform} inc deposit(?: |$)`,
+  `^orig co name ${platform} orig id [a-z0-9]+ .+ co entry descr (?:transfer|payout)(?: |$)`,
+  `^transfer from ${platform}$`,
+  '^square inc sq[0-9]{6} [a-z0-9]+$',
+].join('|'));
+
+function platformReceipt(payee, description) {
+  const name = normalizeLedgerText(payee), memo = normalizeLedgerText(description);
+  const named = recorded.test(name) ||
+    (/[.,]/.test(payee) && recorded.test(normalizeLedgerText(payee.replace(/[.,]/g, ''))));
+  if (!named && !descriptor.test(memo)) return false;
+  // Possible advances stay in the payer comparison even on a named platform.
+  const words = memo + ' ' + name;
+  return !(/\b(?:stripe|square|sq|paypal|shopify)\b/.test(words) &&
+    /\b(?:capital|loans?|lending|advance|financing)\b/.test(words));
+}
+
+function rawWinners(rows) {
+  // A genuinely empty month has a sentinel. A partial read cannot prove a
+  // winner, even if the missing postings would all have been excluded.
+  if (!rows.length) throw new Error();
+  if (rows.some(row => row.overflow)) return rows;
+  if (rows.length === 1 && rows[0].evidence === null && rows[0].id === null) return [];
+  const totals = new Map(), highest = new Map(), seen = new Set();
+  for (const { id, currency, label, payee, description, figure, evidence } of rows) {
+    if (evidence !== rows.length || !Number.isSafeInteger(id) || seen.has(id) ||
+        !Number.isSafeInteger(figure) || figure <= 0 ||
+        typeof currency !== 'string' || typeof label !== 'string' || payee === undefined || description === undefined)
+      throw new Error();
+    seen.add(id);
+    if (platformReceipt(payee, description)) continue;
+    const key = JSON.stringify([currency, label]);
+    const group = totals.get(key) || { currency, label, figure: 0, evidence: 0 };
+    group.figure += figure;
+    group.evidence++;
+    if (!Number.isSafeInteger(group.figure)) throw new Error();
+    totals.set(key, group);
+    highest.set(currency, Math.max(highest.get(currency) || 0, group.figure));
+  }
+  return [...totals.values()].filter(row => row.figure === highest.get(row.currency));
+}
+
 const largestPayer = (table, payer, measure, where) => `WITH payers AS (
   SELECT currency, ${payer} AS label, sum(${measure}) AS figure, count(*) AS evidence
   FROM ${table} WHERE ${where} AND ${measure}>0 AND ${payer} IS NOT NULL GROUP BY currency,${payer}
@@ -158,10 +209,10 @@ function questions(today, tenant, environment) {
   const [history, earlierEnd] = month(today, -3);
   const filter = (start, end) => `tenant_id=${tenant} AND posted_on BETWEEN '${start}' AND '${end}'`;
   const current = filter(from, to);
-  const rawQuery = (sql, start = from, end = to, open = false) => {
+  const rawQuery = (sql, start = from, end = to, open = false, payerDetails = false) => {
     // The left join emits a sentinel even when the query has no evidence.
     // That distinguishes a genuinely empty period from a capped scan.
-    return [`${raw(environment, open)}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
+    return [`${raw(environment, open, payerDetails)}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
       SELECT report.*,cap.overflow FROM cap LEFT JOIN report ON NOT cap.overflow`,
     [start, end, start, end]];
   };
@@ -174,8 +225,11 @@ function questions(today, tenant, environment) {
       json_group_array(abs(${oracle}_open-${oracle})) FILTER (WHERE ${oracle}_open<>${oracle}) AS parts
       FROM activity GROUP BY currency ORDER BY currency`, start, end, true),
   ];
-  const outsidePayer = `coalesce(payer,'') NOT LIKE 'stripe%' AND coalesce(payer,'') NOT LIKE 'paypal%'
-         AND coalesce(payer,'') NOT LIKE 'square%' AND coalesce(payer,'') NOT LIKE 'shopify%'`;
+  const receipts = open => {
+    const measure = open ? 'received_open' : 'received';
+    return rawQuery(`SELECT id,currency,payer AS label,payee,description,${measure} AS figure,count(*) OVER () AS evidence
+      FROM activity WHERE ${measure}>0 AND payer IS NOT NULL`, from, to, open, true);
+  };
   const balance = (kind, date) => [balances(kind, date, tenant, true), [balances(kind, date, '?', false, environment)]];
   // Owner rehearsal order. The affordability question checks its opening cash
   // figure. The recurring-pay question checks the observed deposit pattern.
@@ -185,8 +239,7 @@ function questions(today, tenant, environment) {
     balance("'checking'", today),
     balance("'savings'", to),
     [largestPayer('txn', 'payer_group', 'income_minor', `${current} AND processor IS NULL`),
-      rawQuery(largestPayer('activity', 'payer', 'received', outsidePayer)), { from, through: to },
-      rawQuery(largestPayer('activity', 'payer', 'received_open', outsidePayer), from, to, true)],
+      receipts(false), { from, through: to }, receipts(true)],
     sums("sum(CASE WHEN money_kind='own_transfer' AND direction='outflow' THEN amount_minor ELSE 0 END)", 'moved'),
     [overlap('txn', `WHERE ${current}`, true), rawQuery(overlap('activity', '', false)), { from, through: to }],
     [repeating('txn', 'payer_group', 'income_minor', `${filter(history, to)} AND processor IS NULL`, from),
@@ -305,13 +358,16 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
   const queryOptions = { now: () => started, timeoutMs: 10000,
     cooldown: { get: async () => 0, set: async () => {} } };
   const tenantLiteral = "'" + tenant.replaceAll("'", "''") + "'";
-  for (const [index, [sql, [truthSql, binds = []], window, second]] of questions(today, tenantLiteral, moneyPlaidEnvironment(env)).entries()) {
+  for (const [index, [sql, first, window, second]] of questions(today, tenantLiteral, moneyPlaidEnvironment(env)).entries()) {
     const question = index + 1;
     if (selected !== undefined && selected !== question) continue;
+    const oracle = async ([statement, binds = []]) => {
+      const rows = await boundedRead(() => read(env, statement, tenant, ...binds));
+      return question === 5 ? rawWinners(rows) : rows.filter(row => row.evidence !== null || row.overflow);
+    };
     let truth;
     try {
-      truth = (await boundedRead(() => read(env, truthSql, tenant, ...binds)))
-        .filter(row => row.evidence !== null || row.overflow);
+      truth = await oracle(first);
     } catch (error) {
       money.push({ question, ...verdict(null, [], question),
         reason: error?.name === 'TimeoutError' ? 'query_timeout' : 'oracle_unavailable', reason_code: 'SELFCHECK_QUERY_FAILED' });
@@ -324,8 +380,7 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
       let decided = verdict(result, truth, question);
       if (second && ['FIGURE_MISMATCH', 'RESULT_KEYS_MISMATCH'].includes(decided.reason_code)) {
         try {
-          const open = (await boundedRead(() => read(env, second[0], tenant, ...second[1])))
-            .filter(row => row.evidence !== null || row.overflow);
+          const open = await oracle(second);
           if (!open.some(row => row.overflow) && unsettledMovement(result, truth, open, question))
             decided = { pass: false, difference: 'unknown', confidence: decided.confidence, coverage: 'incomplete',
               reason: 'movement_unsettled', reason_code: 'FIGURE_UNAVAILABLE' };
