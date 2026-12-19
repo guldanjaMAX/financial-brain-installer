@@ -43,3 +43,26 @@ test('a store period at midnight UTC retains its calendar day for west-of-UTC co
   assert.equal(reliableDocumentTime({...row,date_source:'gmail:internalDate'}, zone), Date.parse(row.ts));
   assert.equal(reliableDocumentTime(row), Date.parse(row.ts));
 });
+
+test('a balance request by last four uses the account kind and mask without a fictitious nickname', () => {
+  for (const [question,kind] of [
+    ["What's the balance on the account ending 4433?",null],
+    ['What is the balance in the account ending 4433?',null],
+    ['How much money is in savings ending 4433?', 'savings'],
+  ]) {
+    const parsed = classifyLedgerQuestion(question);
+    assert.equal(parsed.kind, 'balance');
+    assert.equal(parsed.mask, '4433');
+    assert.equal(parsed.accountKind, kind);
+    assert.ok(!parsed.accountSelector && !parsed.literalAccount);
+  }
+  const named = classifyLedgerQuestion('What is the balance in North account ending 4433?');
+  assert.ok(named.literalAccount || named.accountSelector || !named.kind);
+  assert.notEqual(classifyLedgerQuestion('How much money is in savings ending 4433 last year?').kind,'balance');
+});
+test('cash in each bank account asks for recorded balances without a mixed-date sum', () => {
+  const result = classifyLedgerQuestion('How much cash is in each bank account?');
+  assert.equal(result.kind,'balance');
+  assert.ok(!result.cashOnlyBalance);
+  assert.notEqual(classifyLedgerQuestion('How much cash is in each bank account for taxes?').kind,'balance');
+});

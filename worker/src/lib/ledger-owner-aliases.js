@@ -40,6 +40,13 @@ function syntax(text, template) {
 export function ownerQuestionAlias(question) {
   const text = question.toLowerCase().trim().replace(/[?!.]+$/, '').replace(/,\s+and on what$/, ' and on what')
     .replace(/^what's\b/, 'what is').replace(/^whats\b/, 'what is');
+  // Match whole questions before the fuzzy nickname templates can turn
+  // "the account" into a literal label. Keep the existing mask ambiguity checks.
+  const ending = /^what is the balance (?:on|in) the account ending (\d{4})$/.exec(text);
+  if (ending) return { rewrite: 'what is my current balance for account ending ' + ending[1] };
+  const deposit = /^how much money is in (checking|savings) ending (\d{4})$/.exec(text);
+  if (deposit) return { rewrite: 'what is my ' + deposit[1] + ' balance for account ending ' + deposit[2] };
+  if (text === 'how much cash is in each bank account') return { rewrite: 'what are my bank balances' };
   for (const form of [
     'how much money is in the bank', 'how much money is in my bank',
     'how much money do i have in the bank', 'what is my total bank balance',
