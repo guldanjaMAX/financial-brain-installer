@@ -492,6 +492,11 @@ export function classifyLedgerQuestion(question, { now = Date.now(), timeZone = 
   // Whole shorthand frames only. Reuse the shipped selectors and calendar
   // guards, so a document task or an unconsumed qualifier cannot become a sum.
   let shorthand = null, shorthandInterpretation = null;
+  const ranking = /^(?:who are|show(?: me)?) my top (10|[1-9]) (?:vendors|merchants|payees) (this month|last month)$/.exec(clean);
+  if (ranking) {
+    const spending = classifyLedgerQuestion('How much did I spend ' + ranking[2] + '?', { now, timeZone });
+    if (spending.kind === 'expense_summary') return { ...spending, vendorLimit:Number(ranking[1]) };
+  }
   const categoryShort = clean.match(/^(rent|payroll)(?: (?:in |for )?(q[1-4](?: \d{4})?|this month|last month|this year))?$/);
   if (categoryShort) {
     const period = categoryShort[2] === 'this year' ? 'so far this year' : categoryShort[2] || 'this month';

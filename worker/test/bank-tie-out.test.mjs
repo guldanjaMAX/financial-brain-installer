@@ -544,6 +544,24 @@ test('observed spending does not call its own source account excluded', async t 
   assert.doesNotMatch(body.answer,/excluded your account ending 1234/);
 });
 
+test('a top vendor question cites unnamed payments without ranking them as a vendor', async t => {
+  const {f,row,capture} = await setup(t,{provider:'simplefin'});
+  t.mock.method(Date,'now',() => Date.parse(stamp('02')));
+  await capture('01');
+  row('known',500);
+  row('unknown',900);
+  f.raw("UPDATE fin_transactions SET payee='Supply Outlet' WHERE txn_uid='known'");
+  await capture('02',8600);
+  f.raw("INSERT INTO fin_account_coverage(account_slug,coverage_status,covered_from,covered_to,computed_at,provenance,basis_state,recorded_at) VALUES ('checking','complete','2026-12-01','2026-12-02',?,'owner_stated','confirmed',?)",stamp('02'),stamp('02'));
+  const body = await (await f.post('/api/rag/think',{q:'Who are my top 10 vendors this month?'},await f.ownerHeaders())).json();
+  assert.equal(body.ledger?.total_minor,1400);
+  assert.match(body.answer,/vendor names.*missing.*ranking/i);
+  assert.match(body.answer,/supply outlet: \$5\.00.*\[2\]/i);
+  assert.match(body.answer,/unknown merchant: \$9\.00.*\[1\]/i);
+  assert.equal(body.citations.length,2);
+  assert.equal(body.ledger.complete,false);
+});
+
 test('omitting the scan window uses the bounded snapshot plan at mismatch and recovery', async t => {
   const {f,row,capture} = await setup(t);
   row('opening',2500,'outflow',0,'01');

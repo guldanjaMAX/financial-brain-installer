@@ -700,6 +700,11 @@ function expenseSummary({ intent, accounts, requestedAccounts, omittedAccounts, 
     account.account_kind === "other" || account.balance_role !==
       (["card", "loan", "line_of_credit"].includes(account.account_kind) ? "liability" : "asset")))} have not been confirmed, so some payments may be between your own accounts.\n${balanceSuggestion}`;
   if (!coverageComplete && !observed) answer += `\nHere is a partial view using ${accounts.length} of ${requestedAccounts.length} accounts for ${intent.presentation.period(intent.from, intent.to)}; ${accountEndings(omittedAccounts)} ${omittedAccounts.length === 1 ? "is" : "are"} missing some dates.\n${balanceSuggestion}`;
+  const missingNames = intent.vendorLimit && grouped.has("unknown merchant");
+  if (missingNames) {
+    ledger.complete = false;
+    answer += "\nSome vendor names are missing. The ranking is incomplete. Unnamed payments are grouped together and may cover several vendors.";
+  }
   if (displayedGroups.length) {
     answer += "\nMerchant groups:";
     for (const group of displayedGroups) {
@@ -729,7 +734,10 @@ function expenseSummary({ intent, accounts, requestedAccounts, omittedAccounts, 
     : observed
     ? `\nBank history: saved payments are included. Full history is unverified for ${omittedAccounts.map(masked).join(", ")}.`
     : `\nBank history: ${accounts.length} of ${requestedAccounts.length} accounts include ${intent.presentation.period(intent.from, intent.to)}; excluded ${omittedAccounts.map(masked).join(", ")}.`;
-  return { answer, citations, ledger };
+  return { answer, citations, ledger, ...(missingNames ? { gaps:[{
+    type:"vendor_names_missing", detail:"Some payments have no vendor name.",
+    missing:"Vendor names for the unlabeled payments. Check the original bills before ranking vendors.",
+  }] } : {}) };
 }
 const closestPayeeNames = (rows, query, limit = 3) => {
   const wanted = normalizeMerchantText(query), wantedTokens = new Set(wanted.split(" ").filter(Boolean));
