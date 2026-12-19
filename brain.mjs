@@ -26024,6 +26024,12 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
         { sealedHelp: options.sealedHelp });
       cloudConnections = evidence.diagnostics?.cloud_connections;
       bankBalanceLines = evidence.bankBalanceLines;
+      // A successful configuration check can coexist with stale bank data.
+      const links = evidence.diagnostics?.bank;
+      const attention = Array.isArray(links) ? links.filter(link =>
+        ["attention", "reconnect-required", "sign-in-required"].includes(link?.state)).length : 0;
+      if (attention) checklist.push((attention === 1 ? "1 bank connection needs" : attention + " bank connections need") +
+        " attention. Open Banks to check the last update and any sign-in request.");
       if (options.helpCheckup) {
         options.helpCheckup.bankConnection = evidence.bankConnection;
         options.helpCheckup.diagnostics = { ...options.helpCheckup.diagnostics, ...evidence.diagnostics };

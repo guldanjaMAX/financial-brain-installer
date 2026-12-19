@@ -304,6 +304,8 @@ test('owner checkup prints the exact private balance gap with its opening date a
   assert.ok(s.f.seen.sql.some(sql => /ledger_fingerprint.*unresolved_gap/s.test(sql)), 'the saved comparison was read');
   const expected = 'Bank balance and transactions differ by $10.00 since 2026-12-01; the next daily run re-checks it.';
   assert.deepEqual(evidence.bankBalanceLines, [expected]);
+  // A stale second connection must be visible independently of the balance gap.
+  evidence.diagnostics.bank = [{state:'connected'}, {state:'attention'}];
   assert.doesNotMatch(JSON.stringify(evidence.diagnostics), /10\.00|synthetic-account|1234/);
   const root = mkdtempSync(join(process.env.HOME, 'balance-checkup-'));
   t.after(() => rmSync(root, { recursive:true, force:true }));
@@ -321,6 +323,7 @@ test('owner checkup prints the exact private balance gap with its opening date a
     reportChecklist:line => lines.push(line),
   });
   assert.equal(lines.filter(line => line === expected).length, 1, 'doctor renders the line exactly once');
+  assert.equal(lines.filter(line => /1 bank connection needs attention.*Open Banks/i.test(line)).length, 1);
   assert.doesNotMatch(lines.join('\n'), /tie_out_gap|confidence|\d+%/i);
   // A later verified agreement clears the owner line; it must not keep an old gap.
   await s.capture('03',10000);
