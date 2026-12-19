@@ -545,6 +545,8 @@ test('observed spending does not call its own source account excluded', async t 
   assert.equal(body.ledger.complete,false);
   assert.match(body.answer,/Bank history:.*1234.*incomplete|Bank history:.*unverified.*1234/);
   assert.doesNotMatch(body.answer,/excluded your account ending 1234/);
+  assert.match(body.answer,/Missing or counted twice:.*check.*statements.*1234.*2026-12-01 through 2026-12-02/i);
+  assert.doesNotMatch(body.answer,/transactions are missing for/i);
 });
 
 test('a top vendor question cites unnamed payments without ranking them as a vendor', async t => {

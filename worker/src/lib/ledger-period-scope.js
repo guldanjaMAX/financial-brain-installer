@@ -110,6 +110,11 @@ export function ledgerBankHistoryMissing(reason, accounts, intent) {
     gaps.push(`${moneyBankAccount(account)} from ${dates.join(', ')}.` +
       (unavailable ? ' Bank connection unavailable.' : '') + (lastSync ? ` Last successful bank sync ${lastSync}.` : ''));
   }
+  // A feed can contain posted rows throughout an interval that still
+  // needs independent review. Do not declare those transactions absent.
+  if (reason === 'coverage_review_required') {
+    return 'Check the original statements to confirm all payments and deposits for ' + gaps.join(' ');
+  }
   return 'Bank statements or synced transactions are missing for ' + gaps.join(' ');
 }
 
