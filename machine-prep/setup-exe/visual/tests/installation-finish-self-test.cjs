@@ -109,6 +109,6 @@ test('Finish adds one Google loading line only after Google is verified', () => 
   const verified = forms.reduce(initial, { ...finish, google: 'verified' });
   const pending = forms.reduce(initial, { ...finish, google: 'pending', claudeAction: 'sign-in' });
   assert.equal(forms.viewKey(verified),'finish');
-  assert.match(forms.render(verified,solo),/Your selected Google email, calendar and files are loading in the background\./);
-  assert.doesNotMatch(forms.render(pending,solo),/Your selected Google email, calendar and files are loading/);
+  assert.match(forms.render(verified,solo),/Gmail, Calendar and Drive are connected\./);
+  assert.doesNotMatch(forms.render(pending,solo),/Gmail, Calendar and Drive are connected/);
 });

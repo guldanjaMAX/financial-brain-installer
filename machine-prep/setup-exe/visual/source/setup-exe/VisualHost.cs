@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -116,6 +116,7 @@ public sealed class VisualHost : Form
         Activated += delegate {
             if (fixtureOnly || recovering || WindowState == FormWindowState.Minimized) return;
             if (finishOperation != null) Send(new {type="finish-live-focus",operation=finishOperation});
+            if (finishOperation != null) SendDesktopStatus();
             var found = anthropicClipboard.Focus();
             if (found.HasValue && visiblePrompt != null && visiblePrompt.Key == "model.choice")
                 Send(new {type="anthropic-clipboard", request=visiblePrompt.Frame["request"], found=found.Value});
@@ -264,6 +265,9 @@ public sealed class VisualHost : Form
                 contract = ControlJson.Parse(File.ReadAllText(Path.Combine(root, "contracts", "setup-control-v2.json"), ControlJson.Utf8));
                 var previousOnboarding = onboarding;
                 onboarding = new SetupOnboarding(build, catalogHash);
+                // Both probes run off the UI thread, concurrently with WebView startup.
+                trustFetch = Task.Run(() => SetupEvidence.Fetch());
+                publisherCheck = Task.Run(() => SetupEvidence.Publisher(Application.ExecutablePath));
                 var draftSource = previousOnboarding ?? onboarding;
                 retryDraft = draftSource.RetryDraft();
                 draftSourceWarning = draftSource.RetryWarning;
@@ -342,6 +346,7 @@ public sealed class VisualHost : Form
                             onboarding.Boot(flow, catalogue, contract));
                         if (!fixtureOnly) Send(new {type="local-clients", run=onboarding.Run, codexInstalled=CodexInstalled()});
                         if (!fixtureOnly) SendSavedProgress();
+                        if (!fixtureOnly) SendTrust(generation);
                         if (!fixtureOnly && retryDraft != null) {
                             Send(new { type = "retry-draft", run = onboarding.Run, choices = retryDraft,
                                 selectedFolder = selected == null ? null : ControlJson.Obj("selectionId", selected.Id, "label", selected.Label) });
@@ -436,6 +441,32 @@ public sealed class VisualHost : Form
 
     // Presentation-only local capability check: inspect executable locations, never
     // run a client or enter a credential helper.
+    private Task<string> trustFetch, publisherCheck;
+
+    private async void SendTrust(int generation)
+    {
+        try {
+            string run = onboarding.Run;
+            var fetch = trustFetch;
+            var check = publisherCheck;
+            Send(new { type = "trust-status", run, document = File.ReadAllText(Path.Combine(root, "ui", "trust-status.json")) });
+            var first = await Task.WhenAny(fetch, check);
+            foreach (var task in new[] { first, first == check ? fetch : check }) {
+                string result = await task;
+                if (!CurrentView(generation)) return;
+                if (task == check) Send(new { type = "setup-signature", run, status = result });
+                else if (result != null) Send(new { type = "trust-status", run, document = result });
+            }
+        } catch (Exception) {
+            // Optional evidence cannot block Setup or confer a successful signature check.
+        }
+    }
+
+    private void SendDesktopStatus()
+    {
+        Send(new { type = "claude-desktop", run = onboarding.Run, installed = SetupEvidence.DesktopInstalled() });
+    }
+
     private static bool CodexInstalled()
     {
         try {
@@ -715,9 +746,17 @@ public sealed class VisualHost : Form
                         }
                     }
                     break;
+                case "folder-browse":
                 case "folder-select":
                     string service = null;
-                    if (message.ContainsKey("service")) {
+                    string folderShortcut = null;
+                    if (type == "folder-browse") {
+                        // A starting node in the existing local picker, never a path or selection.
+                        ControlJson.Fields(message, "type", "request", "revision", "shortcut");
+                        folderShortcut = message["shortcut"] as string;
+                        ControlJson.Require(folderShortcut == "Documents" || folderShortcut == "Desktop" || folderShortcut == "Downloads", "CONTROL_FOLDER");
+                        if (ownership.Active) return;
+                    } else if (message.ContainsKey("service")) {
                         ControlJson.Fields(message, "type", "request", "revision", "service");
                         service = message["service"] as string;
                         ControlJson.Require(service != null && syncFolders.ContainsKey(service), "CONTROL_FOLDER");
@@ -728,7 +767,7 @@ public sealed class VisualHost : Form
                         !ControlJson.Same(visiblePrompt.Frame["revision"], message["revision"]))) return;
                     if (!ownership.Active && (!onboarding.CanPickFolder ||
                         !ControlJson.Integer(message["revision"], onboarding.Revision, onboarding.Revision))) return;
-                    PickFolder((string)message["request"], Convert.ToInt64(message["revision"], CultureInfo.InvariantCulture), service);
+                    PickFolder((string)message["request"], Convert.ToInt64(message["revision"], CultureInfo.InvariantCulture), service, folderShortcut);
                     break;
                 case "provider-control":
                     ControlJson.Fields(message, "type", "operation", "request", "binding", "action");
@@ -787,6 +826,11 @@ public sealed class VisualHost : Form
                     ControlJson.Fields(message, "type", "operation", "request");
                     ControlJson.Require(ControlJson.Id(message["operation"]) && ControlJson.Id(message["request"]), "CONTROL_FOLDER");
                     PickDailyFolder((string)message["operation"], (string)message["request"]);
+                    break;
+                case "finish-open-download":
+                    ControlJson.Fields(message, "type", "operation", "request");
+                    ControlJson.Require(ControlJson.Id(message["operation"]) && ControlJson.Id(message["request"]), "CONTROL_PROVIDER");
+                    await OpenDesktopDownload((string)message["operation"], (string)message["request"]);
                     break;
                 case "finish-reconnect":
                     FolderSelection approvedFolder = null;
@@ -971,6 +1015,17 @@ public sealed class VisualHost : Form
         if (CanUseFinishedAddress(operation))
             QueueFinishedBrowser("remote", operation, new Uri(ClaudeConnectorsPage), "claude-connectors-open-result");
         else Send(new {type="claude-connectors-open-result", operation, outcome="failed"});
+    }
+
+    // Only open the public page in the default browser. No address, file
+    // name or command comes from the WebView. Installation stays with Windows.
+    private async Task OpenDesktopDownload(string operation, string request)
+    {
+        if (operation != finishOperation) return;
+        bool opened = CanUseFinishedAddress(operation) && bankScreenOperation == null &&
+            await OpenDirectBrowser("desktop-download", new Uri("https://claude.com/download"));
+        if (!IsDisposed && !recovering && operation == finishOperation)
+            Send(new { type = "desktop-download-result", operation, request, outcome = opened ? "done" : "failed" });
     }
 
     private bool CanPickDaily(string operation)
@@ -1326,6 +1381,7 @@ public sealed class VisualHost : Form
                     if (finishOperation != (string)frame["operation"]) dailyFolder = null;
                     finishOperation = (string)frame["operation"];
                     finishSkippedFolder = frame.ContainsKey("files") && Object.Equals(frame["files"], "skipped");
+                    SendDesktopStatus();
                     object google;
                     object checks;
                     finishChecksActive = frame.TryGetValue("checks", out checks) && ControlJson.Enum(checks, "checking", "background");
@@ -1499,7 +1555,7 @@ public sealed class VisualHost : Form
         return prompt.Key != "choices.review" || onboarding.AllowsRevisedReview(prompt);
     }
 
-    private void PickFolder(string request, long revision, string service = null)
+    private void PickFolder(string request, long revision, string service = null, string shortcut = null)
     {
         if (recovering || web == null || !web.Visible) return;
 #if SETUP_TEST
@@ -1522,7 +1578,7 @@ public sealed class VisualHost : Form
         }, revision, roots, service);
         Controls.Add(picker);
         picker.BringToFront();
-        picker.OpenRoot();
+        picker.OpenRoot(shortcut);
     }
 
     private bool RecoveryProcessesExited()
@@ -1912,7 +1968,7 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
         NativeRecovery.AddLabel(this, "Your turn", 16, true);
         NativeRecovery.AddLabel(this, "Choose one folder", 26, true);
         NativeRecovery.AddLabel(this, serviceRoots == null ?
-            "Open a drive and choose a folder. Setup will include its subfolders when you confirm." :
+            "Choose a folder inside Documents, or browse this PC. Setup will include its subfolders when you confirm." :
             "Choose " + ServiceName(service) + " or a folder inside it. Setup will include its subfolders when you confirm.", 16, false);
         if (service == "onedrive" && serviceRoots == null)
             NativeRecovery.AddLabel(this, "OneDrive is not signed in here. Choose a folder on this computer.", 16, false);
@@ -1962,16 +2018,44 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
         status = NativeRecovery.AddLabel(this, "", 14, false);
     }
 
-    internal void OpenRoot()
+    internal void OpenRoot(string shortcut = null)
     {
         if (serviceRoots != null && tree.Nodes.Count == 1) tree.Nodes[0].Expand();
         if (serviceRoots == null) {
+            // Shortcuts only. SelectFolder still validates every choice and returns an opaque selection.
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!String.IsNullOrEmpty(profile)) AddShortcut("Downloads", Path.Combine(profile, "Downloads"));
+            AddShortcut("Desktop", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
             string path = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            if (FolderSelection.IsDirectoryPath(path)) {
+            if (!String.IsNullOrEmpty(path) && FolderSelection.IsDirectoryPath(path)) {
                 var documents = Node("Documents", path);
                 tree.Nodes.Insert(0, documents);
-                tree.SelectedNode = documents;
-                documents.Expand();
+                if (shortcut == null || shortcut == "Documents") {
+                    tree.SelectedNode = documents;
+                    documents.Expand();
+                    return;
+                }
+            }
+            if (shortcut == null) return;
+            foreach (TreeNode root in tree.Nodes) {
+                if (root.Text != shortcut) continue;
+                tree.SelectedNode = root;
+                root.Expand();
+                root.EnsureVisible();
+                return;
+            }
+            status.Text = shortcut + " is unavailable here. Browse this PC to choose another folder.";
+        }
+    }
+
+    private void AddShortcut(string label, string path)
+    {
+        if (String.IsNullOrEmpty(path)) return;
+        // Only add shortcuts on drives the local picker already offers.
+        foreach (TreeNode root in tree.Nodes) {
+            if (String.Equals(root.Tag as string, Path.GetPathRoot(path), StringComparison.OrdinalIgnoreCase)) {
+                if (FolderSelection.IsDirectoryPath(path)) tree.Nodes.Insert(0, Node(label, path));
+                return;
             }
         }
     }
@@ -2252,3 +2336,84 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
     }
 }
 
+
+// Local results never come from the site. It supplies display text only.
+internal static class SetupEvidence
+{
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetPackagesByPackageFamily(string family, ref uint count, IntPtr names, ref uint length, IntPtr buffer);
+
+    internal static bool DesktopInstalled()
+    {
+        try {
+            uint count = 0, length = 0;
+            // Current user's registered MSIX. A sizing call returns ERROR_INSUFFICIENT_BUFFER.
+            if (GetPackagesByPackageFamily("Claude_pzs8sxrjxfjjc", ref count, IntPtr.Zero, ref length, IntPtr.Zero) == 122 && count > 0)
+                return true;
+        } catch (EntryPointNotFoundException) { }
+        return DesktopFiles(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+    }
+
+    internal static bool DesktopFiles(string local, string programs)
+    {
+        // Never count CLI shims in PATH, .local\bin or an npm install.
+        try {
+            if (!String.IsNullOrEmpty(programs) && File.Exists(Path.Combine(programs, @"Claude\Claude.exe"))) return true;
+            if (String.IsNullOrEmpty(local)) return false;
+            if (File.Exists(Path.Combine(local, @"Programs\Claude\Claude.exe"))) return true;
+            string legacy = Path.Combine(local, "AnthropicClaude");
+            if (File.Exists(Path.Combine(legacy, "Claude.exe"))) return true;
+            if (Directory.Exists(legacy))
+                foreach (var dir in Directory.GetDirectories(legacy, "app-*"))
+                    if (File.Exists(Path.Combine(dir, "Claude.exe"))) return true;
+        } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        return false;
+    }
+
+    internal static string Publisher(string imagePath)
+    {
+        // Same Authenticode status and exact publisher as the Windows release workflow.
+        try {
+            var info = new ProcessStartInfo {
+                FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                Arguments = "-NoLogo -NoProfile -NonInteractive -Command \"" +
+                    "$ErrorActionPreference='Stop'; $s=Microsoft.PowerShell.Security\\Get-AuthenticodeSignature -LiteralPath $env:FB_SETUP_IMAGE; " +
+                    "if ($s.Status -eq 'NotSigned') {exit 20}; " +
+                    "if ($s.Status -eq 'Valid' -and $s.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ceq 'Financial Brain LLC') {exit 21}; exit 22\"",
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
+            };
+            info.EnvironmentVariables["FB_SETUP_IMAGE"] = imagePath;
+            info.EnvironmentVariables["PSModulePath"] = Path.Combine(Path.GetDirectoryName(info.FileName), "Modules");
+            using (var process = Process.Start(info)) {
+                if (!process.WaitForExit(12000)) process.Kill();
+                else if (process.ExitCode == 21) return "valid";
+                else if (process.ExitCode == 20) return "unsigned";
+            }
+        } catch (Exception) { }
+        return "unverified";
+    }
+
+    internal static string Fetch()
+    {
+        try {
+            var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("https://financialbrain.ai/trust-status.json");
+            request.AllowAutoRedirect = false;
+            request.Timeout = request.ReadWriteTimeout = 4000;
+            request.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
+            using (var deadline = new System.Threading.Timer(_ => request.Abort(), null, 5000, Timeout.Infinite))
+            using (var response = (System.Net.HttpWebResponse)request.GetResponse()) {
+                if (response.StatusCode != System.Net.HttpStatusCode.OK || response.ContentLength > 16384) return null;
+                using (var input = response.GetResponseStream()) {
+                    byte[] bytes = new byte[16385];
+                    int total = 0, n;
+                    while ((n = input.Read(bytes, total, bytes.Length - total)) > 0) {
+                        total += n;
+                        if (total > 16384) return null;
+                    }
+                    return ControlJson.Utf8.GetString(bytes, 0, total);
+                }
+            }
+        } catch (Exception) { return null; }
+    }
+}

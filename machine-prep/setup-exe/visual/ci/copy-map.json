@@ -403,6 +403,10 @@
       "destination": "machine-prep/setup-exe/visual/ui/flow.json"
     },
     {
+      "source": "machine-prep/setup-exe/visual/ui/trust-status.json",
+      "destination": "machine-prep/setup-exe/visual/ui/trust-status.json"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/ui/index.html",
       "destination": "machine-prep/setup-exe/visual/ui/index.html"
     },
@@ -1269,6 +1273,10 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/finishui1203-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/finishui1203-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/welcome-evidence.test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/welcome-evidence.test.cjs"
     },
     {
       "source": "machine-prep/setup-exe/visual/tests/wave2-integration-self-test.cjs",

@@ -132,7 +132,7 @@ for (const failures of [1, 3]) test('a failed search load is retried after Finis
     assert.equal(f.calls.review, failures === 1 ? 1 : 0);
     const html = forms.render(f.state, flow.solo);
     assert.doesNotMatch(html, /reopen setup/i);
-    if (failures === 1) assert.match(html, /First answer checked, with sources/);
+    if (failures === 1) assert.match(html, /Your test answer included sources\./);
     else {
       assert.equal(f.now, 600_000);
       assert.match(html, /could not confirm.*searchable/i);
@@ -175,7 +175,7 @@ test('a late receipt refresh changes the real Finish screen and gives an honest 
   assert.match(html, /First files loaded: 2/);
   assert.match(html, /could not confirm the first answer/i);
   assert.match(html, /you can close Setup/i);
-  assert.doesNotMatch(html, /still loading|Your first answer is checked/);
+  assert.doesNotMatch(html, /still loading|Your first answer is checked|Your test answer included sources/);
 });
 
 test('the real journey supplies a follow-up checker after publishing its pending finish', async () => {
@@ -214,7 +214,7 @@ test('late indexing and MCP proof update the actual Finish only after the owner 
     assert.equal(forms.viewKey(f.state), 'finish');
     const html = forms.render(f.state, flow.solo);
     assert.match(html, /data-finish-item="files"[\s\S]*?Verified: [\s\S]*?First files loaded: 2/);
-    assert.match(html, /data-finish-item="answer"[\s\S]*?Verified: [\s\S]*?First answer checked/);
+    assert.match(html, /data-finish-item="brain">(?:(?!<\/li>)[\s\S])*?Verified: (?:(?!<\/li>)[\s\S])*?Your test answer included sources\./);
     assert.doesNotMatch(html, /still loading|confidence|\d+%/i);
   } finally { f.cleanup(); }
 });
@@ -233,7 +233,7 @@ for (const options of [{ offline: true }, { cited: false }, { note: false }]) {
       assert.match(html, options.note === false ? /could not confirm that the public test note was saved/ :
         /could not confirm the first answer/);
       assert.match(html, /you can close Setup/);
-      assert.doesNotMatch(html, /still loading|First answer checked|Your first answer is checked/);
+      assert.doesNotMatch(html, /still loading|First answer checked|Your first answer is checked|Your test answer included sources/);
       if (options.offline) assert.doesNotMatch(html, /First files loaded/);
       else assert.match(html, /First files loaded: 2/);
     } finally { f.cleanup(); }

@@ -291,18 +291,19 @@ internal sealed class RecoveryPage
         page.Saved = NativeSetupProgress.Summary(checkpoint);
         if (page.Key == "older") page.Saved = "Get help to review the previous setup record before continuing.";
         if (page.Key == "browser") page.Saved = "Try opening the page again, or copy the sign-in link into a browser on this PC. Setup still checks sign-in before continuing.";
-        if (page.Key == "network") page.Saved += " Setup will check completed steps before continuing.";
+        if (page.Key == "network" && checkpoint != "safe-continuation" && checkpoint != "finished")
+            page.Saved += " Setup will check completed steps before continuing.";
         if (storageFailed) page.Saved = "Setup could not save its recovery note. Saved progress must be checked before continuing.";
         return page;
     }
 }
 
-// All dimensions are logical pixels, including Segoe UI pixel sizes (30 px headline).
+// All dimensions are logical pixels, including Segoe UI pixel sizes.
 // The same panel is used with and without WebView2. Real controls retain keyboard/UIA support.
 internal sealed class RecoveryPagePanel : Panel
 {
     internal static readonly Color Accent = Color.FromArgb(34, 86, 216), Ink = Color.FromArgb(23, 33, 59),
-        Muted = Color.FromArgb(102, 112, 133), Line = Color.FromArgb(219, 228, 240), Soft = Color.FromArgb(245, 248, 253);
+        Muted = Color.FromArgb(82, 100, 131), Line = Color.FromArgb(216, 226, 246), Soft = Color.FromArgb(243, 246, 253);
     internal readonly RecoveryPage Page;
     internal readonly Label Headline, Instruction, Saved, Eyebrow, Status;
     internal readonly Button Primary, CopyItRequest;
@@ -330,7 +331,7 @@ internal sealed class RecoveryPagePanel : Panel
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         AccessibleRole = AccessibleRole.Grouping;
         AccessibleName = "Financial Brain Setup recovery";
-        Eyebrow = TextLabel(page.Eyebrow, "RecoveryEyebrow", Accent);
+        Eyebrow = TextLabel(page.Key == "network" ? "Set up your Brain" : page.Eyebrow, "RecoveryEyebrow", Accent);
         Headline = TextLabel(page.Headline, "RecoveryHeadline", Ink);
         Instruction = TextLabel(page.Body, "RecoveryInstruction", Muted);
         Saved = TextLabel(page.Saved, "RecoverySaved", Ink);
@@ -399,8 +400,8 @@ internal sealed class RecoveryPagePanel : Panel
         retryEnabled = enabled && RetryAvailable;
         if (retryEnabled || (!processesExited && elapsedMilliseconds >= 15000 && RetryAvailable)) {
             if (Page.Waiting) { Page.Waiting = false; animation.Stop(); }
-            Primary.Text = Primary.AccessibleName = "Try again";
-            Secondary.Text = "Get help";
+            Primary.Text = Primary.AccessibleName = Page.Key == "network" ? "Try now" : "Try again";
+            Secondary.Text = Page.Key == "network" ? "Ask us for help" : "Get help";
             Primary.Visible = Secondary.Visible = true;
         }
         Primary.Enabled = retryEnabled && !retryInFlight && !HelpOpen;
@@ -445,12 +446,14 @@ internal sealed class RecoveryPagePanel : Panel
             float dpi;
             using (var graphics = CreateGraphics()) dpi = graphics.DpiX / 96f;
             scale = Math.Max(1, RenderScale > 0 ? RenderScale : dpi);
-            int x = U(24), width = Math.Max(1, Math.Min(ClientSize.Width - x * 2, U(704)));
+            int width = Math.Max(1, Math.Min(ClientSize.Width - U(48), U(680)));
+            int x = (ClientSize.Width - width) / 2;
             int scroll = AutoScrollPosition.Y;
-            int y = TextAt(Eyebrow, x + U(16), U(132) + scroll, width - U(16), 16, true) + U(12);
-            y = TextAt(Headline, x, y, width, 30, false) + U(10);
-            y = TextAt(Instruction, x, y, width, 15, false) + U(18);
-            int cardWidth = Math.Min(width, U(640));
+            int y = TextAt(Eyebrow, x, U(108) + scroll, width, 16, true) + U(12);
+            if (Page.Key == "network") y += U(76);
+            y = TextAt(Headline, x, y, width, width < U(560) ? 30 : 36, true) + U(10);
+            y = TextAt(Instruction, x, y, width, 18, false) + U(18);
+            int cardWidth = width;
             int bottom = TextAt(Saved, x + U(54), y + U(14), cardWidth - U(70), 13.5f, false) + U(14);
             card = new Rectangle(x, y, cardWidth, Math.Max(U(60), bottom - y));
             FontFor(Primary, 15, true); FontFor(Secondary, 14, false); FontFor(Status, 12, false);
@@ -462,16 +465,16 @@ internal sealed class RecoveryPagePanel : Panel
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl).Height + U(8);
             Status.SetBounds(pageStatusX(x), actionY, width - U(30), statusHeight);
             if (statusShown) actionY += statusHeight + U(12);
-            Primary.SetBounds(x, actionY, buttonWidth, U(46));
+            Primary.SetBounds(x, actionY, buttonWidth, U(52));
             bool stacked = ClientSize.Width < U(620);
             int linkX = stacked ? x : Primary.Right + U(18);
             int linkY = stacked ? Primary.Bottom + U(8) : actionY;
-            Secondary.SetBounds(linkX, linkY, Math.Max(1, ClientSize.Width - linkX - x), U(46));
+            Secondary.SetBounds(linkX, linkY, Math.Max(1, ClientSize.Width - linkX - x), U(52));
             int contentBottom = Page.Waiting ? Status.Bottom : Math.Max(Primary.Bottom, Secondary.Bottom);
             if (ItRequest.Visible) {
                 FontFor(ItRequest, 16, false); FontFor(CopyItRequest, 16, true);
                 ItRequest.SetBounds(x, contentBottom + U(16), width, U(112));
-                CopyItRequest.SetBounds(x, ItRequest.Bottom + U(8), width, U(46));
+                CopyItRequest.SetBounds(x, ItRequest.Bottom + U(8), width, U(52));
                 contentBottom = CopyItRequest.Bottom;
             }
             AutoScrollMinSize = new Size(0, contentBottom - scroll + U(24));
@@ -499,14 +502,20 @@ internal sealed class RecoveryPagePanel : Panel
     {
         base.OnPaint(e);
         var g = e.Graphics; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        using (var line = new Pen(Line)) g.DrawLine(line, 0, U(64), Width, U(64));
+        // Recovery has no checked fraction. Match the WebView shell with a
+        // neutral track, without inferring progress from a stop reason.
+        var header = g.Save();
+        g.TranslateTransform(0, AutoScrollPosition.Y);
+        int inset = ClientSize.Width >= U(900) ? 48 : 24;
+        using (var track = Round(new Rectangle(U(inset), U(72), Math.Max(1, ClientSize.Width - U(inset * 2)), U(6)), U(3)))
+        using (var brush = new SolidBrush(Color.FromArgb(231, 237, 248))) g.FillPath(brush, track);
         using (var brush = new SolidBrush(Accent)) {
-            using (var mark = Round(new Rectangle(U(32), U(18), U(28), U(28)), U(8))) g.FillPath(brush, mark);
+            using (var mark = Round(new Rectangle(U(inset + 2), U(21), U(30), U(30)), U(9))) g.FillPath(brush, mark);
             for (int i = 0; i < 3; i++) using (var bar = new SolidBrush(Color.FromArgb(153 + i * 51, Color.White)))
-                using (var shape = Round(new Rectangle(U(39 + i * 5), U(33 - i * 4), U(3), U(9 + i * 4)), U(1))) g.FillPath(bar, shape);
+                using (var shape = Round(new Rectangle(U(inset + 10 + i * 6), U(37 - i * 4), U(4), U(8 + i * 4)), U(2))) g.FillPath(bar, shape);
         }
-        Draw(g, "Financial Brain", 70, 21, 16, Ink, true);
-        int secure = (int)(Width / scale) - 136;
+        Draw(g, "Financial Brain", inset + 46, 24, 17, Ink, true);
+        int secure = (int)(ClientSize.Width / scale) - inset - 112;
         if (ClientSize.Width >= U(620)) {
             using (var pen = new Pen(Muted, Math.Max(1, scale))) {
                 g.DrawArc(pen, U(secure), U(24), U(8), U(9), 180, 180);
@@ -514,22 +523,15 @@ internal sealed class RecoveryPagePanel : Panel
             }
             Draw(g, "Private setup", secure + 16, 24, 16, Muted, false);
         }
-        using (var brush = new SolidBrush(Accent)) g.FillEllipse(brush, U(32), U(137), U(7), U(7));
-        string[] phases = { "Get ready", "Your approvals", "Finish setup" };
-        for (int i = 0; i < 3; i++) {
-            if (ClientSize.Width < U(620) && i != Page.Phase) continue;
-            int px = 24 + (ClientSize.Width < U(620) ? 0 : i * 220);
-            if (verified[i]) {
-                using (var green = new SolidBrush(Color.FromArgb(21, 128, 61)))
-                    g.FillEllipse(green, U(px), U(80), U(28), U(28));
-                using (var tick = new Pen(Color.White, Math.Max(2, U(2.5f))))
-                    g.DrawLines(tick, new[] { new Point(U(px+7),U(94)),new Point(U(px+12),U(99)),new Point(U(px+21),U(89)) });
-            } else {
-                using (var pen = new Pen(i == Page.Phase ? Accent : Line, Math.Max(1, scale)))
-                    g.DrawEllipse(pen, U(px), U(80), U(28), U(28));
-                Draw(g, (i + 1).ToString(), px + 9, 84, 16, i == Page.Phase ? Accent : Muted, true);
+        g.Restore(header);
+        if (Page.Key == "network") {
+            int x = Headline.Left + U(32), y = Headline.Top - U(44);
+            using (var brush = new SolidBrush(Soft)) g.FillEllipse(brush, x - U(32), y - U(32), U(64), U(64));
+            using (var pen = new Pen(Accent, U(3))) {
+                for (int r = 9; r <= 21; r += 6)
+                    g.DrawArc(pen, x - U(r), y + U(10 - r), U(2*r), U(2*r), 225, 90);
             }
-            Draw(g, phases[i], px + 36, 84, 16, i == Page.Phase ? Ink : Muted, i == Page.Phase);
+            using (var brush = new SolidBrush(Accent)) g.FillEllipse(brush, x - U(3), y + U(7), U(6), U(6));
         }
         using (var path = Round(card, U(14))) using (var brush = new SolidBrush(Soft)) using (var pen = new Pen(Line)) {
             g.FillPath(brush, path); g.DrawPath(pen, path);
@@ -544,14 +546,15 @@ internal sealed class RecoveryPagePanel : Panel
             g.DrawLine(pen, icon.X + U(13), icon.Y + U(9), icon.X + U(13), icon.Y + U(10));
         }
         if (Page.Waiting) {
-            using (var pen = new Pen(Line, U(2))) g.DrawEllipse(pen, U(32), Status.Top + U(14), U(16), U(16));
-            using (var pen = new Pen(Accent, U(2))) g.DrawArc(pen, U(32), Status.Top + U(14), U(16), U(16), spinner, 100);
+            using (var pen = new Pen(Line, U(2))) g.DrawEllipse(pen, card.Left, Status.Top + U(4), U(16), U(16));
+            using (var pen = new Pen(Accent, U(2))) g.DrawArc(pen, card.Left, Status.Top + U(4), U(16), U(16), spinner, 100);
         }
     }
     private void Draw(Graphics g, string text, int x, int y, float size, Color color, bool bold)
     {
         using (var font = new Font("Segoe UI", Math.Max(16, size) * scale, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
-            TextRenderer.DrawText(g, text, font, new Point(U(x), U(y)), color, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, text, font, new Point(U(x), U(y)), color,
+                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsTranslateTransform);
     }
     internal static System.Drawing.Drawing2D.GraphicsPath Round(Rectangle rect, int radius)
     {

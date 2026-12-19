@@ -145,7 +145,7 @@
       const start = flow.solo?.['setup.welcome']?.actions?.approve;
       const welcomeActions = event.actions.map((name, index) =>
         `<button type="button" class="${index === 0 ? 'primary' : 'quiet'}" data-action="${escape(name)}">${escape(index === 0 && start ? start : flow.copy[name])}</button>`).join('');
-      return forms.welcomeFrame({ title: screen.title, time: screen.time, instruction: message, instructionRole: 'status',
+      return forms.welcomeFrame({ title: screen.title, time: screen.time, instruction: shown?.now ?? message, instructionRole: 'status',
         actions: welcomeActions ? `<div class="actions">${welcomeActions}</div>` : '',
         more: forms.welcomeMore(
           shown?.preparationNote ? `<details class="disclosure"><summary>Before you start</summary><p>${escape(shown.preparationNote)}</p></details>` : '') });
@@ -188,7 +188,7 @@
     return waitCard ? `<div class="work-page">${page}</div>` : finish ? `<div class="finish-page celebrate">${page}</div>` : page;
   }
 
-  const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
+  const hostTypes = new Set(['trust-status', 'setup-signature', 'claude-desktop', 'boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'source-receipts', 'answer-preview', 'finish-ready',
     'finish-local-claude-opened', 'finish-live-status', 'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'daily-repair-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
     'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress', 'setup-update-progress', 'microsoft-result', 'daily-folder-result']);
@@ -215,6 +215,20 @@
     let displayedTask = '';
     let preview = false;
     let finishPoll = null;
+    let download = null;
+    function downloadView() {
+      return state.desktopInstalled === false && forms.viewKey(state) === 'finish' && !state.ownerPage;
+    }
+    function showDownload() {
+      const open = screen.querySelector('[data-action="finish-open-download"]');
+      if (!open || !download) return;
+      open.disabled = download.outcome === 'opening' || !!(state.openRequested || state.reconnect || state.bankRequested);
+      setText('download-status', {
+        opening: 'Opening the download page in your browser…',
+        done: 'After installing Claude, return to this window.',
+        failed: 'Open https://claude.com/download in your browser.'
+      }[download.outcome]);
+    }
     const screen = doc.getElementById('screen');
     const helpPanel = doc.getElementById('help-panel');
     const lookup = id => doc.getElementById(id);
@@ -268,6 +282,12 @@
 
     function showJourney(key, mode = 'joined', shownProgress = displayProgress()) {
       const status = journey(flow, shownProgress, key, state, mode);
+      const step = mode === 'joined' ? forms.workScreen(state, {...flow.solo, workScreens: flow.workScreens})?.step : key;
+      const stage = key === 'finish' && state.bank ? 'Connect your bank' : ['finish','setup.welcome','welcome','done','opening'].includes(key) ? '' :
+        ['answer.check','smoke.approve','await-answer','answer'].includes(key) || step === 'answer' ? 'Test your Brain' :
+        ['source-status','background','source.review','first-files'].includes(key) || ['sources','first-files'].includes(step) ?
+          'Load your Brain' : 'Set up your Brain';
+      setText('stage', state.help?.open ? '' : stage);
       setText('journey-label', status.label);
       setText('journey-count', `${status.done} of 3 steps done`);
       const meter = lookup('journey-meter');
@@ -320,7 +340,12 @@
       // Keep transient paste boxes in place while late Finish receipts arrive.
       const bankUnchanged = key === 'finish' && previous.bank && previous.bank === state.bank &&
         previous.proof?.hostname === state.proof?.hostname && previous.browserStep === state.browserStep;
-      const replace = !bankUnchanged && (changed || taskChanged || previous.browserStep !== state.browserStep || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
+      if (!downloadView() || previous.proof?.operation !== state.proof?.operation) download = null;
+      if (key === 'setup.welcome' && !changed && (previous.trustRows !== state.trustRows || previous.setupSignature !== state.setupSignature)) {
+        const panel = screen.querySelector('.tpanel');
+        if (panel) panel.outerHTML = forms.trustPanel(state);
+      }
+      const replace = !bankUnchanged && (changed || (key === 'finish' && !state.ownerPage && previous.desktopInstalled !== state.desktopInstalled) || taskChanged || previous.browserStep !== state.browserStep || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
         ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone || previous.creationTiming !== state.creationTiming) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
         (previous.finishLive !== state.finishLive && !state.ownerPage && !state.bank) ||
@@ -335,6 +360,7 @@
       if (replace) {
         const catalogue = presentationCatalogue(flow, progress, key);
         screen.innerHTML = present(forms.render(state, catalogue), catalogue[key] ?? catalogue.paused, key);
+        if (download) showDownload();
         displayedTask = progress?.step ?? '';
         if (!state.help?.open && (changed || previous.pending?.binding !== state.pending?.binding ||
           subpage(previous) !== subpage(state))) focus('screen-title');
@@ -476,6 +502,15 @@
       // The private TEST values frame belongs only to its continuation listener.
       // Keep its transient keys out of the owner reducer and host-loss handling.
       if (data?.type === 'setup-test-bank-values' && global.SetupTestJourney) return;
+      if (data?.type === 'desktop-download-result') {
+        if (downloadView() && download?.outcome === 'opening' &&
+            data.request === download.request && data.operation === state.proof?.operation &&
+            Object.keys(data).length === 4 && ['done','failed'].includes(data.outcome)) {
+          download.outcome = data.outcome;
+          showDownload();
+        }
+        return;
+      }
       if (!data || !hostTypes.has(data.type)) return dispatch({ type: 'host-lost' });
       if (data.type === 'saved-progress') {
         if (!flow || !state.boot || data.run !== state.boot.run ||
@@ -531,6 +566,16 @@
       if (!button || button.disabled) return;
       const name = button.dataset.action;
       if (preview && button.dataset?.preview === 'finish') return;
+      if (name === 'finish-open-download') {
+        if (preview || !downloadView() || forms.viewKey(state) !== 'finish' ||
+            !state.proof?.operation || state.proof.kind !== 'finish' || state.pending || state.operation || state.fault ||
+            state.remote || state.quickbooks || state.help?.open || state.reconnect || state.openRequested ||
+            state.bank || state.bankRequested || state.browserStep || download?.outcome === 'opening') return;
+        download = { request: newId(), outcome: 'opening' };
+        showDownload();
+        webview.postMessage({type:name, operation:state.proof.operation, request:download.request});
+        return;
+      }
       if (name === 'bank-copy-address') {
         if (preview || forms.viewKey(state) !== 'finish' || state.bank?.stage !== 'entry' ||
             state.pending || state.fault || state.help?.open) return;

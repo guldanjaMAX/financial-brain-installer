@@ -9,7 +9,7 @@
     "estimateBasis": "Planning estimate, not a measured install. Remaining minutes update only at engine events."
   },
   "copy": {
-    "unmeasured": "Reserve 1–2 hours; approvals can take longer",
+    "unmeasured": "About 40 minutes total",
     "phases": [
       "Get ready",
       "Your approvals",
@@ -99,7 +99,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "client",
-      "time": "About 15–30 minutes with your accounts ready",
+      "time": "About 40 minutes total",
       "next": "",
       "replacementKey": "setup.welcome"
     },
@@ -1156,12 +1156,12 @@
     "setup.welcome": {
       "actor": "client",
       "stage": "Get ready",
-      "time": "About 15–30 minutes with your accounts ready",
+      "time": "About 40 minutes total",
       "title": "Let’s set up your Brain.",
-      "now": "We’ll guide you through setup, one step at a time.",
+      "now": "",
       "next": "",
       "actions": {
-        "approve": "Start",
+        "approve": "Set up my Brain",
         "pause": "Pause"
       },
       "preparationNote": "Plan for 1–2 hours on a new PC. Tools usually take 5-20 minutes. Account sign-ins, company approvals and reading files and email add time. Keep this PC plugged in and Setup open."

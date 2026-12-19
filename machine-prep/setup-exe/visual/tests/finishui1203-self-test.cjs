@@ -31,14 +31,16 @@ const row = (page, key) => {
 
 test('all available checks done: approved sections, green checks and Claude primary', () => {
   const page = html(ready());
-  for (const text of ["You're done", 'Your checklist',
-    'How to use your Brain in Claude', 'Try one', 'Start using your Brain in Claude']) assert.ok(page.includes(app.escape(text)), text);
-  for (const key of ['brain', 'files', 'claude', 'answer']) {
+  for (const text of ['Your Brain is ready.', 'Done',
+    'How to use your Brain in Claude', 'Try one', 'Use Claude Code for desktop']) assert.ok(page.includes(app.escape(text)), text);
+  for (const key of ['brain', 'files', 'claude']) {
     assert.match(row(page, key), /finish-item complete/);
-    assert.match(row(page, key), /class="finish-check" aria-hidden="true"><svg/);
+    assert.match(row(page, key), /<svg [^>]*aria-hidden="true"/);
     assert.match(row(page, key), /class="sr-only">Verified: /);
   }
-  assert.match(page, /First files loaded: 7/);
+  assert.match(row(page, 'brain'), /Your test answer included sources/);
+  assert.match(row(page, 'files'), /First files loaded: 7/);
+  assert.equal((page.match(/class="finish-item complete done-row/g) || []).length, 3);
   assert.match(row(page, 'google'), /finish-item complete/, 'access proves only connection');
   assert.doesNotMatch(page,/data-finish-item="source-gmail"/);
   const ms=ready({google:'pending'});
@@ -245,11 +247,11 @@ function page(clipboard) {
     crypto: { getRandomValues: bytes => bytes.fill(1) }, clock: () => 1000, interval() {} });
   receive({ data: { ...boot, flow } });
   receive({ data: { ...finish, checks: 'waiting', answerReceipt: null } });
-  assert.match(get('screen').innerHTML, /Your checklist/, 'real finish receiver reached');
+  assert.match(get('screen').innerHTML, /id="finish-ready-title">Done</, 'real finish receiver reached');
   assert.equal(sent.length, 2);
   assert.equal(sent[0].type, 'ui-ready', 'boot handshake reached');
   assert.equal(sent[1].type, 'finish-live-check', 'opening Finish requests live evidence');
-  return { get, sent, focused, click: action => click({ target: { closest() { return { type: 'button',
+  return { get, sent, focused, receive: data => receive({data}), click: action => click({ target: { closest() { return { type: 'button',
     disabled: false, dataset: { action } }; } } }) };
 }
 test('real page copies a fixed example and announces success only after clipboard success', async () => {
@@ -296,7 +298,7 @@ function livePage() {
   emit({...boot, flow});
   timer();
   emit({...finish, files:'unconfirmed', checks:'timeout', fileCount:null, answerReceipt:null});
-  assert.match(get('screen').innerHTML, /Your checklist/, 'accepted real Finish reached');
+  assert.match(get('screen').innerHTML, /id="finish-ready-title">Done</, 'accepted real Finish reached');
   const polls = () => sent.filter(m => m.type === 'finish-live-check');
   const reply = (values = {}, request = polls().at(-1)) => {
     assert.ok(request, 'real live-status request reached');
@@ -334,7 +336,7 @@ test('connected bank returns from the real opening-bank screen to Finish ticked'
   assert.match(p.html(),/Opening your bank connection page/,'actual bank wait reached');
   p.emit({type:'bank-open-result',operation,outcome:'done'});
   p.tick(30000); p.reply({bank:true});
-  assert.match(p.html(),/Your checklist/);
+  assert.match(p.html(),/id="finish-ready-title">Done</);
   assert.match(row(p.html(),'bank'),/finish-item complete/);
   assert.doesNotMatch(p.html(),/Opening your bank connection page/);
 });
@@ -488,4 +490,57 @@ test('native focus and read requests use the bound Finish operation and bounded 
   assert.match(read,/--finish-status/);assert.match(read,/TimeSpan.FromSeconds\(20\)/);
   assert.match(read,/EnvironmentVariables.Clear\(\)/);assert.match(read,/text.Length \+ count > 512/);
   assert.doesNotMatch(read,/Console\.|Log\(|File.Write|\.StandardInput.Write/);
+});
+
+test('Finish checks desktop independently of Claude sign-in and switches back on host recheck',()=>{
+  const p=page(), content=()=>p.get('screen').innerHTML;
+  const local={type:'claude-desktop',run,installed:false};
+  p.receive(local);
+  assert.match(content(),/data-action="finish-open-download"[^>]*>Download Claude for desktop/);
+  assert.doesNotMatch(content(),/Use Claude Code for desktop/);
+  assert.equal(p.sent.length,2);
+  p.click('finish-open-download');
+  p.click('finish-open-download');
+  assert.equal(p.sent.length,3);
+  assert.deepEqual(p.sent[2],{type:'finish-open-download',operation,request:'01'.repeat(16)});
+  p.receive({...p.sent[2],type:'desktop-download-result',outcome:'done'});
+  p.receive({...local,run:'9'.repeat(32),installed:true});
+  p.receive({...local,installed:'yes'});
+  assert.match(content(),/Download Claude for desktop/);
+  p.receive({...local,installed:true});
+  assert.match(content(),/data-action="finish-start"[^>]*>Use Claude Code for desktop/);
+  p.click('finish-open-download');
+  p.click('finish-start');
+  assert.match(content(),/id="finish-use-title"/);
+  assert.equal(p.sent.length,4);
+  assert.deepEqual(p.sent[3],{type:'finish-open-local-claude',operation});
+});
+
+test('Done uses the current bank, answer, source and schedule evidence', () => {
+  const daily = {state:'on',nextRun:'2030-02-01T07:00:00.000Z'};
+  const state = ready({daily});
+  const live = forms.reduce(state, {type:'finish-live-status',operation,request:run,
+    passkey:null,files:null,watch:null,bank:true});
+  assert.equal(live.finishLive.bank, true);
+  const sourceStates = ['gmail','drive','calendar','folder'].map(sourceId => ({
+    sourceId,selected:true,phase:sourceId === 'calendar' ? 'checked' : 'loading',
+    accepted:99,stored:99,queryVisible:99,remaining:sourceId === 'calendar' ? 0 : 12
+  }));
+  const done = value => {
+    const card = html(value).match(/<section class="finish-panel" aria-labelledby="finish-ready-title">[\s\S]*?<\/section>/);
+    assert.ok(card);
+    return card[0];
+  };
+  const complete = done({...live,sourceStates});
+  assert.equal((complete.match(/<li /g)||[]).length,5);
+  assert.match(complete,/Your test answer included sources/);
+  assert.match(complete,/read-only access/);
+  assert.match(complete,/99 events ready to search/);
+  assert.equal(complete.split('Calendar').length-1,1);
+  assert.doesNotMatch(complete,/Gmail|Drive|folder|First files/);
+  assert.doesNotMatch(done({...live,verifiedAnswer:null}),/test answer/);
+  assert.doesNotMatch(done({...live,finishLive:{...live.finishLive,operation:run}}),/bank/i);
+  assert.doesNotMatch(done(state),/bank/i);
+  assert.doesNotMatch(done({...live,sourceStates:sourceStates.map(s=>({...s,stored:98}))}),/99 events/);
+  assert.doesNotMatch(done({...live,proof:{...live.proof,daily:{state:'paused',nextRun:null}}}),/Daily updates/);
 });

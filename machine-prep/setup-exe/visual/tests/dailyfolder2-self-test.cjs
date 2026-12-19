@@ -17,7 +17,7 @@ function state(daily){return forms.reduce(forms.reduce(forms.initial(),boot),{..
 test('Finish renders the product-verified next run',()=>{
   const s=state({state:'on',nextRun:'2030-01-02T09:00:00.000Z'});
   assert.equal(s.view,'finish','real reducer accepted the product Finish');
-  assert.match(forms.render(s,flow),/Daily refresh scheduled[\s\S]*Next update/);
+  assert.match(forms.render(s,flow),/Daily updates[\s\S]*?Next run [^<]+Keep this PC on and signed in/);
   assert.doesNotMatch(forms.render(s,flow),/data-action="finish-fix-daily"/);
 });
 for(const daily of [undefined,{state:'attention',nextRun:null},{state:'paused',nextRun:null}])test('unverified daily state has an honest line and a working fix action '+(daily?.state||'missing'),()=>{

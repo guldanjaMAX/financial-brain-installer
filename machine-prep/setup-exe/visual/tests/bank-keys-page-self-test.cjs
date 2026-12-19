@@ -143,7 +143,7 @@ test('the real page accepts a daily-only repair result after returning from bank
  assert.equal(JSON.parse(p.states.at(-1)).reconnect,'daily','stale capability decision reached');
  p.send({type:'daily-repair-result',operation,daily:{state:'on',nextRun:'2030-01-03T09:00:00.000Z'}});
  assert.equal(JSON.parse(p.states.at(-1)).reconnect,null);
- assert.match(p.get('screen').innerHTML,/Daily refresh scheduled[\s\S]*Next update/);
+ assert.match(p.get('screen').innerHTML,/Daily updates[\s\S]*?Next run [^<]+Keep this PC on and signed in/);
  assert.equal(JSON.parse(p.states.at(-1)).fault,null);
 });
 

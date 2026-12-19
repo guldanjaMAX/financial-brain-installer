@@ -94,7 +94,7 @@ test('preparation times drop with Git gone and every step and minute line remain
     assert.equal(flow.workScreens[step].maxMinutes, 20);
   }
   for (const step of ['node', 'git', 'tool-claude', 'kit']) assert.equal(flow.screens[step].time, 'Usually 5-20 minutes on a new PC');
-  assert.equal(flow.screens.welcome.time, 'About 15–30 minutes with your accounts ready');
+  assert.equal(flow.screens.welcome.time, 'About 40 minutes total');
   assert.ok(flow.workSteps.includes('git') && flow.engineEmits.includes('git'), 'dormant git screen kept');
   assert.doesNotMatch(JSON.stringify(flow), /5-40 minutes|20–40 minutes/);
 });

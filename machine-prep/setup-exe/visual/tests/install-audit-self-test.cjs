@@ -25,7 +25,8 @@ function start() {
 }
 test('cold preparation copy covers measured time without claiming a completed install', () => {
   assert.equal(flow.solo.prepare.time, 'Usually 5-20 minutes on a new PC');
-  assert.equal(flow.solo['setup.welcome'].now, 'We’ll guide you through setup, one step at a time.');
+  assert.equal(flow.solo['setup.welcome'].time, 'About 40 minutes total');
+  assert.equal(flow.solo['setup.welcome'].now, '');
   assert.equal(flow.solo['setup.welcome'].expect, undefined, 'one calm welcome line');
   // 18q item 5: the elapsed timer lives in the wait card foot, so the lead line says plainly that nothing is needed.
   assert.match(flow.solo.prepare.now, /Nothing is needed from you/);

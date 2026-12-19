@@ -29,12 +29,12 @@ test('Google Finish reconnect, Google loading copy and Finish visual wrapper com
  const finish={type:'installation-finish',run,operation,hostname:'brain.example.invalid',files:'loading',connection:'loading',google:'pending',answerReceipt:null};
  const pending=forms.reduce(initial,finish);assert.equal(forms.viewKey(pending),'finish');
  const page=forms.render(pending,flow.solo);assert.match(page,/class="finish-page"/);assert.match(page,/finish-connect-google/);
- assert.doesNotMatch(page,/Your selected Google email, calendar and files are loading/);
+ assert.doesNotMatch(page,/Gmail, Calendar and Drive are connected/);
  const click=forms.actionMessage(pending,'finish-connect-google');assert.equal(click.provider,'google');
  const opening=forms.reduce(forms.reduce(pending,click),{type:'finish-reconnect-started',operation,provider:'google'});
  assert.equal(forms.viewKey(opening),'google-open');assert.equal(opening.finishedConnection.proof.operation,operation);
  const loaded=forms.reduce(initial,{...finish,google:'verified'});assert.equal(forms.viewKey(loaded),'finish');
- assert.match(forms.render(loaded,flow.solo),/class="finish-page"[\s\S]*Your selected Google email, calendar and files are loading in the background\./);
+ assert.match(forms.render(loaded,flow.solo),/class="finish-page"[\s\S]*Gmail, Calendar and Drive are connected\./);
 });
 test('18m regression files are staged and required by the isolated Windows gate',()=>{
  const rows=JSON.parse(read('ci/copy-map.json')).files,gate=read('tests/engine-visual-self-test.ps1');

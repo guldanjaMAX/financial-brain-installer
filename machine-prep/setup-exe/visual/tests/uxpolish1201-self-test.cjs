@@ -42,7 +42,8 @@ test('welcome prompt and rehearsal show one calm line and no Windows picture', (
     assert.doesNotMatch(html, /data-preview-gallery/, 'the Windows picture waits for the step before the real prompt');
     assert.doesNotMatch(html, /media\/windows-poster\.png|See the Windows prompt/);
     assert.doesNotMatch(html, /download-warning|media\/ready|may be dangerous|3–17 minutes/);
-    assert.match(html, /We’ll guide you through setup, one step at a time\./);
+    assert.match(html, /About 40 minutes total/);
+    assert.doesNotMatch(html, /first 8 minutes|welcome-instruction/);
   }
   assert.equal(flow.solo['setup.welcome'].expect, undefined, 'no second welcome paragraph');
   assert.match(forms.render(state, catalogue), /<details[^>]*><summary>Before you start<\/summary>[\s\S]*Plan for 1–2 hours[\s\S]*<\/details>/,

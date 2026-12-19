@@ -221,7 +221,7 @@ test('Google loading copy remains conditional through repeated browser opens and
     state = forms.reduce(open(state), result());
     state = forms.reduce(state,{type:'browser-return'});
     const html = forms.render(state, flow.solo);
-    const line = 'Your selected Google email, calendar and files are loading in the background.';
+    const line = 'Gmail, Calendar and Drive are connected.';
     assert.equal(html.split(line).length - 1, google === 'verified' ? 1 : 0);
     assert.equal(html.includes('data-action="finish-connect-google"'), google === 'pending');
     assert.equal(state.proof.google, google);

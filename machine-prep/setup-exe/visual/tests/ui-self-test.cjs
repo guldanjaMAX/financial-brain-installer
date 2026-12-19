@@ -18,7 +18,7 @@ for (const screen of Object.keys(flow.screens)) test(`renders ${screen}`, () => 
 });
 test('no invented progress, timer or measured duration', () => {
  const html = ui.render(flow,event('welcome'));
- assert.ok(!html.includes('40 minutes')); assert.ok(html.includes(flow.screens.welcome.time));
+ assert.ok(html.includes('About 40 minutes total')); assert.doesNotMatch(html,/first 8 minutes/); assert.ok(html.includes(flow.screens.welcome.time));
  assert.equal(ui.validate(flow,event('welcome')),true);
  assert.equal(ui.validate(flow,{...event('welcome'),minutes:0}),false);
 });
@@ -54,7 +54,7 @@ test('old, skipped and duplicate progress rejected by reducer', () => {
 });
 test('unmeasured estimate and founder-approved trust wording', () => {
  assert.equal(flow.timing.totalMinutes,null); assert.equal(flow.timing.measured,false);
- assert.equal(flow.copy.unmeasured,'Reserve 1–2 hours; approvals can take longer');
+ assert.equal(flow.copy.unmeasured,'About 40 minutes total');
  assert.ok(!ui.render(flow,event('welcome')).includes('proof pending'));
 });
 
@@ -67,13 +67,14 @@ test('visual consent binds preparation scope and separates proof-dependent trust
  for(const word of ['Node','Claude Code','local skill','startup settings','PATH']) assert.ok(source.includes(word),word);
  assert.doesNotMatch(source,/Install Node, Git/);
  assert.match(source,/publisherVerified = false, insuranceVerified = false/);
- assert.equal(flow.solo['setup.welcome'].actions.approve,'Start');
+ assert.equal(flow.solo['setup.welcome'].actions.approve,'Set up my Brain');
 });
 test('asset pins cover the exact helper page without changing the trusted origin or CSP', () => {
  const pins=JSON.parse(fs.readFileSync(path.join(root,'ui-manifest.json'),'utf8'));
  const crypto=require('node:crypto');
  for(const [name,sha] of Object.entries(pins.files)) assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(root,'ui',name))).digest('hex'),sha,name);
  const page=fs.readFileSync(path.join(root,'ui/index.html'),'utf8');
+ assert.match(page,/<html[^>]+data-fb-platform="windows"/);
  assert.match(page,/connect-src 'none'/);assert.match(page,/form-action 'none'/);
  assert.match(fs.readFileSync(path.join(root,'ui/setup-forms.js'),'utf8'),/Opening the page did not complete this step/);
 });
