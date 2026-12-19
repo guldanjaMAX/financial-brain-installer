@@ -759,3 +759,22 @@ test('an exact posted payee answers spend-on when category and history are unver
   assert.equal(memo.gaps[0].reason, 'coverage_review_required');
   assert.doesNotMatch(memo.answer.split('\n')[0], /\$80\.81/);
 });
+
+test('monthly missing-date answer preserves the effective difference and dates a stale comparison', async t => {
+  t.mock.method(Date, 'now', () => Date.parse(stamp('19')));
+  const { f, capture, row } = await setup(t);
+  const question = 'Are any bank transactions or dates missing this month?';
+  await capture('01');
+  await capture('14');
+  f.raw('UPDATE bank_feed_items SET last_synced_at=?', stamp('13'));
+  const stale = await askOwner(f, question);
+  assert.match(stale.answer, /1234.*out of date.*2026-12-14.*2026-12-13.*\[1\]/i);
+  await capture('19', 8999);
+  const gap = await askOwner(f, question);
+  assert.match(gap.answer, /Off by USD 10\.01 as of 2026-12-19.*\[1\]/);
+  assert.match(gap.answer, /which.*missing/i);
+  row('late', 1001);
+  const changed = await askOwner(f, question);
+  assert.match(changed.answer, /current difference is unknown/i);
+  assert.doesNotMatch(changed.answer, /Off by|less than the expected/i);
+});
