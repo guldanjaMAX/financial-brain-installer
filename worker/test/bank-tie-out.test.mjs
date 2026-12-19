@@ -497,7 +497,10 @@ test('owner coverage keeps cited spending separate from a scoped bank gap and la
     return body;
   }
   const gap = await ask(3000);
+  const lead = gap.answer.split('\n').slice(0, 2).join('\n');
+  assert.match(lead, /ending 1234.*2026-12-02.*\$85\.00.*\$10\.00 less.*\$95\.00.*unknown/i);
   assert.match(gap.answer,/Coverage:.*Account ending 1234: Off by USD 10\.00 as of 2026-12-02/);
+  assert.equal(gap.answer.match(/Off by/g)?.length, 1);
   assert.equal(gap.ledger.complete,false);
   assert.equal(gap.evidence_gate.complete,false);
   assert.match(gap.answer,/Missing or counted twice:.*unknown/i);
@@ -510,6 +513,20 @@ test('owner coverage keeps cited spending separate from a scoped bank gap and la
   const recovered = await ask(4000);
   assert.match(recovered.answer,/Matches the bank as of 2026-12-09.*Matching net balances do not prove every deposit or payment was recorded/);
   assert.doesNotMatch(recovered.answer,/Off by/);
+  assert.doesNotMatch(recovered.answer,/less than|more than/);
+});
+
+test('a positive difference is directional only while the saved comparison still applies', async t => {
+  const {f,row,capture,read} = await setup(t);
+  await capture('01');
+  row('known',500);
+  await capture('02',10500);
+  assert.match((await read()).coverage_text, /\$105\.00.*\$10\.00 more.*\$95\.00/);
+  row('late',1000);
+  const changed = await readBankBalanceChecks(f.env, {owner:true, now:Date.parse(stamp('02'))});
+  assert.equal(changed.checks[0].difference, null);
+  assert.match(changed.coverage_text, /Checking again.*current difference is unknown/);
+  assert.doesNotMatch((await read()).coverage_text, /\$105\.00|\$95\.00/);
 });
 
 test('omitting the scan window uses the bounded snapshot plan at mismatch and recovery', async t => {

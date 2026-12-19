@@ -302,6 +302,15 @@ function accountLabel(row) {
   if (/^\d{4}$/.test(row.mask || '')) return `Account ending ${row.mask}${row.shared_mask ? ` (${row.label || row.account_slug})` : ''}`;
   return `${row.label || row.provider_label || 'Bank account'} (${row.institution || row.bank_label || 'bank not recorded'}; last four not recorded)`;
 }
+function balanceDifference(row, state) {
+  if (!gapState(state) || !/^[A-Z]{3}$/.test(row.currency) || !instant(row.as_of) || !row.gap_minor ||
+      ![row.bank_position_minor, row.computed_position_minor, row.gap_minor].every(exact) ||
+      row.bank_position_minor - row.computed_position_minor !== row.gap_minor) return null;
+  const amount = n => (row.currency === 'USD' ? '$' : row.currency + ' ') + moneyMinorText(n, row.currency);
+  return 'On ' + row.as_of.slice(0, 10) + ' the bank reported ' + amount(row.bank_position_minor) +
+    ', ' + amount(Math.abs(row.gap_minor)) + (row.gap_minor < 0 ? ' less' : ' more') +
+    ' than the expected balance of ' + amount(row.computed_position_minor) + '.';
+}
 function describe(row, owner) {
   const date = instant(row.as_of) ? row.as_of.slice(0,10) : 'an unavailable date';
   const money = n => `${row.currency} ${moneyMinorText(Math.abs(n),row.currency)}`;
@@ -326,6 +335,8 @@ function describe(row, owner) {
     if (row.state === 'pending_gap') text += ' Pending holds may explain the difference.';
     return `${label}: ${text} I’ll recheck your bank balance against ${records} after the next complete update.`;
   }
+  const difference = balanceDifference(row, row.state);
+  if (!owner && difference) text += ' ' + difference;
   if (row.state === 'pending_gap') text += ' The gap equals the net pending holds; that may explain it, but does not prove a match.';
   text += row.provider === 'simplefin' ? ' Pending is not collected by this feed; its amount is unknown.'
     : ` Pending holds are excluded from the computed balance${exact(row.pending_net_minor) ? ` (${row.pending_count} holds, net ${row.currency} ${moneyMinorText(row.pending_net_minor,row.currency)})` : '; their amount is unknown'}.`;
@@ -378,6 +389,7 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
       a.shared_mask = (masks.get(a.mask)?.size || 0)>1;
       checks.push({ label:accountLabel(a),tenant_id:a.tenant_id,...(includeConnectionRefs ? {item_ref:a.item_ref} : {}),account_slug:a.account_slug || null,state,
         ...(!owner && a.unresolved_gap ? {owner_text:describe({...a,state},true)} : {}),
+        ...(owner ? { difference:balanceDifference(a, state) } : {}),
         unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state},owner) });
     }
     return { checks, checkup_lines:checkupLines, reason:checks.some(c => gapState(c.state) || c.unresolved_gap) ? 'tie_out_gap' : null,

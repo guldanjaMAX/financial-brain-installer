@@ -50,6 +50,15 @@ export function finalizeOwnerLedgerAnswer(body, comparison = null) {
     answer = answer.replace(/^(Partial view using [^\n]+)\n((?:Spending|Money out) I could check: [^\n]+)/, '$2\n$1');
     if (unverified) answer = answer.replace(/^You spent /, 'Recorded spending: ');
   }
+  // The owner view folds coverage. Keep the scoped comparison with the
+  // recorded figure, without inferring a missing purchase or changing totals.
+  const differences = comparison?.checks?.filter(check => check.difference) || [];
+  if (hasAnswer && differences.length) {
+    const [first, ...rest] = differences;
+    const more = rest.length ? ' See coverage for other differences.' : '';
+    answer = answer.replace(/^[^\n]+/, lead =>
+      lead + '\n' + first.label + ': ' + first.difference + ' The effect on this answer is unknown.' + more);
+  }
   const paymentParts = ledger.parts || ledger.months || [ledger];
   const payments = paymentParts.flatMap(part => {
     const primary = [...(part.possible_payments || []), ...(part.possible_transfers || [])];
