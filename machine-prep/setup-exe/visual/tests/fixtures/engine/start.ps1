@@ -37,8 +37,8 @@ $script:Payload = @(
 $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
-    'brain-installer-0.4.48.tgz' = '709b306542a5f2156221fc179d297e2f16c57ddf2536701497e3ac18ff04a6cf'
-    'brain-installer-0.4.48-runtime-identity.json' = '7044a3d8f43ea96fe249f2ff25f266f09733f4cf50b72407c15e436e7dd40d09'
+    'brain-installer-0.4.48.tgz' = 'dba863a23333a972351d41a7b436ec245c4e278421d6f5f4372f1456eb5cb706'
+    'brain-installer-0.4.48-runtime-identity.json' = '7457753851a8b4bbf7abab4a8147d2bd875267d3a32694de3f71fb3f9a052466'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
@@ -379,9 +379,9 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
         $seen += $name
     }
     $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.48-runtime-identity.json') -Raw | ConvertFrom-Json
-    $archiveBytes=if ($legacy) { 8577048 } else { 10049456 }
-    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { '1926e2a218c279e0fd8289075f7ca86dd024a1cb' }
-    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '8ed6d8428b465908fbb97ceda879e16fd14b4c7efa85b6ee2ba1397f2047b53e' }
+    $archiveBytes=if ($legacy) { 8577048 } else { 10050347 }
+    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { '7da4417cc89d3136ddd8a19f085ea858dcb285b7' }
+    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { 'a342cc2a74d57809fbbb7216f9e58154b854b82a7718d88d9b27e39858b68b57' }
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
         $identity.package_version -cne '0.4.48' -or $identity.package_filename -cne 'brain-installer-0.4.48.tgz' -or
         $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1548 -or

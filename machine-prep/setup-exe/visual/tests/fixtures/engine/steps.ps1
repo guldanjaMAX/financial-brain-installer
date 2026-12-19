@@ -1432,7 +1432,19 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
             $finishedPlan=Get-ProductPlan 'existing_this_computer'
             $finishedHost=Get-SetupField (Get-SetupField $finishedPlan 'manifest') 'final_hostname'
             $null=Save-FinishedSetupContext $script:SetupSavedState.identity $finishedHost (Get-SetupSavedFolder $script:SetupSavedState) $script:SetupSavedState.choices.revision
-        } catch { $script:Reached.Add('finished-context-unavailable') }
+        } catch {
+            if ($status -ceq 'verified') { throw }
+            $script:Reached.Add('finished-context-unavailable')
+        }
+        if ($status -ceq 'verified') {
+            $adapter=Join-Path $script:Run 'package\scripts\run-approved-release-update.mjs'
+            $seed=New-SetupBackgroundStartInfo @($adapter,'--seed-finish',$script:Manifest,'0436','0.4.48','a342cc2a74d57809fbbb7216f9e58154b854b82a7718d88d9b27e39858b68b57')
+            $child=Invoke-SetupBackgroundProcess $seed
+            try {
+                $child.WaitForExit()
+                if ($child.ExitCode -ne 0) { throw 'APPROVED_RELEASE_OWNER' }
+            } finally { $child.Dispose() }
+        }
         $remaining=Get-SetupField $receipt 'remainingFiles'
         if ($canFinish -and $items -ccontains 'first-files' -and $remaining -is [bool] -and $remaining) {
             try {
