@@ -778,3 +778,24 @@ test('monthly missing-date answer preserves the effective difference and dates a
   assert.match(changed.answer, /current difference is unknown/i);
   assert.doesNotMatch(changed.answer, /Off by|less than the expected/i);
 });
+
+test('freshness question uses one owner status per source and keeps the stale bank visible', async t => {
+  t.mock.method(Date, 'now', () => Date.parse(stamp('19')));
+  const { f, capture } = await setup(t);
+  await capture('01');
+  await capture('14');
+  for (const [name, kind, day] of [['mail','gmail','19'], ['files','drive','04'], ['orders','custom_api','18']]) {
+    f.raw("INSERT INTO sources(name,kind,status,created_at,last_ingest_at,last_complete_sweep_at,expected_refresh_seconds) VALUES (?,?,'ready',?,?,?,86400)",
+      name, kind, stamp('01'), stamp(day), stamp(day));
+  }
+  f.raw("UPDATE sources SET stale_reason='AUTH_EXPIRED' WHERE name='files'");
+  const result = await askOwner(f, 'What data is missing or out of date in my Brain?');
+  const lead = result.answer.split('\n\nCoverage:')[0];
+  assert.equal(result.citations.length, 4);
+  assert.match(lead, /Gmail.*2026-12-19/);
+  assert.match(lead, /Drive.*2026-12-04/);
+  assert.match(lead, /Orders.*2026-12-18/i);
+  assert.match(lead, /1234.*out of date.*2026-12-14/);
+  assert.doesNotMatch(result.answer, /AUTH_EXPIRED|CHECK_OK|Confidence:|\d+%/);
+  assert.equal(result.evidence_gate.complete, false);
+});
