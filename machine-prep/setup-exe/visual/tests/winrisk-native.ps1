@@ -38,4 +38,12 @@ Check-Risk 'npm' {
         if ((Get-VisualNodeTool $nodePath $name).Source -ne (Join-Path $nodeDir $name)) { throw 'pair' }
     } } finally { $env:PATH=$original }
 }
+Check-Risk 'heartbeat' {
+    . (Join-Path $source 'setup-control.ps1')
+    $script:ticks=@()
+    function Get-SetupWire { return @{pipe=1;run='run';lease='lease'} }
+    function Send-SetupFrame($Pipe,$Frame) { $script:ticks+=$Frame.tick }
+    1..100 | ForEach-Object { Write-SetupHeartbeat }
+    if (!$script:ticks.Count -or ($script:ticks | Sort-Object -Unique).Count -ne $script:ticks.Count) {throw 'duplicate'}
+}
 if ($failed) {throw 'RISK_CHECK_FAILED'}

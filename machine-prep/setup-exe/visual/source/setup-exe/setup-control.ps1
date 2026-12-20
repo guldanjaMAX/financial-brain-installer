@@ -5,6 +5,7 @@ $script:SetupWireFailed=$false
 $script:SetupWireBusy=$false
 $script:SetupWireRun=$null
 $script:SetupLastTick=-1
+$script:SetupLastHeartbeat=-1
 # Last product step and sanitised stop code seen from the current CLI child (bounded, content-free).
 $script:SetupChildStep=$null
 $script:SetupChildStopCode=$null
@@ -315,7 +316,12 @@ function Assert-SetupControlLive { $null=Get-SetupWire }
 function Write-SetupHeartbeat {
     $wire=Get-SetupWire
     $tick=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    try { Send-SetupFrame $wire.pipe @{v=2;type='heartbeat';run=$wire.run;lease=$wire.lease;tick=$tick} }
+    # The broker requires strict ordering. Never synthesize a future timestamp.
+    if ($tick -eq $script:SetupLastHeartbeat) { return }
+    try {
+        Send-SetupFrame $wire.pipe @{v=2;type='heartbeat';run=$wire.run;lease=$wire.lease;tick=$tick}
+        $script:SetupLastHeartbeat=$tick
+    }
     catch { Stop-SetupControl }
 }
 function Write-SetupTimingLine([string]$Line) {
