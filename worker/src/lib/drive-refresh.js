@@ -130,8 +130,11 @@ function transition(raw,p,scope) {
       if(!idOK(entry?.id) || !Array.isArray(entry.parents) || !entry.parents.includes(current.id) || entry.trashed!==false)fail();
       if(!scope.excluded.includes(entry.id)) {
         if(entry.mimeType===FOLDER) {
-          if(!s.firstLoad || !scope.roots.includes(entry.id)) {
-            if(s.folders.some(f=>f.id===entry.id) || scope.roots.includes(entry.id))fail();
+          // An approved root listed under another approved root is not queued
+          // again: the first walk queued every root and an added-folder walk
+          // queued each new one, so it is covered once in its own right.
+          if(!scope.roots.includes(entry.id)) {
+            if(s.folders.some(f=>f.id===entry.id))fail();
             s.folders.push({id:entry.id,page:null,...(s.firstLoad?{root:current.root}:{})});
           }
         } else {id=entry.id;read=p.read;}
