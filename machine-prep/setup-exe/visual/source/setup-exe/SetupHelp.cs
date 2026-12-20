@@ -161,7 +161,7 @@ internal sealed class SetupStop
     internal static SetupStop Storage(string step, string check, string folder, string exe, int gb, string evidence = "-")
     {
         if (!SetupFacts.Stage(step) || !SetupFacts.Is(check, "folder-blocked", "disk-space", "disk-full") ||
-            !SetupStorage.ValidPath(folder) || !SetupStorage.ValidPath(exe) ||
+            !SetupStorage.ValidPath(folder) || !SetupStorage.ValidPath(exe, 512) ||
             !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || gb < 1 || gb > 100 ||
             !Regex.IsMatch(evidence ?? "", @"\A(?:-|win32:[0-9]{1,5}|hresult:[0-9A-F]{8})\z", RegexOptions.CultureInvariant)) return null;
         return new SetupStop(step, check, "failed", check == "folder-blocked" ? "allow-setup-folder-write" : "free-disk-space", null) {
@@ -321,9 +321,10 @@ internal sealed class SetupStop
 public static class SetupStorage
 {
     internal const long TempBytes = 2000000000L, InstallBytes = 6000000000L;
-    internal static bool ValidPath(string path)
+    // The executable path is diagnostic text only. Keep actual probe paths at MAX_PATH.
+    internal static bool ValidPath(string path, int limit = 260)
     {
-        return path != null && path.Length <= 260 && Regex.IsMatch(path,
+        return path != null && path.Length <= limit && Regex.IsMatch(path,
             @"\A[A-Za-z]:\\[^<>:""/|?*\x00-\x1f]*\z", RegexOptions.CultureInvariant) &&
             !path.Split('\\').Any(part => part == "." || part == ".." || part.EndsWith(" ") || part.EndsWith("."));
     }

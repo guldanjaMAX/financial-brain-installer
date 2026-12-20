@@ -146,6 +146,12 @@ internal class RiskTests {
             var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(root,"absent.exe")) { UseShellExecute=false };
             return method!=null && method.Invoke(null,new object[]{start})==null;
         });
+        Check("large", () => {
+            string exe = @"C:\" + new string('a',150) + "\\" + new string('b',120) + "\\Setup.exe";
+            var stop = SetupStop.Storage("launcher","disk-space",root,exe,8);
+            return stop!=null && SetupStop.Parse(stop.Line)!=null &&
+                !SetupStorage.ValidPath(exe) && SetupStop.Storage("launcher","disk-space",root,exe+"\n",8)==null;
+        });
         return failures == 0 ? 0 : 1;
     }
     sealed class ProbeWindow : IProviderWindow {
