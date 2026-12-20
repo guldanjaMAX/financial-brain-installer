@@ -1,9 +1,10 @@
 # Independent readback of signed or unsigned launcher resources, without starting the EXE.
-[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='')
+[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='',[string]$EmbeddedOwner='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
 $liveEngine=Assert-VisualEngineSource $PSScriptRoot
+if ($EmbeddedOwner) { $liveEngine=Assert-EmbeddedOwner $EmbeddedOwner }
 Add-Type -AssemblyName System.IO.Compression
 $assembly=[Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($Exe))
 function Hash-Stream($Stream) {
@@ -22,6 +23,7 @@ $expected=@('anthropic-key-runner.mjs','bank-key-runner.mjs','bank-daily.mjs','u
 $expected+=@('ui/media/claude-authorize-poster.png','ui/media/claude-authorize.webp','ui/media/claude-poster.png','ui/media/claude-wait-poster.png','ui/media/claude-wait.webp','ui/media/claude.webp','ui/media/download-warning-poster.png','ui/media/download-warning.webp','ui/media/google-poster.png','ui/media/google-wait-poster.png','ui/media/google-wait.webp','ui/media/google-warning-continue-poster.png','ui/media/google-warning-continue.webp','ui/media/google.webp','ui/media/passkey-poster.png','ui/media/passkey-wait-poster.png','ui/media/passkey-wait.webp','ui/media/passkey.webp','ui/media/plan-check-poster.png','ui/media/plan-check.webp','ui/media/plan-upgrade-poster.png','ui/media/plan-upgrade.webp','ui/media/ready-poster.png','ui/media/ready.webp','ui/media/windows-poster.png','ui/media/windows.webp','ui/popup-loops.js')
 $expected+=@('ui/media/cloudflare-consent.png','ui/media/cloudflare-consent-poster.png')
 $expected+=@('ui/media/cloudflare-signin.png','ui/media/cloudflare-signin-poster.png','ui/media/cloudflare-account.png','ui/media/cloudflare-account-poster.png','ui/media/anthropic-billing.png','ui/media/anthropic-billing-poster.png','ui/media/anthropic-api-keys.png','ui/media/anthropic-api-keys-poster.png')
+if ($EmbeddedOwner) { $expected+='owner-client.zip' }
 if ($TestBuild) { $expected+='setup-test-driver.js' }
 if ($TestBuild) { $expected+='setup-test-channel.js' }
 if ($TestBuild) { $expected+=@('setup-test-journey.js','setup-test-owner.js','setup-test-observe.mjs') }
@@ -41,6 +43,8 @@ try {
   if($hash -cne $manifest.PSObject.Properties[$name].Value){throw 'READBACK_MANIFEST_HASH'}
   $source=if(($name.StartsWith('ui/') -or $name.StartsWith('contracts/'))){Join-Path $SourceRoot $name}else{Join-Path $PSScriptRoot $name}
   if($TestBuild -and $name -ceq 'engine-hooks.json'){$source=$TestPlan}
+  if($EmbeddedOwner -and $name -cin @('owner-client.zip','engine-hooks.json')){$source=Join-Path $EmbeddedOwner $name}
+  if($name -ceq 'engine/setup.ps1'){$source=$liveEngine}
   if($name -notmatch '\.dll$' -and (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw 'READBACK_SOURCE_HASH'}
  }
 } finally {$archive.Dispose();$zip.Dispose()}

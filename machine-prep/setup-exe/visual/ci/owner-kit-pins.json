@@ -1,0 +1,10 @@
+{
+  "source_sha": "e9d99bfe5ee84932cffde9284d02bae857e78d23",
+  "package_sha256": "01c9b868f80cb05e2760736d5fe8ec176a2c5da3e509b7d2cf8560aca67133cb",
+  "package_bytes": 10042284,
+  "identity_sha256": "e99d8e0307902014573f6f0496c96c2c8bd78270993babdbc9ebcdea5ed2b1fd",
+  "zip_sha256": "98e3548a1925b4adbc42a1d853ec304ea13ed946eb6b9c669cb48d686af96e22",
+  "zip_bytes": 10082354,
+  "setup_sha256": "d551baf84bf38add9e9c50c096c54e1b99c7378dd239c3b7695a46901f5a00d5",
+  "hooks_sha256": "f3a01c0af024c6254f71008cdcf3e7d8713301a79449d8a1f29df17f2b30266b"
+}
