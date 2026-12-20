@@ -1326,7 +1326,7 @@
       "title": "Sign in to Claude",
       "now": "Claude is where you will talk to your Brain.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
-      "action": "Open Claude sign-in",
+      "action": "Sign in with Claude",
       "previewPictures": [
         "claude"
       ]
@@ -1443,7 +1443,7 @@
       "title": "Sign in to Cloudflare",
       "now": "Cloudflare is the private home for your Brain.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
-      "action": "Open Cloudflare sign-in",
+      "action": "Sign in with Cloudflare",
       "previewPictures": [
         "cloudflare-signin",
         "cloudflare-consent"
@@ -1536,7 +1536,7 @@
       "actor": "client",
       "stage": "Confirm your plan",
       "time": "About 1 min",
-      "title": "Does this account show Paid?",
+      "title": "Does Cloudflare show Workers Paid?",
       "now": "Check this account’s Workers & Pages plan. Choose what it shows.",
       "next": "",
       "actions": {
@@ -1602,8 +1602,8 @@
       "actor": "client",
       "stage": "Check your Brain",
       "time": "About 1 min",
-      "title": "Approve a test note",
-      "now": "This note tests the link. Check its cost before you approve.",
+      "title": "Test your Brain",
+      "now": "Approve the public sample note so Setup can check the answer. Review the note and usage first.",
       "next": "",
       "actions": {
         "approve": "Use test note",

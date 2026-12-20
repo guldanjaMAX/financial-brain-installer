@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-fb-platform="windows">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -30,8 +30,9 @@
       </div>
       <div class="setup-progress">
         <div class="setup-bar" id="setup-bar" role="progressbar" aria-label="Setup progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="setup-bar-fill" id="setup-bar-fill"></span></div>
-        <ol class="phases" id="phases" aria-label="Setup stages"></ol>
-        <section class="journey" aria-label="Setup progress">
+        <p id="stage" class="stage"></p>
+        <ol hidden class="phases" id="phases" aria-label="Setup stages"></ol>
+        <section hidden class="journey" aria-label="Setup progress">
           <div class="journey-status" role="status" aria-atomic="true">
             <span id="journey-label" class="journey-label">Step 1 of 3</span>
             <label id="journey-count" for="journey-meter" class="detail">0 of 3 steps done</label>
@@ -66,15 +67,15 @@
       </details>
     </section>
     </div>
-    <footer>
+    <footer><details><summary>Privacy during setup</summary>
       <ul class="trust" aria-label="Why you can trust this setup">
-        <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.2-2.1 5.6-5 6.9C5.1 13.1 3 10.7 3 7.5v-4z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.7 8.1l1.6 1.6 3-3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>Microsoft-verified publisher</li>
-        <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.2-2.1 5.6-5 6.9C5.1 13.1 3 10.7 3 7.5v-4z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.7 8.1l1.6 1.6 3-3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>Apple-verified developer</li>
-        <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.2-2.1 5.6-5 6.9C5.1 13.1 3 10.7 3 7.5v-4z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.7 8.1l1.6 1.6 3-3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>$1M tech E&amp;O + cyber insurance</li>
-        <li><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>Your passwords stay with Google, Cloudflare and Claude</li>
+        <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.2-2.1 5.6-5 6.9C5.1 13.1 3 10.7 3 7.5v-4z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.7 8.1l1.6 1.6 3-3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>You decide which folder to share.</li>
+        <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.2-2.1 5.6-5 6.9C5.1 13.1 3 10.7 3 7.5v-4z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.7 8.1l1.6 1.6 3-3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>You choose which accounts to connect.</li>
+        <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.2-2.1 5.6-5 6.9C5.1 13.1 3 10.7 3 7.5v-4z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.7 8.1l1.6 1.6 3-3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>You can check your choices before setup starts.</li>
+        <li><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>Your passwords stay with Google, Microsoft, Cloudflare and Claude</li>
         <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.6 8s2.4-4.3 6.4-4.3S14.4 8 14.4 8s-2.4 4.3-6.4 4.3S1.6 8 1.6 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.9" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>Read-only: your bank, Gmail, Outlook, calendars, Google Drive, OneDrive, SharePoint, Slack, HubSpot and QuickBooks. Your system can never move money or change your email or files.</li>
       </ul>
-    </footer>
+    </details></footer>
   </div>
   <noscript>Setup could not open its questions. Return to Financial Brain Setup for help.</noscript>
 </body>

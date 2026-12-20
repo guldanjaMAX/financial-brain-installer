@@ -42,7 +42,7 @@ export function prepare(reference, output, sourceSha) {
     {cwd:pkg,stdio:'pipe',env:{SystemRoot,PATH,TEMP,TMP,GIT_CONFIG_GLOBAL:'NUL',
       GIT_CONFIG_NOSYSTEM:'1',GIT_CEILING_DIRECTORIES:unpack}});
   const rewritten = rewriteTar(gunzipSync(archive),pkg);
-  assert.equal(rewritten.changed,2);
+  assert.equal(rewritten.changed,3);
   const next = gzipSync(rewritten.tar,{level:9});
   const {rows,packageJson} = inspectNpmArchiveBytes(next);
   assert.equal(rows.length,old.package_file_count);

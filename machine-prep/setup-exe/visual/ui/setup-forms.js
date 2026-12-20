@@ -1064,8 +1064,21 @@
   // The renderer and the page adapter use the same form/action mapping below.
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-  const button = (text, action, modifier = 'secondary', type = 'button', disabled = false) =>
-    `<button type="${type}" class="${modifier}" data-action="${escape(action)}"${disabled ? ' disabled' : ''}>${escape(text)}</button>`;
+  const lock='<svg width="14" height="16" viewBox="0 0 14 16" fill="none" aria-hidden="true"><rect x="1.5" y="7" width="11" height="8" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M4 7V5a3 3 0 0 1 6 0v2" stroke="currentColor" stroke-width="1.3"/></svg>';
+  const shield='<svg width="15" height="17" viewBox="0 0 20 22" fill="none" aria-hidden="true"><path d="m10 2 7 3v6c0 4-4 7-7 9-3-2-7-5-7-9V5l7-3Z" stroke="currentColor" stroke-width="1.4"/><path d="m6 11 3 3 5-6" stroke="currentColor" stroke-width="1.4"/></svg>';
+  const fingerprint = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7a10 10 0 0 1 16 0M3 15v-3a9 9 0 0 1 18 0v3M6 19c1-2 1-4 1-7a5 5 0 0 1 10 0c0 3 .4 5 1.5 7M9 21c1.5-3 2-6 2-9a1 1 0 0 1 2 0c0 3 .5 6 2 9"/></svg>';
+  const google='<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>';
+  const microsoft='<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#f25022" d="M2 2h9.5v9.5H2z"/><path fill="#7fba00" d="M12.5 2H22v9.5h-9.5z"/><path fill="#00a4ef" d="M2 12.5h9.5V22H2z"/><path fill="#ffb900" d="M12.5 12.5H22V22h-9.5z"/></svg>';
+  const windows='<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#0078d4" d="M2 2h9.5v9.5H2zM12.5 2H22v9.5h-9.5zM2 12.5h9.5V22H2zM12.5 12.5H22V22h-9.5z"/></svg>';
+  const claude=(function(){let s='<svg viewBox="0 0 24 24" aria-hidden="true"><g stroke="#d97757" stroke-width="2.3" stroke-linecap="round">';for(let k=0;k<6;k++)s+='<path d="M12 3.2v17.6" transform="rotate('+(k*30)+' 12 12)"/>';return s+'</g></svg>';})();
+  const cloudflare='<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#f38020" d="M6.2 18.5h10.9a3.6 3.6 0 0 0 .7-7.13A5.7 5.7 0 0 0 6.9 9.7a4.45 4.45 0 0 0-.7 8.8Z"/><path fill="#faae40" d="M18.3 18.5h2.3a2.5 2.5 0 0 0 .1-5 3 3 0 0 0-1.5.4 5 5 0 0 1 .2 2.1 2.8 2.8 0 0 1-1.100 2.500Z"/></svg>';
+  const apple='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#111" d="M16.4 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9s-1.8-.8-3-.8c-1.5 0-3 .9-3.8 2.3-1.6 2.8-.4 7 1.2 9.3.8 1.1 1.7 2.4 2.9 2.3 1.2 0 1.6-.7 3-.7s1.8.7 3 .7c1.3 0 2.1-1.1 2.8-2.3.9-1.3 1.3-2.6 1.3-2.6s-2.5-1-2.5-3.8zM14.2 5.8c.6-.8 1.1-1.8 1-2.8-.9 0-2 .6-2.7 1.4-.6.7-1.1 1.7-1 2.7 1 .1 2-.5 2.7-1.3z"/></svg>';
+  const qb='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#2CA01C"/><text x="12" y="16.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-weight="700" font-size="11" fill="#fff">qb</text></svg>';
+  const brand = key => ({claude, cloudflare, google, plan: cloudflare, passkey: windows, model: claude})[key] || '';
+  const badge = key => brand(key) ? '<span class="provider-logo" aria-hidden="true">' + brand(key) + '</span>' : '';
+  const button = (text, action, modifier = 'secondary', type = 'button', disabled = false, logo = '') =>
+    `<button type="${type}" class="${modifier}" data-action="${escape(action)}"${disabled ? ' disabled' : ''}>` +
+    (action === 'provider' ? badge(logo) + escape(text) : escape(text) + badge(logo)) + '</button>';
   // The brand marks are inline so the folder screen needs no network resources.
   const folders = {
     'google-drive': ['Google Drive', '<path fill="#00832d" d="M3.2 21.5 0 16 7.5 3h6.4z"/><path fill="#2684fc" d="M3.2 21.5 6.4 16H24l-3.2 5.5z"/><path fill="#ffba00" d="M24 16h-6.4L10 3h6.4z"/>'],
@@ -1073,6 +1086,382 @@
     onedrive: ['OneDrive', '<path fill="#0364b8" d="M6.6 7.9a7.1 7.1 0 0 1 12.9 2 4.9 4.9 0 0 1-.4 9.8H6A6 6 0 0 1 6.6 7.9Z"/><path fill="#0f78d4" d="M1.3 17.4a6 6 0 0 1 7.9-8.9l4.8 2.9L3.2 19a6 6 0 0 1-1.9-1.6Z"/><path fill="#28a8ea" d="M3.2 19 17 10.5a4.9 4.9 0 1 1 2.1 9.2H6c-1 0-2-.2-2.8-.7Z"/>'],
     box: ['Box', '<path fill="#0061d5" d="M.959 5.523c-.54 0-.959.42-.959.899v7.549a4.59 4.59 0 004.613 4.494 4.717 4.717 0 004.135-2.457c.779 1.438 2.337 2.457 4.074 2.457 2.577 0 4.674-2.037 4.674-4.613.06-2.457-2.037-4.495-4.613-4.495-1.738 0-3.295.959-4.074 2.397-.78-1.438-2.338-2.397-4.135-2.397-1.079 0-2.038.36-2.817.899V6.422a.92.92 0 00-.898-.899zM17.602 9.26a.95.95 0 00-.704.158c-.36.3-.479.899-.18 1.318l2.397 3.116-2.396 3.115c-.3.42-.24.96.18 1.26.419.3 1.016.298 1.316-.122l2.039-2.636 2.096 2.697c.3.36.899.419 1.318.12.36-.3.42-.84.121-1.259l-2.338-3.115 2.338-3.057c.3-.419.298-1.018-.121-1.318-.48-.3-1.019-.24-1.318.18l-2.096 2.576-2.04-2.695c-.149-.18-.373-.3-.612-.338zM4.613 11.154c1.558 0 2.817 1.26 2.817 2.758 0 1.558-1.259 2.756-2.817 2.756-1.558 0-2.816-1.198-2.816-2.756 0-1.498 1.258-2.758 2.816-2.758zm8.27 0c1.558 0 2.816 1.26 2.816 2.758-.06 1.558-1.318 2.756-2.816 2.756-1.558 0-2.817-1.198-2.817-2.756 0-1.498 1.259-2.758 2.817-2.758Z"/>']
   };
+
+  // Non-interactive examples. These never establish approval, account status or publisher identity.
+  const illustrations = Object.freeze({
+    desktop: '<svg viewBox="0 0 32 32" fill="none" aria-hidden="true">' +
+      '<rect x="4" y="6" width="24" height="16" rx="2.5" fill="#5b8def"/>' +
+      '<rect x="7" y="9" width="18" height="10" rx="1" fill="#dbe7ff"/>' +
+      '<path d="M12 26h8M16 22v4" stroke="#5b8def" stroke-width="2.2" stroke-linecap="round"/></svg>',
+    downloads: '<svg viewBox="0 0 32 32" fill="none" aria-hidden="true">' +
+      '<rect x="4" y="4" width="24" height="24" rx="7" fill="#e2f3ea"/>' +
+      '<path d="M16 9v11m-5-5 5 5 5-5M10 24h12" stroke="#1f8a4c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    folder: '<svg viewBox="0 0 32 32" fill="none" aria-hidden="true">' +
+      '<path d="M4 9a2 2 0 0 1 2-2h7l3 3h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9Z" fill="#f6c343"/>' +
+      '<path d="M4 13h24v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V13Z" fill="#fbd870"/></svg>',
+    pause: '<div class="pause-pic">' +
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 200" width="240" height="200" role="img" aria-label="A cartoon monkey banging on a laptop">' +
+      '<circle cx="120" cy="100" r="96" fill="#eef3ff"/>' +
+      '<g stroke="#2256d8" stroke-width="5" stroke-linecap="round" fill="none">' +
+      '<path d="M40 70l-14-8M36 92l-16 0M44 50l-8-12"/>' +
+      '<path d="M200 70l14-8M204 92l16 0M196 50l8-12"/></g>' +
+      '<g fill="#2256d8">' +
+      '<circle cx="70" cy="78" r="20"/>' +
+      '<circle cx="170" cy="78" r="20"/>' +
+      '<ellipse cx="120" cy="82" rx="46" ry="44"/></g>' +
+      '<circle cx="70" cy="78" r="10" fill="#9db8f5"/>' +
+      '<circle cx="170" cy="78" r="10" fill="#9db8f5"/>' +
+      '<path d="M92 72c0-14 13-20 28-20s28 6 28 20c0 8-6 12-6 18 0 14-10 24-22 24s-22-10-22-24c0-6-6-10-6-18z" fill="#cfe0ff"/>' +
+      '<circle cx="107" cy="74" r="10" fill="#fff"/>' +
+      '<circle cx="133" cy="74" r="10" fill="#fff"/>' +
+      '<circle cx="110" cy="77" r="4.5" fill="#14204a"/>' +
+      '<circle cx="129" cy="71" r="4.5" fill="#14204a"/>' +
+      '<path d="M95 58l18 8M145 58l-18 8" stroke="#14204a" stroke-width="4" stroke-linecap="round"/>' +
+      '<ellipse cx="120" cy="98" rx="14" ry="10" fill="#14204a"/>' +
+      '<path d="M110 95h20" stroke="#fff" stroke-width="4" stroke-linecap="round"/>' +
+      '<path d="M66 118c-6 6-6 22 6 28M174 118c6 6 6 22-6 28" stroke="#2256d8" stroke-width="14" stroke-linecap="round" fill="none"/>' +
+      '<circle cx="76" cy="146" r="12" fill="#2256d8"/>' +
+      '<circle cx="164" cy="146" r="12" fill="#2256d8"/>' +
+      '<rect x="66" y="150" width="108" height="10" rx="3" fill="#14204a"/>' +
+      '<rect x="90" y="112" width="60" height="40" rx="5" fill="#14204a"/>' +
+      '<circle cx="120" cy="132" r="7" fill="#2256d8"/>' +
+      '<path d="M116 132h8M120 128v8" stroke="#fff" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M58 160h124" stroke="#14204a" stroke-width="6" stroke-linecap="round"/>' +
+      '<g fill="#2256d8">' +
+      '<path d="M58 138l-10-4 4 10z"/>' +
+      '<path d="M182 138l10-4-4 10z"/></g></svg></div>',
+    offline: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+      '<path d="M3 9a13 13 0 0 1 18 0M6 12.500a9 9 0 0 1 12 0M9 16a5 5 0 0 1 6 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+      '<circle cx="12" cy="19" r="1.300" fill="currentColor"/></svg>',
+    recheck: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+      '<path d="M7 3h10M7 21h10M8 3v4l4 5-4 5v4M16 3v4l-4 5 4 5v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    support: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+      '<path d="M12 20s-7-4.4-7-9.6A3.9 3.9 0 0 1 12 8a3.9 3.9 0 0 1 7 2.400C19 15.600 12 20 12 20Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+    download: '<figure class="setup-example">' +
+      '<div class="shot">' +
+      '<div class="shot-top"><b></b><b></b><b></b>' +
+      '<span>claude.com/download</span></div>' +
+      '<div class="shot-body" role="img" aria-label="Claude download page with the Windows Download button highlighted">' +
+      '<span class="mk">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<g stroke="#d97757" stroke-width="2.3" stroke-linecap="round">' +
+      '<path d="M12 3.2v17.6" transform="rotate(0 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(30 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(60 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(90 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(120 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(150 12 12)"/></g></svg></span><p class="shot-h">Desktop</p>' +
+      '<div class="shot-f">Windows</div>' +
+      '<span class="press">Download</span></div></div>' +
+      '<figcaption>Find Windows and choose Download. Open the file, then return to Setup.</figcaption></figure>',
+    phone: '<figure class="setup-example">' +
+      '<div class="shot">' +
+      '<div class="shot-top"><b></b><b></b><b></b>' +
+      '<span>claude.ai › Connectors</span></div>' +
+      '<div class="shot-body" role="img" aria-label="Claude connectors page with Add custom connector highlighted">' +
+      '<span class="mk">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<g stroke="#d97757" stroke-width="2.3" stroke-linecap="round">' +
+      '<path d="M12 3.2v17.6" transform="rotate(0 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(30 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(60 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(90 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(120 12 12)"/>' +
+      '<path d="M12 3.2v17.6" transform="rotate(150 12 12)"/></g></svg></span><p class="shot-h">Connectors</p>' +
+      '<div class="shot-f">Name · Financial Brain</div>' +
+      '<div class="shot-f">https://…workers.dev/mcp</div>' +
+      '<span class="press">Add custom connector</span></div></div>' +
+      '<figcaption>Choose Add custom connector, then paste the address. Sign in with your passkey.</figcaption></figure>',
+    signup: '<figure class="bpic">' +
+      '<svg viewBox="0 0 560 270" role="img" aria-hidden="true">' +
+      '<rect width="560" height="270" fill="#f6f8fc"/>' +
+      '<rect width="560" height="34" fill="#e9eef6"/>' +
+      '<circle cx="16" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="31" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="46" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<rect x="66" y="8" width="420" height="18" rx="9" fill="#fff"/>' +
+      '<text x="78" y="21" font-family="-apple-system,Segoe UI,sans-serif" font-size="10.5" fill="#667085">dashboard.plaid.com/signup</text>' +
+      '<g transform="translate(26 50) scale(.9)">' +
+      '<svg class="mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">' +
+      '<g fill="#111">' +
+      '<rect x="2" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="2" width="6" height="6" rx="1.6" transform="rotate(45 13 5)"/>' +
+      '<rect x="18" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="2" y="10" width="6" height="6" rx="1.6" transform="rotate(45 5 13)"/>' +
+      '<rect x="10" y="10" width="6" height="6" rx="1.6"/>' +
+      '<rect x="18" y="10" width="6" height="6" rx="1.6" transform="rotate(45 21 13)"/>' +
+      '<rect x="2" y="18" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="18" width="6" height="6" rx="1.6" transform="rotate(45 13 21)"/>' +
+      '<rect x="18" y="18" width="6" height="6" rx="1.6"/></g></svg></g>' +
+      '<text x="58" y="68" font-family="-apple-system,Segoe UI,sans-serif" font-size="13" font-weight="700" fill="#111">PLAID</text>' +
+      '   ' +
+      '<text x="280" y="104" text-anchor="middle" font-family="-apple-system,Segoe UI,sans-serif" font-size="17" font-weight="650" fill="#17213b">How will you use Plaid?</text>' +
+      '   ' +
+      '<g font-family="-apple-system,Segoe UI,sans-serif" font-size="12">' +
+      '   ' +
+      '<rect x="38" y="126" width="150" height="112" rx="12" fill="#fff" stroke="#dbe4f0"/>' +
+      '<text x="113" y="172" text-anchor="middle" font-weight="650" fill="#17213b">Business</text>' +
+      '<text x="113" y="192" text-anchor="middle" fill="#667085" font-size="10.5">For my company</text>' +
+      '   ' +
+      '<rect x="205" y="126" width="150" height="112" rx="12" fill="#fff" stroke="#2256d8" stroke-width="2"/>' +
+      '<text x="280" y="172" text-anchor="middle" font-weight="650" fill="#17213b">Personal use</text>' +
+      '<text x="280" y="192" text-anchor="middle" fill="#667085" font-size="10.5">Build something for fun</text>' +
+      '   ' +
+      '<rect x="372" y="126" width="150" height="112" rx="12" fill="#fff" stroke="#dbe4f0"/>' +
+      '<text x="447" y="172" text-anchor="middle" font-weight="650" fill="#17213b">App user</text>' +
+      '<text x="447" y="192" text-anchor="middle" fill="#667085" font-size="10.5">I use an app with Plaid</text></g>' +
+      '   ' +
+      '<rect class="ring" x="199" y="120" width="162" height="124" rx="16"/>' +
+      '<circle class="num" cx="205" cy="126" r="11"/>' +
+      '<text class="numt" x="205" y="130" text-anchor="middle">1</text></svg>' +
+      '<figcaption>Example · Use your own name and email. Choose the account type that fits your use.</figcaption></figure>',
+    trial: '<figure class="bpic">' +
+      '<svg viewBox="0 0 560 262" role="img" aria-hidden="true">' +
+      '<rect width="560" height="262" fill="#f6f8fc"/>' +
+      '<rect width="560" height="34" fill="#e9eef6"/>' +
+      '<circle cx="16" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="31" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="46" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<rect x="66" y="8" width="420" height="18" rx="9" fill="#fff"/>' +
+      '<text x="78" y="21" font-family="-apple-system,Segoe UI,sans-serif" font-size="10.5" fill="#667085">dashboard.plaid.com/trial-plan</text>' +
+      '<g transform="translate(26 50) scale(.9)">' +
+      '<svg class="mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">' +
+      '<g fill="#111">' +
+      '<rect x="2" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="2" width="6" height="6" rx="1.6" transform="rotate(45 13 5)"/>' +
+      '<rect x="18" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="2" y="10" width="6" height="6" rx="1.6" transform="rotate(45 5 13)"/>' +
+      '<rect x="10" y="10" width="6" height="6" rx="1.6"/>' +
+      '<rect x="18" y="10" width="6" height="6" rx="1.6" transform="rotate(45 21 13)"/>' +
+      '<rect x="2" y="18" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="18" width="6" height="6" rx="1.6" transform="rotate(45 13 21)"/>' +
+      '<rect x="18" y="18" width="6" height="6" rx="1.6"/></g></svg></g>' +
+      '<text x="58" y="68" font-family="-apple-system,Segoe UI,sans-serif" font-size="13" font-weight="700" fill="#111">PLAID</text>' +
+      '   ' +
+      '<rect x="110" y="92" width="340" height="150" rx="12" fill="#fff" stroke="#dbe4f0"/>' +
+      '   ' +
+      '<text x="280" y="124" text-anchor="middle" font-family="-apple-system,Segoe UI,sans-serif" font-size="16" font-weight="650" fill="#17213b">Trial plan</text>' +
+      '   ' +
+      '<text x="280" y="146" text-anchor="middle" font-family="-apple-system,Segoe UI,sans-serif" font-size="11" fill="#667085">Check eligibility and terms</text>' +
+      '   ' +
+      '<rect x="200" y="182" width="160" height="36" rx="8" fill="#111"/>' +
+      '<text x="280" y="204" text-anchor="middle" font-family="-apple-system,Segoe UI,sans-serif" font-size="12" font-weight="650" fill="#fff">Apply</text>' +
+      '   ' +
+      '<rect class="ring" x="194" y="176" width="172" height="48" rx="12"/>' +
+      '<circle class="num" cx="198" cy="180" r="11"/>' +
+      '<text class="numt" x="198" y="184" text-anchor="middle">1</text></svg>' +
+      '<figcaption>Example · Plaid decides which plans are available to you. Check the terms before applying.</figcaption></figure>',
+    usecase: '<figure class="bpic">' +
+      '<svg viewBox="0 0 560 262" role="img" aria-hidden="true">' +
+      '<rect width="560" height="262" fill="#f6f8fc"/>' +
+      '<rect width="560" height="34" fill="#e9eef6"/>' +
+      '<circle cx="16" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="31" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="46" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<rect x="66" y="8" width="420" height="18" rx="9" fill="#fff"/>' +
+      '<text x="78" y="21" font-family="-apple-system,Segoe UI,sans-serif" font-size="10.5" fill="#667085">dashboard.plaid.com/link/data-transparency-v5</text>' +
+      '<g transform="translate(26 50) scale(.9)">' +
+      '<svg class="mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">' +
+      '<g fill="#111">' +
+      '<rect x="2" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="2" width="6" height="6" rx="1.6" transform="rotate(45 13 5)"/>' +
+      '<rect x="18" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="2" y="10" width="6" height="6" rx="1.6" transform="rotate(45 5 13)"/>' +
+      '<rect x="10" y="10" width="6" height="6" rx="1.6"/>' +
+      '<rect x="18" y="10" width="6" height="6" rx="1.6" transform="rotate(45 21 13)"/>' +
+      '<rect x="2" y="18" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="18" width="6" height="6" rx="1.6" transform="rotate(45 13 21)"/>' +
+      '<rect x="18" y="18" width="6" height="6" rx="1.6"/></g></svg></g>' +
+      '<text x="58" y="68" font-family="-apple-system,Segoe UI,sans-serif" font-size="13" font-weight="700" fill="#111">PLAID</text>' +
+      '   ' +
+      '<text x="110" y="100" font-family="-apple-system,Segoe UI,sans-serif" font-size="15" font-weight="650" fill="#17213b">Why are you linking accounts?</text>' +
+      '   ' +
+      '<g font-family="-apple-system,Segoe UI,sans-serif" font-size="11.5" fill="#17213b">' +
+      '<rect x="110" y="114" width="340" height="34" rx="8" fill="#fff" stroke="#2256d8" stroke-width="1.5"/>' +
+      '<rect x="122" y="124" width="14" height="14" rx="3" fill="#111"/>' +
+      '<text x="146" y="135">Track and manage your finances</text>' +
+      '   ' +
+      '<rect x="110" y="154" width="340" height="34" rx="8" fill="#fff" stroke="#dbe4f0"/>' +
+      '<rect x="122" y="164" width="14" height="14" rx="3" fill="#fff" stroke="#c8d2e2"/>' +
+      '<text x="146" y="175" fill="#667085">Another reason</text></g>' +
+      '   ' +
+      '<rect x="338" y="206" width="112" height="34" rx="8" fill="#111"/>' +
+      '<text x="394" y="227" text-anchor="middle" font-family="-apple-system,Segoe UI,sans-serif" font-size="12" font-weight="650" fill="#fff">Publish</text>' +
+      '   ' +
+      '<rect class="ring" x="104" y="108" width="352" height="46" rx="11"/>' +
+      '<circle class="num" cx="108" cy="112" r="11"/>' +
+      '<text class="numt" x="108" y="116" text-anchor="middle">1</text>' +
+      '<rect class="ring" x="332" y="200" width="124" height="46" rx="12"/>' +
+      '<circle class="num" cx="336" cy="204" r="11"/>' +
+      '<text class="numt" x="336" y="208" text-anchor="middle">2</text></svg>' +
+      '<figcaption>Example · Choose the reason that describes your use. Review your choice before publishing.</figcaption></figure>',
+    keys: '<figure class="bpic">' +
+      '<svg viewBox="0 0 560 228" role="img" aria-hidden="true">' +
+      '<rect width="560" height="300" fill="#f6f8fc"/>' +
+      '<rect width="560" height="34" fill="#e9eef6"/>' +
+      '<circle cx="16" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="31" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="46" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<rect x="66" y="8" width="420" height="18" rx="9" fill="#fff"/>' +
+      '<text x="78" y="21" font-family="-apple-system,Segoe UI,sans-serif" font-size="10.5" fill="#667085">dashboard.plaid.com/developers/keys</text>' +
+      '<rect x="0" y="34" width="108" height="286" fill="#fff"/>' +
+      '<g transform="translate(14 46) scale(.75)">' +
+      '<svg class="mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">' +
+      '<g fill="#111">' +
+      '<rect x="2" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="2" width="6" height="6" rx="1.6" transform="rotate(45 13 5)"/>' +
+      '<rect x="18" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="2" y="10" width="6" height="6" rx="1.6" transform="rotate(45 5 13)"/>' +
+      '<rect x="10" y="10" width="6" height="6" rx="1.6"/>' +
+      '<rect x="18" y="10" width="6" height="6" rx="1.6" transform="rotate(45 21 13)"/>' +
+      '<rect x="2" y="18" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="18" width="6" height="6" rx="1.6" transform="rotate(45 13 21)"/>' +
+      '<rect x="18" y="18" width="6" height="6" rx="1.6"/></g></svg></g>' +
+      '<text x="38" y="61" font-family="-apple-system,Segoe UI,sans-serif" font-size="11" font-weight="700" fill="#111">PLAID</text>' +
+      '   ' +
+      '<g font-family="-apple-system,Segoe UI,sans-serif" font-size="10.5" fill="#667085">' +
+      '<text x="16" y="96">Overview</text>' +
+      '<text x="16" y="118">Activity</text>' +
+      '<text x="16" y="140" font-weight="700" fill="#17213b">Build</text>' +
+      '<text x="26" y="160" font-weight="700" fill="#2256d8">Keys</text>' +
+      '<text x="26" y="180">API</text>' +
+      '<text x="26" y="200">Webhooks</text></g>' +
+      '   ' +
+      '<text x="128" y="64" font-family="-apple-system,Segoe UI,sans-serif" font-size="16" font-weight="650" fill="#17213b">Keys</text>' +
+      '   ' +
+      '<g font-family="-apple-system,Segoe UI,sans-serif">' +
+      '   ' +
+      '<rect x="128" y="78" width="410" height="62" rx="10" fill="#fff" stroke="#dbe4f0"/>' +
+      '<text x="142" y="98" font-size="10.5" font-weight="650" fill="#17213b">client_id</text>' +
+      '   ' +
+      '<rect x="142" y="106" width="382" height="26" rx="6" fill="#f6f8fc" stroke="#dbe4f0"/>' +
+      '<text x="152" y="125" font-family="-apple-system,Segoe UI,sans-serif" font-size="15" fill="#667085" letter-spacing="2">••••••••••••••••</text>' +
+      '<g transform="translate(500 111)" fill="none" stroke="#17213b" stroke-width="1.4">' +
+      '<rect x="4" y="4" width="9" height="10" rx="2"/>' +
+      '<path d="M2 11V3a2 2 0 0 1 2-2h6"/></g>' +
+      '   ' +
+      '<rect x="128" y="150" width="410" height="62" rx="10" fill="#fff" stroke="#dbe4f0"/>' +
+      '<text x="142" y="170" font-size="10.5" font-weight="650" fill="#17213b">Production</text>' +
+      '<text x="206" y="170" font-size="10" fill="#667085">secret</text>' +
+      '   ' +
+      '<rect x="142" y="178" width="382" height="26" rx="6" fill="#f6f8fc" stroke="#dbe4f0"/>' +
+      '<text x="152" y="197" font-family="-apple-system,Segoe UI,sans-serif" font-size="15" fill="#667085" letter-spacing="2">••••••••••••••••</text>' +
+      '<g transform="translate(500 183)" fill="none" stroke="#17213b" stroke-width="1.4">' +
+      '<rect x="4" y="4" width="9" height="10" rx="2"/>' +
+      '<path d="M2 11V3a2 2 0 0 1 2-2h6"/></g></g>' +
+      '   ' +
+      '<rect class="ring" x="492" y="104" width="30" height="30" rx="8"/>' +
+      '<circle class="num" cx="488" cy="102" r="11"/>' +
+      '<text class="numt" x="488" y="106" text-anchor="middle">1</text>' +
+      '   ' +
+      '<rect class="ring" x="492" y="176" width="30" height="30" rx="8"/>' +
+      '<circle class="num" cx="488" cy="174" r="11"/>' +
+      '<text class="numt" x="488" y="178" text-anchor="middle">2</text></svg>' +
+      '<figcaption>Example · Copy the Client ID and the matching Secret from your Plaid account.</figcaption></figure>',
+    link: '<figure class="bpic">' +
+      '<svg viewBox="0 0 560 310" role="img" class="loop" aria-hidden="true">' +
+      '<rect width="560" height="310" fill="#f6f8fc"/>' +
+      '<rect width="560" height="34" fill="#e9eef6"/>' +
+      '<circle cx="16" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="31" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<circle cx="46" cy="17" r="4.5" fill="#c8d2e2"/>' +
+      '<rect x="66" y="8" width="420" height="18" rx="9" fill="#fff"/>' +
+      '<text x="78" y="21" font-family="-apple-system,Segoe UI,sans-serif" font-size="10.5" fill="#667085">your-brain.example/app/connect/bank</text>' +
+      '<rect x="0" y="34" width="560" height="276" fill="#dfe3ea"/>' +
+      '   ' +
+      '<g class="f f1">' +
+      '<rect x="170" y="44" width="220" height="250" rx="14" fill="#fff" stroke="#dbe4f0"/>' +
+      '<g transform="translate(262 56) scale(.62)">' +
+      '<svg class="mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">' +
+      '<g fill="#111">' +
+      '<rect x="2" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="2" width="6" height="6" rx="1.6" transform="rotate(45 13 5)"/>' +
+      '<rect x="18" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="2" y="10" width="6" height="6" rx="1.6" transform="rotate(45 5 13)"/>' +
+      '<rect x="10" y="10" width="6" height="6" rx="1.6"/>' +
+      '<rect x="18" y="10" width="6" height="6" rx="1.6" transform="rotate(45 21 13)"/>' +
+      '<rect x="2" y="18" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="18" width="6" height="6" rx="1.6" transform="rotate(45 13 21)"/>' +
+      '<rect x="18" y="18" width="6" height="6" rx="1.6"/></g></svg></g>' +
+      '<text x="284" y="69" font-family="-apple-system,Segoe UI,sans-serif" font-size="9.5" font-weight="700" fill="#111">PLAID</text>' +
+      '<path d="M170 82h220" stroke="#eef1f6"/>' +
+      '<text x="186" y="112" font-family="-apple-system,Segoe UI,sans-serif" font-size="14" font-weight="650" fill="#17213b">Verify your phone number</text>' +
+      '<text x="186" y="131" font-family="-apple-system,Segoe UI,sans-serif" font-size="10" fill="#667085">Enter the code we sent you.</text>' +
+      '<rect x="186" y="146" width="188" height="34" rx="7" fill="#fff" stroke="#c8d2e2"/>' +
+      '<text x="198" y="167" font-family="-apple-system,Segoe UI,sans-serif" font-size="11" fill="#98a2b3">Code</text>' +
+      '<rect x="186" y="192" width="188" height="34" rx="17" fill="#111"/>' +
+      '<text x="280" y="213" text-anchor="middle" font-family="-apple-system,Segoe UI,sans-serif" font-size="11.5" font-weight="650" fill="#fff">Continue</text>' +
+      '<rect class="ring" x="180" y="140" width="200" height="46" rx="11"/>' +
+      '<circle class="num" cx="184" cy="144" r="11"/>' +
+      '<text class="numt" x="184" y="148" text-anchor="middle">1</text></g>' +
+      '   ' +
+      '<g class="f f2">' +
+      '<rect x="170" y="44" width="220" height="250" rx="14" fill="#fff" stroke="#dbe4f0"/>' +
+      '<g transform="translate(262 56) scale(.62)">' +
+      '<svg class="mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">' +
+      '<g fill="#111">' +
+      '<rect x="2" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="2" width="6" height="6" rx="1.6" transform="rotate(45 13 5)"/>' +
+      '<rect x="18" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="2" y="10" width="6" height="6" rx="1.6" transform="rotate(45 5 13)"/>' +
+      '<rect x="10" y="10" width="6" height="6" rx="1.6"/>' +
+      '<rect x="18" y="10" width="6" height="6" rx="1.6" transform="rotate(45 21 13)"/>' +
+      '<rect x="2" y="18" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="18" width="6" height="6" rx="1.6" transform="rotate(45 13 21)"/>' +
+      '<rect x="18" y="18" width="6" height="6" rx="1.6"/></g></svg></g>' +
+      '<text x="284" y="69" font-family="-apple-system,Segoe UI,sans-serif" font-size="9.5" font-weight="700" fill="#111">PLAID</text>' +
+      '<path d="M170 82h220" stroke="#eef1f6"/>' +
+      '<text x="186" y="110" font-family="-apple-system,Segoe UI,sans-serif" font-size="14" font-weight="650" fill="#17213b">Select your bank</text>' +
+      '<rect x="186" y="122" width="188" height="28" rx="7" fill="#f6f8fc" stroke="#dbe4f0"/>' +
+      '<text x="198" y="140" font-family="-apple-system,Segoe UI,sans-serif" font-size="10.5" fill="#98a2b3">Search</text>' +
+      '     ' +
+      '<g font-family="-apple-system,Segoe UI,sans-serif" font-size="11" fill="#17213b">' +
+      '<rect x="186" y="160" width="188" height="34" rx="7" fill="#fff" stroke="#dbe4f0"/>' +
+      '<circle cx="204" cy="177" r="9" fill="#e6ecf5"/>' +
+      '<text x="222" y="181">Your bank</text>' +
+      '<rect x="186" y="200" width="188" height="34" rx="7" fill="#fff" stroke="#dbe4f0"/>' +
+      '<circle cx="204" cy="217" r="9" fill="#e6ecf5"/>' +
+      '<text x="222" y="221">Another bank</text>' +
+      '<rect x="186" y="240" width="188" height="34" rx="7" fill="#fff" stroke="#dbe4f0"/>' +
+      '<circle cx="204" cy="257" r="9" fill="#e6ecf5"/>' +
+      '<text x="222" y="261">Another bank</text></g>' +
+      '<rect class="ring" x="180" y="154" width="200" height="46" rx="11"/>' +
+      '<circle class="num" cx="184" cy="158" r="11"/>' +
+      '<text class="numt" x="184" y="162" text-anchor="middle">2</text></g>' +
+      '   ' +
+      '<g class="f f3">' +
+      '<rect x="170" y="44" width="220" height="250" rx="14" fill="#fff" stroke="#dbe4f0"/>' +
+      '<g transform="translate(262 56) scale(.62)">' +
+      '<svg class="mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">' +
+      '<g fill="#111">' +
+      '<rect x="2" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="2" width="6" height="6" rx="1.6" transform="rotate(45 13 5)"/>' +
+      '<rect x="18" y="2" width="6" height="6" rx="1.6"/>' +
+      '<rect x="2" y="10" width="6" height="6" rx="1.6" transform="rotate(45 5 13)"/>' +
+      '<rect x="10" y="10" width="6" height="6" rx="1.6"/>' +
+      '<rect x="18" y="10" width="6" height="6" rx="1.6" transform="rotate(45 21 13)"/>' +
+      '<rect x="2" y="18" width="6" height="6" rx="1.6"/>' +
+      '<rect x="10" y="18" width="6" height="6" rx="1.6" transform="rotate(45 13 21)"/>' +
+      '<rect x="18" y="18" width="6" height="6" rx="1.6"/></g></svg></g>' +
+      '<text x="284" y="69" font-family="-apple-system,Segoe UI,sans-serif" font-size="9.5" font-weight="700" fill="#111">PLAID</text>' +
+      '<path d="M170 82h220" stroke="#eef1f6"/>' +
+      '<text x="186" y="110" font-family="-apple-system,Segoe UI,sans-serif" font-size="14" font-weight="650" fill="#17213b">Select accounts</text>' +
+      '     ' +
+      '<g font-family="-apple-system,Segoe UI,sans-serif" font-size="11" fill="#17213b">' +
+      '<rect x="186" y="124" width="188" height="34" rx="7" fill="#fff" stroke="#dbe4f0"/>' +
+      '<rect x="198" y="134" width="14" height="14" rx="3" fill="#111"/>' +
+      '<text x="222" y="145">Checking ••1234</text>' +
+      '<rect x="186" y="164" width="188" height="34" rx="7" fill="#fff" stroke="#dbe4f0"/>' +
+      '<rect x="198" y="174" width="14" height="14" rx="3" fill="#111"/>' +
+      '<text x="222" y="185">Savings ••5678</text></g>' +
+      '     ' +
+      '<rect x="186" y="240" width="188" height="34" rx="17" fill="#111"/>' +
+      '<text x="280" y="261" text-anchor="middle" font-family="-apple-system,Segoe UI,sans-serif" font-size="11.5" font-weight="650" fill="#fff">Continue</text>' +
+      '<rect class="ring" x="180" y="234" width="200" height="46" rx="20"/>' +
+      '<circle class="num" cx="184" cy="238" r="11"/>' +
+      '<text class="numt" x="184" y="242" text-anchor="middle">3</text></g></svg>' +
+      '<figcaption>Example · Choose your bank, sign in and select the accounts you want to share.</figcaption></figure>',
+  });
 
   function folderCards(state, prompt = false) {
     const disabled = !!state.folderRequest;
@@ -1136,7 +1525,8 @@
     const steps = guides[group].map((line, index) =>
       `<li class="${index < at ? 'done' : index === at ? 'now' : 'next'}"${index === at ? ' aria-current="step"' : ''}>` +
       `<b aria-hidden="true">${index < at ? checkMark : index + 1}</b><span>${escape(line)}</span></li>`).join('');
-    const peek = global.SetupPopupLoops?.markup(key, pictures) ?? '';
+    const first = key === 'claude-open' ? 'claude-authorize' : key === 'cloudflare-open' ? 'cloudflare-consent' : '';
+    const peek = global.SetupPopupLoops?.markup(key, first ? [first, ...(pictures ?? [])] : pictures) ?? '';
     return `<section class="guide-card${peek ? ' has-peek' : ''}" aria-label="What to do in your browser"><div class="guide-main">` +
       `<h2 class="guide-title">${waiting ? 'Finish in your browser' : 'How this works'}</h2><ol class="guide-steps">${steps}</ol>` +
       (guideNotes[group] ? `<p class="guide-note">${lockIcon}<span>${escape(guideNotes[group])}</span></p>` : '') +
@@ -1525,10 +1915,13 @@
       button('Copy', 'finish-copy-onboarding', 'quiet') + '</div></section>' : '';
     return (state.finishedConnection?.returning ? text('Passkey setup is pausing safely.', 'detail') : '') +
       '<div class="finish-actions">' + button('Start using your Brain in Claude', 'finish-start', 'primary', 'button', busy) + '</div>' +
+      (proof.hostname ? '<p class="brain-address">Your Brain’s address <span class="address">https://' + escape(proof.hostname) + '</span></p>' : '') +
       start + onboarding + '<div class="finish-grid">' +
       '<section class="finish-panel" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">Set up and tested</h2>' +
       '<ul class="finish-checklist">' + rows + '</ul>' +
       button('Connect QuickBooks', 'finish-quickbooks', 'quiet', 'button', busy) +
+      '<details class="disclosure chatgpt-note"><summary>Use your Brain in ChatGPT</summary>' +
+      text('Setup can’t connect ChatGPT yet. Use Claude on this PC or connect Claude on your phone and the web.', 'detail') + '</details>' +
       (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') : '') +
       (proof.checks === 'timeout' ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '') +
       (model ? text(`Answers: ${modelLabels[model]}` + (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '') +
@@ -1588,6 +1981,33 @@
     'save-failed':'Setup could not confirm both saved keys. Bank setup is enabled. Paste both keys again to retry; do not connect a bank yet.',
     interrupted:'Setup stopped before it could confirm the result. Bank settings or keys may have changed. Ask your installer to check before continuing.'
   };
+  // These optional reading guides share the existing form. Only Plaid can determine eligibility.
+  function plaidGuides() {
+    const guide = (id, label, title, intro, lines, picture) =>
+      '<details class="plaid-guide" name="plaid" id="plaid-' + id + '"><summary>' + label + '</summary>' +
+      '<div class="split"><div><h2>' + title + '</h2><p>' + intro + '</p>' + list(lines) + '</div>' + picture + '</div></details>';
+    return '<section class="plaid-guides" aria-label="Getting started with Plaid">' +
+      guide('account', 'Getting started', 'Do you have a Plaid account?', 'Plaid lets your Brain read the accounts you choose. It cannot move money.', [
+        'Already have an account? Find your two keys in the Plaid Dashboard.',
+        'New to Plaid? Check the other guides before copying your keys.'
+      ], '<div class="bank-path" aria-hidden="true">' + bankLogos + '</div>') +
+      guide('signup', 'Make an account', 'Make your Plaid account', 'Use your own account so the bank connection belongs to you.', [
+        'Choose Sign up on the Plaid Dashboard.',
+        'Use Personal use only if it describes your project.',
+        'Check your email for the confirmation link.'
+      ], illustrations.signup) +
+      guide('trial', 'Enable real banks', 'Turn on real banks', 'Check whether the Trial plan is available in your Plaid Dashboard.', [
+        'Review the terms and apply if the plan fits.',
+        'If approval takes time, go back to Setup. You can return to this step later.'
+      ], illustrations.trial) +
+      guide('use', 'Choose a reason', 'Tell Plaid what this is for', 'Plaid explains the connection to your bank.', [
+        'Choose the reason that matches how you will use the account.',
+        'Review your answers before you publish. Then return here for your keys.'
+      ], illustrations.usecase) + '</section>';
+  }
+
+  const bankLogos = '<svg width="32" height="32" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 8h14L10 3.5Z M4.5 8.5v6m3.7-6v6m3.6-6v6m3.7-6v6M3 16.5h14" stroke="#17213b" stroke-width="1.3" stroke-linejoin="round"/></svg><span>···</span><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect x="2" y="2" width="32" height="32" rx="10" fill="#2256d8"/><rect x="10" y="19" width="4" height="8" rx="2" fill="#fff" opacity=".6"/><rect x="16" y="15" width="4" height="12" rx="2" fill="#fff" opacity=".8"/><rect x="22" y="10" width="4" height="17" rx="2" fill="#fff"/></svg>';
+
   function bankPage(state) {
     const bank=state.bank, later=button(bank.stage === 'saved' ? 'Back to Setup' : 'Do this later','bank-keys-later','quiet');
     let body='';
@@ -1612,7 +2032,17 @@
       '<p id="bank-error" class="error" role="alert"'+(bank.error?'':' hidden')+'>'+escape(bankErrors[bank.error] || '')+'</p>'+
       '<div class="actions">'+button('Save my bank keys','bank-keys-save','primary','submit')+later+'</div></form>';
     const dailyResult=bank.stage === 'saved' || bank.error ? '<div role="status">'+dailySummary(state,false)+'</div>' : '';
-    return screenFrame('<h1 id="screen-title" tabindex="-1">Connect your bank</h1>'+body+dailyResult,'');
+    const entry = !['loading','stopped','saving','saved'].includes(bank.stage);
+    const heading = entry ? 'Copy your two Plaid keys.' : bank.stage === 'saving' ? 'Checking your keys with Plaid' :
+      bank.stage === 'saved' ? 'Now connect your bank.' : 'Connect your bank';
+    const visual = entry ? illustrations.keys : bank.stage === 'saved' ? illustrations.link : '';
+    const intro = entry ? '<p class="sr-only">Connect your bank with Plaid</p>' : '';
+    const status = bank.stage === 'saving' ? workArt + '<ol class="key-checks">' +
+      ['configuring','deploying','saving'].map((stage,i) => '<li' + (stage === bank.progress ? ' aria-current="step"' : '') + '>' +
+        ['Prepare your bank settings','Update your Brain for banks','Check and save your Plaid keys'][i] + '</li>').join('') +
+      '</ol>' + text('Keep Setup open. This can take a minute.', 'detail') : '';
+    return '<div class="bank-page">' + (entry ? plaidGuides() : '') + screenFrame(intro+'<h1 id="screen-title" tabindex="-1">'+heading+'</h1>'+
+      status+body+dailyResult, visual) + '</div>';
   }
 
   // Founder 12-02 item 19 (18s): one guided card for Claude on the phone and the web. The Brain is
@@ -1717,9 +2147,10 @@
       '<ol class="guide-steps">' + steps.map((line, index) =>
         `<li><b aria-hidden="true">${index + 1}</b>${line}</li>`).join('') + '</ol>' +
       `<p class="guide-note">${lockIcon}<span>${escape(remoteLine)}</span></p>` +
-      `<p class="detail remote-plan">${escape(remotePlanLine)}</p><p class="detail">Claude’s menus change. Look for Settings, Plugins, Connectors and Add custom connector. If you already have a connector named Financial Brain, use Financial Brain 2.</p><figure class="connector-picture" aria-label="Picture guide"><div>Settings → Plugins → Connectors</div><figcaption>Look for Add custom connector.</figcaption></figure>` +
-      '<p class="detail">When Financial Brain appears in Plugins, choose I’ve connected it. Setup records your confirmation; it cannot check this connection yet.</p>' +
+      '<p class="detail">When Financial Brain appears in Plugins, choose I’ve connected it. Setup records your confirmation. It cannot check this connection yet.</p>' +
       '</div></section>';
+    const picture = illustrations.phone + text(remotePlanLine, 'detail remote-plan') +
+      details('If the menus look different', text('Look for Settings, Plugins, Connectors and Add custom connector. If you already have a connector named Financial Brain, use Financial Brain 2.', 'detail'));
     const actions = button('I’ve connected it', 'finish-remote-done', 'primary', 'button', !!remote.copying);
     const status = remoteStatus(state);
     const error = state.error ? errorCopy[state.error] : '';
@@ -1728,8 +2159,8 @@
       `<h1 id="screen-title" tabindex="-1">${escape(remoteTitle)}</h1>` +
       '<p id="screen-instruction" class="essential">Add your Brain to Claude once. Then ask it wherever you use Claude.</p>' +
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
-      card + `<div class="actions remote-actions">${actions}${button('Not now', 'finish-remote-later', 'quiet', 'button')}</div>` +
-      `<p id="submission-status" class="detail" role="status">${escape(status)}</p>`, '') + '</div>';
+      card + `<div class="actions remote-actions">${actions}${button('Back', 'finish-remote-later', 'quiet', 'button')}</div>` +
+      `<p id="submission-status" class="detail" role="status">${escape(status)}</p>`, picture) + '</div>';
   }
 
   function dailySummary(state,repair=true) {
@@ -1961,7 +2392,8 @@
       const copy = action === 'approve' && key === 'doctor.action' ? doctorCopy(state, state.pending.context).action : title;
       const style = action === primary ? 'primary' : ['pause', 'decline', 'switch', 'free', 'later'].includes(action) ? 'quiet' : 'secondary';
       return button(copy, action, style, 'submit',
-        (action === 'matched' && !canAct(state, 'matched', true)) || (action === 'select' && !!state.folderRequest));
+        (action === 'matched' && !canAct(state, 'matched', true)) || (action === 'select' && !!state.folderRequest),
+        action === 'open' && guideGroup(key) === 'passkey' ? 'passkey' : '');
     }).join('') + (finishedPasskeyPrompt(state) ?
       button('Not now - back to the finish screen', 'finish-passkey-later', 'quiet', 'submit') : '') +
       (!primary ? button('Get help', 'help-panel', 'primary') : '');
@@ -2026,7 +2458,8 @@
       const action = network || welcome ? '<div class="recovery-wait" role="status"><span class="recovery-spinner" aria-hidden="true"></span>' +
         (network ? 'Waiting for your connection…' : 'Checking saved steps…') + '</div>' :
         '<div class="actions">' + button('Send help note to the team', 'help-panel', 'primary', 'button', !state.boot) + '</div>';
-      return '<div class="recovery-page">' + screenFrame('<div class="screen-top"><p id="actor" class="actor">' + eyebrow + '</p></div>' +
+      const symbol = network ? calmMark(illustrations.offline) : welcome ? '' : calmMark(illustrations.recheck);
+      return '<div class="recovery-page">' + screenFrame(symbol + '<div class="screen-top"><p id="actor" class="actor">' + eyebrow + '</p></div>' +
         '<h1 id="screen-title" tabindex="-1">' + escape(headline) + '</h1><p id="screen-instruction" class="essential">' + instruction + '</p>' +
         '<div class="recovery-saved"><span aria-hidden="true">ⓘ</span><p>' + saved + '</p></div>' + action +
         '<p id="form-error" class="error" role="alert" tabindex="-1" hidden></p><p id="submission-status" class="detail" role="status"></p>', '') + '</div>';
@@ -2062,6 +2495,7 @@
     if (key === 'provider-paused' && state.reason) body += text(knownReason(state, state.reason)?.text, 'form-support');
     if (key === 'cloudflare-open' && state.cloudflareIssue) body += text(cloudflareRetryCopy[state.cloudflareIssue] ?? cloudflareRetryCopy.failed, 'form-support');
     if (key === 'model-open') body += modelBilling();
+    if (key === 'smoke.approve' || activeWork?.taskGroup === 'creation') body = workArt + body;
     if (state.operation && !['claude', 'finish'].includes(state.operation.view)) body += state.operation.mode === 'browser' ? providerWait(state) :
       text('Follow the instructions on the page shown in Setup.');
     if (state.claudeSignedIn && ['claude-signed-in', 'claude-checking', 'claude-check-passed', 'claude-check-failed'].includes(key))
@@ -2078,7 +2512,7 @@
       operations.push(state.operation);
     if (operations.length === 1 && key !== 'finish') {
       const operation = `<form data-form="provider"><input type="hidden" name="operation" value="${escape(operations[0].operation)}">` +
-        button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested || !!state.reconnect) + '</form>';
+        button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested || !!state.reconnect, guideGroup(key)) + '</form>';
       body += operation;
     }
     if (state.operation?.view === 'claude')
@@ -2099,7 +2533,7 @@
       global.SetupPopupLoops?.markup(key, screen.previewPictures);
     const extraGuide = key === 'model-open' || key === 'model-wait' ? handoffGuide(key) : '';
     if (pictures || (extraGuide && !modelVerified)) body += `<div class="inline-peek handoff-visual">${pictures}${modelVerified ? '' : extraGuide}</div>`;
-    const visual = '';
+    const visual = sideGuide(state, key, activeWork);
     const error = state.error ? errorCopy[state.error] : '';
     const instruction = instructionFor(state, screen);
     // The Windows picture appears right before the real prompt, and only once the publisher is checked.
@@ -2115,6 +2549,32 @@
       `<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`, visual);
     return activeWork ? `<div class="work-page">${content}</div>` :
       key === 'finish' ? `<div class="finish-page${celebrate ? ' celebrate' : ''}">${content}</div>` : content;
+  }
+
+  const workArt = '<div class="work-art" aria-hidden="true"><span><i></i><i></i><i></i></span></div>';
+  const calmMark = icon => '<div class="calm-mark" aria-hidden="true">' + icon + '</div>';
+  function sideGuide(state, key, work) {
+    if (work?.taskGroup === 'preparation')
+      return '<div class="device-card">' + workArt +
+        '<div class="pc-guide"><strong>What you may see</strong>' +
+        '<figure class="permission-example"><figcaption>Windows · Example</figcaption>' +
+        badge('passkey') + '<strong>Do you want to allow this app to make changes to your device?</strong>' +
+        '<span>Check the app name and publisher</span></figure>' +
+        text('If a tool needs permission, Setup will show you what to check before Windows asks.', 'detail') +
+        text('Keep this PC plugged in and online.', 'detail') + '</div></div>';
+    if (key === 'choices' && state.collection.step === 3)
+      return '<section class="scost"><h2>What reading costs</h2><dl>' +
+        '<div><dt>Photo or image</dt><dd>About ⅓¢ each</dd></div>' +
+        '<div><dt>Scanned PDF</dt><dd>About ⅓¢ a page</dd></div>' +
+        '<div><dt>PDF with text</dt><dd>No scan charge</dd></div></dl>' +
+        text('For example, 1,000 scanned pages cost about $2 to $4.', 'detail') +
+        details('How we got this estimate', text('Allow about $0.0015 to $0.0039 per page. Cloudflare usage depends on how much text each page contains. A photo counts as one page.')) + '</section>';
+    if (key === 'creation.approve' && state.approvedChoices &&
+        (state.approvedChoices.folderSelection?.mode === 'skip' || (state.selectedFolder &&
+         state.selectedFolder.selectionId === state.approvedChoices.folderSelection?.selectionId)))
+      return '<section class="review-choice"><h2>What you chose</h2>' + review(state, {choices:state.approvedChoices}) + '</section>';
+    if (key === 'retry.record' || key === 'retry.proof') return illustrations.pause;
+    return '';
   }
 
   function screenFrame(content, visual, label = 'What you’ll see') {
@@ -2221,27 +2681,32 @@
     if (!current?.open) return '';
     const problem = helpProblem(state);
     const locked = ['sending', 'delivered', 'accepted', 'pending'].includes(current.state);
-    const status = current.copied === true ? 'Note copied.' : current.copied === false ?
-      'Press Ctrl+C to copy the note.' : helpStates[current.state];
-    return `<h1 id="help-title" tabindex="-1">${current.certificate ? 'Request certificate' : problem ? 'Setup needs attention' : 'How can we help?'}</h1>` +
-      text(current.certificate ? 'Request the current insurance certificate from the Financial Brain team.' : problem ?
+    const status = current.copied === true ? 'Technical details copied.' : current.copied === false ?
+      'Could not copy the details. Try again or email the reference.' : helpStates[current.state];
+    const sent = current.state === 'delivered';
+    const team = '<div class="team-contact"><span aria-hidden="true">J</span><span aria-hidden="true">J</span>' +
+      '<p><strong>James and Jay</strong><br>The Financial Brain team</p></div>';
+    return (sent ? '<div class="done-mark" aria-hidden="true">' + checkMark + '</div>' : calmMark(illustrations.support)) +
+      `<h1 id="help-title" tabindex="-1">${sent ? 'Sent!' : current.certificate ? 'Request certificate' : problem ? 'Setup needs attention' : 'How can we help?'}</h1>` +
+      (sent ? text('We’ll email you within one business day.') : text(current.certificate ? 'Request the current insurance certificate from the Financial Brain team.' : problem ?
         'The note includes the Setup and Windows versions and where Setup paused.' :
-        'Send a note to the Financial Brain team. It includes the Setup and Windows versions and the step you are on.') +
+        'Send a note to the Financial Brain team. It includes the Setup and Windows versions and the step you are on.') + team) +
       `<form data-form="help" novalidate><p id="help-error" role="alert" tabindex="-1"${current.error ? '' : ' hidden'}>` +
       `${current.error ? 'Enter an email address where we can reply.' : ''}</p>` +
       input('replyTo', 'Where should we reply?', current.replyTo,
-        `type="email" required maxlength="254" placeholder="name@example.com" aria-describedby="reply-hint"${locked ? ' readonly' : ''}`) +
+        `type="email" required maxlength="254" placeholder="Your email address" aria-describedby="reply-hint"${locked ? ' readonly' : ''}`) +
       `<p id="reply-hint" class="detail">We’ll reply within one business day.</p>` +
+      (!sent && !current.certificate ? details('See what we’ll send',list(['The step you’re on', 'Your Setup and Windows versions', 'Your reply address'])) : '') +
       `<div class="actions">${button(helpButton(state), 'send-help', 'primary', 'submit', locked)}` +
-      `${button('Cancel', 'help-close', 'quiet', 'button', current.state === 'sending')}</div></form>` +
+      `${button(sent ? 'Back to Setup' : 'Cancel', 'help-close', sent ? 'primary' : 'quiet', 'button', current.state === 'sending')}</div></form>` +
       `<p id="help-status" role="status" tabindex="-1"${status ? '' : ' hidden'}>${escape(status)}</p>` +
       (current.note ? `<div class="help-note-header">` +
         `<label class="field" for="help-note">Email this note to help@financialbrain.ai</label>` +
-        `${button('Copy', 'copy-help', 'secondary')}</div><textarea id="help-note" rows="4" readonly>${escape(current.note)}</textarea>` : '') +
+        `${button('Copy technical details for support', 'copy-help', 'secondary')}</div><textarea id="help-note" rows="4" readonly>${escape(current.note)}</textarea>` : '') +
       // Support tools (founder 12-02 items 9 and 11): only here, never in the header or footer.
-      '<section class="help-team" aria-labelledby="help-team-title"><h2 id="help-team-title">For the Financial Brain team</h2>' +
+      '<details class="help-team"><summary id="help-team-title">For the Financial Brain team</summary>' +
       '<p class="detail">Use these only if the team asks you to.</p><div class="actions">' +
-      '<button id="open-folder" class="secondary" type="button" data-action="setup-open-folder">Open Setup folder</button></div></section>';
+      '<button id="open-folder" class="secondary" type="button" data-action="setup-open-folder">Open Setup folder</button></div></details>';
   }
 
   function elapsed(milliseconds) {

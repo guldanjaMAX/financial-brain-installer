@@ -122,6 +122,12 @@
   const bound = new WeakSet();
   function figure(key, index) {
     const { file, poster, alt, caption } = previews[key];
+    if (key === 'cloudflare-consent') {
+      return '<figure data-preview-page' + (index ? ' hidden' : '') + '>' +
+        '<img src="media/cloudflare-consent-poster.png" alt="Example of Cloudflare asking you to review Wrangler permissions" decoding="async">' +
+        '<p>Review your account and the permissions listed on the page. If you agree, click <strong>Authorize</strong>.</p>' +
+        '<figcaption>' + escape(caption) + '</figcaption></figure>';
+    }
     const moving = file.endsWith('.webp');
     const image = '<img alt="' + escape(alt) + '" src="' + escape(poster) + '" decoding="async">';
     const content = moving ? '<button type="button" class="preview-picture" data-preview-toggle' +

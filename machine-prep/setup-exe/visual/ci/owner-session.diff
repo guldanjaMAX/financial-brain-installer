@@ -231,3 +231,50 @@ index 40389e49417663334eb00d61e9f2830763f96147..de31ff98ff8eb4ae8de166a5e51a5817
  export async function verifiedInstallerSession(session) {
    if(!created.has(session))stop('INSTALLER_SESSION_UNVERIFIED');
    // Only sessions created here can acquire the local brand after host negotiation.
+diff --git a/connectors/google-auth.mjs b/connectors/google-auth.mjs
+index 910ef51074cb0273ded1e8563850dd351e282eab..cf1c0e3c32a7d618fc91ec944253d4a8b11d0600 100644
+--- a/connectors/google-auth.mjs
++++ b/connectors/google-auth.mjs
+@@ -174,6 +174,31 @@ const PAGE = (title, body, code = "") =>
+   `<body><main><h1>${escapePageText(title)}</h1><p>${escapePageText(body)}</p>` +
+   `${code ? `<p class="code">Code: ${escapePageText(code)}</p>` : ""}</main></body></html>`;
+
++// This tab acknowledges the redirect only. Setup reports the result of the
++// subsequent exchange and protected store write. Keep the page self-contained.
++const SETUP_SIGN_IN_RECEIVED = `<!doctype html><html lang="en"><head><meta charset="utf-8">
++<meta name="viewport" content="width=device-width,initial-scale=1">
++<title>Google sign-in received · Financial Brain Setup</title>
++<style>
++*{box-sizing:border-box}body{margin:0;background:#fff;color:#17213b;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
++main{max-width:40rem;margin:0 auto;padding:clamp(48px,14vh,128px) 16px;text-align:center}
++.brand{display:flex;align-items:center;justify-content:center;gap:12px;font-weight:700;font-size:18px}
++.receipt{display:block;margin:28px auto 18px;color:#15803d}
++h1{margin:0;font-size:clamp(28px,5vw,36px);line-height:1.2;letter-spacing:-1.2px}
++p{margin:12px auto;color:#536176;max-width:40ch;font-size:18px}
++</style></head><body><main>
++<div class="brand"><svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32">
++<rect width="32" height="32" rx="10" fill="#2256d8"/>
++<g fill="#fff"><rect x="8" y="17" width="4" height="8" rx="2" opacity=".6"/>
++<rect x="14" y="13" width="4" height="12" rx="2" opacity=".8"/>
++<rect x="20" y="8" width="4" height="17" rx="2"/></g></svg>Financial Brain</div>
++<svg class="receipt" aria-hidden="true" width="60" height="60" viewBox="0 0 60 60">
++<circle cx="30" cy="30" r="30" fill="currentColor"/>
++<path d="M19 30l8 8 15-16" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
++<h1>Google sign-in received</h1>
++<p>You can close this tab and return to Financial Brain Setup. Setup is checking the connection.</p>
++</main></body></html>`;
++
+ /**
+  * Run the consent flow. Returns { refresh_token, access_token, expires_at, scope }.
+  *
+@@ -248,8 +273,7 @@ async function authorizeInstaller({ clientId, clientSecret, scopes, port = DEFAU
+         return;
+       }
+       // The callback has a code. The exchange and protected store write still have to succeed.
+-      finish(200, PAGE("Google sign-in received", session
+-        ? "You can close this tab and return to Financial Brain Setup. Setup is checking the connection."
+-        : "Go back to Financial Brain Setup if you started there. Otherwise, return to Claude to check the connection. You can close this tab."));
++      finish(200, session ? SETUP_SIGN_IN_RECEIVED : PAGE("Google sign-in received",
++        "Go back to Financial Brain Setup if you started there. Otherwise, return to Claude to check the connection. You can close this tab."));
+       resolve(c);
+     });
