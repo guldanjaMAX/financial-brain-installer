@@ -38,6 +38,13 @@ export function decide(snapshot, state) {
   };
   if (title === 'Sign in to Cloudflare') return click('Sign in to Cloudflare', 'oauth');
   if (title === 'Choose one folder') return { kind: 'folder' };
+  if (title === 'Where are your business files?') {
+    if (!state.folderPicked) return click('Choose another folder…');
+    if (!snapshot.elements.some(e => !e.offscreen && e.name.includes(state.folderName)))
+      return { kind: 'wait', reason: 'SYNTHETIC_FOLDER_NOT_VISIBLE' };
+    return click('Use ' + state.folderName);
+  }
+  if (title === 'Let’s set up your Brain.' && find('Button', 'Set up my Brain')) return click('Set up my Brain');
   if (title === 'Choose your options') {
     for (const action of [fill('displayName', 'Brain name', state.brainName), fill('slug', 'Short name', state.slug),
       select('Use a folder'), select('No'), select('Claude by Anthropic (recommended)')]) {
@@ -50,6 +57,7 @@ export function decide(snapshot, state) {
   }
   const approvals = {
     'Let’s set up your Brain.': 'Start setup', 'Review your choices': 'Use these choices',
+    'Check and create': 'Create my Brain',
     'Check the Windows prompt': 'Open Windows prompt', 'Include this folder?': 'Include this folder',
     'Choose your business folder': state.folderPicked ? 'Use this folder' : 'Choose folder',
     'Choose how to sign in': 'Set up later', 'Check Claude': 'Continue',

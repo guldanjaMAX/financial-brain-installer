@@ -136,12 +136,26 @@
     return '<figure data-preview-page' + (index ? ' hidden' : '') + '>' + content +
       '<figcaption>' + escape(caption) + '</figcaption></figure>';
   }
+  function walkthrough(pictures) {
+    const selected = [...new Set(pictures ?? [])].filter(id => Object.hasOwn(previews, id));
+    if (!selected.length) return '';
+    return '<template data-step-help><details class="lesson"><summary>Watch how to do this step</summary>' +
+      '<div class="popup-loops">' + selected.map(id => figure(id,0)).join('') + '</div></details></template>';
+  }
   function markup(key, pictures) {
     // Flow owns screen selection; only this pinned local catalogue may supply paths.
     if (!Array.isArray(pictures)) return '';
     const selected = [...new Set(pictures)].filter(id => Object.hasOwn(previews, id));
     if (!selected.length) return '';
-    // Pictures play quietly: one at a time, changing on their own, with small dots only.
+    // Only the still illustration belongs beside the prompt. Keep all the
+    // keyboard-operable walkthroughs in the current step's Help template.
+    if (selected.some(id => previews[id].file?.endsWith('.webp'))) {
+      const {poster,alt,caption} = previews[selected[0]];
+      return '<section class="popup-loops"><h2 class="sr-only">What you’ll see</h2><figure>' +
+        '<img alt="' + escape(alt) + '" src="' + escape(poster) + '" decoding="async">' +
+        '<figcaption>' + escape(caption) + '</figcaption></figure></section>' +
+        walkthrough(selected);
+    }
     return '<section class="popup-loops" data-preview-gallery><h2 class="sr-only">What you’ll see</h2>' +
       selected.map(figure).join('') + (selected.length > 1 ?
         '<p class="preview-dots" aria-hidden="true">' + selected.map((_, index) => '<i' + (index ? '' : ' class="on"') + '></i>').join('') + '</p>' : '') +
@@ -232,6 +246,6 @@
     return '<figure class="prompt-next" data-preview-gallery><img alt="' + escape(alt) + '" src="' + escape(poster) +
       '" decoding="async"><figcaption>' + escape(line) + '</figcaption></figure>';
   }
-  const api = Object.freeze({ markup, bind, still });
+  const api = Object.freeze({ markup, bind, still, walkthrough });
   global.SetupPopupLoops = api;
 })(typeof window === 'object' ? window : globalThis);

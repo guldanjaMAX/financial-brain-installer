@@ -419,12 +419,14 @@
       view: pending.key === 'cloudflare.paid' && submitted.action === 'free' ? 'plan-stop' : 'paused' };
     switch (pending.key) {
       case 'setup.welcome':
-        if (submitted.action === 'approve') next = { ...next, view: 'choices', collection: {
+        if (submitted.action === 'approve') next = { ...next, view: 'choices', welcomeScope: pending.context.scopeDigest, collection: {
           revision: pending.revision, submitted: null, ...(state.retryDraft ? { draft: state.retryDraft } : {}) } };
         break;
       case 'choices.review':
-        if (submitted.action === 'edit') return { ...next, view: 'choices', approvedChoices: null, approvedReview: null, paid: null,
-          collection: { revision: pending.revision + 1, submitted: null, draft: pending.context.choices } };
+        if (submitted.action === 'edit') return { ...next, view:'choices', approvedChoices:null, approvedReview:null, paid:null,
+          editStep:null, collection:{ revision:pending.revision + 1, step:state.editStep ?? 4,
+            editing:state.editStep != null, originalFolder:pending.context.choices.folderSelection,
+            submitted:null, draft:pending.context.choices } };
         next = { ...next, approvedChoices: pending.context.choices, approvedReview: {
           binding: pending.binding, scopeDigest: pending.context.scopeDigest, costRevision: pending.context.costRevision
         } };
@@ -484,11 +486,13 @@
     return next;
   }
 
-  function requestFolder(state, request, revision, service) {
+  const folderShortcut = oneOf('Documents', 'Desktop', 'Downloads');
+  function requestFolder(state, request, revision, service, shortcut) {
     if (!id(request) || !seq(revision) || state.folderRequest || state.sent ||
         (service !== undefined && !state.folderServices.includes(service))) return state;
-    return { ...state, folderRequest: { request, revision }, error: null,
-      outbox: { type: 'folder-select', request, revision, ...(service === undefined ? {} : { service }) } };
+    return { ...state, folderRequest: { request, revision, service: service ?? "local", shortcut }, error: null,
+      outbox: shortcut ? { type: 'folder-browse', request, revision, shortcut } :
+        { type: 'folder-select', request, revision, ...(service === undefined ? {} : { service }) } };
   }
 
   function promptFolder(state) {
@@ -615,8 +619,13 @@
           selectionId: nullable(id), label: nullable(label), outcome: oneOf('selected', 'cancelled', 'rejected') }) ||
           (message.outcome === 'selected' ? !message.selectionId || !message.label : !!message.selectionId || !!message.label)) return pause(state);
         if (message.request !== state.folderRequest?.request || message.revision !== state.folderRequest.revision) return state;
-        return { ...state, folderRequest: null, error: message.outcome === 'rejected' ? 'folder' : null,
-          selectedFolder: message.outcome === 'selected' ? { ...message } : state.selectedFolder };
+        const selected = message.outcome === 'selected';
+        const next = { ...state, folderRequest:null, error:message.outcome === 'rejected' ? 'folder' : null,
+          selectedFolder:selected ? { ...message, service:state.folderRequest.service } : state.selectedFolder };
+        if (!selected || state.pending || !state.collection || needsFullForm(state)) return next;
+        const draft = {...draftFor(state),folderSelection:{mode:'selected',selectionId:message.selectionId}};
+        next.collection = {...state.collection,draft,shortcut:null};
+        return state.folderRequest.shortcut || state.collection.editing ? collect(next,collectDraft(next,draft)) : next;
       }
       case 'view': {
         if (!fields(message, { type: oneOf('view'), run: id, key: views, workTick: tick })) return pause(state);
@@ -857,9 +866,10 @@
         const activePrompt = state.pending?.key === 'folder.select' && message.request === state.pending.request &&
           message.revision === state.pending.revision;
         const shape = exact(message, 'type', 'request', 'revision') ||
+          (localChoice && exact(message, 'type', 'request', 'revision', 'shortcut') && folderShortcut(message.shortcut)) ||
           (exact(message, 'type', 'request', 'revision', 'service') && folderService(message.service));
         return (localChoice || activePrompt) && shape ?
-          requestFolder(state, message.request, message.revision, message.service) : state;
+          requestFolder(state, message.request, message.revision, message.service, message.shortcut) : state;
       }
       case 'host-lost': return pause(state, 'lost');
       case 'browser-launch': case 'provider-feedback': case 'operations': case 'claude-attempt': case 'disclosures': case 'folder-services': case 'folder-result': case 'view': case 'sources': case 'answer-preview': case 'finish-ready': case 'installation-finish': case 'creation-restored':
@@ -1074,6 +1084,89 @@
   const cloudflare='<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#f38020" d="M6.2 18.5h10.9a3.6 3.6 0 0 0 .7-7.13A5.7 5.7 0 0 0 6.9 9.7a4.45 4.45 0 0 0-.7 8.8Z"/><path fill="#faae40" d="M18.3 18.5h2.3a2.5 2.5 0 0 0 .1-5 3 3 0 0 0-1.5.4 5 5 0 0 1 .2 2.1 2.8 2.8 0 0 1-1.100 2.500Z"/></svg>';
   const apple='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#111" d="M16.4 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9s-1.8-.8-3-.8c-1.5 0-3 .9-3.8 2.3-1.6 2.8-.4 7 1.2 9.3.8 1.1 1.7 2.4 2.9 2.3 1.2 0 1.6-.7 3-.7s1.8.7 3 .7c1.3 0 2.1-1.1 2.8-2.3.9-1.3 1.3-2.6 1.3-2.6s-2.5-1-2.5-3.8zM14.2 5.8c.6-.8 1.1-1.8 1-2.8-.9 0-2 .6-2.7 1.4-.6.7-1.1 1.7-1 2.7 1 .1 2-.5 2.7-1.3z"/></svg>';
   const qb='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#2CA01C"/><text x="12" y="16.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-weight="700" font-size="11" fill="#fff">qb</text></svg>';
+
+  const trustLabels = {apple:'Apple', microsoft:'Microsoft', google:'Google', quickbooks:'QuickBooks',
+    casa:'CASA (TAC Security)', zap:'Web scan (OWASP ZAP)', ssl:'SSL Labs test', hsts:'HTTPS only (HSTS)'};
+  const trustKeys = Object.keys(trustLabels);
+  function trustDocument(raw) {
+    if (typeof raw !== 'string' || raw.length > 16384 ||
+        (typeof TextEncoder !== 'undefined' && new TextEncoder().encode(raw).length > 16384)) return null;
+    let report;
+    try { report = JSON.parse(raw); } catch { return null; }
+    if (!exact(report,'version','rows') || report.version !== 1 || !Array.isArray(report.rows) ||
+        ![trustKeys.length,trustKeys.length-1].includes(report.rows.length)) return null;
+    // An otherwise valid report with one omission must not inherit a green check.
+    const missing = report.rows.length === trustKeys.length ? null :
+      trustKeys.find(key => !report.rows.some(item => item?.id === key));
+    const rows = {};
+    let index = 0;
+    const plain = (s, max) => typeof s === 'string' && s.length <= max && !!s.trim() &&
+      !/[\x00-\x1f<>\u202a-\u202e\u2066-\u2069]|\bcertified\b|soc\s*2/i.test(s);
+    for (const key of trustKeys) {
+      if (key === missing) {
+        rows[key] = {label:trustLabels[key],status:'Missing',color:'neutral',date:'',
+          evidence:'The site did not report this check.'};
+        continue;
+      }
+      const item = report.rows[index++];
+      if (!exact(item, 'id','label','status','color','date','evidence', ...(key === 'ssl' ? ['grade'] : [])) ||
+          item.id !== key || !plain(item.label, 32) || !plain(item.status, 32) || !plain(item.evidence, 320) ||
+          !['green','neutral','red'].includes(item.color) || !matches(/^\d{4}-\d\d-\d\d$/,item.date) ||
+          !Number.isFinite(Date.parse(item.date)) || new Date(item.date).toISOString().slice(0,10) !== item.date) return null;
+      if (key === 'ssl') {
+        if (!plain(item.grade, 3) || item.status !== 'Grade ' + item.grade) return null;
+        if (item.color === 'green' && (!['A','A+'].includes(item.grade) || item.label !== item.grade)) return null;
+        if (item.label !== item.grade && item.label !== trustLabels.ssl) return null;
+      }
+      rows[key] = item;
+    }
+    return rows;
+  }
+
+  // Help retains the dated report. Welcome labels never grant readiness,
+  // publisher verification or permission to request a certificate.
+  function trustPanel(state = {}, summary = false) {
+    const rows = state.trustRows;
+    const icons = { apple, microsoft, google, quickbooks:qb,
+      casa: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#2256d8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+      zap: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#2256d8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>',
+      ssl: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#2256d8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>',
+      hsts: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#2256d8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/></svg>'
+    };
+    function row(key) {
+      let {label:name, status, color, evidence, date} = rows[key];
+      if (key === 'ssl') name = trustLabels.ssl;
+      if (key === 'microsoft' && state.setupSignature !== 'valid') {
+        name = 'Microsoft';
+        status = state.setupSignature === 'unsigned' ? 'Unsigned build' :
+          state.setupSignature === 'unverified' ? 'Signature unverified' : 'Checking signature';
+        color = 'neutral';
+        evidence = 'Setup has not confirmed a valid Financial Brain LLC signature on this copy.';
+        date = '';
+      }
+      if (summary) {
+        const mark = trustKeys.indexOf(key) < 4 ? 'Certified' : 'Done';
+        return '<li><span class="tp-ic">' + icons[key] + '</span><span class="tp-tx">' +
+          escape(trustLabels[key]) + '</span><span class="tp-status tp-' + color + '">' +
+          (color === 'green' ? '✓ ' + mark : escape(status)) + '</span></li>';
+      }
+      const icon = color === 'green' ? (/underway$/i.test(status) ? '&#9679;' : '&#10003;') : '';
+      const stamp = date && (key === 'ssl' || key === 'zap') ? ' · ' + date : '';
+      return '<li><details><summary><span class="tp-ic">' + icons[key] + '</span>' +
+        '<span class="tp-tx">' + escape(name) + '</span><span class="tp-status tp-' + color + '">' +
+        '<span aria-hidden="true">' + icon + '</span> ' + escape(status + stamp) + '</span></summary>' +
+        '<p>' + escape((date ? date + ' · ' : '') + evidence) + '</p></details></li>';
+    }
+    const heading = rows && state.setupSignature === 'valid' && trustKeys.every(key => rows[key].color === 'green')
+      ? (summary ? 'CERTIFIED' : 'Verified and tested') : 'Verification status';
+    const insurance = summary ? '<li><span class="tp-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2256d8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0118 0z"/><path d="M12 12v6a2 2 0 004 0"/></svg></span>' +
+      '<span class="tp-tx">$1M cyber insurance</span><span class="tp-status tp-green">✓ Done</span></li>' : '';
+    return '<aside class="tpanel" aria-label="' + heading + '">' +
+      (rows ? '<h3>' + heading + '</h3><ul class="tp-list">' + trustKeys.slice(0,4).map(row).join('') +
+        '</ul><h3>Security tests</h3><ul class="tp-list">' + trustKeys.slice(4).map(row).join('') + insurance + '</ul>' :
+        state.boot ? '<p>Checking verification details…</p>' : '<p>Verification details are available in Setup.</p>') + '</aside>';
+  }
+
   const brand = key => ({claude, cloudflare, google, plan: cloudflare, passkey: windows, model: claude})[key] || '';
   const badge = key => brand(key) ? '<span class="provider-logo" aria-hidden="true">' + brand(key) + '</span>' : '';
   const button = (text, action, modifier = 'secondary', type = 'button', disabled = false, logo = '') =>
@@ -1463,7 +1556,7 @@
       '<figcaption>Example · Choose your bank, sign in and select the accounts you want to share.</figcaption></figure>',
   });
 
-  function folderCards(state, prompt = false) {
+  function savedFolderCards(state, prompt = false) {
     const disabled = !!state.folderRequest;
     const local = button(prompt ? 'Choose a local folder' : 'Choose folder', prompt ? 'select' : 'pick-folder',
       prompt && !promptFolder(state) ? 'primary folder-card' : 'secondary folder-card', prompt ? 'submit' : 'button', disabled);
@@ -1479,6 +1572,29 @@
     const options = cards ? `<details class="sync-folder-options"><summary>Use a synced folder</summary>
       <div class="folder-cards">${cards}</div>${hint}</details>` : '';
     return `<div class="folder-picker-row"><div class="folder-cards">${local}</div>${options}</div>`;
+  }
+
+  function folderCards(state, prompt = false) {
+    if (prompt) return savedFolderCards(state, true);
+    const folder = '<path fill="#f5b942" d="M2 5h8l2 2h10v13H2z"/><path fill="#ffda75" d="M2 9h20v11H2z"/>';
+    const chosen = !prompt && draftFor(state).folderSelection.mode === 'selected' && state.selectedFolder;
+    const cards = ['local',...state.folderServices].map(service => {
+      const local = service==='local';
+
+      const [label, icon] = local ? ['This PC',folder] : folders[service];
+      const action = local ? (prompt?'select':'pick-folder') : 'pick-folder-'+service;
+      const active = prompt ? state.selectedFolder?.service === service : chosen && (chosen.service ?? 'local') === service;
+      const name = local && !prompt ? 'Choose another folder…' : label;
+      const hint = !prompt && active ? chosen.label : local ? 'Browse this PC' : 'Synced on this PC';
+      return '<button class="secondary folder-card'+(local && !prompt ? ' browse' : '')+'" type="'+(prompt && local?'submit':'button')+
+        '" data-action="'+action+'" aria-pressed="'+!!active+'"'+(state.folderRequest?' disabled':'')+
+        '><svg class="folder-logo" aria-hidden="true" viewBox="0 0 24 24">'+icon+'</svg><strong>'+name+'</strong><small>'+escape(hint)+'</small></button>';
+    });
+    const shortcuts = ['Documents','Desktop','Downloads'].map((name,index) =>
+      '<button type="button" class="secondary folder-card" data-action="location-'+name+'" aria-pressed="'+(!chosen && (state.collection?.shortcut ?? 'Documents') === name)+'"'+(state.folderRequest?' disabled':'')+'>'+
+      [illustrations.folder,illustrations.desktop,illustrations.downloads][index]+'<strong>'+name+'</strong><small>On this PC</small></button>');
+    return '<div class="folder-cards locations" role="group" aria-label="This PC">'+(prompt ? cards.join('') : shortcuts.join('')+cards.slice(1).join('')+cards[0])+'</div>'+
+      ((prompt || chosen) && state.selectedFolder?.service && state.selectedFolder.service!=='local' ? text('Keep these files available offline on this PC.','detail offline-note') : '');
   }
 
   const details = (heading, content) => content ? `<details class="disclosure"><summary>${escape(heading)}</summary>${content}</details>` : '';
@@ -1525,7 +1641,7 @@
     const steps = guides[group].map((line, index) =>
       `<li class="${index < at ? 'done' : index === at ? 'now' : 'next'}"${index === at ? ' aria-current="step"' : ''}>` +
       `<b aria-hidden="true">${index < at ? checkMark : index + 1}</b><span>${escape(line)}</span></li>`).join('');
-    const first = key === 'claude-open' ? 'claude-authorize' : key === 'cloudflare-open' ? 'cloudflare-consent' : '';
+    const first = key === 'claude-open' ? 'claude-authorize' : '';
     const peek = global.SetupPopupLoops?.markup(key, first ? [first, ...(pictures ?? [])] : pictures) ?? '';
     return `<section class="guide-card${peek ? ' has-peek' : ''}" aria-label="What to do in your browser"><div class="guide-main">` +
       `<h2 class="guide-title">${waiting ? 'Finish in your browser' : 'How this works'}</h2><ol class="guide-steps">${steps}</ol>` +
@@ -1605,6 +1721,27 @@
   }
 
   function reduce(state = initial(), message) {
+    if (message?.type === 'trust-status' || message?.type === 'setup-signature') {
+      if (!state.boot || message.run !== state.boot.run || state.fault) return state;
+      if (message.type === 'trust-status') {
+        const trustRows = exact(message,'type','run','document') && trustDocument(message.document);
+        return trustRows ? {...state, trustRows, outbox:null} : state;
+      }
+      return exact(message,'type','run','status') && ['valid','unsigned','unverified'].includes(message.status) ?
+        {...state, setupSignature:message.status, outbox:null} : state;
+    }
+    if (message?.type==='owner-page' && !state.sent && !state.fault && !state.operation)
+      return {...state,error:null,outbox:null,
+        ...Object.fromEntries(Object.entries(message.fields ?? {}).filter(([key]) =>
+          ['ownerPage','intent','collection'].includes(key)))};
+    if (message?.type==='start-owner' && state.pending?.key==='setup.welcome' && !state.sent)
+      return {...submit(state,submission(state.pending,'approve',true)),ownerPage:null,intent:message.intent,generatedSlug:message.slug};
+    // Change requests a normal edit. Wait for the broker to consume it and
+    // issue a fresh revision before accepting any replacement values.
+    if (message?.type==='review-edit' && state.pending?.key==='choices.review' && !state.sent && !state.fault &&
+        !state.collisionApproval && Number.isInteger(message.step) && decisions[message.step])
+      return {...submit(state,submission(state.pending,'edit',null)),editStep:message.step};
+    if (message?.type==='choice-error') return {...state,error:message.error,outbox:null};
     // Direct-link waits do not change approval/credential state or fabricate a result.
     if (message?.type === 'help-browser') {
       if (!fields(message,{type:oneOf('help-browser'),run:id,linkId:id,kind:oneOf('billing','pricing','spend','dashboard','model'),status:oneOf('opening','dispatched','failed')}) ||
@@ -1710,7 +1847,7 @@
     return `<form data-form="prompt" class="model-form" autocomplete="off" novalidate><fieldset${state.sent ? ' disabled' : ''}>
       <legend class="sr-only">${escape(screen.title)}</legend>${promptBody(state,screen)}
       <div class="key-steps"><div class="key-entry"><section class="key-step" aria-labelledby="key-step-one">
-      <h2 id="key-step-one">1. Get your key</h2><button class="primary key-open" data-action="model-open" type="button">Open Anthropic to get your key</button></section>
+      <h2 id="key-step-one">1. Get your key</h2><button class="quiet key-open" data-action="model-open" type="button">Open Anthropic to get your key</button></section>
       <section class="key-step" aria-labelledby="key-step-two"><h2 id="key-step-two">2. Paste your key</h2>
       <label class="field" for="anthropicKeyText">Paste your key here</label>
       <input id="anthropicKeyText" name="anthropicKeyText" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="2048" aria-describedby="key-storage-note">
@@ -1748,7 +1885,7 @@
       state.disclosures.find(entry => entry.digest === key)?.text;
   }
 
-  function review(state, context) {
+  function fullFormReview(state, context) {
     const choice = context.choices;
     const rows = [
       ['Brain name', choice.displayName], ['Web address name', choice.slug],
@@ -1763,6 +1900,37 @@
     ]));
   }
 
+  function review(state, context) {
+    if (!state.intent && context.scopeDigest) return fullFormReview(state, context);
+    const choice = context.choices;
+    const paid = choice.answerModel === 'paid-requested';
+    const editable = state.pending?.key === 'choices.review' && !state.collisionApproval;
+    const row = (step, label, value, note = '') =>
+      '<div><dt>' + label + '</dt><dd>' + escape(value) + '</dd>' +
+      (note ? '<dd class="review-note">' + escape(note) + '</dd>' : '') +
+      (editable ? '<dd class="change"><button type="button" class="quiet" aria-label="Change ' + label +
+        '" data-action="change-' + step + '">Change</button></dd>' : '') + '</div>';
+    const skipped = choice.folderSelection.mode === 'skip';
+    return '<dl class="review-facts">' +
+      row(0, 'Brain name', choice.displayName) +
+      row(1, 'Web name', choice.slug, choice.slug === state.generatedSlug ? 'Made for you. No personal details.' : '') +
+      row(4, 'Files', skipped ? 'Add files later' : state.selectedFolder.label + ' and its subfolders') +
+      row(2, 'Answers', modelLabels[choice.answerModel], paid ?
+        'About $18–$55 a month, billed to your Anthropic account. Anthropic receives your question and matching files and email. No training.' :
+        'Free. Everything stays in your Cloudflare account. Answers are less accurate.') +
+      row(3, 'Scanned pages', choice.ocr ? 'Yes, with per-page charges' : 'No, skip them',
+        choice.ocr ? 'Scanned pages cost extra per page.' : 'You can turn this on later.') + '</dl>' +
+      '<p class="review-cost"><strong>Cost:</strong> Cloudflare $5 a month plus usage. ' +
+      (paid ? 'Claude answers about $18–$55 a month. ' : '') +
+      (choice.ocr ? 'Scanned pages cost extra per page. ' : '') + 'You pay them, never us.</p>' +
+      details('What Setup will add', (context.scopeDigest ? text(getDisclosure(state,context.scopeDigest)) : '') +
+        (context.costRevision ? text(getDisclosure(state,context.costRevision)) : '') + list([
+      reviewLabels.guide, reviewLabels.connection, reviewLabels.note,
+      'Google access covers Drive, Gmail and Calendar if you approve it at Google. Setup asks which files and email to read.',
+      'Turn on daily refresh for your chosen sources, including new and changed files in your chosen folder and subfolders. You can turn it off later.'
+    ]));
+  }
+
   function modelOption(value, title, description, selected) {
     const id = `answer-model-${value}`;
     return `<label class="model-option"><input type="radio" name="answerModel" value="${value}"` +
@@ -1771,7 +1939,113 @@
       `<span id="${id}-description" class="detail">${escape(description)}</span></span></label>`;
   }
 
-  function collectForm(state) {
+  const decisions = [
+    ['Name your Brain', 'Pick a name you’ll recognize.', 'displayName', name, 'name'],
+    ['Choose a short web name', 'This will be part of your public web address.', 'slug', slug, 'slug'],
+    ['Who writes your answers?', 'You can change this later in Settings.', 'answerModel', answerModel, 'model'],
+    ['Should your Brain read images and PDFs?', 'Choose whether to read text in photos, receipts and scanned documents.', 'ocr', bool, 'ocr'],
+    ['Where are your business files?', 'Pick one folder. Your Brain also reads the folders inside it.']
+  ];
+  const draftFor = state => {
+    const draft = state.collection.draft;
+    return {displayName:draft?.displayName ?? 'My Brain', slug:draft?.slug ?? state.generatedSlug ?? 'my-brain',
+      answerModel:draft?.answerModel ?? 'paid-requested', ocr:draft?.ocr ?? false,
+      folderSelection:draft?.folderSelection ?? {mode:'skip'}};
+  };
+  function collectDraft(state, draft) {
+    const revision = state.collection.revision;
+    return {type:'collect', revision, choices:{schema:2, revision, ...draft}};
+  }
+
+  function folderAction(state, action, request) {
+    const c = state.collection;
+    if (state.view !== 'choices' || !c || c.submitted || state.pending || (c.step ?? 4) !== 4) return null;
+    const draft = draftFor(state);
+    if (action === 'skip-files') return collectDraft(state,{...draft,folderSelection:{mode:'skip'}});
+    if (action === 'use-folder') {
+      if (draft.folderSelection.mode === 'selected' && state.selectedFolder?.selectionId === draft.folderSelection.selectionId)
+        return collectDraft(state,draft);
+      // A tile is a starting location, never authority to read a path.
+      return {type:'pick-folder', request, revision:c.revision, shortcut:c.shortcut ?? 'Documents'};
+    }
+    if (action.startsWith('location-')) {
+      const shortcut = action.slice('location-'.length);
+      if (folderShortcut(shortcut)) return {type:'owner-page',fields:{collection:{...c,shortcut,
+        draft:{...draft,folderSelection:{mode:'skip'}}}}};
+    }
+    return null;
+  }
+  function decision(state, back, values) {
+    const c = state.collection;
+    if (!c || c.submitted || state.pending || state.view !== 'choices' || state.folderRequest) return null;
+    const draft = draftFor(state);
+    if (back) return collectDraft(state, draft);
+    const [, , field, valid, error] = decisions[c.step];
+    if (!field) return null;
+    const raw = values.get(field);
+    const value = field !== 'ocr' ? raw : raw === 'true' ? true : raw === 'false' ? false : null;
+    if (!valid(value)) return {type:'choice-error', error};
+    return collectDraft(state, {...draft, [field]:value});
+  }
+
+  const choicesCard = (field, value, title, selected, icon = '') =>
+    '<label class="brand-card"><input type="radio" name="'+field+'" value="'+value+'"'+
+    (selected ? ' checked' : '')+' required>'+ (icon ? '<span aria-hidden="true">'+icon+'</span>' : '')+
+    '<strong>'+escape(title)+'</strong></label>';
+  function welcomeCards(intent = 'first_brain') {
+    const card = (id, icon, line) => choicesCard('intent',id,line,id===intent,icon);
+    return '<dialog id="setup-intent" aria-labelledby="intent-title"><form data-form="intent">' +
+      '<h2 id="intent-title">Moving or adding a Brain?</h2>' +
+      card('first_brain','＋','Set up my first Brain')+
+      card('resume_interrupted','↻','Resume an interrupted setup')+
+      card('update_saved','↑','Update this saved Brain')+
+      card('existing_this_computer','▣','Use my existing Brain on this PC')+
+      card('existing_new_computer','⇥','Use my existing Brain on a new PC')+
+      card('unsure','?','I’m unsure') +
+      actions(button('Continue','approve','primary','submit'), button('Cancel','intent-close','quiet')) +
+      '</form></dialog>';
+  }
+  function welcomeActions(state) {
+    return '<form data-form="intent"><fieldset' + (state.sent ? ' disabled' : '') + '>' +
+      '<input type="hidden" name="intent" value="first_brain">' +
+      actions(button('Set up my Brain','approve','primary','submit')) +
+      button('Moving or adding a Brain?', 'intent-open', 'quiet move-link') + '</fieldset></form>' +
+      welcomeCards(state.intent);
+  }
+  function ownerPage(title, line, body, busy = false, visual = '') {
+    return screenFrame('<div class="screen-top"><p id="actor" class="actor">'+(busy?'Working':'Your turn')+'</p></div>'+
+      '<h1 id="screen-title" tabindex="-1">'+escape(title)+'</h1>'+
+      '<p class="essential" id="screen-instruction">'+escape(line)+'</p>'+
+      '<p id="form-error" class="error" role="alert" tabindex="-1" hidden></p>'+body+
+      '<p id="submission-status" role="status" class="detail"></p>', visual);
+  }
+  const actions = (...items) => '<div class="actions">'+items.join('')+'</div>';
+  const backButton = (action = 'owner-back') => button('Back',action,'quiet');
+  function routePage(state) {
+    const routes = {
+      resume_interrupted:['Find your saved setup','We couldn’t find a saved step here. Use Get help to pick up where you left off.'],
+      update_saved:['Update your saved Brain','Use Get help to check how to update your saved Brain.'],
+      existing_this_computer:['Open your saved Brain','Use the Brain you already set up on this PC.'],
+      existing_new_computer:['Move your Brain to this computer','Use Get help to move your saved Brain. Keep your old PC available.'],
+      unsure:['Let’s find your next step','If you already have a Brain, use Get help before starting another one.']
+    };
+    const [title,line] = routes[state.intent];
+    const move = state.intent === 'existing_new_computer';
+    const card = move ? '<section class="move-guide"><figure class="setup-example">' +
+      '<div class="shot"><div class="shot-top"><b></b><b></b><b></b><span>dash.cloudflare.com</span></div>' +
+      '<div class="shot-body">' + badge('cloudflare') + '<strong>Your Cloudflare account</strong>' +
+      '<span>Use the account you used to create your Brain.</span></div></div>' +
+      '<figcaption>Keep your password and sign-in codes private. Ask the team to check daily updates on your old PC.</figcaption></figure>' +
+      details('After the move', text('Check that you can open the same Brain in Claude on this PC. Ask the team to confirm which PC runs daily updates before retiring the old one.')) + '</section>' : '';
+    const saved = state.intent === 'existing_this_computer' ? '<p class="saved-info">Setup checks saved steps on this PC before continuing. Have the Cloudflare account you used for your Brain ready.</p>' : '';
+    return ownerPage(title,line,saved + actions(state.intent==='existing_this_computer' && (state.canResume || state.retryDraft) ?
+      button('Check saved setup','resume-local','primary') : button('Get help','help-panel','primary'),backButton()),false,card);
+  }
+  // Restored drafts can contain missing fields. Preserve the editable WININT
+  // form until a complete set has been submitted for fresh review.
+  const needsFullForm = state => !state.intent || (!state.collection?.editing && !!(state.retryDraft || state.retryWarning));
+
+  function restoredForm(state) {
     const saved = state.collection.draft;
     const busy = !!state.collection.submitted;
     const model = saved ? saved.answerModel : 'paid-requested';
@@ -1789,7 +2063,7 @@
       ${group('Business files', `<p id="folder-label" class="detail">${escape(state.selectedFolder?.label ?? 'No folder selected')}</p>
       ${option('folderMode', 'selected', 'Use a folder', folderChoice === 'selected')}
       ${option('folderMode', 'skip', 'Add files later', folderChoice === 'skip')}
-      ${folderCards(state)}`)}
+      ${savedFolderCards(state)}`)}
       ${group('Read scanned PDFs?', text(scanHint, 'detail') + option('ocr', 'true', 'Yes', saved?.ocr === true) + option('ocr', 'false', 'No', saved?.ocr === false))}</div>
       <fieldset class="choice-answers" aria-describedby="answer-model-settings"><legend>${modelLegend}</legend>
       ${modelOption('paid-requested', `${modelLabels['paid-requested']} (recommended)`,
@@ -1798,6 +2072,72 @@
         'Everything stays in your own Cloudflare account. Answers are much less accurate. Free.', model)}
       <p id="answer-model-settings" class="detail">You can change this later in Settings.</p></fieldset></div>
       <div class="actions">${button('Review choices', 'collect', 'primary', 'submit')}</div></fieldset></form>`;
+  }
+
+  function collectForm(state) {
+    if (needsFullForm(state)) return restoredForm(state);
+    const c = state.collection, step = c.step ?? 4, draft = draftFor(state);
+    const chosen = !!state.selectedFolder && draft.folderSelection?.mode === 'selected';
+    const card = (id, label, hint) => '<label class="brand-card"><input type="radio" name="ocr" value="'+id+'"'+
+      (id===draft.ocr?' checked':'')+' required><span><strong>'+label+'</strong><small>'+hint+'</small></span></label>';
+    const controls = [
+      () => input('displayName','Brain name',draft.displayName,'required maxlength="256"'),
+      () => input('slug','Short web name',draft.slug,'required maxlength="41" aria-describedby="slug-hint"')+
+        '<p id="slug-hint" class="detail">Use 2–41 lowercase letters, numbers or hyphens. Start with a letter or number.</p>',
+      () => group('Answers',modelOption('paid-requested','Claude by Anthropic · Recommended',
+        'Your question and matching files and email go to Anthropic. They aren’t used for training. About $18–$55 a month.',draft.answerModel)+
+        modelOption('built-in','Private built-in answers','Free. Everything stays in your Cloudflare account. Answers are less accurate.',draft.answerModel)),
+      () => '<div class="scan-cards" role="radiogroup" aria-label="Read scanned pages">'+card(true,'Yes','Read photos and scans for an extra charge per page.')+
+        card(false,'No','Skip pictures and scanned pages. You can turn this on later.')+'</div>',
+      () => folderCards(state) +
+        (draft.folderSelection.mode==='selected' && !state.selectedFolder ? text('Choose your folder again or add files later.','error') : '') +
+        text('Your Brain only reads these files. It can’t change or delete them.', 'detail folder-note')
+    ];
+    return '<form data-form="choices" novalidate><fieldset'+(c.submitted?' disabled':'')+'><legend class="sr-only">'+
+      decisions[step][0]+'</legend>'+(state.retryWarning ? text('Some saved choices couldn’t be read. Please check each answer.','error') : '')+
+      '<div class="choice-body" data-choice="'+(step===4?'folder':decisions[step][4])+'">'+controls[step]()+'</div>'+
+      (step===4 ? actions(button('Use '+(chosen ? state.selectedFolder.label : c.shortcut ?? 'Documents'),'use-folder','primary','submit'),
+        button('Add files later','skip-files','quiet'),backButton('folder-back')) :
+        actions(button('Keep','decision-next','primary','submit'),backButton('decision-back'))) +
+      lesson(['name','address','answers','scans','folder'][step])+'</fieldset></form>';
+  }
+
+  function lesson(key) {
+    return stepHelp('<details class="lesson"><summary>Watch how to do this step</summary><div class="example '+key+'">'+({
+      name:'<strong>Brain name</strong><span>Cedar Family Brain</span>',
+      address:'<strong>Short web name</strong><span>cedar-family</span>',
+      answers:'<strong>Claude</strong><span>Choose this for more accurate answers.</span>',
+      scans:'<strong>Scanned page</strong><span>Receipt photo → searchable text</span>',
+      folder:'<strong>This PC → Documents → Invoices</strong><span>Pick Invoices to share just that folder and its contents.</span>',
+      microsoft:'<strong>Microsoft 365</strong><span>Work account → Review access → Accept</span>',
+      daily:'<strong>Task Scheduler</strong><span>Sign in to Windows → Keep your PC online → Files update automatically</span>'
+    })[key]+'</div></details>');
+  }
+  function ownerAction(state,action,values,request) {
+    const local = fields => ({type:'owner-page', fields});
+    const pending = state.pending;
+    if (state.sent || state.fault || state.operation || state.folderRequest) return null;
+    if (/^change-[0-4]$/.test(action) && pending?.key==='choices.review' && !state.collisionApproval)
+      return {type:'review-edit',step:Number(action.slice(-1))};
+    if (action==='folder-back' && !pending && state.view==='choices' && !state.collection.submitted)
+      return state.collection.editing ? collectDraft(state, {...draftFor(state),folderSelection:state.collection.originalFolder}) :
+        local({collection:{...state.collection,step:-1}});
+    if (!needsFullForm(state) && (action==='use-folder' || action==='skip-files' || action.startsWith('location-')))
+      return folderAction(state,action,request);
+    if (state.collection?.editing && (action==='decision-back' || action==='decision-next'))
+      return decision(state,action==='decision-back',values);
+    if ((action==='approve' && (pending?.key==='setup.welcome' || state.collection?.step===-1)) || action==='resume-local') {
+      // Keep the owner's actual radio when two choices use the same saved setup.
+      const intent = action==='resume-local' ? state.intent : values.get('intent');
+      if (!['first_brain','resume_interrupted','existing_this_computer','existing_new_computer','update_saved','unsure'].includes(intent)) return null;
+      const existing = intent==='existing_this_computer' && (action==='resume-local' || state.collection?.step===-1);
+      if (intent!=='first_brain' && !((intent==='resume_interrupted' || existing) && (state.canResume || state.retryDraft)))
+        return local({ownerPage:'route',intent});
+      if (!pending) return local({ownerPage:null,intent,collection:{...state.collection,step:4}});
+      return {type:'start-owner',intent,slug:id(request) ? 'brain-' + request.slice(0,10) : undefined};
+    }
+    if (action==='owner-back') return local({ownerPage:null});
+    return null;
   }
 
   const changeLabels = Object.freeze({ add: 'Add', update: 'Update', replace: 'Replace', unchanged: 'Keep', remove: 'Remove' });
@@ -1938,7 +2278,7 @@
       '<li>Something look wrong? Say <strong>“Help with my Brain”</strong> in Claude on this PC.</li>' +
       '<li>Next: the welcome video and your onboarding interview.</li></ul></section></div></div>' +
       '<div class="finish-actions">' +
-      button('Welcome video + onboarding interview', 'finish-onboarding', 'quiet') +
+      stepHelp(details('Watch how to do this step',button('Welcome video + onboarding interview', 'finish-onboarding', 'quiet'))) +
       (availableOperations(state).length === 1 ? '<form data-form="provider"><input type="hidden" name="operation" value="' +
         escape(proof.operation) + '">' + button('See your Brain in the browser', 'provider', 'quiet', 'submit', busy) + '</form>' : '') + '</div>' +
       '<p class="sr-only">The browser link opens your Brain in your default browser. You can still ask Claude now.</p>' +
@@ -2018,7 +2358,7 @@
       text(bank.opened === false ? 'Your keys are saved, but Setup could not open your browser. Open your Brain and choose Access, then Banks.' : 'Continue in your browser to sign in to your Brain and connect your bank. Your bank data is not connected until you finish there.')+later;
     else if (bank.stage === 'stopped') body=text(bankErrors[bank.error],'error')+later;
     else body='<p class="essential">Plaid connects your bank securely. Its keys are the Client ID and Secret from your own Plaid account.</p>'+
-      '<a class="primary" href="https://dashboard.plaid.com/developers/keys" target="_blank" rel="noopener">Open Plaid to copy your keys</a>'+
+      '<a class="guide-link" href="https://dashboard.plaid.com/developers/keys" target="_blank" rel="noopener">Open Plaid to copy your keys</a>'+
       '<p class="detail">In Plaid Dashboard, choose Developers > Keys. Copy the Client ID and the Secret for the environment below.</p>'+
       '<form data-form="bank-keys" autocomplete="off" novalidate><label class="field" for="bankEnvironment">Plaid environment</label>'+
       '<select id="bankEnvironment" name="bankEnvironment"'+(bank.environmentLocked?' disabled':'')+'>'+['sandbox','production'].map(env=>
@@ -2150,7 +2490,7 @@
       '<p class="detail">When Financial Brain appears in Plugins, choose I’ve connected it. Setup records your confirmation. It cannot check this connection yet.</p>' +
       '</div></section>';
     const picture = illustrations.phone + text(remotePlanLine, 'detail remote-plan') +
-      details('If the menus look different', text('Look for Settings, Plugins, Connectors and Add custom connector. If you already have a connector named Financial Brain, use Financial Brain 2.', 'detail'));
+      details('If the menus look different', text('Claude’s menus change. Look for Settings, Plugins, Connectors and Add custom connector. If you already have a connector named Financial Brain, use Financial Brain 2.', 'detail'));
     const actions = button('I’ve connected it', 'finish-remote-done', 'primary', 'button', !!remote.copying);
     const status = remoteStatus(state);
     const error = state.error ? errorCopy[state.error] : '';
@@ -2159,7 +2499,7 @@
       `<h1 id="screen-title" tabindex="-1">${escape(remoteTitle)}</h1>` +
       '<p id="screen-instruction" class="essential">Add your Brain to Claude once. Then ask it wherever you use Claude.</p>' +
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
-      card + `<div class="actions remote-actions">${actions}${button('Back', 'finish-remote-later', 'quiet', 'button')}</div>` +
+      card + `<div class="actions remote-actions">${actions}${button('Not now', 'finish-remote-later', 'quiet', 'button')}</div>` +
       `<p id="submission-status" class="detail" role="status">${escape(status)}</p>`, picture) + '</div>';
   }
 
@@ -2294,6 +2634,8 @@
   }
 
   function actionMessage(state, action, values, request) {
+    const local = ownerAction(state,action,values,request);
+    if (local) return local;
     if (action === 'model-open') return {type:'external-browser',kind:'model'};
     if (action === 'browser-return') return {type:'browser-return'};
     if (action === 'browser-copy' && browserStep(state)?.copyKind === 'help') return {type:'help-browser-copy',linkId:state.browserStep.linkId};
@@ -2389,11 +2731,13 @@
       key === 'folder.select' ? (eligible.some(([action]) => action === 'include') ? 'include' : 'select') :
       key === 'windows.ready' && !state.pending.context.publisherVerified ? null : eligible[0]?.[0];
     const buttons = eligible.filter(([action]) => key !== 'model.choice' || action !== 'skip').map(([action, title]) => {
+      if (action==='edit' && ['choices.review','folder.include','folder.skip'].includes(key))
+        return button('Back','edit','quiet','submit');
       const copy = action === 'approve' && key === 'doctor.action' ? doctorCopy(state, state.pending.context).action : title;
       const style = action === primary ? 'primary' : ['pause', 'decline', 'switch', 'free', 'later'].includes(action) ? 'quiet' : 'secondary';
       return button(copy, action, style, 'submit',
         (action === 'matched' && !canAct(state, 'matched', true)) || (action === 'select' && !!state.folderRequest),
-        action === 'open' && guideGroup(key) === 'passkey' ? 'passkey' : '');
+        action === 'open' && state.intent && guideGroup(key) === 'passkey' ? 'passkey' : '');
     }).join('') + (finishedPasskeyPrompt(state) ?
       button('Not now - back to the finish screen', 'finish-passkey-later', 'quiet', 'submit') : '') +
       (!primary ? button('Get help', 'help-panel', 'primary') : '');
@@ -2440,12 +2784,23 @@
 
   function render(state, catalogue) {
     const key = viewKey(state);
-    if (browserStep(state)) return browserWaitPage(state);
+    if (browserStep(state)) {
+      const pictures = catalogue[key]?.previewPictures;
+      return browserWaitPage(state) + (global.SetupPopupLoops?.walkthrough?.(pictures) ?? '');
+    }
     let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
     const activeWork = workScreen(state, catalogue);
     if (activeWork) screen = activeWork;
     if (activeWork && key === 'claude-checking')
       screen = { ...screen, title: 'Checking Claude and your setup tools' };
+    if (!state.fault && !state.operation) {
+      if (state.ownerPage==='route') return routePage(state);
+      if (key==='choices' && state.collection?.step===-1) return welcomePage(state,catalogue);
+      if (key==='choices' && !needsFullForm(state)) {
+        const [title,now]=decisions[state.collection.step ?? 4];
+        screen={...screen,title,now};
+      }
+    }
     // These pages retain their existing reducer/host actions. No new retry or reconnect policy.
     if (!activeWork && !state.pending && !state.operation && !state.fault && ['network', 'paused', 'native-recovery', 'resume-review'].includes(key)) {
       const network = key === 'network', welcome = key === 'resume-review';
@@ -2540,6 +2895,7 @@
     const windowsNext = key === 'windows.ready' && state.pending?.context?.publisherVerified ?
       global.SetupPopupLoops?.still?.('windows', windowsNextLine) ?? '' : '';
     // No collapsed "What happens next" / "Browser help" links: the card on screen already says it.
+    if (key === 'windows.ready' && !publisherBlocked) body += global.SetupPopupLoops?.walkthrough?.(screen.previewPictures) ?? '';
     const doneMark = key === 'finish' ? finishMark(celebrate) : '';
     const content = screenFrame(`${doneMark}<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
       `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p></div>` +
@@ -2585,41 +2941,41 @@
   // Welcome follows the approved v13/v15 first screen: one calm column, a time
   // pill, one clear action and a short plain-language outline beside it.
   const windowsNextLine = 'Click Yes.';
-  const welcomeSteps = Object.freeze([
-    ['You approve each step', 'Allow Windows prompts on this PC, then sign in to Cloudflare, Claude and Google.'],
-    ['Setup builds your Brain', 'In your own Cloudflare account. You own your data.'],
-    ['You check a first answer', 'Against a test note Setup adds, so you know it works.'],
-  ]);
   const clockIcon = '<svg class="welcome-time-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false">' +
     '<circle cx="10" cy="10" r="7.25" stroke="currentColor" stroke-width="1.6"/>' +
     '<path d="M10 6v4.2l2.8 1.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-  function welcomeFrame({ title, time, instruction, instructionRole = '', actions = '', more = '', error = '', status = '' }) {
-    const steps = '<section class="welcome-steps" aria-labelledby="welcome-steps-title"><h2 id="welcome-steps-title">How setup works</h2><ol>' +
-      welcomeSteps.map(([step, detail], index) => `<li><span class="welcome-step-number" aria-hidden="true">${index + 1}</span>` +
-        `<p><strong>${escape(step)}</strong> <span>${escape(detail)}</span></p></li>`).join('') + '</ol></section>';
+  function welcomeFrame({ title, time, instruction, instructionRole = '', actions = '', more = '', error = '', status = '', state }) {
+    const steps = trustPanel(state, true);
+    const footer = '<ul class="trust"><li>' + lock + 'Stored in your own private, secure database. You own your data.</li>' +
+      '<li>' + shield + 'We never see your passwords.</li><li>' + fingerprint +
+      'Locked with your PIN, face or fingerprint.' + '</li></ul>';
     return '<div class="welcome-page">' + screenFrame('<p id="actor" class="sr-only">Your turn</p>' +
       '<div class="welcome-hero"><div class="welcome-lead">' +
       `<h1 id="screen-title" tabindex="-1">${escape(title)}</h1>` +
       (time ? `<p class="welcome-time">${clockIcon}<span>${escape(time)}</span></p>` : '') +
-      `<p id="screen-instruction" class="essential welcome-instruction"${instructionRole ? ` role="${instructionRole}"` : ''}>${escape(instruction)}</p>` +
+      (instruction ? `<p id="screen-instruction" class="essential welcome-instruction"${instructionRole ? ` role="${instructionRole}"` : ''}>${escape(instruction)}</p>` : '') +
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
-      actions + (more ? `<div class="welcome-more">${more}</div>` : '') + `</div>${steps}</div>` +
+      actions + (more ? `<div class="welcome-more">${more}</div>` : '') + `</div>${steps}</div>` + footer +
       `<p id="submission-status" class="detail" role="status">${escape(status)}</p>`, '') + '</div>';
   }
 
-  // The Windows picture is shown on the step just before the real prompt (windows.ready), not on the welcome.
-  function welcomeMore(before = '', extra = '') {
-    return before + extra;
-  }
-
+  // Keep per-screen instructions inert until Get help opens.
+  const stepHelp = content => content ? '<template data-step-help>' + content + '</template>' : '';
   function welcomeBefore(state, screen) {
     const ready = state.boot.readiness;
-    return details('Before you start', text(getDisclosure(state, state.pending.context.scopeDigest), 'detail') + list(ready.welcomeCosts) +
+    const scope = state.pending?.context.scopeDigest ?? state.welcomeScope;
+    return stepHelp(details('Before you start', list([
+      'Have your sign-ins, your phone and your Windows PIN handy.',
+      'Keep this PC plugged in and online.',
+      'Your Brain needs a paid Cloudflare plan. It is $5 a month.',
+      'You’ll see every cost before anything is made.'
+    ])) + details('What Setup will add', text(screen.now) +
+      (scope ? text(getDisclosure(state, scope), 'detail') : '') + ready.welcomeCosts.map(line => text(line)).join('') +
       (screen.preparationNote ? text(screen.preparationNote) : '') +
-      text('Have your sign-ins, payment card, verification phone and Windows Hello PIN ready. Use the Cloudflare account that will own your Brain. Workers Paid is required on that account.') +
-      text('Keep this Windows PC plugged in and online. If a Windows warning appears, check the installer source and publisher.') +
-      text('You can create accounts during Setup. On a work-managed PC, arrange administrator permission. Bank approval and connection are separate.'));
+      text('Have your sign-ins, payment card, verification phone and Windows Hello PIN ready. Use the Cloudflare account that will own your Brain. A paid plan is required.') +
+      text('If a Windows warning appears, check the installer source and publisher.') +
+      text('You can create accounts during Setup. On a work-managed PC, arrange administrator permission. Bank approval and connection are separate.')));
   }
 
   function welcomePage(state, catalogue) {
@@ -2628,9 +2984,9 @@
     // Released only with proved readiness; a visible quiet action, never inside a closed disclosure.
     const certificate = ready.publisherVerified && ready.insuranceVerified && ready.certificateNoteVersion ?
       button('Request certificate', 'certificate', 'quiet') : '';
-    return welcomeFrame({ title: screen.title, time: screen.time, instruction: instructionFor(state, screen),
-      actions: promptForm(state, screen), error: state.error ? errorCopy[state.error] : '', status: submissionStatus(state),
-      more: welcomeMore(welcomeBefore(state, screen), certificate) });
+    return welcomeFrame({ state, title: screen.title, time: screen.time,
+      actions: welcomeActions(state), error: state.error ? errorCopy[state.error] : '', status: submissionStatus(state),
+      more: certificate }) + welcomeBefore(state, screen);
   }
 
   const cloudflareRetryCopy = Object.freeze({
@@ -2681,7 +3037,7 @@
     if (!current?.open) return '';
     const problem = helpProblem(state);
     const locked = ['sending', 'delivered', 'accepted', 'pending'].includes(current.state);
-    const status = current.copied === true ? 'Technical details copied.' : current.copied === false ?
+    const status = current.copied === true ? 'Note copied.' : current.copied === false ?
       'Could not copy the details. Try again or email the reference.' : helpStates[current.state];
     const sent = current.state === 'delivered';
     const team = '<div class="team-contact"><span aria-hidden="true">J</span><span aria-hidden="true">J</span>' +
@@ -2691,13 +3047,13 @@
       (sent ? text('We’ll email you within one business day.') : text(current.certificate ? 'Request the current insurance certificate from the Financial Brain team.' : problem ?
         'The note includes the Setup and Windows versions and where Setup paused.' :
         'Send a note to the Financial Brain team. It includes the Setup and Windows versions and the step you are on.') + team) +
-      `<form data-form="help" novalidate><p id="help-error" role="alert" tabindex="-1"${current.error ? '' : ' hidden'}>` +
+      `<section id="step-help"></section><form data-form="help" novalidate><p id="help-error" role="alert" tabindex="-1"${current.error ? '' : ' hidden'}>` +
       `${current.error ? 'Enter an email address where we can reply.' : ''}</p>` +
       input('replyTo', 'Where should we reply?', current.replyTo,
-        `type="email" required maxlength="254" placeholder="Your email address" aria-describedby="reply-hint"${locked ? ' readonly' : ''}`) +
+        `type="email" required maxlength="254" placeholder="name@example.com" aria-describedby="reply-hint"${locked ? ' readonly' : ''}`) +
       `<p id="reply-hint" class="detail">We’ll reply within one business day.</p>` +
       (!sent && !current.certificate ? details('See what we’ll send',list(['The step you’re on', 'Your Setup and Windows versions', 'Your reply address'])) : '') +
-      `<div class="actions">${button(helpButton(state), 'send-help', 'primary', 'submit', locked)}` +
+      `<div class="actions">${sent ? '' : button(helpButton(state), 'send-help', 'primary', 'submit', locked)}` +
       `${button(sent ? 'Back to Setup' : 'Cancel', 'help-close', sent ? 'primary' : 'quiet', 'button', current.state === 'sending')}</div></form>` +
       `<p id="help-status" role="status" tabindex="-1"${status ? '' : ' hidden'}>${escape(status)}</p>` +
       (current.note ? `<div class="help-note-header">` +
@@ -2706,6 +3062,7 @@
       // Support tools (founder 12-02 items 9 and 11): only here, never in the header or footer.
       '<details class="help-team"><summary id="help-team-title">For the Financial Brain team</summary>' +
       '<p class="detail">Use these only if the team asks you to.</p><div class="actions">' +
+      (state.trustRows ? trustPanel(state) : '') +
       '<button id="open-folder" class="secondary" type="button" data-action="setup-open-folder">Open Setup folder</button></div></details>';
   }
 
@@ -2755,10 +3112,10 @@
 
   const validAnthropicMemoryKey = value => typeof value === 'string' && value.length >= 20 && value.length <= 2048 &&
     /^sk-ant-[\x21-\x7e]+$/.test(value) && !/^sk-ant-(?:admin|oat)/.test(value);
-  const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
+  const api = { needsFullForm, validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
     errorCopy, errorSelectors, helpStates, helpButton, helpProblem, instructionFor, suggestSlug, providerStatus, browserStep, browserFallback, screenFrame, handoffGuide, workScreen,
-    bankInputError, welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
-    finishContent, finishQuestions, onboardingUrl, finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
+    bankInputError, welcomeFrame, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
+    trustPanel, finishContent, finishQuestions, onboardingUrl, finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;
 })(typeof window === 'object' ? window : globalThis);

@@ -1178,11 +1178,11 @@
       "actor": "client",
       "stage": "Review options",
       "time": "About 2 min",
-      "title": "Review your choices",
-      "now": "Check your choices and costs. You can still edit them.",
+      "title": "Check and create",
+      "now": "Nothing is made until you press the button.",
       "next": "",
       "actions": {
-        "approve": "Use these choices",
+        "approve": "Create my Brain",
         "edit": "Edit choices",
         "pause": "Pause"
       }

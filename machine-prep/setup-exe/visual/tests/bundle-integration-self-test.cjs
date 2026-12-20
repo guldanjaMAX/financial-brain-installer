@@ -7,7 +7,8 @@ const read=f=>fs.readFileSync(path.join(root,f),'utf8'),hash=b=>crypto.createHas
 test('every UI asset has its actual final byte hash',()=>{
  const manifest=JSON.parse(read('ui-manifest.json')).files;let reached=0;
  for(const [file,sha] of Object.entries(manifest)){reached++;assert.equal(hash(fs.readFileSync(path.join(root,'ui',file))),sha,file);}
- assert.equal(reached,42);
+ assert.ok(manifest['trust-status.json']);
+ assert.equal(reached,43);
 });
 test('all new regressions and native fixtures are staged together',()=>{
  const files=JSON.parse(read('ci/copy-map.json')).files,seen=new Set();

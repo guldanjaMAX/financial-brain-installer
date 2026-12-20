@@ -395,6 +395,14 @@
       "destination": "machine-prep/setup-exe/visual/ui/flow.json"
     },
     {
+      "source": "machine-prep/setup-exe/visual/ui/trust-status.json",
+      "destination": "machine-prep/setup-exe/visual/ui/trust-status.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/design-lock.test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/design-lock.test.cjs"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/ui/index.html",
       "destination": "machine-prep/setup-exe/visual/ui/index.html"
     },

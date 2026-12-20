@@ -143,10 +143,8 @@
       const start = flow.solo?.['setup.welcome']?.actions?.approve;
       const welcomeActions = event.actions.map((name, index) =>
         `<button type="button" class="${index === 0 ? 'primary' : 'quiet'}" data-action="${escape(name)}">${escape(index === 0 && start ? start : flow.copy[name])}</button>`).join('');
-      return forms.welcomeFrame({ title: screen.title, time: screen.time, instruction: message, instructionRole: 'status',
-        actions: welcomeActions ? `<div class="actions">${welcomeActions}</div>` : '',
-        more: forms.welcomeMore(
-          shown?.preparationNote ? `<details class="disclosure"><summary>Before you start</summary><p>${escape(shown.preparationNote)}</p></details>` : '') });
+      return forms.welcomeFrame({ title: screen.title, time: screen.time, instruction: shown?.now ?? message, instructionRole: 'status',
+        actions: welcomeActions ? `<div class="actions">${welcomeActions}</div>` : '' });
     }
     // The rehearsal "Check the Windows prompt" step shows the same still picture and line as the live one.
     const windowsNext = event.step === 'ready' ? global.SetupPopupLoops?.still?.('windows', global.SetupForms?.windowsNextLine ?? '') ?? '' : '';
@@ -189,7 +187,7 @@
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
     'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'daily-repair-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
-    'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
+    'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'trust-status', 'setup-signature', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
 
   function flowValid(flow, catalogue) {
     return flow?.schema === 1 && flow.screens && flow.solo?.paused && Array.isArray(flow.engineEmits) &&
@@ -265,6 +263,13 @@
 
     function showJourney(key, mode = 'joined', shownProgress = displayProgress()) {
       const status = journey(flow, shownProgress, key, state, mode);
+      const step = mode === 'joined' ? forms.workScreen(state, {...flow.solo, workScreens: flow.workScreens})?.step : key;
+      const stage = key === 'choices.review' ? 'Setup' : key === 'choices' && state.collection?.step === -1 ? '' :
+        key === 'finish' && state.bank ? 'Connect your bank' : ['finish','setup.welcome','welcome','done','opening'].includes(key) ? '' :
+        ['answer.check','smoke.approve','await-answer','answer'].includes(key) || step === 'answer' ? 'Test your Brain' :
+        ['source-status','background','source.review','first-files'].includes(key) || ['sources','first-files'].includes(step) ?
+          'Load your Brain' : 'Set up your Brain';
+      setText('stage', state.help?.open ? '' : stage);
       setText('journey-label', status.label);
       setText('journey-count', `${status.done} of 3 steps done`);
       const meter = lookup('journey-meter');
@@ -301,6 +306,41 @@
     }
 
     let keyScreen = null, copiedKeyFound = false;
+    // Preserve the exact action and its form (including the Microsoft draft)
+    // when moving navigation from the question to the shared header.
+    function placeNavigation() {
+      const back = lookup('step-back'), pause = lookup('step-pause');
+      if (!back?.replaceChildren || !pause?.replaceChildren) return;
+      back.replaceChildren();
+      pause.replaceChildren();
+      for (const button of screen.querySelectorAll('button[data-action]')) {
+        const label = button.textContent.trim();
+        if (label !== 'Back' && label !== 'Back to Setup' && label !== 'Pause') continue;
+        if (button.form) {
+          button.form.id ||= 'current-question';
+          button.setAttribute('form',button.form.id);
+        }
+        button.type = 'button';
+        if (label !== 'Pause') {
+          button.setAttribute('aria-label',label);
+          button.title = label;
+          button.textContent = '‹';
+          back.append(button);
+        } else pause.append(button);
+      }
+    }
+
+    function updateNavigation() {
+      for (const name of ['step-back','step-pause']) {
+        const holder = lookup(name);
+        if (!holder?.querySelector) continue;
+        holder.hidden = !holder.firstElementChild || (name === 'step-back' ? !!state.help?.open : !state.help?.open);
+        for (const control of holder.querySelectorAll('button'))
+          control.disabled = !!(state.sent || state.folderRequest || state.help?.state === 'sending' ||
+            (state.view === 'choices' && !state.pending && state.collection?.submitted));
+      }
+    }
+
     function paint(previous, userAction) {
       if (!flow) {
         if (state.fault) {
@@ -310,11 +350,17 @@
         return;
       }
       const key = forms.viewKey(state);
-      const changed = key !== display;
+      const changed = key !== display || previous.collection?.step !== state.collection?.step ||
+        previous.collection?.shortcut !== state.collection?.shortcut || previous.ownerPage !== state.ownerPage ||
+        (key === 'choices' && !forms.needsFullForm(state) && previous.selectedFolder !== state.selectedFolder);
       const taskChanged = key === 'prepare' && progress?.step !== displayedTask;
       // Keep transient paste boxes in place while late Finish receipts arrive.
       const bankUnchanged = key === 'finish' && previous.bank && previous.bank === state.bank &&
         previous.proof?.hostname === state.proof?.hostname && previous.browserStep === state.browserStep;
+      if ((key === 'setup.welcome' || key === 'choices' && state.collection?.step === -1) && !changed && (previous.trustRows !== state.trustRows || previous.setupSignature !== state.setupSignature)) {
+        const panel = screen.querySelector('.tpanel');
+        if (panel) panel.outerHTML = forms.trustPanel(state,true);
+      }
       const replace = !bankUnchanged && (changed || taskChanged || previous.browserStep !== state.browserStep || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
         ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone || previous.creationTiming !== state.creationTiming) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
@@ -329,6 +375,7 @@
       if (replace) {
         const catalogue = presentationCatalogue(flow, progress, key);
         screen.innerHTML = present(forms.render(state, catalogue), catalogue[key] ?? catalogue.paused, key);
+        placeNavigation();
         displayedTask = progress?.step ?? '';
         if (!state.help?.open && (changed || previous.pending?.binding !== state.pending?.binding ||
           subpage(previous) !== subpage(state))) focus('screen-title');
@@ -350,16 +397,19 @@
       if (phases && phases.innerHTML !== phaseHtml) phases.innerHTML = phaseHtml;
       if (previous.assisted !== state.assisted) setText('screen-instruction', forms.instructionFor(state, flow.solo[key] ?? flow.solo.paused));
       if (previous.assisted !== state.assisted) setText('actor', forms.actor(state, flow.solo[key] ?? flow.solo.paused));
-      if (state.view === 'choices' && !state.pending) {
+      if (userAction && previous.collection?.shortcut !== state.collection?.shortcut && state.collection?.shortcut)
+        screen.querySelector('[aria-pressed="true"].folder-card')?.focus();
+      if (state.view === 'choices' && !state.pending && forms.needsFullForm(state)) {
         setText('folder-label', state.selectedFolder?.label ?? 'No folder selected');
         if (previous.selectedFolder !== state.selectedFolder && state.selectedFolder) {
           const choice = screen.querySelector('[name="folderMode"][value="selected"]');
           if (choice) choice.checked = true;
         }
       }
+      updateNavigation();
       screen.querySelectorAll('.folder-card').forEach(button => { button.disabled = !!state.folderRequest; });
       const fields = screen.querySelector('form[data-form] > fieldset');
-      if (fields) fields.disabled = !!(state.sent || (state.view === 'choices' && !state.pending && state.collection.submitted));
+      if (fields) fields.disabled = !!(state.sent || (state.view === 'choices' && !state.pending && (state.collection.submitted || state.folderRequest)));
       const provider = screen.querySelector('[data-action="provider"]');
       if (provider) provider.disabled = !!state.openRequested || !!state.reconnect;
       screen.querySelectorAll('[data-action^="finish-connect-"]').forEach(button => { button.disabled = !!state.reconnect; });
@@ -385,6 +435,14 @@
         else if (state.help?.copied === false) { lookup('help-note')?.focus(); lookup('help-note')?.select(); }
         else if (state.help?.copied === true || (state.help?.open && previous.help?.state === 'sending')) focus('help-status');
         else if (returning) focus('help-entry');
+      }
+      if (state.help?.open && (replace || previous.help !== state.help)) {
+        const slot = lookup('step-help');
+        if (slot?.replaceChildren) {
+          slot.replaceChildren();
+          for (const template of screen.querySelectorAll('template[data-step-help]'))
+            slot.append(template.content.cloneNode(true));
+        }
       }
       timing();
     }
@@ -500,6 +558,10 @@
       if (!button || button.disabled) return;
       const name = button.dataset.action;
       if (preview && button.dataset?.preview === 'finish') return;
+      if (name === 'intent-open') return lookup('setup-intent')?.showModal();
+      if (name === 'intent-close') return lookup('setup-intent')?.close();
+      if (name === 'approve' && lookup('setup-intent')?.open) lookup('setup-intent').close();
+      if (state.help?.open && ['pause','decline','finish-onboarding'].includes(name)) dispatch({type:'close-help'},true);
       if (/^finish-copy-(?:question-[0-2]|onboarding)$/.test(name)) {
         if (preview || forms.viewKey(state) !== 'finish' || state.pending || state.fault || state.remote || state.quickbooks || state.help?.open) return;
         const value = name === 'finish-copy-onboarding' ? forms.onboardingUrl : forms.finishQuestions[Number(name.slice(-1))];
@@ -519,7 +581,7 @@
         webview.postMessage({ type: 'setup-open-folder' });
         return;
       }
-      if (state.bank) {
+      if (state.bank && !state.help?.open) {
         const client = lookup('bankClientId'), secretField = lookup('bankSecret');
         let clientId = client?.value ?? '', secret = secretField?.value ?? '';
         if (client) client.value = ''; if (secretField) secretField.value = '';
@@ -540,7 +602,7 @@
         if (name === 'bank-keys-later') { dispatch(forms.actionMessage(state,name,new Map()),true); return; }
       }
       if (['model-open','browser-return','browser-copy'].includes(name)) { dispatch(forms.actionMessage(state,name,new Data(),null),true); return; }
-      if (state.pending?.key === 'model.choice') {
+      if (state.pending?.key === 'model.choice' && !state.help?.open && name !== 'help-panel') {
         const field = lookup('anthropicKeyText');
         let secret = field?.value ?? '';
         if (field) field.value = '';
@@ -559,7 +621,10 @@
         return;
       }
       const values = form ? new Data(form) : new Data();
-      dispatch(forms.actionMessage(state, name, values, name.startsWith('pick-folder') || name === 'send-help' || name.startsWith('prework-') ? newId() : null), true);
+      const needsId = name.startsWith('pick-folder') || name.startsWith('prework-') ||
+        ['use-folder','send-help'].includes(name) ||
+        (name === 'approve' && state.pending?.key === 'setup.welcome' && values.get('intent') === 'first_brain');
+      dispatch(forms.actionMessage(state, name, values, needsId ? newId() : null), true);
     }
 
     doc.addEventListener('submit', event => {

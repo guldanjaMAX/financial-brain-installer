@@ -368,7 +368,6 @@ body:has(.work-page, .finish-page) .trust { gap: 6px 20px; }
   .work-dot, .work-task.complete .work-dot { color: CanvasText; }
 }
 
-
 /* Keep both secure entry choices visible and readable in the small Setup window. */
 .model-form .actions { margin-block-start: .75rem; }
 .model-form .key-paste { margin-block-start: 1rem; }
@@ -1010,7 +1009,6 @@ body .shell .layout { padding-block: 30px 40px; }
   text-align: start; padding-block-start: 20px; border-block-start: 1px solid var(--line); margin-block-start: 30px; }
 #screen .trust li { display: flex; align-items: flex-start; gap: 8px; }
 #screen .trust li svg { margin: 4px 0 0; }
-.graphic.wsmall{width:48px;height:auto;margin-bottom:6px}
 .tpanel{border:1px solid #e4e7ee;border-radius:12px;padding:12px 14px 4px;background:#fff}
 .tpanel h3{font-size:16px;letter-spacing:.04em;text-transform:uppercase;color:#5b6472;margin:0 0 4px}
 .tp-list{list-style:none;margin:0 0 10px;padding:0}
@@ -1255,7 +1253,6 @@ html[data-fb-platform="windows"] {
   .primary:has(.provider-logo)::after { content: none; }
   #screen .welcome-page .screen-content, #help-panel, #help-tools { max-inline-size: 680px; }
   #screen .welcome-lead :is(h1,.welcome-instruction) { text-wrap: wrap; }
-  #screen .welcome-lead .graphic { display: block; margin-block-end: 6px; }
   #screen .welcome-more { margin-block-start: 10px; gap: 6px; }
   #screen .welcome-more > details { margin: 0; order: 0; }
   #screen .welcome-more > details + details summary { list-style: none; font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
@@ -1622,8 +1619,7 @@ html[data-fb-platform="windows"] {
   #help-panel .disclosure { margin-block-start: 12px; }
   #help-panel .actions { margin-block-start: 14px; }
   @media (min-width: 901px) {
-    #screen .welcome-page .screen-content { max-inline-size: 848px; }
-    #screen .welcome-hero { grid-template-columns: minmax(0,1fr) 444px; gap: 32px; }
+
     #screen .screen-frame > .handoff-visual { margin-block-start: -33px; }
     #screen .bank-page .screen-frame > .handoff-visual { margin-block-start: 0; }
     #screen .finish-grid { grid-template-columns: 1fr minmax(0,430px); }
@@ -1644,12 +1640,10 @@ html[data-fb-platform="windows"] {
   #screen .primary, #help-panel .primary { font-weight: 600; }
   .shell .setup-progress { padding-block-start: 0; }
   #screen .welcome-time { margin-block: 18px 12px; }
-  #screen .welcome-lead .graphic { width: 64px; height: auto; margin-block-end: 12px; }
   #screen .welcome-page .actions { margin-block-start: 12px; }
   #screen .trust { gap: 20px; }
   #screen .trust li { line-height: 1.45; }
-  #screen .tp-list li { padding-block: 2px; }
-  #screen .tpanel { padding: 14px; border-radius: 18px; }
+
   #screen .choice-body .model-option, #screen .brand-card {
     padding: 16px; line-height: 1.45; border-radius: 12px; cursor: pointer;
   }
@@ -1726,7 +1720,7 @@ html[data-fb-platform="windows"] {
   #screen .plaid-guide li::marker { color: var(--success); }
   #screen .bank-path { display: flex; align-items: center; justify-content: center; gap: 16px; background: var(--surface); border-radius: 14px; padding: 40px; color: var(--accent); }
   #screen .bank-path svg { width: 64px; height: 64px; }
-  #screen .bank-page .screen-content > a.primary { margin-block: 18px 10px; text-decoration: none; }
+  #screen .bank-page .screen-content > a.guide-link { margin-block: 18px 10px; }
   #screen .key-checks { padding: 0; list-style: none; margin-block-end: 20px; }
   #screen .key-checks li { padding-block: 12px; border-block-end: 1px solid var(--line); color: var(--muted); }
   #screen .key-checks li[aria-current] { color: var(--accent); font-weight: 650; }
@@ -1813,7 +1807,6 @@ html[data-fb-platform="windows"] {
   }
   @media (min-width: 901px) and (max-width: 1000px) {
     .shell { padding-inline: 26px; }
-    #screen .welcome-hero { grid-template-columns: minmax(0,1fr) 440px; gap: 20px; }
     #screen .screen-frame:has(> .handoff-visual), #screen .finish-grid { gap: 24px; }
   }
   @media (max-width: 900px) {
@@ -1826,5 +1819,97 @@ html[data-fb-platform="windows"] {
     #screen form[data-form="email"] [role="radiogroup"], #screen .locations, #screen .bank-key-fields { grid-template-columns: minmax(0,1fr); }
     #screen .scost dl > div { flex-direction: column; gap: 2px; }
     #screen .scost dd { text-align: start; }
+  }
+}
+
+/* DESIGN-LOCK 12-19. Keep questions and the Welcome footer on the same column. */
+html[data-fb-platform="windows"] {
+  #step-back button {
+    color: var(--muted); text-decoration: none; font-size: 32px; font-weight: 400;
+    padding: 0; min-inline-size: 36px; margin-inline: -10px; line-height: 1;
+  }
+  #step-pause button { color: var(--muted); }
+  #setup-intent {
+    inline-size: min(440px, 92vw); border: 1px solid var(--line); border-radius: 18px;
+    padding: 22px; color: var(--ink); margin: auto;
+  }
+  #setup-intent::backdrop { background: #17213b55; }
+  #screen #setup-intent h2 { margin: 0 0 16px; }
+  #screen #setup-intent .actions { margin-block-start: 16px; }
+  #screen .welcome-page .screen-content { max-inline-size: 680px; }
+  #screen .welcome-lead .move-link, #screen [data-action="skip-files"] {
+    color: var(--muted); font-weight: 400; text-decoration: underline; padding-inline: 0;
+  }
+  #screen .welcome-lead .move-link { margin-block-start: 12px; display: flex; }
+  #screen .welcome-lead .move-link:hover, #screen [data-action="skip-files"]:hover { color: var(--accent); }
+  #screen .tpanel { padding: 12px 14px 4px; border-radius: 12px; }
+  #screen .tp-list li { padding-block: 4px; gap: 6px; line-height: 1.25; }
+  #screen .tp-status { flex: none; }
+  #screen .tp-tx { letter-spacing: -.2px; }
+  #screen .trust { margin-block-start: 30px; padding-block-start: 14px; }
+  #screen .trust li { text-wrap: wrap; }
+  @media (min-width: 760px) {
+    #screen .welcome-hero { grid-template-columns: minmax(0,1fr) 300px; gap: 20px; }
+    #screen .trust { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  }
+  #screen .locations .browse {
+    grid-column: auto; align-items: start; flex-direction: column; gap: 6px;
+  }
+  #screen .locations .browse svg { display: none; }
+  #screen .locations .browse small { align-self: start; }
+  #screen .locations .folder-card { min-block-size: 118px; padding: 14px 16px; position: relative; }
+  #screen .locations [aria-pressed]:not(.browse)::after {
+    content: ""; position: absolute; inset-block-start: 12px; inset-inline-end: 12px;
+    inline-size: 20px; block-size: 20px; border: 1.5px solid var(--line); border-radius: 50%;
+    display: grid; place-content: center;
+  }
+  #screen .locations [aria-pressed="true"]:not(.browse)::after {
+    content: "✓" / ""; background: var(--accent); border-color: var(--accent); color: white;
+  }
+  #screen .locations .folder-card small { overflow-wrap: anywhere; }
+  #screen .folder-note { margin-block-start: 12px; }
+  #screen .review-facts { border: 1px solid var(--line); border-radius: 18px; padding: 2px 20px; margin: 0; }
+  #screen .review-facts > div {
+    display: grid; grid-template-columns: 130px minmax(0,1fr) auto; column-gap: 10px;
+    align-items: start; padding-block: 10px; line-height: 1.35;
+  }
+  #screen .review-facts > div + div { border-block-start: 1px solid var(--line); }
+  #screen .review-facts dt, #screen .review-facts .review-note { color: var(--muted); font-weight: 400; }
+  #screen .review-facts dd { margin: 0; grid-column: 2; }
+  #screen .review-facts .change { grid-column: 3; grid-row: 1 / span 2; margin-block: -10px; }
+  #screen .review-facts button { min-block-size: 44px; padding: 0; background: transparent; font-weight: 400; text-decoration: underline; }
+  #screen .review-cost { margin-block: 14px 0; }
+  #screen .review-cost + details { margin-block-start: 4px; }
+  #screen .review-cost + details + .actions { margin-block-start: 12px; }
+  #screen form.prompt-form:has(.review-cost) { margin-block-start: 16px; }
+  #screen .review-cost + details summary { color: var(--accent); font-weight: 600; }
+  #screen .review-choice .review-facts { border: 0; padding: 0; }
+  #screen .review-choice .review-facts > div { grid-template-columns: 34% minmax(0,1fr); }
+  #screen .key-open.quiet { background: none; color: var(--accent); text-decoration: underline; }
+  #step-help .lesson { margin-block: 8px 16px; }
+  #step-help .popup-loops { max-inline-size: 460px; margin-inline: auto; }
+  #step-help figure { margin-block: 12px; }
+  @media (min-width: 760px) and (max-height: 720px) {
+    #screen .review-facts > div { padding-block: 9px; line-height: 1.25; }
+    #screen .review-facts .change { margin-block: -9px; }
+    #screen .review-facts button { min-block-size: 38px; }
+    #screen form.prompt-form > fieldset > .review-cost + details + .actions:first-of-type { margin-block-start: 0; }
+    #screen .screen-content:has(.review-cost):has(.change) .essential { margin-block-start: 6px; }
+    #screen .review-cost { line-height: 1.25; }
+    #screen .review-cost + details summary { padding-block: 6px; }
+    #screen .review-cost { margin-block-start: 6px; }
+    #screen form.prompt-form:has(.review-cost) { margin-block-start: 10px; }
+  }
+  @media (max-width: 759px) {
+    #screen .welcome-hero { grid-template-columns: minmax(0,1fr); gap: 20px; }
+    #screen .trust { grid-template-columns: minmax(0,1fr); }
+  }
+  @media (max-width: 560px) {
+    .topbar:has(#step-back:not([hidden]),#step-pause:not([hidden])) { flex-wrap: wrap; }
+    #screen .review-facts { padding-inline: 14px; }
+    #screen .review-facts > div { grid-template-columns: minmax(0,1fr) auto; }
+    #screen .review-facts dd { grid-column: 1; }
+    #screen .review-facts .change { grid-column: 2; }
+    #screen .review-facts .review-note { grid-column: 1 / -1; }
   }
 }

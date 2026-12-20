@@ -26,6 +26,15 @@
     if (continuation === true && !journey) throw Error('SETUP_TEST_JOURNEY_MISSING');
     let pending = null, preview = null, done = false, collected = false, lastStep = 'none', waitingSince = 0;
     let finishWaitUntil = 0, finishState = '';
+    // The owner flow collects the folder first. Use the normal Change controls
+    // and wait for each replacement review before accepting the test choices.
+    const edits = [
+      ['displayName', 'Robot install', '#displayName'],
+      ['slug', slug, '#slug'],
+      ['answerModel', 'built-in', '[name="answerModel"][value="built-in"]'],
+      ['ocr', false, '[name="ocr"][value="false"]']
+    ];
+    let editing = null;
     const sent = new Set(), actions = [];
     const doc = api.document, bridge = api.chrome.webview;
     function finish(pass, reason, cardText = '') {
@@ -72,8 +81,19 @@
         }
         return finish(true, null, text);
       }
-      if (!pending && !collected && doc.querySelector('form[data-form="choices"]')) {
+      const form = !pending && doc.querySelector('form[data-form="choices"]');
+      if (form && editing) {
+        const [, value, selector] = edits[editing.index];
+        if (set(selector, value)) click('decision-next', 'save-' + editing.request);
+        return;
+      }
+      if (form && !collected) {
         if (journey && !journey.folderReady) { click('pick-folder', 'journey-folder'); return; }
+        if (form.querySelector?.('[data-action="use-folder"]')) {
+          click(journey ? 'use-folder' : 'skip-files', 'collect');
+          collected = sent.has('collect');
+          return;
+        }
         if (!set('#displayName', 'Robot install') || !set('#slug', slug) ||
             !set('[name="folderMode"][value="' + (journey ? 'selected' : 'skip') + '"]', true) || !set('[name="ocr"][value="false"]', true) ||
             !set('[name="answerModel"][value="built-in"]', true)) return;
@@ -81,6 +101,20 @@
       }
       if (!pending) { if (journey) journey.tick(click); return; }
       const key = pending.key, context = pending.context, identity = pending.request;
+      if (key === 'choices.review' && context.choices && !sent.has(identity)) {
+        const choices = context.choices;
+        if (choices.folderSelection?.mode !== (journey ? 'selected' : 'skip'))
+          return finish(false, 'unexpected-folder-choice');
+        if (editing && choices[edits[editing.index][0]] !== edits[editing.index][1])
+          return finish(false, 'review-edit-not-applied');
+        editing = null;
+        const index = edits.findIndex(([field, value]) => choices[field] !== value);
+        if (index !== -1) {
+          editing = {index, request: identity};
+          click('change-' + index, identity);
+          return;
+        }
+      }
       if (journey && key === 'source.review' && context.sourceId === 'folder') {click('approve', identity); return;}
       if (journey && key === 'folder.select') {click(context.selectionId ? 'include' : 'select', identity); return;}
       if (journey && key === 'folder.skip') return finish(false, 'journey-folder-missing');

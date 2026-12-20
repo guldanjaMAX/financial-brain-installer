@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "rows": [
+    {"id":"apple","label":"Apple","status":"Verified","color":"green","date":"2026-12-18","evidence":"Apple-verified developer. Released Mac Setup passed the Notarized Developer ID and stapled ticket checks for Financial Brain LLC (HYZ9FP927C)."},
+    {"id":"microsoft","label":"Microsoft","status":"Verified","color":"green","date":"2026-11-17","evidence":"Microsoft-verified publisher. The released installer passed Microsoft Artifact Signing."},
+    {"id":"google","label":"Google","status":"Verification underway","color":"green","date":"2026-12-18","evidence":"Google verification is in progress. Approval is pending."},
+    {"id":"quickbooks","label":"QuickBooks","status":"Assessment underway","color":"green","date":"2026-12-18","evidence":"Intuit is assessing the QuickBooks integration. Approval is pending."},
+    {"id":"casa","label":"CASA (TAC Security)","status":"Security review underway","color":"green","date":"2026-12-18","evidence":"The CASA security review with TAC Security is in progress."},
+    {"id":"zap","label":"Web scan (OWASP ZAP)","status":"Passed","color":"green","date":"2026-12-15","evidence":"Full scan of financialbrain.ai. 138 passes, 3 warnings and 2 failures reviewed as false positives."},
+    {"id":"ssl","label":"A+","status":"Grade A+","color":"green","date":"2026-12-18","grade":"A+","evidence":"SSL Labs, financialbrain.ai, A+ on all 4 endpoints"},
+    {"id":"hsts","label":"HTTPS only (HSTS)","status":"Enabled","color":"green","date":"2026-12-18","evidence":"financialbrain.ai returned Strict-Transport-Security with max-age=31536000."}
+  ]
+}

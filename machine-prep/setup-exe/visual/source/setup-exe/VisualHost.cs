@@ -6,6 +6,8 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -343,6 +345,10 @@ public sealed class VisualHost : Form
                         Send(fixtureOnly ? (object)new { type = "boot", flow = flow, preview = true } :
                             onboarding.Boot(flow, catalogue, contract));
                         if (!fixtureOnly) Send(new {type="local-clients", run=onboarding.Run, codexInstalled=CodexInstalled()});
+                        if (!fixtureOnly) {
+                            Send(new { type = "trust-status", run = onboarding.Run,
+                                document = File.ReadAllText(Path.Combine(root, "ui", "trust-status.json"), ControlJson.Utf8) });
+                        }
                         if (!fixtureOnly) SendSavedProgress();
                         if (!fixtureOnly && retryDraft != null) {
                             Send(new { type = "retry-draft", run = onboarding.Run, choices = retryDraft,
@@ -353,6 +359,12 @@ public sealed class VisualHost : Form
                             Send(new { type = "saved-choices-warning", run = onboarding.Run });
                         if (!fixtureOnly && syncFolders.Count != 0)
                             Send(new { type = "folder-services", run = onboarding.Run, services = new List<string>(syncFolders.Keys).ToArray() });
+                        if (!fixtureOnly) {
+                            var run = onboarding.Run;
+                            var status = await Task.Run(() => SetupSignature(Assembly.GetEntryAssembly().Location));
+                            if (!closed.IsCancellationRequested && onboarding.Run == run)
+                                Send(new { type = "setup-signature", run, status });
+                        }
                         return;
                     }
                 } catch { }
@@ -691,6 +703,14 @@ public sealed class VisualHost : Form
                             Recover("owner-paused");
                         }
                     }
+                    break;
+                case "folder-browse":
+                    ControlJson.Fields(message, "type", "request", "revision", "shortcut");
+                    ControlJson.Require(ControlJson.Id(message["request"]) && SetupCatalogue.Revision(message["revision"]) &&
+                        ControlJson.Enum(message["shortcut"], "Documents", "Desktop", "Downloads"), "CONTROL_FOLDER");
+                    if (ownership.Active || !onboarding.CanPickFolder ||
+                        !ControlJson.Integer(message["revision"], onboarding.Revision, onboarding.Revision)) return;
+                    PickFolder((string)message["request"], onboarding.Revision, null, (string)message["shortcut"]);
                     break;
                 case "folder-select":
                     string service = null;
@@ -1356,7 +1376,50 @@ public sealed class VisualHost : Form
         return prompt.Key != "choices.review" || onboarding.AllowsRevisedReview(prompt);
     }
 
-    private void PickFolder(string request, long revision, string service = null)
+    // Presentation only. This status never changes onboarding readiness or permissions.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct TrustFile {
+        public uint Size;
+        public string Path;
+        public IntPtr Handle, Subject;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TrustData {
+        public uint Size;
+        public IntPtr Policy, Client;
+        public uint UI, Revocation, Choice;
+        public IntPtr File;
+        public uint Action;
+        public IntPtr State, Url;
+        public uint Flags, Context;
+        public IntPtr SignatureSettings;
+    }
+    [DllImport("wintrust.dll", ExactSpelling=true)]
+    private static extern int WinVerifyTrust(IntPtr window, ref Guid action, ref TrustData data);
+
+    private static string SetupSignature(string path)
+    {
+        try {
+            var action = new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
+            var file = new TrustFile { Size = (uint)Marshal.SizeOf(typeof(TrustFile)), Path = path };
+            // WTD_UI_NONE, WTD_CHOICE_FILE, WTD_CACHE_ONLY_URL_RETRIEVAL.
+            var data = new TrustData { Size = (uint)Marshal.SizeOf(typeof(TrustData)), UI = 2, Choice = 1, Flags = 0x1000 };
+            data.File = Marshal.AllocHGlobal((int)file.Size);
+            try {
+                Marshal.StructureToPtr(file, data.File, false);
+                try {
+                    int result = WinVerifyTrust(new IntPtr(-1), ref action, ref data);
+                    if (result == unchecked((int)0x800B0100)) return "unsigned";
+                    if (result != 0) return "unverified";
+                } finally { Marshal.DestroyStructure(data.File, typeof(TrustFile)); }
+            } finally { Marshal.FreeHGlobal(data.File); }
+            using (var signer = X509Certificate.CreateFromSignedFile(path))
+            using (var certificate = new X509Certificate2(signer))
+                return certificate.GetNameInfo(X509NameType.SimpleName, false) == "Financial Brain LLC" ? "valid" : "unverified";
+        } catch { return "unverified"; }
+    }
+
+    private void PickFolder(string request, long revision, string service = null, string shortcut = "Documents")
     {
         if (recovering || web == null || !web.Visible) return;
 #if SETUP_TEST
@@ -1379,7 +1442,7 @@ public sealed class VisualHost : Form
         }, revision, roots, service);
         Controls.Add(picker);
         picker.BringToFront();
-        picker.OpenRoot();
+        picker.OpenRoot(shortcut);
     }
 
     private bool RecoveryProcessesExited()
@@ -1785,18 +1848,32 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
         status = NativeRecovery.AddLabel(this, "", 14, false);
     }
 
-    internal void OpenRoot()
+    internal void OpenRoot(string shortcut = "Documents")
     {
         if (serviceRoots != null && tree.Nodes.Count == 1) tree.Nodes[0].Expand();
         if (serviceRoots == null) {
-            string path = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            if (FolderSelection.IsDirectoryPath(path)) {
-                var documents = Node("Documents", path);
+            // Only start the picker here. Selection and confirmation still use FolderSelection.
+            string path = shortcut == "Desktop" ? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) :
+                shortcut == "Downloads" ? DownloadsFolder() : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (!String.IsNullOrEmpty(path) && FolderSelection.IsDirectoryPath(path)) {
+                var documents = Node(shortcut, path);
                 tree.Nodes.Insert(0, documents);
                 tree.SelectedNode = documents;
                 documents.Expand();
             }
         }
+    }
+
+    [DllImport("shell32.dll", ExactSpelling=true)]
+    private static extern int SHGetKnownFolderPath(ref Guid folder, uint flags, IntPtr token, out IntPtr path);
+
+    private static string DownloadsFolder()
+    {
+        var downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+        IntPtr path;
+        int result = SHGetKnownFolderPath(ref downloads, 0, IntPtr.Zero, out path);
+        try { return result == 0 ? Marshal.PtrToStringUni(path) : null; }
+        finally { Marshal.FreeCoTaskMem(path); }
     }
 
     private static string ServiceName(string service)
