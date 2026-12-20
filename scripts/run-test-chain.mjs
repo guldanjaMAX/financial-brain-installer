@@ -807,6 +807,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/mcp-config-windows-quoting.test.mjs",
   // MCP search-first contract: filters, paging, dates, facets, gaps, retry.
   "node --test test/mcp-search-contract.test.mjs",
+  "node --test test/brain-think-date.test.mjs",
   "node --test worker/test/triage-0417-trust.test.mjs",
   "node --test test/mcp-error-privacy.test.mjs",
   "node --test test/mcp-claude-discovery.test.mjs",
@@ -1338,6 +1339,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/mcp-config-windows-quoting.test.mjs",
   // MCP search-first contract: filters, paging, dates, facets, gaps, retry.
   "node --test test/mcp-search-contract.test.mjs",
+  "node --test test/brain-think-date.test.mjs",
   "node --test worker/test/triage-0417-trust.test.mjs",
   "node --test test/mcp-error-privacy.test.mjs",
   "node --test test/mcp-claude-discovery.test.mjs",

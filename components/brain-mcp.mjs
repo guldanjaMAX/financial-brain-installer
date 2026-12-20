@@ -46,6 +46,7 @@ import { moneyQuestionHandoff } from '../worker/src/lib/money-handoff.js';
 import { isMonthlyReportQuestion, MONTHLY_REPORT_ANSWER, monthlyReportUnavailable } from '../worker/src/lib/monthly-report-contract.js';
 import { recordObservation } from '../worker/src/lib/query-intent.js';
 import { createMcpQueryTiming, partBRouteReceiptFromTiming } from "./brain-mcp-timing.mjs";
+import { questionDateWindow, inDateWindow, leadWithDated } from "./brain-think-date.mjs";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -942,11 +943,10 @@ async function runTool(name, args = {}, queryTiming = null) {
           .map((citation) => Number(citation?.n))
           .filter((position) => Number.isInteger(position) && position > 0),
       );
-      const candidates = (d.results ?? [])
-        .filter((_, index) => includeAllCandidates || !citedPositions.has(index + 1))
-        .map((r, index) => {
-          const excerpt = excerptsOnly ? documentEvidenceForAssistant(r, args.q, index) : null;
-          const projection = excerpt || snippetExcerpt(r);
+      const projectRows = (rows, dated = false) =>
+        rows.map((r, index) => {
+          const excerpt = excerptsOnly && !dated ? documentEvidenceForAssistant(r, args.q, index) : null;
+          const projection = excerpt || snippetExcerpt(r, dated);
           return {
             source: r.source,
             source_kind: r.source_kind ?? null,
@@ -967,6 +967,8 @@ async function runTool(name, args = {}, queryTiming = null) {
             ...excerpt,
           };
         });
+      const candidates = projectRows((d.results ?? [])
+        .filter((_, index) => includeAllCandidates || !citedPositions.has(index + 1)));
       if (includeAllCandidates || candidates.length) out.results = candidates;
       if (withheld && !setAside) {
         const n = out.results?.length || 0;
@@ -1021,6 +1023,30 @@ async function runTool(name, args = {}, queryTiming = null) {
         const coverageNote = documentExcerptCoverageNote(d);
         out.note = [DOCUMENT_EXCERPT_INSTRUCTIONS, withheld && !setAside ? out.note : null,
           coverageNote && !d.answer.includes(coverageNote) ? coverageNote : null, scanned].filter(Boolean).join(" ");
+      }
+      // Only supplement a missed day. Keep the finalized reading intact if the extra search fails.
+      const asked = smoke || out.ledger || d.money_handoff ? null : questionDateWindow(args.q);
+      if (asked) {
+        const from = Date.parse(dateOnlyInstant(asked.from, "from"));
+        const to = Date.parse(dateOnlyInstant(asked.to, "to"));
+        const matches = row => {
+          const date = row?.ts ?? row?.date;
+          return DATE_ONLY.test(date) ? asked.from <= date && date <= asked.to : inDateWindow(row, from, to);
+        };
+        if (!(Array.isArray(citations) && citations.some(matches)) && !d.results?.some(matches)) {
+          try {
+            const { response } = await searchWorker({ q: args.q, source: args.source, ...asked }, queryTiming);
+            const rows = response.results.filter(matches).slice(0, boundedInteger(args.limit, 8, 1, 25));
+            if (rows.length) {
+              const day = asked.from === asked.to ? asked.from : `${asked.from} through ${asked.to}`;
+              const results = leadWithDated(out.results, projectRows(rows, true));
+              const note = [`Records for ${day} appear first in results (question_date_match: true). Use them for the dated part and cite each title and date.`, out.note].filter(Boolean).join(" ");
+              const extra = { results, note, question_date: asked };
+              const size = Buffer.byteLength(JSON.stringify({ ...out, ...extra, confidence_text: ownerConfidenceLine(out.confidence) }));
+              if (size <= MCP_RESULT_MAX_BYTES - 1000) Object.assign(out, extra);
+            }
+          } catch { /* Keep the original answer. */ }
+        }
       }
       out.confidence_text = ownerConfidenceLine(out.confidence);
       for (const field of ["answer", "note", "answer_error"]) if (typeof out[field] === "string") out[field] = ownerOutputText(out[field]);
