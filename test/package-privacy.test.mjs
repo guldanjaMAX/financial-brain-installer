@@ -450,6 +450,7 @@ const expected = [
   "components/brain-mcp.mjs",
   "components/brain-mcp-runtime.mjs",
   "components/brain-http.mjs",
+  "components/brain-think-date.mjs",
   // Shared closed schema used immediately before Worker JSON serialization
   // and again before the CLI accepts or renders a financial-picture receipt.
   "worker/src/lib/financial-picture-contract.js",
