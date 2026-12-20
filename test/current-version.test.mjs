@@ -306,6 +306,7 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
 assert.deepEqual([...currentNotesOnly.matchAll(/^## (\d+\.\d+\.\d+)\b/gmu)].map(match => match[1]), [version],
   "whatsnew must show exactly one release heading for the installed version");
+assert.match(currentNotesOnly, /^- When a Gmail import resumes, it now checks saved messages in groups so it can reach waiting mail sooner\. Check import progress after the next run\.$/mu);
 assert.match(currentNotesOnly, /^- If you approve a Drive folder and its parent, the cloud import now scans the folder once\. Check that files from both folders appear\.$/mu);
 assert.match(currentNotesOnly, /^- If your computer cannot read one Drive photo, it can keep importing other files\. Check import progress for files waiting for another try\.$/mu);
 assert.match(currentNotesOnly, /^- Ask about this month’s cash flow .*posted deposits and payments\..*cited transactions/mu);
