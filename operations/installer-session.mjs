@@ -6,6 +6,9 @@ import { TextDecoder } from 'node:util';
 const sessions = new WeakSet();
 const created = new WeakSet();
 const active = new WeakMap();
+const numberedPipe = Symbol('numbered-pipe');
+const ownerGrants = new WeakMap();
+const testAccountSHA256 = '554606bdffe1e5d590ad6b21269a34449ca172e2db38c4797a90a4ed5f45bcd6';
 const ID = /^[a-f0-9]{32}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const MAX = 16_384;
@@ -232,7 +235,7 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
         bytes=Buffer.concat([bytes,input.subarray(offset,offset+count)]);offset+=count;
         if(bytes.length!==(expected||4))continue;
         if(!expected) { expected=bytes.readUInt32LE();bytes=Buffer.alloc(0);if(expected<1||expected>MAX)stop('INSTALLER_FRAME_TOO_LARGE');continue; }
-        const frame=parseFrame(bytes);bytes=Buffer.alloc(0);expected=0;clearTimeout(frameTimer);frameTimer=null;
+        const frame=parseFrame(bytes);bytes.fill(0);bytes=Buffer.alloc(0);expected=0;clearTimeout(frameTimer);frameTimer=null;
         const current=waiter;waiter=null;if(!current)stop('INSTALLER_UNEXPECTED_FRAME');current.resolve(frame);
       }
     } catch(error) {fail(installerErrorCode(error,'INSTALLER_FRAME_INVALID'));}
@@ -246,12 +249,36 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
         stream.on('data',data);stream.on('error',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('end',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('close',()=>fail('INSTALLER_TRANSPORT_LOST'));
         const response=receive();handshakeTimer=setTimeout(()=>fail('INSTALLER_HANDSHAKE_TIMEOUT'),10_000);
         send({v:2,type:'hello',run,build,catalog,producer:'cli'});const frame=await response;clearTimeout(handshakeTimer);
+        // A private capability, not a CLI flag, environment variable or renderer
+        // option. Only the numbered setup operation requests the actual grant.
+        if (pipe[numberedPipe] && frame?.ownerCloudflare === true) {
+          delete frame.ownerCloudflare;
+          ownerGrants.set(session, readOwnerGrant);
+        }
         if(!exact(frame,['v','type','run','build','catalog','lease','nextSeq']) || frame.v!==2 || frame.type!=='hello-ack' ||
           frame.run!==run || frame.build!==build || frame.catalog!==catalog || !id(frame.lease) || !integer(frame.nextSeq))stop('INSTALLER_HANDSHAKE_INVALID');
         lease=frame.lease;nextSeq=frame.nextSeq;sessions.add(session);return session;
       } catch(error) {fail(installerErrorCode(error,'INSTALLER_HANDSHAKE_INVALID'));throw failed;}
     })();
     return readyPromise;
+  }
+  async function readOwnerGrant() {
+    assertVerifiedInstallerSession(session);
+    if (pending) stop('INSTALLER_BUSY');
+    pending=true;
+    const timeout=setTimeout(()=>fail('INSTALLER_HANDSHAKE_TIMEOUT'),10_000);
+    try {
+      const response=receive();
+      send({v:2,type:'owner-cloudflare',run,lease});
+      const frame=await response;
+      if (!exact(frame,['v','type','run','lease','grant']) || frame.v!==2 || frame.type!=='owner-cloudflare' ||
+          frame.run!==run || frame.lease!==lease || !exact(frame.grant,['mode','accountId','token']))
+        stop('INSTALLER_HANDSHAKE_INVALID');
+      const {mode,accountId,token}=frame.grant;
+      if (mode!=='1' || !id(accountId) || createHash('sha256').update(accountId).digest('hex')!==testAccountSHA256 ||
+          typeof token!=='string' || !/^[!-~]{20,512}$/.test(token)) stop('INSTALLER_UNSCOPED_APPROVAL');
+      return {accountId,bytes:Buffer.from(token,'ascii')};
+    } finally { pending=false;clearTimeout(timeout); }
   }
   async function consume(request,seq,outcome) {
     const next=receive();send({v:2,type:'consumed',run,lease,seq,request,outcome});const frame=await next;
@@ -421,6 +448,7 @@ export function createNumberedInstallerSession({pipe, providerPipe, run, build, 
     stop('INSTALLER_SESSION_INVALID');
   }
   return createInstallerSession({run,build,catalog,pipe:{
+    [numberedPipe]:true,
     native:true,
     connect: () => createConnection(prefix + pipe),
     async navigate(frame) {
@@ -448,6 +476,10 @@ export function createNumberedInstallerSession({pipe, providerPipe, run, build, 
       }
     },
   }});
+}
+export function installerOwnerGrant(session) {
+  assertVerifiedInstallerSession(session);
+  return ownerGrants.get(session) ?? null;
 }
 export async function verifiedInstallerSession(session) {
   if(!created.has(session))stop('INSTALLER_SESSION_UNVERIFIED');

@@ -574,6 +574,7 @@ internal sealed class SetupBroker : IDisposable
     internal event Action<string> Paused;
     internal Func<PromptRequest, bool> PromptAllowed;
     internal Func<ProviderOperation, bool> OperationAllowed;
+    internal Dictionary<string,string> OwnerGrant;
 
     private sealed class Producer
     {
@@ -590,6 +591,7 @@ internal sealed class SetupBroker : IDisposable
         internal string UpdateHostname;
         internal string UpdateDaily;
         internal int UpdatePhase = -1;
+        internal bool GrantIssued;
     }
     private sealed class Pending
     {
@@ -799,7 +801,12 @@ internal sealed class SetupBroker : IDisposable
             if (cancelledChild != 0)
                 await ControlFrame.Write(pipe, ControlJson.Obj("v", 2, "type", "producer-cancelled", "run", Run,
                     "build", Build, "catalog", Catalog, "provider", "google", "pid", cancelledChild), lifetime.Token).ConfigureAwait(false);
-            await ControlFrame.Write(pipe, ack, lifetime.Token).ConfigureAwait(false);
+            // Only advertise availability on the authenticated CLI lease. The
+            // page sees the original acknowledgement, never the private copy.
+            var wireAck = ack;
+            if (OwnerGrant != null && owner.Producer.Role == "cli")
+                wireAck = new Dictionary<string,object>(ack) { {"ownerCloudflare", true} };
+            await ControlFrame.Write(pipe, wireAck, lifetime.Token).ConfigureAwait(false);
 #if SETUP_TEST
             // The account marker goes to the registered CLI only, never to the page.
             if (ack.ContainsKey("testSession")) { ack = new Dictionary<string, object>(ack); ack.Remove("testSession"); }
@@ -855,6 +862,16 @@ internal sealed class SetupBroker : IDisposable
             lock (gate) RequireLease(frame, owner);
             ControlJson.Require(ControlJson.Integer(frame["v"], 2, 2) && frame["type"] is string, "CONTROL_TYPE");
             switch ((string)frame["type"]) {
+                case "owner-cloudflare":
+                    ControlJson.Fields(frame, "v", "type", "run", "lease");
+                    ControlJson.Require(OwnerGrant != null && owner.Producer.Role == "cli" && !owner.GrantIssued,
+                        "CONTROL_LEASE");
+                    owner.GrantIssued = true;
+                    // This reply has no Project path. ControlFrame clears its wire buffer.
+                    await ControlFrame.Write(pipe, ControlJson.Obj("v", 2, "type", "owner-cloudflare",
+                        "run", Run, "lease", owner.Id, "grant", ControlJson.Obj("mode", OwnerGrant["mode"],
+                            "accountId", OwnerGrant["accountId"], "token", OwnerGrant["token"])), lifetime.Token).ConfigureAwait(false);
+                    break;
                 case "producer-handoff":
                     ControlJson.Fields(frame, "v", "type", "run", "lease", "pid");
                     ControlJson.Require(owner.Producer.Role == "kit" && ControlJson.Integer(frame["pid"], 1, Int32.MaxValue), "CONTROL_HANDOFF");

@@ -4,7 +4,7 @@ import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
 import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
-import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
+import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities, installerOwnerGrant } from "./operations/installer-session.mjs";
 export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
 import { openUpdateProgress } from "./operations/update-progress.mjs";
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
@@ -509,6 +509,8 @@ import {
 import {
   CLOUDFLARE_OAUTH_SCOPES,
   captureCloudflareOAuthToken,
+  cloudflareOAuthRequest,
+  preflightCloudflareOAuthAccount,
   CloudflareOAuthSessionError,
   cloudflareOAuthChildEnvironment,
   cloudflareOAuthProfileName,
@@ -2031,8 +2033,14 @@ async function cfOnce(path, {
   // inventory from one page of it. Every other caller keeps the bare result.
   envelope = false,
 } = {}) {
+  const scope = cloudflareTokenSession.getStore();
+  const ownerTest = scope?.source === "installer-test";
+  if (ownerTest && !new URL(API + path).href.startsWith(API + "/accounts/" + scope.account.id + "/")) {
+    throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
+  }
   const res = await http(API + path, {
     method,
+    ...(ownerTest ? {redirect: "error", cache: "no-store"} : {}),
     headers: {
       Authorization: `Bearer ${token()}`,
       ...(body && !raw ? { "Content-Type": "application/json" } : {}),
@@ -2175,6 +2183,14 @@ function createSetupManifest(path, m) {
  * and provisioning a brain into someone else's account has no clean undo.
  */
 async function resolveAccount(m) {
+  // Provision, deploy and verify resolve the account again. An account-scoped
+  // grant must never fall back to listing accounts or selecting another one.
+  const scope = cloudflareTokenSession.getStore();
+  if (scope?.source === "installer-test") {
+    const config = m.infrastructure?.cloudflare;
+    if (config?.account_id !== scope.account.id || config.auth_profile) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
+    return scope.account;
+  }
   const accounts = await cf("/accounts");
   if (!accounts.length) die("this Cloudflare approval cannot see any account.");
 
@@ -2769,6 +2785,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
     try {
       list = await cf(`/accounts/${acct.id}/vectorize/v2/indexes`);
     } catch (e) {
+      if (cloudflareTokenSession.getStore()?.source === "installer-test") throw e;
       // A bounded recovery token may lack Vectorize Edit. Fall through to the
       // named browser session rather than stopping an install that can complete.
       viaApi = false;
@@ -33947,6 +33964,50 @@ export async function runNumberedKitOperation({operation, input, manifest, sessi
   }
 }
 
+// Windows owner Setup only. Keep the normal account, Paid, creation and
+// product checks. Never enter the profile, hidden prompt or token-store paths.
+async function withOwnerCloudflare(readGrant, action, options) {
+  const deny = () => { throw installerPause("INSTALLER_UNSCOPED_APPROVAL"); };
+  if (options.authProfile || cloudflareTokenAvailable()) deny();
+  const {accountId, bytes} = await readGrant();
+  const target = options.manifestPath;
+  const record = join(dirname(target), "CREATE-STARTED.json");
+  function checkTarget() {
+    const saved = existsSync(record);
+    if (options.accountId != null && options.accountId !== accountId) deny();
+    if (saved && JSON.parse(readFileSync(record, "utf8")).identity?.accountId !== accountId) deny();
+    if (existsSync(target)) {
+      const config = JSON.parse(readFileSync(target, "utf8")).infrastructure?.cloudflare;
+      if (!saved || config?.account_id !== accountId || config.auth_profile) deny();
+    }
+  }
+  try {
+    checkTarget();
+    // Scoped tokens need no access to the account list or token policies.
+    const verified = await cloudflareOAuthRequest("/accounts/" + accountId, bytes);
+    if (verified?.id !== accountId) deny();
+    const account = Object.freeze({id: accountId, name: "Cloudflare test account"});
+    if (await options.accountPrompt({accounts: [account]}) !== accountId) deny();
+    const preflight = await preflightCloudflareOAuthAccount(bytes, account, {
+      registrationContext: "setup", r2Required: options.oauthOptions.r2Required,
+      beforeProductPreflight: async reached => {
+        if (reached.id !== accountId) deny();
+        checkTarget();
+        await options.oauthOptions.beforeProductPreflight(account);
+      },
+    });
+    if (preflight.account?.id !== accountId || cloudflareTokenAvailable()) deny();
+    checkTarget();
+    // No recovery or credential-store lookup. The scope is confined to this
+    // action and the buffer is scrubbed even if provisioning fails.
+    return await cloudflareTokenSession.run({buffer: bytes, source: "installer-test", account}, () =>
+      action({method: "api_token", profile: null, account, preflight}));
+  } catch (error) {
+    // Provider diagnostics may include the request. Keep only known pause codes.
+    throw installerPause(installerErrorCode(error, "INSTALLER_UNSCOPED_APPROVAL"));
+  } finally { bytes.fill(0); }
+}
+
 export async function cmdSetupInteractive(manifestPath, options = {}) {
   const installer = options.installerSession ? await verifiedInstallerSession(options.installerSession) : null;
   const pin = installer ? installerBinding(options.installerBinding) : null;
@@ -34045,7 +34106,11 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
   if (automationToken && !forceToken && !resumeToken) {
     die("Setup needs an owner-approved browser sign-in. A technician must explicitly select recovery for automation access. Nothing was created.");
   }
-  const tokenPath = forceToken || resumeToken;
+  const ownerGrant = installer && installerOwnerGrant(installer);
+  if (ownerGrant && (browserSignIn || flags["adopt-cloudflare-profile"] !== undefined)) {
+    throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
+  }
+  const tokenPath = forceToken || resumeToken || Boolean(ownerGrant);
   let accountPath = String(flags["cloudflare-account"] || "").trim().toLowerCase() || null;
   if (accountPath && !["create", "existing"].includes(accountPath)) {
     die("--cloudflare-account accepts create or existing");
@@ -34212,7 +34277,9 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
       });
     },
   });
-  return (options.withCloudflareControlCredential ?? withCloudflareControlCredential)(
+  const control = ownerGrant ? (action, settings) => withOwnerCloudflare(ownerGrant, action, settings)
+    : options.withCloudflareControlCredential ?? withCloudflareControlCredential;
+  return control(
     setupAction,
     {
       manifestPath: target,

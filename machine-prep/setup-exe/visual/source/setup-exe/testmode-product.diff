@@ -4,8 +4,8 @@
  import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
  export { withSetupTimings } from "./operations/setup-timings.mjs";
  import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
--import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
-+import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities, installerTestAccount } from "./operations/installer-session.mjs";
+-import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities, installerOwnerGrant } from "./operations/installer-session.mjs";
++import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities, installerOwnerGrant, installerTestAccount } from "./operations/installer-session.mjs";
  export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
  import { openUpdateProgress } from "./operations/update-progress.mjs";
  import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
@@ -145,11 +145,11 @@
 +const testAccounts = new WeakMap();
  const created = new WeakSet();
  const active = new WeakMap();
- const ID = /^[a-f0-9]{32}$/;
+ const numberedPipe = Symbol('numbered-pipe');
 @@ -245,9 +246,13 @@
-         stream.on('data',data);stream.on('error',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('end',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('close',()=>fail('INSTALLER_TRANSPORT_LOST'));
-         const response=receive();handshakeTimer=setTimeout(()=>fail('INSTALLER_HANDSHAKE_TIMEOUT'),10_000);
-         send({v:2,type:'hello',run,build,catalog,producer:'cli'});const frame=await response;clearTimeout(handshakeTimer);
+           delete frame.ownerCloudflare;
+           ownerGrants.set(session, readOwnerGrant);
+         }
 -        if(!exact(frame,['v','type','run','build','catalog','lease','nextSeq']) || frame.v!==2 || frame.type!=='hello-ack' ||
 +        const test = Object.hasOwn(frame, 'testSession');
 +        if (test && (!exact(frame.testSession, ['schema','accountId']) || frame.testSession.schema !== 1 || !id(frame.testSession.accountId))) stop('INSTALLER_HANDSHAKE_INVALID');
