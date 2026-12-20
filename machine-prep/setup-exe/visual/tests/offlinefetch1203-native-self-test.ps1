@@ -13,7 +13,7 @@ $start=$source.IndexOf('public static bool WarmWranglerCache(')
 if ($start -lt 0) { throw 'FETCH_METHOD_NOT_REACHED' }
 $end=$source.IndexOf('private static readonly object authGate',$start)
 $warm=$source.Substring($start,$end-$start)
-$match=[regex]::Match($warm,'"-Command",\s*"([^"\r\n]+)"')
+$match=[regex]::Match(($warm -replace '"\s*\+\s*"',''),'"-Command",\s*"([^"\r\n]+)"')
 if (-not $match.Success) { throw 'FETCH_COMMAND_NOT_REACHED' }
 $command=$match.Groups[1].Value
 if ([regex]::Matches($command,'exit \$LASTEXITCODE').Count -ne 1) { throw 'EXIT_BOUNDARY' }
@@ -92,4 +92,10 @@ $script:interrupt=$true
 $script:order.Clear()
 $result=& $fetch
 Check ($result -eq 0 -and ($script:order -join '|') -ceq 'interrupted|wait-5|rebuilt') 'new partial entry repaired between attempts'
+[IO.Directory]::Move($entry,($entry+'.rebuilt'))
+New-PartialEntry $entry
+$lock=[IO.Directory]::CreateDirectory((Join-Path $entry 'concurrency.lock'))
+$script:order.Clear()
+$result=& $fetch
+Check ($result -eq -4058 -and [IO.Directory]::Exists($lock.FullName)) 'locked entry left to npm and failure propagated'
 Write-Host ('SUMMARY '+$script:checks+'/'+$script:checks+' production-command decisions; Windows owned-job proof remains a host check')

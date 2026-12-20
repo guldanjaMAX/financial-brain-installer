@@ -10,11 +10,14 @@ const read = name => fs.readFileSync(path.join(root, 'source/setup-exe', name), 
 const source = read('SetupClaudeProcess.cs');
 const warm = source.slice(source.indexOf('public static bool WarmWranglerCache('), source.indexOf('private static readonly object authGate'));
 assert.ok(warm.includes('EngineSession.StartAttached'), 'actual fetch dispatch reached');
-const command = warm.match(/"-Command",\s*"([^"\r\n]+)"/)[1];
+const command = warm.replace(/"\s*\+\s*"/g, '').match(/"-Command",\s*"([^"\r\n]+)"/)[1];
 
 // Translate only syntax in the actual command; do not reconstruct retry policy.
 function run(codes) {
-  let body = command.replace(/& \$env:BRAIN_SETUP_WARM_NPX --yes wrangler@4\.131\.1 --version/g,
+  // Native companion runs the real filesystem helper. Project its call at each retry.
+  let body = command.replace(/^function Move-IncompleteWrangler .*?; (?=for \()/, '')
+    .replace(/Move-IncompleteWrangler;/g, 'repair();')
+    .replace(/& \$env:BRAIN_SETUP_WARM_NPX --yes wrangler@4\.131\.1 --version/g,
     'lastExitCode = npx("--yes", "wrangler@4.131.1", "--version")')
     .replace(/Start-Sleep -Seconds \(([^)]+)\)/g, 'sleep($1)')
     .replace(/\$LASTEXITCODE/g, 'lastExitCode').replace(/\$attempt/g, 'attempt')
@@ -23,13 +26,20 @@ function run(codes) {
     .replace(/exit lastExitCode/g, 'return lastExitCode');
   assert.doesNotMatch(body, /\$|Start-Sleep|\bexit\b/, 'projection must cover the whole production command');
   const calls = [], waits = [], order = [];
-  const result = new Function('npx', 'sleep', 'let lastExitCode; ' + body)(
-    (...args) => { calls.push(args); order.push('fetch'); return codes[Math.min(calls.length - 1, codes.length - 1)]; },
+  let repairs = 0;
+  const result = new Function('repair', 'npx', 'sleep', 'let lastExitCode; ' + body)(
+    () => repairs++,
+    (...args) => { calls.push(args); assert.equal(repairs, calls.length); order.push('fetch'); return codes[Math.min(calls.length - 1, codes.length - 1)]; },
     seconds => { waits.push(seconds); order.push('wait-' + seconds); });
   assert.ok(calls.length > 0, 'real command reached npx even in negative cases');
   for (const args of calls) assert.deepEqual(args, ['--yes', 'wrangler@4.131.1', '--version']);
   return {result, calls: calls.length, waits, order};
 }
+test('repair targets the npm exec key for the exact warmup pin', () => {
+  const pin = command.match(/--yes (wrangler@[\d.]+) --version/)[1];
+  const key = require('node:crypto').createHash('sha512').update(pin).digest('hex').slice(0, 16);
+  assert.ok(command.includes("'_npx','" + key + "'"));
+});
 test('first success does not delay or refetch', () => {
   assert.deepEqual(run([0]), {result:0, calls:1, waits:[], order:['fetch']});
 });

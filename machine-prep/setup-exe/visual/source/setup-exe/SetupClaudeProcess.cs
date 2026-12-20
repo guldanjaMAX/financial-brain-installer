@@ -159,9 +159,25 @@ public static class SetupClaudeProcess
         if (!Path.IsPathRooted(npx) || !File.Exists(npx) || timeoutMilliseconds < 1)
             throw new InvalidOperationException("WARMUP_SOURCE");
         // Keep retries inside the same owned job and overall deadline, including serial fallback.
+        // Interrupted npx can reuse node_modules but fail loading the enclosing package.json
+        // (npm/cli#8083, #8151). Under the runtime mutex, set aside only this pin's partial
+        // entry. Leave npm's lock recovery to npm and let --version decide success.
         var engine = EngineSession.StartAttached(EngineSession.SystemPowerShell,
             new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-                "for ($attempt=0; $attempt -lt 3; $attempt++) { if ($attempt -gt 0) { Start-Sleep -Seconds (5 * $attempt) }; & $env:BRAIN_SETUP_WARM_NPX --yes wrangler@4.131.1 --version; if ($LASTEXITCODE -eq 0) { break } }; exit $LASTEXITCODE" },
+                "function Move-IncompleteWrangler { try { " +
+                    "if (-not [IO.Path]::IsPathRooted($env:LOCALAPPDATA)) { return }; " +
+                    "$dir=$env:LOCALAPPDATA; foreach ($part in @('npm-cache','_npx','c4e09ea4da0c6ba2')) { " +
+                        "$dir=[IO.Path]::Combine($dir,$part); " +
+                        "if ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) { return } }; " +
+                    "if ([IO.File]::Exists($dir+'/node_modules/wrangler/package.json') -and " +
+                        "[IO.Directory]::GetFileSystemEntries($dir,'concurrency.lock').Length -eq 0 -and " +
+                        "[IO.Directory]::GetFileSystemEntries($dir,'package.json').Length -eq 0) { " +
+                        "[IO.Directory]::Move($dir,$env:LOCALAPPDATA+'/npm-cache/wrangler-incomplete-'+[guid]::NewGuid()) } " +
+                "} catch { return } }; " +
+                "for ($attempt=0; $attempt -lt 3; $attempt++) { " +
+                    "if ($attempt -gt 0) { Start-Sleep -Seconds (5 * $attempt) }; " +
+                    "Move-IncompleteWrangler; & $env:BRAIN_SETUP_WARM_NPX --yes wrangler@4.131.1 --version; " +
+                    "if ($LASTEXITCODE -eq 0) { break } }; exit $LASTEXITCODE" },
             new EngineLaunch {
                 WorkingDirectory = Environment.CurrentDirectory,
                 Environment = new Dictionary<string, string> { { "BRAIN_SETUP_WARM_NPX", npx } },

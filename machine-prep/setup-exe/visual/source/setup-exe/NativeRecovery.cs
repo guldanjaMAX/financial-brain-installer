@@ -250,6 +250,11 @@ internal sealed class RecoveryPage
             page.Headline = "Setup is paused";
             page.Body = "You paused Setup. Continue when you are ready.";
             page.Primary = "Continue setup"; page.Link = "Get help";
+        } else if (check == "wrangler") {
+            page.Key = "tools"; page.Phase = 0; page.Eyebrow = "SETUP TOOLS";
+            page.Headline = "Setup couldn't prepare the Cloudflare tools";
+            page.Body = "This check made no changes to your Cloudflare account. Check your internet connection and choose Try again.";
+            page.Link = "Get help";
         } else if (reason == "tools-timeout" || check == "tools-timeout") {
             page.Key = "tools"; page.Phase = 0; page.Eyebrow = "TAKING A LITTLE LONGER";
             page.Headline = "This step is taking longer than usual";
