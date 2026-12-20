@@ -306,6 +306,8 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
 assert.deepEqual([...currentNotesOnly.matchAll(/^## (\d+\.\d+\.\d+)\b/gmu)].map(match => match[1]), [version],
   "whatsnew must show exactly one release heading for the installed version");
+assert.match(currentNotesOnly, /^- If you approve a Drive folder and its parent, the cloud import now scans the folder once\. Check that files from both folders appear\.$/mu);
+assert.match(currentNotesOnly, /^- If your computer cannot read one Drive photo, it can keep importing other files\. Check import progress for files waiting for another try\.$/mu);
 assert.match(currentNotesOnly, /^- Ask about this month’s cash flow .*posted deposits and payments\..*cited transactions/mu);
 assert.match(currentNotesOnly, /^- A bank difference stays visible until a complete update can check it again\./mu);
 assert.match(currentNotesOnly, /^- Drive can keep scanning folders while older files wait for recovery\./mu);
