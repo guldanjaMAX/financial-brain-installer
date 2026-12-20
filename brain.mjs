@@ -21855,13 +21855,30 @@ const cmdIngestRemoteRun = async (
     const gmailRemovalSafetyCount = storedBeforeSweep.size;
     if (!dry && window && !gmailWindowPaused) {
       const remaining = new Set(window.remaining_ids);
-      for (const id of window.ids) if (checked.has(`${sourceName}:${id}`) && !remaining.has(id) &&
-          !Object.hasOwn(state.skipped || {}, `${sourceName}:${id}`)) {
-        const key = `${sourceName}:${id}`;
-        // A locally settled window prefix is also resume evidence. Family
-        // presence cannot hide a missing part after a database recovery.
-        if (!storedBeforeSweep.has(key) || !await verifyGmailAccepted(key,state.done[key])) {
-          remaining.add(id); gmailAcceptedUids.delete(key);
+      // Batch exact readback of the settled prefix before admitting the suffix.
+      const prefix = window.ids.filter(id => checked.has(sourceName + ":" + id) && !remaining.has(id) &&
+        !Object.hasOwn(state.skipped || {}, sourceName + ":" + id));
+      for (let i = 0; i < prefix.length;) {
+        const key = sourceName + ":" + prefix[i], geometry = state.gmail_accepted_parts?.[key]?.geometry;
+        const keys = [], parts = [];
+        for (let j = i; j < prefix.length; j++) {
+          const uid = sourceName + ":" + prefix[j], p = state.gmail_accepted_parts?.[uid];
+          if (!storedBeforeSweep.has(uid) || !p?.parts?.length || p.revision !== state.done[uid] ||
+              p.policy_fingerprint !== policyFingerprint || p.geometry?.size !== geometry?.size ||
+              p.geometry?.overlap !== geometry?.overlap || parts.length + p.parts.length > 50) break;
+          keys.push(uid); parts.push(...p.parts);
+        }
+        const proof = keys.length > 1 ? await gmailRead(opts =>
+          attachmentDelivery.readCurrentParts({ proof: { geometry, parts }, ...opts })) : null;
+        const confirmed = new Set(proof?.parts.map(p => p.source_id));
+        if (!keys.length) keys.push(key);
+        for (const uid of keys) {
+          const id = prefix[i++], saved = state.gmail_accepted_parts?.[uid];
+          if (proof && saved.parts.every(p => confirmed.has(p.source_id))) {
+            state.gmail_accepted_parts[uid] = { ...saved, database: proof.database };
+          } else if (!storedBeforeSweep.has(uid) || !await verifyGmailAccepted(uid, state.done[uid])) {
+            remaining.add(id); gmailAcceptedUids.delete(uid);
+          }
         }
       }
       window.remaining_ids = [...remaining]; ids = [...remaining].slice(0, limit);
