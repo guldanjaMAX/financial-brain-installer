@@ -141,6 +141,11 @@ internal class RiskTests {
                 .GetValue(journal)).Wait();
             return journal.Previous().Step=="prepare";
         });
+        Check("update", () => {
+            var method = typeof(Program).GetMethod("TryStartUpdater",BindingFlags.NonPublic|BindingFlags.Static);
+            var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(root,"absent.exe")) { UseShellExecute=false };
+            return method!=null && method.Invoke(null,new object[]{start})==null;
+        });
         return failures == 0 ? 0 : 1;
     }
     sealed class ProbeWindow : IProviderWindow {

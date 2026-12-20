@@ -170,7 +170,7 @@ internal static class Program
                         "\" -CurrentVersion " + Assembly.GetExecutingAssembly().GetName().Version + " -WorkRoot \"" + root +
                         "\" -ResultPath \"" + result + "\""
                 };
-                using (var process = Process.Start(update)) if (process != null) process.WaitForExit();
+                using (var process = TryStartUpdater(update)) if (process != null) process.WaitForExit();
                 if (File.Exists(result)) return 0;
             }
             AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e) {
@@ -196,6 +196,14 @@ internal static class Program
         } finally { if (instance != null) instance.Dispose(); }
 #endif
     }
+
+#if !TEXT_ONLY
+    private static Process TryStartUpdater(ProcessStartInfo update)
+    {
+        try { return Process.Start(update); }
+        catch (System.ComponentModel.Win32Exception) { return null; }
+    }
+#endif
 
 #if SETUP_TEST
     // Unattended cloud-test entry. No updater (a TEST build must never replace itself
