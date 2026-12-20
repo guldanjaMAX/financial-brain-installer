@@ -28,10 +28,10 @@ test('finished reader resolves the same kit location as the actual kit writer', 
 
 test('missing-kit finished rerun offers a new Brain before updater or engine dispatch', () => {
   const launcher = source('VisualLauncher.cs');
-  const run = launcher.slice(launcher.indexOf('private static int Run(string[] args)'), launcher.indexOf('#if SETUP_TEST\n    // Unattended'));
+  const run = launcher.slice(launcher.indexOf('private static int Run(string[] args, Dictionary<string,string> grant)'), launcher.indexOf('#if SETUP_TEST\n    // Unattended'));
   assert.match(run, /SetupLaunchLock.TryAcquire/, 'actual owner startup and launch lock reached');
   const gate = run.indexOf('FinishedSetupRerun.Offer(');
-  assert.ok(gate > run.indexOf('string root = ExtractBundle()') && gate < run.indexOf('if (!test && args.Length == 0)'), 'decision uses verified extracted source before updater/engine work');
+  assert.ok(gate > run.indexOf('string root = ExtractBundle()') && gate < run.indexOf('if (!test && args.Length == 0 && grant == null)'), 'decision uses verified extracted source before updater/engine work');
   assert.match(run, /if \(!test && FinishedSetupRerun\.Offer\([^\n]+\)\) return 0;/);
   assert.match(launcher, /Start a new Brain/);
   assert.match(launcher, /if \(!HasFinished\(local\) \|\| !kitMissing\(\)\) return false;/, 'healthy finished installs retain their Finish flow');

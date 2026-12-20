@@ -70,7 +70,7 @@ test('disk full and write denied predicates use error identity, never localized 
 test('launcher retries preserve one-time WinForms initialization',()=>{
   const source=read('source/setup-exe/VisualLauncher.cs');
   const start=source.indexOf('    private static int Main(string[] args)');
-  const end=source.indexOf('    private static int Run(string[] args)',start);
+  const end=source.indexOf('    private static int Run(string[] args, Dictionary<string,string> grant)',start);
   assert.ok(start>0 && end>start,'launcher retry entry reached');
   const entry=source.slice(start,end);
   assert.ok(entry.indexOf('SetCompatibleTextRenderingDefault(false)')>=0);

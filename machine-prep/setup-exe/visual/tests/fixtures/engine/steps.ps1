@@ -1438,7 +1438,7 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
         }
         if ($status -ceq 'verified') {
             $adapter=Join-Path $script:Run 'package\scripts\run-approved-release-update.mjs'
-            $seed=New-SetupBackgroundStartInfo @($adapter,'--seed-finish',$script:Manifest,'0436','0.4.48','a342cc2a74d57809fbbb7216f9e58154b854b82a7718d88d9b27e39858b68b57')
+            $seed=New-SetupBackgroundStartInfo @($adapter,'--seed-finish',$script:Manifest,'0436','0.4.48','6d426456179d2eb1460bf0b27da3dc620d34bc126b47ff97bfb3063331d76be8')
             $child=Invoke-SetupBackgroundProcess $seed
             try {
                 $child.WaitForExit()

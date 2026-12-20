@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "zip_filename": "financial-brain-0.4.48-1fb4924865b0e667.zip",
-  "zip_sha256": "1fb4924865b0e667c3e38f9b81ed75d967785970b638dbd2f6a6a8bd522ab912",
-  "zip_bytes": 10230994,
+  "zip_filename": "financial-brain-0.4.48-7065f61b904bd575.zip",
+  "zip_sha256": "7065f61b904bd57557ef461ee30f2b7c6ab02eea52fa2c46592b902dd96c8a34",
+  "zip_bytes": 10232537,
   "zip_file_count": 14,
-  "setup_sha256": "96d90dc65a7f57aa8ab88bfda4c804734e5af4e8c6269e627b3604c2fbaec627",
-  "start_sha256": "969b6e99c39387e4cd81dcfa0e4c3159a63c403cf0055088f4ecf07a00effcbe",
-  "steps_sha256": "2cec24bd793dd4d74e58d10543390dcb2ba66b8b0e7a0c1cd3f3cfaa4b8521d5",
+  "setup_sha256": "dc31af0fa099890712385c10bdde2f82d035a1c295dcc37a0aee5d78415cbafb",
+  "start_sha256": "850eca0e595ab11b1a07c195f4689a627f21f4a13fed1a82bd2469d679e66838",
+  "steps_sha256": "8c55505dcdec81ce34d97fa5d55f1c4e0b617c21e7223fafc6e63e48c97428e2",
   "legacy_setup_sha256": "d4f312a795af4d9c308dd3e7f2dfbe0cbef8edb9f81f72bd383d59b8ab6540c0",
-  "hooks_sha256": "5969092cc4088355f47ebce26d29db6368a1317e5ea829a9781013dd18d3eee6",
+  "hooks_sha256": "a34b07ba30fc46b912ca5b2a22e92d5268e85a88bbf648583ee388ac02888356",
   "package_file_count": 1548
 }
