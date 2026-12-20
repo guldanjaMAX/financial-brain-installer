@@ -18,8 +18,8 @@
     const suffix=/^([+-]?\d[\d,]*(?:\.\d+)?)\s*(?:USD|(?:US\s+)?dollars?)$/i.exec(value);
     return suffix?amount(suffix[1]):null;
   };
-  const sameSource=(r,id)=>r&&(r.id===id||r.doc_uid===id||r.source_id===id||
-    r.source+':'+r.source_id===id||r.source+':'+r.ref===id);
+  const sameSource=(r,id)=>r&&(r.id ? r.id===id : r.doc_uid ? r.doc_uid===id :
+    r.source_id===id||r.source+':'+r.source_id===id||r.source+':'+r.ref===id);
   const sourceIdFor=r=>r?.id||r?.doc_uid||(r?.source&&r?.ref?r.source+':'+r.ref:null);
   const labels=[/^Coverage:\s*(\S.*)$/i,/^(?:Missing or counted twice|Missing|Gaps):\s*(\S.*)$/i,
     /^Estimates:\s*(\S.*)$/i,/^(?:How to check|Source check):\s*(\S.*)$/i];
