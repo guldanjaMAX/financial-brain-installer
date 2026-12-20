@@ -45,6 +45,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/drive-file-failure-continuation-1212.test.mjs",
   "node --test test/drive-founder-facts-1212.test.mjs",
   "node --test test/drive-incremental-recovery-continuation.test.mjs",
+  "node --test test/drive-recovery-windows.test.mjs",
   "node --test test/gate-cache.test.mjs",
   "node --test test/never-worse-gate.test.mjs",
   "node --test test/version-literals.test.mjs",

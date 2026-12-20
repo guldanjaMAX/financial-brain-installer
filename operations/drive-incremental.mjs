@@ -811,7 +811,12 @@ export async function runDriveIncremental({
       !Object.keys(state.drive_restore_pending).some(uid => state.drive_failures[uid]?.retryable === true);
     const restoring = result.recovery_pending > 0 &&
       (retriesDeferred || restoreAdvanced || advancing && !result.retryable_failures);
-    const continuationBlocked = (result.recovery_pending > 0 && !restoring) ||
+    // A first-load folder cursor can advance without a write or a smaller
+    // queue. The daily loop checks its saved position. A held-family repair
+    // still needs measured progress, not just a freshly fetched page.
+    const folderPending = firstLoadPending(state);
+    const continuationBlocked = (result.recovery_pending > 0 && !restoring &&
+      (result.retryable_failures > 0 || !folderPending)) ||
       (checking.size > 0 && Boolean(state.drive_removal_recheck_error));
     // Generic unread holds left by an older replay are rechecked ten per window.
     // Keep the saved checkpoint open until each one has had its metadata recheck.
@@ -819,7 +824,7 @@ export async function runDriveIncremental({
       failure.code === "unread_input_held" && failure.id !== null && retryUnread(uid));
     result.more_history = (feedStarted || result.seeded && (checking.size > 0 || result.first_load)) &&
       !windowFailed && !continuationBlocked && !result.first_load_error &&
-      (retriesDeferred || restoring || !result.feed_caught_up || !progressChecked || driveRepairPending(state) || firstLoadPending(state) || checking.size > 0 || holdRecheckPending);
+      (retriesDeferred || restoring || !result.feed_caught_up || !progressChecked || driveRepairPending(state) || folderPending || checking.size > 0 || holdRecheckPending);
     state.drive_incremental_last_run = { ...result, started_at: new Date(started).toISOString(), completed_at: timestamp() };
     save();
     onWindow?.(result, changesScanned);
