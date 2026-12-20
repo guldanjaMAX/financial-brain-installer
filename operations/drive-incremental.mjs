@@ -815,9 +815,12 @@ export async function runDriveIncremental({
     // queue. The daily loop checks its saved position. A held-family repair
     // still needs measured progress, not just a freshly fetched page.
     const folderPending = firstLoadPending(state);
+    // A spent recent pass can inherit an old error without attempting a read.
+    // Keep it for the ordinary window. An attempted recheck still vetoes on error.
+    const recheckDeferred = retriesDeferred && advancing && checkedDecisions.size === 0 && now() >= windowDeadline;
     const continuationBlocked = (result.recovery_pending > 0 && !restoring &&
       (result.retryable_failures > 0 || !folderPending)) ||
-      (checking.size > 0 && Boolean(state.drive_removal_recheck_error));
+      (checking.size > 0 && Boolean(state.drive_removal_recheck_error) && !recheckDeferred);
     // Generic unread holds left by an older replay are rechecked ten per window.
     // Keep the saved checkpoint open until each one has had its metadata recheck.
     const holdRecheckPending = Object.entries(state.drive_failures).some(([uid, failure]) =>
