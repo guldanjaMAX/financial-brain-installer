@@ -118,7 +118,7 @@ internal sealed class TestSetup
                     data.ContainsKey("anthropicApiKey") && data.ContainsKey("slug"));
                 string account=data["cloudflareAccountId"] as string, token=data["cloudflareApiToken"] as string,
                     key=data["anthropicApiKey"] as string, slug=data["slug"] as string;
-                Need(account!=null && Regex.IsMatch(account,@"\A[a-f0-9]{32}\z") &&
+                Need(PinnedAccount(account) &&
                     token!=null && Regex.IsMatch(token,@"\A[A-Za-z0-9_-]{20,2048}\z") &&
                     key!=null && Regex.IsMatch(key,@"\Ask-ant-[A-Za-z0-9_-]{20,2040}\z") &&
                     slug!=null && Regex.IsMatch(slug,@"\A[a-z0-9][a-z0-9-]{1,40}\z"));
@@ -128,6 +128,14 @@ internal sealed class TestSetup
                 return setup;
             }
         } // Valid and malformed content are deleted before this method returns/throws.
+    }
+    // The one-shot file and an inherited account variable are both untrusted selectors.
+    private static bool PinnedAccount(string account)
+    {
+        if (!Regex.IsMatch(account ?? "",@"\A[a-f0-9]{32}\z")) return false;
+        using (var sha=System.Security.Cryptography.SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(Encoding.ASCII.GetBytes(account))).Replace("-","").ToLowerInvariant()
+                == "554606bdffe1e5d590ad6b21269a34449ca172e2db38c4797a90a4ed5f45bcd6";
     }
     private static bool ForwardedCredentials(out string token, out string key, out string account)
     {
@@ -144,7 +152,7 @@ internal sealed class TestSetup
         account=Environment.GetEnvironmentVariable("CLOUDFLARE_ACCOUNT_ID");
         return token!=null && Regex.IsMatch(token,@"\A[A-Za-z0-9_-]{20,2048}\z") &&
             key!=null && Regex.IsMatch(key,@"\Ask-ant-[A-Za-z0-9_-]{20,2040}\z") &&
-            account!=null && Regex.IsMatch(account,@"\A[a-f0-9]{32}\z");
+            PinnedAccount(account);
     }
     internal static void AddEngineEnvironment(IDictionary<string,string> values)
     {

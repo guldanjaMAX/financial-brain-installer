@@ -163,8 +163,13 @@ public sealed class VisualHost : Form
         return recovering && !finishedClaudeActive && RecoveryProcessesExited();
     }
 
-    public static int Run(string root, string powershell, Action claimWindow, bool preview)
+    private Dictionary<string,string> ownerGrant;
+    private readonly string pageAccount = Guid.NewGuid().ToString("N");
+
+    public static int Run(string root, string powershell, Action claimWindow, bool preview,
+        Dictionary<string,string> grant = null)
     {
+        if (preview && grant != null) return 2;
         using (var log = new SetupLaunchLog(preview)) {
             log.Add(LogEvent.LauncherOpened);
             bool available;
@@ -179,6 +184,7 @@ public sealed class VisualHost : Form
                 return NativeRecovery.ShowInitial("runtime-missing", log.Tail());
             }
             using (var host = new VisualHost(root, launchLog: log)) {
+                host.ownerGrant = grant;
                 host.ShowOpening();
                 claimWindow();
                 host.Shown += async delegate {
@@ -1137,6 +1143,7 @@ public sealed class VisualHost : Form
                 }
             });
             broker = new SetupBroker(onboarding.Run, build, catalogHash, () => EnvironmentTick(), providers, nextSequence);
+            if (!finishedAction) broker.OwnerGrant = ownerGrant;
             if (finishedAction) broker.BindFinishedBrain(finishAddress);
             var currentBroker = broker;
             broker.OperationAllowed = providers.CanOpen;
@@ -1565,6 +1572,16 @@ public sealed class VisualHost : Form
                 (Object.Equals(keyStatus["state"], "verified") || Object.Equals(keyStatus["state"], "waiting") &&
                  keyStatus.ContainsKey("reason") && Object.Equals(keyStatus["reason"], "awaiting-provider"))) anthropicClipboard.Saved();
             string encoded = json.Serialize(message);
+            if (ownerGrant != null) {
+                // Account prompts submit opaque choice ids. Preserve the displayed
+                // suffix and equality checks without giving the page the launch id.
+                string account = ownerGrant["accountId"];
+                encoded = encoded.Replace(account, pageAccount.Substring(0, 24) + account.Substring(24));
+                if (encoded.Contains(ownerGrant["token"]) || encoded.Contains(json.Serialize(ownerGrant["token"]))) {
+                    Recover("control-lost");
+                    return;
+                }
+            }
 #if SETUP_TEST
             if (TestSetup.Active != null) {
                 if (TestSetup.Active.ContainsSecret(encoded)) { TestSetup.Active.Complete(false, "", "secret-in-page-frame"); return; }

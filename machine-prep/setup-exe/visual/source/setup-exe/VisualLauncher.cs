@@ -75,8 +75,41 @@ internal static class Program
             Environment.SetEnvironmentVariable(name, null);
     }
 
+    // Capture once, before any window, updater, WebView2 process or helper can
+    // inherit the launch environment. A rejected opt-in must never start OAuth.
+    private const string TestAccountSha256 = "554606bdffe1e5d590ad6b21269a34449ca172e2db38c4797a90a4ed5f45bcd6";
+    private static Dictionary<string,string> TakeOwnerGrant(bool owner)
+    {
+        string mode = Environment.GetEnvironmentVariable("FB_TEST_MODE");
+        string account = Environment.GetEnvironmentVariable("CLOUDFLARE_ACCOUNT_ID");
+        string token = Environment.GetEnvironmentVariable("CLOUDFLARE_API_TOKEN");
+        foreach (string name in new[] { "FB_TEST_MODE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN" })
+            Environment.SetEnvironmentVariable(name, null);
+        if (mode == null) return null;
+        if (!owner || mode != "1" ||
+            !System.Text.RegularExpressions.Regex.IsMatch(account ?? "", @"\A[a-f0-9]{32}\z") ||
+            !System.Text.RegularExpressions.Regex.IsMatch(token ?? "", @"\A[!-~]{20,512}\z"))
+            throw new InvalidDataException();
+        using (var input = new MemoryStream(Encoding.ASCII.GetBytes(account)))
+            if (Hash(input) != TestAccountSha256) throw new InvalidDataException();
+        return new Dictionary<string,string> { {"mode", mode}, {"accountId", account}, {"token", token} };
+    }
+
     [STAThread]
     private static int Main(string[] args)
+    {
+#if !EMBEDDED_OWNER_KIT || TEXT_ONLY || SETUP_PREVIEW || SETUP_TEST
+        const bool owner = false;
+#else
+        bool owner = args.Length == 0 || (args.Length == 1 && args[0] == "--skip-update");
+#endif
+        Dictionary<string,string> grant;
+        try { grant = TakeOwnerGrant(owner); }
+        catch { return 2; }
+        try { return Launch(args, grant); }
+        finally { if (grant != null) grant.Clear(); }
+    }
+    private static int Launch(string[] args, Dictionary<string,string> grant)
     {
 #if !TEXT_ONLY
         bool fallbackTest = args.Length > 0 && args[0] == "--test-native-recovery";
@@ -86,11 +119,11 @@ internal static class Program
         }
 #endif
         for (;;) {
-            int result = Run(args);
+            int result = Run(args, grant);
             if (result != 3) return result;
         }
     }
-    private static int Run(string[] args)
+    private static int Run(string[] args, Dictionary<string,string> grant)
     {
         ClearBridgeEnvironment();
         Environment.SetEnvironmentVariable("BRAIN_SETUP_PROXY", null);
@@ -162,7 +195,8 @@ internal static class Program
             if (!test && FinishedSetupRerun.Offer(Environment.GetEnvironmentVariable("LOCALAPPDATA"), root)) return 0;
             startupFailure = "sdk-load-failed";
             string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-            if (!test && args.Length == 0) {
+#if !EMBEDDED_OWNER_KIT
+            if (!test && args.Length == 0 && grant == null) {
                 string result = Path.Combine(root, "update-started.txt");
                 var update = new ProcessStartInfo(powershell) {
                     UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
@@ -173,6 +207,7 @@ internal static class Program
                 using (var process = TryStartUpdater(update)) if (process != null) process.WaitForExit();
                 if (File.Exists(result)) return 0;
             }
+#endif
             AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e) {
                 string name = new AssemblyName(e.Name).Name;
                 if (name != "Microsoft.Web.WebView2.Core" && name != "Microsoft.Web.WebView2.WinForms") return null;
@@ -182,7 +217,7 @@ internal static class Program
             var host = Assembly.LoadFrom(Path.Combine(root, "VisualHost.dll")).GetType("VisualHost", true);
             var method = host.GetMethod(renderTest ? "Render" : "Run", BindingFlags.Public | BindingFlags.Static);
             object[] arguments = renderTest ? new object[] { root, powershell, output } :
-                new object[] { root, powershell, (Action)(() => ownsWindow = true), preview };
+                new object[] { root, powershell, (Action)(() => ownsWindow = true), preview, grant };
             return (int)method.Invoke(null, arguments);
         } catch (Exception failure) {
             if (test) return 2;

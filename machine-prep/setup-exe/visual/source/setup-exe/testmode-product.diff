@@ -152,7 +152,7 @@
          send({v:2,type:'hello',run,build,catalog,producer:'cli'});const frame=await response;clearTimeout(handshakeTimer);
 -        if(!exact(frame,['v','type','run','build','catalog','lease','nextSeq']) || frame.v!==2 || frame.type!=='hello-ack' ||
 +        const test = Object.hasOwn(frame, 'testSession');
-+        if (test && (!exact(frame.testSession, ['schema','accountId']) || frame.testSession.schema !== 1 || !id(frame.testSession.accountId))) stop('INSTALLER_HANDSHAKE_INVALID');
++        if (test && (!exact(frame.testSession, ['schema','accountId']) || frame.testSession.schema !== 1 || !id(frame.testSession.accountId) || createHash('sha256').update(frame.testSession.accountId).digest('hex') !== '554606bdffe1e5d590ad6b21269a34449ca172e2db38c4797a90a4ed5f45bcd6')) stop('INSTALLER_HANDSHAKE_INVALID');
 +        if(!exact(frame,['v','type','run','build','catalog','lease','nextSeq', ...(test ? ['testSession'] : [])]) || frame.v!==2 || frame.type!=='hello-ack' ||
            frame.run!==run || frame.build!==build || frame.catalog!==catalog || !id(frame.lease) || !integer(frame.nextSeq))stop('INSTALLER_HANDSHAKE_INVALID');
 -        lease=frame.lease;nextSeq=frame.nextSeq;sessions.add(session);return session;

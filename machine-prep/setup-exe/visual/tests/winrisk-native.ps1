@@ -13,7 +13,9 @@ foreach($name in 'Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinFo
     Copy-Item -LiteralPath (Join-Path $WebViewSdk $name) -Destination $scratch
     $refs+='/r:'+(Join-Path $scratch $name)
 }
-$files=@(Get-ChildItem -LiteralPath $source -Filter '*.cs' | ForEach-Object { $_.FullName })
+. (Join-Path $PSScriptRoot 'fixtures/synthetic-account.ps1')
+$files=@(Get-ChildItem -LiteralPath $source -Filter '*.cs' | Where-Object Name -ne 'SetupTest.cs' | ForEach-Object { $_.FullName })
+$files+=New-SyntheticTestSource $source $scratch
 $files+=Join-Path $PSScriptRoot 'fixtures/winrisk.cs'
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /define:SETUP_TEST /main:RiskTests ('/out:'+$exe) @refs @files
 if ($LASTEXITCODE) {throw 'NATIVE_COMPILE'}

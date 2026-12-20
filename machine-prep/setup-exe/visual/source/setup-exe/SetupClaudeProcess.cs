@@ -489,7 +489,11 @@ public static class SetupClaudeProcess
             var cli = Object(value, "cli");
             var args = Field(cli, "args") as System.Collections.IList;
             bool bound = Equals(Field(value, "schema_version"), 2) && Equals(Field(value, "command"), "bootstrap") &&
+#if EMBEDDED_OWNER_KIT
+                Equals(Field(Object(value, "release"), "version"), "0.4.48") &&
+#else
                 Equals(Field(Object(value, "release"), "version"), "0.4.36") &&
+#endif
                 Equals(Field(Object(value, "setup_intent"), "value"), "first_brain") &&
                 SamePath(Field(Object(value, "manifest"), "path"), manifest) &&
                 SamePath(Field(value, "status_file"), path) && SamePath(Field(cli, "command"), node) &&

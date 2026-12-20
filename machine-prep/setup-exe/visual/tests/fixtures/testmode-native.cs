@@ -107,6 +107,19 @@ internal static class TestModeProbe
             string root=Path.GetFullPath(args[0]);
             Environment.SetEnvironmentVariable("HOME",root);Environment.SetEnvironmentVariable("USERPROFILE",root);
             Environment.SetEnvironmentVariable("BRAIN_NO_WRANGLER_LOGIN","1");
+            if (args.Length==2 && args[1]=="production-pin") {
+                string denied=Folder(root,"production-pin");
+                Check(Reject(Secret(denied),Path.Combine(denied,"result.json")),"deny-unpinned-file");
+                Environment.SetEnvironmentVariable("BRAIN_SETUP_TEST_AUTH","api-key-v1");
+                Environment.SetEnvironmentVariable("CLOUDFLARE_ACCOUNT_ID",new string('a',32));
+                Environment.SetEnvironmentVariable("CLOUDFLARE_API_TOKEN",cf);
+                Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY",key);
+                var rejected=new Dictionary<string,string>();
+                TestSetup.AddEngineEnvironment(rejected);
+                Check(rejected.Count==0,"deny-unpinned-environment");
+                Console.WriteLine("PASS production TEST pin rejects synthetic file and inherited account");
+                return 0;
+            }
             string folder=Folder(root,"valid"), once=Secret(folder),result=Path.Combine(folder,"result.json");
             var value=TestSetup.Load(once,result);TestSetup.Active=value;
             Check(!File.Exists(once),"read-delete-before-return");

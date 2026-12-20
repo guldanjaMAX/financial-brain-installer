@@ -13,5 +13,11 @@ $exe=Join-Path $Output 'testmode-native.exe'
     (Join-Path $source 'SetupTest.cs') (Join-Path $source 'SetupHelp.cs') (Join-Path $source 'NativeRecovery.cs') `
     (Join-Path $Root 'tests/fixtures/testmode-native.cs')
 if ($LASTEXITCODE -ne 0) { throw 'TESTMODE_NATIVE_COMPILE' }
+& $exe $Output production-pin
+if ($LASTEXITCODE -ne 0) { throw 'TESTMODE_PIN_FAILED' }
+. (Join-Path $PSScriptRoot 'fixtures/synthetic-account.ps1')
+$fixture=New-SyntheticTestSource $source $Output
+& $csc /nologo /warn:4 /define:SETUP_TEST /platform:x64 ('/out:'+$exe) /reference:System.Web.Extensions.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll $fixture (Join-Path $source 'SetupHelp.cs') (Join-Path $source 'NativeRecovery.cs') (Join-Path $Root 'tests/fixtures/testmode-native.cs')
+if ($LASTEXITCODE -ne 0) { throw 'TESTMODE_FIXTURE_COMPILE' }
 & $exe $Output
 if ($LASTEXITCODE -ne 0) { throw 'TESTMODE_NATIVE_FAILED' }
