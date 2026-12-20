@@ -287,8 +287,8 @@ internal static class FinishedSetupRerun
             throw new InvalidDataException("FINISHED_KIT_PIN");
         string kit = Path.Combine(local, "FinancialBrain", "kit-" + digest);
         CheckPath(kit);
-        if (Directory.Exists(kit))
-            return !File.Exists(Path.Combine(kit, "steps.ps1")) || !File.Exists(Path.Combine(kit, "start.ps1"));
+        if (Directory.Exists(kit) && File.Exists(Path.Combine(kit, "steps.ps1")) &&
+            File.Exists(Path.Combine(kit, "start.ps1"))) return false;
         // Previous Setup versions wrote this exact pinned kit under Documents.
         // Keep existing owners on their Finish route; the loader still verifies its bytes.
         if (String.IsNullOrEmpty(documents)) return true;

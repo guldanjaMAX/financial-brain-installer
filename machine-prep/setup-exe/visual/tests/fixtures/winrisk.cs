@@ -55,6 +55,18 @@ internal class RiskTests {
             Environment.SetEnvironmentVariable("PATH",bin);
             return SetupClaudeProcess.FindClaude() == exe;
         });
+        Check("resume", () => {
+            var hash = new string('f',64);
+            var local = Folder("local");
+            var docs = Folder("redirected documents");
+            var partial = Folder(Path.Combine("local","FinancialBrain","kit-"+hash));
+            File.WriteAllText(Path.Combine(partial,"start.ps1"),"");
+            if (!FinishedSetupRerun.KitMissing(local,docs,hash)) return false;
+            var previous = Folder(Path.Combine("redirected documents","Financial Brain","kit-"+hash));
+            File.WriteAllText(Path.Combine(previous,"start.ps1"),"");
+            File.WriteAllText(Path.Combine(previous,"steps.ps1"),"");
+            return !FinishedSetupRerun.KitMissing(local,docs,hash);
+        });
         return failures == 0 ? 0 : 1;
     }
 }

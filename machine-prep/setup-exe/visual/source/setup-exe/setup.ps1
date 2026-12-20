@@ -32,7 +32,15 @@ try {
         # Match Get-ClientBundle's non-synced local destination.
         $kitRoot=Join-Path $env:LOCALAPPDATA 'FinancialBrain'
         $kit=Join-Path $kitRoot ('kit-'+$script:BundleSha256)
+        Assert-PlainPath $kit
+        $usePrevious=$false
         if (-not (Test-Path -LiteralPath $kit)) {
+            $usePrevious=$true
+        } elseif (-not (Test-Path -LiteralPath (Join-Path $kit 'steps.ps1') -PathType Leaf) -or
+                  -not (Test-Path -LiteralPath (Join-Path $kit 'start.ps1') -PathType Leaf)) {
+            $usePrevious=$true
+        }
+        if ($usePrevious) {
             # Existing owners keep the verified kit written by earlier Setup versions.
             $kitRoot=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'
             $kit=Join-Path $kitRoot ('kit-'+$script:BundleSha256)
