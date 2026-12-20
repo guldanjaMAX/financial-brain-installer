@@ -381,7 +381,7 @@ public static class SetupStorage
             if (stop == null) throw new IOException("STORAGE_PATH");
             return stop;
         }
-        foreach (string folder in new[] { temporary, Path.Combine(install, "FinancialBrainSetup"), Path.Combine(install, "FinancialBrainClient") }) {
+        foreach (string folder in new[] { temporary, Path.Combine(install, "FinancialBrainSetup"), Path.Combine(install, "FinancialBrainClient"), Path.Combine(install, "FinancialBrain") }) {
             try { write(folder); }
             catch (Exception error) {
                 var stop = ForWriteFailure(step, folder, exe, error);

@@ -100,6 +100,13 @@ internal class RiskTests {
             var old = new SetupOnboarding("old-build",new string('a',64));
             return old.RetryDraft()!=null && current.RetryDraft()==null && current.RetryWarning;
         });
+        Check("kitwrite", () => {
+            var local = Folder("kit-root");
+            var kit = Path.Combine(local,"FinancialBrain");
+            var stop = SetupStorage.Check("launcher",root,local,@"C:\Setup.exe", p=>10000000000L,
+                p=>{ if(p==kit) throw new UnauthorizedAccessException(); },p=>"same");
+            return stop!=null && stop.IsFolderBlocked && stop.StorageFolder==kit;
+        });
         return failures == 0 ? 0 : 1;
     }
     sealed class ProbeWindow : IProviderWindow {
