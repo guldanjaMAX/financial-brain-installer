@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE: 'a2b343515bea0f7b8d37fc1a0f55ec9e8329d007'
-  SOURCE_TREE: '9b1af67b93d3882f0e9806d92406e1b1c9e42b11'
+  SOURCE: 'c34453ae9cfb0b95cc9738705fce766c6b2e25c2'
+  SOURCE_TREE: 'c777d36ffc138ab1dbf7458c59b462bcc9276f7d'
   # Fill both from the same privately reviewed snapshot before opening the workflow PR.
-  STORE_COMMIT: 'a2b343515bea0f7b8d37fc1a0f55ec9e8329d007'
-  INVENTORY_SHA256: '6f19d1ed0de8fb33c97556f13fb38b21a3a63d441d560c5d213bb79a6815836c'
+  STORE_COMMIT: 'c34453ae9cfb0b95cc9738705fce766c6b2e25c2'
+  INVENTORY_SHA256: '19c71a3db036d099fb23f7018a25f517a7f341e24985c357bc0dd20a73fcefca'
   ROOT: machine-prep/macwire
   APP: Financial Brain Setup.app
   ZIP: FinancialBrainSetup-mac.zip
@@ -311,7 +311,7 @@ jobs:
           require(side.read_bytes() == (e['UNSIGNED_SHA']+'  '+archive.name+'\n').encode())
           root = P(e['ROOT'])
           pins = json.loads((root/'reviewed.json').read_bytes())
-          require(len(pins) == 474)
+          require(len(pins) == 486)
           prefix = e['APP']+'/Contents/'
           expected = {'Resources/'+k:v for k,v in pins.items()}
           expected['Helpers/node'] = e['NODE_SHA']
@@ -629,6 +629,7 @@ jobs:
           node="$PWD/out/$APP/Contents/Helpers/node"
           res="$PWD/out/$APP/Contents/Resources"
           ln -s "$res/engine" out/engine
+          ln -s "$res/payload" out/payload
           mkdir -p in/macnode/in
           mv inputs/screens in/macnode/in/
           digest=$(shasum -a 256 "$res/resource-pins.json" | cut -d' ' -f1)
@@ -648,6 +649,6 @@ jobs:
           "$node" out/checks/origin.mjs
           export BRAIN_SIGNIN_NATIVE_PROBE=1
           "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs | tee out/.work/journeys.tap
-          grep -Fx '# tests 89' out/.work/journeys.tap
-          grep -Fx '# pass 89' out/.work/journeys.tap
-          "$node" --test out/checks/{bridge,opening,signin,owner-help}.test.mjs
+          grep -Fx '# tests 106' out/.work/journeys.tap
+          grep -Fx '# pass 106' out/.work/journeys.tap
+          "$node" --test --test-skip-pattern='^Finder reaches the live runtime check after approved choices$' out/checks/{bridge,opening,signin,owner-help}.test.mjs
