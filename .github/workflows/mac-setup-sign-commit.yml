@@ -648,6 +648,6 @@ jobs:
           "$node" out/checks/origin.mjs
           export BRAIN_SIGNIN_NATIVE_PROBE=1
           "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs | tee out/.work/journeys.tap
-          grep -Fx '# tests 87' out/.work/journeys.tap
-          grep -Fx '# pass 87' out/.work/journeys.tap
+          grep -Fx '# tests 89' out/.work/journeys.tap
+          grep -Fx '# pass 89' out/.work/journeys.tap
           "$node" --test out/checks/{bridge,opening,signin,owner-help}.test.mjs
