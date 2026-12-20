@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE: '6c795f9ae52284114c9feb43ac1430b14ae32bfd'
-  SOURCE_TREE: 'b1fbb15b8a3ad2580807735fc4c0c3254bad1c4d'
+  SOURCE: 'a2b343515bea0f7b8d37fc1a0f55ec9e8329d007'
+  SOURCE_TREE: '9b1af67b93d3882f0e9806d92406e1b1c9e42b11'
   # Fill both from the same privately reviewed snapshot before opening the workflow PR.
-  STORE_COMMIT: '6c795f9ae52284114c9feb43ac1430b14ae32bfd'
-  INVENTORY_SHA256: '28548d78f9d9e46028434755f63ac9699f3f94b548bf58cfa8c7ea8ffd40db61'
+  STORE_COMMIT: 'a2b343515bea0f7b8d37fc1a0f55ec9e8329d007'
+  INVENTORY_SHA256: '6f19d1ed0de8fb33c97556f13fb38b21a3a63d441d560c5d213bb79a6815836c'
   ROOT: machine-prep/macwire
   APP: Financial Brain Setup.app
   ZIP: FinancialBrainSetup-mac.zip
