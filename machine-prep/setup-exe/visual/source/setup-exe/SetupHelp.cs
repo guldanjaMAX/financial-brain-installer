@@ -372,8 +372,28 @@ public static class SetupStorage
         if (write == null) write = ProbeWrite;
         if (volume == null) volume = Volume;
         // Capacity is checked before creating directories, extracting, or starting any helper.
-        long tempFree = available(temporary), installFree = available(install);
-        bool shared = String.Equals(volume(temporary), volume(install), StringComparison.OrdinalIgnoreCase);
+        long tempFree, installFree;
+        bool shared;
+        string probing = temporary;
+        try {
+            tempFree = available(temporary);
+            probing = install;
+            installFree = available(install);
+            probing = temporary;
+            string tempVolume = volume(temporary);
+            probing = install;
+            shared = String.Equals(tempVolume, volume(install), StringComparison.OrdinalIgnoreCase);
+        } catch (Exception error) {
+            if (WriteFailureKind(error) != "folder-blocked") throw;
+            // A denied volume query alone does not prove that writes are blocked.
+            try { write(probing); }
+            catch (Exception failure) {
+                var stop = ForWriteFailure(step, probing, exe, failure);
+                if (stop == null) throw;
+                return stop;
+            }
+            throw;
+        }
         long need = SpaceDeficit(shared, tempFree, installFree, TempBytes, InstallBytes);
         if (need != 0) {
             var stop = SetupStop.Storage(step, "disk-space", shared || tempFree < TempBytes ? temporary : install,

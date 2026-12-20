@@ -107,6 +107,13 @@ internal class RiskTests {
                 p=>{ if(p==kit) throw new UnauthorizedAccessException(); },p=>"same");
             return stop!=null && stop.IsFolderBlocked && stop.StorageFolder==kit;
         });
+        Check("capacity", () => {
+            var local = Folder("denied");
+            var stop = SetupStorage.Check("launcher",root,local,@"C:\Setup.exe",
+                p=>{ if(p==local) throw new Win32Exception(5); return 10000000000L; },
+                p=>{ if(p==local) throw new UnauthorizedAccessException(); },p=>"same");
+            return stop!=null && stop.IsFolderBlocked && stop.StorageFolder==local;
+        });
         return failures == 0 ? 0 : 1;
     }
     sealed class ProbeWindow : IProviderWindow {
