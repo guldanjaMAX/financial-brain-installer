@@ -199,19 +199,26 @@ public static class SetupClaudeProcess
     internal static string FindClaude()
     {
         foreach (string home in new[] { Environment.GetEnvironmentVariable("USERPROFILE"), Environment.GetEnvironmentVariable("HOME") }) {
-            if (String.IsNullOrEmpty(home) || !Path.IsPathRooted(home)) continue;
+            if (String.IsNullOrEmpty(home) || home.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
+                !Path.IsPathRooted(home)) continue;
             string candidate = Path.Combine(home, @".local\bin\claude.exe");
             if (File.Exists(candidate)) return candidate;
         }
-        string search = Environment.GetEnvironmentVariable("PATH") + ";" +
-            Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine) + ";" +
-            Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User);
-        foreach (string entry in search.Split(';')) {
-            string folder = Environment.ExpandEnvironmentVariables(entry.Trim().Trim('"'));
-            if (String.IsNullOrEmpty(folder) || folder.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
-                !Path.IsPathRooted(folder)) continue;
-            string candidate = Path.Combine(folder, "claude.exe");
-            if (File.Exists(candidate)) return candidate;
+        // Prefer the running process. A standard user may not be able to read
+        // one of the persisted PATH values on a managed or unloaded profile.
+        foreach (var target in new[] { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.Machine, EnvironmentVariableTarget.User }) {
+            string search;
+            try { search = Environment.GetEnvironmentVariable("PATH", target); }
+            catch (System.Security.SecurityException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+            if (String.IsNullOrEmpty(search)) continue;
+            foreach (string entry in search.Split(';')) {
+                string folder = Environment.ExpandEnvironmentVariables(entry.Trim().Trim('"'));
+                if (String.IsNullOrEmpty(folder) || folder.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
+                    !Path.IsPathRooted(folder)) continue;
+                string candidate = Path.Combine(folder, "claude.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
         }
         throw new InvalidOperationException("CLAUDE_NOT_READY");
     }

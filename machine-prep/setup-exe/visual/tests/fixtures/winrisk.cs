@@ -46,6 +46,15 @@ internal class RiskTests {
                     Environment.SetEnvironmentVariable(key,null);
             }
         });
+        Check("claude", () => {
+            var bin = Folder("claude");
+            var exe = Path.Combine(bin,"claude.exe");
+            File.WriteAllText(exe,"synthetic");
+            Environment.SetEnvironmentVariable("USERPROFILE",root);
+            Environment.SetEnvironmentVariable("HOME","\"C:\\bad\"");
+            Environment.SetEnvironmentVariable("PATH",bin);
+            return SetupClaudeProcess.FindClaude() == exe;
+        });
         return failures == 0 ? 0 : 1;
     }
 }
