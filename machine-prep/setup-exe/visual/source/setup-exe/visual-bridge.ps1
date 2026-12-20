@@ -293,6 +293,13 @@ function Join-VisualRuntimePreparation {
         foreach ($handle in @($joined,$ready,$stop)) { if ($handle) { $handle.Dispose() } }
     }
 }
+function Get-VisualNodeTool([string]$Node,[ValidateSet('npm.cmd','npx.cmd')][string]$Name) {
+    if ([IO.Path]::IsPathRooted($Node)) {
+        $paired=Join-Path ([IO.Path]::GetDirectoryName($Node)) $Name
+        if (Test-Path -LiteralPath $paired -PathType Leaf) { return @{Source=$paired} }
+    }
+    return Get-Command $Name -CommandType Application -ErrorAction Stop | Select-Object -First 1
+}
 function Initialize-VisualWranglerCache {
     Write-VisualWorkEvent 'warm-runtime'
     if (Join-VisualRuntimePreparation) { return }
@@ -301,7 +308,8 @@ function Initialize-VisualWranglerCache {
     $mutex=$null
     try {
         $mutex=Enter-VisualRuntimeMutex
-        $npx=Get-Command npx.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $nodePath=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $npx=Get-VisualNodeTool $nodePath 'npx.cmd'
         Import-VisualClaudeProcess
         $null=[SetupClaudeProcess]::WarmWranglerCache($npx.Source,540000)
     } catch { } finally { if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() } }
@@ -364,7 +372,7 @@ function Initialize-VisualWranglerKeyring([string]$Node) {
         Push-Location -LiteralPath $directory
         try {
             if (Test-VisualWranglerKeyring $Node) { return }
-            $npm=Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
+            $npm=Get-VisualNodeTool $Node 'npm.cmd'
             & {
                 $ErrorActionPreference='Continue'
                 & $npm.Source install '@napi-rs/keyring@1.3.0' --prefix . --global=false --include=optional --no-save --no-audit --no-fund --no-package-lock --ignore-scripts --fetch-retries=1 --fetch-timeout=30000 2>$null | Out-Null
@@ -408,7 +416,7 @@ function Invoke-VisualRuntimePreparation {
     Assert-SetupProxyNode $node
     $mutex=Enter-VisualRuntimeMutex
     try {
-        $npx=Get-Command npx.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $npx=Get-VisualNodeTool $node 'npx.cmd'
         if (-not [SetupClaudeProcess]::WarmWranglerCache($npx.Source,540000)) { throw 'RUNTIME_WARM_FAILED' }
         Initialize-VisualWranglerKeyring $node
     } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
