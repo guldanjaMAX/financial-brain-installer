@@ -59,6 +59,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/connector-limits-mcp.test.mjs",
   "node --test worker/test/owner-mail-outbox.test.mjs",
   "node --test worker/test/bank-row-lifecycle.test.mjs",
+  "node --test worker/test/bank-reviewed-opening.test.mjs",
   "node --test worker/test/connector-audit-join.test.mjs",
   "node --test worker/test/security-audit.test.mjs",
   "node --test worker/test/connector-supported-figure.test.mjs",
@@ -96,7 +97,6 @@ const INTEGRATION_TEST_COMMANDS = [
 // 172-command chain and order. Add to this list when you add a test; never
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
-  "node --test worker/test/bank-reviewed-opening.test.mjs",
   "node --test worker/test/d1-light.test.mjs",
   "node --test worker/test/d1-turns.test.mjs",
   "node --test worker/test/owner-overview-1219.test.mjs",
@@ -884,7 +884,6 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   ...INTEGRATION_TEST_COMMANDS,
 ]);
 export const TEST_COMMANDS = Object.freeze([
-  "node --test worker/test/bank-reviewed-opening.test.mjs",
   "node --test worker/test/d1-light.test.mjs",
   "node --test worker/test/d1-turns.test.mjs",
   "node --test worker/test/owner-overview-1219.test.mjs",

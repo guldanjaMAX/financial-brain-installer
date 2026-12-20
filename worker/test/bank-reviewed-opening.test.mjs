@@ -83,6 +83,12 @@ test('a reviewed standing difference clears once and a later missing payment sta
   const loss = await pull('20',[],'60.00');
   assert.equal(loss.anchor_json,match.anchor_json);
   assert.equal(loss.gap_minor,-2000);
+  // The original review cannot hide a new difference or reverse its direction.
+  const current = await read('20');
+  assert.equal(current.state, 'gap');
+  assert.equal(current.difference,
+    'On 2026-12-20 the bank reported $60.00, $20.00 less than the expected balance of $80.00.');
+  assert.doesNotMatch(current.text, /confidence|\d+%/i);
   assert.equal(await bankBalanceCheckReason(f.env),'tie_out_gap');
   const answer = await queryMoney(f.env,{sql:'SELECT SUM(amount_minor) AS amount FROM fin_transactions',period_end:'2026-12-20'},
     {now:()=>Date.parse(stamp('20'))});
