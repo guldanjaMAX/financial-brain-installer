@@ -313,7 +313,11 @@ internal sealed class EngineSession
     {
         var values = new SortedDictionary<string, string>(NarrowEnvironment(), StringComparer.OrdinalIgnoreCase);
 #if SETUP_TEST
-        TestSetup.AddEngineEnvironment(values);
+        // Warmup and prerequisite installers run without the TEST grant.
+        if (additions != null && additions.ContainsKey("BRAIN_SETUP_SESSION"))
+            TestSetup.AddEngineEnvironment(values);
+        else if (additions != null && additions.ContainsKey("BRAIN_SETUP_CLAUDE_EXE"))
+            TestSetup.AddToolsEnvironment(values);
 #endif
         if (additions != null) {
             foreach (var item in additions) {

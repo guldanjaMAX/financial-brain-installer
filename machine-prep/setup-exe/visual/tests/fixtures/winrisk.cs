@@ -1,0 +1,51 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.ComponentModel;
+using System.Threading;
+using System.Threading.Tasks;
+
+internal class RiskTests {
+    static int failures;
+    static string root;
+    static void Check(string name, Func<bool> test) {
+        try {
+            if (!test()) throw new Exception();
+            Console.WriteLine("PASS " + name);
+        } catch (Exception e) {
+            failures++;
+            Console.WriteLine("FAIL " + name + " " + e.GetType().Name);
+        }
+    }
+    static string Folder(string name) {
+        return Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+    }
+    [STAThread] public static int Main(string[] args) {
+        root = args[0];
+        Check("child", () => {
+            var method = typeof(EngineSession).GetMethod("EnvironmentBlock", BindingFlags.NonPublic|BindingFlags.Static);
+            Environment.SetEnvironmentVariable("BRAIN_SETUP_TEST_AUTH","api-key-v1");
+            Environment.SetEnvironmentVariable("CLOUDFLARE_ACCOUNT_ID",new string('a',32));
+            Environment.SetEnvironmentVariable("CLOUDFLARE_API_TOKEN",new string('b',40));
+            Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY","sk-ant-" + new string('c',40));
+            try {
+                Func<string,string> block = key => (string)method.Invoke(null, new object[] {
+                    new Dictionary<string,string>{{key,root}} });
+                var main = block("BRAIN_SETUP_SESSION");
+                if (!main.Contains("CLOUDFLARE_API_TOKEN=") || !main.Contains("ANTHROPIC_API_KEY=")) return false;
+                foreach (var key in new[]{"BRAIN_SETUP_WARM_NPX","BRAIN_SETUP_RUNTIME_JOIN","BRAIN_SETUP_CLAUDE_PREPARE"}) {
+                    var helper = block(key);
+                    if (helper.Contains("CLOUDFLARE_") || helper.Contains("ANTHROPIC_API_KEY=")) return false;
+                }
+                var doctor = block("BRAIN_SETUP_CLAUDE_EXE");
+                return doctor.Contains("ANTHROPIC_API_KEY=") && doctor.Contains("BRAIN_SETUP_TEST_AUTH=") &&
+                    !doctor.Contains("CLOUDFLARE_");
+            } finally {
+                foreach (var key in new[]{"BRAIN_SETUP_TEST_AUTH","CLOUDFLARE_ACCOUNT_ID","CLOUDFLARE_API_TOKEN","ANTHROPIC_API_KEY"})
+                    Environment.SetEnvironmentVariable(key,null);
+            }
+        });
+        return failures == 0 ? 0 : 1;
+    }
+}

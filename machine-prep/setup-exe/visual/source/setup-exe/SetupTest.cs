@@ -156,6 +156,14 @@ internal sealed class TestSetup
         values["BRAIN_SETUP_TEST_AUTH"]="api-key-v1";
         if (Active!=null) values["BRAIN_SETUP_TEST_BUNDLE"]=Active.BundlePath;
     }
+    // The patched doctor checks Claude without an interactive browser.
+    internal static void AddToolsEnvironment(IDictionary<string,string> values)
+    {
+        string token,key,account;
+        if (!ForwardedCredentials(out token,out key,out account)) return;
+        values["ANTHROPIC_API_KEY"]=key;
+        values["BRAIN_SETUP_TEST_AUTH"]="api-key-v1";
+    }
     // Only TEST bank children receive control-plane access; never forward the answer key.
     internal static void AddBankEnvironment(StringDictionary values)
     {
