@@ -30,3 +30,12 @@ test('zone', () => {
   value.nextRun=nextRun.slice(0,-1);
   assert.throws(()=>dailyCheck(value,0),/daily-schedule/);
 });
+
+test('missing', () => {
+  const body=answer();
+  body.confidence={score:80,missing:[' ']};
+  assert.throws(()=>verify(body),/answer-missing-evidence/);
+  body.confidence.missing=['March is unavailable'];
+  body.answer=body.answer.replace('Missing: none','Missing: March is unavailable');
+  assert.equal(verify(body).status,'PASS');
+});

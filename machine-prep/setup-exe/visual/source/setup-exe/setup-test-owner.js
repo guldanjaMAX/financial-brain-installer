@@ -120,7 +120,7 @@
     const score=body.confidence?.score ?? body.confidence?.percent;
     need(typeof score==='number'&&Number.isFinite(score)&&score>=0&&score<=100,'answer-internal-assessment');
     const missing=body.confidence?.missing;
-    if(score<100)need(Array.isArray(missing)&&missing.length>0&&missing.every(s=>typeof s==='string'&&s.length>0&&text.includes(s)),'answer-missing-evidence');
+    if(score<100)need(Array.isArray(missing)&&missing.length>0&&missing.every(s=>typeof s==='string'&&s.trim().length>0&&text.includes(s)),'answer-missing-evidence');
     const figures=figuresIn(text);
     const records=[{id:sourceId,text:record.text},...(Array.isArray(record.context)?record.context:[])];
     if(record.row!==undefined)need(typeof record.text==='string'&&typeof record.row==='string'&&
