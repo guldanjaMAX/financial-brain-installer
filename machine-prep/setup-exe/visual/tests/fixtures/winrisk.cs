@@ -88,6 +88,18 @@ internal class RiskTests {
             return surface.Control(op.Operation,(string)op.Frame["request"],op.Binding,"cancel") &&
                 result.Wait(2000) && result.Result.Result == "cancelled" && surface.CurrentView(op)==null;
         });
+        Check("draft", () => {
+            var local = Folder("draft-local");
+            var dir = Folder(Path.Combine("draft-local","FinancialBrainSetup"));
+            Environment.SetEnvironmentVariable("LOCALAPPDATA",local);
+            var draft = ControlJson.Obj("schema",1,"build","old-build","choices",ControlJson.Obj("slug","old-name"),
+                "folderPath",null,"folderIdentity",null,"checkpointDigest",null);
+            draft["binding"] = ControlJson.Binding(draft);
+            File.WriteAllBytes(Path.Combine(dir,"onboarding-choices-v1.json"),ControlJson.Bytes(draft));
+            var current = new SetupOnboarding("current-build",new string('a',64));
+            var old = new SetupOnboarding("old-build",new string('a',64));
+            return old.RetryDraft()!=null && current.RetryDraft()==null && current.RetryWarning;
+        });
         return failures == 0 ? 0 : 1;
     }
     sealed class ProbeWindow : IProviderWindow {

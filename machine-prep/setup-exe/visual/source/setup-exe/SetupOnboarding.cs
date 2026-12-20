@@ -322,7 +322,7 @@ internal sealed class SetupOnboarding
             if (state == null) return null;
             ControlJson.Fields(state, "schema", "build", "choices", "folderPath", "folderIdentity", "checkpointDigest", "binding");
             var payload = state.Where(item => item.Key != "binding").ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
-            ControlJson.Require(ControlJson.Integer(state["schema"], 1, 1) && ControlJson.Build(state["build"]) &&
+            ControlJson.Require(ControlJson.Integer(state["schema"], 1, 1) && ControlJson.Build(state["build"]) && Object.Equals(state["build"], build) &&
                 Object.Equals(state["binding"], ControlJson.Binding(payload)) &&
                 (state["checkpointDigest"] == null || ControlJson.Digest(state["checkpointDigest"])), "RETRY_DRAFT");
             ControlJson.Object(state["choices"]);
