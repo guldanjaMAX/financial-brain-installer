@@ -18,3 +18,15 @@ test('citation', () => {
   body.citations[0] = {n:1,id:'local_folder:old',source:'local_folder',ref:'fresh'};
   assert.throws(() => verify(body),/answer-source/);
 });
+
+test('zone', () => {
+  const nextRun='2030-04-01T10:00:00Z';
+  const row={source:'local_folder',owner:'daily-task',scheduled:true,connected:true,nextRun};
+  const value={installed:true,enabled:true,verified:true,folderWatched:true,nextRun,sources:[row]};
+  assert.equal(dailyCheck(value,0).status,'PASS');
+  row.nextRun=nextRun.slice(0,-1);
+  assert.throws(()=>dailyCheck(value,0),/daily-source-next-run/);
+  row.nextRun=nextRun;
+  value.nextRun=nextRun.slice(0,-1);
+  assert.throws(()=>dailyCheck(value,0),/daily-schedule/);
+});

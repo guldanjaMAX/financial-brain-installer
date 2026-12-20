@@ -162,11 +162,12 @@
     return {status:'PASS',fiveParts:true,sources:true,figureChecked:true,missingDisclosed:score===100||missing.length>0};
   }
   function dailyCheck(value,now) {
+    const future=s=>typeof s==='string'&&/T.+(?:Z|[+-]\d{2}:\d{2})$/i.test(s)&&Date.parse(s)>now;
     need(value?.installed===true&&value.enabled===true&&value.verified===true&&
-      Number.isFinite(Date.parse(value.nextRun))&&Date.parse(value.nextRun)>now,'daily-schedule');
+      future(value.nextRun),'daily-schedule');
     need(Array.isArray(value.sources)&&value.sources.length>0&&value.folderWatched===true,'daily-folder');
     need(value.sources.every(r=>r.connected===true&&r.scheduled===true&&['daily-task','worker-cron','existing-local-scheduler','push','resident-capture'].includes(r.owner)),'daily-sources');
-    need(value.sources.every(r=>Number.isFinite(Date.parse(r.nextRun))&&Date.parse(r.nextRun)>now),'daily-source-next-run');
+    need(value.sources.every(r=>future(r.nextRun)),'daily-source-next-run');
     need(value.sources.some(r=>r.source==='local_folder'),'daily-folder-source');
     return {status:'PASS',nextRun:value.nextRun,sources:value.sources,folderWatched:true};
   }
