@@ -47,4 +47,49 @@ foreach ($case in @(
     Check ($script:calls -eq $case.Calls -and $result -eq $case.Exit -and
         ($script:order -join '|') -ceq $case.Order) ('bounded retry case '+$case.Order)
 }
+# npm can find the pinned dependency, skip installation and then fail loading
+# the enclosing manifest. Waiting and repeating npx cannot repair that state.
+$npxRoot=Join-Path $Output 'npm-cache/_npx'
+$entry=Join-Path $npxRoot 'c4e09ea4da0c6ba2'
+$manifest=Join-Path $entry 'package.json'
+$other=Join-Path $npxRoot '0123456789abcdef'
+function New-PartialEntry([string]$Path) {
+    $dir=[IO.Directory]::CreateDirectory((Join-Path $Path 'node_modules/wrangler'))
+    [IO.File]::WriteAllText((Join-Path $dir.FullName 'package.json'),'{"name":"wrangler","version":"4.131.1"}')
+}
+function CachedNpxFixture {
+    if (($args -join '|') -cne '--yes|wrangler@4.131.1|--version') { throw 'PIN_DISPATCH' }
+    if (-not [IO.Directory]::Exists($entry)) {
+        New-PartialEntry $entry
+        if ($script:interrupt) {
+            $script:interrupt=$false
+            $script:order.Add('interrupted')
+            $global:LASTEXITCODE=1
+            return
+        }
+        [IO.File]::WriteAllText($manifest,'{}')
+        $script:order.Add('rebuilt')
+    } elseif (-not [IO.File]::Exists($manifest)) {
+        $script:order.Add('ENOENT')
+        $global:LASTEXITCODE=-4058
+        return
+    } else { $script:order.Add('reused') }
+    $global:LASTEXITCODE=0
+}
+$env:BRAIN_SETUP_WARM_NPX='CachedNpxFixture'
+New-PartialEntry $entry
+New-PartialEntry $other
+$script:interrupt=$false
+$script:order.Clear()
+$result=& $fetch
+Check ($result -eq 0 -and [IO.File]::Exists($manifest)) ('partial cache recovers automatically: '+($script:order -join '|'))
+Check ([IO.File]::Exists((Join-Path $other 'node_modules/wrangler/package.json'))) 'other npx entries preserved'
+$script:order.Clear()
+$result=& $fetch
+Check ($result -eq 0 -and ($script:order -join '|') -ceq 'reused') 'complete cache reused'
+[IO.Directory]::Move($entry,($entry+'.complete'))
+$script:interrupt=$true
+$script:order.Clear()
+$result=& $fetch
+Check ($result -eq 0 -and ($script:order -join '|') -ceq 'interrupted|wait-5|rebuilt') 'new partial entry repaired between attempts'
 Write-Host ('SUMMARY '+$script:checks+'/'+$script:checks+' production-command decisions; Windows owned-job proof remains a host check')

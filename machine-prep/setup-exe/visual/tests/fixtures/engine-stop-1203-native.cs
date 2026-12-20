@@ -40,6 +40,8 @@ internal static class EngineStopProbe
     }
     static Dictionary<string,object> Stop(Dictionary<string,object> result) {return (Dictionary<string,object>)result["engineStop"];}
     static void Mapping() {
+        var page = RecoveryPage.For("engine-exited", SetupStop.Parse("Engine stop tools wrangler 1"));
+        Check(page.Headline.Contains("Cloudflare tools") && page.Primary == "Try again" && page.Link == "Get help");
         Check(TestEngineDiagnostics.ExitClass(null)=="engine-exit-code-unavailable");
         Check(TestEngineDiagnostics.ExitClass(0)=="engine-exit-code-zero");
         foreach(int n in new[]{1,2,125,137,-1})Check(TestEngineDiagnostics.ExitClass(n)=="engine-exit-code-nonzero");
