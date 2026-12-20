@@ -584,14 +584,15 @@ async function d1RevisionUnchanged(env, prior, prepared) {
   if (await sourceOriginalBindingChanged(env, prior, prepared)) return false;
   // A committed document hash cannot prove readable chunks after recovery.
   // Replaying a missing part must repair its active text, not return unchanged.
-  const effectiveTitle = d1PersistedState(prior, prepared).title;
+  const persisted = d1PersistedState(prior, prepared);
+  const effectiveTitle = persisted.title;
   const expectedChunks = chunkText(prepared.content, {
     header: effectiveTitle ? `[${effectiveTitle}]` : "", ...prepared.geometry,
   }).length;
   if (jsonValue(prior.meta).duplicate_of && !prior.physical_chunk_count) {
     const pieces = chunkText(prepared.content, { header: effectiveTitle ? '['+effectiveTitle+']' : '', ...prepared.geometry,
       locations: prepared.md?.extracted_as === 'gmail_attachment' ? prepared.md.attachment?.locations : null });
-    const head = await existingContent(env, prepared, prior, pieces, effectiveTitle);
+    const head = await existingContent(env, prepared, prior, pieces, persisted);
     return head?.doc_uid === jsonValue(prior.meta).duplicate_of;
   }
   if (Number(prior.stored_chunk_count) !== expectedChunks) return false;
@@ -950,7 +951,7 @@ const d1Backend = {
     const db = atomicRefresh?.preparedDB ?? (prepareRefresh ? {prepare:prepareWrite} : env.DB);
     const {statements:before, successor} = prior?.has_copies
       ? await promoteCopies(env, db, docUid, [], d1.vectorIdFor, now) : {statements:[]};
-    const head = await existingContent(env, input, prior, pieces, persisted.title, successor);
+    const head = await existingContent(env, input, prior, pieces, persisted, successor);
     delete persisted.writeMeta.duplicate_of;
     const aliasProof = [];
     if (head) {
@@ -1076,7 +1077,8 @@ const d1Backend = {
       text,
       source: source_type,
       title: effectiveTitle ?? null,
-      document_date: Number.isFinite(docDate) ? docDate : null,
+      // A replay can restore a former alias without resending its stored date.
+      document_date: persisted.document_date,
       // Only raw-bound revisions participate in the immutable result-family
       // receipt. The D1 writer recomputes the exact stored-text commitment.
       bound_document_revision_id: sourceOriginalBinding ? revisionId : null,

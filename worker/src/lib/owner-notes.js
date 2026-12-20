@@ -18,6 +18,7 @@ import {
 } from "./provenance-receipt.js";
 import { isSourceKindConflict, resolveSourceKind } from "./source-receipt.js";
 import { isD1Busy } from "./d1-busy.js";
+import { singleAttemptEnv } from "./d1-turns.js";
 import {
   OWNER_NOTES_KIND, OWNER_NOTES_SOURCE,
   ownerNoteWriteProvenance, publicOwnerNoteProvenance,
@@ -421,7 +422,9 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
       { code: "owner_note_expected_hash_invalid", mayHaveWritten: true },
     );
   }
-  const stored = await readOwnerNoteReceipt(() => env.DB.prepare(
+  // The receipt already budgets one recovery read. Keep each attempt to a single SELECT.
+  const receiptEnv = singleAttemptEnv(env);
+  const stored = await readOwnerNoteReceipt(() => receiptEnv.DB.prepare(
     `SELECT doc_uid, source, source_id, title, content_hash, text_source, text_reliable, meta,
             EXISTS(SELECT 1 FROM chunks c JOIN vector_outbox o ON o.chunk_uid=c.chunk_uid
                     WHERE c.doc_uid=?1 AND o.op='upsert') AS projection_queued
@@ -465,7 +468,7 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
     }
   }
 
-  const documents = await readOwnerNoteReceipt(() => ownerNoteCount(env), channel);
+  const documents = await readOwnerNoteReceipt(() => ownerNoteCount(receiptEnv), channel);
   const at = new Date(now).toISOString();
   await env.DB.batch([
     // last_complete_sweep_at is a sweep receipt by construction, and this is
@@ -497,7 +500,7 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
     ),
   ]);
 
-  const source = await readOwnerNoteReceipt(() => env.DB.prepare(
+  const source = await readOwnerNoteReceipt(() => receiptEnv.DB.prepare(
     `SELECT name,kind,status,last_ingest_at,last_complete_sweep_at,document_count,zone
        FROM sources WHERE name=?1`
   ).bind(OWNER_NOTES_SOURCE).first(), channel);

@@ -101,7 +101,7 @@ test('persisted omission witness keeps 570 observed minor units without certifyi
   assert.match(text, /missing amounts are unknown/);
   assert.match(text, /Coverage:.*ending 1111/);
   assert.match(text, /Missing or counted twice:.*unknown/);
-  assert.match(text, /Estimates:.*likely/);
+  assert.match(text, /Estimates: Transaction categories may be estimates\. I have not checked for missing records/);
   assert.match(text, /How to check:.*statements/);
   assert.ok(final.confidence.percent < 90);
 });
@@ -149,7 +149,7 @@ test('unverified stored history retains the figure and all five rendered answer 
   assert.match(text, /Coverage:.*ending 1111/);
   assert.match(text, /2026-10-01 through 2026-10-31/);
   assert.match(text, /Missing or counted twice:.*unknown/i);
-  assert.match(text, /Estimates:.*likely/i);
+  assert.match(text, /Estimates: Transaction categories may be estimates\. I have not checked for missing records/i);
   assert.match(text, /How to check:.*statements/i);
   assert.ok(final.confidence.percent < 90);
   assert.ok(final.confidence.reasons.length && final.confidence.missing.length);
@@ -169,7 +169,7 @@ test('lifecycle follow-up finds excluded dollars without changing headline arith
   assert.equal(a.evidence.accounts[0].excluded.reduce((n, x) => n + x.outflow_minor, 0), 28000);
   const { text } = await owner(f);
   assert.match(text, /\$125\.00/);
-  assert.match(text, /lifecycle.*unassessed|unassessed.*lifecycle/i, 'compatibility renderer cannot infer zero exclusions');
+  assert.match(text, /I have not checked for missing records or how changes to earlier transactions affect these figures\./i, 'compatibility renderer cannot infer zero exclusions');
 });
 
 test('observed continuation keeps the selected account denominator', async t => {

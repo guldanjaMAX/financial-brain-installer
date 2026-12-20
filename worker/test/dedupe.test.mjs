@@ -5,7 +5,7 @@ import {readOwnerDocumentPage} from '../src/lib/mcp-endpoint.js';
 import {queryMoney} from '../src/lib/money-query.js';
 import {cmdDedupe} from '../../brain.mjs';
 import {storeFor} from '../src/lib/store.js';
-import {drainOutbox,forget,vectorIdFor} from '../src/lib/store-d1.js';
+import {drainOutbox,forget,searchKeyword,vectorIdFor} from '../src/lib/store-d1.js';
 import {cleanupDuplicates} from '../src/lib/dedupe-cleanup.js';
 
 const admin={'X-Admin-Key':'fixture-admin-key'};
@@ -68,6 +68,37 @@ async function seed(f,source,id,hash,n=2,zone=null) {
       chunk,uid,i,source,'Synthetic Gardenfield '+hash+' '+i,await vectorIdFor(chunk));
   }
 }
+
+test('replaying a cross-date alias without a new timestamp restores its dated search result',async t=>{
+  const f=await createProductFixture();t.after(()=>f.close());
+  const store=storeFor(f.env);
+  const early='2026-10-01T12:00:00Z',late='2026-10-20T12:00:00Z';
+  for(const id of ['a','b']) await store.ingest(f.env,{...doc(id),occurred_at:early,date_source:'fixture:recorded_at',date_reliable:true});
+  assert.equal(alias(f,'drive:b'),'drive:a');
+  // Reproduce a legacy alias whose document has its own date but no chunks.
+  assert.equal(f.raw("UPDATE documents SET document_date=? WHERE doc_uid='drive:b'",Date.parse(late)).changes,1);
+  assert.equal((await store.ingest(f.env,doc('b'))).action,'updated');
+  assert.equal(alias(f,'drive:b'),null);
+  assert.equal(f.first("SELECT document_date FROM documents WHERE doc_uid='drive:b'").document_date,Date.parse(late));
+  const hits=await searchKeyword(f.env,'Gardenfield',{limit:10,filters:{from:late,to:late}});
+  assert.deepEqual([...new Set(hits.map(h=>h.doc_uid))],['drive:b']);
+  assert.equal((await store.ingest(f.env,doc('b'))).action,'unchanged');
+});
+
+test('cleanup keeps separate retrieval dates even when all stored text matches',async t=>{
+  const f=await createProductFixture();t.after(()=>f.close());
+  f.sequence=0;
+  for(const id of ['a','b','c','d','e','f','g']) await seed(f,'drive',id,'dated');
+  for(const table of ['documents','chunks']) {
+    f.raw(`UPDATE ${table} SET document_date=CASE WHEN doc_uid='drive:a' THEN ? ELSE ? END`,
+      Date.parse('2026-10-01'),Date.parse('2026-10-20'));
+  }
+  const result=await cleanupDuplicates(f.env,{confirm:true});
+  assert.equal(result.chunks,2,'one full duplicate was actually collapsed');
+  assert.equal(result.verified,10,'only five same-date copies qualify');
+  assert.equal(alias(f,'drive:c'),'drive:b');
+  assert.equal(f.first('SELECT count(DISTINCT document_date) n FROM chunks').n,2);
+});
 
 test('duplicate lookup, promotion and cleanup work without the optional content hash index',async t=>{
   const f=await createProductFixture();t.after(()=>f.close());

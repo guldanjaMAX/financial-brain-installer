@@ -43,7 +43,9 @@ export const hasPeer = `CASE WHEN (SELECT count(*) FROM sqlite_master WHERE type
       AND peer.source=?3 AND peer.doc_uid<>?1) END`;
 
 export const count=d=>`(SELECT count(*) FROM (SELECT 1 FROM chunks WHERE doc_uid=${d}.doc_uid LIMIT 513))`;
-export const samePhysical=(d,h)=>`${count(d)} BETWEEN 1 AND 512 AND ${count(d)}=${count(h)}
+// Match retrievalDocumentKey. A different date needs its own searchable chunks.
+export const samePhysical=(d,h)=>`${d}.document_date IS ${h}.document_date
+  AND ${count(d)} BETWEEN 1 AND 512 AND ${count(d)}=${count(h)}
   AND coalesce(json_extract(${d}.meta,'$.brain_active_chunk_count'),${count(d)})=${count(d)}
   AND coalesce(json_extract(${h}.meta,'$.brain_active_chunk_count'),${count(h)})=${count(h)}
   AND (SELECT min(chunk_ix)=0 AND max(chunk_ix)=count(*)-1 FROM chunks WHERE doc_uid=${d}.doc_uid)
@@ -57,10 +59,10 @@ export const samePhysical=(d,h)=>`${count(d)} BETWEEN 1 AND 512 AND ${count(d)}=
 // New files have no physical text to compare. Verify every piece with the
 // canonical writer's title prefix. Existing physical copies go through the
 // separately metered cleanup, which requires literal byte-for-byte equality.
-export async function existingContent(env, input, prior, pieces, title, successor) {
+export async function existingContent(env, input, prior, pieces, {title, document_date}, successor) {
   // A renamed head remains a single projection. Compare its incoming body
   // with the old stored pieces before transferring them to its successor.
-  const transferring = successor && prior?.content_hash===input.hash;
+  const transferring = successor && successor.document_date===document_date && prior?.content_hash===input.hash;
   if (!input.hasPeer || input.md.owner_saved_original || input.md.connector==='custom_api' || protectedSources.includes(input.source_type) || input.sourceOriginalIdentity ||
       prior?.source_original_binding_hash || (prior?.physical_chunk_count && prior.content_hash===input.hash && !transferring) || !pieces.length ||
       pieces.length>512) return null;
@@ -69,9 +71,9 @@ export async function existingContent(env, input, prior, pieces, title, successo
         FROM (SELECT * FROM chunks WHERE doc_uid=h.doc_uid ORDER BY chunk_ix LIMIT 513)) AS parts,
       h.zone,json_extract(h.meta,'$.brain_active_chunk_count') AS active
     FROM documents h WHERE h.content_hash=?1 AND h.source=?2 AND h.doc_uid${transferring ? '=' : '<>'}?3
-      AND h.zone IS (SELECT zone FROM sources WHERE name=?2)
+      AND h.document_date IS ?4 AND h.zone IS (SELECT zone FROM sources WHERE name=?2)
       AND ${eligible('h')} AND ${pointer('h')} IS NULL
-    ORDER BY h.ingested_at,h.doc_uid LIMIT 1`).bind(input.hash,input.source_type,input.docUid).first();
+    ORDER BY h.ingested_at,h.doc_uid LIMIT 1`).bind(input.hash,input.source_type,input.docUid,document_date).first();
   if (!row?.parts || (row.active!=null && row.active!==pieces.length)) return null;
   const parts=JSON.parse(row.parts);
   const header=t=>t ? '['+t+']\n\n' : '';
@@ -88,7 +90,7 @@ export const check = (db,predicate,...args) => db.prepare(`INSERT INTO corpus_st
 export function aliasGuard(db, head, uid, n) {
   return check(db,`EXISTS(SELECT 1 FROM documents h JOIN documents d ON d.doc_uid=?1
     WHERE h.doc_uid=?2 AND h.content_hash=?3 AND h.document_revision_id IS ?4
-      AND h.source=d.source AND h.zone IS d.zone AND ${pointer('d')}=h.doc_uid
+      AND h.source=d.source AND h.zone IS d.zone AND h.document_date IS d.document_date AND ${pointer('d')}=h.doc_uid
       AND NOT EXISTS (SELECT 1 FROM owner_saved_images image WHERE image.doc_uid=d.doc_uid)
       AND ${eligible('h')} AND ${pointer('h')} IS NULL
       AND (SELECT count(*) FROM chunks WHERE doc_uid=h.doc_uid)=?5
@@ -101,7 +103,7 @@ export function aliasGuard(db, head, uid, n) {
 // Queue new IDs through the normal projection outbox, including hashed IDs.
 export async function promoteCopies(env, db, uid, excluding, vectorIdFor, now) {
   const omitted=JSON.stringify(excluding);
-  const next=await env.DB.prepare(`SELECT a.doc_uid,h.content_hash,h.document_revision_id,
+  const next=await env.DB.prepare(`SELECT a.doc_uid,a.document_date,h.content_hash,h.document_revision_id,
       a.document_revision_id AS successor_revision, ${pointer('a')} IS NULL AS materialized,
       (SELECT count(*) FROM chunks WHERE doc_uid=h.doc_uid) n
     FROM documents h JOIN documents a ON ${sameGroup('h','a')}
@@ -112,7 +114,7 @@ export async function promoteCopies(env, db, uid, excluding, vectorIdFor, now) {
   if (!next) return {statements:[]};
   const {doc_uid:to,n}=next;
   if (!(n>0 && n<=512)) throw new Error('Cannot verify duplicate promotion');
-  const successor={doc_uid:to,content_hash:next.content_hash,document_revision_id:next.successor_revision};
+  const successor={doc_uid:to,document_date:next.document_date,content_hash:next.content_hash,document_revision_id:next.successor_revision};
   const redirect=db.prepare(`UPDATE documents SET meta=CASE WHEN doc_uid=?2 THEN
         CASE WHEN json_extract(meta,'$.brain_retained_ingest')=1 THEN
           json_set(json_remove(meta,'$.duplicate_of'),'$.brain_active_chunk_count',?4)

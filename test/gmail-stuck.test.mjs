@@ -437,7 +437,7 @@ test("the Worker keeps exact Gmail proof cuts across additions and drops them on
   const ingest = async id => {
     const response = await product.post("/api/admin/brain/ingest/batch", { docs: [{
       source_type: "gmail", source_id: id, title: "Synthetic correspondence",
-      content: "Ordinary synthetic correspondence for the exact saved mail audit.",
+      content: `Ordinary synthetic correspondence for the exact saved mail audit. Record ${id}.`,
     }] }, admin);
     assert.equal(response.status, 200);
     assert.equal((await response.json()).results[0].status, "created");

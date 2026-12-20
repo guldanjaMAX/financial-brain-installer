@@ -82,7 +82,7 @@ function driveStorage(store) {
     request:(url,options)=>handleIngestPartProof(store.env,new Request(url,options)),
     drive:{FOLDER_MIME:'folder',getFileMetadata:async(_get,id)=>files.find(f=>f.id===id),isPermanentFileFailure:()=>false,
       changeScope:async()=>({inScope:true,folders:{},rootIds:['reviewed']}),folderPathFor:()=>'',exclusionReason:()=>null,
-      driveVersion:()=> 'revision-b',toEnvelope:async(_get,file)=>({version:'revision-b',envelope:{source_type:'drive',source_id:file.id,content,metadata:{}}}),
+      driveVersion:()=> 'revision-b',toEnvelope:async(_get,file)=>({version:'revision-b',envelope:{source_type:'drive',source_id:file.id,content:file.id+' '+content,metadata:{}}}),
       listChangePage:async(_get,token)=>({changes:token==='before'?files.map(file=>({fileId:file.id,file})):[],nextToken:'after',terminal:true})},
     now:()=>Date.parse('2026-11-01T00:00:00Z'),flags:{},write:()=>{},display:String,
     sanitize:e=>e,refusalOf:()=>null,splitOversized:e=>[e],batchStream,

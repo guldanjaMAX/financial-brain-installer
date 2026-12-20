@@ -8,6 +8,7 @@ const idle=`NOT EXISTS (SELECT 1 FROM install_state WHERE id=1 AND
     unixepoch(last_upgraded_at)>=unixepoch()-60)
   AND NOT EXISTS (SELECT 1 FROM source_original_result_family_recovery_state WHERE id=1)`;
 const head=`(SELECT h.doc_uid FROM documents h WHERE h.content_hash=d.content_hash
+  AND h.document_date IS d.document_date
   AND h.source=d.source AND h.zone IS d.zone AND ${eligible('h')} AND ${pointer('h')} IS NULL
   ORDER BY h.ingested_at,h.doc_uid LIMIT 1)`;
 
@@ -34,16 +35,16 @@ async function plan(env,start,shouldYield) {
     const {results}=await env.DB.prepare(`WITH page AS MATERIALIZED (
         SELECT rowid AS pos,doc_uid FROM documents WHERE rowid>?1 ORDER BY rowid LIMIT ${pageSize}
       ), candidates AS MATERIALIZED (
-        SELECT p.pos,d.doc_uid,d.source,d.zone,d.content_hash FROM page p JOIN documents d ON d.rowid=p.pos
+        SELECT p.pos,d.doc_uid,d.source,d.zone,d.content_hash,d.document_date FROM page p JOIN documents d ON d.rowid=p.pos
         WHERE d.deleted_at IS NULL AND d.content_hash!='' AND ${pointer('d')} IS NULL
           AND EXISTS (SELECT 1 FROM documents peer WHERE peer.content_hash=d.content_hash
             AND peer.content_hash!='' AND peer.deleted_at IS NULL AND ${sameGroup('d','peer')}
-            AND ${pointer('peer')} IS NULL)
+            AND peer.document_date IS d.document_date AND ${pointer('peer')} IS NULL)
       ), heads AS MATERIALIZED (
-        SELECT d.*,${head} AS canonical FROM (SELECT DISTINCT source,zone,content_hash FROM candidates) d
+        SELECT d.*,${head} AS canonical FROM (SELECT DISTINCT source,zone,content_hash,document_date FROM candidates) d
       )
       SELECT c.pos,c.doc_uid,h.canonical,0 AS boundary FROM candidates c JOIN heads h
-        ON h.source=c.source AND h.zone IS c.zone AND h.content_hash=c.content_hash
+        ON h.source=c.source AND h.zone IS c.zone AND h.content_hash=c.content_hash AND h.document_date IS c.document_date
       WHERE h.canonical<>c.doc_uid
       UNION ALL SELECT CASE WHEN count(*)<${pageSize} THEN 0 ELSE max(pos) END,NULL,NULL,1 FROM page
       ORDER BY boundary,pos`)

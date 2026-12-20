@@ -300,8 +300,8 @@ export function assertLedgerAnswer(body, expected) {
   const complete = expected.evidence_gate?.complete === true && !expected.gaps?.length && !concrete.length && !impact;
   assert.equal(missing, 'Missing or counted twice: ' + (complete ? 'none' :
     (concrete.length ? concrete.join(' ') : unassessed) + ' ' + (impact || 'Missing or duplicate dollar impact is unknown.')));
-  assert.equal(estimates, "Estimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons; completeness remains unverified. Lifecycle exclusion impact is unassessed unless separately checked.");
-  assert.equal(check, 'How to check: A supporting-row comparison is unavailable in this reading. I can check the supporting transactions for the named accounts and period against original statements.');
+  assert.equal(estimates, "Estimates: Transaction categories may be estimates. I have not checked for missing records or how changes to earlier transactions affect these figures.");
+  assert.equal(check, 'How to check: A full statement comparison is unavailable here. I can check the transactions for these accounts and dates against the original statements.');
   assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
   assert.equal(body.confidence?.percent, 0, 'a compatibility read cannot invent the missing feed assessment');
   assert.match(body.confidence_text, /Confidence: Low \(0%\).*Why:.*Missing:/s);
