@@ -4,6 +4,7 @@ import { sourceModuleHarness } from '../../test/helpers/source-module-harness.mj
 import { handleMcp } from '../src/lib/mcp-endpoint.js';
 import { handleMoneyQuery, queryMoney } from '../src/lib/money-query.js';
 import { normalisePlaidTransaction } from '../src/lib/plaid-protocol.js';
+import { moneyGuideFor, MONEY_TOOLS } from '../src/lib/money-query-contract.js';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
 
 const instant = '2026-01-01T02:00:00Z', from = '2025-12-01', to = '2025-12-31';
@@ -77,6 +78,56 @@ async function reply(f, args, transport) {
   if (transport !== 'stdio') assert.deepEqual(envelope.result.structuredContent, payload);
   return { payload, bytes: Buffer.byteLength(wire) };
 }
+
+test('posted deposits count only positive inflows and keep incomplete coverage on both transports', async t => {
+  const f = fixture(t, 1, true);
+  const slug = 'checking-0', period_from = '2025-12-02';
+  f.row('opening', slug, period_from, 2300);
+  f.row('zero', slug, period_from, 0);
+  f.row('earlier', slug, from, 4000);
+  f.row('future', slug, '2026-01-01', 5000);
+  f.row('hold', slug, to, 6000, 'inflow', { pending: true });
+  f.row('removed', slug, to, 7000, 'inflow', { removed: true });
+  f.row('old', slug, to, 8000, 'inflow', { superseded: true });
+  const args = { preset: 'summary', measure: 'deposits', period_from, period_to: to };
+  const unsafe = await queryMoney(f.env, { period_from, period_to: to,
+    sql: 'SELECT COUNT(*) AS n,SUM(amount_minor) AS cents FROM txn WHERE amount_minor>0' });
+  assert.deepEqual([unsafe.rows[0].n, unsafe.rows[0].cents], [3, 3879], 'positive magnitudes include the debit');
+  for (const transport of ['stdio', 'modern']) {
+    const { payload } = await reply(f, args, transport);
+    assert.deepEqual(payload.rows, [{ tenant_id: 'primary', side: 'business', currency: 'USD', deposit_count: 2, cents: 3534 }]);
+    assert.equal(payload.example.direction, 'inflow');
+    assert.ok([2300, 1234].includes(payload.example.cents));
+    assert.ok(payload.evidence.accounts[0].unverified_dates.length);
+    assert.ok(payload.confidence.percent < 90 && payload.confidence.missing.length);
+  }
+  const schema = MONEY_TOOLS.find(tool => tool.name === 'brain_money_query').inputSchema;
+  assert.ok(schema.properties.measure.enum.includes(args.measure));
+  assert.ok(schema.oneOf.find(s => s.properties.preset?.const === 'summary').properties.measure.enum.includes(args.measure));
+  assert.match(moneyGuideFor({ section: 'basics', now: Date.parse(instant) }), /"preset":"summary","measure":"deposits"/);
+});
+
+test('a deposit label cannot give High to mixed sums, debits or zero postings', async t => {
+  const f = overviewFixture(t);
+  f.account('cash');
+  f.coverage('cash', from, to);
+  f.row('credit', 'cash', from, 12345, 'inflow', { description: 'Client payment for services' });
+  f.row('debit', 'cash', to, 4500, 'outflow', { description: 'Office supplies purchase' });
+  f.run("UPDATE fin_transactions SET payee=CASE WHEN direction='inflow' THEN 'customer' ELSE 'supplier' END");
+  const sql = `SELECT COUNT(*) AS deposit_count,SUM(amount_minor) AS deposits_minor FROM txn WHERE posted_on BETWEEN '${from}' AND '${to}'`;
+  const read = clause => queryMoney(f.env, { sql: sql + clause }, { now: () => Date.parse(instant) });
+  const check = async (clause, expected) => {
+    const result = await read(clause);
+    assert.deepEqual([result.rows[0].deposit_count, result.rows[0].deposits_minor], expected, 'the SQL still executes');
+    assert.ok(result.confidence.percent < 90);
+    assert.match(result.confidence.missing.join(' '), /deposits/i);
+  };
+  await check('', [2, 16845]);
+  await check(" AND direction='outflow'", [1, 4500]);
+  assert.equal((await read(" AND direction='inflow'")).confidence.level, 'High');
+  f.row('zero', 'cash', to, 0);
+  await check(" AND direction='inflow'", [2, 12345]);
+});
 
 test('three clean Plaid accounts return exact SQL cents and a replayable example within 4096 wire bytes', async t => {
   const f = fixture(t, 3);
@@ -206,4 +257,53 @@ test('relative periods use the owner calendar and explicit dates honor exact acc
     assert.equal(invalid.status, 'partial');
     assert.equal(invalid.confidence.percent, 0);
   }
+});
+
+test('the basics guide explains unsigned amounts and its SQL matches the deposits summary', async t => {
+  const basics = moneyGuideFor({ section: 'basics', now: Date.parse(instant) });
+  assert.match(basics, /amount_minor is never negative/);
+  assert.match(basics, /direction \('inflow' or 'outflow'\) carries the sign/);
+  assert.match(basics, /say the direction split is missing/);
+  const sql = /Deposits \(money in\): (SELECT[^;]+);/.exec(basics)?.[1];
+  assert.ok(sql);
+  assert.match(sql, /direction='inflow'/);
+  const f = overviewFixture(t);
+  f.account('cash');
+  f.coverage('cash', from, to);
+  f.row('first', 'cash', from, 1200);
+  f.row('last', 'cash', to, 3456);
+  f.row('zero', 'cash', from, 0);
+  f.row('debit', 'cash', to, 9000, 'outflow');
+  f.row('outside', 'cash', '2026-01-01', 5000);
+  const run = body => queryMoney(f.env, body, { now: () => Date.parse(instant) });
+  const raw = await run({ sql: "SELECT COUNT(*) AS n,SUM(amount_minor) AS cents FROM txn WHERE amount_minor>0",
+    period_from: from, period_to: to });
+  assert.deepEqual([raw.rows[0].n, raw.rows[0].cents], [3, 13656]);
+  assert.match(raw.confidence.missing.join(' '), /deposits/i);
+  const example = await run({ sql: sql.replace('2026-09-01', from).replace('2026-09-30', to) });
+  const summary = await run({ preset: 'summary', measure: 'deposits', period_from: from, period_to: to });
+  assert.deepEqual(summary.rows.map(row => ({ ...row })), [{ tenant_id: 'primary', side: 'personal', currency: 'USD', deposit_count: 2, cents: 4656 }]);
+  assert.deepEqual(example.rows, summary.rows);
+});
+
+test('count-only deposit queries flag mixed directions and zero rows while split totals stay separate', async t => {
+  const f = overviewFixture(t);
+  f.account('cash');
+  f.coverage('cash', from, to);
+  f.row('credit', 'cash', from, 500);
+  f.row('zero', 'cash', from, 0);
+  f.row('debit', 'cash', to, 250, 'outflow');
+  const read = (fields, clause) => queryMoney(f.env, {
+    sql: `SELECT ${fields} FROM txn WHERE posted_on BETWEEN '${from}' AND '${to}' ${clause}`,
+  }, { now: () => Date.parse(instant) });
+  for (const [fields, clause] of [['COUNT(*) AS deposit_count', 'AND amount_minor>0'],
+    ['COUNT(*) deposit_count', "AND direction='inflow'"]]) {
+    const result = await read(fields, clause);
+    assert.equal(result.rows[0].deposit_count, 2);
+    assert.ok(result.confidence.percent < 90);
+    assert.match(result.confidence.missing.join(' '), /deposits/i);
+  }
+  const split = await read('direction,SUM(amount_minor) AS cents', 'GROUP BY direction ORDER BY direction');
+  assert.deepEqual(split.rows.map(r => [r.direction, r.cents]), [['inflow', 500], ['outflow', 250]]);
+  assert.doesNotMatch(split.confidence.missing.join(' '), /deposits/i);
 });

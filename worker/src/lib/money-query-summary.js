@@ -2,7 +2,7 @@ import { unknownMoneyConfidence } from './money-confidence.js';
 import { isoDay, shiftDay } from './money-query-budget.js';
 
 const fields = new Set(['preset', 'measure', 'period', 'period_from', 'period_to', 'account_slugs', 'time_zone']);
-const columns = { received: 'income_minor', spent: 'expense_minor' };
+const columns = { received: 'income_minor', spent: 'expense_minor', deposits: 'amount_minor' };
 const detail = 'Ask to see the transactions behind this total.';
 
 function summaryPeriod(body, today) {
@@ -34,11 +34,17 @@ export function prepareMoneySummary(body, asOf) {
         account_slugs.length > 50 || account_slugs.some(slug => typeof slug !== 'string' || !slug.trim() || slug.length > 200)))) return null;
   const { from, to } = period;
   const column = columns[measure];
-  const predicate = `posted_on BETWEEN '${from}' AND '${to}' AND ${column}<>0`;
-  const sql = `SELECT tenant_id,side,currency,SUM(${column}) AS cents FROM txn WHERE ${predicate} GROUP BY tenant_id,side,currency ORDER BY tenant_id,side,currency`;
+  // Both directions use unsigned amounts. Count only positive postings, including
+  // inflows that do not contribute to income. The example reuses this predicate.
+  const deposits = measure === 'deposits';
+  const filter = deposits ? "direction='inflow' AND amount_minor>0" : `${column}<>0`;
+  const predicate = `posted_on BETWEEN '${from}' AND '${to}' AND ${filter}`;
+  const count = deposits ? 'COUNT(*) AS deposit_count,' : '';
+  const sql = `SELECT tenant_id,side,currency,${count}SUM(${column}) AS cents FROM txn WHERE ${predicate} GROUP BY tenant_id,side,currency ORDER BY tenant_id,side,currency`;
   return { measure, period, asOf, column, predicate,
     query: { sql, period_from: from, period_to: to,
-      account_slugs, time_zone, measure: measure === 'received' ? 'net_receipts' : 'posted_spending', max_rows: 1000 } };
+      account_slugs, time_zone, max_rows: 1000,
+      ...(!deposits && { measure: measure === 'received' ? 'net_receipts' : 'posted_spending' }) } };
 }
 
 function cleanAccount(account, reasons) {
@@ -89,7 +95,7 @@ export function moneySummaryReply(summary, result, example) {
 export function unavailableMoneySummary(body, summary, code = 'MONEY_QUERY_UNAVAILABLE') {
   const invalid = code === 'MONEY_QUERY_INVALID';
   const period = summary?.period ?? null;
-  const missing = invalid ? 'Choose received or spent and give one period or two calendar dates.'
+  const missing = invalid ? 'Choose deposits, received or spent and give one period or two calendar dates.'
     : 'A complete bank read or statements for the requested dates would help verify the amount.';
   const confidence = unknownMoneyConfidence('The amount is still unknown because the bank read did not complete.', missing);
   const requested = Array.isArray(body.account_slugs) ? body.account_slugs.filter(slug => typeof slug === 'string') : [];

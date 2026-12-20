@@ -366,8 +366,10 @@ export function moneyConfidenceScope({ tokens }, table = 'txn') {
       const t=tokens[cursor];
       if(!t || depth===0 && [',','having','order','limit'].includes(t.v)) {
         const item=tokens.slice(start,cursor),values=item.map(t=>t.v);
-        if(item.every(t=>t.kind!=='string') && (values.join(' ')==='currency' ||
-          values.length===3 && [alias,table].includes(values[0]) && values[1]==='.' && values[2]==='currency'))scope.currenciesSeparated=true;
+        const direct = name => item.every(t=>t.kind!=='string') && (values.join(' ')===name ||
+          values.length===3 && [alias,table].includes(values[0]) && values[1]==='.' && values[2]===name);
+        if(direct('currency'))scope.currenciesSeparated=true;
+        if(direct('direction'))scope.directionsSeparated=true;
         if(t?.v!==',')break;
         start=cursor+1;
       } else if(t.v==='(')depth++;else if(t.v===')')depth--;
@@ -576,6 +578,21 @@ export function moneySqlConfidence(confidence, {checked, scope, snapshot, decisi
     if (/^case when money_kind = (?:payout|refund|card_payment|loan_payment|loan_proceeds|liability_credit)(?: and direction = (?:inflow|outflow))? then (?:amount|amount_minor) else 0 end$/.test(unqualified)) return false;
     return true;
   });
+  // Amounts are unsigned. A valid gross sum can combine both directions,
+  // and direction alone still admits zero-dollar rows to a deposit count.
+  const depositLabel = projection.some((t,i) => ['as', ')'].includes(projection[i-1]?.v) &&
+    /(?:^|_)deposits?(?:_|$)/.test(t.v));
+  const depositCount = depositLabel && projection.some(t => t.v === 'count');
+  const undirected = scope ? !scope.filters.direction && !scope.directionsSeparated :
+    !checked.tokens.some(t => t.v === 'direction');
+  const mixedGross = gross && undirected && !scope?.rowFilters && !scope?.detailFilter &&
+    rows.some(r => r.direction === 'inflow' && r.amount_minor > 0) && rows.some(r => r.direction === 'outflow' && r.amount_minor > 0);
+  const unsafeLabel = depositLabel && (scope ? scope.filters.direction !== 'inflow' ||
+    (depositCount && rows.some(r => r.amount_minor === 0)) : undirected);
+  if (mixedGross || unsafeLabel)
+    confidence = limitMoneyConfidence(confidence,
+      'This calculation can include outgoing money or zero-dollar rows in a deposit total or count.',
+      'For deposits, use the deposits summary for these accounts and dates. Count only positive posted inflows.', 89);
   if (scope && gross) {
     const groups=new Map();
     for (const r of rows) {
