@@ -121,6 +121,10 @@ internal sealed class ProviderSurface
         internal DateTimeOffset Deadline;
         internal readonly TaskCompletionSource<bool> Authorized = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly CancellationTokenSource Lifetime = new CancellationTokenSource();
+        internal void Cancel() {
+            // Cancellation has already been signalled even if a cleanup callback failed.
+            try { Lifetime.Cancel(); } catch (AggregateException) { }
+        }
         internal readonly TaskCompletionSource<bool> Opened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     internal ProviderSurface(IProviderWindow window, Func<DateTimeOffset> clock) { this.window = window; now = clock; }
@@ -183,7 +187,7 @@ internal sealed class ProviderSurface
             return result = new VerifiedOperationResult(operation, "cancelled", "cancelled");
         } catch (Exception) { return result; }
         finally {
-            lease.Lifetime.Cancel();
+            lease.Cancel();
             lease.Authorized.TrySetCanceled();
             lock (gate) if (current == lease) current = null;
             window.Finish(result.Result == "verified");
@@ -234,7 +238,7 @@ internal sealed class ProviderSurface
             if (current == null || current.Request.Operation != operation || current.Request.Binding != binding ||
                 !Object.Equals(current.Request.Frame["request"], request) || current.Request.Mode != "browser" ||
                 current.Lifetime.IsCancellationRequested || now() >= current.Deadline) return false;
-            if (action == "cancel") { current.Lifetime.Cancel(); return true; }
+            if (action == "cancel") { current.Cancel(); return true; }
             if (!ControlJson.Enum(action, "copy-link", "reopen")) return false;
             var controls = window as IProviderControls;
             return controls != null && controls.Control(action);
@@ -245,7 +249,7 @@ internal sealed class ProviderSurface
     {
         Active lease;
         lock (gate) lease = current;
-        if (lease != null) lease.Lifetime.Cancel();
+        if (lease != null) lease.Cancel();
     }
     internal static bool ValidHttps(Uri uri)
     {

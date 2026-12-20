@@ -78,6 +78,16 @@ internal class RiskTests {
             surface.StartAsync(op).GetAwaiter().GetResult();
             return result.Wait(2000) && result.Result.Result == "expired" && window.opens == 0;
         });
+        Check("cancel", () => {
+            var surface = new ProviderSurface(new ProbeWindow(), () => DateTimeOffset.UtcNow);
+            var op = Register(surface, DateTimeOffset.UtcNow, true);
+            var result = surface.OpenAsync(op);
+            surface.Authorize(op.Operation);
+            surface.StartAsync(op).GetAwaiter().GetResult();
+            if (!verifying.WaitOne(2000)) return false;
+            return surface.Control(op.Operation,(string)op.Frame["request"],op.Binding,"cancel") &&
+                result.Wait(2000) && result.Result.Result == "cancelled" && surface.CurrentView(op)==null;
+        });
         return failures == 0 ? 0 : 1;
     }
     sealed class ProbeWindow : IProviderWindow {
@@ -94,9 +104,13 @@ internal class RiskTests {
             "seq",1,"request",id,"operation",id,"provider","cloudflare","mode","browser","binding",binding));
         surface.Register(new ProviderCapability(id,"cloudflare",binding,"browser",new Uri("https://example.invalid/"),
             null, now.AddMinutes(2), (request, token) => {
-                if (throwing) token.Register(() => {throw new IOException();});
+                if (throwing) {
+                    token.Register(() => {throw new IOException();});
+                    verifying.Set();
+                }
                 return new TaskCompletionSource<VerifiedOperationResult>().Task;
             }));
         return op;
     }
+    static readonly ManualResetEvent verifying = new ManualResetEvent(false);
 }
