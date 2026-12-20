@@ -209,7 +209,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['owner-removal','if (await isOwnerRemoved(uid)) {'],
     ['prepare','const outcome = await processFile({ ...file, scope_root_ids: scope.rootIds }, folder, tally => {'],
     ['ownership/checkpoint/deadline',"firstLoad && (error.reason === 'requestDeadline' || now() >= deadlineAt)) throw error;"],
-    ['global controls','if (!permanent && runWideFailure(error, recovery)) throw error;'],
+    ['global controls','if (!permanent && !photoOcrOnly && runWideFailure(error, recovery)) throw error;'],
     ['decision-inventory','const checked = await reconcileDriveRemovalDecisions({state,sourceName,policyFingerprint,readStoredFamilies,save,'],
     ['decision-global','if (runWideFailure(error, false)) throw error;'],
     ['family-read','const verified = await readDriveFamily({ base, adminKey, source: sourceName, id: file.id, request, assertOwned });'],

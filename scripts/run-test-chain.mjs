@@ -43,6 +43,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/health-causes-1205.test.mjs",
   "node --test test/drive-feed-fairness-1130.test.mjs",
   "node --test test/drive-file-failure-continuation-1212.test.mjs",
+  "node --test test/drive-first-load-photo-ocr-1220.test.mjs",
   "node --test test/drive-founder-facts-1212.test.mjs",
   "node --test test/drive-incremental-recovery-continuation.test.mjs",
   "node --test test/drive-recovery-windows.test.mjs",

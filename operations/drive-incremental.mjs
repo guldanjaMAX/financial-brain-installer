@@ -471,7 +471,11 @@ export async function runDriveIncremental({
       failure({ ...(file || change.file), id }, held?.reason || error.message || "Drive file processing failed",
         permanent ? 'file_unavailable' : held?.code, permanent ? false : held?.retryable ?? true,
         { version, ...held });
-      if (!permanent && runWideFailure(error, recovery)) throw error;
+      // One photo's failed or held private OCR call (HTTP 502 or 425) is about that
+      // page, not the run. Keep it as a visible retry and let the walk and feed go on.
+      const photoOcrOnly = (error.code === 'owner_upload_ocr_unavailable' && error.status === 502) ||
+        (error.code === 'owner_upload_ocr_retry_later' && error.status === 425);
+      if (!permanent && !photoOcrOnly && runWideFailure(error, recovery)) throw error;
       result.skipped++;
       state.drive_retry_feed_pending = true;
     }
