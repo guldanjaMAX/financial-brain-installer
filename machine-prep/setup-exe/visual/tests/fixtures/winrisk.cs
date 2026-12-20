@@ -114,6 +114,22 @@ internal class RiskTests {
                 p=>{ if(p==local) throw new UnauthorizedAccessException(); },p=>"same");
             return stop!=null && stop.IsFolderBlocked && stop.StorageFolder==local;
         });
+        Check("receipt", () => {
+            var dir = Folder("tools");
+            var status = typeof(SetupClaudeProcess).GetNestedType("ToolsStatus",BindingFlags.NonPublic);
+            var constructor = new object[]{Path.Combine(dir,"manifest.json"),@"C:\node.exe",@"C:\brain.mjs"};
+            using (var probe = (IDisposable)Activator.CreateInstance(status,BindingFlags.NonPublic|BindingFlags.Instance,null,constructor,null)) {
+                var path = Path.Combine(dir,".financial-brain-bootstrap-status.json");
+                Thread.Sleep(25);
+                File.WriteAllText(path,"{\"schema_version\":2}");
+                var handle = File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None);
+                var close = new Thread(()=>{ Thread.Sleep(80); handle.Dispose(); });
+                close.Start();
+                var value = status.GetMethod("Read",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(probe,null);
+                close.Join();
+                return value != null;
+            }
+        });
         return failures == 0 ? 0 : 1;
     }
     sealed class ProbeWindow : IProviderWindow {

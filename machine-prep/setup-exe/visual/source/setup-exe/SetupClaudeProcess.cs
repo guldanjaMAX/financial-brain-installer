@@ -414,6 +414,19 @@ public static class SetupClaudeProcess
 
         private Dictionary<string, object> Read()
         {
+            // The rename can be observed before a scanner drops its share lock.
+            for (int attempt = 0; ; attempt++) {
+                try { return ReadPublished(); }
+                catch (IOException error) {
+                    int code = error.HResult & 0xffff;
+                    if (attempt >= 5 || (code != 32 && code != 33)) return null;
+                    Thread.Sleep(40);
+                }
+            }
+        }
+
+        private Dictionary<string, object> ReadPublished()
+        {
             try {
                 if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
                     File.GetLastWriteTimeUtc(path) < began) return null;
@@ -423,8 +436,7 @@ public static class SetupClaudeProcess
                     return new JavaScriptSerializer { MaxJsonLength = 8192, RecursionLimit = 12 }
                         .Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
                 }
-            } catch (IOException) { return null; }
-            catch (UnauthorizedAccessException) { return null; }
+            } catch (UnauthorizedAccessException) { return null; }
             catch (ArgumentException) { return null; }
             catch (InvalidOperationException) { return null; }
         }
