@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE: db5f1093221b639269fa825ed89bc32e7ef29779
-  SOURCE_TREE: 5182fd006754a0398bacea59bea3ee748dcb11b7
+  SOURCE: '26c45b21af77377463e27f1ad489a5f44874f533'
+  SOURCE_TREE: '648385b4b5ceb9d8764d9b8361e8a86e19bc69ca'
   # Fill both from the same privately reviewed snapshot before opening the workflow PR.
-  STORE_COMMIT: '8ed6fcca1f746468e589a8e0831c180d972c7226'
-  INVENTORY_SHA256: '49d7a1aec142b612486bbae6f41f003b08aba39f6d94b87d4f0bbfb00f8b17d6'
+  STORE_COMMIT: '0a0369cd5293597f889011af047babc6ec1db431'
+  INVENTORY_SHA256: '21c6faab604a9cc40220e23549200d34c74859763ac76a3070129f2f672236be'
   ROOT: machine-prep/macwire
   APP: Financial Brain Setup.app
   ZIP: FinancialBrainSetup-mac.zip
@@ -648,6 +648,6 @@ jobs:
           "$node" out/checks/origin.mjs
           export BRAIN_SIGNIN_NATIVE_PROBE=1
           "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs | tee out/.work/journeys.tap
-          grep -Fx '# tests 85' out/.work/journeys.tap
-          grep -Fx '# pass 85' out/.work/journeys.tap
+          grep -Fx '# tests 87' out/.work/journeys.tap
+          grep -Fx '# pass 87' out/.work/journeys.tap
           "$node" --test out/checks/{bridge,opening,signin,owner-help}.test.mjs
