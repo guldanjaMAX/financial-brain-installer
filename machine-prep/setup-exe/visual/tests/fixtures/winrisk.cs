@@ -67,6 +67,36 @@ internal class RiskTests {
             File.WriteAllText(Path.Combine(previous,"steps.ps1"),"");
             return !FinishedSetupRerun.KitMissing(local,docs,hash);
         });
+        Check("sleep", () => {
+            var window = new ProbeWindow();
+            var now = DateTimeOffset.UtcNow;
+            var surface = new ProviderSurface(window, () => now);
+            var op = Register(surface, now, false);
+            var result = surface.OpenAsync(op);
+            now = now.AddHours(2);
+            surface.Authorize(op.Operation);
+            surface.StartAsync(op).GetAwaiter().GetResult();
+            return result.Wait(2000) && result.Result.Result == "expired" && window.opens == 0;
+        });
         return failures == 0 ? 0 : 1;
+    }
+    sealed class ProbeWindow : IProviderWindow {
+        public int opens;
+        public Task OpenAsync(Uri uri, ProviderCapability cap, CancellationToken token) {
+            opens++;
+            return Task.FromResult(true);
+        }
+        public void Finish(bool verified) {}
+    }
+    static ProviderOperation Register(ProviderSurface surface, DateTimeOffset now, bool throwing) {
+        string id = Guid.NewGuid().ToString("N"), binding = new string('b',64);
+        var op = new ProviderOperation(ControlJson.Obj("v",2,"type","operation-open","run",id,"lease",id,
+            "seq",1,"request",id,"operation",id,"provider","cloudflare","mode","browser","binding",binding));
+        surface.Register(new ProviderCapability(id,"cloudflare",binding,"browser",new Uri("https://example.invalid/"),
+            null, now.AddMinutes(2), (request, token) => {
+                if (throwing) token.Register(() => {throw new IOException();});
+                return new TaskCompletionSource<VerifiedOperationResult>().Task;
+            }));
+        return op;
     }
 }

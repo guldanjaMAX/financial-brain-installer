@@ -218,6 +218,8 @@ internal sealed class ProviderSurface
                 uri.GetLeftPart(UriPartial.Authority) == expected, "PROVIDER_ORIGIN");
             await lease.Authorized.Task.ConfigureAwait(false);
             lease.Lifetime.Token.ThrowIfCancellationRequested();
+            // A suspended desktop can outlive the authorization while the timer is paused.
+            if (now() >= lease.Deadline) return;
             await window.OpenAsync(uri, lease.Capability, lease.Lifetime.Token).ConfigureAwait(false);
             // A native cancel after the wait panel appears returns through the
             // control pipe. Let the authorized starter receive its open ack.
