@@ -130,6 +130,17 @@ internal class RiskTests {
                 return value != null;
             }
         });
+        Check("journal", () => {
+            var local = Folder("journal");
+            var journal = new SetupStopJournal(local,Guid.NewGuid(),local);
+            journal.Stage("prepare");
+            journal.Stop(SetupStop.Create("prepare","setup-interrupted"));
+            journal.Stage("tools");
+            // Drain the late stage before checking the persisted reason.
+            ((Task)typeof(SetupStopJournal).GetField("pendingWrite", BindingFlags.NonPublic|BindingFlags.Instance)
+                .GetValue(journal)).Wait();
+            return journal.Previous().Step=="prepare";
+        });
         return failures == 0 ? 0 : 1;
     }
     sealed class ProbeWindow : IProviderWindow {

@@ -552,8 +552,9 @@ internal sealed class SetupStopJournal
     {
         if (stop == null) return;
         lock (gate) {
-            if ((sealedStop && !final) || current == stop.Line) return;
+            if (sealedStop && !final) return;
             sealedStop = final;
+            if (current == stop.Line) return;
             foreach (string root in Roots) {
                 string temporary = null;
                 try {
