@@ -20,7 +20,7 @@
     "timezone": "America/Phoenix"
   },
   "brain": {
-    "version": "0.4.75",
+    "version": "0.4.76",
     "domain": "brain.acme.com",
     "worker_name": "acme-brain"
   },
