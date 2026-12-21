@@ -7,7 +7,7 @@
  */
 
 const STRONG_CURRENT_INTENT =
-  /\b(?:current(?:ly)?|latest|most recent|right now|today|now)\b|\bwhat(?:'s| is) going on\b/i;
+  /\b(?:current(?:ly)?|latest|newest|most recent|right now|today|now)\b|\bwhat(?:'s| is) going on\b/i;
 const STILL_INTENT = /\bstill\b/i;
 // Present tense can ask for current state without saying "current". Keep the
 // shapes narrow and claim-specific so a generic "is this useful" question does
@@ -24,7 +24,7 @@ const HISTORICAL_ANCHOR =
 const ENTITY_WORDS_TO_IGNORE = new Set([
   "a", "about", "account", "am", "an", "and", "are", "as", "at", "be", "billing", "but",
   "can", "check", "client", "could", "current", "currently", "did", "do", "does", "find", "for", "give",
-  "from", "going", "had", "has", "have", "how", "i", "in", "invoice", "is", "it", "latest",
+  "from", "going", "had", "has", "have", "how", "i", "in", "invoice", "is", "it", "latest", "newest",
   "me", "mine", "most", "my", "now", "of", "on", "or", "our", "ours", "owner", "payment",
   "look", "please", "pull", "recent", "regarding", "review", "right", "see", "should", "show", "status", "still", "summarize", "tell", "the", "their", "them", "they", "this", "to", "today",
   "update", "us", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will",
@@ -236,6 +236,13 @@ const normalizedTokens = (value) => String(value || "")
   .split(/\s+/)
   .filter(Boolean);
 
+// Match the whole request. A sender, subject, time bound or other qualifier
+// requires ordinary retrieval, even when the question also asks for recency.
+export function isNewestGmailQuestion(query) {
+  return /^(?:(?:what(?:['’]s| is)|show me|find) )?(?:(?:my|the) )?(?:newest|latest|most recent) (?:(?:e-?mail|message) (?:in|from) (?:my )?gmail|gmail (?:e-?mail|message))[?.!]?(?: cite (?:the message|it) by subject and date\.?)?$/iu
+    .test(String(query).trim().replace(/\s+/g, ' '));
+}
+
 /** True only for an explicit present/latest request, not an anchored past one. */
 export function hasExplicitCurrentIntent(query) {
   const text = String(query || "");
@@ -374,7 +381,7 @@ export function reliableRecordObservationTime(row) {
  * latest scheduled event asks for occurrence order, not the newest revision;
  * keep its local day primary and the exact start as a same-day tie breaker.
  */
-const scheduledEventOrder = query => /\b(?:latest|most recent)\s+scheduled\s+(?:meetings?|appointments?|calls?|events?|visits?|sessions?|flights?|trips?|deadlines?)\b/i.test(String(query || ''));
+const scheduledEventOrder = query => /\b(?:latest|newest|most recent)\s+scheduled\s+(?:meetings?|appointments?|calls?|events?|visits?|sessions?|flights?|trips?|deadlines?)\b/i.test(String(query || ''));
 function evidenceSortKey(row, scheduled = false) {
   const calendar=/^calendar:(?:event_start|all_day_start)$/.test(row?.date_source || '');
   const storedTime = calendar && !scheduled

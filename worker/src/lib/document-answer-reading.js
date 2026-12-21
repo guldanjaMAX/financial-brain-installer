@@ -1092,7 +1092,7 @@ export function installSmokeConfidenceCeiling(contract, citations) {
 export function finalizeDocumentAnswer({ question = '', draft = null, docs = [], approvedDocs = [],
   checks = [], gaps = [], degraded = null, searchComplete = false, retrievedCount = docs.length,
   screenedCount = 0, coverage = null, requestedSource = null, handoff = null, deterministicDraft = null, notice = null,
-  verifiedPassageDraft = null,
+  verifiedPassageDraft = null, gmailReceipt = false,
   sourceClaims = null, sourceBoundDraft = null,
   asOf = new Date(Date.now()).toISOString().slice(0,10) } = {}) {
   if (handoff) {
@@ -1424,6 +1424,17 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   // evidence. The same coverage limits are already represented in smokeFacts.
   const connectorNote = smokeFacts ? null : rung === 4 ? unreadConnectorNote
     : connectorCoverageNote(gaps, used, question, requestedSource, coverage);
+  // Receipt order is a property of the authorized mailbox comparison. Use
+  // only screened metadata and retain the attributed reading's score ceiling.
+  if (gmailReceipt && used.length && used.every(doc => doc.date_reliable &&
+      doc.date_source === 'gmail_internal' && doc.ts && doc.ts === used[0].ts)) {
+    const subject = doc => `${markerSafe(JSON.stringify(recordTitle(doc)))} [${doc.n}]`;
+    const received = used[0].ts.replace('T', ' ').replace(/(?:\.000)?Z$/, ' UTC');
+    answer = used.length === 1
+      ? `The newest saved message I can verify is ${subject(used[0])}, received ${received}.`
+      : `${used.map(subject).join(' and ')} tie for newest among the saved messages I can verify. Both arrived at ${received}.`;
+    reading = undefined;
+  }
   if (connectorNote) answer += `\n\n${connectorNote}`;
   const ownerMissing = missingFrom(deductions.filter(deduction => !deduction.connector));
   const details = /\b(?:full|all|detailed|show|list) (?:the )?(?:gap details|gaps|missing evidence|coverage details|reading details|details)\b/i.test(question);

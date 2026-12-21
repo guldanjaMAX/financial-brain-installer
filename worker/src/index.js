@@ -468,6 +468,25 @@ function citationForDocument(document) {
   };
 }
 
+// A comparison across saved messages says nothing about live Gmail. Only
+// screened rows can supply the subject, timestamp and citation. A runner-up
+// shown after screening never inherits the first row's claim.
+function gmailReceiptGaps(status, fallback) {
+  const gaps = [];
+  const add = (type, detail) => gaps.push({type, detail, missing:detail});
+  if (status.failed) add('gmail_receipt_lookup_failed',
+    'I could not compare Gmail receipt times across the mailbox. The newest message is unverified.');
+  if (status.missingDate) add('gmail_receipt_missing',
+    'Some saved Gmail messages are missing a reliable receipt time and could be newer.');
+  if (status.tied) add('gmail_receipt_tie', status.moreTies
+    ? 'More than two messages share the same receipt time. These citations may not include them all.'
+    : 'Two messages share the same receipt time. Gmail gives no order between them.');
+  if (fallback) add('gmail_receipt_withheld', status.dated
+    ? 'A newer or equally recent matching message could not be shown. The newest readable message remains unverified.'
+    : 'A matching Gmail message could not be shown. Its receipt time remains unverified.');
+  return gaps;
+}
+
 async function unifiedRetrieve(env, url, {
   limit, access = null, scope = { all: true }, scopePrincipalKind = "owner",
   projectionReadiness = null, timing = null, boundThinkText = false, requireKeywordRead = false,
@@ -505,6 +524,7 @@ async function unifiedRetrieve(env, url, {
   const matches = measureQueryStage(timing, "authority_lineage", () => normalizeRetrievedDocuments(r.results));
   return {
     matches,
+    newestGmail: r.newestGmail,
     retrievalReceipt: r.retrieval_receipt,
     retrievalProjectionIncomplete: r.retrieval_projection_incomplete,
     retrievalCoverage: r.retrieval_coverage,
@@ -1446,7 +1466,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   }));
 
   const {
-    retrievalReceipt, retrievalCoverage, meaningSearch, retrievalProjectionIncomplete,
+    newestGmail, retrievalReceipt, retrievalCoverage, meaningSearch, retrievalProjectionIncomplete,
     matches, evidenceAuthority, degraded, degradedReason, retrievalScope, access: accessSummary, ignoredFilters,
   } = await unifiedRetrieve(env, url, { limit, access, scope: grantScope, scopePrincipalKind, timing, boundThinkText:true });
   // Filter before deriving prompts, citations, gaps, or exported candidates.
@@ -1456,13 +1476,32 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   // scoped ledger for bank figures in money answers.
   const documentCandidates = ledgerGap || moneyQuestionHandoff(q)
     ? retrievedCandidates.filter(row => row.source !== BANK_ACTIVITY_SOURCE) : retrievedCandidates;
-  const candidatePolicy = await readDocumentEvidence(env, documentCandidates, {
+  const screen = rows => readDocumentEvidence(env, rows, {
     access, scope:grantScope, filters:filtersFrom(url), screening: {
       question: q, taxQuestion, owner: env.BRAIN_OWNER, now: Date.now(), timeZone: env.BRAIN_TIMEZONE,
       // Related, solicited tax evidence still reaches the exact-scope guard.
       deferTaxScope: taxQuestion.applicable && taxQuestion.resolved,
     },
   });
+  const candidatePolicy = await screen(documentCandidates);
+  const gmailSetAside = newestGmail && candidatePolicy.rows.length < documentCandidates.length;
+  if (gmailSetAside && !candidatePolicy.rows.length) {
+    for (const backup of newestGmail.backups) {
+      const next = await screen([backup]);
+      documentCandidates.push(backup);
+      candidatePolicy.incomplete += next.incomplete;
+      if (next.withheld) {
+        const prior = candidatePolicy.withheld;
+        candidatePolicy.withheld = {count:(prior?.count || 0) + next.withheld.count,
+          examined_count:documentCandidates.length,
+          reasons:[...new Set([...(prior?.reasons || []), ...next.withheld.reasons])].sort()};
+      }
+      if (next.rows.length) {
+        candidatePolicy.rows = next.rows;
+        break;
+      }
+    }
+  }
   const screeningIncomplete = candidatePolicy.incomplete || retrievalProjectionIncomplete;
   const setAside = (candidatePolicy.withheld?.count || 0) + candidatePolicy.incomplete;
   const windowed = applyQuestionRetrievalWindow(candidatePolicy.rows, timeWindow);
@@ -1495,6 +1534,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
         detail: "Source coverage could not be checked. A missing result cannot be treated as proof that the available records contain no answer.",
       }]
     : [...coverage.gaps];
+  if (newestGmail) sourceCoverageGaps.unshift(...gmailReceiptGaps(newestGmail, gmailSetAside));
   if (documentCandidates.length < retrievedCandidates.length) sourceCoverageGaps.push({
     type: "derived_bank_activity_omitted",
     detail: "The available bank activity summaries come from the ledger. Use the money tools to check those figures.",
@@ -2396,8 +2436,11 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   }
   const searchDisclosure = emptyRetrievalDisclosure(degraded, degradedReason, { candidatesFound:results.length>0, meaningSearch:meaningSearchStatus });
   const passageAnswer = evidenceGate?.supported === true && answer === verifiedPassageDraft ? verifiedPassageDraft : null;
-  const finalized = finalizeDocumentAnswer({ question:q, draft:passageAnswer ?? (evidenceGate?.supported === true && evidenceGate?.complete === true && !checkVerdicts.some(c=>c.supported!==true || c.complete!==true) ? answer : candidateDraft),
-    verifiedPassageDraft:passageAnswer,
+  // The mailbox comparison establishes only receipt order. A model's draft
+  // about the contents must never replace the saved subject and receipt.
+  const finalized = finalizeDocumentAnswer({ question:q, gmailReceipt:newestGmail && !gmailSetAside && newestGmail.dated,
+    draft:newestGmail ? null : passageAnswer ?? (evidenceGate?.supported === true && evidenceGate?.complete === true && !checkVerdicts.some(c=>c.supported!==true || c.complete!==true) ? answer : candidateDraft),
+    verifiedPassageDraft:newestGmail ? null : passageAnswer,
     sourceClaims:verifiedSourceClaims, sourceBoundDraft:documentAnswerNotes.length || sourceBoundDocumentDraft ? checkedDocumentDraft : null,
     deterministicDraft:observedAnswer && candidateDraft === observedAnswer.answer ? answer : null,
     docs, approvedDocs, checks:checkVerdicts, gaps, coverage, requestedSource:requestedFilters.source, degraded,

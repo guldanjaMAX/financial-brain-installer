@@ -799,8 +799,9 @@ const d1Backend = {
       lookupOwnerNote: !boundThinkText && !requireKeywordRead,
       supplementalFilters, timing, readPlan, boundThinkText, requireKeywordRead,
     });
-    return {
-      results: measureQueryStage(timing, "authority_lineage", () => r.results.map((x) => {
+    const projected = measureQueryStage(timing, "authority_lineage", () => {
+      const rows = r.newestGmail ? [...r.results, ...r.gmailBackups] : r.results;
+      return rows.map((x) => {
         const storedSourceId = x.source_id || (
           x.doc_uid && x.source && x.doc_uid.startsWith(`${x.source}:`)
             ? x.doc_uid.slice(x.source.length + 1)
@@ -867,7 +868,11 @@ const d1Backend = {
             kind:'excerpt',stored_text_complete:false,source_complete:false,thread_complete:false},
         };
         return attachEvidenceLineage(publicRow, { root_ids: evidenceLineageRootIds(x) });
-      })),
+      });
+    });
+    return {
+      results: r.newestGmail ? projected.slice(0, r.results.length) : projected,
+      ...(r.newestGmail ? { newestGmail:{...r.newestGmail, backups:projected.slice(r.results.length)} } : {}),
       degraded: r.degraded,
       degraded_reason: r.degraded_reason ?? null,
       retrieval_receipt: r.retrieval_receipt,

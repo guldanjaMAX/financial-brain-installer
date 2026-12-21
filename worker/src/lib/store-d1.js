@@ -51,7 +51,7 @@ export { searchFailureCategory } from "./query-timing.js";
  */
 
 import {
-  currentEvidenceCandidates, hasExplicitCurrentIntent, parseCanonicalEvidenceDate, recordObservation,
+  currentEvidenceCandidates, hasExplicitCurrentIntent, isNewestGmailQuestion, parseCanonicalEvidenceDate, recordObservation,
 } from "./query-intent.js";
 import {
   UNREADABLE_SOURCE_CHUNK, authorityFor, hasUnreadableMark,
@@ -731,6 +731,62 @@ export function retrievalCandidateProjection(bounded, documentFields = false, ex
     ...retrievalRecordFields(documentFields ? 'd' : 'c'),
     ...extra,
   });
+}
+
+// Rank narrow identities before projecting text. A split envelope has several
+// document IDs but only one receipt. Keep a runner-up even when its subject
+// matches, and check for undated bodies across the entire authorized set.
+async function newestStoredGmail(env, { filters, access, scope }) {
+  const f = filterSql(filters, 'c', 1);
+  const s = scopeSql(scope, 'd', f.nextParam);
+  const a = documentAccessSql(access, 'c', 'd', s.nextParam);
+  const page = await readWithCustomApiVisibility(env, pointer => env.DB.prepare(`
+    /* newest stored gmail */
+    WITH bodies AS MATERIALIZED (
+      SELECT d.doc_uid, d.source,
+        CASE WHEN d.source_id = json_extract(d.meta,'$.part_of') || '#part' ||
+            json_extract(d.meta,'$.part') || 'of' || json_extract(d.meta,'$.part_count')
+          THEN json_extract(d.meta,'$.part_of') ELSE d.source_id END AS message_id,
+        CASE WHEN d.date_reliable=1 AND d.date_source='gmail_internal'
+          AND typeof(d.document_date)='integer' AND d.document_date BETWEEN 1 AND 8640000000000000
+          THEN d.document_date END AS receipt
+      FROM documents d JOIN sources src ON src.name=d.source AND src.kind='gmail'
+      JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
+      WHERE d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%'
+        AND CASE WHEN json_valid(d.meta) THEN json_extract(d.meta,'$.extracted_as') END='gmail'
+        ${f.clause}${s.clause}${a.clause}${currentMemorySql('d')}${customApiVisibilitySql('d',pointer)}
+    ), parts AS (
+      SELECT doc_uid, receipt, row_number() OVER (
+        PARTITION BY source, message_id ORDER BY receipt DESC, doc_uid ASC
+      ) AS part_rank FROM bodies
+    ), newest AS (
+      SELECT doc_uid, receipt FROM parts WHERE part_rank=1
+      ORDER BY receipt DESC, doc_uid ASC LIMIT 3
+    )
+    SELECT ${retrievalCandidateProjection(true, true, {uri:'d.uri'})},
+      newest.receipt, EXISTS (SELECT 1 FROM bodies WHERE receipt IS NULL) AS missing_date
+    FROM newest JOIN documents d ON d.doc_uid=newest.doc_uid
+    JOIN sources src ON src.name=d.source JOIN chunks c ON c.doc_uid=d.doc_uid AND c.chunk_ix=0
+    ORDER BY newest.receipt DESC, d.doc_uid ASC`)
+    .bind(...f.params, ...s.params, ...a.params).all());
+  const rows = page.results.map(({receipt, missing_date: _missingDate, ...row}) => assessStoredProvenance({
+    ...row, document_date:receipt, date_reliable:receipt !== null,
+  }));
+  const receipt = page.results[0]?.receipt ?? null;
+  const tied = receipt !== null && receipt === page.results[1]?.receipt;
+  return {
+    rows,
+    status: { dated:receipt !== null, missingDate:Boolean(page.results[0]?.missing_date), tied,
+      moreTies:tied && receipt === page.results[2]?.receipt },
+  };
+}
+
+// A failed mailbox comparison leaves only ordinary ranked matches. Neither
+// attachments nor uncommitted bodies may stand in for a received message.
+function rankedGmailBody(row) {
+  if (row.source_kind !== 'gmail' || !row.content_hash || row.content_hash.startsWith('pending:')) return false;
+  try { return JSON.parse(row.authority_meta)?.extracted_as === 'gmail'; }
+  catch { return false; }
 }
 
 export async function searchKeyword(env, query, { limit, filters = {}, access = null, scope = null, readPlan = "standard", boundThinkText = false, exactOwnerNote = false } = {}) {
@@ -1483,13 +1539,25 @@ export async function search(env, {
         operative_record:null,checked_scope:'authorized_keyword_candidates',complete:false}}))
     : (await discoverDocumentSuccessors(env, fused, { filters, access, scope, question:query,
       assess:assessStoredProvenance, boundThinkText, onIncompleteProjection }));
-  // Title collapse sees every row (unchanged membership): the newest
+  let newestGmail;
+  if (boundThinkText && !recovery && !filters.from && !filters.to && isNewestGmailQuestion(query)) {
+    try {
+      const latest = await newestStoredGmail(env, { filters, access, scope });
+      fused = latest.rows;
+      newestGmail = latest.status;
+    } catch {
+      fused = fused.filter(rankedGmailBody).slice(0, 3);
+      newestGmail = { failed:true };
+    }
+  }
+  // Gmail receipts are already grouped by message. For other questions,
+  // title collapse sees every row (unchanged membership): the newest
   // same-title file takes its family's best slot. Linked rows are never
   // hoisted above better-ranked documents; a linked row that collapse removed
   // stays, directly after the row that took its family slot.
   fused = await attachMicrosoftRetainedStatus(env, fused, { access, scope });
   fused = await attachGoogleContentDebt(env, fused);
-  const collapsed = collapseTitleFamilies(fused, query);
+  const collapsed = newestGmail ? fused : collapseTitleFamilies(fused, query);
   const kept = new Set(collapsed.map(row => row.doc_uid));
   const removedLinked = fused.filter(row => row.selection?.state === 'unresolved' && !kept.has(row.doc_uid));
   fused = removedLinked.length ? collapsed.flatMap(row => {
@@ -1541,8 +1609,12 @@ export async function search(env, {
   await annotateLineageFamilyTokens(documents);
   finishAuthority();
 
+  const primaryCount = newestGmail ? (newestGmail.tied ? 2 : 1) : limit;
   return {
-    results: documents.slice(0, limit),
+    results: documents.slice(0, Math.min(limit, primaryCount)),
+    // Backups are only for the authorized reread if all leading bodies are
+    // set aside. They never enter the ordinary ranking or answer prompt.
+    ...(newestGmail ? { newestGmail, gmailBackups:documents.slice(primaryCount) } : {}),
     ...(retrievalProjectionIncomplete ? { retrieval_projection_incomplete:true } : {}),
     degraded,
     degraded_reason: degradedReason,
