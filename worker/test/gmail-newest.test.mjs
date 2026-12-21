@@ -6,7 +6,7 @@ import {assertDocumentAnswer} from './helpers/document-answer-contract.mjs';
 import * as intent from '../src/lib/query-intent.js';
 const {hasExplicitCurrentIntent, retrievalTimeWindow} = intent;
 import {supplementalRetrievalFilters} from '../src/lib/retrieval-routing.js';
-import {RETRIEVAL_CANDIDATE_DEPTH as depth, searchKeyword, search} from '../src/lib/store-d1.js';
+import {RETRIEVAL_CANDIDATE_DEPTH as depth, searchKeyword, search, sourceInventory} from '../src/lib/store-d1.js';
 import {questionDateWindow} from '../../components/brain-think-date.mjs';
 import {splitOversized} from '../../ingest/envelope-batching.mjs';
 
@@ -268,6 +268,65 @@ const gateMail = () => [
   mail('nov18', '2026-11-18T16:20:00.000Z', 'My newest email plan. Newest email first.'),
   mail('dec21', target, 'Winter itinerary.'),
 ];
+
+test('newest saved mail survives a screening read timeout during Gmail continuation and vector failure', async t => {
+  const {f, post} = await mailbox(t, gateMail());
+  const last = '2026-12-05T16:00:00.000Z';
+  f.raw('UPDATE sources SET expected_refresh_seconds=86400, last_ingest_at=?, last_complete_sweep_at=?', last, last);
+  f.raw(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,metrics_version,docs_added)
+    VALUES ('done','inbox','sweep',?,?,1,1,1), ('partial','inbox','incremental',?,?,0,1,0)`,
+    Date.parse(last)-6000, Date.parse(last), now-6000, now-1000);
+  f.raw(`INSERT INTO source_events(source_name,event,at,detail)
+    VALUES ('inbox','ingest',?,'progress; more_history=1; withheld_for_secrets=0 run_id=partial')`, new Date(now-1000).toISOString());
+  const [source] = (await sourceInventory(f.env)).rows;
+  assert.equal(source.freshness.continuation, 'catching_up');
+  assert.equal(source.receipt.last_successful_run_at, last);
+  f.control.vectorQueryFails = true;
+  const harness = await sourceModuleHarness(new URL('../../components/brain-mcp.mjs', import.meta.url));
+  const {result:run} = harness({PROFILE:'owner-assistant', call:(path, {body}) => post(path.slice(5), body)}, 'runTool');
+  const ask = (question = gateQuestion) => run('brain_think', {q:question});
+  const checkNewest = reply => {
+    assert.equal(reply.degraded_reason, 'vector-query-failed');
+    assert.deepEqual(reply.citations.map(c => [c.ref, c.ts]), [['dec21', target]]);
+    assert.match(reply.answer, /^The newest saved message I can verify is "Dispatch dec21" \[1\], received 2026-12-21 00:00:18 UTC\./);
+  };
+  const control = await ask();
+  checkNewest(control);
+  assert.ok(control.gaps.some(gap => gap.type === 'history_unproven'));
+
+  // Fail the first authorized read of each candidate. The independent
+  // coverage check stays unavailable even when a second read can succeed.
+  const failReads = (error, persistent = false) => {
+    const attempts = [];
+    f.control.failOn = {test(sql) {
+      if (sql.includes('WITH authorized AS MATERIALIZED')) {
+        const [id] = f.seen.binds.at(-1);
+        const first = !attempts.includes(id);
+        attempts.push(id);
+        if (first || persistent) throw new Error(error);
+      }
+      return sql.includes('SELECT s.name, s.kind, s.zone, s.status');
+    }};
+    return attempts;
+  };
+  for (const [question, error] of [[gateQuestion, 'D1_TIMEOUT'], [q, 'NetworkError']]) {
+    const attempts = failReads(error);
+    const reply = await ask(question);
+    assert.ok(reply.gaps.some(gap => gap.type === 'coverage_unavailable'));
+    const {read_count, retrieved_count} = reply.answer_contract;
+    assert.equal(read_count, 1, `read ${read_count}/${retrieved_count}, gaps ${reply.gaps.map(gap => gap.type)}`);
+    checkNewest(reply);
+    assert.deepEqual(attempts, ['inbox:dec21', 'inbox:dec21']);
+  }
+  const attempts = failReads('D1_TIMEOUT', true);
+  const blocked = await ask();
+  assert.deepEqual(attempts, ['inbox:dec21', 'inbox:dec21', 'inbox:dec9', 'inbox:nov18']);
+  assert.equal(blocked.documents_set_aside, 3);
+  assert.equal(blocked.citations.length, 0);
+  for (const type of ['sensitive_screening_incomplete', 'gmail_receipt_withheld', 'coverage_unavailable'])
+    assert.ok(blocked.gaps.some(gap => gap.type === type), type);
+  assert.doesNotMatch(JSON.stringify(blocked), /Dispatch|newest saved message I can verify/i);
+});
 
 test('the plain owner question sent with only q cites the newest stored message', async t => {
   const {post, ask} = await mailbox(t, gateMail());

@@ -4,7 +4,7 @@ import { documentEvidenceRevision, storedReadCoverage } from './document-read-co
 export * from './document-answer-reading.js';
 import { moneyMinorText } from './money-format.js';
 import { ownerConfidenceLine } from './confidence.js';
-import { documentAccessSql, scopeSql, filterSql } from './store-d1.js';
+import { documentAccessSql, scopeSql, filterSql, searchFailureCategory } from './store-d1.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
 import { withMicrosoftStatusText } from './microsoft-retained-status.js';
 import { filterThinkCandidates } from './think-candidate-policy.js';
@@ -92,7 +92,10 @@ export const SENSITIVE_SCREENING_INCOMPLETE = Object.freeze({
 
 // Count only the authorized window plus one sentinel. Charge UTF-8 bytes
 // and space for joined separators before returning text across the binding.
-export async function readDocumentEvidence(env, rows, { access = null, scope = { all:true }, filters = {}, screening = null, keepRankedExcerpts = false } = {}) {
+export async function readDocumentEvidence(env, rows, {
+  access = null, scope = { all:true }, filters = {}, screening = null,
+  keepRankedExcerpts = false, retryTransientRead = false,
+} = {}) {
   const readOne = async (row, budget, screenOnly = false) => {
     if (!env.DB || !row.doc_uid) return null;
     try {
@@ -103,7 +106,7 @@ export async function readDocumentEvidence(env, rows, { access = null, scope = {
       // The calendar status is a closed metadata value read with the same
       // authorized row. It crosses the binding once, on the first row only,
       // and only as one of the values the cancellation presentation reads.
-      const result = await readWithCustomApiVisibility(env, pointer => env.DB.prepare(
+      const load = () => readWithCustomApiVisibility(env, pointer => env.DB.prepare(
         `WITH authorized AS MATERIALIZED (
            SELECT c.id, c.doc_uid, c.chunk_ix, d.content_hash,
              CASE WHEN d.date_source IN ('calendar:event_start','calendar:all_day_start') AND json_valid(d.meta)
@@ -131,6 +134,13 @@ export async function readDocumentEvidence(env, rows, { access = null, scope = {
            ${screenOnly ? 'AND a.position <= 500 /* sensitive-screen-window */' : ''}
          ORDER BY a.position`
       ).bind(row.doc_uid, ...a.params, ...s.params, ...f.params, budget).all());
+      const result = await load().catch(error => {
+        // Share one retry across the leading rows. Repeat the authorized query
+        // with the same byte bound. Busy reads already have their own retries.
+        if (!retryTransientRead || !['d1_timeout', 'network'].includes(searchFailureCategory(error).category)) throw error;
+        retryTransientRead = false;
+        return load();
+      });
       const chunks = (result?.results || []).filter(c => c.doc_uid === row.doc_uid);
       if (!chunks.length) return null;
       const read = chunks.slice(0,500).filter(chunk => typeof chunk.text === 'string');

@@ -1476,14 +1476,15 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   // scoped ledger for bank figures in money answers.
   const documentCandidates = ledgerGap || moneyQuestionHandoff(q)
     ? retrievedCandidates.filter(row => row.source !== BANK_ACTIVITY_SOURCE) : retrievedCandidates;
-  const screen = rows => readDocumentEvidence(env, rows, {
-    access, scope:grantScope, filters:filtersFrom(url), screening: {
+  const screen = (rows, retryTransientRead = false) => readDocumentEvidence(env, rows, {
+    access, scope:grantScope, filters:filtersFrom(url), retryTransientRead, screening: {
       question: q, taxQuestion, owner: env.BRAIN_OWNER, now: Date.now(), timeZone: env.BRAIN_TIMEZONE,
       // Related, solicited tax evidence still reaches the exact-scope guard.
       deferTaxScope: taxQuestion.applicable && taxQuestion.resolved,
     },
   });
-  const candidatePolicy = await screen(documentCandidates);
+  // Only the leading dated receipt can answer a newest-mail question.
+  const candidatePolicy = await screen(documentCandidates, newestGmail?.dated);
   const gmailSetAside = newestGmail && candidatePolicy.rows.length < documentCandidates.length;
   if (gmailSetAside && !candidatePolicy.rows.length) {
     for (const backup of newestGmail.backups) {
