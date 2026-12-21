@@ -113,7 +113,8 @@ test('a calendar-only row from tomorrow cannot suppress the named day in a widen
 
 test('optional dated evidence cannot displace citations in a near-limit MCP reply', async () => {
   const calls = [];
-  const think = { answer: 'A reading.', citations: [{ ...older[0], lineage: 'x'.repeat(61500) }] };
+  // SEARCHCAP-1221: the read cap is 20,000 bytes, so near-limit is now 17,500.
+  const think = { answer: 'A reading.', citations: [{ ...older[0], lineage: 'x'.repeat(17500) }] };
   const replies = [];
   const { result: handle } = harness({
     PROFILE: 'owner-assistant',
@@ -127,7 +128,7 @@ test('optional dated evidence cannot displace citations in a near-limit MCP repl
     await handle({ id: 1, method: 'tools/call', params: { name: 'brain_think', arguments: { q } } });
   }
   assert.deepEqual(calls, ['/api/rag/think', '/api/rag/think', '/api/rag/unified']);
-  assert.equal(replies[0].citations[0].lineage.length, 61500);
-  assert.equal(replies[1].citations?.[0].lineage?.length, 61500);
+  assert.equal(replies[0].citations[0].lineage.length, 17500);
+  assert.equal(replies[1].citations?.[0].lineage?.length, 17500);
   assert.equal(replies[1].answer, think.answer);
 });

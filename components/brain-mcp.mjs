@@ -1043,7 +1043,7 @@ async function runTool(name, args = {}, queryTiming = null) {
               const note = [`Records for ${day} appear first in results (question_date_match: true). Use them for the dated part and cite each title and date.`, out.note].filter(Boolean).join(" ");
               const extra = { results, note, question_date: asked };
               const size = Buffer.byteLength(JSON.stringify({ ...out, ...extra, confidence_text: ownerConfidenceLine(out.confidence) }));
-              if (size <= MCP_RESULT_MAX_BYTES - 1000) Object.assign(out, extra);
+              if (size <= MCP_READ_MAX_BYTES - 1000) Object.assign(out, extra);
             }
           } catch { /* Keep the original answer. */ }
         }
@@ -1392,6 +1392,12 @@ const fail = (id, code, message) => send({ jsonrpc: "2.0", id, error: { code, me
 
 // Provisional content-byte budget until the desktop host is measured.
 const MCP_RESULT_MAX_BYTES = 64000;
+// Claude Code moves an MCP text result over 25,000 tokens or 50,000 characters
+// into a file, and reading that file needs a shell command the owner must
+// approve. Dense tables run near two characters per token, so the read tools
+// stay far below both limits.
+const MCP_READ_MAX_BYTES = 20000;
+const READ_SHORTENED_NOTE = "This reply was shortened to fit. To read a whole record, call brain_fetch with its id and continue with page.next_offset. For more results, call brain_search again with a smaller limit or the next offset.";
 
 function replyTextPrefix(text, length) {
   const splitsPair = text.codePointAt(length - 1) > 0xffff;
@@ -1450,7 +1456,7 @@ function fetchFinalizedReading({ id, offset = 0, revision }) {
       complete: next === stored.text.length, revision: id },
       ...(next < stored.text.length ? { continuation: readingContinuation(id, next) } : {}),
       note: 'Exact continuation of the same finalized reading; a page alone is not the whole answer.' };
-    if (Buffer.byteLength(JSON.stringify(page), 'utf8') <= MCP_RESULT_MAX_BYTES) return page;
+    if (Buffer.byteLength(JSON.stringify(page), 'utf8') <= MCP_READ_MAX_BYTES) return page;
     length = Math.floor(length / 2);
   } while (length > 0);
   throw new McpToolError('MCP_INVALID_ARGUMENTS', 'The finalized reading page could not be encoded.');
@@ -1653,6 +1659,65 @@ function boundSearchReply(value, measure, max, omitAnswer = false) {
   if (finalized && measure(reply) > max) return boundFinalizedReading(value, measure, max);
   return reply_shortened.length ? reply : value;
 }
+// Last step for brain_search and brain_think. Shorten excerpts before dropping
+// rows, and keep every dropped row's identity so the record can still be read.
+function capReadResults(reply, rows, measure, max) {
+  if (!reply || typeof reply !== "object" || !Array.isArray(rows) || !rows.length) return reply;
+  let results = Array.isArray(reply.results) ? reply.results : [];
+  // When the rows are not what makes the reply large, removing them gains nothing.
+  if (measure(reply) <= max && results.length >= rows.length ||
+      measure({ ...reply, results: [], retrieval_coverage: undefined }) > max) return reply;
+  let records = rows.map(row => ({
+    id: row?.id ?? (row?.source && (row.source_id ?? row.ref) ? `${row.source}:${row.source_id ?? row.ref}` : null),
+    title: typeof row?.title === "string" ? replyTextPrefix(row.title, 120) : row?.title, ts: row?.ts ?? row?.date,
+  })).filter(record => record.id);
+  const shortened = new Set(reply.reply_shortened || []);
+  let base = reply;
+  const build = () => ({ ...base, results, read_note: READ_SHORTENED_NOTE,
+    ...(results.length < rows.length ? { records, results_omitted_count: rows.length - results.length } : {}) });
+  if (measure(build()) > max && base.retrieval_coverage !== undefined) {
+    base = { ...base, retrieval_coverage: undefined };
+    shortened.add("retrieval_coverage");
+  }
+  for (const chars of [800, 300]) {
+    if (measure(build()) <= max) break;
+    shortened.add("results.snippet");
+    results = results.map(row => typeof row?.snippet === "string" && row.snippet.length > chars
+      ? { ...row, snippet: replyTextPrefix(row.snippet, chars), snippet_shortened: true,
+        ...(row.read_coverage && typeof row.read_coverage === "object"
+          ? { read_coverage: { ...row.read_coverage, kind: "excerpt", stored_text_complete: false,
+            delivered_chars: replyTextPrefix(row.snippet, chars).length } } : {}) }
+      : row);
+  }
+  while (measure(build()) > max && results.length) results = results.slice(0, -1);
+  while (measure(build()) > max && records.length) records = records.slice(0, -1);
+  if (results.length < rows.length) shortened.add("results");
+  return { ...build(), reply_shortened: [...shortened] };
+}
+
+// The Worker serves up to 60,000 characters per page. Deliver that page in
+// exact smaller pages: next_offset stays an offset into the stored text, so the
+// pages join back into the record with nothing lost or repeated.
+function boundFetchPage(doc, measure, max) {
+  const all = doc?.page?.returned_chars, text = doc?.text;
+  if (typeof text !== "string" || !Number.isSafeInteger(all) || !Number.isSafeInteger(doc.page.offset) || measure(doc) <= max) return doc;
+  const end = doc.page.next_offset === null ? text.length : text.lastIndexOf('\n\nCall fetch again with id "');
+  const start = end - all;
+  if (start < 0) return doc;
+  for (let length = Math.min(all - 1, 12000); length >= 500; length = Math.floor(length / 2)) {
+    const part = replyTextPrefix(text.slice(start, end), length);
+    const next = doc.page.offset + part.length;
+    const page = { ...doc,
+      text: text.slice(0, start) + part + `\n\nThis page was shortened to fit. Call brain_fetch again with id ${JSON.stringify(doc.id)}, offset=${next}` +
+        `${doc.revision ? `, and revision=${JSON.stringify(doc.revision)}` : ""} to read the rest.`,
+      ...(doc.read_coverage && typeof doc.read_coverage === "object"
+        ? { read_coverage: { ...doc.read_coverage, kind: "excerpt", stored_text_complete: false, served_through: next } } : {}),
+      page: { ...doc.page, returned_chars: part.length, next_offset: next, complete: false } };
+    if (measure(page) <= max) return page;
+  }
+  return doc;
+}
+
 const SMALLER_TOOL_CALL = {
   brain_save_report: 'The write may have completed. Call brain_list_reports and inspect the saved version before retrying.',
   brain_list_reports: 'Call brain_list_reports with the returned next_offset to read the next bounded recipe page.',
@@ -1709,8 +1774,11 @@ async function handle(msg) {
           jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(value) }] },
         }) + "\n"));
       } else if (params?.name === "brain_search" || params?.name === "brain_think") {
-        bounded = boundSearchReply(visible, value => Buffer.byteLength(JSON.stringify(value), "utf8"),
-          MCP_RESULT_MAX_BYTES, params.name === "brain_search");
+        const measure = value => Buffer.byteLength(JSON.stringify(value), "utf8");
+        bounded = capReadResults(boundSearchReply(visible, measure, MCP_READ_MAX_BYTES, params.name === "brain_search"),
+          visible?.results, measure, MCP_READ_MAX_BYTES);
+      } else if (params?.name === "brain_fetch") {
+        bounded = boundFetchPage(visible, value => Buffer.byteLength(JSON.stringify(value), "utf8"), MCP_READ_MAX_BYTES);
       }
       let text = JSON.stringify(bounded);
       const moneySummary = params?.name === 'brain_money_query' && bounded.preset === 'summary';

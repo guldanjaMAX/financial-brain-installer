@@ -128,7 +128,7 @@ test("search reply budget preserves evidence and reports each necessary reductio
   assert.ok(original.length > 205000 && original.length < 215000, `Fixture size: ${original.length}`);
   const probe = await localReplyProbe({ runTool: async () => fixture });
   const text = await probe.reply("brain_search", {});
-  assert.ok(Buffer.byteLength(text) <= 64000);
+  assert.ok(Buffer.byteLength(text) <= 20000);
   const reply = JSON.parse(text);
   assert.equal(reply.code, undefined);
   for (const field of ["results", "search_status", "gaps", "other_source_gaps", "newest_record", "note", "citations"]) {
@@ -146,9 +146,14 @@ test("search reply budget preserves evidence and reports each necessary reductio
     assert.match(JSON.stringify(list[5]), /45/);
     shortened.push(`confidence.${field}`);
   }
-  assert.equal(reply.confidence_text, fixture.confidence_text);
-  assert.deepEqual(reply.answer_contract, fixture.answer_contract);
-  assert.deepEqual(reply.reply_shortened, shortened);
+  // SEARCHCAP-1221: the read cap went from 64,000 to 20,000 bytes, so the bulky
+  // diagnostics go before any evidence row is touched.
+  assert.equal(reply.confidence_text, fixture.confidence_text.slice(0, 1500) + " (shortened)");
+  assert.deepEqual(reply.answer_contract, { ...fixture.answer_contract,
+    read_coverage: { record_count: 50, stored_text_complete_count: 40 } });
+  assert.equal(reply.retrieval_coverage, undefined);
+  assert.match(reply.read_note, /brain_fetch with its id/);
+  assert.deepEqual(reply.reply_shortened, [...shortened, "confidence_text", "answer_contract.read_coverage", "retrieval_coverage"]);
   assert.equal(JSON.stringify(fixture), original);
 });
 
@@ -261,11 +266,13 @@ test("think reply drops uncited rows by source and reference before cutting its 
   const text = await probe.reply("brain_think", {});
   assert.ok(Buffer.byteLength(text) <= 64000);
   const reply = JSON.parse(text);
-  assert.equal(reply.answer, fixture.answer);
+  // SEARCHCAP-1221: over the 20,000-byte read cap the uncited row still goes first,
+  // then an answer without a finalized reading is cut and says so.
+  assert.equal(reply.answer, fixture.answer.slice(0, 20000) + "\n\n(answer shortened; see the cited records)");
   assert.deepEqual(reply.citations, fixture.citations);
   assert.deepEqual(reply.results, fixture.results.slice(1));
   assert.equal(reply.results_omitted_count, 1);
-  assert.deepEqual(reply.reply_shortened, ["results"]);
+  assert.deepEqual(reply.reply_shortened, ["results", "answer"]);
 });
 
 test("the full money guide fits the desktop reply budget", async t => {
@@ -1582,4 +1589,153 @@ test('phase 1 search keeps successor and recovery receipts while its capped snip
     assert.equal(out.results[0].snippet.length,1600);assert.equal(out.results[0].read_coverage.kind,'excerpt');assert.equal(out.results[0].read_coverage.stored_text_complete,false);
     assert.equal(out.results[0].read_coverage.revision,'synthetic-revision');assert.equal(out.search_status,'coverage_incomplete');assert.ok(out.confidence.percent<90);
   } finally {await endpoint.close();}
+});
+
+// SEARCHCAP-1221. Claude Code saves an MCP text result over 25,000 tokens or
+// 50,000 characters to a file. Reading that file needs a shell command, which
+// stops an owner's answer on a permission prompt. All figures here are synthetic.
+const READ_CAP_BYTES = 20000;
+const storeMonths = Array.from({ length: 50 }, (_, i) => `${2022 + Math.floor(i / 12)}-${String(i % 12 + 1).padStart(2, "0")}-01`);
+const storeTable = (month, stores = 17) => `| Store | Category | Net sales | Units |\n| --- | --- | --- | --- |\n` +
+  Array.from({ length: stores * 3 }, (_, i) =>
+    `| Synthetic Store ${Math.floor(i / 3) + 1} | ${["live animal", "supplies", "services"][i % 3]} | ${(100000 + i * 7919 + Number(month.slice(5, 7)) * 131).toFixed(2)} | ${40 + i} |`).join("\n");
+const storeRows = storeMonths.slice(-10).map((month, i) => ({
+  n: i + 1, id: `store-dashboard:sales:monthly:${month}`, source: "store-dashboard", source_kind: "custom_api",
+  ref: `sales:monthly:${month}`, source_id: `sales:monthly:${month}`, title: `${month} sales across all stores`,
+  ts: `${month}T00:00:00.000Z`, date_reliable: true, snippet: storeTable(month).slice(0, 1600),
+  read_coverage: { kind: "excerpt", stored_text_complete: false, delivered_chars: 1600 },
+}));
+
+test("a store-sized search reading stays under the read cap, keeps every record identity and pages back exactly", async (t) => {
+  const answer = "The reading supplies source text for comparison.\n\nWhat it read: " +
+    storeMonths.map((month, i) => `"${month} sales across all stores: ${storeTable(month, 4)}" [${i + 1}].`).join("\n") +
+    "\nCoverage: Read 50 of 50 retrieved records.\nMissing or counted twice: Each month is one record; totals are not computed here." +
+    "\nEstimates: None.\nHow to check: Open the monthly record and compare each store row.";
+  const fixture = {
+    count: storeRows.length, answer, citations: [], results: storeRows, confidence: { percent: 60, band: "Medium" },
+    confidence_text: "The reading is limited to the cited text.", search_status: "coverage_incomplete",
+    answer_contract: { version: 1, kind: "document", rung: 3, read_count: 50, retrieved_count: 50 },
+    note: "Keep the result provisional.",
+  };
+  const before = Buffer.byteLength(JSON.stringify(fixture));
+  assert.ok(before > 50000 && before < 64000, `the fixture sits in the old pass-through window: ${before}`);
+  // Only the search result is injected. The continuation runs the real brain_fetch,
+  // and its Worker call stays uninjected, so the pages can only come from this reading.
+  let wire, local;
+  ({ result: local } = (await replyHarness)({ PROFILE: "owner-assistant",
+    process: { stdout: { write: (line) => { wire = JSON.parse(line); } } },
+    runTool: async (name, args) => name === "brain_search" ? fixture : local.original(name, args),
+  }, "({ handle, original: __original_runTool })"));
+  const probe = { reply: async (name, args) => {
+    await local.handle(toolCall(1, name, args));
+    assert.equal(wire.result.isError, undefined, wire.result.content[0].text);
+    return wire.result.content[0].text;
+  } };
+  const text = await probe.reply("brain_search", { q: "synthetic store sales", limit: 10 });
+  t.diagnostic(`store search bytes: ${before} -> ${Buffer.byteLength(text)}`);
+  assert.ok(Buffer.byteLength(text) <= READ_CAP_BYTES, `reply is ${Buffer.byteLength(text)} bytes`);
+  const reply = JSON.parse(text);
+  assert.equal(reply.code, undefined);
+  assert.deepEqual(reply.records, storeRows.map(({ id, title, ts }) => ({ id, title, ts })));
+  assert.equal(reply.results_omitted_count, storeRows.length - reply.results.length);
+  assert.match(reply.read_note, /shortened.*brain_fetch with its id.*page\.next_offset/);
+  assert.match(reply.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+  assert.match(reply.answer, /Section excerpt continues/);
+  assert.ok(reply.reply_shortened.includes("results"));
+  assert.equal(JSON.stringify(fixture.results), JSON.stringify(storeRows), "the tool result is not mutated");
+  const pages = [];
+  for (let next = reply.continuation; next;) {
+    assert.equal(next.tool, "brain_fetch");
+    const pageText = await probe.reply(next.tool, next.arguments);
+    assert.ok(Buffer.byteLength(pageText) <= READ_CAP_BYTES, `page is ${Buffer.byteLength(pageText)} bytes`);
+    const page = JSON.parse(pageText);
+    pages.push(page.text);
+    next = page.continuation;
+  }
+  assert.ok(pages.length >= 3);
+  assert.equal(pages.join(""), answer, "the continuation returns the whole reading exactly");
+});
+
+test("a long ranked search shortens excerpts before rows and never loses a record identity", async () => {
+  const rows = Array.from({ length: 25 }, (_, i) => ({
+    id: `mail:message-${i}`, source: "mail", ref: `message-${i}`, title: `Synthetic message ${i}`, ts: "2026-12-01",
+    snippet: `Row ${i}. `.padEnd(1600, "y"), selection: { details: "z".repeat(300) },
+    read_coverage: { kind: "excerpt", stored_text_complete: false, delivered_chars: 1600 },
+  }));
+  const fixture = { count: 25, results: rows, facets: { source: { mail: 25 } }, note: "Synthetic note." };
+  assert.ok(Buffer.byteLength(JSON.stringify(fixture)) > 45000);
+  const probe = await localReplyProbe({ runTool: async () => fixture });
+  const text = await probe.reply("brain_search", { q: "synthetic", limit: 25 });
+  assert.ok(Buffer.byteLength(text) <= READ_CAP_BYTES, `reply is ${Buffer.byteLength(text)} bytes`);
+  const reply = JSON.parse(text);
+  assert.deepEqual(reply.facets, fixture.facets);
+  assert.equal(reply.note, fixture.note);
+  assert.ok(reply.results.length >= 20, `kept ${reply.results.length} rows`);
+  for (const [i, row] of reply.results.entries()) {
+    assert.equal(row.id, rows[i].id);
+    assert.ok(rows[i].snippet.startsWith(row.snippet) && row.snippet.length >= 300);
+    assert.equal(row.snippet_shortened, true);
+    assert.equal(row.read_coverage.delivered_chars, row.snippet.length);
+  }
+  const known = new Set([...reply.results, ...(reply.records || [])].map(row => row.id));
+  assert.deepEqual([...known].sort(), rows.map(row => row.id).sort());
+  assert.match(reply.read_note, /brain_fetch with its id/);
+  const small = { count: 1, results: rows.slice(0, 5) };
+  const smallProbe = await localReplyProbe({ runTool: async () => small });
+  assert.equal(await smallProbe.reply("brain_search", { q: "synthetic" }), JSON.stringify(small), "a reply under the cap is unchanged");
+});
+
+test("brain_fetch delivers a long record in pages under the read cap that rejoin exactly", async (t) => {
+  // The same page contract as readOwnerDocumentPage in the Worker.
+  const workerSource = readFileSync(join(ROOT, "worker/src/lib/mcp-endpoint.js"), "utf8");
+  assert.match(workerSource, /const MAX_FETCH_CHARS = 60_000;/);
+  assert.ok(workerSource.includes('`${pageText}\\n\\nCall fetch again with id "${id}", offset=${nextOffset}, and revision=${JSON.stringify(revision)}.`'));
+  const id = "store-dashboard:sales:monthly:2026-11-01", revision = "r".repeat(64);
+  const body = storeMonths.map(month => `${month}\n${storeTable(month, 40)}`).join("\n\n").slice(0, 11999) + "🟦" +
+    storeMonths.map(month => `${month} 青\n${storeTable(month, 40)}`).join("\n\n").slice(0, 130000);
+  const requests = [];
+  const workerPage = ({ offset = 0, revision: asked }) => {
+    assert.ok(!asked || asked === revision);
+    assert.ok(offset === 0 || !(body.codePointAt(offset - 1) > 0xffff), "an offset never splits a character");
+    requests.push(offset);
+    const end = Math.min(body.length, offset + 60000), next = end < body.length ? end : null;
+    const pageText = body.slice(offset, end);
+    return { id, revision, title: "2026-11-01 sales across all stores",
+      text: next === null ? pageText : `${pageText}\n\nCall fetch again with id "${id}", offset=${next}, and revision=${JSON.stringify(revision)}.`,
+      read_coverage: { document_id: id, revision, kind: offset === 0 && next === null ? "whole_stored_record" : "excerpt",
+        stored_text_complete: offset === 0 && next === null, served_from: offset, served_through: end, total_chars: body.length },
+      page: { offset, returned_chars: pageText.length, total_chars: body.length, next_offset: next, complete: next === null },
+      metadata: { chunks: 60, source: "store-dashboard" } };
+  };
+  const probe = await localReplyProbe({ call: async (path, options) => {
+    assert.equal(path, "/api/admin/brain/document-read");
+    return workerPage(options.body);
+  } });
+  let joined = "", offset = 0, pages = 0, largest = 0;
+  for (;;) {
+    const text = await probe.reply("brain_fetch", { id, offset, ...(offset ? { revision } : {}) });
+    largest = Math.max(largest, Buffer.byteLength(text));
+    assert.ok(Buffer.byteLength(text) <= READ_CAP_BYTES, `page ${pages} is ${Buffer.byteLength(text)} bytes`);
+    const page = JSON.parse(text);
+    assert.equal(page.page.offset, offset);
+    joined += page.text.slice(0, page.page.returned_chars);
+    pages++;
+    if (page.page.complete) {
+      assert.equal(page.page.next_offset, null);
+      assert.equal(page.text, body.slice(offset));
+      break;
+    }
+    assert.equal(page.read_coverage.stored_text_complete, false);
+    assert.equal(page.read_coverage.kind, "excerpt");
+    assert.equal(page.read_coverage.served_through, page.page.next_offset);
+    assert.match(page.text.slice(page.page.returned_chars), new RegExp(`brain_fetch again with id "${id}", offset=${page.page.next_offset}, and revision="${revision}"|Call fetch again with id "${id}", offset=${page.page.next_offset}, `));
+    offset = page.page.next_offset;
+  }
+  t.diagnostic(`long record: ${body.length} chars in ${pages} pages, largest ${largest} bytes, ${requests.length} Worker reads`);
+  assert.equal(joined, body, "the pages rejoin into the stored text with nothing lost or repeated");
+  assert.ok(joined.includes("🟦"));
+  const short = { ...workerPage({ offset: 0 }), text: body.slice(0, 7000),
+    page: { offset: 0, returned_chars: 7000, total_chars: 7000, next_offset: null, complete: true } };
+  const shortProbe = await localReplyProbe({ call: async () => short });
+  assert.equal(await shortProbe.reply("brain_fetch", { id }), JSON.stringify(short), "a monthly record under the cap is unchanged");
 });

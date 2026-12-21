@@ -172,7 +172,9 @@ test('fetch passes source pages and screened five-part readings without rewritin
 
 for (const tool of ['brain_think', 'brain_search']) test(`${tool} byte compaction keeps the entire finalized reading`, async () => {
   // This is a real finalized reading with a long, authorized source clause.
-  // Force the existing wire compactor past both the 64 KB and 20k-char decisions.
+  // SEARCHCAP-1221: one reply holds at most 20,000 bytes, because Claude Code moves
+  // a larger result into a file. The footer is never cut, and the continuation
+  // returns the entire reading exactly.
   const longRow = { ...row, snippet: `The notebook record states ${'blue '.repeat(4200)}.` };
   const { usedDocs, ...reading } = finalizeDocumentAnswer({ question, docs: [longRow],
     approvedDocs: [longRow], draft: `${longRow.snippet} [1]`, checks: [{ supported: true, complete: true }],
@@ -183,18 +185,36 @@ for (const tool of ['brain_think', 'brain_search']) test(`${tool} byte compactio
     // Serialized metadata must cause compaction; it cannot stand in for the footer.
     retrieval_coverage: { sources: ['synthetic '.repeat(9000)] } };
   assert.ok(Buffer.byteLength(JSON.stringify(body)) > 64000, 'wire-budget decision reached');
-  const replies = [];
-  const { result } = localMcp({ PROFILE: 'owner-assistant', runTool: async () => body,
-    ok: (_id, reply) => replies.push(reply) }, `handle(${JSON.stringify({ id: 1, method: 'tools/call',
-      params: { name: tool, arguments: { q: question } } })})`);
-  await result;
+  // Only the first read is injected; the continuation runs the real brain_fetch.
+  const replies = [], real = {};
+  const { result } = localMcp({ PROFILE: 'owner-assistant', runTool: async (name, args) => name === tool ? body : real.runTool(name, args),
+    ok: (_id, reply) => replies.push(reply), replies, real }, `(async () => {
+      real.runTool = __original_runTool;
+      await handle(${JSON.stringify({ id: 1, method: 'tools/call', params: { name: tool, arguments: { q: question } } })});
+      const pages = [];
+      for (let next = JSON.parse(replies[0].content[0].text).continuation; next;) {
+        await handle({ id: 2, method: 'tools/call', params: { name: next.tool, arguments: next.arguments } });
+        pages.push(JSON.parse(replies.at(-1).content[0].text));
+        next = pages.at(-1).continuation;
+      }
+      return pages;
+    })()`);
+  const pages = await result;
   const output = JSON.parse(replies[0].content[0].text);
-  assert.ok(Buffer.byteLength(replies[0].content[0].text) <= 64000, 'the wire cap is retained');
-  assert.equal(replies[0].isError, undefined);
+  for (const reply of replies) {
+    assert.ok(Buffer.byteLength(reply.content[0].text) <= 20000, 'the read cap is retained');
+    assert.equal(reply.isError, undefined);
+  }
   assert.equal(output.code, undefined, 'a completed authorized reading is still an answer');
-  assert.equal(output.answer, reading.answer, 'compaction never cuts the final answer or footer');
-  assert.equal(output.confidence.percent, reading.confidence.percent);
-  assert.deepEqual(output.citations, usedDocs);
+  fiveParts(output.answer);
+  assert.ok(output.answer.startsWith(reading.answer.slice(0, 2000)), 'the reading opens with its own words');
+  assert.match(output.answer, /\[Section excerpt continues/);
+  // The long clause makes the source list too large for each page, so it follows the reading.
+  assert.equal(pages.map(page => page.text).join(''), reading.answer + '\n\nSources:\n' + JSON.stringify(usedDocs),
+    'the continuation never cuts the final answer or footer');
+  assert.equal(pages.at(-1).page.complete, true);
+  assert.ok(output.confidence.percent <= reading.confidence.percent);
+  assert.deepEqual(output.citations.map(c => c.n), usedDocs.map(c => c.n));
 });
 
 for (const tool of ['brain_think', 'brain_search']) test(`${tool} oversized multibyte reading stays answered and continues the same snapshot`, async t => {
