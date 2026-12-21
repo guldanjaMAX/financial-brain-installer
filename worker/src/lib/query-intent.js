@@ -243,6 +243,15 @@ export function isNewestGmailQuestion(query) {
     .test(String(query).trim().replace(/\s+/g, ' '));
 }
 
+// The same whole-request rule for an owner who names no mail provider:
+// "what is my newest email?" or "the last email I got". A bare "message"
+// could be a text, so it needs an inbox. The caller decides which saved
+// mailbox, if any, can answer it.
+export function isNewestMailQuestion(query) {
+  return /^(?:(?:(?:can|could) you )?(?:please )?(?:what(?:['’]s| is| was)|which is|show me|tell me|give me|find|pull up) )?(?:(?:my|the) )?(?:newest|latest|most recent|last) (?:(?:e-?mail|mail)(?: message)?(?: in (?:my|the) (?:inbox|mailbox))?|message in (?:my|the) (?:inbox|mailbox|e-?mail|mail))(?: (?:that )?i(?:['’]ve| have)? (?:got|gotten|received))?(?:,? please)?[?.!]?(?: cite (?:the message|it) by subject and date\.?)?$/iu
+    .test(String(query).trim().replace(/\s+/g, ' '));
+}
+
 /** True only for an explicit present/latest request, not an anchored past one. */
 export function hasExplicitCurrentIntent(query) {
   const text = String(query || "");

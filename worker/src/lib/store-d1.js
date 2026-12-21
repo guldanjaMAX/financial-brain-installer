@@ -51,7 +51,7 @@ export { searchFailureCategory } from "./query-timing.js";
  */
 
 import {
-  currentEvidenceCandidates, hasExplicitCurrentIntent, isNewestGmailQuestion, parseCanonicalEvidenceDate, recordObservation,
+  currentEvidenceCandidates, hasExplicitCurrentIntent, isNewestGmailQuestion, isNewestMailQuestion, parseCanonicalEvidenceDate, recordObservation,
 } from "./query-intent.js";
 import {
   UNREADABLE_SOURCE_CHUNK, authorityFor, hasUnreadableMark,
@@ -779,6 +779,24 @@ async function newestStoredGmail(env, { filters, access, scope }) {
     status: { dated:receipt !== null, missingDate:Boolean(page.results[0]?.missing_date), tied,
       moreTies:tied && receipt === page.results[2]?.receipt },
   };
+}
+
+// Receipt times are compared for Gmail alone. A question that names no
+// provider may use that comparison only when no other authorized mailbox
+// (Outlook messages or an IMAP account) holds saved mail that could be newer.
+async function otherStoredMail(env, { filters, access, scope }) {
+  const f = filterSql(filters, 'c', 1);
+  const s = scopeSql(scope, 'd', f.nextParam);
+  const a = documentAccessSql(access, 'c', 'd', s.nextParam);
+  const page = await env.DB.prepare(`
+    /* other stored mail */
+    SELECT 1 AS found FROM documents d
+    JOIN sources src ON src.name=d.source AND src.kind IN ('imap','microsoft')
+    JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
+    WHERE d.deleted_at IS NULL AND (src.kind='imap' OR d.source_id LIKE 'outlook:message:%')
+      ${f.clause}${s.clause}${a.clause}
+    LIMIT 1`).bind(...f.params, ...s.params, ...a.params).all();
+  return page.results.length > 0;
 }
 
 // A failed mailbox comparison leaves only ordinary ranked matches. Neither
@@ -1540,14 +1558,23 @@ export async function search(env, {
     : (await discoverDocumentSuccessors(env, fused, { filters, access, scope, question:query,
       assess:assessStoredProvenance, boundThinkText, onIncompleteProjection }));
   let newestGmail;
-  if (boundThinkText && !recovery && !filters.from && !filters.to && isNewestGmailQuestion(query)) {
+  const namedGmail = isNewestGmailQuestion(query);
+  if (boundThinkText && !recovery && !filters.from && !filters.to && (namedGmail || isNewestMailQuestion(query))) {
     try {
-      const latest = await newestStoredGmail(env, { filters, access, scope });
-      fused = latest.rows;
-      newestGmail = latest.status;
+      // Without the word Gmail, the comparison answers only when Gmail holds
+      // every authorized saved message and at least one body. Any other
+      // outcome, a failed read included, keeps ordinary retrieval.
+      const latest = namedGmail || !(await otherStoredMail(env, { filters, access, scope }))
+        ? await newestStoredGmail(env, { filters, access, scope }) : null;
+      if (latest && (namedGmail || latest.rows.length)) {
+        fused = latest.rows;
+        newestGmail = latest.status;
+      }
     } catch {
-      fused = fused.filter(rankedGmailBody).slice(0, 3);
-      newestGmail = { failed:true };
+      if (namedGmail) {
+        fused = fused.filter(rankedGmailBody).slice(0, 3);
+        newestGmail = { failed:true };
+      }
     }
   }
   // Gmail receipts are already grouped by message. For other questions,

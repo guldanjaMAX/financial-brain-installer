@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {sourceModuleHarness} from '../../test/helpers/source-module-harness.mjs';
 import {createProductFixture} from './product-contract-fixture.mjs';
 import {assertDocumentAnswer} from './helpers/document-answer-contract.mjs';
-import {hasExplicitCurrentIntent, retrievalTimeWindow} from '../src/lib/query-intent.js';
+import * as intent from '../src/lib/query-intent.js';
+const {hasExplicitCurrentIntent, retrievalTimeWindow} = intent;
 import {supplementalRetrievalFilters} from '../src/lib/retrieval-routing.js';
 import {RETRIEVAL_CANDIDATE_DEPTH as depth, searchKeyword, search} from '../src/lib/store-d1.js';
 import {questionDateWindow} from '../../components/brain-think-date.mjs';
@@ -170,7 +171,7 @@ async function mailbox(t, docs) {
   };
   const batch = await post('admin/brain/ingest/batch', {docs});
   assert.deepEqual(batch.results.map(d => d.status), docs.map(() => 'created'));
-  return {f, async ask(question = q) {
+  return {f, post, async ask(question = q) {
     const start = f.seen.sql.length;
     const body = await post('rag/think', {q:question});
     assert.ok(f.seen.sql.slice(start).some(sql => sql.includes('/* newest stored gmail */')));
@@ -255,4 +256,203 @@ test('a third tied message is disclosed without flooding the answer', async t =>
   const tied = await ask("What's the newest Gmail message?");
   assert.deepEqual(tied.citations.map(c => c.ref), ['a','b']);
   assert.match(tied.answer, /more than two messages share the same receipt time/i);
+});
+
+// The Dec 21 Windows update gate asked brain_think the next question with only
+// q. Twelve citations came back, the newest dated Dec 9. A Dec 21 message
+// was stored, and only the wording that names Gmail found it.
+const gateQuestion = 'what is my newest email?';
+const dec9 = '2026-12-09T16:20:00.000Z';
+const gateMail = () => [
+  mail('dec9', dec9, 'What is my newest email? Newest email digest for the roof.'),
+  mail('nov18', '2026-11-18T16:20:00.000Z', 'My newest email plan. Newest email first.'),
+  mail('dec21', target, 'Winter itinerary.'),
+];
+
+test('the plain owner question sent with only q cites the newest stored message', async t => {
+  const {post, ask} = await mailbox(t, gateMail());
+  const harness = await sourceModuleHarness(new URL('../../components/brain-mcp.mjs', import.meta.url));
+  const sent = [];
+  const {result:run} = harness({PROFILE:'owner-assistant', call:async (path, {body}) => {
+    sent.push([path, body]);
+    return post(path.slice(5), body);
+  }}, 'runTool');
+  const reply = await run('brain_think', {q:gateQuestion});
+  assert.deepEqual(sent.map(([path, body]) => [path, body.q]), [['/api/rag/think', gateQuestion]]);
+  assert.ok(sent.every(([, body]) => !body.source && !body.from && !body.to));
+  assert.deepEqual(reply.citations.map(c => [c.ref, c.ts]), [['dec21', target]]);
+  assert.match(reply.answer, /^The newest saved message I can verify is "Dispatch dec21" \[1\], received 2026-12-21 00:00:18 UTC\./);
+  assert.doesNotMatch(reply.answer, /Dispatch (?:dec9|nov18)/);
+  // "last" carries no current-intent word, and the answer is the same receipt.
+  for (const question of ['What was the last email I got?', 'show me the most recent message in my inbox', "What's my latest e-mail?"]) {
+    const body = await ask(question);
+    assert.deepEqual(body.citations.map(c => [c.ref, c.ts]), [['dec21', target]], question);
+    assert.match(body.answer, /^The newest saved message I can verify is "Dispatch dec21" \[1\], received 2026-12-21 00:00:18 UTC\./, question);
+  }
+});
+
+const plainPositive = [
+  gateQuestion,
+  "What's my latest email?",
+  'what is my most recent email',
+  'Show me my newest e-mail.',
+  'show me the latest email',
+  'newest email',
+  'my latest mail',
+  'What is the last email I got?',
+  'last email I got',
+  'What was the last email I received?',
+  'What is the newest message in my inbox?',
+  'show me the most recent message in my inbox',
+  'find my newest email',
+  "What's the latest email in my inbox?",
+  'what is the most recent email I have received?',
+  'What’s the last email I’ve gotten?',
+  'Can you show me my newest email?',
+  'show me my latest email, please',
+  'What is my newest email? Cite the message by subject and date.',
+];
+const gmailPositive = [
+  'What is the newest email in my Gmail? Cite the message by subject and date.',
+  q,
+  'What is the most recent email in my Gmail?',
+  "What's the newest Gmail message?",
+  'Show me the latest message in Gmail',
+];
+// Each keeps the retrieval it has today. A sender, topic, time bound, plural,
+// another kind of record or a question about the connection is not a request
+// for the single newest stored message.
+const negative = [
+  'newest email from Copperline about the roof',
+  'What is the newest email from Copperline about the roof in Gmail?',
+  'what is the newest invoice',
+  'newest file in my Drive',
+  'email me the newest report',
+  'who emailed me about the lease',
+  'what did my newest bank statement say',
+  'is my email connected',
+  'when did my Gmail last update',
+  'summarize my emails from last week',
+  'newest emails about taxes',
+  'what are my newest emails',
+  'what is my newest message?',
+  'what is my newest text message',
+  'what is my newest voicemail',
+  'what is my newest email about?',
+  'what is my latest email address?',
+  'last email I sent',
+  'what was my last email to the landlord',
+  'newest email yesterday',
+  'what is the newest email from last week',
+  'what is the oldest email in my inbox',
+  'latest mail merge template',
+  'the last message in my inbox from the bank',
+  'do I have any new email',
+  'Show me the latest message in Gmail about a field trip',
+];
+
+test('phrase table: plain newest-mail wording joins the Gmail wording, and nothing else does', async t => {
+  assert.ok(plainPositive.length + gmailPositive.length >= 15 && negative.length >= 20);
+  for (const phrase of plainPositive) {
+    assert.equal(intent.isNewestMailQuestion(phrase), true, phrase);
+    assert.equal(intent.isNewestGmailQuestion(phrase), false, phrase);
+  }
+  for (const phrase of gmailPositive) {
+    assert.equal(intent.isNewestGmailQuestion(phrase), true, phrase);
+    assert.equal(intent.isNewestMailQuestion(phrase), false, phrase);
+  }
+  for (const phrase of negative) {
+    assert.equal(intent.isNewestGmailQuestion(phrase), false, phrase);
+    assert.equal(intent.isNewestMailQuestion(phrase), false, phrase);
+  }
+  // The same table through the store: one receipt comparison per positive
+  // phrase and no mailbox statement at all for a negative one.
+  const {f} = await mailbox(t, gateMail());
+  const statements = async query => {
+    const start = f.seen.sql.length;
+    const result = await search(f.env, {query, boundThinkText:true});
+    const seen = f.seen.sql.slice(start);
+    return {refs:result.results.map(r => r.source_id), claimed:Boolean(result.newestGmail),
+      receipt:seen.filter(sql => sql.includes('/* newest stored gmail */')).length,
+      other:seen.filter(sql => sql.includes('/* other stored mail */')).length};
+  };
+  for (const phrase of plainPositive) {
+    assert.deepEqual(await statements(phrase), {refs:['dec21'], claimed:true, receipt:1, other:1}, phrase);
+  }
+  for (const phrase of gmailPositive) {
+    assert.deepEqual(await statements(phrase), {refs:['dec21'], claimed:true, receipt:1, other:0}, phrase);
+  }
+  for (const phrase of negative) {
+    const seen = await statements(phrase);
+    assert.deepEqual([seen.claimed, seen.receipt, seen.other], [false, 0, 0], phrase);
+  }
+});
+
+test('plain wording uses the Gmail comparison only when Gmail holds all the saved mail in reach', async t => {
+  const {f, post} = await mailbox(t, gateMail());
+  const run = async (query, overrides = {}) => {
+    const start = f.seen.sql.length;
+    const result = await search(f.env, {query, boundThinkText:true, ...overrides});
+    const seen = f.seen.sql.slice(start);
+    return {refs:result.results.map(r => r.source_id), status:result.newestGmail ?? null,
+      receipt:seen.filter(sql => sql.includes('/* newest stored gmail */')).length,
+      other:seen.filter(sql => sql.includes('/* other stored mail */')).length};
+  };
+  const claims = async (query, overrides) => {
+    const seen = await run(query, overrides);
+    return [seen.status ? seen.refs : null, seen.other, seen.receipt];
+  };
+  const named = 'What is the newest email in my Gmail?';
+  assert.deepEqual(await claims(gateQuestion), [['dec21'], 1, 1]);
+
+  // Files from the same provider are not mail.
+  f.raw("INSERT INTO sources(name,kind,status,created_at,zone) VALUES ('work','microsoft','ready','2026-01-01','work')");
+  const stored = await post('admin/brain/ingest/batch', {docs:[{...mail('budget', '2026-12-22T09:00:00.000Z', 'Newest email budget workbook.', 'work'),
+    date_source:'provider', metadata:{category:'work', evidence_lineage:{version:1, kind:'source_record'}}}]});
+  assert.deepEqual(stored.results.map(d => d.status), ['created']);
+  assert.deepEqual(await claims(gateQuestion), [['dec21'], 1, 1]);
+
+  // A newer Outlook message is saved. No Gmail message may be called the newest email.
+  f.raw("UPDATE documents SET source_id='outlook:message:budget' WHERE source='work'");
+  assert.deepEqual(await claims(gateQuestion), [null, 1, 0]);
+  assert.deepEqual(await claims('last email I got'), [null, 1, 0]);
+  const mixed = await post('rag/think', {q:gateQuestion});
+  assert.doesNotMatch(mixed.answer, /newest saved message I can verify/i);
+  assert.doesNotMatch(JSON.stringify(mixed.gaps ?? []), /gmail_receipt/);
+  // Naming Gmail still asks about Gmail alone, as before.
+  assert.deepEqual(await claims(named), [['dec21'], 0, 1]);
+  // The reader's own limits decide what is in reach, as they do for the comparison.
+  f.raw("UPDATE sources SET zone='mail' WHERE name='inbox'");
+  assert.deepEqual(await claims(gateQuestion, {scope:{all:false, zones:['mail']}}), [['dec21'], 1, 1]);
+  assert.deepEqual(await claims(gateQuestion, {filters:{source:'inbox'}}), [['dec21'], 1, 1]);
+  assert.deepEqual(await claims(gateQuestion, {filters:{source:'work'}}), [null, 1, 0]);
+  assert.deepEqual(await claims(gateQuestion, {access:{kind:'grant', entitySlug:'fixture', grantId:'missing'}}), [null, 1, 1]);
+  f.raw("UPDATE documents SET deleted_at=1 WHERE source='work'");
+  assert.deepEqual(await claims(gateQuestion), [['dec21'], 1, 1]);
+
+  // Any IMAP account counts as another mailbox.
+  f.raw("UPDATE documents SET deleted_at=NULL, source_id='budget' WHERE source='work'");
+  f.raw("UPDATE sources SET kind='imap' WHERE name='work'");
+  assert.deepEqual(await claims(gateQuestion), [null, 1, 0]);
+  f.raw("UPDATE sources SET kind='drive' WHERE name='work'");
+  assert.deepEqual(await claims(gateQuestion), [['dec21'], 1, 1]);
+
+  // A read that fails proves nothing, so the plain wording claims nothing.
+  f.control.failOn = /other stored mail/;
+  assert.deepEqual(await claims(gateQuestion), [null, 1, 0]);
+  f.control.failOn = /newest stored gmail/;
+  assert.deepEqual(await claims(gateQuestion), [null, 1, 1]);
+  assert.deepEqual((await run(named)).status, {failed:true});
+  f.control.failOn = null;
+
+  // No saved Gmail body: the plain wording keeps ordinary retrieval and the
+  // Gmail wording keeps its empty comparison.
+  f.raw("UPDATE sources SET kind='drive' WHERE name='inbox'");
+  assert.deepEqual(await claims(gateQuestion), [null, 1, 1]);
+  assert.deepEqual(await claims(named), [[], 0, 1]);
+  // The same limits as the Gmail wording: no date filter, think requests only.
+  f.raw("UPDATE sources SET kind='gmail' WHERE name='inbox'");
+  assert.deepEqual(await claims(gateQuestion, {filters:{from:'2026-12-01'}}), [null, 0, 0]);
+  assert.deepEqual(await claims(gateQuestion, {boundThinkText:false}), [null, 0, 0]);
+  assert.deepEqual(await claims(gateQuestion, {readPlan:'bounded_keyword'}), [null, 0, 0]);
 });
