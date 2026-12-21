@@ -106,6 +106,12 @@ export function createRefreshBudget({limits={},now=()=>performance.now(),transpo
   return {counts,cap,check,source,wrapDB,timed,get exhausted(){return exhausted;},finish(){finalizing=true;},resume(){finalizing=false;},close(){closed=true;controller.abort();}};
 }
 
+function deferredProgress(row) {
+  let progress;
+  try { progress=JSON.parse(row.progress_receipt); } catch { return null; }
+  return sourceRetryPermitted(progress,row.progress_now) ? null : progress;
+}
+
 export async function runRefreshSource(env,source,actor,adapter,options={}) {
   if(!['cloud','laptop'].includes(actor)) throw stop('actor');
   if(actor==='cloud' && env.CLOUD_GOOGLE_ENABLED!=='1' && env.CLOUD_MICROSOFT_ENABLED!=='1') return receipt('off');
@@ -119,8 +125,8 @@ export async function runRefreshSource(env,source,actor,adapter,options={}) {
     if(!row) return receipt('unmanaged');
     if(actor==='cloud' && (row.kind==='microsoft' ? env.CLOUD_MICROSOFT_ENABLED!=='1' : env.CLOUD_GOOGLE_ENABLED!=='1')) return receipt('off');
     if(row.mode!==actor) return receipt('not_owner');
-    let progress; try { progress=JSON.parse(row.progress_receipt); } catch {}
-    if (!sourceRetryPermitted(progress,row.progress_now)) return receipt(progress.reason_code,{progress,reason:SOURCE_PROGRESS_ACTION});
+    const progress=deferredProgress(row);
+    if (progress) return receipt(progress.reason_code,{progress,reason:SOURCE_PROGRESS_ACTION});
     if(!adapter) return receipt('binding');
     // A factory may stand down before the source is claimed (Drive: incomplete
     // family index); the adapter itself is always built from the claimed row.
@@ -205,12 +211,16 @@ async function runDocumentCloudRefresh(env,{adapters,...options}) {
     const kinds = Object.keys(adapters).filter(kind => kind !== 'plaid' && adapters[kind] &&
       (kind === 'microsoft' ? env.CLOUD_MICROSOFT_ENABLED === '1' : env.CLOUD_GOOGLE_ENABLED === '1'));
     const now = "CAST(unixepoch('subsec')*1000 AS INTEGER)";
-    const rows = kinds.length ? await scoped.DB.prepare(`SELECT source,kind FROM refresh_sources
+    const rows = kinds.length ? await scoped.DB.prepare(`SELECT source,kind,receipt AS progress_receipt,${now} AS progress_now
+      FROM refresh_sources LEFT JOIN refresh_progress USING(source)
       WHERE mode='cloud' AND next_cloud_at<=${now} AND next_attempt_at<=${now} AND expires_at<=${now}
       AND kind IN (${kinds.map(() => '?').join(',')})
       AND ${retryEligibleSql}
-      ORDER BY COALESCE(last_attempt_at,0),source LIMIT 2`).bind(...kinds).all() : { results: [] };
+      ORDER BY COALESCE(last_attempt_at,0),source`).bind(...kinds).all() : { results: [] };
     for(const row of rows.results??[]) {
+      if(result.sources===2) break;
+      // Re-enrollment resets the attempt clocks but preserves the progress deadline.
+      if(deferredProgress(row)) continue;
       budget.check();result.sources++;
       const next=await runRefreshSource(env,row.source,'cloud',adapters[row.kind],{budget});
       result.committed+=next.committed;result.replayed+=next.replayed;result.failed+=next.failed;
