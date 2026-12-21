@@ -1341,7 +1341,10 @@ async function finalizeThinkResponse(response, question) {
   }, clientError ? status : 200);
 }
 
-async function handleThink(env, request, { startedAt, admission }, ...rest) {
+async function handleThink(env, request, ...rest) {
+  // Consume request timing here. Only the original access, scope and
+  // capability arguments may reach the route and the correction guard.
+  const { startedAt, admission } = rest.shift();
   let question = "";
   let workflow = false;
   try {
