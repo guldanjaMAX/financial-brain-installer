@@ -1,5 +1,5 @@
 import type { BankAccount, BankStatus, Connection, SourceRow, SystemStatus } from "../lib/api";
-import { bankRowOutcome } from "../lib/bank-outcome";
+import { bankCatchingUp, bankRowOutcome } from "../lib/bank-outcome";
 import { COVERAGE_DIMENSIONS } from "../lib/source-coverage";
 import { claudeGrant, GOOGLE_MANAGE, repairLink, sourceGroup, sourceTitle, unassignedCount, type AccountList } from "../lib/owner-screens";
 import { bankAction, bankPresentation, CompleteSync } from "./BankConnectionRow";
@@ -77,9 +77,8 @@ export function OwnerConnections({ banks, system, accounts, connections, summary
             {canChangeBanks && !action && bank.status !== "removed" && (bank.health?.needs_sign_in || bank.health?.needs_reconnect) && <a href="?view=owner-help">Get help</a>}
             {action === "replace" && <a href={href + (bank.replacement_ref ? `&operation_ref=${encodeURIComponent(bank.replacement_ref)}` : "")}>Review bank replacement</a>}
           </div>
-          <p>{presentation.label} · {presentation.line}</p>
+          <p>{!bankCatchingUp(bank, outcome) && `${presentation.label} · `}{presentation.line}</p>
           {bank.refresh_status_line && <small>{bank.refresh_status_line}</small>}
-          {bank.health?.tie_out_text && <small>{bank.health.tie_out_text}</small>}
           <CompleteSync bank={bank} now={Date.now()} zone={banks.time_zone} />
           {!!count && <p>{count} unassigned {count === 1 ? "account" : "accounts"} · {unassigned?.length === 1 && count === 1 ?
             <button className="text-accent underline" onClick={() => openAccount(unassigned[0])}>Choose business</button> :

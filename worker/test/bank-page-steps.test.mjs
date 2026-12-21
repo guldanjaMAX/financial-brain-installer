@@ -58,7 +58,7 @@ const bank = (overrides = {}) => ({ item_ref: "fixture-bank", institution_label:
   health: { state: "never_synced", last_successful_sync_at: null }, ...overrides });
 const currentBank = () => bank({ health: { state: "healthy", last_successful_sync_at: "2026-11-01T11:30:00.000Z" } });
 async function run({ accounts = [], connections = [], entities = [], failAccounts = false, failStatus = false,
-  hash = "", search = "", onExchange = () => ({}) } = {}) {
+  hash = "", search = "", now = NOW, onExchange = () => ({}) } = {}) {
   const { html } = page(); const { root, nodes } = parseBody(html);
   const state = { accounts, connections, failAccounts, failStatus }; const calls = []; const timers = [];
   const location = new URL("https://brain.invalid/app/connect/bank" + search + hash);
@@ -70,7 +70,7 @@ async function run({ accounts = [], connections = [], entities = [], failAccount
     history: { replaceState(_state, _title, url) { location.href = new URL(url, location).href; } },
     crypto: { randomUUID: () => "fixture-request-" + (++requestNumber).toString().padStart(4, "0") },
     Plaid: { create(link) { return { open() { links.push(link); } }; } },
-    URL, URLSearchParams, Date: class extends Date { static now() { return Date.parse(NOW); } },
+    URL, URLSearchParams, Date: class extends Date { static now() { return Date.parse(now); } },
     sessionStorage: { getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
     setTimeout: (fn, delay) => { timers.push({ fn, delay }); },
@@ -187,6 +187,41 @@ test("an arriving bank waits in calm words with no owner step until accounts arr
   p.state.accounts = [account()]; p.state.connections = [bank({ accounts_needing_owner: 1 })]; await p.reload();
   assert.equal(visible(p.nodes.get("accounts")), true);
   assert.equal(p.nodes.get("accounts").querySelectorAll("article").length, 1);
+});
+
+const rawCheck = "Account ending 0001: The posted ledger comparison is unavailable or has changed since the bank check. Pending holds are excluded from the computed balance (0 holds, net USD 0.00). Net change checked since 2026-12-14T21:33:35.185Z; matching net balances do not prove complete income or spending history.";
+const gapHealth = { state: "healthy", last_successful_sync_at: "2026-12-21T18:00:00.000Z",
+  tie_out_reason: "tie_out_gap", tie_out_text: rawCheck, status_line: "Bank connection is up to date. " + rawCheck };
+const callTime = "2026-12-21T19:23:00.000Z";
+
+test("STEP 3 shows one calm line for a healthy bank with records behind since December 14", async () => {
+  const connection = bank({ connected_at: "2026-12-14T21:33:35.185Z", health: gapHealth, status_line: gapHealth.status_line });
+  const p = await run({ accounts: [account(true)], connections: [connection], now: callTime });
+  const status = p.nodes.get("sync-status");
+  assert.ok(visible(status));
+  assert.equal(status.className, "note");
+  assert.equal(status.textContent, "Connected. Your Brain is catching up on transactions and balances.");
+  assert.equal(p.root.textContent.split(status.textContent).length, 2);
+  assert.doesNotMatch(p.root.textContent, /posted ledger|Pending holds|Problem|2026-12-\d\dT|Done ✓/);
+  assert.equal(p.nodes.get("connections").querySelectorAll("a").length, 0);
+  p.state.connections = [{ ...connection, health: { ...gapHealth, tie_out_reason: null } }];
+  await p.reload();
+  assert.match(p.nodes.get("sync-heading").textContent, /Done ✓/);
+  assert.doesNotMatch(p.root.textContent, /posted ledger|Pending holds|catching up/);
+});
+
+test("STEP 3 names the actual repair action even when the response also has a balance gap", async () => {
+  for (const [status, replace] of [["reauth_required", false], ["permission_revoked", false], ["connected", true]]) {
+    const connection = bank({ status, status_line: gapHealth.status_line, health: { ...gapHealth,
+      needs_sign_in: !replace, needs_reconnect: replace } });
+    const p = await run({ accounts: [account(true)], connections: [connection], now: callTime });
+    const [action] = p.nodes.get("connections").querySelectorAll("a");
+    assert.ok(visible(action));
+    assert.ok(action.href.includes(replace ? "mode=replace" : "mode=reauthorise"));
+    assert.ok(p.nodes.get("sync-status").textContent.includes(action.textContent));
+    assert.equal(p.root.textContent.split(p.nodes.get("sync-status").textContent).length, 2);
+    assert.doesNotMatch(p.root.textContent, /posted ledger|Pending holds|catching up|2026-12-\d\dT/);
+  }
 });
 
 test("L2 mapping keeps new partial sync calm and real errors or overdue banks as Problem", async () => {

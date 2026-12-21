@@ -123,7 +123,7 @@ describe("Banks and Access layout", () => {
     const html = render([bank]);
     expect(html).toContain(recovery === "signin" ? "Sign-in expired" : "Bank needs re-link");
     expect(html).toContain(recovery === "signin" ? "Sign in again" : "Re-link bank");
-    expect(html).toContain(recovery === "signin" ? "Code ITEM_LOGIN_REQUIRED" : "Code BANK_ACCESS_REFERENCE_UNREADABLE");
+    expect(html).not.toMatch(/ITEM_LOGIN_REQUIRED|BANK_ACCESS_REFERENCE_UNREADABLE/);
     expect(html).toContain("14 accounts need an owner.");
     const row = html.split(bank.institution_label!)[1].split("</li>")[0];
     expect(row.match(/<button\b|<a\b/g)).toHaveLength(1);
@@ -145,9 +145,9 @@ describe("Banks and Access layout", () => {
     expect(summary).toContain("min-h-11");
   });
 
-  it("shows one sign-in code and one recovery action across four distinct states", () => {
+  it("shows one sign-in action without a connector code across four distinct states", () => {
     const html = render([waiting, firstSync, healthy, signin]);
-    expect(html).toContain("Code ITEM_LOGIN_REQUIRED");
+    expect(html).not.toContain("ITEM_LOGIN_REQUIRED");
     expect(html.match(/Sign in again so this bank can keep sending records\./g)).toHaveLength(1);
     expect(html.match(/>Sign-in expired</g)).toHaveLength(1);
     expect(html.match(/>Importing transactions</g)).toHaveLength(1);
@@ -157,10 +157,11 @@ describe("Banks and Access layout", () => {
     for (const row of rows) expect((row.split("</li>")[0].match(/<button\b|<a\b/g) || []).length).toBeLessThanOrEqual(1);
   });
 
-  it("keeps receipt details separate from the provider explanation", () => {
+  it("keeps receipt details without exposing provider diagnostics", () => {
     const html = render([signin]);
     expect(html).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
-    expect(html).toMatch(/<details\b[^>]*>\s*<summary[^>]*>Connection details<\/summary>/);
+    expect(html).not.toContain("Connection details");
+    expect(html).toContain("Account details");
     expect(html).not.toMatch(/<details\b[^>]*\bopen/);
     expect(html).toContain("No complete sync recorded yet.");
   });
@@ -171,17 +172,17 @@ describe("Banks and Access layout", () => {
     expect(html).toContain("Last complete sync");
   });
 
-  it("retains a masked provider explanation when sign-in also needs attention", () => {
+  it("gives a sign-in action without repeating the provider explanation", () => {
     const html = render([{ ...signin, status_line: "The bank asked for another identity check. Try again after completing that check." }]);
-    expect(html).toContain("The bank asked for another identity check.");
-    expect(html).toContain("Try again after completing that check.");
+    expect(html).toContain("mode=reauthorise");
+    expect(html).not.toMatch(/identity check|Try again after completing that check/);
   });
 
-  it("shows a joined detail sentence only once", () => {
+  it("uses owner wording even when the provider sends a joined detail sentence", () => {
     const detail = "The bank needs review. Your saved history stays available.";
     const html = render([{ ...firstSync, status: "error", status_detail: detail }]);
-    expect(html.match(/The bank needs review\./g)).toHaveLength(1);
-    expect(html.match(/Your saved history stays available\./g)).toHaveLength(1);
+    expect(html).toContain("Sync behind");
+    expect(html).not.toContain(detail);
   });
 
   it("uses a short loading line and a visible unavailable notice", () => {

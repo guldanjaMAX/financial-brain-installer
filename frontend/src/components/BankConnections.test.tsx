@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BankConnection } from "../lib/api";
+import { bankRowOutcome } from "../lib/bank-outcome";
 import { BankConnectionsSection } from "./Banks";
+import { OwnerConnections } from "./OwnerConnections";
+import { BankConnectionsSection as AccessBanks } from "./Settings";
 
 const NOW = Date.parse("2026-11-17T12:00:00.000Z");
 const loading: BankConnection = {
@@ -24,6 +27,51 @@ function render(bank: BankConnection, needsAttention = true, rehearsal = false) 
 describe("Banks status words and connection guards", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); });
   afterEach(() => { vi.useRealTimers(); });
+
+  const raw = "Account ending 0001: The posted ledger comparison is unavailable or has changed since the bank check. Pending holds are excluded from the computed balance (0 holds, net USD 0.00). Net change checked since 2026-12-14T21:33:35.185Z; matching net balances do not prove complete income or spending history.";
+  const gap: BankConnection = {
+    ...loading, connected_at: "2026-12-14T21:33:35.185Z", status_line: "Bank connection is up to date. " + raw,
+    health: { state: "healthy", last_successful_sync_at: "2026-12-21T18:00:00.000Z", tie_out_reason: "tie_out_gap", tie_out_text: raw },
+  };
+  function ownerPages(bank: BankConnection) {
+    const banks = { configured: true, connections: [bank], needs_attention: [] };
+    return [
+      render(bank, false),
+      renderToStaticMarkup(<OwnerConnections banks={banks} summary="" pending={false} check={() => {}} openAccount={() => {}} />),
+      ...[false, true].map(everyday => renderToStaticMarkup(<AccessBanks everyday={everyday} readState="ready"
+        banks={banks} busy={false} onDisconnect={() => {}} />)),
+    ];
+  }
+
+  it("shows a healthy link with records behind since December 14 as catching up on every owner page", () => {
+    vi.setSystemTime(new Date("2026-12-21T19:23:00Z"));
+    expect(bankRowOutcome(gap, Date.now())).toBe("WORKING");
+    for (const html of ownerPages(gap)) {
+      expect(html).toContain("Connected. Your Brain is catching up on transactions and balances.");
+      expect(html.match(/Connected\. Your Brain/g)).toHaveLength(1);
+      expect(html).not.toMatch(/posted ledger|Pending holds|2026-12-14|Sync behind|Problem|Failed|needs attention|Importing transactions|>Disconnect<|text-act\b/);
+    }
+  });
+
+  it.each(["reauth_required", "permission_revoked", "needs_reconnect"])("keeps %s actionable without joined diagnostics", (reason) => {
+    const replace = reason === "needs_reconnect";
+    const broken = { ...gap, status: replace ? "connected" : reason, status_detail: raw,
+      health: { ...gap.health, state: replace ? "needs_reconnect" : "login_required", needs_sign_in: !replace,
+        needs_reconnect: replace, last_error_code: replace ? "BANK_ACCESS_REFERENCE_UNREADABLE" : "ITEM_LOGIN_REQUIRED" } };
+    expect(bankRowOutcome(broken, Date.now())).toBe("PROBLEM");
+    for (const html of ownerPages(broken)) {
+      expect(html).toContain(replace ? "mode=replace" : "mode=reauthorise");
+      expect(html).not.toMatch(/catching up|posted ledger|Pending holds|2026-12-14|ITEM_LOGIN_REQUIRED|BANK_ACCESS_REFERENCE_UNREADABLE/);
+    }
+  });
+
+  it("also hides successful comparison text and the joined fallback on other errors", () => {
+    for (const status of ["connected", "error"]) {
+      for (const html of ownerPages({ ...healthy, status, status_line: raw, health: { ...healthy.health!, tie_out_text: raw } })) {
+        expect(html).not.toMatch(/posted ledger|Pending holds/);
+      }
+    }
+  });
 
   it.each([null, "BANK_SYNC_PARTIAL"])("shows a calm first sync with code %s", (code) => {
     const html = render({ ...loading, status_line: "The bank returned incomplete activity; current coverage is not yet verified.",

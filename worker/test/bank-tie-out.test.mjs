@@ -43,9 +43,11 @@ test('daily provider truth exposes an omitted posting through the real maintenan
   const answer = await queryMoney(f.env, { sql:'SELECT COUNT(*) AS postings FROM fin_transactions', period_end:'2026-12-03' },
     { now:() => Date.parse(stamp('03')) });
   assert.ok(answer.rows.length, 'the real money query completed');
+  assert.equal(answer.bank_tie_out.reason, 'tie_out_gap');
   assert.match(answer.bank_tie_out?.coverage_text || '', /Off by USD 10\.00 as of 2026-12-03/);
   assert.ok(answer.confidence.percent < 90, 'a known gap cannot score High internally');
   const status = await simpleFinFeedStatus(f.env, { now:stamp('03') });
+  assert.match(status.connections[0].health.tie_out_text, /Off by USD 10\.00/);
   assert.match(status.connections[0].status_line, /Off by USD 10\.00/);
   assert.equal(f.first('SELECT COUNT(*) AS n FROM fin_transactions').n, before, 'tie-out never alters the ledger');
   assert.equal(await bankBalanceCheckReason(f.env),'tie_out_gap');

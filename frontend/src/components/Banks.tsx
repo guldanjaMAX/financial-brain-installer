@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, apiGet, type BankAccount, type BankConnection, type BankStatus } from "../lib/api";
-import { bankRowOutcome } from "../lib/bank-outcome";
+import { BANK_CATCHING_UP, bankCatchingUp, bankRowOutcome } from "../lib/bank-outcome";
 import { BANK_BUTTON, BankAccountDetails, BankConnectionRow, CompleteSync, type BankInventory } from "./BankConnectionRow";
 
 type BankStatusReadState = "loading" | "ready" | "unavailable";
@@ -214,12 +214,15 @@ export function Banks({ summary = false, rehearsal = false, onOpen }: { summary?
     const rows = banks?.connections || [];
     const attention = new Set((banks?.needs_attention || []).map((bank) => bank.item_ref));
     const now = Date.now();
-    const needsAttention = rows.filter((bank) => bankRowOutcome(bank, now, attention.has(bank.item_ref)) !== "CURRENT").length;
+    const outcomes = rows.map(bank => bankRowOutcome(bank, now, attention.has(bank.item_ref)));
+    const catchingUp = rows.filter((bank, i) => bankCatchingUp(bank, outcomes[i])).length;
+    const needsAttention = outcomes.filter(outcome => outcome !== "CURRENT").length - catchingUp;
     const text = readState === "loading" ? "Checking your banks…"
       : readState === "unavailable" ? failure?.message
       : !(banks?.setup_available ?? banks?.configured) ? "Bank connections need setup."
       : rows.length === 0 ? "No banks connected yet."
       : needsAttention ? `${needsAttention} ${needsAttention === 1 ? "connection needs" : "connections need"} attention.`
+      : catchingUp ? BANK_CATCHING_UP
       : `${rows.length} ${rows.length === 1 ? "connection is" : "connections are"} up to date.`;
     return <section className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-card p-4">
       <div><h2 className="font-semibold">Banks</h2><p className="mt-1 text-sm text-ink-soft" role="status">{text}</p></div>

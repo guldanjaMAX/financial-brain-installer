@@ -2275,27 +2275,37 @@ async function waitForAccounts() {
 // Page-only copy of the Access bank outcome mapping. This never changes the
 // stored health, exceptions, or the confidence used by money answers.
 function bankRowOutcome(bank, now) {
+  const health = bank.health || {};
+  if (health.needs_reconnect || bank.replacement_ref || bank.access_reference_state === "unreadable") {
+    const action = bank.replacement_ref ? "Continue recovery" : "Re-link bank";
+    return { kind: "problem", mode: "replace", action, line: "Choose “" + action + "” to reconnect your bank." };
+  }
+  if (health.needs_sign_in || bank.status === "reauth_required" || bank.status === "permission_revoked") {
+    return { kind: "problem", mode: "reauthorise", action: "Repair connection", line: "Choose “Repair connection” to sign in again." };
+  }
   const pending = Number(bank.accounts_needing_owner);
   if (Number.isSafeInteger(pending) && pending > 0) return {
     kind: "needs_you", line: "△ Needs you · " + pending + (pending === 1 ? " account needs an owner." : " accounts need an owner."),
   };
-  const health = bank.health || {};
   const code = health.last_error_code;
   const connected = Date.parse(bank.connected_at);
   const age = now - connected;
   const loading = bank.status === "connected" && !health.last_successful_sync_at &&
     Number.isFinite(age) && age >= 0 && age <= 48 * 60 * 60 * 1000 &&
-    !health.overdue && !health.pending_overdue && !health.needs_sign_in && !health.needs_reconnect &&
-    !bank.replacement_ref && bank.access_reference_state !== "unreadable" &&
+    !health.overdue && !health.pending_overdue &&
     (!code || code === "BANK_SYNC_PARTIAL");
   if (loading) return { kind: "working", line: "○ Working on it · Loading your transactions." };
   const successAge = now - Date.parse(health.last_successful_sync_at);
-  if (bank.status === "connected" && health.state === "healthy" && Number.isFinite(successAge) && successAge >= 0 && successAge <= 48 * 60 * 60 * 1000 &&
-      !health.overdue && !health.pending_overdue && !health.needs_sign_in && !health.needs_reconnect &&
-      !bank.replacement_ref && bank.access_reference_state !== "unreadable" && !code) return {
-    kind: health.tie_out_reason ? "problem" : "current", line: (health.tie_out_reason ? "✕ Bank balance needs attention · Last checked " : "● Current · Last checked ") + health.last_successful_sync_at + (health.tie_out_text ? " · " + health.tie_out_text : ""),
-  };
-  return { kind: "problem", line: "✕ Problem · " + (bank.status_line || health.status_line || "This connection needs attention.") };
+  // The joined status line also contains the technician's balance comparison.
+  if (bank.status === "connected" && health.state === "healthy" && !health.overdue && !health.pending_overdue && !code &&
+      !["retryable", "unavailable", "refused"].includes(bank.reconciliation?.state) && bank.replacement_state !== "history_review") {
+    if (health.tie_out_reason === "tie_out_gap") return {
+      kind: "catching_up", line: "Connected. Your Brain is catching up on transactions and balances.",
+    };
+    if (Number.isFinite(successAge) && successAge >= 0 && successAge <= 48 * 60 * 60 * 1000)
+      return { kind: "current", line: "● Current · Last checked " + new Date(health.last_successful_sync_at).toLocaleString() };
+  }
+  return { kind: "problem", line: "Your saved records are available. Choose “Check again” for an update." };
 }
 let stepConnections = [];
 let stepAccounts = null;
@@ -2333,14 +2343,22 @@ function renderBankSteps() {
   if (hasAccounts && location.hash === "#accounts") el("account-step").open = true;
   el("arrival-status").hidden = !connected || Boolean(hasAccounts);
   const problem = outcomes.find((outcome) => outcome.kind === "problem");
-  el("arrival-status").textContent = problem ? problem.line : "○ Working on it · Plaid is sending your accounts. Usually under a minute. We check for up to 30 minutes; then use Check again.";
+  const notice = problem || outcomes.find((outcome) => outcome.kind === "catching_up");
+  el("arrival-status").textContent = el("arrival-status").hidden ? "" : problem ? problem.line : "○ Working on it · Plaid is sending your accounts. Usually under a minute. We check for up to 30 minutes; then use Check again.";
   el("arrival-status").className = problem ? "err" : "note";
   el("sync-step").hidden = !ownersDone;
   el("sync-heading").textContent = current ? "STEP 3 of 3 · Done ✓" : "STEP 3 of 3 · Loading your transactions";
   el("sync-heading").className = current ? "ok" : "";
-  el("sync-status").textContent = current ? "Transactions are in." : problem ? problem.line :
+  el("sync-status").textContent = !ownersDone ? "" : current ? "Transactions are in." : notice ? notice.line :
     "○ Working on it · Loading your transactions. ⏱ The last 30 days usually come first; older history keeps loading in the background. You can close this page. We check for up to 30 minutes; then use Check again.";
   el("sync-status").className = problem && !current ? "err" : "note";
+  // Show the message once. Keep each bank's own action reachable below.
+  const shown = ownersDone ? notice : connected && !hasAccounts ? problem : null;
+  el("connections").querySelectorAll("p.connection-status").forEach((node, index) => {
+    const outcome = outcomes[index];
+    node.hidden = outcome === shown;
+    node.textContent = node.hidden ? "" : outcome.line;
+  });
   el("another").hidden = !current;
 }
 function scheduleBankProgress() {
@@ -2386,15 +2404,11 @@ async function loadConnections() {
         row.append(ownership);
       }
       const outcome = bankRowOutcome(connection, Date.now());
-      row.append(make("p", outcome.line, outcome.kind === "problem" ? "err" : "note"));
-      if (connection.health?.needs_reconnect || connection.replacement_ref) {
-        row.append(make('p','Needs reconnect. Saved history is kept.'));
-        const recover=make('a',connection.replacement_ref ? 'Continue recovery' : 'Replace unreadable connection');
-        recover.href='/app/connect/bank?mode=replace&item_ref='+encodeURIComponent(connection.item_ref)+(connection.replacement_ref ? '&operation_ref='+encodeURIComponent(connection.replacement_ref) : '');
-        row.append(recover);
-      } else if (connection.health?.needs_sign_in || connection.status === "reauth_required" || connection.status === "permission_revoked") {
-        const repair = make("a", "Repair connection");
-        repair.href = "/app/connect/bank?mode=reauthorise&item_ref=" + encodeURIComponent(connection.item_ref);
+      row.append(make("p", null, "connection-status " + (outcome.kind === "problem" ? "err" : "note")));
+      if (outcome.action) {
+        const repair = make("a", outcome.action);
+        repair.href = "/app/connect/bank?mode=" + outcome.mode + "&item_ref=" + encodeURIComponent(connection.item_ref) +
+          (connection.replacement_ref ? "&operation_ref=" + encodeURIComponent(connection.replacement_ref) : "");
         row.append(repair);
       }
       root.append(row);
