@@ -940,6 +940,25 @@ test("repeat Drive changes keep the original reader exclusions and load the read
   assert.equal(h.state.sync_token, "terminal");
 });
 
+test("a quiet Drive check revisits a PDF held by the old 8 MiB policy", async () => {
+  const item = file("scan", "reviewed", { name:"scan.pdf", mimeType:"application/pdf", size:String(15*1048576) });
+  const pdf = Buffer.from(textPdf(content).toString().replace("12 Tf","07 Tf"));
+  const h = harness({ state:{sync_token:"initial"}, readMedia:()=>pdf, pages:{
+    initial:{changes:[{fileId:item.id,file:item}],newStartPageToken:"quiet"},
+    quiet:{changes:[],newStartPageToken:"terminal"},
+  } });
+  const connector=h.options.drive;
+  h.options.drive={...connector,toEnvelope:async()=>({skip:{code:"download_limit",reason:"over the 8MB limit"}})};
+  await h.run();
+  const old=h.state.unread_inputs.items["drive:scan"];
+  old.revision=JSON.stringify(JSON.parse(old.revision).slice(0,4));
+  h.options.drive=connector;
+  await h.run();
+  assert.deepEqual(h.sent.map(doc=>doc.source_id),["scan"]);
+  assert.equal(h.state.drive_failures["drive:scan"],undefined);
+  assert.equal(h.state.unread_inputs.items["drive:scan"],undefined);
+});
+
 test("a quiet Drive check reclassifies an old held skip from current metadata", async () => {
   const item = file("oversized", "reviewed", { size: String(drive.DOWNLOAD_LIMIT + 1) });
   const h = harness({ state: { sync_token: "initial" }, pages: {

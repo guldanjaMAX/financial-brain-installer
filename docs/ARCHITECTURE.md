@@ -1115,7 +1115,8 @@ in-flight extraction/request finishes under its existing timeout; the budget
 stops admission of the next file. Existing batch byte and statement limits apply.
 Unknown current-page transport failure retains that exact page and position.
 Per-document retries and deterministic skips,
-including the 8 MiB ceiling, remain in a durable per-file failure map even after
+including the 40 MiB photo and PDF ceiling and 8 MiB ordinary download ceiling,
+remain in a durable per-file failure map even after
 page settlement. Legacy parent branches are checked in sorted ID order with a
 shared limit of 100 ancestor visits per file. Recognized file-specific ancestor
 denials and an exhausted walk budget leave an unresolved skip when no path can

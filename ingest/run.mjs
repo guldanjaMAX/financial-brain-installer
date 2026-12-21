@@ -1,4 +1,4 @@
-import { photoMime } from "../worker/src/lib/folder-photo-format.js";
+import { FOLDER_SCAN_MAX_BYTES, photoMime } from "../worker/src/lib/folder-photo-format.js";
 import { validateUnreadQueue } from "./unread-inputs.mjs";
 /**
  * Walk a folder, extract text, and load it into the client's brain.
@@ -99,7 +99,7 @@ const SKIP_DIRS = new Set([
 /** Filesystem bookkeeping, never content. */
 const JUNK_FILES = new Set(["thumbs.db", "desktop.ini", "icon\r", ".ds_store", "$recycle.bin"]);
 
-/** A single file larger than this is a database or a media asset, not a document. */
+/** Ordinary documents retain the smaller limit. Photos and PDFs are bounded separately. */
 export const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 /**
@@ -171,12 +171,13 @@ const ORIGINAL_ALLOWED_REASON_CODES_BY_STATE = Object.freeze({
 /** Buffered multi-document containers that still get the hard archive ceiling. */
 const BUFFERED_ARCHIVE_EXTENSIONS = new Set([".zip"]);
 
-export const fileSizeLimitFor = (name, maxBytes, archiveBytes) =>
-  extensionOf(name) === ".mbox"
-    ? Number.MAX_SAFE_INTEGER
-    : (BUFFERED_ARCHIVE_EXTENSIONS.has(extensionOf(name)) || isFacebookMessengerExportFilename(name)
-      ? archiveBytes
-      : maxBytes);
+export function fileSizeLimitFor(name, maxBytes, archiveBytes) {
+  const ext = extensionOf(name);
+  if (ext === ".mbox") return Number.MAX_SAFE_INTEGER;
+  if (BUFFERED_ARCHIVE_EXTENSIONS.has(ext) || isFacebookMessengerExportFilename(name)) return archiveBytes;
+  if (ext === ".pdf" || photoMime(ext)) return Math.min(maxBytes ?? FOLDER_SCAN_MAX_BYTES, FOLDER_SCAN_MAX_BYTES);
+  return maxBytes ?? MAX_FILE_BYTES;
+}
 
 class LocalFileSafetyError extends Error {
   constructor(code, message) {
@@ -618,7 +619,7 @@ function feedExclusionMatcher(patterns = []) {
 
 export function walk(root, {
   privatePrefixes = [],
-  maxBytes = MAX_FILE_BYTES,
+  maxBytes,
   archiveBytes = MAX_ARCHIVE_BYTES,
   retiredDirectoryIdentity = null,
   feedMode = false,
@@ -1142,7 +1143,7 @@ export async function observeLocalOriginal(file) {
   }
   const sizeLimit = Number.isSafeInteger(file?.sizeLimit)
     ? file.sizeLimit
-    : fileSizeLimitFor(file?.name, MAX_FILE_BYTES, MAX_ARCHIVE_BYTES);
+    : fileSizeLimitFor(file?.name, undefined, MAX_ARCHIVE_BYTES);
   let buf;
   try {
     buf = readApprovedLocalFile(file, { maxBytes: sizeLimit });
@@ -1395,7 +1396,7 @@ function localAssessmentMarker(locator, state, reasonCode) {
 export function localOriginalsForAssessment(root, {
   relativeLocators,
   privatePrefixes = [],
-  maxBytes = MAX_FILE_BYTES,
+  maxBytes,
   archiveBytes = MAX_ARCHIVE_BYTES,
 } = {}) {
   if (!Array.isArray(relativeLocators) || relativeLocators.length < 1 ||
@@ -1920,7 +1921,7 @@ export async function prepare(file, { sourceName, ocr = null, readReportCompany 
   let buf;
   const sizeLimit = Number.isSafeInteger(file?.sizeLimit)
     ? file.sizeLimit
-    : fileSizeLimitFor(file?.name, MAX_FILE_BYTES, MAX_ARCHIVE_BYTES);
+    : fileSizeLimitFor(file?.name, undefined, MAX_ARCHIVE_BYTES);
   try {
     buf = readApprovedLocalFile(file, { maxBytes: sizeLimit });
   } catch (e) {

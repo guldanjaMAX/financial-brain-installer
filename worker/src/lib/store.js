@@ -376,6 +376,11 @@ function d1PersistedState(prior, prepared) {
   // reaches D1.
   const targetBaseMeta = { ...safePriorMeta };
   const provenanceKeys = ["provenance_receipt", "evidence_lineage", "family_of", "part_of"];
+  // A photo reference belongs to one revision. A recursive merge would
+  // carry its size and media type into a later inline photo or native file.
+  if (safePriorMeta.ocr?.original_byte_count != null || prepared.md.ocr?.original_byte_count != null) {
+    provenanceKeys.push("ocr");
+  }
   for (const key of provenanceKeys) {
     delete targetBaseMeta[key];
   }

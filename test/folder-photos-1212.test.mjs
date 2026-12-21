@@ -11,6 +11,8 @@ import * as drive from "../connectors/google-drive.mjs";
 import { syncMicrosoftGraph } from "../connectors/microsoft-graph.mjs";
 import { microsoftFileSkipBeforeDownload } from "../connectors/microsoft-week1-rules.mjs";
 import { extract } from "../ingest/extract.mjs";
+import { scanPdf } from "./fixtures/scan-pdf.mjs";
+import { unreadInputDecision } from "../ingest/unread-inputs.mjs";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8qqKKKAP/2Q==", "base64");
@@ -86,7 +88,166 @@ test("HEIC and TIFF are identified and PNG opt-outs, damaged photos and size lim
   const ocr = makeOcrCallback({httpImpl:() => assert.fail("no model call")});
   assert.equal((await extract(png,"example.png")).code, "photo_ocr_off");
   assert.equal((await extract(png,"wrong.jpg",{ocr})).code, "photo_unreadable");
-  assert.equal((await extract(Buffer.alloc(8*1024*1024+1),"large.png",{ocr})).code, "photo_too_large");
+  assert.equal((await extract(Buffer.alloc(40*1024*1024+1),"large.png",{ocr})).code, "photo_too_large");
+});
+
+const MiB = 1024 * 1024;
+function cameraJpeg(size) {
+  // Reuse the fixture's standard Huffman tables. Each 16x16 MCU is four
+  // neutral Y blocks and two neutral chroma blocks, all DC deltas zero.
+  const header = Buffer.from(jpeg.subarray(0, jpeg.indexOf(Buffer.from([255,218])) + 14));
+  const frame = header.indexOf(Buffer.from([255,192]));
+  header.writeUInt16BE(6000,frame+5);
+  header.writeUInt16BE(8000,frame+7);
+  const pixels = Buffer.alloc(500*375*4,Buffer.from([0x28,0xa2,0x8a,0]));
+  const parts = [header.subarray(0,2)];
+  for (let n=size-header.length-pixels.length-2; n>0;) {
+    const comment = Buffer.alloc(Math.min(n,65535),42);
+    comment.set([255,254]);
+    comment.writeUInt16BE(comment.length-2,2);
+    parts.push(comment);
+    n-=comment.length;
+  }
+  return Buffer.concat([...parts,header.subarray(2),pixels,jpeg.subarray(-2)]);
+}
+
+function largeHeic() {
+  const free = Buffer.alloc(20*MiB-heic.length);
+  free.writeUInt32BE(free.length);
+  free.write("free",4);
+  return Buffer.concat([heic,free]);
+}
+
+for (const [name,mime,make] of [["camera.jpg","image/jpeg",()=>cameraJpeg(12*MiB)],["camera.heic","image/heic",largeHeic]]) {
+  test(name+" over 8 MiB uses bounded OCR and a confirmed source reference on Drive and disk",async t=>{
+    const bytes=make(), sha=digest(bytes);
+    const folder=mkdtempSync(join(tmpdir(),"photo-ref-"));
+    t.after(()=>rmSync(folder,{recursive:true,force:true}));
+    writeFileSync(join(folder,name),bytes);
+    const f=await createProductFixture();
+    t.after(()=>f.close());
+    f.raw("INSERT INTO source_original_id_key_state VALUES ('primary', lower(hex(randomblob(32))))");
+    const post=(url,options)=>f.post(new URL(url).pathname,JSON.parse(options.body),Object.fromEntries(new Headers(options.headers)));
+    let calls=0;
+    f.env.AI.run=async (model,input)=>{
+      if (model.includes("bge")) return {data:[[.1,.2,.3]]};
+      calls++;
+      const uri=input.messages.at(-1).content.at(-1).image_url.url;
+      assert.match(uri,/^data:image\/jpeg;base64,\/9j\//);
+      assert.ok(uri.length<4_000_000);
+      if (mime==="image/jpeg") {
+        const page=Buffer.from(uri.split(",")[1],"base64");
+        const frame=page.indexOf(Buffer.from([255,192]));
+        assert.deepEqual([page.readUInt16BE(frame+7),page.readUInt16BE(frame+5)],[3000,2250]);
+      }
+      return {response:transcription};
+    };
+    const auth={base:"https://brain.invalid",adminKey:f.env.ADMIN_KEY};
+    const ocr=makeOcrCallback({...auth,httpImpl:post});
+    const remote=await drive.toEnvelope(async()=>"fixture",{id:"camera",name,mimeType:mime,size:bytes.length},
+      {ocr},{fetchImpl:async()=>new Response(bytes)});
+    assert.ok(remote.envelope,remote.skip?.reason);
+    const local=await prepare(walk(folder).files[0],{sourceName:"local",ocr});
+    assert.ok(local.envelope,local.skip?.reason);
+    const docs=[remote.envelope,local.envelope];
+    assert.equal(calls,2);
+    for (const [i,doc] of docs.entries()) {
+      assert.equal(doc.source_id,i ? name : "camera");
+      assert.equal(doc.content,transcription);
+      assert.deepEqual(doc.photo_original,{media_type:mime,sha256:sha,reference:{source_id:doc.source_id,size_bytes:bytes.length}});
+      assert.ok(JSON.stringify(doc).length<10000);
+    }
+    const send=async()=>JSON.parse((await requestIngestBatch({...auth,docs,fetchImpl:post,attempts:1})).raw);
+    const result=await send();
+    assert.equal(result.created,2);
+    for (const row of result.results) {
+      assert.equal(row.original_sha256,sha);
+      const saved=f.first("SELECT source_id,meta FROM documents WHERE doc_uid=?",row.doc_uid);
+      assert.equal(saved.source_id,row.source_id);
+      const receipt=JSON.parse(saved.meta).ocr;
+      assert.equal(receipt.original_binary_sha256,sha);
+      assert.equal(receipt.original_byte_count,bytes.length);
+      assert.equal(receipt.original_media_type,mime);
+    }
+    assert.equal(f.first("SELECT count(*) AS n FROM folder_photo_originals").n,0);
+    assert.equal((await send()).unchanged,2);
+    for (const change of [
+      doc=>{doc.photo_original.reference.source_id="other";},
+      doc=>{doc.metadata.part_of=doc.source_id;doc.source_id="other";},
+      doc=>{doc.photo_original.content_base64="AAAA";},
+      doc=>{doc.photo_original.media_type="image/png";},
+      doc=>{doc.metadata.ocr.original_binary_sha256="0".repeat(64);},
+      doc=>{doc.metadata.ocr.original_byte_count=doc.photo_original.reference.size_bytes=8*MiB;},
+      doc=>{doc.metadata.ocr.original_byte_count=doc.photo_original.reference.size_bytes=40*MiB+1;},
+    ]) {
+      const bad=structuredClone(remote.envelope);
+      change(bad);
+      assert.equal((await f.post("/api/admin/brain/ingest/batch",{docs:[bad]},{"X-Admin-Key":f.env.ADMIN_KEY})).status,400);
+    }
+    // A smaller replacement can have the same OCR text. Its inline bytes
+    // must supersede the prior reference even when the text hash matches.
+    const small=mime==="image/jpeg" ? jpeg : heic;
+    const replacement=await drive.toEnvelope(async()=>"fixture",{id:"camera",name,mimeType:mime,size:small.length},
+      {ocr:makeOcrCallback({...auth,httpImpl:async()=>Response.json({text:transcription})})},
+      {fetchImpl:async()=>new Response(small)});
+    const update=JSON.parse((await requestIngestBatch({...auth,docs:[replacement.envelope],fetchImpl:post,attempts:1})).raw);
+    assert.equal(update.updated,1);
+    const saved=JSON.parse(f.first("SELECT meta FROM documents WHERE doc_uid='drive:camera'").meta).ocr;
+    assert.equal(saved.original_binary_sha256,digest(small));
+    assert.equal(saved.original_byte_count,undefined);
+    assert.equal(saved.original_media_type,undefined);
+    assert.equal(f.first("SELECT content_base64 FROM folder_photo_originals WHERE doc_uid='drive:camera'").content_base64,small.toString("base64"));
+  });
+}
+
+test("15 MiB scan reaches the existing PDF reader from Drive and disk",async t=>{
+  const scan=scanPdf();
+  const xref=scan.indexOf("xref");
+  const tail=scan.subarray(xref).toString().replace("startxref\n"+xref,"startxref\n"+(15*MiB));
+  const bytes=Buffer.concat([scan.subarray(0,xref),Buffer.alloc(15*MiB-xref,32),Buffer.from(tail)]);
+  const folder=mkdtempSync(join(tmpdir(),"large-scan-"));
+  t.after(()=>rmSync(folder,{recursive:true,force:true}));
+  writeFileSync(join(folder,"scan.pdf"),bytes);
+  const ocr=Object.assign(async()=>({text:transcription+" The balance was paid in full."}),{model:"@cf/test/ocr",maxPages:40});
+  const remote=await drive.toEnvelope(async()=>"fixture",{id:"scan",name:"scan.pdf",mimeType:"application/pdf",size:bytes.length},
+    {ocr},{fetchImpl:async()=>new Response(bytes)});
+  assert.ok(remote.envelope,remote.skip?.reason);
+  const local=await prepare(walk(folder).files[0],{sourceName:"local",ocr});
+  for (const doc of [remote.envelope,local.envelope]) {
+    assert.equal(doc.metadata.extracted_as,"pdf");
+    assert.equal(doc.text_source,"ocr");
+    assert.ok(doc.content.includes(transcription));
+    assert.equal(doc.photo_original,undefined);
+  }
+});
+
+test("40 MiB is inclusive, 45 MiB stays too_large, and the actual Drive stream is bounded",async t=>{
+  const folder=mkdtempSync(join(tmpdir(),"photo-limit-"));
+  t.after(()=>rmSync(folder,{recursive:true,force:true}));
+  const bytes=Buffer.alloc(45*MiB);
+  writeFileSync(join(folder,"huge.png"),bytes);
+  const file={id:"huge",name:"huge.png",mimeType:"image/png",size:bytes.length};
+  const skip=walk(folder).skipped[0];
+  assert.equal(unreadInputDecision({skip}).reason,"too_large");
+  assert.match(skip.reason,/40MB/);
+  assert.equal(drive.triage({...file,size:40*MiB}).download,true);
+  assert.equal(drive.triage({...file,size:40*MiB+1}).skipCode,"download_limit");
+  for (const size of [bytes.length,1]) {
+    const result=await drive.toEnvelope(async()=>"fixture",{...file,size},{},
+      {fetchImpl:async()=>{assert.equal(size,1);return new Response(bytes)}});
+    assert.equal(result.skip.code,"download_limit");
+    assert.equal(unreadInputDecision(result).reason,"too_large");
+  }
+});
+
+test("exactly 8 MiB stays inline and a larger mismatched image never reaches OCR",async()=>{
+  const ocr=makeOcrCallback({httpImpl:async()=>Response.json({text:transcription})});
+  const bytes=Buffer.alloc(8*MiB);
+  bytes.set(jpeg);
+  const doc=await extract(bytes,"inline.jpg",{ocr,ocrDocument:{source:"drive",sourceItemId:"fixture"}});
+  assert.equal(doc.photo_original.content_base64,bytes.toString("base64"));
+  const mismatch=await extract(largeHeic(),"wrong.jpg",{ocr:{photo:makeOcrCallback({httpImpl:()=>assert.fail("model called")}).photo}});
+  assert.equal(mismatch.code,"photo_unreadable");
 });
 
 test("a daily budget hold stays retryable and never becomes a permanent file skip", async () => {

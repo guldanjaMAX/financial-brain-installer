@@ -1128,6 +1128,11 @@ undifferentiated wall of sentences. It is the same converter the live Zoom
 connector uses, so a call saved by hand and a call delivered by webhook read
 identically.
 
+**Local folders and Google Drive accept photos and PDFs up to 40 MiB.**
+For photos over 8 MiB, keep the original in place. Your Brain saves the
+transcription, the Drive file ID or relative path, the file size and a SHA-256
+checksum. Photos up to 8 MiB still include a copy of the original.
+
 **Scanned PDFs can be read, and are marked when they are.** A scan is a picture
 of a page with no text in it, and in a real corpus that is roughly one PDF in
 seven. With OCR turned on, each page is sent to a model inside YOUR OWN

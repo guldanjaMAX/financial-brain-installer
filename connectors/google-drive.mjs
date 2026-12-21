@@ -24,7 +24,7 @@
  *    only way deletions are ever learned.
  */
 
-import { photoExtension } from "../worker/src/lib/folder-photo-format.js";
+import { FOLDER_SCAN_MAX_BYTES, photoExtension, photoMime } from "../worker/src/lib/folder-photo-format.js";
 import { extract, canExtract, extensionOf } from "../ingest/extract.mjs";
 import "../ingest/formats.mjs";
 import { textQuality, isLikelyBinary } from "../ingest/quality.mjs";
@@ -48,6 +48,10 @@ export const EXPORTS = {
 /** Google's export ceiling. Past this it returns 403 exportSizeLimitExceeded. */
 export const EXPORT_LIMIT = 10 * 1024 * 1024;
 export const DOWNLOAD_LIMIT = 8 * 1024 * 1024;
+export function downloadLimitFor(file) {
+  const ext = extensionOf(file.name);
+  return photoExtension(file.mimeType) || photoMime(ext) || ext === ".pdf" ? FOLDER_SCAN_MAX_BYTES : DOWNLOAD_LIMIT;
+}
 const GOOGLE_PAGE_TOKEN_MAX_LENGTH = 8_192;
 
 export const FOLDER_MIME = "application/vnd.google-apps.folder";
@@ -119,7 +123,13 @@ export function isPermanentFileFailure(error) {
 
 // Bound bytes before JSON parsing. Oversized Gmail history switches to its
 // checkpointed mailbox walk instead of expanding or replaying an unbounded page.
-async function boundedJsonResponse(response, limit) {
+async function boundedResponse(response, limit, raw = false) {
+  // Injected transports may supply only an already-buffered body.
+  if (raw && !response.body?.getReader) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length > limit) throw new DriveError("Drive download exceeded the size limit", 200, "downloadLimit");
+    return bytes;
+  }
   if (!response.body?.getReader) throw new DriveError("bounded response stream unavailable", 200, "responseLimit");
   const reader = response.body.getReader();
   const chunks = []; let size = 0;
@@ -130,11 +140,13 @@ async function boundedJsonResponse(response, limit) {
       size += value.byteLength;
       if (size > limit) {
         await reader.cancel();
+        if (raw) throw new DriveError("Drive download exceeded the size limit", 200, "downloadLimit");
         throw new DriveError("Google response exceeded the bounded read budget", 200, "responseLimit");
       }
       chunks.push(value);
     }
-    return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+    const bytes = Buffer.concat(chunks, size);
+    return raw ? bytes : JSON.parse(bytes.toString("utf8"));
   } finally { reader.releaseLock(); }
 }
 
@@ -148,6 +160,7 @@ async function boundedJsonResponse(response, limit) {
 export async function api(getAccessToken, path, {
   search,
   raw = false,
+  downloadLimit = null,
   attempts = 5,
   requestTimeoutMs = 60_000,
   deadlineAt = Infinity,
@@ -207,11 +220,12 @@ export async function api(getAccessToken, path, {
       if (res.ok) {
         // Reading a response body can fail or hang independently of receiving
         // its headers. Keep it inside the same retry boundary as fetch itself.
+        if (raw && downloadLimit !== null) return await boundedResponse(res, downloadLimit, true);
         return raw ? new Uint8Array(await res.arrayBuffer())
-          : maxResponseBytes !== null ? await boundedJsonResponse(res, maxResponseBytes) : await res.json();
+          : maxResponseBytes !== null ? await boundedResponse(res, maxResponseBytes) : await res.json();
       }
     } catch (error) {
-      if (error?.reason === "responseLimit") throw error;
+      if (error?.reason === "responseLimit" || error?.reason === "downloadLimit") throw error;
       remaining();
       lastErr = new DriveError(
         `Google API request or response failed: ${errorMessage(error)}`,
@@ -224,7 +238,7 @@ export async function api(getAccessToken, path, {
       continue;
     }
 
-    const body = await (maxResponseBytes !== null ? boundedJsonResponse(res, maxResponseBytes) : res.json()).catch(error => {
+    const body = await (maxResponseBytes !== null ? boundedResponse(res, maxResponseBytes) : res.json()).catch(error => {
       if (error?.reason === "responseLimit") throw error;
       remaining(); return {};
     });
@@ -942,9 +956,10 @@ export function triage(file) {
       skipCode: "unsupported_extension",
     };
   }
-  if (Number(file.size) > DOWNLOAD_LIMIT) {
+  const limit = downloadLimitFor(file);
+  if (Number(file.size) > limit) {
     return {
-      skip: `${(Number(file.size) / 1048576).toFixed(1)}MB, over the ${DOWNLOAD_LIMIT / 1048576}MB limit`,
+      skip: `${(Number(file.size) / 1048576).toFixed(1)}MB, over the ${limit / 1048576}MB limit`,
       skipCode: "download_limit",
     };
   }
@@ -1070,6 +1085,7 @@ export async function fetchContent(getAccessToken, file, plan, opts = {}) {
     search: { alt: "media", supportsAllDrives: true },
     raw: true,
     ...opts,
+    downloadLimit: downloadLimitFor(file),
   });
 }
 
@@ -1090,6 +1106,8 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
   try {
     buf = await fetchContent(getAccessToken, file, plan, opts);
   } catch (e) {
+    if (e.reason === "downloadLimit") return { skip: { path:file.name, id:file.id,
+      reason:`Download over the ${downloadLimitFor(file)/1048576}MB limit`, code:"download_limit" } };
     // Only a file-specific permanent condition is safe to forget. Network,
     // server and auth failures must escape to the sync runner so it can record
     // a failure and withhold the source cursor for a retry.

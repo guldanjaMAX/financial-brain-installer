@@ -1,5 +1,7 @@
-// Folder readers share the existing 8 MiB source download ceiling.
+// Inline originals and source reads have separate budgets. Never raise the
+// batch upload allowance to accommodate a larger file on disk or Drive.
 export const FOLDER_PHOTO_MAX_BYTES = 8 * 1024 * 1024;
+export const FOLDER_SCAN_MAX_BYTES = 40 * 1024 * 1024;
 const types = {
   ".png":"image/png", ".jpg":"image/jpeg", ".jpeg":"image/jpeg",
   ".tif":"image/tiff", ".tiff":"image/tiff", ".heic":"image/heic", ".heif":"image/heic",

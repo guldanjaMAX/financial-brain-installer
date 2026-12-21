@@ -9,7 +9,7 @@ import { verifiedInstallerSession, installerBinding, installerPause, installerEr
 export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
 import { openUpdateProgress } from "./operations/update-progress.mjs";
 import { OCR_SPEND_HOLD } from "./ingest/ocr-spend.mjs";
-import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
+import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputDecision, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
 import { unreadInputsOwnerCopy, unreadInputsRemedy, normalizeUnreadSummary } from "./worker/src/lib/unread-inputs.js";
 import { checkDecision, withInstalledCheckPolicy } from './operations/check-policy.mjs';
 import { runCanaryCli } from './operations/canary-cli.mjs';
@@ -21302,7 +21302,10 @@ const cmdIngestRemoteRun = async (
         return { unchanged: true };
       }
 
-      const unreadVersion = JSON.stringify([listedVersion, unreadPolicy]);
+      const limit = drive.downloadLimitFor?.(f);
+      const unreadVersionFor = tooLarge => JSON.stringify([listedVersion, unreadPolicy,
+        ...(tooLarge && limit > drive.DOWNLOAD_LIMIT ? [limit] : [])]);
+      const unreadVersion = unreadVersionFor(unreadEntry(state,key)?.reason === "too_large");
       if ((unreadEntry(state,key) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, key, unreadVersion, unreadNow())) {
         if (dry) unreadDrivePreviewUids.add(key);
         return { skip: { path: f.name, id: f.id, code: "unread_input_held", coverage_gap: true,
@@ -21310,7 +21313,7 @@ const cmdIngestRemoteRun = async (
       }
       if (unreadEntry(state,key)) unreadRecoveryAttempts++;
       const r = await drive.toEnvelope(getToken, f, { sourceName, pathOf, ocr: ocrCallback });
-      const unread = recordUnreadInput(state, key, unreadVersion, r, unreadNow());
+      const unread = recordUnreadInput(state, key, unreadVersionFor(unreadInputDecision(r)?.reason === "too_large"), r, unreadNow());
       if (unread && !dry) saveState(statePath,state);
       if (!unread && r && !r.skip) readableForDelivery.add(key);
       if (!r) return null;

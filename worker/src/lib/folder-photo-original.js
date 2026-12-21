@@ -1,5 +1,5 @@
 import { decodeUploadBase64 } from "./upload-extract.js";
-import { FOLDER_PHOTO_MAX_BYTES, photoMatchesType } from "./folder-photo-format.js";
+import { FOLDER_PHOTO_MAX_BYTES, FOLDER_SCAN_MAX_BYTES, photoExtension, photoMime, photoMatchesType } from "./folder-photo-format.js";
 
 const PART_CHARS = 512 * 1024;
 
@@ -24,6 +24,27 @@ export function decodePhoto(encoded, maxBytes) {
 export async function validateFolderPhoto(original, envelope) {
   if (envelope.text_source !== "ocr" || envelope.text_reliable !== false ||
       !/^[a-f0-9]{64}$/.test(original?.sha256) || envelope.metadata?.ocr?.original_binary_sha256 !== original.sha256) return false;
+  if (Object.hasOwn(original,"reference")) {
+    // Only the authenticated source reader saw these bytes. Bind its
+    // attestation to this exact document, never a path supplied separately.
+    const {source_id,size_bytes} = original.reference || {};
+    const {metadata:meta,source_original_receipt:receipt} = envelope;
+    if (Object.hasOwn(original,"content_base64") || typeof source_id !== "string" || !source_id.trim() ||
+        source_id !== (meta.part_of ?? envelope.source_id) || meta.extracted_as !== "photo" ||
+        !Number.isSafeInteger(size_bytes) || size_bytes <= FOLDER_PHOTO_MAX_BYTES || size_bytes > FOLDER_SCAN_MAX_BYTES ||
+        size_bytes !== meta.ocr.original_byte_count || original.media_type !== meta.ocr.original_media_type ||
+        !photoExtension(original.media_type)) return false;
+    if (meta.part_of != null && (!Number.isSafeInteger(meta.part) || !Number.isSafeInteger(meta.part_count) ||
+        meta.part_count < 2 || meta.part < 1 || meta.part > meta.part_count ||
+        envelope.source_id !== `${source_id}#part${meta.part}of${meta.part_count}`)) return false;
+    if (meta.platform === "drive") {
+      const ext = photoExtension(meta.mime) || sourceExtension(envelope.title);
+      return meta.drive_id === source_id && photoMime(ext) === original.media_type;
+    }
+    return envelope.uri === source_id && meta.bytes === size_bytes && photoMime(sourceExtension(source_id)) === original.media_type &&
+      (receipt ? receipt.original_content_sha256 === original.sha256 && receipt.original_byte_count === size_bytes
+        : meta.source_original_binding_reason === "source_locator_not_nfc" && source_id !== source_id.normalize("NFC"));
+  }
   let bytes;
   try { bytes = decodePhoto(original.content_base64,FOLDER_PHOTO_MAX_BYTES); }
   catch { return false; }
@@ -32,11 +53,23 @@ export async function validateFolderPhoto(original, envelope) {
   return [...new Uint8Array(digest)].map(v => v.toString(16).padStart(2,"0")).join("") === original.sha256;
 }
 
+const sourceExtension = name => String(name).slice(String(name).lastIndexOf(".")).toLowerCase();
+
 // All parts and their readback share a D1 transaction. A competing revision,
 // tombstone or interrupted request cannot publish a mixture of two originals.
 export async function retainFolderPhoto(db, uid, original, { verifyBytes = false } = {}) {
   const {sha256,media_type,content_base64} = original;
   const live = "doc_uid=? AND deleted_at IS NULL AND content_hash NOT LIKE 'pending:%' AND json_extract(meta,'$.ocr.original_binary_sha256')=?";
+  if (original.reference) {
+    // The document already stores the locator and OCR receipt together.
+    // Confirm the live revision before acknowledging it to the connector.
+    const row = await db.prepare(`SELECT 1 AS confirmed FROM documents WHERE ${live}
+      AND COALESCE(json_extract(meta,'$.part_of'),source_id)=?
+      AND json_extract(meta,'$.ocr.original_byte_count')=?
+      AND json_extract(meta,'$.ocr.original_media_type')=?`)
+      .bind(uid,sha256,original.reference.source_id,original.reference.size_bytes,media_type).first();
+    return row?.confirmed === 1;
+  }
   const insert = db.prepare(`INSERT OR REPLACE INTO folder_photo_originals(doc_uid,sha256,media_type,part,content_base64)
     SELECT doc_uid,?,?,?,? FROM documents WHERE ${live}`);
   const statements = [];

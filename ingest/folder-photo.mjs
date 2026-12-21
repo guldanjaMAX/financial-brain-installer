@@ -1,6 +1,6 @@
 import { ocrSpendHoldError } from "./ocr-spend.mjs";
 import { createHash } from "node:crypto";
-import { FOLDER_PHOTO_MAX_BYTES, photoMatchesType } from "../worker/src/lib/folder-photo-format.js";
+import { FOLDER_PHOTO_MAX_BYTES, FOLDER_SCAN_MAX_BYTES, photoMatchesType } from "../worker/src/lib/folder-photo-format.js";
 // The owner-save extractor owns signature validation, the transcription prompt,
 // replay identity and OCR provenance. Its private request is sent to this
 // owner's Worker using the same authenticated transport as a scanned PDF.
@@ -32,8 +32,10 @@ export function folderPhotoReader({ base, adminKey, model, httpImpl, assertOwned
     return result;
   }
   return async (input, mediaType, identity = {}) => {
-    if (input.byteLength > FOLDER_PHOTO_MAX_BYTES) return {error:"Photo exceeds the 8 MiB folder download limit",code:"photo_too_large"};
+    if (input.byteLength > FOLDER_SCAN_MAX_BYTES) return {error:"Photo exceeds the 40 MiB folder download limit",code:"photo_too_large"};
     if (!photoMatchesType(input,mediaType)) return {error:"The photo does not match its file type",code:"photo_unreadable"};
+    const byReference = input.byteLength > FOLDER_PHOTO_MAX_BYTES;
+    if (byReference && !identity.sourceItemId?.trim()) return {error:"Photo has no source locator",code:"photo_unreadable"};
     const {extractOwnerUpload,OWNER_IMAGE_UPLOAD_MAX_BYTES} = await import("../worker/src/lib/upload-extract.js");
     const direct = ["image/png","image/jpeg"].includes(mediaType) && input.byteLength <= OWNER_IMAGE_UPLOAD_MAX_BYTES;
     const converted = direct ? {pages:[input]} : await (await import("./photo-pages.mjs"))
@@ -50,9 +52,12 @@ export function folderPhotoReader({ base, adminKey, model, httpImpl, assertOwned
     }
     return {
       text:texts.join("\n\n"),
-      provenance:{text_source:"ocr",text_reliable:false,pages_read:texts.length,pages_total:texts.length,original_binary_sha256:sha256},
+      provenance:{text_source:"ocr",text_reliable:false,pages_read:texts.length,pages_total:texts.length,original_binary_sha256:sha256,
+        ...(byReference ? {original_byte_count:input.byteLength,original_media_type:mediaType} : {})},
       ocr_page_request_ids:ids,
-      photo_original:{media_type:mediaType,sha256,content_base64:Buffer.from(input).toString("base64")},
+      photo_original:{media_type:mediaType,sha256,...(byReference
+        ? {reference:{source_id:identity.sourceItemId,size_bytes:input.byteLength}}
+        : {content_base64:Buffer.from(input).toString("base64")})},
     };
   };
 }

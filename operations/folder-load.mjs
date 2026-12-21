@@ -97,7 +97,7 @@ export function folderLoadCounts() {
     skipped(id, code, name) {
       const type = photoMime(extname(String(name || "")).toLowerCase())?.slice(6).toUpperCase();
       const ext = extname(String(name || "")).slice(1).toUpperCase();
-      const reasons = { photo_ocr_off:"scan reader off", photo_page_limit:"over scan page limit", photo_too_large:"photo over 8 MiB", photo_unreadable:"unreadable photo",
+      const reasons = { photo_ocr_off:"scan reader off", photo_page_limit:"over scan page limit", photo_too_large:"photo over 40 MiB", photo_unreadable:"unreadable photo",
         download_limit:"file too large", quality_refused:"unreadable text", source_policy:"excluded", credential_refused:"private credentials",
         owner_removed:"previously removed", cloud_file_waiting:"waiting for download", unread_input_held:"waiting for another read" };
       const why = type && code === "photo_unreadable" ? "unreadable "+type :

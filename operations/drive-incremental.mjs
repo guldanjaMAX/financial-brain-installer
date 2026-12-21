@@ -3,7 +3,7 @@ import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSum
 import { createHash } from 'node:crypto';
 import { photoExtension, photoMime } from "../worker/src/lib/folder-photo-format.js";
 import { extname } from "node:path";
-import { triage, validDriveChangeId } from '../connectors/google-drive.mjs';
+import { DOWNLOAD_LIMIT, downloadLimitFor, triage, validDriveChangeId } from '../connectors/google-drive.mjs';
 import { driveScanOnly, driveFailureDetail, driveFileAttentionPresentation, pairedDriveRemovalFailure, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
 import { readCurrentIngestParts, revalidateIngestProgress } from './ingest-part-proof.mjs';
 import { driveRepairPosition } from './source-progress-checkpoint.mjs';
@@ -880,12 +880,19 @@ export async function driveIncrementalCommand({
   save = checkpointWriter(save);
   const started = now();
   const startedAt = new Date(started).toISOString();
-  const unreadVersionFor = (version, legacy=false) => {
+  const unreadVersionFor = (version, code, legacy=false) => {
     const fields = [version,policyFingerprint,Boolean(ocr),ocr?.maxPages];
-    if (ocr?.photo && !legacy) {
+    if (!legacy && (ocr?.photo || code === "download_limit")) {
       let previous;
       try { previous=JSON.parse(version); } catch { /* Older opaque revisions keep their identity. */ }
-      if (Array.isArray(previous) && (photoExtension(previous[3]) || photoMime(extname(String(previous[2])).toLowerCase()))) fields.push("folder-photo-v1");
+      if (Array.isArray(previous)) {
+        const [, , name, mimeType] = previous;
+        if (ocr?.photo && (photoExtension(mimeType) || photoMime(extname(String(name)).toLowerCase()))) fields.push("folder-photo-v1");
+        // A size refusal can outlive the changes page. Re-evaluate it even
+        // when Drive has no new revision or change event for this file.
+        const limit = downloadLimitFor({name,mimeType});
+        if (code === "download_limit" && limit > DOWNLOAD_LIMIT) fields.push(limit);
+      }
     }
     return JSON.stringify(fields);
   };
@@ -909,7 +916,7 @@ export async function driveIncrementalCommand({
   for (const [uid, failure] of Object.entries(state.drive_failures || {})) {
     if (!unreadEntry(state,uid) && legacyReaderCodes.has(failure.code)) {
       const observed = Date.parse(failure.observed_at || "");
-      recordDriveUnread(uid,unreadVersionFor(failure.version || null, ["non_text_media","unsupported_extension"].includes(failure.code)),{skip:failure},Number.isFinite(observed)?observed:now());
+      recordDriveUnread(uid,unreadVersionFor(failure.version || null, failure.code, ["non_text_media","unsupported_extension","download_limit"].includes(failure.code)),{skip:failure},Number.isFinite(observed)?observed:now());
     }
   }
   if (state.unread_inputs) save();
@@ -920,7 +927,7 @@ export async function driveIncrementalCommand({
     entry?.status === "review" && ["unsupported", "too_large"].includes(entry.reason);
   const retryUnread = uid => {
     const entry = unreadEntry(state,uid), failure = state.drive_failures?.[uid];
-    return Boolean(entry && failure && (entry.revision !== unreadVersionFor(failure.version || null) ||
+    return Boolean(entry && failure && (entry.revision !== unreadVersionFor(failure.version || null, failure.code) ||
       (legacyReaderHold(uid, entry, failure) && entry.drive_skip_code !== null)));
   };
   // Callers with a lease already own their continuation loop. An explicit file
@@ -945,7 +952,7 @@ export async function driveIncrementalCommand({
   };
   const processFile = async (file, folder, recordWritten, opts) => {
     const uid = `${sourceName}:${file.id}`, version = drive.driveVersion(file, folder);
-    const unreadVersion = unreadVersionFor(version);
+    const unreadVersion = unreadVersionFor(version, state.drive_failures[uid]?.code);
     const force = flags.reset && !forcedUnread.has(uid);
     if (!force && !canAttemptUnread(state, uid, unreadVersion, now())) {
       const entry = unreadEntry(state, uid);
@@ -1001,7 +1008,7 @@ export async function driveIncrementalCommand({
           !error.providerStatus && !error.fatal && !error.driveFailure &&
           !error.needsReauth && !error.system_evidence &&
           !['AbortError','TimeoutError'].includes(error.name)) {
-        recordUnreadInput(state, uid, unreadVersion, { skip: {code:"extraction_failed"} }, now());
+        recordUnreadInput(state, uid, unreadVersionFor(version), { skip: {code:"extraction_failed"} }, now());
         save();
         error.driveFailure = { reason:'Drive item processing failed; its prior family was retained for retry',
           code:'file_failed', retryable:true };
@@ -1009,7 +1016,7 @@ export async function driveIncrementalCommand({
       throw error;
     }
     if (!prepared) throw new Error("Drive produced no document outcome");
-    const unread = recordDriveUnread(uid, unreadVersion, prepared, now());
+    const unread = recordDriveUnread(uid, unreadVersionFor(version, prepared.skip?.code), prepared, now());
     if (unread) save();
     if (prepared.skip) return prepared;
     const envelope = sanitize(prepared.envelope);

@@ -950,7 +950,12 @@ Setup and `brain scan-reading` record owner choices in `safety.ocr`; the
 update commits `default_on_applied` alongside the verified version. When enabled, the existing PDF child
 extracts page images without a native dependency and sends each page through
 `POST /api/admin/brain/ocr` to Workers AI in the owner's Cloudflare account.
-Folder photos use the owner-upload image extractor. The 8 MiB source limit also applies to photos. The bundled ImageMagick WASM decoder turns HEIC, TIFF and larger phone images into bounded JPEG inputs. The batch writer stores the unmodified original in D1 under its connector document identity and confirms its SHA-256.
+The local folder and Google Drive readers admit photos and PDFs through 40 MiB.
+Folder photos use the owner-upload image extractor. The bundled ImageMagick
+WASM decoder turns HEIC, TIFF and larger phone images into bounded JPEG inputs.
+Through 8 MiB the batch writer stores the unmodified photo in D1. Larger
+originals stay at the source. The writer confirms the Drive file ID or relative
+path, SHA-256, media type and byte count on the live document revision.
 The daily spend cap applies to every page. A scan is stored only when the
 transcription clears the normal quality floor; unreadable pages are named
 inline, and a majority-unreadable or descriptive response refuses the whole
@@ -1173,7 +1178,8 @@ source-lock loss and checkpoint failures still stop the run; a current-page
 transport failure keeps its own offset unsettled.
 `--status` is local-only and lists last token-check time, file counts,
 owner decisions, and exact failed files/reasons. Deterministic skips, including
-the 8 MiB source ceiling, unsupported/unreadable files and the writer's 512-chunk
+the download ceiling (40 MiB for photos and PDFs, 8 MiB for other downloads),
+unsupported/unreadable files and the writer's 512-chunk
 prior snapshot bound, remain visible while later additions proceed. Writer skips
 retain version, part identities, safe reason/code and `owner_recovery` retry class.
 Typed transient, mixed or unknown per-part writer failures become durable
