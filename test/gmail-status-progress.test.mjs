@@ -12,6 +12,7 @@ import { checkpointGmailBatch } from "../operations/gmail-batch-window.mjs";
 import { SOURCE_STALL_LIMIT } from "../operations/source-progress-policy.mjs";
 
 import { fixture as gmailBatchFixture, storeReadableGmail } from "./helpers/gmail-batch-fixture.mjs";
+import { read as readGmail } from "./helpers/gmail-attachment-fixtures.mjs";
 import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
 import { collectHelpBundle, projectHelpBundle } from "../help-bundle-data.mjs";
 import { recordUnreadInput } from "../ingest/unread-inputs.mjs";
@@ -475,6 +476,55 @@ test("a checked Gmail safety hold stays visible without failing strict load or r
   assert.equal(view.daily.owner_status.tier, "ok");
   assert.equal(view.health.owner_status.tier, "ok");
   assert.ok(view.gaps.some(gap => gap.reason_code === "unread_inputs"));
+}));
+
+test("unsupported attachments found by the backfill never turn Gmail into an unreadable-mail repair", t => gmailBatchFixture(async f => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-03T12:00:00Z") });
+  const product = await createProductFixture();
+  t.after(() => product.close());
+  const headers = { "X-Admin-Key": product.env.ADMIN_KEY };
+  const scheduled = await product.post("/api/admin/brain/source-expectation", {
+    source: "gmail", kind: "gmail", expected_refresh_seconds: 86400,
+  }, headers);
+  assert.equal(scheduled.status, 200);
+  const ids = Array.from({ length: 44 }, (_, i) => "older-" + i);
+  for (const id of ids) storeReadableGmail(product, id);
+  const file = { name: "sample.zip", mime: "application/zip", bytes: Buffer.from("PK synthetic") };
+  f.options = { ingestNowMs: Date.now, gmail: {
+    GMAIL_ATTACHMENT_POLICY_VERSION: 1,
+    currentHistoryId: async () => f.marker,
+    listHistory: async () => ({ ids: [], deletedIds: [], historyId: f.marker, hasMore: false }),
+    listMessagePage: async () => ({ ids, nextPageToken: null }),
+    toEnvelope: async (_token, id, options) => {
+      f.reads.push(id);
+      return readGmail([file], { id, ...options });
+    },
+  } };
+
+  const checks = [];
+  // Include a quiet check after the queue drains, with an otherwise eligible sweep.
+  for (const left of [34, 24, 14, 4, 0, 0]) {
+    const before = f.state();
+    if (before.gmail_attachment_backfill?.complete) f.setState({ ...before, gmail_sweep_pending: { blocked: false } });
+    const { error, state, result, receipt } = await f.once();
+    assert.ifError(error);
+    assert.equal(state.gmail_attachment_backfill.remaining_ids.length, left);
+    assert.equal(state.gmail_attachment_backfill.complete, left === 0);
+    assert.deepEqual(receipt.unread_inputs, attachments(ids.length - left));
+    assert.equal(receipt.provider_check_complete, true);
+    assert.equal(receipt.complete_sweep, false);
+    assert.equal((await product.post("/api/admin/brain/source-receipt", receipt, headers)).status, 200);
+    const [row] = (await freshnessReport(product.env)).sources;
+    checks.push({ unreadable: result.gmail_unreadable_count, tier: row.owner_status.tier, sentence: row.owner_status.sentence });
+    t.mock.timers.tick(86400000);
+  }
+  assert.deepEqual(f.reads, ids);
+  const messages = f.state().gmail_attachment_messages;
+  for (const id of ids) assert.equal(messages["gmail:" + id].outcomes[0].status, "unsupported");
+  assert.equal(f.receipts.at(-1).lane, "sweep");
+  assert.deepEqual(checks, [10, 20, 30, 40, 44, 44].map(count => ({
+    unreadable: 0, tier: "ok", sentence: `Gmail is up to date. ${count} emails have unread attachments.`,
+  })));
 }));
 
 test("permanent attachment and credential omissions do not trip the generic item threshold", () => {

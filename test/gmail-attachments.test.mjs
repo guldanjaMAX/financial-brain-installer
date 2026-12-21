@@ -296,13 +296,15 @@ test('unreadable attachment outcomes keep coverage incomplete on the next quiet 
   assert.ok(f.calls.flat().includes('fixture-message#mime1.3'),'the recorded missing-file document reached the real writer');
   assert.equal(first.state.gmail_attachment_messages['gmail:fixture-message'].outcomes[1].status,'scan_only');
   assert.equal(first.receipt.complete_sweep,false);
-  assert.match(first.receipt.detail,/unreadable=1/);
+  assert.match(first.receipt.detail,/unreadable=0;/);
+  assert.deepEqual(first.receipt.unread_inputs.reasons,{attachment:1});
   f.ids=[];
   const quiet=await f.once();
   assert.ifError(quiet.error);
   assert.equal(f.historyReads,2,'the quiet provider check was actually reached');
   assert.equal(quiet.receipt.complete_sweep,false);
-  assert.match(quiet.receipt.detail,/unreadable=1/);
+  assert.match(quiet.receipt.detail,/unreadable=0;/);
+  assert.deepEqual(quiet.receipt.unread_inputs.reasons,{attachment:1});
 }));
 
 test('payment URL sanitization preserves attachment sheet locator offsets',async()=>{

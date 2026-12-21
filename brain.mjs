@@ -22992,7 +22992,7 @@ const cmdIngestRemoteRun = async (
   const gmailOwnerPending = gmailRemovalReviews.length + gmailPendingFamilies;
   const gmailAttachmentGaps = which === 'gmail' ? gmailAttachmentMissing(state) +
     (state.gmail_attachment_backfill && !state.gmail_attachment_backfill.complete ? 1 : 0) : 0;
-  const gmailUnreadableCount = which === "gmail" ? Object.keys(state.gmail_unreadable || {}).length + gmailAttachmentGaps : 0;
+  const gmailUnreadableCount = which === "gmail" ? Object.keys(state.gmail_unreadable || {}).length : 0;
   const gmailSetAside = which === "gmail" ? gmailSetAsideSummary(state) : null;
   const gmailReviewCount = which === "gmail" ? Object.keys(state.gmail_retry_review || {}).length : 0;
   const itemGap = sourceReceiptHasRemoteGap({
