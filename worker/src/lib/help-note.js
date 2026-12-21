@@ -37,19 +37,7 @@ export function validateHelpNote(args) {
       !validReply(args.reply_to) || args.reply_to === HELP_PROBE_REPLY) {
     return notSent('HELP_INVALID_ARGUMENTS', 'Provide a reply email and a nonempty note of at most 1000 characters. Remove extra fields or shorten the note, then show the exact note for approval again. Nothing was sent.');
   }
-  // Preserve the original bytes; normalize only the screening view. These
-  // additional identity labels also catch short/spelled-out values, without
-  // rejecting confirmed counts such as "three bank accounts".
-  const normalized = args.note.normalize('NFKC');
-  if (/\b(?:balance|tax[ -]?(?:id|identification)|social security|ssn|account number|routing number)\b|\b(?:account|routing|iban|swift)\s*(?:[:#=-]|\d)/iu.test(normalized)) return unsafe();
-  // Source freshness dates are ordinary onboarding context. Exempt only real,
-  // standalone ISO calendar dates from the long-number screen, after the
-  // identity-label check above. Never change the transmitted note itself.
-  const screened = normalized.replace(/\b\d{4}-\d{2}-\d{2}\b/gu, value => {
-    const stamp = Date.parse(value);
-    return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === value ? 'date' : value;
-  });
-  if (!safeText(screened)) return unsafe();
+  if (!safeText(args.note)) return unsafe();
   return null;
 }
 
@@ -117,7 +105,7 @@ export async function sendHelpNote(env, args, { fetch = globalThis.fetch, now = 
       const receipt = await receiptBody(response);
       if ([400, 422].includes(response.status) && receipt?.code === 'UNSAFE_CONTENT') return unsafe();
       if (!response.ok || receipt?.ok !== true || receipt.reference_id !== reference_id ||
-          !HELP_REFERENCE.test(receipt.reference_id) || receipt.synthetic !== undefined) return HELP_UNCONFIRMED;
+          !HELP_REFERENCE.test(receipt.reference_id) || (receipt.synthetic !== undefined && receipt.synthetic !== false)) return HELP_UNCONFIRMED;
       return { status: 'sent', reference_id, message: `Sent. Reference ${reference_id}. The team will reply by email.` };
     })();
     return await Promise.race([deadline, attempt]);

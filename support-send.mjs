@@ -290,7 +290,10 @@ async function postHelp(payload, payloadJson, deps, attachment) {
       }
       if (!response.ok) return "unconfirmed";
       const result = await readHelpResponse(response);
-      if (result?.ok !== true || result.reference_id !== payload.reference_id || result.synthetic !== payload.synthetic) return "unconfirmed";
+      // A real receipt may omit the probe flag or explicitly set it to false.
+      const synthetic = result?.synthetic === undefined ? false : result.synthetic;
+      if (result?.ok !== true || result.reference_id !== payload.reference_id ||
+          synthetic !== (payload.synthetic === true)) return "unconfirmed";
       return attachment && result.attachment_sha256 !== attachment.sha256 ? "note-only" : "confirmed";
     })();
     return await Promise.race([deadline, attempt]);
@@ -369,7 +372,7 @@ async function openReviewedDraft(uri, payload, deps) {
 async function offerDraft(payload, deps, assistant = false) {
   const uri = mailUri(payload);
   if (!uri) {
-    deps.write(TOO_LONG);
+    deps.write(TOO_LONG + " For help, email " + ADDRESS + " with reference " + payload.reference_id + ".");
     return { status: "draft-too-long" };
   }
   deps.write("Open email");
@@ -491,7 +494,7 @@ export async function runSupportSend(options, overrides = {}) {
   };
   const local = (message, status = "local") => {
     deps.write(message);
-    return { status };
+    return status === "sent" ? { status, reference_id: payload.reference_id } : { status };
   };
 
   let payload;

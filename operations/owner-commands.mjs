@@ -1,4 +1,5 @@
 import { fork } from "node:child_process";
+import { HELP_REFERENCE, HELP_ADDRESS } from "../help-intake-contract.mjs";
 
 const COMPLETE = 0;
 const INCOMPLETE = 1;
@@ -89,9 +90,16 @@ async function ownerHelp(manifestPath, { readHelpInput, interactive, runHelp, wr
       write(result.review);
       return finish(COMPLETE, HELP_REVIEW);
     case "local": return finish(COMPLETE, HELP_KEPT);
-    case "sent": return finish(COMPLETE, "Your help note was sent. A team member will reply by email.");
+    case "sent":
+      if (typeof result.reference_id === "string" && HELP_REFERENCE.test(result.reference_id)) {
+        return finish(COMPLETE, `Your help note was sent. Reference ${result.reference_id}. A team member will reply by email.`);
+      }
+      // A status without the intake reference is insufficient.
+    case "draft-too-long":
+    case "draft-unavailable":
+    case "draft-offered":
+      return finish(OWNER_ACTION, `Delivery was not confirmed. Email ${HELP_ADDRESS} with the reference from your review to check before sending another copy.`);
     case "draft": return finish(COMPLETE, "Your email app was asked to open a draft. Send it from your email app when you’re ready.");
-    case "draft-offered": return finish(OWNER_ACTION, "Your help note is still here. Nothing was confirmed sent.");
     case "address-needed": return finish(OWNER_ACTION, "Open a local terminal and run the help command there to enter your reply email and review the note.");
     default: return finish(INCOMPLETE, HELP_RETRY);
   }

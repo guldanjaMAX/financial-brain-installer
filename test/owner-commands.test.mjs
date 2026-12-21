@@ -254,3 +254,39 @@ test('quiet owner update preserves the Mac Messages action from the real complet
   assert.equal(words.join('\n').split('One switch to turn on:').length - 1, 1);
   assert.equal(words.at(-1), 'SHOW THE OWNER: Quit and reopen Claude Code or Codex to connect to your updated Brain.');
 });
+
+test("owner help sends a dated freshness note once and relays only a matching receipt", async t => {
+  const f = cliFixture(t);
+  const note = "Drive has not refreshed since 2026-12-14.";
+  for (const receipt of ["matching", "wrong", "synthetic", "offline"]) {
+    const lines = [], posts = [];
+    const code = await runOwnerCommand("owner-help", [], {
+      interactive: true, write: line => lines.push(line),
+      runHelp: (_path, options, write) => runSupportSend({ ...options, note }, {
+        write, productVersion: VERSION, platform: "darwin", temp: f.env.TEMP,
+        readJournal: () => "", readReplyPreference: () => "owner@example.invalid",
+        ask: async question => question === "Open email" ? "no" : "yes",
+        fetch: async (_url, request) => {
+          const body = JSON.parse(request.body);
+          posts.push(body);
+          if (receipt === "offline") throw new Error("offline");
+          return Response.json({ ok: true, reference_id: receipt === "wrong" ? "wrong" : body.reference_id,
+            synthetic: receipt === "synthetic" });
+        },
+      }),
+    });
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].note, note);
+    assert.equal(lines[0], renderHelpReview(posts[0]));
+    const last = lines.at(-1);
+    assert.equal(lines.filter(line => line.startsWith("SHOW THE OWNER:")).length, 1);
+    if (receipt === "matching") {
+      assert.equal(code, 0);
+      assert.ok(last.includes(posts[0].reference_id));
+    } else {
+      assert.notEqual(code, 0);
+      assert.match(last, /not confirmed.*help@financialbrain\.ai/);
+      assert.doesNotMatch(last, /was sent/);
+    }
+  }
+});
