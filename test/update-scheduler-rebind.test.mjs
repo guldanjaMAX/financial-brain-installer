@@ -465,3 +465,38 @@ test.after(() => {
   for (const home of homes) rmSync(home, { recursive: true, force: true });
   assert.deepEqual(boundaryCalls, [], 'offline boundaries stayed injected');
 });
+
+test('Mac update waits for Messages and its writer lock before taking the snapshot', async () => {
+  const { result: capture } = schedulerModule({ captureAdditionalUpdateSchedulers: async () => [] },
+    'captureExistingOwnedSchedulers');
+  const m = { corpora: { imessage: { enabled: true } } };
+  const events = [];
+  let running = true, locked = true;
+  const options = {
+    platform: 'darwin',
+    imessageScheduler: {
+      statusImessageScheduler() { return { installed: true, running, definitionMatches: true }; },
+      captureInstalledSchedulerDefinition() {
+        events.push('snapshot');
+        if (running || locked) throw new Error('capture in progress');
+        return { exists: true, wasLoaded: true, serialized: 'fixture', path: 'saved', service: 'owned' };
+      },
+    },
+    legacySchedulerCore: { schedulerLockHeld: () => locked },
+    sleep: async ms => {
+      assert.ok(ms > 0);
+      events.push('wait');
+      if (running) running = false;
+      else locked = false;
+    },
+  };
+  const entries = await capture(m, 'fixture', options);
+  assert.equal(entries[0].kind, 'imessage');
+  assert.deepEqual(events, ['wait', 'wait', 'snapshot']);
+  running = true;
+  let waits = 0;
+  await assert.rejects(capture(m, 'fixture', { ...options, sleep: async () => { assert.ok(++waits <= 120); } }),
+    /running/);
+  assert.ok(waits > 0);
+  assert.equal(events.filter(event => event === 'snapshot').length, 1);
+});

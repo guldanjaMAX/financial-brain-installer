@@ -8,7 +8,7 @@ import { resolveNpmCliPath } from "./npm-cli-runtime.mjs";
 import { PRIVATE_UPDATE_BINDING_ENV, PrivateOfferError, assertPrivateUpdateBinding, refusePrivateOffer,
   verifyPrivatePackage } from "./private-update-offer.mjs";
 import { inspectNpmArchiveBytes, readStableRegularFile } from "./package-bundle-verifier.mjs";
-import { BRAIN_LIFECYCLE_PARENT_ENV, acquireBrainLifecycleLock, withBrainLifecycleLock } from "./brain-lifecycle-lock.mjs";
+import { BRAIN_LIFECYCLE_PARENT_ENV, acquireBrainLifecycleLock, withBrainLifecycleLockWait } from "./brain-lifecycle-lock.mjs";
 import { restrictWindowsDirectoryToCurrentUser } from "./current-user-file.mjs";
 import { PRIVATE_UPDATE_OUTCOME_ENV, preparePrivateUpdateSchedule, privateUpdatePreparationSettled,
   readPrivateUpdateOutcome } from "./private-update-recovery.mjs";
@@ -73,7 +73,11 @@ export async function installPrivateUpdatePackage({ bytes, offer, manifestPath, 
   };
   // The task is paused under the same lease that guards replacement. npm only
   // writes a separate prefix; a failed install cannot damage the working CLI.
-  return withBrainLifecycleLock({ ...lifecycleLockOptions, manifestPath, operation: "update",
+  // A scheduled Messages child may still own the writer lease. Revalidate
+  // the binding under the lease even when we waited for it.
+  const waitForCapture = platform === "darwin" && checkBinding().corpora?.imessage?.enabled === true;
+  return withBrainLifecycleLockWait({ waitMs: waitForCapture ? 120_000 : 0, retryMs: 500,
+    ...lifecycleLockOptions, manifestPath, operation: "update",
     retryCommand: "brain update <manifest>",
   }, async ({ lock }) => {
     const manifest = checkBinding();

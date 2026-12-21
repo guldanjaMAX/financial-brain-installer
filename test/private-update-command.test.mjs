@@ -1699,3 +1699,20 @@ test("R6 a transient Windows lock on the lease handoff retries under fresh paren
     assert.equal(later.assertOwned(), true, "the refused handoff leaves the parent lease in place");
   } finally { lostChild?.release(); later.release(); }
 });
+
+test("private Mac update lets a Messages ingest release its lease before npm", async () => {
+  let lease, released = false;
+  try {
+    const result = await reviewedInstallArm(false, undefined, {
+      manifestFields: { corpora: { imessage: { enabled: true } } },
+      beforeInstall(options) {
+        lease = acquireBrainLifecycleLock({ ...options, operation: "ingest" });
+        setImmediate(() => { lease?.release(); lease = null; released = true; });
+      },
+      onSpawn: () => assert.equal(released, true),
+    });
+    assert.equal(result.failure, undefined);
+    assert.equal(result.counts.npm, 1);
+    assert.equal(result.counts.normal, 1);
+  } finally { lease?.release(); lease = null; }
+});

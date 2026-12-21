@@ -1224,7 +1224,9 @@ export function captureInstalledSchedulerDefinition(manifestPath, options = {}) 
   }
   const runtime = loaded ? parseLaunchctlStatus(result.stdout) : null;
   if (loaded && (!runtime?.state || runtime.running || runtime.pid !== null)) {
-    throw new Error(`the installed ${reference.spec.schedulerNoun} is running or its run state is unknown`);
+    const error = new Error(`the installed ${reference.spec.schedulerNoun} is running or its run state is unknown`);
+    if (runtime?.running) error.code = "scheduler_running";
+    throw error;
   }
 
   const savedDefinitions = options.repairOwned ? updateSavedDefinitions(reference, options) : null;

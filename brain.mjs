@@ -32651,7 +32651,23 @@ async function captureExistingOwnedSchedulers(m, manifestPath, options = {}) {
   if (m?.corpora?.imessage?.enabled === true) {
     const module = options.imessageScheduler ?? await import("./operations/imessage-scheduler.mjs");
     try {
-      capture("imessage", "imessage", module, module.statusImessageScheduler(manifestPath, schedulerOptions));
+      // The ingest child releases the lifecycle lease before its launchd
+      // wrapper drops lockf. Wait for both and repeat the exact snapshot
+      // if a minute tick wins the race between inspection and capture.
+      const sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+      for (let attempt = 0; ; attempt++) {
+        const status = module.statusImessageScheduler(manifestPath, schedulerOptions);
+        if (!status.running && !schedulerCore.schedulerLockHeld?.(status, schedulerOptions)) {
+          try {
+            capture("imessage", "imessage", module, status);
+            break;
+          } catch (error) {
+            if (error.code !== "scheduler_running") throw error;
+          }
+        }
+        if (attempt >= 120) throw new Error("Messages capture is still running. Wait for it to finish and retry the update.");
+        await sleep(500);
+      }
     } catch (error) {
       if (error.message === "the loaded iMessage capture scheduler has no readable installed definition" ||
           error.ownershipProof === "loaded definition") {

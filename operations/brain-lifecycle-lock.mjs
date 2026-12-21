@@ -876,11 +876,16 @@ export async function withBrainLifecycleLockWait(options, task) {
   const retryMs = Math.max(25, Number(options?.retryMs) || 250);
   const sleep = options?.sleep || ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
   const started = Date.now();
+  let entered = false;
   for (;;) {
     try {
-      return await withBrainLifecycleLock(options, task);
+      return await withBrainLifecycleLock(options, lease => {
+        entered = true;
+        return task(lease);
+      });
     } catch (error) {
-      if (error?.code !== "brain_lifecycle_busy" || Date.now() - started >= waitMs) throw error;
+      // Only acquisition may be retried. Never replay a started update.
+      if (entered || error?.code !== "brain_lifecycle_busy" || Date.now() - started >= waitMs) throw error;
       await sleep(Math.min(retryMs, Math.max(1, waitMs - (Date.now() - started))));
     }
   }
