@@ -4,6 +4,7 @@ import { quickBooksLabel } from './quickbooks-label.js';
 import { documentFigureProvenance } from './document-answer-provenance.js';
 import { recordObservation } from './query-intent.js';
 import { DOCUMENT_SET_ASIDE_EMPTY } from './think-candidate-policy.js';
+import { DRIVE_CHECKPOINT_PENDING } from './source-receipt.js';
 
 const text = value => String(value || '').replace(/\s+/g, ' ').trim();
 // Conservative presentation admission, not a currency conversion table.
@@ -931,6 +932,11 @@ export function documentConnectorCoverageLine(kind) {
     : "For now, I'm using the saved records I can check while coverage for this question is being confirmed.";
 }
 
+export function driveLoadingNote(gaps) {
+  return gaps.some(gap => gap.type === 'coverage_stale' && gap.reason_code === DRIVE_CHECKPOINT_PENDING)
+    ? 'Drive is still loading. Some files may be missing from this answer.' : null;
+}
+
 // Mail and calendar share a provider but refresh independently.
 export function mixedOutlookCoverageNote(gaps, used) {
   return gaps.some(gap => gap.source === 'outlook' && gap.type === 'sync_broken' && isConnectorGap(gap)) &&
@@ -952,6 +958,7 @@ function connectorCoverageNote(gaps, used, question, requestedSource, coverage) 
   const relevant = gaps.filter(gap => {
     if (!isConnectorGap(gap)) return false;
     const cited = used.some(doc => doc.source === gap.source);
+    if (cited && gap.reason_code === DRIVE_CHECKPOINT_PENDING) return !requestedSource || gap.source === requestedSource;
     if (requestedSource && gap.source) return gap.source === requestedSource && (currentOrComplete || !cited);
     const kind = sources.find(source => source.name === gap.source)?.kind;
     if (Object.hasOwn(named, kind) && named[kind].test(question) && (currentOrComplete || !cited)) return true;
@@ -963,7 +970,7 @@ function connectorCoverageNote(gaps, used, question, requestedSource, coverage) 
   if (!relevant.length) return null;
   const names = new Set(relevant.map(gap => gap.source));
   const kind = names.size === 1 && sources.find(source => names.has(source.name))?.kind;
-  return documentConnectorCoverageLine(kind);
+  return driveLoadingNote(relevant) || documentConnectorCoverageLine(kind);
 }
 
 function documentFallbackReason({ rung, written, connectorNote, gaps, degraded, searchComplete, screenedCount, failures, cleaned }) {

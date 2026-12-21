@@ -38,7 +38,7 @@ import { fetchBrainWithAdminKey } from "./components/brain-http.mjs";
 import { answerSetupOf, resolvedAnswerModels } from "./operations/answer-setup.mjs";
 import { safeAnswerErrorText } from "./worker/src/lib/answer-render.js";
 import { ownerConfidenceLine } from "./worker/src/lib/confidence.js";
-import { verifiedStoreLead, DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentGapSummary, documentRecordTitle, documentResultTitle, isConnectorGap, markerSafe, mixedOutlookCoverageNote } from "./worker/src/lib/document-answer.js";
+import { verifiedStoreLead, DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentGapSummary, documentRecordTitle, documentResultTitle, driveLoadingNote, isConnectorGap, markerSafe, mixedOutlookCoverageNote } from "./worker/src/lib/document-answer.js";
 import { DOCUMENT_SET_ASIDE_EMPTY } from "./worker/src/lib/think-candidate-policy.js";
 import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
 import { projectionQueryCatchupEligible } from "./worker/src/lib/store-d1.js";
@@ -161,6 +161,8 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
       connectorGaps.some(gap => gap.source === source?.name)).map(source => documentConnectorCoverageLine(source.kind))];
     const outlookNote = mixedOutlookCoverageNote(connectorGaps, docs);
     if (outlookNote) possibleLines.push(outlookNote);
+    const driveNote = driveLoadingNote(connectorGaps);
+    if (driveNote) possibleLines.push(driveNote);
     const note = `\n\n${payload.source_coverage_note}`;
     if (!connectorGaps.length || !possibleLines.includes(payload.source_coverage_note) || !prose.endsWith(note)) {
       return "the Worker returned an incompatible source coverage note";

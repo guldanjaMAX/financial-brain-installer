@@ -513,8 +513,19 @@ export async function runDriveIncremental({
     if (canWalk) syncDriveFirstLoad(state,policy,save);
     const firstLoad = async (maxFiles, end) => {
       if (!canWalk || !firstLoadPending(state)) return;
+      const inventory = async (...args) => {
+        try { return await firstLoadInventory(...args); }
+        catch (error) {
+          // The inventory timer is capped by this walk's deadline. HTTP wraps
+          // TimeoutError. Only a productive walk without new failures can yield.
+          if (error.code === 'NETWORK_UNREACHABLE' && error.transport === 'timeout' && error.retryable === true &&
+              now() >= end && !result.failed && !result.refused && driveFirstLoadProgress(state).checked > firstChecked)
+            error.reason = 'requestDeadline';
+          throw error;
+        }
+      };
       try {
-        await runDriveFirstLoad({drive,getToken,state,sourceName,policy,process,readStoredFamilies:firstLoadInventory,save,now,
+        await runDriveFirstLoad({drive,getToken,state,sourceName,policy,process,readStoredFamilies:inventory,save,now,
           deadlineAt:end,maxFiles,maxPages:budget.maxPages});
       } catch (error) {
         if (error.reason === 'requestDeadline' || now() >= end && ['AbortError','TimeoutError'].includes(error.name)) return;
@@ -819,9 +830,6 @@ export async function runDriveIncremental({
     // queue. The daily loop checks its saved position. A held-family repair
     // still needs measured progress, not just a freshly fetched page.
     const folderPending = firstLoadPending(state);
-    // A spent recent pass can inherit an old error without attempting a read.
-    // Keep it for the ordinary window. An attempted recheck still vetoes on error.
-    const recheckDeferred = retriesDeferred && advancing && checkedDecisions.size === 0 && now() >= windowDeadline;
     // A carried write retry can block recovery while an independent folder
     // walk is committing entries. Keep its error receipt, but let the daily
     // use its remaining lease. A new failure or a page fetch alone earns no turn.
@@ -829,8 +837,12 @@ export async function runDriveIncremental({
       (result.retryable_failures > 0 || !folderPending);
     const walkAdvanced = folderPending && result.first_load.checked > firstChecked &&
       !result.failed && !result.refused && !result.cause;
-    const continuationBlocked = (recoveryBlocked && !walkAdvanced) ||
-      (checking.size > 0 && Boolean(state.drive_removal_recheck_error) && !recheckDeferred);
+    // Either pass can spend the window before reaching an old decision error.
+    // Keep the error for the next attempt. A failed read still vetoes this one.
+    const recheckDeferred = ((retriesDeferred && advancing) || walkAdvanced) &&
+      checkedDecisions.size === 0 && now() >= windowDeadline;
+    const decisionBlocked = checking.size > 0 && Boolean(state.drive_removal_recheck_error) && !recheckDeferred;
+    const continuationBlocked = (recoveryBlocked && !walkAdvanced) || decisionBlocked;
     // Generic unread holds left by an older replay are rechecked ten per window.
     // Keep the saved checkpoint open until each one has had its metadata recheck.
     const holdRecheckPending = Object.entries(state.drive_failures).some(([uid, failure]) =>
@@ -838,6 +850,15 @@ export async function runDriveIncremental({
     result.more_history = (feedStarted || result.seeded && (checking.size > 0 || result.first_load)) &&
       !windowFailed && !continuationBlocked && !result.first_load_error &&
       (retriesDeferred || restoring || !result.feed_caught_up || !progressChecked || driveRepairPending(state) || folderPending || checking.size > 0 || holdRecheckPending);
+    // The loader wraps an incomplete window. Preserve the gate that stopped it,
+    // without copying any file identity or provider message into the daily log.
+    if (folderPending && !windowFailed && !result.cause && !result.review_required &&
+        (result.first_load_error || decisionBlocked || recoveryBlocked)) {
+      const stage = result.failed ? 'file_failed' : result.refused ? 'file_refused'
+        : result.first_load_error ? 'first_load_error' : !decisionBlocked ? 'recovery_blocked'
+        : checkedDecisions.size ? 'decision_read_failed' : 'decision_read_pending';
+      result.cause = { issue_code: 'INGEST_FAILED', stage };
+    }
     if (recoveryBlocked && result.more_history) result.recovery_blocked = true;
     state.drive_incremental_last_run = { ...result, started_at: new Date(started).toISOString(), completed_at: timestamp() };
     save();

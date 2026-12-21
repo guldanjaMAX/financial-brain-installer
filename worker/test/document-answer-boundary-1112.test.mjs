@@ -41,6 +41,45 @@ test('connector diagnostics stay private and a material gap adds one owner sente
   assert.ok(current.confidence.percent < clean.confidence.percent);
 });
 
+test('a pending Drive checkpoint qualifies both saved documents and scoped misses until the check finishes', async t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const f = await createProductFixture({ env: { AI: { async run(model, input) {
+    if (String(model).includes('bge-')) return { data: [[0.1, 0.2, 0.3]] };
+    return { response: JSON.stringify(input.messages).includes('verify a proposed answer') ? approve : 'The vendor review is November 13 [1].' };
+  } } } });
+  t.after(() => f.close());
+  const admin = { 'X-Admin-Key': f.env.ADMIN_KEY };
+  const post = async (path, body, headers = admin) => {
+    const response = await f.post(path, body, headers);
+    if (!response.ok) assert.fail(await response.text());
+    return response.json();
+  };
+  const receipt = { source: 'drive', kind: 'drive', lane: 'incremental', status: 'ready', complete_sweep: false,
+    started_at: '2026-11-12T18:00:00Z', completed_at: '2026-11-12T18:01:00Z',
+    files_seen: 1, docs_added: 1, docs_updated: 0, docs_unchanged: 0, docs_failed: 0, docs_refused: 0 };
+  await post('/api/admin/brain/source-expectation', { source: 'drive', kind: 'drive', expected_refresh_seconds: 86400 });
+  await post('/api/admin/brain/ingest/batch', { docs: [docs('The vendor review is November 13.', { source_type: 'drive' })] });
+  await post('/api/admin/brain/source-receipt', { ...receipt, run_id: 'saving', checkpoint_pending: true,
+    files_seen: 0, docs_added: 0, walk_complete: false, provider_check_complete: false });
+  const ask = q => post('/api/rag/think', { q });
+  const q = 'When is the vendor review?';
+  const saved = await ask(q);
+  assert.match(saved.answer, /November 13/);
+  assert.match(saved.source_statuses[0].sentence, /still loading/i);
+  const miss = await ask('Find squareneedle in my Drive');
+  assert.equal(miss.results.length, 0);
+  for (const answer of [saved, miss]) {
+    assert.match(answer.answer, /Drive is still loading/);
+    assert.equal(answerResponseContractDiagnostic(answer), null);
+  }
+  const owner = await post('/api/rag/think', { q }, await f.ownerHeaders());
+  assert.match(owner.answer, /November 13[\s\S]*Drive is still loading/);
+  assert.equal(owner.confidence, undefined);
+  assert.doesNotMatch((await ask('Find the squareneedle email in Gmail')).answer, /Drive is still loading/);
+  await post('/api/admin/brain/source-receipt', { ...receipt, run_id: 'done', walk_complete: true, provider_check_complete: true });
+  assert.doesNotMatch((await ask(q)).answer, /Drive is still loading/);
+});
+
 test('a failed Gmail refresh qualifies a current Gmail answer and leaves other questions quiet', async t => {
   t.mock.method(Date, 'now', () => NOW);
   const f = await createProductFixture({env:{BRAIN_TIMEZONE:'UTC', AI:{async run(model, input) {

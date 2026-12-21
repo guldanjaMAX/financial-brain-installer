@@ -66,6 +66,11 @@ function reviewFields(record, options) {
   return { status: "waiting_for_owner", reason_code: "removal_review", removal_reviews: reviews };
 }
 
+export function driveStopFields(stage) {
+  return ["first_load_error", "file_failed", "file_refused", "decision_read_failed", "decision_read_pending", "recovery_blocked"]
+    .includes(stage) ? { drive_stop_reason: stage } : {};
+}
+
 function failureFields(record, options) {
   const fields = reviewFields(record, options);
   // Only a command rebuilt from validated review facts can exceed the diagnostic cap.
@@ -77,7 +82,7 @@ function failureFields(record, options) {
   // Bind progress to one local sync attempt. Legacy observations lack this proof.
   const runId = ["GMAIL_CONTINUATION", "SOURCE_PROGRESS_STALLED"].includes(record.issue_code) && typeof record.gmail_run_id === "string" &&
     /^sync_[a-f0-9]{32}$/u.test(record.gmail_run_id) ? record.gmail_run_id : null;
-  return { ...fields, detail: record.detail, ...(runId ? { gmail_run_id: runId } : {}) };
+  return { ...fields, detail: record.detail, ...driveStopFields(record.drive_stop_reason), ...(runId ? { gmail_run_id: runId } : {}) };
 }
 
 export function dailyLogPaths(identity, { home = homedir() } = {}) {

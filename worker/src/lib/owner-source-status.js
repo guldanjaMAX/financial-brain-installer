@@ -127,6 +127,13 @@ function catchingUp(label, source, count) {
   return `${label} is catching up with ${number(count)} ${unit}${count === 1 ? "" : "s"} left${batch} for the next scheduled update.`;
 }
 
+export function driveFirstLoadContinuing(source) {
+  return source.status === "deferred" && source.reason_code === "drive_continuation_budget" &&
+    source.more_history === true && !source.issue_code && !source.cause &&
+    validSourceProgress(source.progress) && source.progress.phase === "history" &&
+    source.progress.queued_work > 0 && source.progress.reason_code === "progress";
+}
+
 export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This source", now = Date.now(),
   scheduled = Number(source.expected_every_days) > 0 } = {}) {
   scheduled = scheduled === true;
@@ -163,9 +170,12 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
     return needs("Ask your installer to check the saved Gmail checkpoint.");
   }
   const drivePending = source.kind === "drive" && !source.issue_code && (
+    driveFirstLoadContinuing(source) ||
     (source.status === "deferred" && source.reason_code === "brain_request_timeout") ||
+    // A checkpoint can cover already stored files without a new accepted write.
     (source.source_status === "ready" && source.state === "stale" && source.reason_code === DRIVE_CHECKPOINT_PENDING &&
-      scheduled && now - (time(source.last_good_run_at, now) ?? -Infinity) <= MAX_IDLE_MS));
+      scheduled && !source.last_attempt_code && !source.failed_documents &&
+      now - (time(source.finished_at ?? source.last_attempt_at ?? source.last_good_run_at, now) ?? -Infinity) <= MAX_IDLE_MS));
   if (drivePending || (source.status === "deferred" && source.reason_code === "source_continuation_budget" && source.budget_continuation)) {
     const { files_loaded: loaded, files_total: total } = source.budget_continuation ?? {};
     const count = Number.isSafeInteger(loaded) && loaded > 0

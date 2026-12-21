@@ -4340,7 +4340,7 @@ function operationalFreshness(s, now) {
     return { state: "stale", reason: "Dropbox is still loading and saved its progress", indexingMs };
   }
   if (sourceCheckpointPending(s.stale_reason)) {
-    return { state: "stale", reason: "Drive saved its checkpoint and will resume at the next scheduled refresh", indexingMs };
+    return { state: "stale", reason: "Drive is still loading and has saved its checkpoint", indexingMs };
   }
   if (s.kind === "imessage" && s.stale_reason === "IMESSAGE_OPEN_CONVERSATIONS") {
     return { state: "stale", reason: "Messages capture saved open conversations locally; their text is waiting for delivery after six quiet hours or the day boundary", indexingMs };
@@ -4604,6 +4604,8 @@ function assessCoverageRows(rows, {
       gaps.push({
         type: "coverage_stale",
         source: s.name,
+        ...(s.kind === "drive" && ["ready", "indexing"].includes(s.status) && s.stale_reason === DRIVE_CHECKPOINT_PENDING
+          ? { reason_code: DRIVE_CHECKPOINT_PENDING } : {}),
         days_since_ingest: days,
         detail: `${operational.reason}. Material after the checkpoint may be missing.`,
         ...(s.stale_reason === DRIVE_FOLDER_REVIEW_PENDING ? {
