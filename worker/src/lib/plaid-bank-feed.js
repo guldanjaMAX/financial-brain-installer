@@ -1,4 +1,4 @@
-import { markBankGapChecking, recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
+import { bankGapRetry, markBankGapChecking, recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
 import { BANK_SYNC_SECONDS, bankAttemptStatement, bankErrorStatement, bankHealthMap, bankOwnerRecoveryRequired, reconcileBankFeedHealth } from './bank-feed-health.js';
 import { providerJson, ProviderSyncError } from "./provider-sync.js";
 import {
@@ -435,6 +435,19 @@ export async function createPlaidLinkToken(env, {
     throw error;
   }
   const normalizedMode = mode === "reauthorise" ? "reauthorise" : "connect";
+  // Check before replaying a saved Link receipt too. A balance discrepancy
+  // cannot be repaired by signing in, even through an old repair URL.
+  if (normalizedMode === "reauthorise") {
+    const gap = await env.DB.prepare(`SELECT h.last_error_code FROM bank_feed_items i
+      LEFT JOIN bank_feed_health h ON h.tenant_id=i.tenant_id AND h.item_ref=i.item_ref
+      WHERE i.tenant_id=? AND i.item_ref=? AND i.removed_at IS NULL AND i.status='connected'
+        AND EXISTS (SELECT 1 FROM bank_balance_checks b WHERE b.tenant_id=i.tenant_id
+          AND b.item_ref=i.item_ref AND b.provider='plaid' AND b.unresolved_gap=1)`)
+      .bind(tenantId,itemRef).first();
+    if (gap && !bankOwnerRecoveryRequired(gap.last_error_code)) {
+      throw Object.assign(new Error("Your bank is connected."), {code:"plaid_update_not_needed"});
+    }
+  }
   const requestFingerprint = await sha256Hex(JSON.stringify({
     tenantId, normalizedMode, itemRef: itemRef || null, origin: new URL(url).origin,
   }));
@@ -1645,6 +1658,7 @@ async function syncPlaidFeedSlice(env, {
   now = null,
   daily = false,
   actor = null,
+  gapItemRef = null,
 } = {}) {
   const { tenantId } = tenantReference(env);
   const stamp = nowIso(now);
@@ -1665,6 +1679,10 @@ async function syncPlaidFeedSlice(env, {
        LEFT JOIN plaid_reconciliation r ON r.tenant_id=i.tenant_id AND r.item_ref=i.item_ref
        LEFT JOIN bank_feed_health h ON h.tenant_id=i.tenant_id AND h.item_ref=i.item_ref
       WHERE i.tenant_id=?1 AND i.removed_at IS NULL AND i.status IN ('connected','error')
+        AND (?7 IS NULL OR (i.item_ref=?7 AND i.status='connected' AND h.last_error_code IS NULL
+          AND r.state='pending' AND r.reason='scheduled' AND r.due_at<=?2
+          AND EXISTS (SELECT 1 FROM bank_balance_checks b WHERE b.tenant_id=i.tenant_id
+            AND b.item_ref=i.item_ref AND b.provider='plaid' AND b.unresolved_gap=1)))
         AND (?5 IS NULL OR i.refresh_owner=?5 OR (?5='laptop' AND i.refresh_owner='cloud'
           AND (h.last_cloud_attempt_at IS NULL OR h.last_cloud_attempt_at<=?6)))
         AND (r.provider_retry_not_before IS NULL OR r.provider_retry_not_before<=?2)
@@ -1678,7 +1696,7 @@ async function syncPlaidFeedSlice(env, {
           WHERE o.tenant_id=i.tenant_id AND o.item_ref=i.item_ref)
       ORDER BY COALESCE(h.last_attempt_at,i.last_synced_at,''),i.item_ref LIMIT ?3`,
   ).bind(tenantId, stamp, Math.min(Math.max(Number(maxItems) || 3, 1), 10),
-    attemptCutoff, actor, dailyCutoff).all())?.results || [];
+    attemptCutoff, actor, dailyCutoff, gapItemRef).all())?.results || [];
   const items = [];
   for (const row of rows) {
     const result = await syncPlaidItem(env, row.item_ref, { fetchImpl, now: stamp, hardDeadlineAt: clock.hard_deadline_at,
@@ -2148,10 +2166,33 @@ export async function plaidFeedStatus(env, {now=null}={}) {
   };
 }
 
+// Advance only the normal scheduled wake. Never replace webhook debt,
+// assignment waits, provider retry floors or another sync's in-flight work.
+export async function schedulePlaidGapSync(env, itemRef, now) {
+  const retry = await bankGapRetry(env,itemRef,now);
+  if (!retry) return false;
+  const { tenantId } = tenantReference(env);
+  // A pre-upgrade gap can predate a newer sync that never compared balances.
+  // Give that attempt its cooldown too, without stranding the old gap.
+  const dueAt = retry.lastAttempt >= retry.dueAt
+    ? new Date(Date.parse(retry.lastAttempt) + 5 * 60_000).toISOString()
+    : retry.dueAt;
+  const row = await env.DB.prepare(`UPDATE plaid_reconciliation SET due_at=MIN(due_at,?3)
+    WHERE tenant_id=?1 AND item_ref=?2 AND state='pending' AND reason='scheduled'
+      AND EXISTS (SELECT 1 FROM bank_feed_items i JOIN bank_feed_health h
+        ON i.tenant_id=h.tenant_id AND i.item_ref=h.item_ref
+        WHERE i.tenant_id=?1 AND i.item_ref=?2 AND i.status='connected' AND i.removed_at IS NULL
+          AND h.last_error_code IS NULL AND h.last_successful_sync_at IS NOT NULL
+          AND h.last_attempt_at IS ?4)
+      AND NOT EXISTS (SELECT 1 FROM plaid_item_replacements x WHERE x.tenant_id=?1
+        AND (x.old_item_ref=?2 OR x.new_item_ref=?2) AND x.state<>'cancelled')
+    RETURNING due_at,provider_retry_not_before`).bind(tenantId,itemRef,dueAt,retry.lastAttempt).first();
+  return Boolean(row && dueAt<=now && !(row.provider_retry_not_before>now));
+}
+
 export async function runPlaidFeedSlice(env, options = {}) {
   const sync = await syncPlaidFeedSlice(env, options);
-  // The laptop wakes the sync route without draining the revocation queue.
-  if (options.daily && options.actor === 'laptop') await checkPlaidBalances(env, sync, options, { gapsOnly:true });
+  await checkPlaidBalances(env, sync, options, { gapsOnly:true });
   return sync;
 }
 
@@ -2171,7 +2212,7 @@ async function checkPlaidBalances(env, sync, options, { gapsOnly = false } = {})
     else await checkItem(result);
   }
 
-  // One independent live balance read per due Item/day, after terminal sync.
+  // One daily read plus bounded catch-up for an unresolved gap.
   // /accounts/get remains the routine structural endpoint. This separate read
   // never writes a provider balance back into the money ledger.
   async function checkItem(result) {
@@ -2185,13 +2226,19 @@ async function checkPlaidBalances(env, sync, options, { gapsOnly = false } = {})
         FROM bank_feed_items i WHERE i.tenant_id=? AND i.item_ref=? AND i.removed_at IS NULL`)
         .bind(tenantId,result.item_ref).first();
       if (!due || (gapsOnly && !due.has_gap)) return;
-      // Preserve the open gap and its one live read for a terminal retry.
+      // Preserve the open gap and its live read for a terminal retry.
       if (due.has_gap && !complete) {
-        await markBankGapChecking(env,result.item_ref,stamp);
+        if (!gapsOnly || options.daily) await markBankGapChecking(env,result.item_ref,stamp);
         return;
       }
-      reserved = await reserveBankBalanceCheck(env,result.item_ref,stamp);
-      if (!reserved) return;
+      const retry = due.has_gap ? await bankGapRetry(env,result.item_ref,stamp) : null;
+      reserved = await reserveBankBalanceCheck(env,result.item_ref,stamp,retry);
+      if (!reserved) {
+        // An early webhook sync rebooks the normal interval. Restore the
+        // shorter wake without spending the comparison before its backoff.
+        if (retry?.dueAt > stamp) await schedulePlaidGapSync(env,result.item_ref,stamp).catch(() => {});
+        return;
+      }
       let balances = [], observedAt = stamp;
       if (complete) {
         const accessToken = await decryptAccessReference(env, { ciphertext:due.access_ciphertext,iv:due.access_iv,keyVersion:due.key_version });
@@ -2204,6 +2251,9 @@ async function checkPlaidBalances(env, sync, options, { gapsOnly = false } = {})
             ['credit','loan'].includes(a.type)), asOf:observedAt }));
       }
       await recordBankBalanceCheck(env, { itemRef:result.item_ref,provider:PROVIDER,now:observedAt,complete,balances });
+      // Scheduling is independent of the saved comparison. A queue failure
+      // must not turn a verified result into missing evidence.
+      if (complete) await schedulePlaidGapSync(env,result.item_ref,observedAt).catch(() => {});
     } catch {
       if (gapsOnly && !reserved) return;
       try { await recordBankBalanceCheck(env, {itemRef:result.item_ref,provider:PROVIDER,now:stamp,complete:false}); } catch {}

@@ -159,13 +159,38 @@ export async function reviewBankOpening(env,args) {
   return {saved:true,kind:args.kind,from,through,note:'I saved your opening review. The next complete bank update will check the difference again.'};
 }
 
-export async function reserveBankBalanceCheck(env,itemRef,now) {
+// Keep the UTC day prefix so an older Worker still sees today's budget as
+// spent. Only an open Plaid gap can append up to two same-day reservations.
+// Record the times before transport, even if storing a comparison later fails.
+export async function bankGapRetry(env,itemRef,now) {
+  const row = await env.DB.prepare(`SELECT MAX(b.checked_at) AS checked_at,
+      MAX(b.state='provider_unavailable') AS unavailable, a.attempt_day, h.last_attempt_at
+    FROM bank_balance_checks b LEFT JOIN bank_balance_check_attempts a
+      ON a.tenant_id=b.tenant_id AND a.item_ref=b.item_ref
+    LEFT JOIN bank_feed_health h ON h.tenant_id=b.tenant_id AND h.item_ref=b.item_ref
+    WHERE b.tenant_id=? AND b.item_ref=? AND b.provider='plaid' AND b.unresolved_gap=1`)
+    .bind(tenant(env),itemRef).first();
+  if (!instant(row?.checked_at)) return null;
+  const today = now.slice(0,10);
+  const [day,...times] = (row.attempt_day || '').split('|');
+  if (day > today || (day === today && (times.length >= 2 || row.unavailable || row.checked_at.slice(0,10) !== today))) return null;
+  const last = times.at(-1);
+  if (last && (!instant(last) || (day === today && last > row.checked_at))) return null;
+  const delay = day === today && last ? 15 : 5;
+  return { prior:day === today ? row.attempt_day : null, lastAttempt:row.last_attempt_at,
+    dueAt:new Date(Date.parse(row.checked_at) + delay * 60_000).toISOString() };
+}
+
+export async function reserveBankBalanceCheck(env,itemRef,now,retry=null) {
   if (!instant(now)) return false;
+  const day = now.slice(0,10);
+  const prior = retry?.dueAt <= now ? retry.prior : null;
+  const slot = prior ? prior + '|' + now : day;
   const result = await env.DB.prepare(`INSERT INTO bank_balance_check_attempts(tenant_id,item_ref,attempt_day)
     VALUES (?,?,?) ON CONFLICT(tenant_id,item_ref) DO UPDATE SET attempt_day=excluded.attempt_day
-    WHERE bank_balance_check_attempts.attempt_day<excluded.attempt_day RETURNING attempt_day`)
-    .bind(tenant(env),itemRef,now.slice(0,10)).first();
-  return result?.attempt_day === now.slice(0,10);
+    WHERE bank_balance_check_attempts.attempt_day<? OR bank_balance_check_attempts.attempt_day=?
+    RETURNING attempt_day`).bind(tenant(env),itemRef,slot,day,prior).first();
+  return result?.attempt_day === slot;
 }
 
 // Coverage retains each dated amount and missing check once; repeated per-account

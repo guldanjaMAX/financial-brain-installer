@@ -73,6 +73,12 @@ await page.route("**/*", async route => {
       owner_status: { tier: "needs_you", label: "Needs you", sentence: "Sign in to Google again." } }, ...sources.slice(1)] : sources, unavailable: [],
   });
   if (u.pathname === "/api/bank-feed/status") return reply({ configured: true, provider: "plaid", time_zone: "UTC", connections: [bank], needs_attention: [] });
+  if (u.pathname === "/api/bank-feed/catch-up") {
+    assert.equal(route.request().method(), "POST");
+    assert.deepEqual(route.request().postDataJSON(), { item_ref: bank.item_ref });
+    delete bank.health.tie_out_reason;
+    return reply({ queued: true });
+  }
   if (u.pathname === "/api/bank-feed/accounts") return reply({ accounts: accounts.map((row, index) =>
     needsRepair && !assigned && index === 1 ? { ...row, assignment: { state: "assignment_required" } } : row), summary: { assignment_required: needsRepair && !assigned ? 1 : 0 } });
   if (u.pathname === "/api/bank-feed/accounts/assign") {
@@ -181,6 +187,16 @@ try {
     await dialog.getByRole("button", { name: /Open in Ask/ }).click();
     await page.getByRole("button", { name: "Whole Brain", exact: true }).click();
     assert.equal(await page.getByLabel("Ask your brain anything").inputValue(), words); assert.equal(thinks, 0);
+  });
+  for (const view of ["banks", "connections"]) await test(view + " clears a balance gap on readback without repair", async () => {
+    bank.health.tie_out_reason = "tie_out_gap";
+    const start = requests.length;
+    await page.goto(origin + "/app?view=" + view);
+    await page.getByText(/catching up on transactions and balances/).first().waitFor();
+    assert.equal(await page.locator('a[href*="mode=reauthorise"]').count(), 0);
+    await page.getByText(/Up to date|The last check finished/).first().waitFor();
+    assert.equal(await page.getByText(/catching up on transactions and balances/).count(), 0);
+    assert.deepEqual(requests.slice(start).filter(path => /catch-up|link-token/.test(path)), ["/api/bank-feed/catch-up"]);
   });
   await test("local sources render and cloud-only setup stays hidden", async () => {
     needsRepair = true; await page.setViewportSize({ width: 390, height: 844 });

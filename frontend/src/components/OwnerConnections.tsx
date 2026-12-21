@@ -3,6 +3,7 @@ import { bankCatchingUp, bankRowOutcome } from "../lib/bank-outcome";
 import { COVERAGE_DIMENSIONS } from "../lib/source-coverage";
 import { claudeGrant, GOOGLE_MANAGE, repairLink, sourceGroup, sourceTitle, unassignedCount, type AccountList } from "../lib/owner-screens";
 import { bankAction, bankPresentation, CompleteSync } from "./BankConnectionRow";
+import { useBankGapCatchUp } from "./Banks";
 import { dayPhrase, SourceCoverageDetailView } from "./Home";
 import { isLocalRehearsalPage } from "./Settings";
 import { ago } from "./ui";
@@ -56,6 +57,7 @@ export function OwnerConnections({ banks, system, accounts, connections, summary
   const sources = Array.isArray(system?.sources) ? system.sources : undefined;
   const groups = ["Email", "Documents", "Calendar", "Microsoft 365", "Other sources"];
   const canChangeBanks = (banks?.setup_available ?? banks?.configured) && !banks?.writes_paused && !isLocalRehearsalPage();
+  useBankGapCatchUp(canChangeBanks && !pending ? banks : null, check);
   return <section className="slice-page">
     <h1>Your connections.</h1>
     <div className="slice-overview"><p role="status">{pending ? "Checking your connections…" : summary}</p><button onClick={check} disabled={pending}>Check status ↻</button></div>

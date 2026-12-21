@@ -3767,9 +3767,15 @@ Field readiness still requires two scheduled source observations.
 `bank-balance-tie-out.js` keeps a credential-free diagnostic separate from the
 ledger. Migration 0093 adds the independent bank balance checks.
 A terminal current SimpleFIN pull reuses its signed balance and balance timestamp;
-it makes no additional request. After terminal Plaid sync, maintenance makes at
-most one `/accounts/balance/get` read per attempted Item per UTC day. Available
-balances never replace current balances. Provider failures remain missing proof.
+it makes no additional request. After terminal Plaid sync, maintenance reserves
+one routine `/accounts/balance/get` read per Item per UTC day. An unresolved
+gap can bring the scheduled transaction sync forward by setting its due time
+to five minutes after the comparison, then fifteen minutes after the first
+recheck. Only a complete sync permits another comparison. The owner page can
+wake that same Item under its sync lease without changing its refresh owner.
+The day reservation can append two pipe-separated UTC retry timestamps.
+Older Workers still see the day as spent. Available balances never replace
+current balances. Provider failures remain missing proof.
 
 The first usable observation freezes an opening bank position and the signed
 posted ledger total at that cut. Later checks compare that fixed opening plus
@@ -3785,8 +3791,9 @@ SimpleFIN pending is explicitly unknown. A stale intraday timestamp with date-on
 postings, unavailable balance, missing account, ambiguous identity, changed ledger,
 or oversized account history cannot claim a match. Stored matches expire daily.
 
-The owner page and money coverage carry dated matches, dollar gaps and missing
-proof. Internal scores can only fall; the check never refuses a readable answer,
+Owner pages show catch-up progress for a healthy link. Money coverage retains
+dated matches, dollar gaps and missing proof. Internal scores can only fall.
+The check never refuses a readable answer,
 rewrites the ledger, or creates an update admission gate. Public health and the
 private help note carry only `tie_out_gap` for an unresolved gap, including during
 a later provider outage. Recovery retains the opening checkpoint with the ledger.

@@ -357,6 +357,7 @@ export function bankFeedOwnerErrorMessage(data, status) {
     plaid_reconnect_support_required: "This disconnected bank has saved history or prior sync progress. Contact support before reconnecting it so that history is not counted twice. No replacement connection was added, and your saved history is unchanged.",
     plaid_connection_in_progress: "Another bank connection is still finishing. Check its result before starting another connection. Your saved accounts are unchanged.",
     plaid_link_handoff_rejected: "That connection link is no longer usable. Your existing accounts are unchanged. Select Connect a bank to start again.",
+    plaid_update_not_needed: "Your bank is connected. There is no need to sign in again.",
     LINK_SESSION_STALE: "This saved bank connection session is no longer usable. Select Connect a bank to start the connection again.",
     BANK_WRITES_PAUSED: "Your Brain is finishing a verified update. Your bank connections and saved choices are safe. Please return to this step after the update finishes.",
     BANK_PROVIDER_TRANSITION_FENCED: "Your Brain is finishing a reviewed bank-provider change. No bank connection or saved financial history was changed. Please return after deployment finishes.",
@@ -2308,12 +2309,14 @@ function bankRowOutcome(bank, now) {
   return { kind: "problem", line: "Your saved records are available. Choose “Check again” for an update." };
 }
 let stepConnections = [];
+let connectionNotices = [];
 let stepAccounts = null;
 let stepOwnersDone = false;
 let addingBank = false;
 let addingBankCount = 0;
 let connectionLoadBusy = false;
 let progressTimer = null;
+const gapWakes = new Map();
 const progressStartedAt = Date.now();
 const repairParams = new URLSearchParams(location.search);
 let repairRequested = repairParams.get("mode") === "reauthorise";
@@ -2354,7 +2357,7 @@ function renderBankSteps() {
   el("sync-status").className = problem && !current ? "err" : "note";
   // Show the message once. Keep each bank's own action reachable below.
   const shown = ownersDone ? notice : connected && !hasAccounts ? problem : null;
-  el("connections").querySelectorAll("p.connection-status").forEach((node, index) => {
+  connectionNotices.forEach((node, index) => {
     const outcome = outcomes[index];
     node.hidden = outcome === shown;
     node.textContent = node.hidden ? "" : outcome.line;
@@ -2373,12 +2376,26 @@ async function loadConnections() {
     const data = await get("/api/bank-feed/status");
     if (!Array.isArray(data.connections)) throw new Error("The saved connection list is unavailable. Please check again before adding a bank.");
     stepConnections = data.connections;
+    connectionNotices = [];
+    for (const bank of stepConnections) {
+      if (bankRowOutcome(bank, Date.now()).kind !== "catching_up") continue;
+      if (repairRequested && bank.item_ref === repairParams.get("item_ref")) repairRequested = false;
+      // Status polls are not sync requests. Wake once on arrival and only
+      // again for a newly due scheduled comparison while the page is open.
+      if (data.writes_paused || data.setup_available === false || (data.provider && data.provider !== "plaid")) continue;
+      const due = bank.health?.next_due_at || bank.reconciliation?.due_at;
+      const previous = gapWakes.get(bank.item_ref);
+      if (previous && (previous.count >= 3 || previous.due === due || !(Date.parse(due) <= Date.now()))) continue;
+      if (!previous && Date.parse(due) > Date.now() && Date.parse(due) <= progressStartedAt + 30 * 60 * 1000) continue;
+      gapWakes.set(bank.item_ref, { due, count: (previous?.count || 0) + 1 });
+      post("/api/bank-feed/catch-up", { item_ref: bank.item_ref }).catch(() => {});
+    }
     if (addingBank && stepConnections.length > addingBankCount) addingBank = false;
     if (repairRequested) {
       const target = stepConnections.find((bank) => bank.item_ref === repairParams.get("item_ref"));
       const successAt = target?.health?.last_successful_sync_at || null;
       if (repairSyncAt === undefined) repairSyncAt = successAt;
-      // Keep Link reachable on a repair URL, including a healthy-bank repair.
+      // Keep Link reachable for a real repair.
       // A fresh sync can finish a restored repair; a sign-in receipt alone
       // never proves transactions loaded or makes STEP 3 Done.
       else if (successAt !== repairSyncAt && target && bankRowOutcome(target, Date.now()).kind === "current") repairFinished = true;
@@ -2404,7 +2421,9 @@ async function loadConnections() {
         row.append(ownership);
       }
       const outcome = bankRowOutcome(connection, Date.now());
-      row.append(make("p", null, "connection-status " + (outcome.kind === "problem" ? "err" : "note")));
+      const notice = make("p", outcome.line, "connection-status " + (outcome.kind === "problem" ? "err" : "note"));
+      connectionNotices.push(notice);
+      row.append(notice);
       if (outcome.action) {
         const repair = make("a", outcome.action);
         repair.href = "/app/connect/bank?mode=" + outcome.mode + "&item_ref=" + encodeURIComponent(connection.item_ref) +
@@ -2457,6 +2476,13 @@ async function start(existing) {
   if (linkBusy) return;
   linkBusy = true;
   el("start").disabled = true;
+  // A click during the first status read must not start a second connection
+  // for a bank that is already catching up.
+  if (!existing && !addingBank) {
+    await initialConnections;
+    if (stepConnections.some(bank => (!repairParams.get("item_ref") || bank.item_ref === repairParams.get("item_ref")) &&
+        bankRowOutcome(bank, Date.now()).kind === "catching_up")) return finishLink();
+  }
   say("Preparing a secure connection…");
   const params = new URLSearchParams(window.location.search);
   const requestedMode = params.get("mode") === "reauthorise" ? "reauthorise" : "connect";
@@ -2475,7 +2501,7 @@ async function start(existing) {
     throw error;
   }
   const token = begun.link_token;
-  try { sessionStorage.setItem("bank_link_session", JSON.stringify(begun)); } catch (e) {}
+  try { sessionStorage.setItem("bank_link_session", JSON.stringify({ ...begun, item_ref: params.get("item_ref") })); } catch (e) {}
   const config = {
     token,
     onSuccess: async (publicToken, meta) => {
@@ -2522,10 +2548,17 @@ el("start").onclick = () => start().catch((e) => { say(e.message, true); finishL
 if (new URLSearchParams(window.location.search).get("mode") === "reauthorise") el("start").textContent = "Repair connection";
 el("refresh").onclick = () => { loadAccounts(); loadConnections(); };
 loadAccounts();
-loadConnections();
+const initialConnections = loadConnections();
 if (window.location.search.indexOf("oauth_state_id") >= 0) {
   let saved = null; try { saved = JSON.parse(sessionStorage.getItem("bank_link_session")); } catch (e) {}
-  if (saved) start(saved).catch((e) => { say(e.message, true); finishLink(); });
+  if (saved) initialConnections.then(() => {
+    if ((saved.mode === "reauthorise" && !stepConnections.length) || stepConnections.some(bank =>
+        (!saved.item_ref || bank.item_ref === saved.item_ref) && bankRowOutcome(bank, Date.now()).kind === "catching_up")) {
+      try { sessionStorage.removeItem("bank_link_session"); } catch (e) {}
+      return;
+    }
+    return start(saved);
+  }).catch((e) => { say(e.message, true); finishLink(); });
 }
 </script></body></html>`;
   return { html, csp };
@@ -2940,6 +2973,21 @@ export async function handleBankFeed(env, request, url, path, ctx) {
       return ownerJson(reassigned.body, reassigned.status);
     }
 
+    if (path === "/api/bank-feed/catch-up" && request.method === "POST") {
+      const access = await ownerAccess();
+      if (!access.authorised) return ownerRefusal(access);
+      if (bankFeedConfig(env).provider !== "plaid") return ownerJson({code:"unavailable"},400);
+      const itemRef = (await readJson(request))?.item_ref;
+      if (typeof itemRef !== "string" || !itemRef || itemRef.length>256) return ownerJson({code:"invalid"},400);
+      const now = ctx?.bankFeedNow || new Date().toISOString();
+      const { schedulePlaidGapSync, runPlaidFeedSlice } = await import("./plaid-bank-feed.js");
+      if (!await schedulePlaidGapSync(env,itemRef,now)) return ownerJson({queued:false});
+      const job = runPlaidFeedSlice(env,{gapItemRef:itemRef,now,fetchImpl:ctx?.bankFeedFetchImpl || fetch});
+      if (ctx?.waitUntil) ctx.waitUntil(job);
+      else await job;
+      return ownerJson({queued:true},202);
+    }
+
     if (path === "/api/bank-feed/refresh-owner" && request.method === "POST") {
       const access = await ownerAccess();
       if (!access.authorised) return ownerRefusal(access);
@@ -3044,6 +3092,7 @@ export async function handleBankFeed(env, request, url, path, ctx) {
         },
       });
     }
+    if (error?.code === "plaid_update_not_needed") return ownerJson({code:error.code},409);
     if (error?.provider === "simplefin" && typeof error?.code === "string") {
       const status = Number.isInteger(error.status) ? error.status : 502;
       return privateNoStore(jsonResponse({

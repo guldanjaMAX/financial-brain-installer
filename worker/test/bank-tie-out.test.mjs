@@ -383,6 +383,103 @@ async function plaidGap(t) {
   return { f, bank, fetchImpl, cloud, saved, opening };
 }
 
+const later = minutes => new Date(Date.parse(stamp('02')) + minutes * 60000).toISOString();
+const lateDebit = {transaction_id:'late-debit',account_id:'synthetic-account',amount:'10.00',iso_currency_code:'USD',
+  date:'2026-12-02',pending:false,name:'Synthetic debit'};
+
+test('gap catch-up schedules a same-day sync and clears only on a fresh match', async t => {
+  const { f, bank, cloud, saved, opening } = await plaidGap(t);
+  const status = async now => {
+    const res = await f.worker.fetch(new Request('https://brain.invalid/api/bank-feed/status',
+      {headers:await f.ownerHeaders()}),f.env,{bankFeedNow:now});
+    assert.equal(res.status,200);
+    return (await res.json()).connections[0];
+  };
+  const before = await status(later(1));
+  assert.equal(before.health.tie_out_reason,'tie_out_gap');
+  assert.equal(before.action,null);
+  assert.equal(await cloud(later(4)),undefined);
+  assert.deepEqual(bank.calls,[]);
+  assert.equal((await cloud(later(5)))?.ok,true,'the open gap brought the next sync forward');
+  assert.equal(saved().gap_minor,-1000,'a complete sync alone cannot clear an omitted debit');
+  assert.equal(await cloud(later(19)),undefined,'second retry backs off');
+  bank.added = [lateDebit];
+  assert.equal((await cloud(later(20)))?.ok,true);
+  assert.deepEqual(bank.calls,['/accounts/get','/transactions/sync','/accounts/balance/get',
+    '/accounts/get','/transactions/sync','/accounts/balance/get']);
+  assert.equal(saved().anchor_json,opening);
+  assert.equal(saved().state,'match');
+  assert.equal(f.first('SELECT SUM(amount_minor) AS amount FROM fin_transactions').amount,1000);
+  assert.equal((await status(later(21))).health.tie_out_reason,null);
+  assert.equal(await cloud(later(45)),undefined,'match ends catch-up');
+});
+
+test('gap catch-up stops on a persistent difference even across repeated scheduler wakes', async t => {
+  const { bank, cloud, saved, opening } = await plaidGap(t);
+  for (const minute of [5,6,10,15,20,21,35,50,90,150]) await cloud(later(minute));
+  assert.equal(bank.calls.filter(p=>p==='/transactions/sync').length,2);
+  assert.equal(bank.calls.filter(p=>p==='/accounts/balance/get').length,2);
+  assert.equal(saved().anchor_json,opening);
+  assert.equal(saved().unresolved_gap,1);
+  assert.equal(saved().gap_minor,-1000);
+});
+
+test('an early webhook cannot spend or postpone the due gap check', async t => {
+  const { f, bank, cloud, saved } = await plaidGap(t);
+  f.raw("UPDATE plaid_reconciliation SET reason='webhook',due_at=?",later(2));
+  assert.equal((await cloud(later(2))).ok,true);
+  assert.deepEqual(bank.calls,['/accounts/get','/transactions/sync']);
+  bank.added = [lateDebit];
+  assert.equal((await cloud(later(5)))?.ok,true);
+  assert.equal(saved().state,'match');
+});
+
+test('a genuine login error still allows repair but a healthy gap cannot replay its token', async t => {
+  const { f } = await plaidGap(t);
+  const headers = await f.ownerHeaders();
+  const paths = [];
+  const request = () => f.worker.fetch(new Request('https://brain.invalid/api/bank-feed/link-token',{
+    method:'POST',headers:{...headers,'Content-Type':'application/json'},
+    body:JSON.stringify({mode:'reauthorise',item_ref:'synthetic-item',request_id:'synthetic-repair-session'}),
+  }), f.env, {bankFeedFetchImpl:async url => {
+    paths.push(new URL(url).pathname);
+    return Response.json({link_token:'synthetic-link'});
+  }});
+  f.raw("UPDATE bank_feed_health SET last_error_code='ITEM_LOGIN_REQUIRED'");
+  assert.equal((await request()).status,200);
+  f.raw("UPDATE bank_feed_health SET last_error_code=NULL");
+  assert.equal((await request()).status,409);
+  assert.deepEqual(paths,['/link/token/create']);
+});
+
+test('gap catch-up on the owner page can wake a laptop item, respects cooldown and never opens Link', async t => {
+  const { f, bank, fetchImpl, saved } = await plaidGap(t);
+  f.raw("UPDATE bank_feed_items SET refresh_owner='laptop'");
+  const jobs = [], headers = await f.ownerHeaders();
+  const post = (path, minute, extra = {}, auth = headers) => f.worker.fetch(new Request('https://brain.invalid/api/bank-feed/'+path,{
+    method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({item_ref:'synthetic-item',...extra}),
+  }), f.env, {bankFeedNow:later(minute),bankFeedFetchImpl:fetchImpl,waitUntil(job){ jobs.push(job); }});
+  const link = await post('link-token',1,{mode:'reauthorise',request_id:'synthetic-repair-request'});
+  assert.equal(link.status,409);
+  assert.equal((await link.json()).code,'plaid_update_not_needed');
+  assert.equal((await post('catch-up',5,{},{})).status,401);
+  // Simulate a pre-upgrade sync that left an older comparison behind.
+  f.raw("UPDATE bank_feed_health SET last_attempt_at=?, last_successful_sync_at=?",later(6),later(6));
+  f.raw("UPDATE plaid_reconciliation SET provider_retry_not_before=?,due_at=?",later(12),later(360));
+  await post('catch-up',11);
+  await Promise.all(jobs);
+  assert.deepEqual(bank.calls,[]);
+  bank.added = [lateDebit];
+  const concurrent = await Promise.all([post('catch-up',12),post('catch-up',12)]);
+  assert.ok(concurrent.some(r=>r.status===202));
+  await Promise.all(jobs);
+  await post('catch-up',13);
+  await Promise.all(jobs);
+  assert.deepEqual(bank.calls,['/accounts/get','/transactions/sync','/accounts/balance/get']);
+  assert.equal(saved().state,'match');
+  assert.equal(f.first('SELECT refresh_owner FROM bank_feed_items').refresh_owner,'laptop');
+});
+
 test('laptop daily rechecks a Plaid gap and clears it only after the missing debit posts', async t => {
   const { f, bank, fetchImpl, saved, opening } = await plaidGap(t);
   f.raw("UPDATE bank_feed_items SET refresh_owner='laptop'");

@@ -58,11 +58,12 @@ const bank = (overrides = {}) => ({ item_ref: "fixture-bank", institution_label:
   health: { state: "never_synced", last_successful_sync_at: null }, ...overrides });
 const currentBank = () => bank({ health: { state: "healthy", last_successful_sync_at: "2026-11-01T11:30:00.000Z" } });
 async function run({ accounts = [], connections = [], entities = [], failAccounts = false, failStatus = false,
-  hash = "", search = "", now = NOW, onExchange = () => ({}) } = {}) {
+  hash = "", search = "", now = NOW, savedLink, onExchange = () => ({}) } = {}) {
   const { html } = page(); const { root, nodes } = parseBody(html);
   const state = { accounts, connections, failAccounts, failStatus }; const calls = []; const timers = [];
   const location = new URL("https://brain.invalid/app/connect/bank" + search + hash);
   const storage = new Map(); const links = [];
+  if (savedLink) storage.set("bank_link_session", JSON.stringify(savedLink));
   let requestNumber = 0;
   const context = vm.createContext({
     document: { getElementById: (id) => nodes.get(id), createElement: (tag) => new Node(tag), visibilityState: "visible" },
@@ -84,7 +85,8 @@ async function run({ accounts = [], connections = [], entities = [], failAccount
       } else if (path === "/api/bank-feed/status") {
         if (state.failStatus) return { ok: false, status: 503, json: async () => ({ code: "BANK_SYNC_FAILED" }) };
         data = { connections: state.connections };
-      } else if (path === "/api/fin/snapshot") data = { entities };
+      } else if (path === "/api/bank-feed/catch-up") data = { queued: true };
+      else if (path === "/api/fin/snapshot") data = { entities };
       else if (path === "/api/bank-feed/link-token") data = { link_token: "fixture-link", session_ref: "fixture-session-" + links.length };
       else if (path === "/api/bank-feed/exchange") data = onExchange(state, body);
       else if (path === "/api/bank-feed/accounts/assign") {
@@ -208,6 +210,30 @@ test("STEP 3 shows one calm line for a healthy bank with records behind since De
   await p.reload();
   assert.match(p.nodes.get("sync-heading").textContent, /Done ✓/);
   assert.doesNotMatch(p.root.textContent, /posted ledger|Pending holds|catching up/);
+});
+
+test("gap catch-up ignores stale repair and OAuth links and the progress read clears STEP 3", async () => {
+  for (const search of [repairSearch, "?oauth_state_id=fixture", "?oauth_state_id=legacy"]) {
+    const connection = bank({ health: gapHealth });
+    const p = await run({ accounts: [account(true)], connections: [connection], now: callTime, search,
+      savedLink: search.endsWith("legacy") ? { mode: "connect", link_token: "fixture-link" }
+        : { mode: "reauthorise", item_ref: connection.item_ref, link_token: "fixture-link" } });
+    assert.equal(visible(p.nodes.get("start")),false);
+    await p.nodes.get("start").onclick();
+    assert.deepEqual(p.links,[]);
+    assert.match(p.nodes.get("sync-status").textContent,/catching up/);
+    await p.reload();
+    assert.equal(p.calls.filter(c => c.path.endsWith("/link-token")).length,0);
+    const wakes = p.calls.filter(c => c.path.endsWith("/catch-up"));
+    assert.equal(wakes.length,1);
+    assert.equal(wakes[0].method,"POST");
+    assert.equal(wakes[0].body.item_ref,connection.item_ref);
+    p.state.connections = [bank({health:{...gapHealth,tie_out_reason:null}})];
+    await p.timers.find(timer => timer.delay === 5000).fn();
+    await flush();
+    assert.match(p.nodes.get("sync-heading").textContent,/Done ✓/);
+    assert.doesNotMatch(p.root.textContent,/catching up/);
+  }
 });
 
 test("STEP 3 names the actual repair action even when the response also has a balance gap", async () => {

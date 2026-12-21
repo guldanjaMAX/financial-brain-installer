@@ -106,6 +106,30 @@ export function BankConnectionsSection({ readState, banks, inventory = NO_INVENT
   );
 }
 
+// Give laptop-owned links a wake while the page is open. The Worker owns
+// eligibility and retry timing. Only a status read can clear the notice.
+export function useBankGapCatchUp(banks: BankStatus | null | undefined, check: () => void) {
+  const started = useRef(0);
+  const next = useRef(0);
+  useEffect(() => {
+    if (banks?.provider !== "plaid" || !(banks.setup_available ?? banks.configured) || banks.writes_paused) return;
+    const gaps = banks.connections?.filter(bank => bankCatchingUp(bank, bankRowOutcome(bank, Date.now())));
+    if (!gaps?.length) return;
+    // Wake on arrival and after the two backoffs, with two bounded readbacks
+    // for each. Keep the budget across rerenders and manual status reads.
+    started.current ||= Date.now();
+    const timers = [0, 310, 1230].flatMap(at => [at, at + 5, at + 30]).map((seconds, i) => {
+      if (i < next.current) return;
+      return window.setTimeout(() => {
+        next.current = i + 1;
+        if (i % 3) check();
+        else for (const bank of gaps) void api("/api/bank-feed/catch-up", { item_ref: bank.item_ref }).catch(() => {});
+      }, Math.max(0, started.current + seconds * 1000 - Date.now()));
+    });
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [banks, check]);
+}
+
 export function Banks({ summary = false, rehearsal = false, onOpen }: { summary?: boolean; rehearsal?: boolean; onOpen?: () => void }) {
   const [readState, setReadState] = useState<BankStatusReadState>("loading");
   const [banks, setBanks] = useState<BankStatus | null>(null);
@@ -177,6 +201,8 @@ export function Banks({ summary = false, rehearsal = false, onOpen }: { summary?
     void load();
     return () => { mounted.current = false; request.current?.abort(); };
   }, [load]);
+
+  useBankGapCatchUp(!rehearsal && !busy && readState === "ready" ? banks : null, load);
 
   async function disconnect(itemRef: string) {
     if (disconnecting.current || readState !== "ready") return;
