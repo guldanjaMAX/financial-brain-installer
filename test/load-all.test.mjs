@@ -227,9 +227,9 @@ try {
       ),
     });
     const order = entries.map((e) => e.key);
-    check("the plan is ordered cheap-and-fast first, long bulk last, snapshot dead last",
+    check("the plan puts upload folders before Messages history and the snapshot last",
       JSON.stringify(order) === JSON.stringify([
-        "calendar", "imessage", "whatsapp", "upload", "gmail", "google_drive", "iphone_backup",
+        "calendar", "whatsapp", "upload", "imessage", "gmail", "google_drive", "iphone_backup",
       ]), JSON.stringify(order));
   }
 
@@ -320,7 +320,7 @@ try {
       ranKeys.indexOf("google_drive") > ranKeys.indexOf("gmail") && ranKeys.includes("google_drive"),
       JSON.stringify(ranKeys));
     check("every runnable source ran exactly once, in plan order",
-      JSON.stringify(ranKeys) === JSON.stringify(["calendar", "imessage", "upload", "gmail", "google_drive"]),
+      JSON.stringify(ranKeys) === JSON.stringify(["calendar", "upload", "imessage", "gmail", "google_drive"]),
       JSON.stringify(ranKeys));
 
     const loadedBlock = reportSection(sweep.text, "IN THE BRAIN");

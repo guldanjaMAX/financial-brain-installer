@@ -464,3 +464,46 @@ for (const source of ["upload", "drive"]) {
     });
   }
 }
+
+test("catch-up backs off and shrinks D1 batches without resending settled documents", async () => {
+  const { requestIngestBatch } = await import("../brain.mjs");
+  const docs = ["a", "b", "c", "d", "e"].map(source_id => ({ source_id }));
+  const calls = [], waits = [];
+  const send = fetchImpl => requestIngestBatch({ base: "https://fixture.invalid", docs,
+    fetchImpl, sleep: async ms => waits.push(ms) });
+  const response = await send(async (_url, request) => {
+    const sent = JSON.parse(request.body).docs;
+    calls.push(sent.map(d => d.source_id).join(""));
+    if (calls.length === 1) return Response.json({ code: "D1_BUSY" },
+      { status: 503, headers: { "Retry-After": "10" } });
+    return Response.json({ results: sent.map(({ source_id }) =>
+      source_id === "b" && calls.length === 2
+        ? { source_id, status: "failed", retryable: true, error: "D1_ERROR: D1 DB is overloaded." }
+        : { source_id, status: source_id === "c" ? "refused" : "created" }) });
+  });
+  assert.deepEqual(calls, ["abcde", "abc", "b", "de"]);
+  assert.deepEqual(waits, [10000, 4000]);
+  const body = JSON.parse(response.raw);
+  assert.deepEqual(body.results.map(row => row.source_id), docs.map(row => row.source_id));
+  assert.equal(body.created, 4);
+  assert.equal(body.refused, 1);
+  let attempts = 0;
+  await assert.rejects(send(async () => ++attempts === 1
+    ? Response.json({ code: "D1_BUSY" }, { status: 503 })
+    : Response.json({ results: [] })), /not acknowledged/);
+  assert.equal(attempts, 2);
+});
+
+test("D1 Retry-After cannot extend a catch-up deadline", async () => {
+  const { requestIngestBatch } = await import("../brain.mjs");
+  let clock = 0, calls = 0;
+  await assert.rejects(requestIngestBatch({ base: "https://fixture.invalid", docs: [{ source_id: "a" }],
+    now: () => clock, deadlineAt: 500, sleep: async ms => { clock += ms; },
+    fetchImpl: async () => {
+      calls++;
+      return Response.json({ code: "D1_BUSY" }, { status: 503, headers: { "Retry-After": "10" } });
+    },
+  }), { reason: "requestDeadline" });
+  assert.equal(clock, 500);
+  assert.equal(calls, 1);
+});

@@ -93,7 +93,7 @@ add("operations/gmail-entry.mjs", "export async function processGmailEntries", "
 add("ingest/extract.mjs", "export async function extract", "const out = await entry.fn(buf, { name, ...opts });", "globalThis.__gmailEntryIdentity", "native");
 add("ingest/formats.mjs", "export async function parseEmailMessage", "const mail = await new Parser({ maxHeadersSize: 256 * 1024,", "globalThis.__gmailEntryIdentity", "native");
 add("ingest/formats.mjs", 'register(".eml", async (buf,', "const parsed = await parseEmailMessage(buf, { checkAttachments, includeAttachments });", "globalThis.__gmailEntryIdentity", "native");
-brain("export async function requestIngestBatch", "return await retryTransient(async () => {", "docs[0].source_id");
+brain("export async function requestIngestBatch", "return await retryTransient(async attempt => {", "docs[0].source_id");
 brain("export async function requestIngestBatch", "const res = await http(url, {", "docs[0].source_id");
 brain("export async function requestIngestBatch", "raw = await res.text();", "docs[0].source_id");
 points.at(-1).scope = "transport";

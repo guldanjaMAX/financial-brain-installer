@@ -17693,7 +17693,8 @@ export async function cmdIngestImessage(m, manifestPath, flags, options = {}) {
     for (const group of batches(docs)) {
       let res, raw;
       try {
-        ({ res, raw } = await sendBatch({ base, adminKey, docs: group.map((g) => g.envelope) }));
+        ({ res, raw } = await sendBatch({ base, adminKey, docs: group.map((g) => g.envelope),
+          assertOwned: options.assertOwned, deadlineAt: options.ingestDeadlineAt }));
       } catch (cause) {
         throw Object.assign(new Error(options.scheduledCapture ? "Messages batch transport failed"
           : String(cause?.message || cause), { cause }), { reason: "capture_transport_failed" });
@@ -18886,14 +18887,16 @@ export function loadSourceRegistry(commands = {}) {
       }],
     },
     imessage: {
-      order: 20,
+      // A Messages history sweep can run for hours. Give all upload folders
+      // their turn before starting it, without racing two writers.
+      order: 46,
       label: "iMessage (this Mac)",
       scope: "message history from Messages.app, plus forwarded SMS",
       dailyClass: "resident-capture",
       dailyOwner: "resident-capture",
-      legs: ({ m, manifestPath, flags }) => [{
+      legs: ({ m, manifestPath, flags, options }) => [{
         source: "imessage",
-        run: () => ingestImessage(m, manifestPath, { ...flags, from: "imessage" }),
+        run: () => ingestImessage(m, manifestPath, { ...flags, from: "imessage" }, options),
       }],
     },
     whatsapp: {
@@ -29793,9 +29796,8 @@ class RetryableHttpResponse extends Error {
  *
  * Repeating this POST is safe: document identity plus content hash make an
  * accepted first copy return `unchanged` when its response was lost. Only
- * transport failures and explicitly temporary HTTP statuses enter this path;
- * credential, permission, validation and other 4xx responses return at once
- * for the existing receipt/error handling below.
+ * transport failures, temporary HTTP statuses and explicit D1 pressure enter
+ * this path. Credential, permission and validation failures return at once.
  */
 export async function requestIngestBatch({
   base,
@@ -29811,8 +29813,15 @@ export async function requestIngestBatch({
   deadlineAt = Infinity, now = Date.now,
 } = {}) {
   const url = `${base}/api/admin/brain/ingest/batch`;
+  // One backoff budget for the whole logical batch, even after a split.
+  // Only retry explicitly busy members of an otherwise valid receipt.
+  const pending = [docs], settled = new Map();
+  const limit = Math.max(1, Math.trunc(Number(attempts) || 1));
+  const busy = row => ["D1_BUSY", 7429, "7429"].includes(row?.code) ||
+    /^D1_ERROR:\s*D1 DB is overloaded\b/i.test(row?.error);
+  let retryAfter = 0;
   try {
-    return await retryTransient(async () => {
+    const post = async docs => {
       // A timed-out first POST may have committed after this source lease was
       // replaced. Recheck before every retry so the former owner cannot start
       // another mutation after a successor takes responsibility for the state.
@@ -29851,14 +29860,53 @@ export async function requestIngestBatch({
           }
         });
       }
-      const result = { res, raw };
-      if (isRetryableHttpStatus(res.status)) throw new RetryableHttpResponse(result, "the ingest batch");
-      return result;
+      return { res, raw };
+    };
+
+    return await retryTransient(async attempt => {
+      while (pending.length) {
+        const part = pending[0];
+        const result = await post(part);
+        const { res, raw } = result;
+        let body;
+        try { body = JSON.parse(raw); } catch { /* The caller checks ordinary responses. */ }
+        const pressure = [400, 429, 500, 503].includes(res.status) && busy(body);
+        const retry = res.ok && Array.isArray(body?.results)
+          ? body.results.filter(row => row?.status === "failed" && row.retryable !== false && busy(row)) : [];
+        if ((pressure || retry.length) && attempt < limit && part.length) {
+          const ids = new Set(retry.map(row => String(row.source_id)));
+          if (res.ok) {
+            for (const row of validateBatchReceipt(body, part.map(envelope => ({ envelope })))) {
+              if (!ids.has(String(row.source_id))) settled.set(String(row.source_id), row);
+            }
+          }
+          const remaining = res.ok ? part.filter(doc => ids.has(String(doc.source_id))) : part;
+          const half = Math.ceil(remaining.length / 2);
+          pending[0] = remaining.slice(0, half);
+          if (remaining.length > half) pending.splice(1, 0, remaining.slice(half));
+          retryAfter = Math.min(maxDelayMs, Math.max(0, Number(res.headers?.get("Retry-After")) || 0) * 1000);
+          throw new RetryableHttpResponse(result, "the busy ingest batch");
+        }
+        if (isRetryableHttpStatus(res.status)) throw new RetryableHttpResponse(result, "the ingest batch");
+        if (!res.ok || part === docs) return result;
+        for (const row of validateBatchReceipt(body, part.map(envelope => ({ envelope })))) {
+          settled.set(String(row.source_id), row);
+        }
+        pending.shift();
+      }
+      const results = docs.map(doc => settled.get(String(doc.source_id)));
+      const tally = { created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0 };
+      for (const row of results) tally[row.status]++;
+      const raw = JSON.stringify({ ...tally, total: results.length, results });
+      return { res: new Response(raw), raw };
     }, {
-      attempts,
+      attempts: limit,
       delayMs,
       maxDelayMs,
-      sleep,
+      sleep: async ms => {
+        await gmailDeadlineSleep(sleep, deadlineAt, now)(Math.max(ms, retryAfter));
+        retryAfter = 0;
+      },
       shouldRetry: (error) => error?.retryable === true,
       onRetry,
     });
