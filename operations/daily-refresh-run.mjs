@@ -1,4 +1,4 @@
-import { CLOUD_OWNED_REFRESH_REASON, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
+import { CLOUD_OWNED_REFRESH_REASON, driveFirstLoadContinuing, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
 import { sourceProgress, sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.mjs';
@@ -19,7 +19,7 @@ import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dailyRefreshIdentity, dailyRefreshPrincipal } from "./daily-refresh-plan.mjs";
-import { dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, observeDailyRun } from "./daily-refresh-observation.mjs";
+import { dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
 import { runDailyHelpIntake } from "./daily-help-intake.mjs";
 import { dailySlotCovered, decideDailyCatchup } from "./daily-catchup.mjs";
 import { acquireBrainLifecycleLock } from "./brain-lifecycle-lock.mjs";
@@ -706,20 +706,24 @@ export async function runDailyRefresh({
           continue;
         }
         if ((isDrive || isGmail) && runResult?.more_history === true) {
-          const cause = isDrive && runResult.entries?.find(entry => entry.cause?.stage === "approved_root")?.cause;
+          const cause = isDrive && runResult.entries?.find(entry =>
+            ["approved_root", "recovery_blocked"].includes(entry.cause?.stage))?.cause;
+          const completedAt = timestamp(now);
           const continuationReason = driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
             cause ? dailySourceAttention({ source: source.source_names?.[0] || source.key, issue_code: cause.issue_code, cause }) : gmailCause ? "Gmail could not check saved messages. Ask your installer to check it." :
             isGmail && runResult.gmail_quota_paused ? GMAIL_QUOTA_PAUSE :
             isGmail && runResult.gmail_window_stalled ? "Gmail could not finish this window and will retry from its saved checkpoint." :
             isGmail && !(gmailBudgetOnly && gmailProgressSeen) ? "Gmail has more mail to check. The next scheduled run will retry." :
-            `Bounded ${isDrive ? "Drive" : "Gmail"} progress was saved; the next scheduled daily run resumes its checkpoint.`;
+            isDrive ? "Drive is still loading. The next scheduled update will continue from the saved checkpoint." :
+            "Bounded Gmail progress was saved; the next scheduled daily run resumes its checkpoint.";
           const receipt = Object.freeze({ schema_version: 1, kind: "daily_refresh_source",
             identity: plan.identity.id, source: source.source_names?.[0] || source.key,
-            status: "deferred", started_at: sourceStartedAt, completed_at: timestamp(now),
+            status: "deferred", started_at: sourceStartedAt, completed_at: completedAt,
             ...gmailCause, ...gmailOmissions, ...gmailReview,
             freshness_advanced: false, ...recent, more_history: true, windows_completed: windows,
             reason_code: driveTimeout ? "brain_request_timeout" : isDrive ? "drive_continuation_budget" : "gmail_continuation_budget",
-            ...(driveTimeout ? { check_verified: false } : {}),
+            ...(isDrive ? { check_verified: false, drive_stop_reason: cause?.stage ??
+              (driveTimeout ? "brain_request_timeout" : Date.parse(completedAt) >= sourceDeadlineAt ? "budget" : "checkpoint_unchanged") } : {}),
             retry_policy: "next_scheduled_daily_run",
             ...(cause ? { cause, issue_code: cause.issue_code } : {}),
             reason: needsGmailReview ? `${continuationReason} ${GMAIL_REVIEW_ACTION}` : continuationReason });
@@ -929,6 +933,7 @@ export async function runDailyRefresh({
         const safeSource = safeDiagnosticText(sourceName, 128);
         const entryCause = error.entry_failures?.find(entry =>
           entry.key === source.run_key || entry.manifestKey === source.key)?.cause;
+        const driveStop = source.run_key === "google_drive" ? driveStopFields(entryCause?.stage) : {};
         const cause = (error.driveCause?.stage === "approved_root" ? error.driveCause : null) || closedDailySourceCause(entryCause);
         const httpStatus = cause?.http_status;
         const issueCode = cause?.issue_code || dailyIssueCode(error);
@@ -951,6 +956,7 @@ export async function runDailyRefresh({
           completed_at: timestamp(now),
           freshness_advanced: false,
           issue_code: issueCode,
+          ...driveStop,
           ...(repairAction && !removalReview ? { repair_action: repairAction } : {}),
           ...(httpStatus ? { http_status: httpStatus } : {}),
           detail,
@@ -966,6 +972,7 @@ export async function runDailyRefresh({
           observed_at: timestamp(now),
           source: safeSource,
           issue_code: issueCode,
+          ...driveStop,
           ...(httpStatus ? { http_status: httpStatus } : {}),
           detail,
           ...(cause ? { attention } : {}),
@@ -976,7 +983,7 @@ export async function runDailyRefresh({
     // Journal source gaps that produced a receipt without throwing. Use bounded
     // owner copy here, since loader and inventory details may contain private data.
     for (const entry of sourceResults) {
-      if ((entry.issue_code && entry.reason_code === "source_execution_failed") ||
+      if (driveFirstLoadContinuing(entry) || (entry.issue_code && entry.reason_code === "source_execution_failed") ||
           ["removal_review", "source_continuation_budget"].includes(entry.reason_code) || ["complete", "held"].includes(entry.status)) continue;
       const issue = {
         source: safeDiagnosticText(entry.source, 128),
@@ -999,6 +1006,7 @@ export async function runDailyRefresh({
       const attention = dailySourceAttention({ ...issue, cause: entry.cause, attention: fixedReason ? ownerReason : ownerAttention });
       attentionEntries.push(attention);
       await writeFailureLog({ ...issue, observed_at: entry.completed_at,
+        ...driveStopFields(entry.drive_stop_reason),
         ...(entry.http_status ? { http_status: entry.http_status } : {}),
         detail: (entry.http_status ? attention + " (HTTP " + entry.http_status + ")" : attention).slice(0, 200),
         ...((fixedReason && entry.reason_code !== "bank_slot_unverified") || (ownerAttention && entry.reason_code === "source_inventory_unavailable") || (entry.status === "deferred" && entry.cause?.stage === "approved_root") ? { attention } : {}) });

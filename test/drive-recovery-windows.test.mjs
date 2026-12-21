@@ -3,9 +3,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { cmdLoad } from '../brain.mjs';
+import { cmdLoad, translatedHttpFailure } from '../brain.mjs';
+import { ownerSourceStatus } from '../worker/src/lib/owner-source-status.js';
 import { batchStream, splitOversized } from '../ingest/run.mjs';
 import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
+import { appendDailySourceFailure } from '../operations/daily-refresh-observation.mjs';
 import { driveIncrementalCommand, runDriveIncremental } from '../operations/drive-incremental.mjs';
 import { syncDriveFirstLoad } from '../operations/drive-repair.mjs';
 
@@ -111,6 +113,114 @@ for (const stall of [false, true]) test(stall
   assert.equal(state.drive_pending_removals['drive:held'].resolution, undefined);
 });
 
+for (const stop of ['budget', 'inventory deadline', 'early timeout', 'read error', 'file failure then deadline']) {
+  test('daily Drive first load after a saved page: ' + stop, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'drive-budget-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const manifest = join(dir, 'manifest.json');
+    writeFileSync(manifest, JSON.stringify({ corpora: { google_drive: { enabled: true } } }));
+    const state = { sync_token: 'saved', drive_first_load: backlog().drive_first_load };
+    const save = () => writeFileSync(join(dir, '.brain-ingest-drive.json'), JSON.stringify(state));
+    save();
+    const failures = [], receipts = [];
+    let clock = Date.parse('2026-12-01T12:00:00Z');
+    const daily = await runDailyRefresh({
+      plan: { ready: true, enabled: true, identity: { id: 'drive-test' }, manifest_path: manifest, max_runtime_minutes: 1,
+        sources: [{ key: 'google_drive', run_key: 'google_drive', source_names: ['drive'],
+          class: 'machine-pull', owner: 'daily-task', status: 'ready' }] },
+      scheduledInvocation: true, now: () => new Date(clock),
+      writeFailureLog(row) {
+        const paths = appendDailySourceFailure({ id: 'v1-drive' }, row, { home: dir, platform: 'darwin' });
+        failures.push(JSON.parse(readFileSync(paths.log_path, 'utf8')));
+      },
+      acquireLock: () => ({ assertOwned() {}, release() {} }), readFreshness: () => ({}),
+      runSource: (source, lease) => cmdLoad(manifest, {
+        flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, log() {},
+        probes: { google_drive: () => ({ connected: true }) },
+        commands: { ingestRemote: () => driveIncrementalCommand({
+          state, save, sourceName: 'drive', policy, flags: {}, now: () => clock,
+          dailyRecent: lease.dailyRecent, deadlineAt: lease.deadlineAt, write() {}, display: String,
+          receipt: row => receipts.push(row),
+          drive: {
+            FOLDER_MIME: 'folder', changeScope: () => ({ inScope: true }),
+            isPermanentFileFailure: () => false,
+            getFileMetadata(_, id) {
+              if (id === 'first') throw new Error('private fixture file failure');
+              return { id, mimeType: 'folder' };
+            },
+            listChangePage() {
+              if (lease.dailyRecent) clock += 40_000;
+              return { changes: [], nextToken: 'saved', terminal: true };
+            },
+            listFolderPage: (_, { pageToken }) => ({ files: [{ id: pageToken || 'first' }], nextToken: pageToken ? null : 'next' }),
+          },
+          firstLoadInventory(uids, { deadlineAt }) {
+            if (uids.includes('drive:first')) return new Set(stop === 'file failure then deadline' ? [] : uids);
+            clock = deadlineAt - Number(stop === 'early timeout');
+            if (stop === 'budget') return new Set(uids);
+            if (stop === 'read error') throw new Error('private fixture detail');
+            throw translatedHttpFailure(new DOMException('timeout', 'TimeoutError'), 'https://example.invalid', { timeoutMs: 20_000 });
+          },
+        }) },
+      }),
+    });
+    const [row] = daily.sources;
+    const walk = state.drive_first_load[2].walk;
+    assert.equal(walk.scanned, 1);
+    assert.equal(walk.page.offset, 0);
+    assert.equal(row.progress.queued_work, 9);
+    assert.equal(row.progress.reason_code, 'progress');
+    assert.equal(row.freshness_advanced, false);
+    assert.equal(receipts.at(-1).provider_check_complete, false);
+    const owner = ownerSourceStatus({ ...row, kind: 'drive' }, { scheduled: true, now: clock });
+    t.diagnostic(JSON.stringify({ stop, status: row.status, code: row.issue_code, detail: row.detail, owner: owner.tier,
+      reason: row.drive_stop_reason, progress: row.progress.reason_code, queued: row.progress.queued_work }));
+    if (stop === 'file failure then deadline') assert.equal(state.drive_incremental_last_run.failed, 1);
+    if (!['budget', 'inventory deadline'].includes(stop)) {
+      assert.equal(row.status, 'failed');
+      assert.equal(receipts.at(-1).status, 'error');
+      assert.equal(failures.length, 1);
+      assert.equal(owner.tier, 'needs_you');
+      assert.doesNotMatch(JSON.stringify(failures), /private fixture/);
+      assert.equal(row.issue_code, 'INGEST_FAILED');
+      assert.equal(row.drive_stop_reason, stop === 'file failure then deadline' ? 'file_failed' : 'first_load_error');
+      assert.equal(failures[0].drive_stop_reason, row.drive_stop_reason);
+      return;
+    }
+    assert.equal(row.status, 'deferred');
+    assert.equal(row.check_verified, false);
+    assert.equal(row.drive_stop_reason, 'budget');
+    assert.equal(row.reason_code, 'drive_continuation_budget');
+    assert.equal(row.retry_policy, 'next_scheduled_daily_run');
+    assert.equal(receipts.at(-1).checkpoint_pending, true);
+    assert.equal(owner.tier, 'catching_up');
+    assert.match(owner.sentence, /Drive.*still loading/i);
+    assert.deepEqual(failures, []);
+  });
+}
+
+test('an expired walk that saved entries can postpone an unattempted decision read without clearing it', async () => {
+  const state = { sync_token: 'saved', drive_removal_recheck_error: 'prior',
+    drive_pending_removals: { 'drive:check': { id: 'check', reason: 'removed_or_access_lost' } } };
+  let clock = 0, reads = 0;
+  const result = await runDriveIncremental({ state, sourceName: 'drive', policy, now: () => clock, save() {},
+    drive: {
+      FOLDER_MIME: 'folder', changeScope: () => ({ inScope: true }),
+      getFileMetadata: (_, id) => ({ id, mimeType: 'folder' }),
+      listChangePage: () => ({ changes: [], nextToken: 'saved', terminal: true }),
+      listFolderPage: () => ({ files: [{ id: 'file' }], nextToken: 'next' }),
+    },
+    limits: { maxPages: 1 }, firstLoadInventory: uids => new Set(uids),
+    validateProgress() { clock += 60_000; return false; },
+    readStoredFamilies() { reads++; return new Set(); },
+  });
+  assert.equal(reads, 0);
+  assert.equal(state.drive_removal_recheck_error, 'prior');
+  assert.equal(result.first_load.checked, 1);
+  assert.equal(result.complete, false);
+  assert.equal(result.more_history, true);
+});
+
 test('a pending removal protects its copy while a later addition passes through', async () => {
   const state = { sync_token: 'before', done: { 'drive:held': 'accepted' } };
   const writes = [];
@@ -160,7 +270,7 @@ test('saved first-load entries earn another daily window without clearing unrela
     { id, code: 'ingest_write_failed', retryable: true };
   const save = () => writeFileSync(path, JSON.stringify(state));
   save();
-  const listed = [], windows = [], receipts = [];
+  const listed = [], windows = [], receipts = [], failures = [];
   const drive = {
     FOLDER_MIME: 'folder', changeScope: () => ({ inScope: true }),
     getFileMetadata: (_, id) => ({ id, mimeType: 'folder' }),
@@ -177,6 +287,7 @@ test('saved first-load entries earn another daily window without clearing unrela
     state = JSON.parse(readFileSync(path, 'utf8'));
     const daily = await runDailyRefresh({ plan, scheduledInvocation: true, now: () => new Date(clock),
       acquireLock: () => ({ assertOwned() {}, release() {} }), readFreshness: () => ({}),
+      writeFailureLog: row => failures.push(row),
       runSource: (_, lease) => cmdLoad(manifest, {
         flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, log() {},
         probes: { google_drive: () => ({ connected: true }) },
@@ -195,6 +306,12 @@ test('saved first-load entries earn another daily window without clearing unrela
       }),
     });
     assert.equal(daily.sources[0].freshness_advanced, false);
+    if (day === 0) {
+      // The walk may continue, but its independent recovery error stays visible.
+      assert.equal(daily.sources[0].issue_code, 'INGEST_FAILED');
+      assert.equal(failures[0].drive_stop_reason, 'recovery_blocked');
+      assert.equal(ownerSourceStatus({ ...daily.sources[0], kind: 'drive' }).tier, 'needs_you');
+    }
     t.diagnostic(JSON.stringify({ day: day + 1, windows: windows.length, ...windows.at(-1).first_load }));
   }
   assert.equal(windows[0].recent_pass, true);
@@ -247,6 +364,8 @@ for (const stop of ['new write failure', 'new refusal', 'failed decision read', 
     assert.equal(result.refused, Number(stop === 'new refusal'));
     assert.equal(result.failed, Number(stop === 'new write failure'));
     assert.equal(Boolean(state.drive_removal_recheck_error), stop === 'failed decision read');
+    assert.equal(result.cause?.stage, { 'new write failure': 'file_failed', 'new refusal': 'file_refused',
+      'failed decision read': 'decision_read_failed', 'empty page': 'recovery_blocked' }[stop]);
     assert.equal(result.more_history, false);
     assert.equal(result.complete, false);
   });
