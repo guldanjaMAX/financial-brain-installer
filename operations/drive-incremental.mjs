@@ -870,8 +870,9 @@ export async function runDriveIncremental({
 export async function driveIncrementalCommand({
   drive, getToken, state, save, sourceName, policy, policyFingerprint,
   scannerOn, scannerFingerprint, ocr, batchStream, splitOversized, sendBatches,
+  retrySleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   sanitize, refusalOf, rememberAccepted, rememberFamily, acknowledgeOcr, display, receipt,
-  base, adminKey, statePath, assertOwned, flags, now, deadlineAt, limits, write, translateFailure = (error) => error,
+  base, adminKey, statePath, assertOwned, flags, now, deadlineAt = Infinity, limits, write, translateFailure = (error) => error,
   maxMinutes = 30, bootstrapLimit = 0, folderLoadCounts, folderLoadId, dailyRecent,
   isOwnerRemoved = async () => false,
   readDriveFamily = readDriveSingleFamily, readCurrentParts = readCurrentIngestParts, request = fetch,
@@ -1029,13 +1030,32 @@ export async function driveIncrementalCommand({
     const tally = { created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0 };
     for await (const group of batchStream([file], async () => ({ envelopes: parts,
       hash: prepared.version, stateKey: uid, deferState: true }))) {
-      const part = await sendBatches({ base, adminKey, groups: [group], state, statePath, skips: [], quiet: true,
-        saveState: (_path, _state) => save(), assertOwned,
-        onResult: (item, result) => {
-          if (["created", "updated", "unchanged"].includes(result.status)) accepted.add(item.envelope.source_id);
-          else failures.push(partFailure(item,result));
-        } });
-      for (const key of Object.keys(tally)) tally[key] += Number(part?.[key] || 0);
+      let pending = group;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const rejected = [];
+        const part = await sendBatches({ base, adminKey, groups: [pending], state, statePath, skips: [], quiet: true,
+          saveState: () => save(), assertOwned, deadlineAt, now,
+          onResult: (item, result) => {
+            if (["created", "updated", "unchanged"].includes(result.status)) accepted.add(item.envelope.source_id);
+            else rejected.push({ item, result });
+          } });
+        for (const key of Object.keys(tally)) tally[key] += Number(part?.[key] || 0);
+        // Retry the same prepared bytes only for an explicit temporary write
+        // failure. A refusal or mixed admission decision keeps the usual hold.
+        if (attempt === 0 && rejected.length && rejected.length === part.failed &&
+            rejected.every(({ result: r }) => r.status === "failed" && r.code === "ingest_write_failed" &&
+              r.retryable === true && r.retry_class === "retry") && now() + 1000 < deadlineAt) {
+          await retrySleep(1000);
+          assertOwned?.();
+          if (now() < deadlineAt) {
+            tally.failed -= rejected.length;
+            pending = rejected.map(({ item }) => item);
+            continue;
+          }
+        }
+        for (const { item, result } of rejected) failures.push(partFailure(item, result));
+        break;
+      }
     }
     if (accepted.size !== parts.length || tally.failed || tally.refused) {
       const retry=failures.find(f=>f.retryable);

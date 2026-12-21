@@ -20232,7 +20232,7 @@ const cmdIngestRemoteRun = async (
         drive, getToken, state, save: () => saveState(statePath, state), sourceName,
         folderLoadCounts:options.folderLoadCounts, folderLoadId:options.folderLoadId,
         policy: sourcePolicy, policyFingerprint, scannerOn, scannerFingerprint, ocr: ocrCallback,
-        batchStream, splitOversized, sendBatches: sendPreparedBatches,
+        batchStream, splitOversized, sendBatches: sendPreparedBatches, retrySleep: options.ingestRetrySleep,
         sanitize: sanitizeIngestEnvelope, refusalOf: credentialRefusalOf,
         rememberAccepted: recordAcceptedDocumentState, rememberFamily: removalReview.remember, display: safeIngestDisplay,
         acknowledgeOcr: (requestIds) => acknowledgeStoredOcrPages({ base, adminKey, requestIds, assertOwned: assertLockOwned }),

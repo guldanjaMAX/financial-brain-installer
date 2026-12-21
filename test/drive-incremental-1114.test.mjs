@@ -1541,3 +1541,34 @@ test("a completed C10R folder retries an unchanged PNG previously set aside as m
   assert.equal(result.created,1);
   assert.equal(h.state.drive_failures["drive:unchanged-photo"],undefined);
 });
+
+test("Drive retries a temporary upload write once in the same run and verifies the file before settlement", async () => {
+  for (const persistent of [false, true]) {
+    const f = file("transient");
+    const h = harness({ state: { sync_token: "old-page" }, pages: {
+      "old-page": { changes: [{ fileId: f.id, file: f }], newStartPageToken: "done-page" },
+    } });
+    const send = h.options.sendBatches, proof = h.options.readCurrentIngestParts;
+    const posts = [], waits = [];
+    let reads = 0;
+    h.options.ingestRetrySleep = async ms => waits.push(ms);
+    h.options.readCurrentIngestParts = async args => { reads++; return proof(args); };
+    h.options.sendBatches = async args => {
+      assert.equal(h.state.done["drive:transient"], undefined);
+      const item = args.groups[0][0];
+      posts.push(structuredClone(item.envelope));
+      if (posts.length === 2 && !persistent) return send(args);
+      args.onResult(item, { status: "failed", code: "ingest_write_failed", retryable: true, retry_class: "retry" });
+      return { failed: 1 };
+    };
+    const result = await h.run();
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts[0], posts[1]);
+    assert.equal(waits.length, 1);
+    assert.equal(h.calls.filter(call => call.media).length, 1);
+    assert.equal(result.complete, !persistent);
+    assert.equal(reads, persistent ? 0 : 1);
+    assert.equal(Boolean(h.state.done["drive:transient"]), !persistent);
+    assert.equal(Boolean(h.state.drive_failures["drive:transient"]?.retryable), persistent);
+  }
+});
