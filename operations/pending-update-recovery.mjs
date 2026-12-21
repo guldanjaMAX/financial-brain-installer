@@ -70,7 +70,7 @@ export function assertNoUpdateRecovery(plan, options, assertOwned) {
 
 export function retireIdleUpdateRecovery(plan, options, assertOwned) {
   if (options.platform !== "darwin") throw new Error("Recovery retirement requires macOS.");
-  return createNativeDailyRefreshAdapter(options).retireIdleRecovery(updateRecoveryIdentity(plan.identity), plan,
+  return (options.adapter ?? createNativeDailyRefreshAdapter(options)).retireIdleRecovery(updateRecoveryIdentity(plan.identity), plan,
     () => assertNoUpdateRecovery(plan, options, assertOwned));
 }
 

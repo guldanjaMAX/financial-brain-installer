@@ -56,3 +56,34 @@ for (const failedAnswer of [false, true]) test(`daily waits for all update finis
   assert.equal(starts.length, 1, 'the real daily runner starts after lease release');
   assert.equal(starts[0].at(-1), 'closing');
 });
+
+test('obsolete Mac daily job is registered again and reported once, then its idle update helper retires', async t => {
+  const { buildDailyRefreshDefinition } = await import('../operations/daily-refresh-scheduler.mjs');
+  const { updateRecoveryIdentity } = await import('../operations/pending-update-recovery.mjs');
+  const f = updateFixture(t, { acceptanceOptions: { healthyRetrieval: true } });
+  const settings = f.options.dailyRefreshOptions;
+  const plan = await settings.planDailyRefresh();
+  settings.platform = settings.schedulerOptions.platform = plan.platform = 'darwin';
+  Object.assign(settings.schedulerOptions, { nodePath: '/bin/node', runnerPath: '/bin/daily.mjs', brainPath: '/bin/brain.mjs' });
+  f.state().definition = buildDailyRefreshDefinition({ ...plan, source_plan_hash: 'old' }, settings.schedulerOptions);
+  const wanted = buildDailyRefreshDefinition(plan, settings.schedulerOptions);
+  const notices = [], retired = [];
+  f.options.reportUpdateCompletion = result => notices.push(result.message);
+  settings.recoverySchedulerOptions.adapter.retireIdleRecovery = (identity, current, check) => {
+    check();
+    assert.equal(f.transaction(), null);
+    assert.equal(f.state().definition.definition_hash, wanted.definition_hash);
+    assert.equal(f.state().enabled, true);
+    assert.equal(current.identity.id, plan.identity.id);
+    retired.push(identity.id);
+    return 'removed';
+  };
+  await f.run();
+  assert.equal(f.state().definition.definition_hash, wanted.definition_hash);
+  assert.deepEqual(retired, [updateRecoveryIdentity(plan.identity).id]);
+  await f.run();
+  assert.equal(f.events.filter(x => x === 'daily:install').length, 1);
+  assert.equal(notices.length, 2);
+  assert.match(notices[0], /Your daily refresh schedule was out of date and has been restored/);
+  assert.doesNotMatch(notices[1], /out of date/);
+});

@@ -38731,6 +38731,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let customApiMoveLine;
   let movedSourceName;
   let verifiedDailyJob;
+  let repairedDaily = false;
   let dailyResumeAt;
   let workerSchedule;
   const updateAttention = [];
@@ -38785,6 +38786,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     let dailyPlan = null;
     let dailySnapshot = null;
     let dailySchedulerOptions = null;
+    let obsoleteDaily = false;
     let dailyTransactionOptions = null;
     let dailyTransactionActive = false;
     let resumingDailyRecovery = false;
@@ -38848,6 +38850,9 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         throw new Error("Daily imports could not be inspected. Their state is unknown; the update did not start. Inspect Task Scheduler and retry the update.", { cause: error });
       }
       if (dailyStatus) {
+      // Compare before the upgrade changes any settings. The verified updater
+      // can rebind a changed plan, while an old scheduled command cannot.
+      obsoleteDaily = dailyStatus.installed && !dailyStatus.plan_matches_registered_definition;
       manageDailyDefinition = Object.hasOwn(beforeUpdateManifest?.operations || {}, "daily_refresh") ||
         dailyStatus.installed === true;
       existingDailyTransaction = readDailyRefreshUpdateTransaction(dailyPlan.identity, dailyTransactionOptions);
@@ -39162,6 +39167,18 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         verifiedDailyJob = await readOwnerDailySchedule(afterUpdateManifest, pin.target, options.dailyRefreshOptions, {
           plan: updatedPlan, bridgeGuard, bridgeSnapshots,
         });
+        repairedDaily = permanentDailyVerified && obsoleteDaily;
+        if (permanentDailyVerified && dailyPlatform === "darwin" && !options.setupCutover && options.assertOwned) {
+          // The independent RunAtLoad recovery job shares the daily label prefix.
+          // Retire only that exact idle companion after clearing the fence.
+          try {
+            retireIdleUpdateRecovery(updatedPlan, { ...dailyTransactionOptions,
+              ...options.dailyRefreshOptions?.recoverySchedulerOptions }, options.assertOwned);
+          } catch {
+            options.assertOwned();
+            warn("The update helper could not be verified idle. It was left in place.");
+          }
+        }
         await progress?.mark("daily_complete");
         if (permanentDailyVerified && dailyAuthorizedDefinition?.logon_trigger) info(DAILY_WINDOWS_SIGN_IN_COPY);
       } catch (error) {
@@ -39670,7 +39687,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         ? `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`
         : `Done. Your Brain is now on version ${PRODUCT_VERSION}.\n${finishNote}`;
       safelyReportUpdateResult(reportCompletion, {status: finishState === 'passed' ? 'verified' : 'attention',
-        updateComplete: true, finishChecks: finishState, recheckScheduled, message: completion + scanReadingNote});
+        updateComplete: true, finishChecks: finishState, recheckScheduled, message: completion + scanReadingNote +
+          (repairedDaily ? "\nYour daily refresh schedule was out of date and has been restored." : "")});
     }
     if (!captureCarried && capture?.reason === "full_disk_access_denied") {
       safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, capture.message);
