@@ -229,7 +229,7 @@ export const UNMEASURED_GMAIL_FAILURE = Object.freeze({
 });
 
 const GMAIL_SET_ASIDE_CLASSES = new Set([
-  "attachment_unreadable", "malformed_mime", "message_oversize", "provider_4xx", "provider_5xx",
+  "attachment_unreadable", "unsupported_attachment", "malformed_mime", "message_oversize", "provider_4xx", "provider_5xx",
 ]);
 
 export function normalizeGmailSetAside(reasons) {

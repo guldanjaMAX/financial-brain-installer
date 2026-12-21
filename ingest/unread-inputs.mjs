@@ -58,10 +58,11 @@ export function recordUnreadInput(state, id, revision, result, now = Date.now())
   return true;
 }
 export function resolveUnreadInput(state,id) { if (state.unread_inputs?.items) delete state.unread_inputs.items[id]; }
-export function unreadInputSummary(state) {
+export function unreadInputSummary(state, setAside) {
   if (state.unread_inputs !== undefined) validateUnreadQueue(state.unread_inputs);
   const summary={version:1,count:0,reasons:{},retrying:0,review:0};
-  for(const entry of Object.values(state.unread_inputs?.items || {})){
+  for(const [id,entry] of Object.entries(state.unread_inputs?.items || {})){
+    if(setAside?.has(id)) continue;
     if(!UNREAD_REASONS.includes(entry.reason)) throw new TypeError('invalid unread queue reason');
     summary.count++;summary.reasons[entry.reason]=(summary.reasons[entry.reason]||0)+1;
     summary[entry.status === 'retrying'?'retrying':'review']++;

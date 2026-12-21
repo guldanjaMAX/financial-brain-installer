@@ -4,10 +4,99 @@ import { TEST_COMMANDS } from '../scripts/run-test-chain.mjs';
 import { recordUnreadInput } from '../ingest/unread-inputs.mjs';
 import { runGmailAttachmentBackfill } from '../operations/gmail-attachments.mjs';
 import { csv, read } from './helpers/gmail-attachment-fixtures.mjs';
-import { fixture as gmailFixture } from './helpers/gmail-batch-fixture.mjs';
+import { dailyFixture, fixture as gmailFixture } from './helpers/gmail-batch-fixture.mjs';
+import { createProductFixture } from '../worker/test/product-contract-fixture.mjs';
+import { sourceInventory } from '../worker/src/lib/store-d1.js';
 
 const NOW=Date.parse('2026-12-03T12:00:00.000Z');
 const policy='a'.repeat(64);
+
+test('daily finishes interrupted new mail before returning to older history', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  await gmailFixture(async f => {
+    f.ids = ['older', 'today', 'newest'];
+    f.messagePage = () => ({ ids: ['newest', 'today'], nextPageToken: 'older-page' });
+    f.options = { dailyRecent: true, ingestDeadlineAt: NOW + 60000 };
+    const send = f.respond;
+    f.respond = docs => {
+      t.mock.timers.setTime(NOW + (f.calls.length === 1 ? 31000 : 60000));
+      return send(docs);
+    };
+    const first = await f.once();
+    assert.ifError(first.error);
+    assert.deepEqual(first.state.gmail_recent_window.remaining_ids, ['today']);
+    f.options.dailyRecent = false;
+    const next = await f.once();
+    assert.ifError(next.error);
+    assert.deepEqual(f.calls, [['newest'], ['today']]);
+    assert.ok(f.remoteParts.has('today'));
+    assert.equal(next.state.history_id, 'prior');
+    assert.equal(next.receipt.provider_check_complete, false);
+  });
+});
+
+for (const scenario of ['backfill', 'unsupported', 'mixed failure']) {
+  test('daily Gmail attachment receipt with ' + scenario, async t => {
+    const product = await createProductFixture();
+    t.after(() => product.close());
+    const headers = { 'X-Admin-Key': product.env.ADMIN_KEY };
+    t.mock.timers.enable({ apis: ['Date'], now: NOW });
+    await gmailFixture(async f => {
+      const unsupported = { ...csv, name: 'archive.zip', mime: 'application/zip' };
+      const files = scenario === 'backfill' ? [csv] : [unsupported];
+      if (scenario === 'mixed failure') files.push({ ...csv, name: 'broken.pdf', mime: 'application/pdf' });
+      f.options = { gmail: {
+        GMAIL_ATTACHMENT_POLICY_VERSION: 1,
+        listHistory: async () => ({ ids: ['today'], deletedIds: [], historyId: 'next', hasMore: false }),
+        listMessagePage: async () => ({ ids: ['old'], nextPageToken: scenario === 'backfill' ? 'more' : null }),
+        messagePolicy: async () => ({ allowed: true }),
+        toEnvelope: async (_, id) => {
+          f.reads.push(id);
+          return id === 'old' ? read(files, { id }) : read([], { id, body: 'New correspondence about the orchard shipment.' });
+        },
+      }};
+      const issues = [];
+      const daily = await dailyFixture(f, { now: NOW }, {
+        writeFailureLog: issue => issues.push(issue.issue_code),
+        readFreshness: async () => {
+          const row = (await sourceInventory(product.env)).rows[0];
+          return { gmail: { ...row?.receipt, kind: 'gmail' } };
+        },
+        confirmReceipts: async receipts => {
+          for (const receipt of receipts) {
+            const response = await product.post('/api/admin/brain/source-receipt', receipt, headers);
+            assert.equal(response.status, 200);
+            if (receipt.status === 'indexing') {
+              const batch = await product.post('/api/admin/brain/ingest/batch', { docs: [...f.remoteParts.values()] }, headers);
+              assert.equal(batch.status, 200);
+            }
+          }
+        },
+      });
+      assert.deepEqual(f.reads, ['today', 'old']);
+      const search = await product.post('/api/rag/unified', { q: 'orchard', read_plan: 'bounded_keyword', limit: 10 }, headers);
+      assert.match(JSON.stringify((await search.json()).results), /orchard shipment/);
+      assert.equal(f.state().history_id, 'next');
+      assert.equal(f.receipts.at(-1).complete_sweep, false);
+      const failed = scenario === 'mixed failure';
+      assert.equal(daily.status, failed ? 'partial' : 'complete', daily.sources[0].reason);
+      assert.deepEqual(issues, failed ? ['DAILY_SOURCE_PARTIAL'] : []);
+      assert.equal(f.loadLeg.gmail_unreadable_count, Number(failed));
+      // The daily hold covers a real file failure. The provider's unreadable
+      // message counter and the saved per-message recovery queue are distinct.
+      const receipt = f.receipts.at(-1);
+      assert.match(receipt.detail, /unreadable=0;/);
+      if (scenario !== 'backfill') {
+        assert.equal(receipt.gmail_set_aside.unsupported_attachment, 1);
+        assert.equal(receipt.unread_inputs.count, Number(failed));
+        assert.equal(f.state().unread_inputs.items['gmail:old'].reason, 'attachment');
+      }
+      if (scenario === 'backfill') assert.match(f.receipts.at(-1).detail, /attachment_backfill_pending=1/);
+      else assert.equal(daily.sources[0].gmail_set_aside_reasons.unsupported_attachment, 1);
+    });
+  });
+}
+
 function fixture() {
   let disk={done:{'gmail:old-body':'unchanged'},history_id:'body-cursor',gmail_batch_window:{sentinel:true}};
   const calls={list:[],read:[],write:[],save:0,owner:[]};

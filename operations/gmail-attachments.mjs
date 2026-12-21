@@ -35,16 +35,32 @@ export function recordGmailAttachments(state, key, attachments, revision, pendin
   };
 }
 
-export function gmailAttachmentMissing(state) {
-  let missing = 0;
-  for (const record of Object.values(state.gmail_attachment_messages || {})) {
+export function gmailAttachmentSummary(state) {
+  let missing = 0, unsupported = 0;
+  const setAside = new Set();
+  for (const [key, record] of Object.entries(state.gmail_attachment_messages || {})) {
     if (record?.version !== GMAIL_ATTACHMENT_POLICY_VERSION || !Array.isArray(record.outcomes)) {
       throw new Error('Saved Gmail attachment outcomes are invalid');
     }
-    missing += record.pending ? 1 : record.outcomes.filter(part => !['extracted', 'inline_excluded'].includes(part.status)).length;
+    if (record.pending) {
+      // A saved MIME prefix is bounded work in progress, not a failed read.
+      if (!state.gmail_attachment_prefix?.[key]) missing++;
+      continue;
+    }
+    const gaps = record.outcomes.filter(part => !['extracted', 'inline_excluded'].includes(part.status));
+    const aside = gaps.filter(part => part.status === 'unsupported').length;
+    unsupported += aside;
+    missing += gaps.length - aside;
+    // Keep the private recovery entry. Only a matching, fully settled
+    // inventory can explain an old attachment-only omission on a quiet day.
+    const entry = unreadEntry(state, key);
+    if (aside && aside === gaps.length && entry?.reason === 'attachment' && entry.status === 'review' &&
+        entry.revision === record.revision && entry.coverage.attachments === aside) setAside.add(key);
   }
-  return missing;
+  return { missing, unsupported, setAside };
 }
+
+export const gmailAttachmentMissing = state => gmailAttachmentSummary(state).missing;
 
 /** Settle already-scanned MIME children independently of their parent body.
  * The body credential decision remains intact; one unsafe body or filename

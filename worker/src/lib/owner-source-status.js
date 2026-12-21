@@ -22,7 +22,9 @@ const positive = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
 
 function omissions(source) {
   const gmail = normalizeGmailSetAside(source.gmail_set_aside_reasons);
-  const knownMail = gmail && gmail.count === source.gmail_set_aside_count ? gmail : null;
+  const measured = gmail && gmail.count === source.gmail_set_aside_count ? gmail : null;
+  const { unsupported_attachment: unsupported = 0, ...messageReasons } = measured?.reasons || {};
+  const knownMail = measured && measured.count > unsupported ? normalizeGmailSetAside(messageReasons) : null;
   const legacyMailCount = positive(source.gmail_unreadable_count);
   const mailCount = Math.max(knownMail?.count || 0, legacyMailCount);
   const withheld = normalizeProviderWithheldReasons(source.withheld_reasons);
@@ -35,8 +37,9 @@ function omissions(source) {
   // file-attention detail repeats the subset retaining an older stored copy.
   const repeatedOversize = fileCount && withheld?.count === held
     ? Math.min(positive(files.reason_counts.oversize), positive(withheld.reasons.drive_file_too_large)) : 0;
-  const count = mailCount + held + fileCount - repeatedOversize;
+  const count = mailCount + unsupported + held + fileCount - repeatedOversize;
   const descriptions = [];
+  if (unsupported) descriptions.push(`${unsupported} unsupported attachment${unsupported === 1 ? " was" : "s were"} set aside`);
   const mailReasons = { malformed_mime: "unusual formats", attachment_unreadable: "unreadable attachments",
     message_oversize: "above the reading size limit", provider_4xx: "the email service could not return these items",
     provider_5xx: "the email service was temporarily unavailable" };
@@ -69,10 +72,10 @@ function omissions(source) {
   // Repeating a refresh cannot make a held credential safe or supply an
   // unreadable attachment. Keep the counts and any other reasons visible.
   const settledMail = source.kind === "gmail"
-    ? (withheld?.count === held ? positive(withheld.reasons.credential_detected) : 0) +
+    ? unsupported + (withheld?.count === held ? positive(withheld.reasons.credential_detected) : 0) +
       (legacyMailCount && legacyMailCount !== knownMail?.count ? 0 : positive(knownMail?.reasons.attachment_unreadable))
     : 0;
-  return { count, text: descriptions.join("; "), fileCount, files, repeatedOversize, policyOnly,
+  return { count, unsupported, text: descriptions.join("; "), fileCount, files, repeatedOversize, policyOnly,
     attentionCount: policyOnly ? mailCount + fileCount : count - settledMail };
 }
 
@@ -270,9 +273,12 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
     source.status === "complete" && source.check_verified === true) ||
     (code === "refresh_owner_held" && source.reason === CLOUD_OWNED_REFRESH_REASON);
   const unread = normalizeUnreadSummary(source.unread_inputs);
+  // When the full recovery inventory is present, report the affected
+  // emails once. Unsupported files are already included in that inventory.
   const attachments = source.kind === "gmail" && unread?.count && unread.count === unread.reasons.attachment &&
     source.state === "ok" && source.coverage?.live_updates?.state === "current" &&
-    source.documents > 0 && source.failed_documents === 0 && !source.content_pending_count && !aside.count;
+    source.documents > 0 && source.failed_documents === 0 && !source.content_pending_count &&
+    aside.count === aside.unsupported;
   const failed = (source.failed_documents > 0 && !routineFileHold) || source.status === "failed" ||
     ["broken", "stale", "review", "never_synced", "unscheduled"].includes(source.state) && !routineFileHold ||
     source.source_status === "ready_with_warnings" || backlog ||
