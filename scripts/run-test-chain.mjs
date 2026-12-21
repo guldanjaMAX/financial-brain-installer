@@ -13,6 +13,7 @@ export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
   "node --test test/update-indexing-guide.test.mjs",
   "node --test worker/test/gmail-newest.test.mjs",
+  "node --test worker/test/gmail-newest-readable.test.mjs",
   "node --test test/statusgrade2-1218.test.mjs",
   "node --test test/google-preflight.test.mjs",
   "node --test test/drive-reviewed-history.test.mjs",

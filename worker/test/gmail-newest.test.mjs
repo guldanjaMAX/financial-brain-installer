@@ -74,7 +74,9 @@ test('unfiltered newest Gmail question cites the newest stored message outside b
   const diagnostic=calls[1].response;
   const hit=diagnostic.results.find(r=>r.source_id==='winner');
   assert.equal(network,0);
-  assert.ok(lexical>0 && vectors>0 && drafts>0);
+  // Receipt order already resolves this question. Ranking and drafting
+  // would spend the screening deadline without improving the answer.
+  assert.deepEqual([lexical, vectors, drafts], [0, 0, 0]);
   assert.equal(supplementalRetrievalFilters(q).length,0);
   assert.equal(retrievalTimeWindow(q),null);
   assert.equal(questionDateWindow(q,new Date(now)),null);
@@ -124,7 +126,8 @@ test('newest Gmail lookup obeys source and zone limits and excludes attachment, 
     const start=f.seen.sql.length;
     const result=await search(f.env,{query:'Show me the latest message in Gmail',boundThinkText:true,...overrides});
     const seen=f.seen.sql.slice(start);
-    assert.ok(seen.some(sql=>sql.includes('chunks_fts MATCH')));
+    // Only the cases outside the receipt plan should run ranked search.
+    assert.equal(seen.some(sql=>sql.includes('chunks_fts MATCH')), expected === 0);
     assert.equal(seen.filter(sql=>sql.includes('/* newest stored gmail */')).length,expected);
     return result.results.map(r=>r.source_id);
   };
@@ -285,8 +288,11 @@ test('newest saved mail survives a screening read timeout during Gmail continuat
   const harness = await sourceModuleHarness(new URL('../../components/brain-mcp.mjs', import.meta.url));
   const {result:run} = harness({PROFILE:'owner-assistant', call:(path, {body}) => post(path.slice(5), body)}, 'runTool');
   const ask = (question = gateQuestion) => run('brain_think', {q:question});
+  // Exercise the vector failure on a ranked control. Receipt comparisons
+  // skip that query and can report only the index readiness check.
+  assert.equal((await ask('Find email about the roof')).degraded_reason, 'vector-query-failed');
   const checkNewest = reply => {
-    assert.equal(reply.degraded_reason, 'vector-query-failed');
+    assert.equal(reply.degraded_reason, 'projection-incomplete');
     assert.deepEqual(reply.citations.map(c => [c.ref, c.ts]), [['dec21', target]]);
     assert.match(reply.answer, /^The newest saved message I can verify is "Dispatch dec21" \[1\], received 2026-12-21 00:00:18 UTC\./);
   };

@@ -1,0 +1,537 @@
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import worker from '../src/index.js';
+import { chunkText } from '../src/lib/store.js';
+
+const now = Date.parse('2026-12-21T20:53:00Z');
+const plain = 'What is the newest email I received?';
+const named = 'What is the newest email in my Gmail?';
+const migrations = new URL('../../migrations/d1/', import.meta.url);
+const schema = readdirSync(migrations).filter(name => name.endsWith('.sql')).sort()
+  .map(name => readFileSync(new URL(name, migrations), 'utf8'));
+
+function mailbox(t, { onRead, onQuery, onCoverage, onReceipt, onCorrection, onAdmission } = {}) {
+  t.mock.timers.enable({ apis:['Date', 'setTimeout'], now });
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const sql of schema) db.exec(sql);
+  db.prepare("INSERT INTO install_state(id,client_slug,product_version,schema_version,installed_at) VALUES (1,'fixture','0.4.79',106,?)")
+    .run(new Date(now).toISOString());
+  db.prepare("INSERT INTO sources(name,kind,created_at,status) VALUES ('gmail','gmail',?,'ready')")
+    .run(new Date(now).toISOString());
+  function save(id, clock, { title = id, from = id + '@example.invalid', body = 'Saved text.', meta = {} } = {}) {
+    const date = Date.parse('2026-12-21T' + clock + ':00-07:00');
+    const uid = 'gmail:' + id;
+    const headers = [from && 'From: <' + from + '>', 'Subject: ' + title].filter(Boolean).join('\n');
+    db.prepare(`INSERT INTO documents(doc_uid,source,source_id,title,document_date,date_source,date_reliable,
+      ingested_at,content_hash,meta,text_source,text_reliable)
+      VALUES (?,'gmail',?,?,?,'gmail_internal',1,?,?,?,'native',1)`)
+      .run(uid, id, title, date, now, 'a'.repeat(64), JSON.stringify({ extracted_as:'gmail', ...meta }));
+    const chunks = chunkText(headers + '\n\n' + body, { header:'[' + title + ']' });
+    for (const [i, text] of chunks.entries()) {
+      db.prepare(`INSERT INTO chunks(chunk_uid,doc_uid,chunk_ix,text,source,title,document_date)
+        VALUES (?,?,?,?,'gmail',?,?)`).run(uid + '#' + i, uid, i, text, title, date);
+    }
+  }
+
+  const calls = { reads:[], admissions:0, corrections:0, receipt:0, coverage:0, models:0, vectors:0, keyword:0, embeddings:0 };
+  const DB = { prepare(sql) {
+    let args = [];
+    async function rows() {
+      if (/UPDATE d1_turn/.test(sql)) { calls.admissions++; await onAdmission?.(); }
+      if (/owner_saved_images|owner_correction\.version/.test(sql)) { calls.corrections++; await onCorrection?.(); }
+      if (/newest stored gmail/.test(sql)) { calls.receipt++; await onReceipt?.(); }
+      if (/chunks_fts MATCH/.test(sql)) calls.keyword++;
+      if (/WITH authorized AS MATERIALIZED/.test(sql)) {
+        calls.reads.push(args[0]);
+        await onRead?.(args[0], db, calls);
+      }
+      if (/SELECT inventory\.\*/.test(sql)) {
+        calls.coverage++;
+        await onCoverage?.();
+        throw new Error('fixture coverage unavailable');
+      }
+      if (/FROM vector_outbox/.test(sql) && /AS upserts/.test(sql))
+        return [{ n:1, oldest:now - 60000, upserts:1, deletes:0, submitted:0 }];
+      if (/AS live_vectors/.test(sql)) return [{ schema_version:106, projection_status:'pending',
+        bootstrap_epoch:1, expected_vectors:1927551, live_vectors:1927552 }];
+      const bindings = /\?1\b/.test(sql)
+        ? [Object.fromEntries(args.map((arg,i) => ['?' + (i+1), arg]))] : args;
+      return db.prepare(sql).all(...bindings);
+    }
+    return {
+      bind(...values) { args = values; return this; },
+      async all() { return { success:true, results:await rows() }; },
+      async first() { return (await rows())[0] ?? null; },
+      async run() { return this.all(); },
+    };
+  } };
+  const env = { STORAGE:'d1', D1_TURNS:onAdmission ? 'on' : 'off', DB, ADMIN_KEY:crypto.randomUUID(), BRAIN_TIMEZONE:'America/Phoenix',
+    AI:{ async run(model) {
+      if (model.includes('bge-base')) { calls.embeddings++; return { data:[[1]] }; }
+      calls.models++;
+      throw new Error('unexpected answer model');
+    } },
+    VECTORIZE:{
+      async describe() { return { vectorCount:1927551 }; },
+      async query() { calls.vectors++; await onQuery?.(); return { matches:[] }; },
+    } };
+  async function ask(q, filters = {}, expectedStatus = 200) {
+    const response = await worker.fetch(new Request('https://fixture.invalid/api/rag/think', {
+      method:'POST', headers:{ 'X-Admin-Key':env.ADMIN_KEY, 'Content-Type':'application/json' },
+      body:JSON.stringify({ q, limit:q === named ? 5 : 8, ...filters }),
+    }), env);
+    assert.equal(response.status, expectedStatus);
+    return response.json();
+  }
+  return { save, ask, calls, db };
+}
+
+function checkAnswer(result, count) {
+  assert.equal(result.answer_contract.read_count, 1, 'read ' + result.answer_contract.read_count + '/' +
+    result.answer_contract.retrieved_count);
+  assert.equal(result.answer_contract.retrieved_count, count);
+  assert.equal(result.documents_set_aside, count - 1);
+  assert.deepEqual(result.citations.map(c => c.ref), ['allowed']);
+  assert.deepEqual(result.results.map(r => r.source_id), ['allowed']);
+  assert.match(result.answer.split('\n')[0], /newest[^.]*read/i);
+  assert.match(result.answer, /allowed@example\.invalid/);
+  assert.match(result.answer, /"Delivery update" \[1\]/);
+  assert.match(result.answer, /2026-12-21 19:33:00 UTC/);
+  assert.equal(result.answer.match(/a newer message may exist/gi)?.length, 1);
+  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|19:54:00|19:41:00/);
+  assert.doesNotMatch(result.answer, /confidence|\d+%|haven.t found a readable/i);
+  for (const label of ['Coverage:', 'Missing or counted twice:', 'Estimates:', 'How to check:'])
+    assert.ok(result.answer.includes('\n' + label));
+  assert.ok(result.confidence.percent < 100);
+}
+
+for (const q of [plain, named]) test('three incomplete screens then a readable receipt: ' + q, async t => {
+  const { save, ask, calls } = mailbox(t, { onRead(id) {
+    if (id.includes('sealed')) throw new Error('incomplete read');
+  } });
+  save('sealed1', '13:23');
+  save('sealed2', '12:54');
+  save('sealed3', '12:41');
+  save('allowed', '12:33', { title:'Delivery update' });
+  save('older', '12:30');
+  const result = await ask(q);
+  assert.equal(calls.receipt, 1);
+  assert.deepEqual(calls.reads.slice(0,3), ['gmail:sealed1','gmail:sealed2','gmail:sealed3']);
+  assert.equal(calls.coverage, 1);
+  assert.equal(result.degraded, 'vector');
+  assert.equal(result.degraded_reason, 'projection-catching-up');
+  assert.equal(result.meaning_search.visible, 1927551);
+  assert.equal(result.meaning_search.total, 1927552);
+  for (const type of ['sensitive_screening_incomplete','gmail_receipt_withheld','coverage_unavailable','keyword_only_indexing'])
+    assert.ok(result.gaps.some(g => g.type === type), type);
+  checkAnswer(result, 4);
+  assert.deepEqual(calls.reads.slice(3), ['gmail:allowed']);
+  assert.equal(calls.models, 0);
+  assert.equal(calls.keyword + calls.embeddings + calls.vectors, 0);
+});
+
+test('a private leader cannot supply a sender, title, time, citation or body', async t => {
+  const { save, ask, calls } = mailbox(t);
+  save('sealed', '13:23', { body:'Passport' });
+  save('allowed', '12:33', { title:'Delivery update' });
+  const result = await ask(named);
+  assert.deepEqual(calls.reads, ['gmail:sealed','gmail:allowed']);
+  assert.equal(result.withheld_documents.count, 1);
+  checkAnswer(result, 2);
+});
+
+test('the exact receipt does not wait on ranked retrieval or ask a model', async t => {
+  const { save, ask, calls } = mailbox(t, { onQuery() { t.mock.timers.tick(121_000); } });
+  save('allowed', '13:23', { title:'Delivery update' });
+  const result = await ask(plain);
+  assert.equal(calls.receipt, 1);
+  assert.deepEqual(calls.reads, ['gmail:allowed']);
+  assert.ok(Date.now() - now < 120_000, 'ranked search exhausted the MCP budget');
+  assert.equal(calls.keyword + calls.embeddings + calls.vectors + calls.models, 0);
+  assert.match(result.answer, /allowed@example\.invalid/);
+  assert.match(result.answer, /2026-12-21 20:23:00 UTC/);
+  assert.doesNotMatch(result.answer, /a newer message may exist/i);
+});
+
+// Resolve too late for admission. Advancing the injected clock also lets a
+// regression finish normally instead of hanging the runner.
+function late(t, delay) {
+  return new Promise(resolve => {
+    setTimeout(resolve, delay);
+    queueMicrotask(() => t.mock.timers.tick(delay));
+  });
+}
+
+test('a slow screen and slow coverage cannot suppress a timely backup', async t => {
+  const { save, ask, calls } = mailbox(t, {
+    onRead(id) { if (id === 'gmail:sealed') return late(t, 5000); },
+    onCoverage() { return late(t, 5000); },
+  });
+  save('sealed', '13:23');
+  save('allowed', '12:33', { title:'Delivery update' });
+  const result = await ask(plain);
+  assert.equal(calls.coverage, 1);
+  assert.deepEqual(calls.reads, ['gmail:sealed','gmail:allowed']);
+  checkAnswer(result, 2);
+});
+
+test('projection, revision and policy failures never clear an older candidate', async t => {
+  const { save, ask, calls } = mailbox(t, { onRead(id, db) {
+    if (id === 'gmail:sealed2') db.prepare('UPDATE documents SET content_hash=? WHERE doc_uid=?')
+      .run('b'.repeat(64), id);
+  } });
+  save('sealed1','13:23',{ meta:{ extra:'x'.repeat(24001) } });
+  save('sealed2','12:54');
+  save('sealed3','12:41',{ body:'Passport' });
+  save('allowed','12:33',{ title:'Delivery update' });
+  const result = await ask(named);
+  assert.equal(calls.receipt, 1);
+  assert.deepEqual(calls.reads.slice(0,2), ['gmail:sealed2','gmail:sealed3']);
+  assert.equal(result.withheld_documents.count, 1);
+  checkAnswer(result, 4);
+});
+
+test('the authorized transient retry still wins, and body From lines are not senders', async t => {
+  const { save, ask, calls } = mailbox(t, { onRead(id, db, log) {
+    if (log.reads.length === 1) throw new Error('D1_ERROR: timed out');
+  } });
+  save('allowed','13:23',{ from:'', body:'From: forged@example.invalid' });
+  save('older','12:33');
+  const result = await ask(named);
+  assert.deepEqual(calls.reads, ['gmail:allowed','gmail:allowed']);
+  assert.equal(result.citations[0].ref, 'allowed');
+  assert.match(result.answer, /sender.*(?:unavailable|missing|not (?:recorded|shown|saved))/i);
+  assert.doesNotMatch(result.answer, /forged|newer message may exist/i);
+});
+
+test('a bounded all-held window gives a count, no message details and no mailbox absence claim', async t => {
+  const { save, ask, calls } = mailbox(t);
+  for (let i = 0; i < 13; i++) save('sealed' + i, '13:' + (23-i), { body:'Passport' });
+  const result = await ask(named);
+  assert.equal(calls.receipt, 1);
+  assert.equal(calls.reads.length, 12);
+  assert.equal(result.documents_set_aside, 12);
+  assert.equal(result.answer_contract.read_count, 0);
+  assert.equal(result.citations.length + result.results.length, 0);
+  assert.match(result.answer, /^I checked 12 /);
+  assert.doesNotMatch(result.answer, /haven.t found|no (?:email|messages)|newest saved message/i);
+  assert.doesNotMatch(JSON.stringify(result), /sealed|passport|20:23:00/i);
+});
+
+test('a stalled mailbox comparison is bounded without exposing late rows', async t => {
+  const { save, ask, calls } = mailbox(t, { onReceipt() { return late(t, 35_000); } });
+  save('sealed', '13:23');
+  const result = await ask(plain);
+  assert.equal(calls.receipt, 1);
+  assert.deepEqual(calls.reads, []);
+  assert.equal(result.answer_contract.read_count, 0);
+  assert.ok(result.gaps.some(g => g.type === 'document_read_incomplete'));
+  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00/);
+});
+
+test('unqualified mail stays on ordinary retrieval when other mail is in scope', async t => {
+  const { save, ask, calls, db } = mailbox(t);
+  save('allowed','13:23');
+  save('other','13:24');
+  db.exec(`INSERT INTO sources(name,kind,created_at) VALUES ('other','imap','2026-12-21');
+    UPDATE documents SET source='other' WHERE source_id='other';
+    UPDATE chunks SET source='other' WHERE doc_uid='gmail:other';`);
+  const result = await ask(plain);
+  assert.ok(calls.keyword > 0);
+  assert.equal(calls.receipt, 0);
+  assert.doesNotMatch(result.answer, /newest (?:saved|readable) message/i);
+});
+
+test('tied leaders remain tied and never borrow a sender from each other', async t => {
+  const { save, ask, calls } = mailbox(t);
+  save('first', '13:23');
+  save('second', '13:23');
+  save('older', '12:54');
+  const result = await ask(named);
+  assert.equal(calls.receipt, 1);
+  assert.equal(calls.reads.length, 2);
+  assert.equal(result.citations.length, 2);
+  assert.ok(result.gaps.some(g => g.type === 'gmail_receipt_tie'));
+  assert.match(result.answer, /"first" \[1\].*first@example\.invalid.*"second" \[2\].*second@example\.invalid.*tie for newest/);
+});
+
+test('a stored pending Gmail body is a placeholder, not a receipt to cite', async t => {
+  const { save, ask, calls } = mailbox(t);
+  save('sealed', '13:23', { title:'Email body withheld for credential safety',
+    meta:{ gmail_attachment_body_pending:true, gmail_attachment_manifest:[] } });
+  save('allowed','12:33',{ title:'Delivery update' });
+  const result = await ask(named);
+  assert.equal(calls.receipt, 1);
+  assert.equal(result.citations[0]?.ref, 'allowed');
+  checkAnswer(result, 2);
+});
+
+test('a receipt only supports its saved headers and keeps the coverage limits visible', async t => {
+  const { save, ask, calls } = mailbox(t);
+  save('sealed','13:23',{ body:'Passport' });
+  save('allowed','12:33',{ title:'Delivery update' });
+  const result = await ask(plain);
+  assert.equal(calls.receipt, 1);
+  assert.equal(result.citations[0].ref, 'allowed');
+  assert.doesNotMatch(result.answer, /lease, contract|currency or nonmonetary|monthly, weekly/);
+  assert.equal(result.evidence_gate?.supported, true);
+  assert.equal(result.evidence_gate.complete, false);
+  assert.deepEqual(result.evidence_gate.evidence, [1]);
+  assert.match(result.answer, /coverage|sync/i);
+});
+
+test('a readable message after a failed revision check stays within the requested source', async t => {
+  const { save, ask, calls, db } = mailbox(t, { onRead(id, db) {
+    if (id === 'gmail:sealed') db.prepare('UPDATE documents SET deleted_at=? WHERE doc_uid=?').run(now, id);
+  } });
+  save('sealed', '13:23');
+  save('external', '12:54');
+  save('allowed', '12:33', { title:'Delivery update' });
+  db.exec(`INSERT INTO sources(name,kind,created_at) VALUES ('extra','gmail','2026-12-21');
+    UPDATE documents SET source='extra' WHERE source_id='external';
+    UPDATE chunks SET source='extra' WHERE doc_uid='gmail:external';`);
+  const result = await ask(plain, { source:'gmail' });
+  assert.deepEqual(calls.reads, ['gmail:sealed','gmail:allowed']);
+  checkAnswer(result, 2);
+  assert.doesNotMatch(JSON.stringify(result), /external@example/);
+});
+
+test('a late tied read does not discard a timely co-leader', async t => {
+  const { save, ask, calls } = mailbox(t, { onRead(id) {
+    if (id.includes('sealed')) return new Promise(resolve => {
+      setTimeout(resolve, 5000);
+      setImmediate(() => t.mock.timers.tick(5000));
+    });
+  } });
+  save('sealed', '12:33');
+  save('allowed', '12:33', { title:'Delivery update' });
+  save('older', '12:30');
+  const result = await ask(plain);
+  assert.deepEqual(calls.reads.slice(0, 2).sort(), ['gmail:allowed','gmail:sealed']);
+  checkAnswer(result, 2);
+  assert.equal(calls.reads.length, 2);
+});
+
+test('a pending attachment does not hide a screened sender', async t => {
+  const { save, ask, calls, db } = mailbox(t);
+  save('allowed', '12:33', { title:'Delivery update', body:'From: forged@example.invalid' });
+  db.exec(`INSERT INTO refresh_sources(source,kind,binding,cursor_format,bridge_version,cursor,mode)
+    VALUES('gmail','gmail','fixture','fixture','fixture','fixture','cloud');
+    INSERT INTO refresh_history_items(source,item_id,epoch,state,obligation)
+    VALUES('gmail','allowed',1,'blocked','GMAIL_CLOUD_ATTACHMENTS_PENDING');`);
+  const result = await ask(named);
+  assert.deepEqual(calls.reads, ['gmail:allowed']);
+  assert.equal(result.results[0].google_content_obligation, 'GMAIL_CLOUD_ATTACHMENTS_PENDING');
+  assert.match(result.answer, /allowed@example\.invalid/);
+  assert.doesNotMatch(result.answer, /forged/);
+});
+
+test('the first nonblank, dated reading wins over an empty stored chunk', async t => {
+  const { save, ask, calls, db } = mailbox(t);
+  save('sealed','13:23');
+  db.exec("UPDATE chunks SET text='  ' WHERE doc_uid='gmail:sealed'");
+  save('allowed','12:33',{ title:'Delivery update' });
+  const result = await ask(plain);
+  assert.equal(calls.receipt, 1);
+  assert.equal(calls.reads[0], 'gmail:sealed');
+  checkAnswer(result, 2);
+});
+
+for (const q of [plain, named]) test('a ranked fallback cannot republish a held placeholder or claim newest: ' + q, async t => {
+  const { save, ask, calls } = mailbox(t, { onReceipt() { throw new Error('comparison unavailable'); } });
+  save('sealed','13:23',{ title:'Email body withheld for credential safety',
+    meta:{ gmail_attachment_body_pending:true }, body:'newest email in Gmail' });
+  save('allowed','12:33',{ title:'Delivery update', body:'email in Gmail' });
+  const result = await ask(q);
+  assert.equal(calls.receipt, 1);
+  assert.ok(calls.keyword > 0);
+  assert.equal(result.citations[0]?.ref, 'allowed');
+  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|newest saved message/);
+  assert.ok(result.gaps.some(g => g.type === 'gmail_receipt_lookup_failed'));
+});
+
+test('the last permitted candidate still fits the read budget after eleven slow screens', async t => {
+  const { save, ask, calls } = mailbox(t, { onRead(id) {
+    if (id.includes('sealed')) return late(t, 3001);
+  } });
+  for (let i = 0; i < 11; i++) save('sealed' + i, '13:' + (23-i));
+  save('allowed','12:33',{ title:'Delivery update' });
+  const result = await ask(plain);
+  assert.equal(calls.receipt, 1);
+  assert.equal(calls.reads.length, 12);
+  assert.ok(Date.now() - now < 36_000);
+  checkAnswer(result, 12);
+});
+
+// Advance real pending promises on an injected clock, including the D1 busy
+// backoff. A missing timeout must fail, even if the test runner stays idle.
+async function advance(t, reading, budget, shouldTick = () => true) {
+  let result;
+  reading.then(value => { result = value; });
+  for (let turn = 0; turn < 10000; turn++) {
+    await new Promise(resolve => setImmediate(resolve));
+    if (result) return result;
+    assert.ok(Date.now() - now < budget, 'route exceeded ' + budget + ' ms');
+    if (shouldTick()) t.mock.timers.tick(100);
+  }
+  assert.fail('request did not reach the expected wait');
+}
+
+for (const q of [plain, named]) test('busy database, lost connection and oversize metadata: ' + q, async t => {
+  const { save, ask, calls } = mailbox(t, { onRead(id) {
+    if (id === 'gmail:sealed1') throw new Error('D1_ERROR: D1 DB is overloaded');
+    if (id === 'gmail:sealed2') throw new Error('D1_ERROR: Network connection lost.');
+  } });
+  save('sealed1','13:23');
+  save('sealed2','12:54');
+  save('sealed3','12:41',{ meta:{ extra:'x'.repeat(24001) } });
+  save('allowed','12:33',{ title:'Delivery update' });
+  save('older','11:00');
+  const result = await advance(t, ask(q), 5000, () => calls.reads.at(-1) === 'gmail:sealed1');
+  assert.equal(calls.receipt, 1);
+  assert.deepEqual([...new Set(calls.reads)].slice(0,2), ['gmail:sealed1','gmail:sealed2']);
+  assert.equal(result.degraded_reason, 'projection-catching-up');
+  assert.equal(calls.coverage, 1);
+  checkAnswer(result, 4);
+  assert.equal(calls.reads.at(-1), 'gmail:allowed');
+  assert.equal(calls.keyword + calls.embeddings + calls.vectors + calls.models, 0);
+});
+
+const stalled = () => new Promise(() => {});
+
+test('one route deadline covers admission, comparison, screens, coverage and corrections', async t => {
+  const { save, ask, calls } = mailbox(t, {
+    onAdmission:() => late(t, 1000),
+    onReceipt:() => late(t, 29000),
+    onRead(id) { if (id.includes('sealed')) return late(t, 3000); },
+    onCoverage:() => late(t, 3000),
+    onCorrection() { return calls.corrections === 1 ? late(t, 2900) : stalled(); },
+  });
+  for (let i = 0; i < 11; i++) save('sealed' + i, '13:' + (23-i));
+  save('allowed','12:33',{ title:'Delivery update' });
+  const result = await advance(t, ask(named), 70_000, () => calls.corrections === 2);
+  assert.equal(calls.admissions, 1);
+  assert.equal(calls.receipt, 1);
+  assert.equal(calls.reads.length, 12);
+  assert.equal(calls.coverage, 1);
+  assert.equal(calls.corrections, 2);
+  assert.ok(Date.now() - now <= 70_000);
+  assert.match(result.answer, /corrections could not be checked/i);
+  checkAnswer(result, 12);
+});
+
+test('a stalled interactive turn cannot block the mailbox read', async t => {
+  const { save, ask, calls } = mailbox(t, { onAdmission:stalled });
+  save('allowed','12:33',{ title:'Delivery update' });
+  const result = await advance(t, ask(plain), 70_000, () => !calls.receipt);
+  assert.equal(calls.admissions, 1);
+  assert.deepEqual(calls.reads, ['gmail:allowed']);
+  assert.match(result.answer, /allowed@example\.invalid/);
+});
+
+test('a failed comparison and stalled ranked fallback share the same route deadline', async t => {
+  const { save, ask, calls } = mailbox(t, {
+    onReceipt() { throw new Error('comparison unavailable'); }, onQuery:stalled,
+  });
+  save('sealed','13:23',{ body:'newest email in Gmail' });
+  const result = await advance(t, ask(named), 70_000, () => calls.vectors > 0);
+  assert.equal(calls.receipt, 1);
+  assert.equal(calls.vectors, 1);
+  assert.equal(result.citations.length + result.results.length, 0);
+  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00/);
+  assert.match(result.answer, /receipt|mailbox/i);
+  assert.ok(result.gaps.some(g => g.type === 'document_read_incomplete'));
+});
+
+test('all incomplete reads report the count without returning any message', async t => {
+  const { save, ask, calls } = mailbox(t, { onRead() { throw new Error('incomplete'); } });
+  for (let i = 0; i < 5; i++) save('sealed' + i, '13:' + (23-i));
+  const result = await ask(plain);
+  assert.equal(calls.receipt, 1);
+  assert.equal(calls.reads.length, 5);
+  assert.equal(result.documents_set_aside, 5);
+  assert.equal(result.citations.length + result.results.length, 0);
+  assert.equal(result.evidence_gate.supported, false);
+  assert.equal(result.evidence_gate.complete, false);
+  assert.match(result.answer, /^I checked 5 /);
+  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|passport/i);
+  assert.doesNotMatch(result.answer, /confidence|\d+%|haven.t found/i);
+});
+
+test('a mixed-provider ranked fallback cannot expose a pending placeholder', async t=>{
+  const { save, ask, calls,db }=mailbox(t);
+  save('sealed','13:23',{ title:'Email body withheld for credential safety',
+    meta:{ gmail_attachment_body_pending:true }, body:'newest email in Gmail' });
+  save('other','12:54',{ body:'newest email received' });
+  db.exec(`INSERT INTO sources(name,kind,created_at) VALUES ('other','imap','2026-12-21');
+    UPDATE documents SET source='other' WHERE source_id='other';
+    UPDATE chunks SET source='other' WHERE doc_uid='gmail:other';`);
+  const r=await ask(plain);
+  assert.ok(calls.keyword);
+  assert.equal(calls.receipt,0);
+  assert.doesNotMatch(JSON.stringify(r),/sealed|20:23:00/);
+  assert.equal(r.citations[0]?.ref,'other');
+});
+
+test('the pending-body marker can change during refresh without a text revision', async t => {
+  const { save, ask, calls } = mailbox(t, { onRead(id, db) {
+    if (id === 'gmail:sealed') db.prepare("UPDATE documents SET meta=json_set(meta,'$.gmail_attachment_body_pending',1) WHERE doc_uid=?").run(id);
+  } });
+  save('sealed','13:23');
+  save('allowed','12:33',{ title:'Delivery update' });
+  const result = await ask(plain);
+  assert.equal(calls.receipt, 1);
+  assert.equal(calls.reads[0], 'gmail:sealed');
+  checkAnswer(result, 2);
+});
+
+test('a failed receipt comparison still screens a fourth ranked Gmail body without asserting newest', async t => {
+  const { save, ask, calls } = mailbox(t, {
+    onReceipt() { throw new Error('comparison unavailable'); },
+    onRead(id) { if (id.includes('sealed')) throw new Error('incomplete read'); },
+  });
+  for (let i = 0; i < 3; i++) save('sealed' + i, '13:' + (23-i), {body:'newest email in Gmail'});
+  save('allowed','12:33',{ title:'Delivery update',body:'email' });
+  const result = await ask(named);
+  assert.equal(calls.receipt,1);
+  assert.ok(calls.keyword);
+  assert.equal(calls.reads.filter(id=>id.includes('sealed')).length,3);
+  assert.equal(result.citations[0]?.ref,'allowed');
+  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|newest saved message/);
+  assert.ok(result.gaps.some(g => g.type === 'gmail_receipt_lookup_failed'));
+});
+
+test('a total timeout during coverage retains the screened receipt and its evidence limits', async t => {
+  const { save, ask, calls } = mailbox(t, {
+    onAdmission:() => late(t, 2900),
+    onReceipt:() => late(t, 33000),
+    onRead(id) { if (id.includes('sealed')) return late(t, 3000); },
+    onCoverage:stalled,
+  });
+  for (let i = 0; i < 11; i++) save('sealed' + i, '13:' + (23-i));
+  save('allowed','12:33',{ title:'Delivery update' });
+  const result = await advance(t, ask(plain), 70_000, () => calls.coverage > 0);
+  assert.equal(calls.coverage,1);
+  assert.equal(calls.reads.length,12);
+  checkAnswer(result,12);
+  assert.equal(result.evidence_gate.supported,true);
+  assert.equal(result.evidence_gate.complete,false);
+  assert.ok(result.gaps.some(g=>g.type==='document_read_incomplete'));
+  assert.ok(Date.now()-now <= 70_000);
+});
+
+test('all unreadable messages with missing dates still report a count', async t => {
+  const { save, ask, calls, db } = mailbox(t);
+  save('sealed','13:23',{ body:'Passport' });
+  db.exec("UPDATE documents SET date_reliable=0 WHERE doc_uid='gmail:sealed'");
+  const result = await ask(named);
+  assert.deepEqual(calls.reads,['gmail:sealed']);
+  assert.equal(result.documents_set_aside,1);
+  assert.equal(result.citations.length + result.results.length,0);
+  assert.match(result.answer,/^I checked 1 saved message\./);
+  assert.match(result.answer,/missing a reliable receipt time/);
+  assert.doesNotMatch(JSON.stringify(result),/sealed|passport|20:23:00/i);
+});

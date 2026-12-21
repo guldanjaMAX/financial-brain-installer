@@ -1026,8 +1026,9 @@ export function documentGapSummary(missing, gaps, docs) {
   return [bounded, `${limitation}, and ${effect}. Any financial impact is unknown.`].filter(Boolean).join(' ');
 }
 
-export function documentAnswerFooter({ read, retrieved, sources, dates, missing, rung, reading, summary }) {
+export function documentAnswerFooter({ read, retrieved, sources, dates, missing, rung, reading, summary, receipt }) {
   const coverage = `Read ${read} of ${retrieved} retrieved records from ${sources.join(', ') || 'sources unverified'}, dated ${dates.join(', ') || 'dates unverified'}.`;
+  if (receipt) return `\n\nCoverage: ${coverage}\nMissing or counted twice: ${summary}\nEstimates: None.${read ? ' Times come from saved Gmail receipts.' : ''}\nHow to check: Compare the latest messages in Gmail with this reading.`;
   return `\n\nCoverage: ${coverage}${reading ? `\nWhat it read:\n${reading}` : ''}\nMissing or counted twice: ${summary || missing.join(' ') + ' Any monetary impact or duplicate amount is unknown unless stated in the quoted records.'}\nEstimates: ${rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.' : 'Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.'}\nHow to check: ${read ? 'Open the cited originals and reconcile their dates, subjects and figures' : 'Complete the source search and read the matching originals'}.`;
 }
 
@@ -1191,11 +1192,15 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     const labels = [...new Set(sources)].join(', ') || 'the requested sources (source inventory unverified)';
     const through = (coverage?.sources || []).filter(s => s.last_ingest_at).map(s => `${s.name}: ${s.last_ingest_at}`).sort().join(', ') || 'dates unverified';
     rung = 4;
-    answer = retrievedCount === 0 && searchComplete && !unreadConnectorNote
-      ? `Not found in 0 records returned by this search from ${labels}, read through ${through}.`
-      : screenedCount > 0
-        ? DOCUMENT_SET_ASIDE_EMPTY
-        : `The available reading contains no readable matching statement. ${retrievedCount} record(s) were returned; ${searchComplete ? 'their missing text is unverified' : 'the search is incomplete and matching records may be missing'}.`;
+    answer = gmailReceipt
+      ? screenedCount
+        ? `I checked ${screenedCount} saved ${screenedCount === 1 ? 'message' : 'messages'}. The latest receipt is still unverified.`
+        : 'The latest email receipt is still unverified.'
+      : retrievedCount === 0 && searchComplete && !unreadConnectorNote
+        ? `Not found in 0 records returned by this search from ${labels}, read through ${through}.`
+        : screenedCount > 0
+          ? DOCUMENT_SET_ASIDE_EMPTY
+          : `The available reading contains no readable matching statement. ${retrievedCount} record(s) were returned; ${searchComplete ? 'their missing text is unverified' : 'the search is incomplete and matching records may be missing'}.`;
     // A route that read nothing says why first; it is also a named gap.
     if (typeof notice === 'string' && notice.trim()) answer = `${notice.trim()} ${answer}`;
   }
@@ -1433,21 +1438,38 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     : connectorCoverageNote(gaps, used, question, requestedSource, coverage);
   // Receipt order is a property of the authorized mailbox comparison. Use
   // only screened metadata and retain the attributed reading's score ceiling.
-  if (gmailReceipt && used.length && used.every(doc => doc.date_reliable &&
-      doc.date_source === 'gmail_internal' && doc.ts && doc.ts === used[0].ts)) {
-    const subject = doc => `${markerSafe(JSON.stringify(recordTitle(doc)))} [${doc.n}]`;
+  const receipt = gmailReceipt && used.every(doc => doc.date_reliable &&
+    doc.date_source === 'gmail_internal' && doc.ts && doc.ts === used[0].ts);
+  if (receipt && used.length) {
+    const held = gaps.some(gap => gap.type === 'gmail_receipt_withheld');
+    const subject = doc => `${markerSafe(JSON.stringify(recordTitle(doc)))} [${doc.n}]` +
+      (doc.gmailFrom ? ` from ${markerSafe(JSON.stringify(doc.gmailFrom))}` : used.length > 1 ? ' (sender unavailable)' : '');
     const received = used[0].ts.replace('T', ' ').replace(/(?:\.000)?Z$/, ' UTC');
     answer = used.length === 1
-      ? `The newest saved message I can verify is ${subject(used[0])}, received ${received}.`
+      ? held
+        ? `The newest saved message I can read is ${subject(used[0])}, received ${received}.\nA newer message may exist. Some messages could not be shown.`
+        : `The newest saved message I can verify is ${subject(used[0])}, received ${received}.`
       : `${used.map(subject).join(' and ')} tie for newest among the saved messages I can verify. Both arrived at ${received}.`;
     reading = undefined;
   }
   if (connectorNote) answer += `\n\n${connectorNote}`;
   const ownerMissing = missingFrom(deductions.filter(deduction => !deduction.connector));
   const details = /\b(?:full|all|detailed|show|list) (?:the )?(?:gap details|gaps|missing evidence|coverage details|reading details|details)\b/i.test(question);
-  const summary = !smokeFacts && !details ? documentGapSummary(ownerMissing, gaps, used) : null;
+  // The comparison establishes a receipt, not the financial terms of
+  // anything mentioned in the message. Retain the full internal deductions.
+  // Explicit subject-and-date citations retain the full document evidence
+  // footer. Keep screening limits visible even on a partial comparison.
+  const briefReceipt = receipt && (screenedCount || !/\bby subject and date\.?$/i.test(question.trim()));
+  const summary = briefReceipt ? [
+    'Live inbox coverage is unverified.',
+    used.length === 1 && !used[0].gmailFrom ? 'Sender unavailable.' : '',
+    gaps.some(g => g.type === 'document_read_incomplete') ? 'The mailbox check did not finish.' : '',
+    screenedCount && !used.length ? 'The checked messages could not be shown.' : '',
+    ...gaps.filter(g => ['gmail_receipt_tie','gmail_receipt_missing'].includes(g.type)).map(g => g.detail),
+    gaps.some(g => g.type === 'keyword_only_indexing') ? 'Search indexing is still catching up.' : '',
+  ].filter(Boolean).join(' ') : !smokeFacts && !details ? documentGapSummary(ownerMissing, gaps, used) : null;
   answer += documentAnswerFooter({ read: used.length, retrieved: retrievedCount, sources, dates,
-    missing: ownerMissing, ...smokeFacts, rung, reading, summary });
+    missing: ownerMissing, ...smokeFacts, rung, reading, summary, receipt:briefReceipt });
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('DOCUMENT_ANSWER_EMPTY');
   return { answer, confidence, confidence_text: ownerConfidenceLine(confidence),
     documents_set_aside: screenedCount || undefined,

@@ -123,10 +123,11 @@ import { OWNER_REMOVED_LABEL, OWNER_REMOVAL_LEDGER_SCHEMA, envelopeOwnerRemovalK
 import { installedSchemaVersion, acceleratedVectorBootstrap, drainOutbox, outboxDepth, vectorReadiness, retryQuarantinedVectorOps, forget, forgetFamilies, listSourceFamilies, SOURCE_FAMILY_CURSOR_MAX_BYTES, SOURCE_FAMILY_UID_FILTER_MAX, sourceFamilyCounts, sourceRetirementState, reindex, coverageGapReport, freshnessReport, sourceFreshnessCounts, diagnose } from "./lib/store-d1.js";
 import { embedText, embedTexts } from "./lib/supabase.js";
 import {
-  currentEvidenceCandidates, hasExplicitCurrentIntent, newestCurrentEvidence,
+  currentEvidenceCandidates, hasExplicitCurrentIntent, isNewestGmailQuestion, isNewestMailQuestion, newestCurrentEvidence,
   recordObservation, reliableRecordObservationTime,
   parseCanonicalEvidenceDate, reliableDocumentTime, retrievalTimeWindow,
 } from "./lib/query-intent.js";
+import { googleContentNotice } from "./lib/google-content-debt.js";
 import { microsoftStatusNotice } from "./lib/microsoft-retained-status.js";
 import { closedAuthCode, signInProvider, signInAttemptStatement, publicSignIns } from './lib/provider-signin.js';
 import { computeAnswerConfidence, refusalConfidence } from "./lib/confidence.js";
@@ -468,9 +469,30 @@ function citationForDocument(document) {
   };
 }
 
+// Read only the opening block of an admitted body. Quoted replies and
+// private metadata must not supply a sender.
+function gmailFrom(row) {
+  const prefix = `[${row.title}]\n\n`;
+  const notice = googleContentNotice(row.google_content_obligation);
+  let text = row.snippet || '';
+  if (notice && text.startsWith(notice + '\n')) text = text.slice(notice.length + 1);
+  const start = text.startsWith(prefix) ? prefix.length : 0;
+  const headers = text.slice(start, start + 4096).split(/\r?\n\r?\n/, 1)[0].split(/\r?\n/);
+  if (!headers.every(line => /^(?:From|To|Cc|Date|Subject|Attachments):/i.test(line))) return null;
+  const from = headers.filter(line => /^From:/i.test(line));
+  return from.length === 1 && from[0].length <= 512 ? from[0].slice(5).trim() || null : null;
+}
+
 // A comparison across saved messages says nothing about live Gmail. Only
 // screened rows can supply the subject, timestamp and citation. A runner-up
 // shown after screening never inherits the first row's claim.
+function gmailReceiptGate(status, docs) {
+  if (!status?.dated || !docs.length || !docs.every(doc => doc.date_reliable &&
+      doc.date_source === 'gmail_internal' && doc.ts && doc.ts === docs[0].ts)) return null;
+  return { supported:true, complete:false, evidence:docs.map(doc => doc.n),
+    reason:'Saved Gmail receipts only. Live inbox order is unverified.' };
+}
+
 function gmailReceiptGaps(status, fallback) {
   const gaps = [];
   const add = (type, detail) => gaps.push({type, detail, missing:detail});
@@ -478,14 +500,36 @@ function gmailReceiptGaps(status, fallback) {
     'I could not compare Gmail receipt times across the mailbox. The newest message is unverified.');
   if (status.missingDate) add('gmail_receipt_missing',
     'Some saved Gmail messages are missing a reliable receipt time and could be newer.');
-  if (status.tied) add('gmail_receipt_tie', status.moreTies
+  if (status.tied && !fallback) add('gmail_receipt_tie', status.moreTies
     ? 'More than two messages share the same receipt time. These citations may not include them all.'
     : 'Two messages share the same receipt time. Gmail gives no order between them.');
   if (fallback) add('gmail_receipt_withheld', status.dated
-    ? 'A newer or equally recent matching message could not be shown. The newest readable message remains unverified.'
+    ? 'A newer message may exist.'
     : 'A matching Gmail message could not be shown. Its receipt time remains unverified.');
   return gaps;
 }
+
+// The local MCP aborts after 120 s. A late result cannot enter the
+// reading. D1 does not cancel an in-flight statement when the timer wins.
+const NEWEST_MAIL_ROUTE_MS = 70_000;
+const MAIL_STEP_MS = 3000;
+const mailStepEnd = deadline => Math.min(deadline, Date.now() + MAIL_STEP_MS);
+
+async function mailRead(run, until, fallback) {
+  const ms = until - Date.now();
+  if (ms <= 0) {
+    if (fallback === undefined) throw new Error('Mail read timed out');
+    return fallback;
+  }
+  let timer;
+  try {
+    return await Promise.race([run(), new Promise((resolve, reject) => {
+      timer = setTimeout(() => fallback === undefined ? reject(new Error('Mail read timed out')) : resolve(fallback), ms);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+const receiptQuestion = q => isNewestMailQuestion(q) || isNewestGmailQuestion(q);
 
 async function unifiedRetrieve(env, url, {
   limit, access = null, scope = { all: true }, scopePrincipalKind = "owner",
@@ -1297,7 +1341,7 @@ async function finalizeThinkResponse(response, question) {
   }, clientError ? status : 200);
 }
 
-async function handleThink(env, request, ...rest) {
+async function handleThink(env, request, { startedAt, admission }, ...rest) {
   let question = "";
   let workflow = false;
   try {
@@ -1309,12 +1353,17 @@ async function handleThink(env, request, ...rest) {
       if (["string", "number", "boolean"].includes(typeof payload.q)) question = String(payload.q).trim();
     }
   } catch { /* the route itself reports an unreadable body */ }
+  // Include work already spent on this request. Interactive admission is
+  // advisory and may itself be queued behind a refresh on a busy database.
+  const deadline = !workflow && receiptQuestion(question) && backendOf(env) === D1
+    ? startedAt + NEWEST_MAIL_ROUTE_MS : null;
+  if (admission) await (deadline ? mailRead(() => admission, mailStepEnd(deadline), null) : admission);
   // A body with no question, or a structured workflow action, owes no
   // document answer; its own route contract applies unchanged.
-  if (!question || workflow) return handleThinkRoute(env, request, ...rest);
+  if (!question || workflow) return handleThinkRoute(env, request, null, ...rest);
   let response = null;
   try {
-    response = await handleThinkRoute(env, request, ...rest);
+    response = await handleThinkRoute(env, request, deadline, ...rest);
   } catch {
     response = null;
   }
@@ -1329,7 +1378,16 @@ async function handleThink(env, request, ...rest) {
   const body = thinkResponseBodies.get(finalized);
   const targetIds = body.answer_contract?.kind === 'ledger' ? null : correctionTargets(body);
   if (targetIds && !targetIds.length) return finalized;
-  const annotated = await withOwnerCorrections(env,body,targetIds ? {targetIds} : {});
+  const options = targetIds ? { targetIds } : {};
+  if (targetIds && deadline) {
+    // Keep the existing unavailable-correction deduction on a slow read.
+    options.read = async (sql, args = []) => {
+      const page = await mailRead(() => env.DB.prepare(sql).bind(...args).all(), mailStepEnd(deadline));
+      if (page?.success === false || !Array.isArray(page?.results)) throw new Error('Incomplete correction read');
+      return page.results;
+    };
+  }
+  const annotated = await withOwnerCorrections(env, body, options);
   return annotated === body ? finalized : privateNoStore(jsonResponse(annotated));
 }
 
@@ -1366,7 +1424,7 @@ async function answerRequestedBankActivityRow(env, selector, origin, includeProb
 }
 
 async function handleThinkRoute(
-  env, request, access = null, grantScope = { all: true }, scopePrincipalKind = "owner", timing = null,
+  env, request, deadline, access = null, grantScope = { all: true }, scopePrincipalKind = "owner", timing = null,
   cfoCapability = null, cfoReauthorize = async () => false,
 ) {
   const url = await privateRagParameters(request, { allowWorkflow: true });
@@ -1382,7 +1440,8 @@ async function handleThinkRoute(
   }
   let safeDocumentResults = [];
   let safeSetAsideCount = 0;
-  try {
+  let safeReceipt;
+  const read = async () => {
   const scope = await measureQueryStage(timing, "scope", () => applyBusinessScope(env, url));
   if (!scope.ok) return scope.response;
   const entityScope = scope.entityScope;
@@ -1423,7 +1482,11 @@ async function handleThinkRoute(
     filters: filtersFrom(url), entityScope, ledgerEligible: !taxQuestion.applicable }, async (ledgerGap) => {
       documentResponse = await handleDocumentThink(
         env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion,
-        (results, setAside) => { safeDocumentResults = results; safeSetAsideCount = setAside; });
+        (results, setAside, receipt) => {
+          safeDocumentResults = results;
+          safeSetAsideCount = setAside;
+          safeReceipt = receipt;
+        }, deadline);
       return documentResponse;
     });
   // Compatibility readings do not carry the money tools' assessment. Keep
@@ -1441,22 +1504,31 @@ async function handleThinkRoute(
     return parsed;
   }
   return response;
+  };
+  try {
+    return await (deadline ? mailRead(read, deadline) : read());
   } catch {
     // Authenticated read failures still owe the owner an answer. Never retry
     // around correction/access integrity, and never export the raw exception.
     // Only rows that already passed the document screen may survive here.
     const gaps = [{type:'document_read_incomplete',detail:'The source search or answer processing did not complete. Matching records and their current corrections remain unverified.'}];
     const docs = safeDocumentResults.slice(0,12).map(citationCandidateForResult);
+    if (safeReceipt) {
+      gaps.push(...gmailReceiptGaps(safeReceipt, safeSetAsideCount > 0));
+      for (const [i, doc] of docs.entries()) doc.gmailFrom = gmailFrom(safeDocumentResults[i]);
+    }
     const finalized = finalizeDocumentAnswer({question:q,docs,gaps,searchComplete:false,
+      gmailReceipt:safeReceipt?.dated || Boolean(deadline && !docs.length),
       retrievedCount:safeDocumentResults.length + safeSetAsideCount,screenedCount:safeSetAsideCount,
       checks:[{supported:false,complete:false,error:'The authenticated reading did not complete.'}]});
     return finalizedThink({mode:'think',...finalized,usedDocs:undefined,gaps,
       results:safeDocumentResults,citations:finalized.usedDocs.map(citationForDocument),
-      evidence_gate:{supported:false,complete:false,evidence:[],reason:'The authenticated reading did not complete.'}});
+      evidence_gate:gmailReceiptGate(safeReceipt, finalized.usedDocs) ||
+        {supported:false,complete:false,evidence:[],reason:'The authenticated reading did not complete.'}});
   }
 }
 
-async function handleDocumentThink(env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion, onSafeReading) {
+async function handleDocumentThink(env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion, onSafeReading, deadline) {
   const unsupportedAnswer = "The documents do not answer the question.";
   const timeWindow = questionRetrievalWindow(env, url, q);
   const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit")) || 8, 1), 20);
@@ -1465,10 +1537,12 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     access, grantScope, scopePrincipalKind, entityScope,
   }));
 
+  // Leave room for the walk even if the comparison or ranked fallback stalls.
+  const retrieval = () => unifiedRetrieve(env, url, { limit, access, scope: grantScope, scopePrincipalKind, timing, boundThinkText:true });
   const {
     newestGmail, retrievalReceipt, retrievalCoverage, meaningSearch, retrievalProjectionIncomplete,
     matches, evidenceAuthority, degraded, degradedReason, retrievalScope, access: accessSummary, ignoredFilters,
-  } = await unifiedRetrieve(env, url, { limit, access, scope: grantScope, scopePrincipalKind, timing, boundThinkText:true });
+  } = await (deadline ? mailRead(retrieval, Math.min(deadline, Date.now() + 34_000)) : retrieval());
   // Filter before deriving prompts, citations, gaps, or exported candidates.
   // Ledger admission misses some money phrasings, so no ledgerGap is required.
   const retrievedCandidates = Array.isArray(matches) ? matches : [];
@@ -1476,18 +1550,35 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   // scoped ledger for bank figures in money answers.
   const documentCandidates = ledgerGap || moneyQuestionHandoff(q)
     ? retrievedCandidates.filter(row => row.source !== BANK_ACTIVITY_SOURCE) : retrievedCandidates;
-  const screen = (rows, retryTransientRead = false) => readDocumentEvidence(env, rows, {
-    access, scope:grantScope, filters:filtersFrom(url), retryTransientRead, screening: {
-      question: q, taxQuestion, owner: env.BRAIN_OWNER, now: Date.now(), timeZone: env.BRAIN_TIMEZONE,
-      // Related, solicited tax evidence still reaches the exact-scope guard.
-      deferTaxScope: taxQuestion.applicable && taxQuestion.resolved,
-    },
-  });
-  // Only the leading dated receipt can answer a newest-mail question.
+  const bounded = (run, fallback) => newestGmail && deadline
+    ? mailRead(run, mailStepEnd(deadline), fallback) : run();
+  const screen = async (rows, retryTransientRead = false) => {
+    // One deadline includes the retry and the larger screen-only window.
+    // A tied pair shares time, but a late read cannot discard its peer.
+    const until = mailStepEnd(deadline ?? Infinity);
+    const limitRead = run => mailRead(run, until, null);
+    const policy = await readDocumentEvidence(env, rows, {
+      access, scope:grantScope, filters:filtersFrom(url), retryTransientRead,
+      limitRead:newestGmail ? limitRead : undefined, mailReceipt:Boolean(deadline), screening: {
+        question: q, taxQuestion, owner: env.BRAIN_OWNER, now: Date.now(), timeZone: env.BRAIN_TIMEZONE,
+        // Related, solicited tax evidence still reaches the exact-scope guard.
+        deferTaxScope: taxQuestion.applicable && taxQuestion.resolved,
+      },
+    });
+    if (newestGmail) {
+      const readable = policy.rows.filter(row => row.snippet?.trim());
+      policy.incomplete += policy.rows.length - readable.length;
+      policy.rows = readable;
+    }
+    return policy;
+  };
+  // Screen in receipt order, stopping at the first permitted answer.
   const candidatePolicy = await screen(documentCandidates, newestGmail?.dated);
   const gmailSetAside = newestGmail && candidatePolicy.rows.length < documentCandidates.length;
   if (gmailSetAside && !candidatePolicy.rows.length) {
     for (const backup of newestGmail.backups) {
+      onSafeReading([], documentCandidates.length, newestGmail);
+      if (deadline && Date.now() >= deadline) break;
       const next = await screen([backup]);
       documentCandidates.push(backup);
       candidatePolicy.incomplete += next.incomplete;
@@ -1503,23 +1594,24 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       }
     }
   }
+  if (gmailSetAside && candidatePolicy.withheld) candidatePolicy.withheld.examined_count = documentCandidates.length;
   const screeningIncomplete = candidatePolicy.incomplete || retrievalProjectionIncomplete;
   const setAside = (candidatePolicy.withheld?.count || 0) + candidatePolicy.incomplete;
   const windowed = applyQuestionRetrievalWindow(candidatePolicy.rows, timeWindow);
   const identity = documentIdentityDecision(windowed.rows, q);
   if (identity?.state === 'ambiguous') return finalizedThink(identityClarificationAnswer(identity));
   const results = identity?.rows || windowed.rows;
-  onSafeReading(results, setAside);
+  onSafeReading(results, setAside, newestGmail);
   const meaningSearchStatus = meaningSearch
     ? { ...meaningSearch, line: meaningSearchLine(meaningSearch) }
     : null;
   const requestedFilters = filtersFrom(url);
   const [coverage, taxDocumentCoverage] = await Promise.all([
-    measureQueryStage(timing, "coverage", () => coverageForRead(env, {
+    bounded(() => measureQueryStage(timing, "coverage", () => coverageForRead(env, {
       access,
       scope: grantScope,
       requestedSource: requestedFilters.source || null,
-    })),
+    })), { gaps:[], unavailable:true }),
     measureQueryStage(timing, "coverage", () => taxDocumentCoverageForRead(env, {
       question: q,
       filters: requestedFilters,
@@ -1528,7 +1620,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     })),
   ]);
   const sourceStatuses = scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) && !access && !env[CONNECTOR_READ_SCOPE]
-    ? answerSourceStatuses(env, coverage, requestedFilters.source, results) : undefined;
+    ? bounded(() => answerSourceStatuses(env, coverage, requestedFilters.source, results), null) : undefined;
   const sourceCoverageGaps = coverage.unavailable
     ? [{
         type: "coverage_unavailable",
@@ -1569,14 +1661,14 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     if (ledgerGap?.missing) gaps.unshift(ledgerGap);
     const coverageIncomplete = disclosure.incomplete || (!disclosure.unavailable &&
       (sourceCoverageGaps.length > 0 || Boolean(documentTaxGap)));
-    const finalized = finalizeDocumentAnswer({ question:q, gaps, degraded, coverage, requestedSource:requestedFilters.source,
+    const finalized = finalizeDocumentAnswer({ question:q, gmailReceipt:Boolean(newestGmail && setAside), gaps, degraded, coverage, requestedSource:requestedFilters.source,
       docs:[], retrievedCount:documentCandidates.length, screenedCount:setAside,
       searchComplete:!disclosure.unavailable && !disclosure.incomplete && !screeningIncomplete,
       checks:taxQuestion.applicable && !taxQuestion.resolved ? [{supported:false,complete:false,reason:'tax scope is assumed; entity, year or form is missing'}] : [] });
     return finalizedThink({mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
       status:undefined, gaps, results:[], citations:[], withheld_documents:candidatePolicy.withheld,
       degraded:degraded || undefined, degraded_reason:degradedReason || undefined,
-      retrieval_scope:retrievalScope, access:accessSummary, evidence_authority:evidenceAuthority || undefined,
+      retrieval_scope:retrievalScope, access:accessSummary, evidence_authority:gmailSetAside ? undefined : evidenceAuthority || undefined,
       retrieval_receipt:retrievalReceipt, retrieval_coverage:retrievalCoverage, meaning_search:meaningSearchStatus,
       source_statuses:await sourceStatuses,
       ...(timeWindow ? {time_window:timeWindow.public} : {}),
@@ -1641,6 +1733,9 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     });
   }
   const docs = results.slice(0, 12).map(citationCandidateForResult);
+  if (newestGmail?.dated) {
+    for (const [i, doc] of docs.entries()) doc.gmailFrom = gmailFrom(results[i]);
+  }
   const requestedTaxFiling = (doc) =>
     doc.authority?.tax_scope?.applicable === true &&
     (doc.authority.tax_scope.matched === true ||
@@ -1824,7 +1919,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   // request that failed observation admission. Both paths share the gate below.
   const asksForBindingAgreement = /\b(?:bound by|legally binding|executed agreement|signed agreement|governing agreement)\b/i.test(q);
   const asksOwnerSpecificHighRiskFact = /\b(?:term sheet|parental leave|jury duty|i-9|401\s*\(?k\)?|office lease|ownership agreements?|blood type|soc\s*2|security certification|tpt license|vat|gst)\b/i.test(q);
-  let factAnswer = observedAnswer || moneyPolicy || taxQuestion.applicable || asksForBindingAgreement || asksOwnerSpecificHighRiskFact
+  let factAnswer = newestGmail || observedAnswer || moneyPolicy || taxQuestion.applicable || asksForBindingAgreement || asksOwnerSpecificHighRiskFact
     ? null : entityFactAnswer({
       question: q, results, docs, owner: env.BRAIN_OWNER || null,
       filters: requestedFilters, gaps, coverageGaps: sourceCoverageGaps,
@@ -1866,7 +1961,9 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   };
   try {
     let repairInstruction = "";
-    for (let attempt = 0; !observedAnswer && !factAnswer && attempt < 2; attempt++) {
+    // Receipt order and headers are deterministic. No draft or model gate
+    // can add evidence to this comparison.
+    for (let attempt = 0; !newestGmail && !observedAnswer && !factAnswer && attempt < 2; attempt++) {
       let data;
       try {
         data = await callObservedModel({
@@ -2439,7 +2536,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   const passageAnswer = evidenceGate?.supported === true && answer === verifiedPassageDraft ? verifiedPassageDraft : null;
   // The mailbox comparison establishes only receipt order. A model's draft
   // about the contents must never replace the saved subject and receipt.
-  const finalized = finalizeDocumentAnswer({ question:q, gmailReceipt:newestGmail && !gmailSetAside && newestGmail.dated,
+  const finalized = finalizeDocumentAnswer({ question:q, gmailReceipt:newestGmail?.dated,
     draft:newestGmail ? null : passageAnswer ?? (evidenceGate?.supported === true && evidenceGate?.complete === true && !checkVerdicts.some(c=>c.supported!==true || c.complete!==true) ? answer : candidateDraft),
     verifiedPassageDraft:newestGmail ? null : passageAnswer,
     sourceClaims:verifiedSourceClaims, sourceBoundDraft:documentAnswerNotes.length || sourceBoundDocumentDraft ? checkedDocumentDraft : null,
@@ -2447,6 +2544,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     docs, approvedDocs, checks:checkVerdicts, gaps, coverage, requestedSource:requestedFilters.source, degraded,
     retrievedCount:documentCandidates.length, screenedCount:setAside,
     searchComplete:!searchDisclosure.unavailable && !searchDisclosure.incomplete && !screeningIncomplete });
+  evidenceGate = gmailReceiptGate(newestGmail, finalized.usedDocs) || evidenceGate;
   if (documentAnswerNotes.length && finalized.answer_contract.written === true) {
     finalized.answer = finalized.answer.replace('\n\nCoverage:', `\n\n${documentAnswerNotes.join('\n\n')}\n\nCoverage:`);
   }
@@ -4508,7 +4606,7 @@ return {
         },
         // Name the effective environment at the wrapper call itself. The
         // supplied scoped environment must still reach the sole finalizer.
-        think: async (body, env = authorityEnv) => (await handleThink(env, internalJson("/api/rag/think", body), null, { all: true }, "owner", timing)).json(),
+        think: async (body, env = authorityEnv) => (await handleThink(env, internalJson("/api/rag/think", body), { startedAt: requestStartedAt }, null, { all: true }, "owner", timing)).json(),
         search: async (body, readEnv = env) => (await handleUnified(readEnv, internalJson("/api/rag/unified", body), null, { all: true }, "owner", timing)).json(),
         // Writes take the dedicated owner-note lifecycle around the ordinary
         // ingest guards. The credential scanner and storage contract stay the
@@ -4714,7 +4812,8 @@ return {
     }
 
     try {
-      if (readRoute) await admitD1(env, 'interactive');
+      const admission = readRoute ? admitD1(env, 'interactive') : null;
+      if (admission && (path !== '/api/rag/think' || request.method !== 'POST')) await admission;
       if (request.method === 'POST' && [SOURCE_INGEST_ROUTE, '/api/admin/brain/ingest',
           '/api/admin/brain/ingest/batch', '/api/agent/brain/ingest/batch',
           '/api/admin/brain/drain'].includes(path) && !await admitD1(env, 'background')) {
@@ -4745,7 +4844,7 @@ return {
         return privateNoStore(await handleUnified(env, request, readAccess, scope, scopePrincipalKind, timing));
       }
       if (path === "/api/rag/think" && request.method === "POST") {
-        const response = await handleThink(env, request, readAccess, scope, scopePrincipalKind, timing,
+        const response = await handleThink(env, request, { startedAt: requestStartedAt, admission }, readAccess, scope, scopePrincipalKind, timing,
           cfoCapability, async () => {
             if (cfoCapability === "full_admin") return validateAdminKey(request, env);
             if (cfoCapability !== "signed_in_owner") return false;

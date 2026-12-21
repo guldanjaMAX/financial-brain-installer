@@ -793,19 +793,21 @@ const d1Backend = {
     projectionReadiness = null, supplementalFilters = [], timing = null, readPlan = "standard", boundThinkText = false,
     requireKeywordRead = false,
   }) {
-    let embedding = null;
+    let loadEmbedding = null;
+    // Defer embedding until D1 knows it needs ranking.
     // The explicit bounded-keyword plan is also the unpaid MCP retry path.
     // Starting an embedding before choosing that plan would charge it again.
     if (readPlan !== 'bounded_keyword' && access?.kind !== "grant" && scopeIsUnrestricted(scope)) {
-      embedding = embedText(env, query, timing).catch(() => null);
+      loadEmbedding = () => embedText(env, query, timing).catch(() => null);
     }
     const r = await d1.search(env, {
-      query, embedding, limit, filters, weights, rrfK, access, scope, projectionReadiness,
+      query, loadEmbedding, limit, filters, weights, rrfK, access, scope, projectionReadiness,
       lookupOwnerNote: !boundThinkText && !requireKeywordRead,
       supplementalFilters, timing, readPlan, boundThinkText, requireKeywordRead,
     });
+    const mailPlan = r.rankedGmailFallback ? { failed:true } : r.newestGmail;
     const projected = measureQueryStage(timing, "authority_lineage", () => {
-      const rows = r.newestGmail ? [...r.results, ...r.gmailBackups] : r.results;
+      const rows = mailPlan ? [...r.results, ...r.gmailBackups] : r.results;
       return rows.map((x) => {
         const storedSourceId = x.source_id || (
           x.doc_uid && x.source && x.doc_uid.startsWith(`${x.source}:`)
@@ -876,8 +878,8 @@ const d1Backend = {
       });
     });
     return {
-      results: r.newestGmail ? projected.slice(0, r.results.length) : projected,
-      ...(r.newestGmail ? { newestGmail:{...r.newestGmail, backups:projected.slice(r.results.length)} } : {}),
+      results: mailPlan ? projected.slice(0, r.results.length) : projected,
+      ...(mailPlan ? { newestGmail:{...mailPlan, backups:projected.slice(r.results.length)} } : {}),
       degraded: r.degraded,
       degraded_reason: r.degraded_reason ?? null,
       retrieval_receipt: r.retrieval_receipt,

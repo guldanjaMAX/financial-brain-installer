@@ -94,7 +94,7 @@ export const SENSITIVE_SCREENING_INCOMPLETE = Object.freeze({
 // and space for joined separators before returning text across the binding.
 export async function readDocumentEvidence(env, rows, {
   access = null, scope = { all:true }, filters = {}, screening = null,
-  keepRankedExcerpts = false, retryTransientRead = false,
+  keepRankedExcerpts = false, retryTransientRead = false, limitRead = run => run(), mailReceipt = false,
 } = {}) {
   const readOne = async (row, budget, screenOnly = false) => {
     if (!env.DB || !row.doc_uid) return null;
@@ -103,6 +103,12 @@ export async function readDocumentEvidence(env, rows, {
       const s = scopeSql(scope, 'c', a.nextParam);
       const f = filterSql(filters, 'c', s.nextParam);
       const byteLimit = '?' + f.nextParam;
+      // A refresh can change the pending-body marker without changing
+      // content_hash. Recheck it on every screen, including ranked fallbacks.
+      const gmailBody = mailReceipt && row.source_kind === 'gmail'
+        ? ` AND d.content_hash NOT LIKE 'pending:%' AND CASE WHEN json_valid(d.meta)
+            THEN json_extract(d.meta,'$.extracted_as')='gmail'
+              AND coalesce(json_extract(d.meta,'$.gmail_attachment_body_pending'),0)=0 END` : '';
       // The calendar status is a closed metadata value read with the same
       // authorized row. It crosses the binding once, on the first row only,
       // and only as one of the values the cancellation presentation reads.
@@ -115,7 +121,7 @@ export async function readDocumentEvidence(env, rows, {
              CASE WHEN d.date_source IN ('calendar:event_start','calendar:all_day_start')
                THEN d.date_source END AS calendar_date_source
            FROM chunks c JOIN documents d ON d.doc_uid=c.doc_uid
-           WHERE c.doc_uid=?1 AND d.deleted_at IS NULL${customApiVisibilitySql('d', pointer)}${a.clause}${s.clause}${f.clause}
+           WHERE c.doc_uid=?1 AND d.deleted_at IS NULL${gmailBody}${customApiVisibilitySql('d', pointer)}${a.clause}${s.clause}${f.clause}
            ORDER BY c.chunk_ix LIMIT 501
          ), counted AS (
            SELECT *, COUNT(*) OVER() AS bounded_chunks FROM authorized
@@ -134,12 +140,12 @@ export async function readDocumentEvidence(env, rows, {
            ${screenOnly ? 'AND a.position <= 500 /* sensitive-screen-window */' : ''}
          ORDER BY a.position`
       ).bind(row.doc_uid, ...a.params, ...s.params, ...f.params, budget).all());
-      const result = await load().catch(error => {
+      const result = await limitRead(load).catch(error => {
         // Share one retry across the leading rows. Repeat the authorized query
         // with the same byte bound. Busy reads already have their own retries.
         if (!retryTransientRead || !['d1_timeout', 'network'].includes(searchFailureCategory(error).category)) throw error;
         retryTransientRead = false;
-        return load();
+        return limitRead(load);
       });
       const chunks = (result?.results || []).filter(c => c.doc_uid === row.doc_uid);
       if (!chunks.length) return null;

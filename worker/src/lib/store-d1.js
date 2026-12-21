@@ -277,6 +277,11 @@ export function projectionQueryCatchupEligible(projection, { now = Date.now() } 
   return actual > 0 && pending <= bound && expected - actual <= bound;
 }
 
+function projectionDegradation(projection, now) {
+  if (projection?.reason === "vector_count_mismatch") return "projection-count-mismatch";
+  return projectionCatchupEligible(projection, { now }) ? "projection-catching-up" : "projection-incomplete";
+}
+
 export const SEARCH_READINESS_TIMEOUT_MS = 2_000;
 async function searchProjectionReadiness(env, now) {
   const controller = new AbortController();
@@ -733,11 +738,16 @@ export function retrievalCandidateProjection(bounded, documentFields = false, ex
   });
 }
 
+// Drive both mailbox comparisons from registered sources. A chunks-first
+// plan visits unrelated sources before checking the first chunk of a message.
 // Rank narrow identities before projecting text. A split envelope has several
 // document IDs but only one receipt. Keep a runner-up even when its subject
 // matches, and check for undated bodies across the entire authorized set.
+// Twelve rereads fit the shared 2 MB text and 24 MB screening budgets even
+// if every candidate consumes its full 160 KB and 1 MB respectively.
+const NEWEST_GMAIL_WINDOW = 12;
 async function newestStoredGmail(env, { filters, access, scope }) {
-  const f = filterSql(filters, 'c', 1);
+  const f = narrowingFilterSql(filters, 'c', 1);
   const s = scopeSql(scope, 'd', f.nextParam);
   const a = documentAccessSql(access, 'c', 'd', s.nextParam);
   const page = await readWithCustomApiVisibility(env, pointer => env.DB.prepare(`
@@ -750,27 +760,31 @@ async function newestStoredGmail(env, { filters, access, scope }) {
         CASE WHEN d.date_reliable=1 AND d.date_source='gmail_internal'
           AND typeof(d.document_date)='integer' AND d.document_date BETWEEN 1 AND 8640000000000000
           THEN d.document_date END AS receipt
-      FROM documents d JOIN sources src ON src.name=d.source AND src.kind='gmail'
-      JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
+      FROM sources src CROSS JOIN documents d ON d.source=src.name AND src.kind='gmail'
+      CROSS JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
       WHERE d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%'
         AND CASE WHEN json_valid(d.meta) THEN json_extract(d.meta,'$.extracted_as') END='gmail'
-        ${f.clause}${s.clause}${a.clause}${currentMemorySql('d')}${customApiVisibilitySql('d',pointer)}
+        ${activeChunkSql('c','d')}${f.clause}${s.clause}${a.clause}${currentMemorySql('d')}${customApiVisibilitySql('d',pointer)}
     ), parts AS (
       SELECT doc_uid, receipt, row_number() OVER (
         PARTITION BY source, message_id ORDER BY receipt DESC, doc_uid ASC
       ) AS part_rank FROM bodies
     ), newest AS (
       SELECT doc_uid, receipt FROM parts WHERE part_rank=1
-      ORDER BY receipt DESC, doc_uid ASC LIMIT 3
+      ORDER BY receipt DESC, doc_uid ASC LIMIT ${NEWEST_GMAIL_WINDOW}
     )
     SELECT ${retrievalCandidateProjection(true, true, {uri:'d.uri'})},
+      json_extract(d.meta,'$.gmail_attachment_body_pending')=1 AS body_pending,
       newest.receipt, EXISTS (SELECT 1 FROM bodies WHERE receipt IS NULL) AS missing_date
     FROM newest JOIN documents d ON d.doc_uid=newest.doc_uid
     JOIN sources src ON src.name=d.source JOIN chunks c ON c.doc_uid=d.doc_uid AND c.chunk_ix=0
     ORDER BY newest.receipt DESC, d.doc_uid ASC`)
     .bind(...f.params, ...s.params, ...a.params).all());
-  const rows = page.results.map(({receipt, missing_date: _missingDate, ...row}) => assessStoredProvenance({
+  const rows = page.results.map(({receipt, missing_date: _missingDate, body_pending, ...row}) => assessStoredProvenance({
     ...row, document_date:receipt, date_reliable:receipt !== null,
+    // A placeholder can have a valid receipt and a readable status line.
+    // Keep its place in the comparison without admitting it as mail.
+    ...(body_pending ? { retrieval_projection_incomplete:1 } : {}),
   }));
   const receipt = page.results[0]?.receipt ?? null;
   const tied = receipt !== null && receipt === page.results[1]?.receipt;
@@ -785,16 +799,16 @@ async function newestStoredGmail(env, { filters, access, scope }) {
 // provider may use that comparison only when no other authorized mailbox
 // (Outlook messages or an IMAP account) holds saved mail that could be newer.
 async function otherStoredMail(env, { filters, access, scope }) {
-  const f = filterSql(filters, 'c', 1);
+  const f = narrowingFilterSql(filters, 'c', 1);
   const s = scopeSql(scope, 'd', f.nextParam);
   const a = documentAccessSql(access, 'c', 'd', s.nextParam);
   const page = await env.DB.prepare(`
     /* other stored mail */
-    SELECT 1 AS found FROM documents d
-    JOIN sources src ON src.name=d.source AND src.kind IN ('imap','microsoft')
-    JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
+    SELECT 1 AS found FROM sources src
+    CROSS JOIN documents d ON d.source=src.name AND src.kind IN ('imap','microsoft')
+    CROSS JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
     WHERE d.deleted_at IS NULL AND (src.kind='imap' OR d.source_id LIKE 'outlook:message:%')
-      ${f.clause}${s.clause}${a.clause}
+      ${activeChunkSql('c','d')}${f.clause}${s.clause}${a.clause}
     LIMIT 1`).bind(...f.params, ...s.params, ...a.params).all();
   return page.results.length > 0;
 }
@@ -803,8 +817,10 @@ async function otherStoredMail(env, { filters, access, scope }) {
 // attachments nor uncommitted bodies may stand in for a received message.
 function rankedGmailBody(row) {
   if (row.source_kind !== 'gmail' || !row.content_hash || row.content_hash.startsWith('pending:')) return false;
-  try { return JSON.parse(row.authority_meta)?.extracted_as === 'gmail'; }
-  catch { return false; }
+  try {
+    const meta = JSON.parse(row.authority_meta);
+    return meta?.extracted_as === 'gmail' && !meta.gmail_attachment_body_pending;
+  } catch { return false; }
 }
 
 export async function searchKeyword(env, query, { limit, filters = {}, access = null, scope = null, readPlan = "standard", boundThinkText = false, exactOwnerNote = false } = {}) {
@@ -1152,7 +1168,7 @@ function warnSearchStageFailure(stage, error) {
  * only promote a document that appears in one of the lists.
  */
 export async function search(env, {
-  query, embedding, limit = 10, filters = {}, weights = {}, rrfK = RRF_K, access = null, scope = null,
+  query, embedding, loadEmbedding, limit = 10, filters = {}, weights = {}, rrfK = RRF_K, access = null, scope = null,
   projectionReadiness = null, supplementalFilters = [], now = Date.now(), timing = null, readPlan = "standard", boundThinkText = false,
   requireKeywordRead = false, lookupOwnerNote = false,
 }) {
@@ -1170,6 +1186,41 @@ export async function search(env, {
   // Search owns the two keyword plans. Hydration and readiness also have
   // single-read budgets and must not replay independently under pressure.
   env = singleAttemptEnv(env);
+  // An exact receipt comparison is independent of relevance. Do it before
+  // FTS, embedding, vector queries and successor discovery. Only the small
+  // readiness check still contributes indexing diagnostics to this reading.
+  let newestGmail;
+  const namedGmail = isNewestGmailQuestion(query);
+  if (boundThinkText && !requireKeywordRead && readPlan === "standard" && !filters.from && !filters.to &&
+      (namedGmail || isNewestMailQuestion(query))) {
+    let latest, compareGmail = namedGmail;
+    try {
+      compareGmail ||= !(await otherStoredMail(env, { filters, access, scope }));
+      if (compareGmail) {
+        latest = await newestStoredGmail(env, { filters, access, scope });
+      }
+    } catch (error) {
+      if (memorySupersessionIntegrityFailure(error)) throw error;
+      if (compareGmail) newestGmail = { failed:true };
+    }
+    if (latest && (namedGmail || latest.rows.length)) {
+      const scoped = access?.kind === "grant" || !scopeIsUnrestricted(scope);
+      const projection = scoped ? null : await (projectionReadiness ??
+        measureQueryStage(timing, "projection_readiness", () => searchProjectionReadiness(env, now))
+          .catch(() => ({ ready:false })));
+      const pending = projection && projection.ready !== true &&
+        (projection.query_ready !== true || projectionQueryCatchupEligible(projection, { now }));
+      const rows = await attachGoogleContentDebt(env, latest.rows);
+      return projectSearchPage(env, rows, { query, filters, limit, now, projection, newestGmail:latest.status,
+        finishAuthority:startQueryStage(timing, "authority_lineage"),
+        degraded:scoped ? "scoped-vector" : pending ? "vector" : null,
+        degradedReason:scoped ? (access?.kind === "grant" ? "document-scope-keyword-only" : "zone-scope-keyword-only")
+          : pending ? projectionDegradation(projection, now) : null,
+        counts:{keyword:0, vector:0, hinted_keyword:0, hinted_vector:0},
+      });
+    }
+  }
+  if (loadEmbedding) embedding = loadEmbedding();
   const pool = RETRIEVAL_CANDIDATE_DEPTH;
   let retrievalProjectionIncomplete = keywordQueryPlan(query).truncated;
   const onIncompleteProjection = () => { retrievalProjectionIncomplete = true; };
@@ -1388,11 +1439,7 @@ export async function search(env, {
   } else if (resolvedEmbedding && projection?.ready !== true &&
       (projection?.query_ready !== true || projectionQueryCatchupEligible(projection, { now }))) {
     degraded = "vector";
-    degradedReason = projection?.reason === "vector_count_mismatch"
-      ? "projection-count-mismatch"
-      : projectionCatchupEligible(projection, { now })
-        ? "projection-catching-up"
-        : "projection-incomplete";
+    degradedReason = projectionDegradation(projection, now);
   } else if (!resolvedEmbedding) {
     degraded = "no-embedding";
     degradedReason = "embedding-unavailable";
@@ -1557,25 +1604,11 @@ export async function search(env, {
         operative_record:null,checked_scope:'authorized_keyword_candidates',complete:false}}))
     : (await discoverDocumentSuccessors(env, fused, { filters, access, scope, question:query,
       assess:assessStoredProvenance, boundThinkText, onIncompleteProjection }));
-  let newestGmail;
-  const namedGmail = isNewestGmailQuestion(query);
-  if (boundThinkText && !recovery && !filters.from && !filters.to && (namedGmail || isNewestMailQuestion(query))) {
-    try {
-      // Without the word Gmail, the comparison answers only when Gmail holds
-      // every authorized saved message and at least one body. Any other
-      // outcome, a failed read included, keeps ordinary retrieval.
-      const latest = namedGmail || !(await otherStoredMail(env, { filters, access, scope }))
-        ? await newestStoredGmail(env, { filters, access, scope }) : null;
-      if (latest && (namedGmail || latest.rows.length)) {
-        fused = latest.rows;
-        newestGmail = latest.status;
-      }
-    } catch {
-      if (namedGmail) {
-        fused = fused.filter(rankedGmailBody).slice(0, 3);
-        newestGmail = { failed:true };
-      }
-    }
+  if (newestGmail?.failed) {
+    // With no evidence of Gmail, a provider-neutral request retains its
+    // ordinary matches. A ranked Gmail fallback never establishes order.
+    if (namedGmail || fused.some(row => row.source_kind === 'gmail')) fused = fused.filter(rankedGmailBody).slice(0, NEWEST_GMAIL_WINDOW);
+    else newestGmail = undefined;
   }
   // Gmail receipts are already grouped by message. For other questions,
   // title collapse sees every row (unchanged membership): the newest
@@ -1596,6 +1629,19 @@ export async function search(env, {
     fused = fused.filter(row => row.source !== OWNER_NOTES_SOURCE || !row.content_hash?.startsWith("pending:"));
     fused.sort((a, b) => Number(exactNote(b)) - Number(exactNote(a)));
   }
+  return projectSearchPage(env, fused, { query, filters, limit, now, projection, newestGmail, finishAuthority,
+    degraded, degradedReason, retrievalCoverage, retrievalProjectionIncomplete,
+    counts: {
+      keyword: kw.length,
+      vector: vec.length,
+      hinted_keyword: hintedKeywordDocuments.reduce((sum, rows) => sum + rows.length, 0),
+      hinted_vector: hintedVectorDocuments.reduce((sum, rows) => sum + rows.length, 0),
+    },
+  });
+}
+
+async function projectSearchPage(env, fused, { query, filters, limit, now, projection, newestGmail, finishAuthority,
+  degraded, degradedReason, retrievalCoverage, retrievalProjectionIncomplete, counts }) {
   const documents = [];
   for (const row of fused) {
     // content_hash is an internal dedupe key, not part of the authenticated
@@ -1641,7 +1687,12 @@ export async function search(env, {
     results: documents.slice(0, Math.min(limit, primaryCount)),
     // Backups are only for the authorized reread if all leading bodies are
     // set aside. They never enter the ordinary ranking or answer prompt.
-    ...(newestGmail ? { newestGmail, gmailBackups:documents.slice(primaryCount) } : {}),
+    // A failed provider-neutral comparison cannot claim a Gmail result.
+    // Pass the failure separately so think still screens the ranked backups.
+    ...(newestGmail ? {
+      ...(newestGmail.failed && !isNewestGmailQuestion(query) ? { rankedGmailFallback:true } : { newestGmail }),
+      gmailBackups:documents.slice(primaryCount),
+    } : {}),
     ...(retrievalProjectionIncomplete ? { retrieval_projection_incomplete:true } : {}),
     degraded,
     degraded_reason: degradedReason,
@@ -1661,12 +1712,7 @@ export async function search(env, {
         }
       : {}),
     ignored_filters: unsupportedFilters(filters),
-    counts: {
-      keyword: kw.length,
-      vector: vec.length,
-      hinted_keyword: hintedKeywordDocuments.reduce((sum, rows) => sum + rows.length, 0),
-      hinted_vector: hintedVectorDocuments.reduce((sum, rows) => sum + rows.length, 0),
-    },
+    counts,
   };
 }
 
