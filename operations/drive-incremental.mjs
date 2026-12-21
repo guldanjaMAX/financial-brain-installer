@@ -822,8 +822,14 @@ export async function runDriveIncremental({
     // A spent recent pass can inherit an old error without attempting a read.
     // Keep it for the ordinary window. An attempted recheck still vetoes on error.
     const recheckDeferred = retriesDeferred && advancing && checkedDecisions.size === 0 && now() >= windowDeadline;
-    const continuationBlocked = (result.recovery_pending > 0 && !restoring &&
-      (result.retryable_failures > 0 || !folderPending)) ||
+    // A carried write retry can block recovery while an independent folder
+    // walk is committing entries. Keep its error receipt, but let the daily
+    // use its remaining lease. A new failure or a page fetch alone earns no turn.
+    const recoveryBlocked = result.recovery_pending > 0 && !restoring &&
+      (result.retryable_failures > 0 || !folderPending);
+    const walkAdvanced = folderPending && result.first_load.checked > firstChecked &&
+      !result.failed && !result.refused && !result.cause;
+    const continuationBlocked = (recoveryBlocked && !walkAdvanced) ||
       (checking.size > 0 && Boolean(state.drive_removal_recheck_error) && !recheckDeferred);
     // Generic unread holds left by an older replay are rechecked ten per window.
     // Keep the saved checkpoint open until each one has had its metadata recheck.
@@ -832,6 +838,7 @@ export async function runDriveIncremental({
     result.more_history = (feedStarted || result.seeded && (checking.size > 0 || result.first_load)) &&
       !windowFailed && !continuationBlocked && !result.first_load_error &&
       (retriesDeferred || restoring || !result.feed_caught_up || !progressChecked || driveRepairPending(state) || folderPending || checking.size > 0 || holdRecheckPending);
+    if (recoveryBlocked && result.more_history) result.recovery_blocked = true;
     state.drive_incremental_last_run = { ...result, started_at: new Date(started).toISOString(), completed_at: timestamp() };
     save();
     onWindow?.(result, changesScanned);
@@ -1090,7 +1097,7 @@ export async function driveIncrementalCommand({
     // Retain the old global fingerprint until a separately reviewed migration.
     delete state.drive_incremental_error;
     save();
-    const ready = result.complete || (result.more_history && !result.review_required);
+    const ready = result.complete || (result.more_history && !result.review_required && !result.recovery_blocked);
     // Accepted files count as work even when the saved checkpoint leaves the
     // current feed unverified.
     const checkpointPending = ready && !result.complete;

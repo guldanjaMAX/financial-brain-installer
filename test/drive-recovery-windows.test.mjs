@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -143,3 +143,111 @@ for (const cause of ['retryable restore', 'decision recheck']) test(cause + ' st
   assert.equal(result.drive_feed_checked, false);
   assert.equal(result.complete, false);
 });
+
+test('saved first-load entries earn another daily window without clearing unrelated write retries', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'drive-continuation-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const manifest = join(dir, 'manifest.json');
+  writeFileSync(manifest, JSON.stringify({ corpora: { google_drive: { enabled: true } } }));
+  const source = { key: 'google_drive', run_key: 'google_drive', source_names: ['drive'],
+    class: 'machine-pull', owner: 'daily-task', status: 'ready' };
+  const plan = { ready: true, enabled: true, identity: { id: 'drive-test' }, manifest_path: manifest,
+    max_runtime_minutes: 45, sources: [source] };
+  const path = join(dir, '.brain-ingest-drive.json');
+  let state = backlog(), clock;
+  state.drive_pending_removals = { 'drive:check': { id: 'check', reason: 'removed_or_access_lost' } };
+  for (const id of ['a', 'b', 'c']) state.drive_failures['drive:' + id] =
+    { id, code: 'ingest_write_failed', retryable: true };
+  const save = () => writeFileSync(path, JSON.stringify(state));
+  save();
+  const listed = [], windows = [], receipts = [];
+  const drive = {
+    FOLDER_MIME: 'folder', changeScope: () => ({ inScope: true }),
+    getFileMetadata: (_, id) => ({ id, mimeType: 'folder' }),
+    listChangePage: (_, token) => ({ changes: [], nextToken: token, terminal: true }),
+    listFolderPage(_, { folderId, pageToken }) {
+      const n = Number(pageToken ?? 0), id = folderId + '-' + n;
+      listed.push(id);
+      return { files: [{ id, parents: [folderId], mimeType: 'text/plain' }],
+        nextToken: folderId === 'folder-2' && n < 79 ? String(n + 1) : null };
+    },
+  };
+  for (let day = 0; day < 2; day++) {
+    clock = Date.parse('2026-12-01T12:00:00Z') + day * 86400000;
+    state = JSON.parse(readFileSync(path, 'utf8'));
+    const daily = await runDailyRefresh({ plan, scheduledInvocation: true, now: () => new Date(clock),
+      acquireLock: () => ({ assertOwned() {}, release() {} }), readFreshness: () => ({}),
+      runSource: (_, lease) => cmdLoad(manifest, {
+        flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, log() {},
+        probes: { google_drive: () => ({ connected: true }) },
+        commands: { ingestRemote: async () => {
+          const result = await driveIncrementalCommand({
+            drive, state, save, sourceName: 'drive', policy, flags: {}, limits: { maxPages: 1 },
+            now: () => clock, dailyRecent: lease.dailyRecent, deadlineAt: lease.deadlineAt,
+            write() {}, display: String, receipt: r => { if (r.status !== 'indexing') receipts.push(r); },
+            firstLoadInventory: uids => new Set(uids),
+            // The decision read spends the rest of each window before retries are admitted.
+            readStoredFamilies(uids) { clock += 60_000; return new Set(uids); },
+          });
+          windows.push(result);
+          return result;
+        } },
+      }),
+    });
+    assert.equal(daily.sources[0].freshness_advanced, false);
+    t.diagnostic(JSON.stringify({ day: day + 1, windows: windows.length, ...windows.at(-1).first_load }));
+  }
+  assert.equal(windows[0].recent_pass, true);
+  assert.equal(windows[1].first_load.checked, 3255);
+  assert.equal(windows[1].retryable_failures, 3);
+  assert.equal(windows[1].recovery_pending, 324);
+  assert.equal(receipts[1].status, 'error');
+  assert.ok(receipts[1].docs_failed >= 3);
+  assert.deepEqual(windows.at(-1).first_load, { complete: 11, total: 11, checked: 3342 });
+  assert.equal(listed.length, 88);
+  assert.equal(new Set(listed).size, 88);
+  assert.ok(windows.every(w => !w.complete && !w.drive_feed_checked && w.retryable_failures === 3));
+  assert.equal(windows.at(-1).more_history, false);
+  assert.ok(receipts.every(r => r.provider_check_complete === false));
+});
+
+for (const stop of ['new write failure', 'new refusal', 'failed decision read', 'empty page']) {
+  test('first-load continuation stays blocked on ' + stop, async () => {
+    const state = backlog(), calls = [];
+    state.drive_failures['drive:prior'] = { id: 'prior', code: 'ingest_write_failed', retryable: true };
+    state.drive_pending_removals = { 'drive:check': { id: 'check', reason: 'removed_or_access_lost' } };
+    let clock = 0;
+    const result = await runDriveIncremental({ state, sourceName: 'drive', policy, save() {},
+      limits: { maxPages: 1 }, now: () => clock, firstLoadInventory: () => new Set(),
+      drive: {
+        FOLDER_MIME: 'folder', changeScope: () => ({ inScope: true }), exclusionReason: () => null,
+        getFileMetadata: (_, id) => ({ id, mimeType: id === 'item' ? 'text/plain' : 'folder' }),
+        folderPathFor: () => '', driveVersion: () => 'v1',
+        listChangePage: () => ({ changes: [], nextToken: 'current', terminal: true }),
+        listFolderPage(_, { folderId }) {
+          calls.push('list');
+          return { files: stop === 'empty page' ? [] : [{ id: 'item', parents: [folderId] }], nextToken: 'next' };
+        },
+      },
+      processFile() {
+        calls.push('item');
+        if (stop === 'new refusal') return { skip: { code: 'credential_refused', reason: 'scanner hold' } };
+        return stop === 'new write failure'
+          ? { skip: { code: 'ingest_write_failed', retryable: true, reason: 'write failed' } } : { unchanged: 1 };
+      },
+      readStoredFamilies(uids) {
+        calls.push('decision');
+        clock += 60_000;
+        if (stop === 'failed decision read') throw new Error('inventory unavailable');
+        return new Set(uids);
+      },
+    });
+    assert.deepEqual(calls, stop === 'empty page' ? ['list', 'decision'] : ['list', 'item', 'decision']);
+    assert.equal(result.first_load.checked, stop === 'empty page' ? 3254 : 3255);
+    assert.equal(result.refused, Number(stop === 'new refusal'));
+    assert.equal(result.failed, Number(stop === 'new write failure'));
+    assert.equal(Boolean(state.drive_removal_recheck_error), stop === 'failed decision read');
+    assert.equal(result.more_history, false);
+    assert.equal(result.complete, false);
+  });
+}
