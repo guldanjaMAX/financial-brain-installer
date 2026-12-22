@@ -31,3 +31,27 @@ for (const stage of ['migration','history']) test('storage full after pause pres
   assert.match(failure.message,/D1 recovery bookmark/);
   assert.equal(logged,1);
 });
+
+import { runProviderConnector } from '../connectors/provider-runtime.mjs';
+import { providerSyncResult } from '../connectors/provider-sync.mjs';
+for (const provider of ['quickbooks','notion','hubspot','slack']) test(provider+' distinguishes a first load from cursorless refresh at 92%',async()=>{
+  let reads = 0, inventories = 0, sent = 0;
+  const run = existing => runProviderConnector({provider,base:'https://fixture.invalid',adminKey:'fixture',
+    resolveAccess:async()=>({accessToken:'fixture'}),
+    listStoredFamilies:async()=>{inventories++;return new Set(existing ? [provider+':one'] : []);},
+    postReceipt:async()=>({storage_percent:92}),
+    sync:async()=>{
+      reads++;
+      return providerSyncResult({provider,documents:[{source_type:provider,source_id:'one',title:'Invoice',
+        text:'Synthetic invoice for paper and supplies, total twelve dollars.',date:'2026-12-01T00:00:00Z',metadata:{}}],
+        deletions:[],deletionAuthority:'unavailable',proposedCursor:null,complete:true,walkComplete:true});
+    },
+    sendBatch:async({docs})=>{sent+=docs.length;return {results:docs.map(d=>({status:'updated',source_id:d.source_id}))};},
+  });
+  await assert.rejects(run(false),{code:'storage_wait'});
+  assert.equal(inventories,1);
+  assert.equal(reads,0);
+  await run(true);
+  assert.equal(reads,1);
+  assert.equal(sent,1);
+});

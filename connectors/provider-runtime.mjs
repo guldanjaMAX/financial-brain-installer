@@ -346,7 +346,12 @@ export async function runProviderConnector({
       ? null
       : stored?.cursor ?? null;
     const percent = openingReceipt?.storage_percent;
-    if (!cursor && storageWait(percent,"first")) throw storageHold(percent);
+    if (!cursor && storageWait(percent,"first")) {
+      // Several providers never issue a cursor, even after a successful load.
+      const families = await listStoredFamilies?.({ base, adminKey, source: sourceName });
+      assertOwned?.();
+      if (!(families instanceof Set) || !families.size) throw storageHold(percent);
+    }
     access ||= await resolveAccess();
     let normalized = normalizeProviderResult(sourceName, await sync({
       accessToken: access.accessToken,
