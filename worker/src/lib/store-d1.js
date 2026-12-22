@@ -51,7 +51,7 @@ export { searchFailureCategory } from "./query-timing.js";
  */
 
 import {
-  currentEvidenceCandidates, hasExplicitCurrentIntent, isNewestGmailQuestion, isNewestMailQuestion, parseCanonicalEvidenceDate, recordObservation,
+  currentEvidenceCandidates, hasExplicitCurrentIntent, isNewestGmailQuestion, newestMailRequest, parseCanonicalEvidenceDate, recordObservation,
 } from "./query-intent.js";
 import {
   UNREADABLE_SOURCE_CHUNK, authorityFor, hasUnreadableMark,
@@ -473,12 +473,21 @@ function validatedFilterDates(filters = {}) {
   return { from, to };
 }
 
+// Private to a verified receipt request. Never accept this as a caller filter.
+const GMAIL_CHANNEL = Symbol('gmail channel');
 function narrowingFilterSql(filters, alias, nextParam) {
   const dates = validatedFilterDates(filters);
   const parts = [];
   const params = [];
   const add = (frag, val) => { parts.push(frag.replace("?N", "?" + nextParam++)); params.push(val); };
-  if (filters.source) add(`${alias}.source = ?N`, filters.source);
+  if (filters.source && filters[GMAIL_CHANNEL]) {
+    // A registered source name still narrows the read. Otherwise the channel
+    // means Gmail bodies only. Repeat this test during authorized screening.
+    const key = '?' + nextParam++;
+    parts.push(`(${alias}.source=${key} OR (NOT EXISTS (SELECT 1 FROM sources WHERE name=${key})
+      AND ${alias}.source IN (SELECT name FROM sources WHERE kind='gmail')))`);
+    params.push(filters.source);
+  } else if (filters.source) add(`${alias}.source = ?N`, filters.source);
   // Business scope lives on documents. Both retrieval paths hydrate chunks
   // through D1, so this exact predicate is the authority even when Vectorize
   // was queried with the equivalent client pre-filter for candidate recall.
@@ -738,20 +747,29 @@ export function retrievalCandidateProjection(bounded, documentFields = false, ex
   });
 }
 
-// Gmail saves outgoing copies with internalDate too. Check stored system
-// labels before LIMIT and again on the authorized read (labels can change
-// without changing the body hash). An inbox copy can also carry SENT.
-// Keep legacy bodies with no labels, but disclose their uncertain direction.
+// An internalDate can belong to a draft or outgoing copy. Check the labels
+// before limiting and again on the authorized read, even if the hash is stable.
+const inGmailInbox = "EXISTS (SELECT 1 FROM json_each(d.meta,'$.labels') WHERE value='INBOX')";
 export function gmailReceiptBodySql(question) {
-  const inbox = /\binbox\b/i.test(question);
-  const delivered = "EXISTS (SELECT 1 FROM json_each(d.meta,'$.labels') WHERE value='INBOX')";
-  const received = "NOT EXISTS (SELECT 1 FROM json_each(d.meta,'$.labels') WHERE value='SENT')";
   return `d.content_hash NOT LIKE 'pending:%' AND CASE WHEN json_valid(d.meta)
     THEN json_extract(d.meta,'$.extracted_as')='gmail' AND (
       json_type(d.meta,'$.labels') IS NULL OR
-      (json_type(d.meta,'$.labels')='array' AND (${inbox ? delivered : received+' OR '+delivered}))
+      (json_type(d.meta,'$.labels')='array' AND NOT EXISTS (
+        SELECT 1 FROM json_each(d.meta,'$.labels') WHERE value IN ('SENT','DRAFT','SPAM','TRASH'))
+        ${/\binbox\b/i.test(question) ? 'AND '+inGmailInbox : ''})
     ) END`;
 }
+
+// Match only a From line in the first header block. A quoted reply, body or
+// forwarded message cannot supply a sender. Recheck after screening as well.
+const gmailHeader = `CASE WHEN instr(c.text,'['||d.title||']'||char(10,10))=1
+  THEN substr(c.text,length(d.title)+5,4096) ELSE substr(c.text,1,4096) END`;
+const gmailSender = [...'"<>@.,-_()+'].reduce((sql,mark)=>`replace(${sql},'${mark}',' ')`, `(
+  SELECT lower(substr(line,1,instr(line||char(10),char(10))-1)) FROM (
+    SELECT substr(headers,at+6,512) AS line FROM (
+      SELECT headers,instr(char(10)||headers,char(10)||'From: ') AS at FROM (
+        SELECT substr(head,1,instr(head||char(10,10),char(10,10))-1) AS headers FROM (
+          SELECT replace(${gmailHeader},char(13),'') AS head))) WHERE at>0))`);
 
 // Drive both mailbox comparisons from registered sources. A chunks-first
 // plan visits unrelated sources before checking the first chunk of a message.
@@ -761,14 +779,20 @@ export function gmailReceiptBodySql(question) {
 // Twelve rereads fit the shared 2 MB text and 24 MB screening budgets even
 // if every candidate consumes its full 160 KB and 1 MB respectively.
 const NEWEST_GMAIL_WINDOW = 12;
-async function newestStoredGmail(env, { query, filters, access, scope }) {
+async function newestStoredGmail(env, { query, filters, access, scope, request }) {
   const f = narrowingFilterSql(filters, 'c', 1);
   const s = scopeSql(scope, 'd', f.nextParam);
   const a = documentAccessSql(access, 'c', 'd', s.nextParam);
+  const sender = request.sender?.split(/[\s@.,_+\-]+/).filter(Boolean) || [];
+  const params = [...f.params, ...s.params, ...a.params];
+  const bind = value => '?' + params.push(value);
+  const dateClause = request.range
+    ? `AND receipt>=${bind(request.range.start)} AND receipt<${bind(request.range.end)}` : '';
+  const senderClause = sender.map(word=>`AND instr(' '||${gmailSender}||' ',${bind(' '+word+' ')})>0`).join(' ');
   const page = await readWithCustomApiVisibility(env, pointer => env.DB.prepare(`
     /* newest stored gmail */
     WITH bodies AS MATERIALIZED (
-      SELECT d.doc_uid, d.source,
+      SELECT d.doc_uid, d.source, ${inGmailInbox} AS inbox,
         CASE WHEN d.source_id = json_extract(d.meta,'$.part_of') || '#part' ||
             json_extract(d.meta,'$.part') || 'of' || json_extract(d.meta,'$.part_count')
           THEN json_extract(d.meta,'$.part_of') ELSE d.source_id END AS message_id,
@@ -779,35 +803,49 @@ async function newestStoredGmail(env, { query, filters, access, scope }) {
       CROSS JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
       WHERE d.deleted_at IS NULL AND ${gmailReceiptBodySql(query)}
         ${activeChunkSql('c','d')}${f.clause}${s.clause}${a.clause}${currentMemorySql('d')}${customApiVisibilitySql('d',pointer)}
+        ${senderClause}
     ), parts AS (
-      SELECT doc_uid, receipt, row_number() OVER (
+      SELECT doc_uid, receipt, inbox, row_number() OVER (
         PARTITION BY source, message_id ORDER BY receipt DESC, doc_uid ASC
       ) AS part_rank FROM bodies
+    ), eligible AS MATERIALIZED (
+      SELECT doc_uid,receipt,inbox FROM parts WHERE part_rank=1 ${dateClause}
     ), newest AS (
-      SELECT doc_uid, receipt FROM parts WHERE part_rank=1
-      ORDER BY receipt DESC, doc_uid ASC LIMIT ${NEWEST_GMAIL_WINDOW}
+      SELECT *,row_number() OVER (ORDER BY receipt DESC,doc_uid) AS arrival FROM eligible
+      ORDER BY arrival=1 DESC, inbox DESC, receipt DESC, doc_uid LIMIT ${NEWEST_GMAIL_WINDOW}
     )
     SELECT ${retrievalCandidateProjection(true, true, {uri:'d.uri'})},
       json_extract(d.meta,'$.gmail_attachment_body_pending')=1 AS body_pending,
       json_type(d.meta,'$.labels') IS NULL AS missing_labels,
-      newest.receipt, EXISTS (SELECT 1 FROM bodies WHERE receipt IS NULL) AS missing_date
+      newest.receipt, newest.inbox, EXISTS (SELECT 1 FROM bodies WHERE receipt IS NULL) AS missing_date
     FROM newest JOIN documents d ON d.doc_uid=newest.doc_uid
     JOIN sources src ON src.name=d.source JOIN chunks c ON c.doc_uid=d.doc_uid AND c.chunk_ix=0
-    ORDER BY newest.receipt DESC, d.doc_uid ASC`)
-    .bind(...f.params, ...s.params, ...a.params).all());
-  const rows = page.results.map(({receipt, missing_date: _missingDate, missing_labels: _missingLabels, body_pending, ...row}) => assessStoredProvenance({
+    ORDER BY newest.receipt DESC, d.doc_uid ASC`).bind(...params).all());
+  if (!page.results.length && (request.range || request.sender)) {
+    const fallback = await newestStoredGmail(env,{query,filters,access,scope,request:{count:1}});
+    fallback.status.missed = [request.sender && 'from that sender',request.range?.label].filter(Boolean).join(' ');
+    return fallback;
+  }
+  const inbox = page.results.filter(row=>row.inbox && row.receipt);
+  const preferred = inbox.length ? inbox : page.results;
+  const receipt = preferred[0]?.receipt ?? null;
+  const tied = receipt !== null && receipt === preferred[1]?.receipt;
+  const extra = inbox.length && page.results[0].receipt > receipt ? page.results[0] : null;
+  const count = Math.min(preferred.length,Math.max(request.count,tied ? 2 : 1),NEWEST_GMAIL_WINDOW-(extra ? 1 : 0));
+  const ordered = [...preferred];
+  if (extra) ordered.splice(count,0,extra);
+  const rows = ordered.map(({receipt, inbox:_inbox, missing_date: _missingDate, missing_labels: _missingLabels, body_pending, ...row}) => assessStoredProvenance({
     ...row, document_date:receipt, date_reliable:receipt !== null,
     // A placeholder can have a valid receipt and a readable status line.
     // Keep its place in the comparison without admitting it as mail.
     ...(body_pending ? { retrieval_projection_incomplete:1 } : {}),
   }));
-  const receipt = page.results[0]?.receipt ?? null;
-  const tied = receipt !== null && receipt === page.results[1]?.receipt;
   return {
     rows,
     status: { dated:receipt !== null, missingDate:Boolean(page.results[0]?.missing_date), tied,
-      missingLabels:page.results.some(row => row.missing_labels),
-      moreTies:tied && receipt === page.results[2]?.receipt },
+      count:count+(extra ? 1 : 0), outsideId:extra?.doc_uid, sender,
+      missingLabels:ordered.some(row => row.missing_labels),
+      moreTies:tied && receipt === preferred[2]?.receipt },
   };
 }
 
@@ -1206,14 +1244,27 @@ export async function search(env, {
   // FTS, embedding, vector queries and successor discovery. Only the small
   // readiness check still contributes indexing diagnostics to this reading.
   let newestGmail;
-  const namedGmail = isNewestGmailQuestion(query);
-  if (boundThinkText && !requireKeywordRead && readPlan === "standard" && !filters.from && !filters.to &&
-      (namedGmail || isNewestMailQuestion(query))) {
+  const request = boundThinkText && !requireKeywordRead && readPlan === "standard" &&
+    newestMailRequest(query,{now,timeZone:env.BRAIN_TIMEZONE,source:filters.source});
+  const namedGmail = request?.gmail || filters.source === 'gmail';
+  if (request) {
+    const channel = /^(?:email|gmail|mail)$/i.test(filters.source);
+    const mailFilters = channel ? {...filters,[GMAIL_CHANNEL]:true} : filters;
     let latest, compareGmail = namedGmail;
+    // Retry only a rejected read. A still-running statement remains subject
+    // to the route deadline and must not start another comparison.
+    const compare = async read => {
+      try { return await read(); }
+      catch (error) {
+        if (memorySupersessionIntegrityFailure(error)) throw error;
+        return read();
+      }
+    };
     try {
-      compareGmail ||= !(await otherStoredMail(env, { filters, access, scope }));
+      compareGmail ||= !(await compare(()=>otherStoredMail(env, {filters:mailFilters,access,scope})));
       if (compareGmail) {
-        latest = await newestStoredGmail(env, { query, filters, access, scope });
+        latest = await compare(()=>newestStoredGmail(env, {query,filters:mailFilters,access,scope,request}));
+        if (channel) latest.status.mailFilters = mailFilters;
       }
     } catch (error) {
       if (memorySupersessionIntegrityFailure(error)) throw error;
@@ -1701,7 +1752,7 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
   await annotateLineageFamilyTokens(documents);
   finishAuthority();
 
-  const primaryCount = newestGmail ? (newestGmail.tied ? 2 : 1) : limit;
+  const primaryCount = newestGmail ? (newestGmail.count ?? 1) : limit;
   return {
     results: documents.slice(0, Math.min(limit, primaryCount)),
     // Backups are only for the authorized reread if all leading bodies are

@@ -146,15 +146,15 @@ test('received mail excludes sent-only copies before the twelve-message window',
   assert.equal(calls.keyword,0);
 });
 
-test('inbox requires inbox membership, a delivered self-copy counts and archived mail is still mail', async t => {
+test('inbox requires inbox membership, sent copies stay out and newer archived mail is labelled', async t => {
   const { save, ask } = mailbox(t);
   save('delivery','12:33',{ meta:{ labels:['INBOX'] } });
   save('self','12:43',{ meta:{ labels:['SENT','INBOX'] } });
   save('archived','12:53',{ meta:{ labels:[] } });
   for (const q of ['show me the most recent message in my inbox','What is the latest email in my Gmail inbox?']) {
-    assert.deepEqual((await ask(q)).citations.map(c=>c.ref),['self'],q);
+    assert.deepEqual((await ask(q)).citations.map(c=>c.ref),['delivery'],q);
   }
-  assert.deepEqual((await ask(plain)).citations.map(c=>c.ref),['archived']);
+  assert.deepEqual((await ask(plain)).citations.map(c=>c.ref),['delivery','archived']);
 });
 
 test('legacy mail cannot establish inbox membership without labels', async t => {
@@ -398,7 +398,7 @@ for (const q of [plain, named]) test('a ranked fallback cannot republish a held 
     meta:{ gmail_attachment_body_pending:true }, body:'newest email in Gmail' });
   save('allowed','12:33',{ title:'Delivery update', body:'email in Gmail' });
   const result = await ask(q);
-  assert.equal(calls.receipt, 1);
+  assert.equal(calls.receipt, 2);
   assert.ok(calls.keyword > 0);
   assert.equal(result.citations[0]?.ref, 'allowed');
   assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|newest saved message/);
@@ -490,7 +490,7 @@ test('a failed comparison and stalled ranked fallback share the same route deadl
   });
   save('sealed','13:23',{ body:'newest email in Gmail' });
   const result = await advance(t, ask(named), 70_000, () => calls.vectors > 0);
-  assert.equal(calls.receipt, 1);
+  assert.equal(calls.receipt, 2);
   assert.equal(calls.vectors, 1);
   assert.equal(result.citations.length + result.results.length, 0);
   assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00/);
@@ -548,7 +548,7 @@ test('a failed receipt comparison still screens a fourth ranked Gmail body witho
   for (let i = 0; i < 3; i++) save('sealed' + i, '13:' + (23-i), {body:'newest email in Gmail'});
   save('allowed','12:33',{ title:'Delivery update',body:'email' });
   const result = await ask(named);
-  assert.equal(calls.receipt,1);
+  assert.equal(calls.receipt, 2);
   assert.ok(calls.keyword);
   assert.equal(calls.reads.filter(id=>id.includes('sealed')).length,3);
   assert.equal(result.citations[0]?.ref,'allowed');
@@ -586,4 +586,85 @@ test('all unreadable messages with missing dates still report a count', async t 
   assert.match(result.answer,/^I checked 1 saved message\./);
   assert.match(result.answer,/missing a reliable receipt time/);
   assert.doesNotMatch(JSON.stringify(result),/sealed|passport|20:23:00/i);
+});
+
+// Exercise the receipt path, not just its parser. All dates are Phoenix dates.
+const ownerMailQuestions = [
+  'What is my newest email?', 'latest emails', 'last 5 emails', 'What emails did I get today?',
+  'any new email this morning?', 'newest email from Quartz', 'newest email in December',
+  'newest email December 2026', 'newest email received today', 'last email Gmail',
+  'latest Gmail messages', 'what are my newest emails', 'last five emails',
+  'do I have any new email', 'show recent emails', 'show me the latest email',
+  'email today', 'today’s emails', 'did I get any mail today?', 'my most recent email',
+  'what was the last email I got', 'newest email in my Gmail', 'latest email from Quartz today',
+  'what is the latest message in my inbox?', 'newest emails this morning',
+];
+test('25 owner phrasings read incoming mail by receipt, including sender and local dates', async t => {
+  const { save, ask, calls } = mailbox(t);
+  for (const label of ['SENT','DRAFT','SPAM','TRASH'])
+    save('excluded'+label, '13:23', { meta:{labels:[label]} });
+  for (let i=0;i<6;i++) save('note'+i,'10:0'+i,{meta:{labels:['INBOX']},from:'quartz@example.invalid'});
+  assert.equal(new Set(ownerMailQuestions).size,25);
+  for (const q of ownerMailQuestions) {
+    const before = calls.receipt;
+    const r = await ask(q);
+    assert.equal(calls.receipt,before+1,q);
+    assert.equal(r.citations[0]?.ref,'note5',q);
+    assert.match(r.answer,/quartz@example.invalid/);
+    assert.match(r.answer,/2026-12-21 17:05:00 UTC/);
+    assert.doesNotMatch(r.answer,/excluded|confidence|\d+%/i);
+    for (const label of ['Coverage:', 'Missing or counted twice:', 'Estimates:', 'How to check:'])
+      assert.ok(r.answer.includes('\n'+label),q);
+    if (/5|five|latest emails/.test(q)) {
+      assert.deepEqual(r.citations.map(c=>c.ref),['note5','note4','note3','note2','note1'],q);
+      assert.ok(r.answer.indexOf('note5') < r.answer.indexOf('note1'));
+      assert.match(r.answer,/17:01:00 UTC/);
+    }
+  }
+  assert.equal(calls.keyword+calls.models+calls.vectors,0);
+});
+
+test('one failed comparison retries before ranking',async t=>{
+  let reads=0;
+  const {save,ask,calls}=mailbox(t,{async onReceipt(){
+    if (++reads===1) {
+      await late(t,12000);
+      throw Error('D1_ERROR: timed out');
+    }
+  }});
+  save('incoming','10:00',{meta:{labels:['INBOX']}});
+  const r=await ask(plain);
+  assert.equal(reads,2);
+  assert.equal(calls.keyword,0);
+  assert.deepEqual(r.citations.map(c=>c.ref),['incoming']);
+});
+
+test('sender and day are applied before the screen window, with a labelled fallback',async t=>{
+  const {save,ask,db,calls}=mailbox(t);
+  save('wanted','09:00',{from:'quartz@example.invalid',meta:{labels:['INBOX']}});
+  for (let i=0;i<14;i++) save('later'+i,'12:'+(10+i),{body:'From: quartz@example.invalid',meta:{labels:['INBOX']}});
+  const first=await ask('newest email from Quartz');
+  assert.equal(calls.receipt,1);
+  assert.deepEqual(first.citations.map(c=>c.ref),['wanted']);
+  const morning=await ask('any new email this morning?');
+  assert.deepEqual(morning.citations.map(c=>c.ref),['wanted']);
+  db.exec('UPDATE documents SET document_date=document_date-86400000');
+  for (const q of ['newest email today','newest email from Zircon','newest email in November']) {
+    const r=await ask(q);
+    assert.match(r.answer,/no (?:matching |saved )|couldn.t find|didn.t find/i,q);
+    assert.deepEqual(r.citations.map(c=>c.ref),['later13'],q);
+    assert.match(r.answer,/2026-12-20/);
+    assert.ok(r.confidence.percent<100);
+  }
+});
+
+test('newer non-inbox mail gets one extra line even outside the twelve most recent messages',async t=>{
+  const {save,ask,calls}=mailbox(t);
+  save('delivery','08:30',{meta:{labels:['INBOX']}});
+  for (let i=0;i<14;i++) save('archive'+i,'10:'+(10+i),{meta:{labels:[]}});
+  const r=await ask(plain);
+  assert.equal(calls.receipt,1);
+  assert.deepEqual(r.citations.map(c=>c.ref),['delivery','archive13']);
+  assert.match(r.answer.split('\n')[0],/inbox.*delivery/i);
+  assert.match(r.answer.split('\n')[1],/outside.*inbox.*archive13/i);
 });

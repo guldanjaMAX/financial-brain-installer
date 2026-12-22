@@ -123,7 +123,7 @@ import { OWNER_REMOVED_LABEL, OWNER_REMOVAL_LEDGER_SCHEMA, envelopeOwnerRemovalK
 import { installedSchemaVersion, acceleratedVectorBootstrap, drainOutbox, outboxDepth, vectorReadiness, retryQuarantinedVectorOps, forget, forgetFamilies, listSourceFamilies, SOURCE_FAMILY_CURSOR_MAX_BYTES, SOURCE_FAMILY_UID_FILTER_MAX, sourceFamilyCounts, sourceRetirementState, reindex, coverageGapReport, freshnessReport, sourceFreshnessCounts, diagnose } from "./lib/store-d1.js";
 import { embedText, embedTexts } from "./lib/supabase.js";
 import {
-  currentEvidenceCandidates, hasExplicitCurrentIntent, isNewestGmailQuestion, isNewestMailQuestion, newestCurrentEvidence,
+  currentEvidenceCandidates, hasExplicitCurrentIntent, newestMailRequest, newestCurrentEvidence,
   recordObservation, reliableRecordObservationTime,
   parseCanonicalEvidenceDate, reliableDocumentTime, retrievalTimeWindow,
 } from "./lib/query-intent.js";
@@ -488,7 +488,7 @@ function gmailFrom(row) {
 // shown after screening never inherits the first row's claim.
 function gmailReceiptGate(status, docs) {
   if (!status?.dated || !docs.length || !docs.every(doc => doc.date_reliable &&
-      doc.date_source === 'gmail_internal' && doc.ts && doc.ts === docs[0].ts)) return null;
+      doc.date_source === 'gmail_internal' && doc.ts)) return null;
   return { supported:true, complete:false, evidence:docs.map(doc => doc.n),
     reason:'Saved Gmail receipts only. Live inbox order is unverified.' };
 }
@@ -496,6 +496,8 @@ function gmailReceiptGate(status, docs) {
 function gmailReceiptGaps(status, fallback) {
   const gaps = [];
   const add = (type, detail) => gaps.push({type, detail, missing:detail});
+  if (status.missed) add('gmail_receipt_missing',
+    `I found no saved incoming mail ${status.missed}. The newest saved message is shown separately.`);
   if (status.failed) add('gmail_receipt_lookup_failed',
     'I could not compare Gmail receipt times across the mailbox. The newest message is unverified.');
   if (status.missingDate) add('gmail_receipt_missing',
@@ -531,7 +533,12 @@ async function mailRead(run, until, fallback) {
   } finally { clearTimeout(timer); }
 }
 
-const receiptQuestion = q => isNewestMailQuestion(q) || isNewestGmailQuestion(q);
+function prepareMailDocs(docs, rows, receipt) {
+  for (const [i, doc] of docs.entries()) {
+    doc.gmailFrom = gmailFrom(rows[i]);
+    doc.outsideInbox = Boolean(receipt.outsideId && rows[i].doc_uid === receipt.outsideId);
+  }
+}
 
 async function unifiedRetrieve(env, url, {
   limit, access = null, scope = { all: true }, scopePrincipalKind = "owner",
@@ -995,8 +1002,7 @@ async function handleUnified(
   const rerankRequested = explicitlyEnabled(url.searchParams.get("rerank")) && !!env.ANTHROPIC_API_KEY;
   // Built-in clients search first. Sorting a relevance page cannot recover
   // mail outside that page. Use the same bounded comparison as think.
-  const mailReceipt = backendOf(env) === D1 && receiptQuestion(q) &&
-    !url.searchParams.get('from') && !url.searchParams.get('to');
+  const mailReceipt = backendOf(env) === D1 && Boolean(newestMailRequest(q,{source:url.searchParams.get('source')}));
   const deadline = mailReceipt ? Date.now() + NEWEST_MAIL_ROUTE_MS : null;
   const retrieve = retrievalUrl => unifiedRetrieve(env, retrievalUrl, { limit, access, scope: grantScope, scopePrincipalKind, timing,
     boundThinkText:mailReceipt && retrievalUrl.searchParams.get('read_plan') !== 'bounded_keyword' });
@@ -1105,7 +1111,7 @@ async function handleUnified(
   const docs = results.map(citationCandidateForResult);
   if (receipt) {
     truth.gaps = [...gmailReceiptGaps(receipt, setAside > 0), ...(truth.gaps || [])];
-    if (receipt.dated) for (const [i,doc] of docs.entries()) doc.gmailFrom = gmailFrom(results[i]);
+    if (receipt.dated) prepareMailDocs(docs, results, receipt);
   }
   const prepared = finalizeDocumentAnswer({question:q,docs,gmailReceipt:receipt?.dated || Boolean(receipt && setAside && !docs.length),
     gaps:truth.gaps || [],coverage,degraded,retrievedCount:rows.length,screenedCount:setAside,
@@ -1363,12 +1369,13 @@ async function handleThink(env, request, ...rest) {
   // Consume request timing here. Only the original access, scope and
   // capability arguments may reach the route and the correction guard.
   const { startedAt, admission } = rest.shift();
-  let question = "";
+  let question = "", mailSource;
   let workflow = false;
   try {
     const payload = await request.clone().json();
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       workflow = Object.hasOwn(payload, "workflow");
+      mailSource = payload.source;
       // The same scalar types the route itself accepts as q (it reads
       // String(value)), so no accepted question can bypass the post-condition.
       if (["string", "number", "boolean"].includes(typeof payload.q)) question = String(payload.q).trim();
@@ -1376,7 +1383,7 @@ async function handleThink(env, request, ...rest) {
   } catch { /* the route itself reports an unreadable body */ }
   // Include work already spent on this request. Interactive admission is
   // advisory and may itself be queued behind a refresh on a busy database.
-  const deadline = !workflow && receiptQuestion(question) && backendOf(env) === D1
+  const deadline = !workflow && newestMailRequest(question,{source:mailSource}) && backendOf(env) === D1
     ? startedAt + NEWEST_MAIL_ROUTE_MS : null;
   if (admission) await (deadline ? mailRead(() => admission, mailStepEnd(deadline), null) : admission);
   // A body with no question, or a structured workflow action, owes no
@@ -1536,7 +1543,7 @@ async function handleThinkRoute(
     const docs = safeDocumentResults.slice(0,12).map(citationCandidateForResult);
     if (safeReceipt) {
       gaps.push(...gmailReceiptGaps(safeReceipt, safeSetAsideCount > 0));
-      for (const [i, doc] of docs.entries()) doc.gmailFrom = gmailFrom(safeDocumentResults[i]);
+      prepareMailDocs(docs, safeDocumentResults, safeReceipt);
     }
     const finalized = finalizeDocumentAnswer({question:q,docs,gaps,searchComplete:false,
       gmailReceipt:safeReceipt?.dated || Boolean(deadline && !docs.length),
@@ -1556,10 +1563,16 @@ async function screenDocumentCandidates(env, documentCandidates, { newestGmail, 
     const until = mailStepEnd(deadline ?? Infinity);
     const limitRead = run => mailRead(run, until, null);
     const policy = await readDocumentEvidence(env, rows, {
-      ...options, retryTransientRead, limitRead:newestGmail ? limitRead : undefined,
+      ...options, filters:newestGmail?.mailFilters ?? options.filters,
+      retryTransientRead, limitRead:newestGmail ? limitRead : undefined,
     });
     if (newestGmail) {
-      const readable = policy.rows.filter(row => row.snippet?.trim());
+      const readable = policy.rows.filter(row => {
+        if (!row.snippet?.trim()) return false;
+        if (!newestGmail.sender?.length) return true;
+        const words = gmailFrom(row)?.toLowerCase().split(/[^\p{L}\d]+/u);
+        return newestGmail.sender.every(word => words?.includes(word));
+      });
       policy.incomplete += policy.rows.length - readable.length;
       policy.rows = readable;
     }
@@ -1762,7 +1775,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   }
   const docs = results.slice(0, 12).map(citationCandidateForResult);
   if (newestGmail?.dated) {
-    for (const [i, doc] of docs.entries()) doc.gmailFrom = gmailFrom(results[i]);
+    prepareMailDocs(docs, results, newestGmail);
   }
   const requestedTaxFiling = (doc) =>
     doc.authority?.tax_scope?.applicable === true &&

@@ -1439,17 +1439,22 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   // Receipt order is a property of the authorized mailbox comparison. Use
   // only screened metadata and retain the attributed reading's score ceiling.
   const receipt = gmailReceipt && used.every(doc => doc.date_reliable &&
-    doc.date_source === 'gmail_internal' && doc.ts && doc.ts === used[0].ts);
+    doc.date_source === 'gmail_internal' && doc.ts);
   if (receipt && used.length) {
     const held = gaps.some(gap => gap.type === 'gmail_receipt_withheld');
     const subject = doc => `${markerSafe(JSON.stringify(recordTitle(doc)))} [${doc.n}]` +
       (doc.gmailFrom ? ` from ${markerSafe(JSON.stringify(doc.gmailFrom))}` : used.length > 1 ? ' (sender unavailable)' : '');
-    const received = used[0].ts.replace('T', ' ').replace(/(?:\.000)?Z$/, ' UTC');
-    answer = used.length === 1
-      ? held
-        ? `The newest saved message I can read is ${subject(used[0])}, received ${received}.\nA newer message may exist. Some messages could not be shown.`
-        : `The newest saved message I can verify is ${subject(used[0])}, received ${received}.`
-      : `${used.map(subject).join(' and ')} tie for newest among the saved messages I can verify. Both arrived at ${received}.`;
+    const received = doc => doc.ts.replace('T', ' ').replace(/(?:\.000)?Z$/, ' UTC');
+    const outside = used.find(doc=>doc.outsideInbox);
+    const primary = used.filter(doc=>!doc.outsideInbox);
+    const sameTime = primary.length === 2 && primary[0].ts === primary[1].ts;
+    const mailbox = outside ? 'inbox ' : '';
+    const lead = `The newest saved ${mailbox}message I can ${held ? 'read' : 'verify'} is`;
+    answer = sameTime
+      ? `${primary.map(subject).join(' and ')} tie for newest among the saved ${mailbox}messages I can verify. Both arrived at ${received(primary[0])}.`
+      : primary.map((doc,i)=>`${i ? '' : lead+' '}${subject(doc)}, received ${received(doc)}.`).join('\n');
+    if (outside) answer += `${answer ? '\nA newer message' : 'A saved message'} outside the inbox: ${subject(outside)}, received ${received(outside)}.`;
+    if (held) answer += '\nA newer message may exist. Some messages could not be shown.';
     reading = undefined;
   }
   if (connectorNote) answer += `\n\n${connectorNote}`;

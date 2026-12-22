@@ -236,20 +236,60 @@ const normalizedTokens = (value) => String(value || "")
   .split(/\s+/)
   .filter(Boolean);
 
-// Match the whole request. A sender, subject, time bound or other qualifier
-// requires ordinary retrieval, even when the question also asks for recency.
-export function isNewestGmailQuestion(query) {
-  return /^(?:(?:what(?:['’]s| is)|show me|find) )?(?:(?:my|the) )?(?:newest|latest|most recent) (?:(?:e-?mail|message) (?:in|from) (?:my )?gmail(?: inbox)?|gmail (?:e-?mail|message))[?.!]?(?: cite (?:the message|it) by subject and date\.?)?$/iu
-    .test(String(query).trim().replace(/\s+/g, ' '));
+// Match a whole mail request. A topic, monetary question or a bare "message"
+// still belongs to ordinary retrieval. Only the supported qualifiers can be
+// proved by receipt order, inbox labels and the saved From header.
+const MAIL_NUMBERS = {one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10};
+const MAIL_MONTHS = 'january february march april may june july august september october november december'.split(' ');
+const MAIL_WORDS = new Set(('any are arrive arrived can check could did do email emails fetch find for from get give gmail got gotten ' +
+  'have i in inbox is it ive last latest list mail mailbox mails me message messages most my new newest of on please pull ' +
+  'receive received recent recently saved show tell that the up was what whats which').split(' '));
+
+export function newestMailRequest(query, {now = Date.now(), timeZone = 'UTC', source} = {}) {
+  let text = String(query ?? '').trim().toLowerCase();
+  if (!text || text.length > 200) return null;
+  text = text.replace(/\s+/g,' ').replace(/[?.!]? cite (?:the message|it) by subject and date\.?$/, '')
+    .replace(/['’]/g,'').replace(/\be[- ]mail/g,'email').replace(/[?.!,]+$/,'').replace(/, /g,' ')
+    .replace(/\b(?:can|could) you /,'').replace(/\btodays\b/,'today');
+  const channel = /^(?:email|mail|gmail)$/i.test(source);
+  if (channel && /^(?:newest|latest|recent|today|this morning)$/.test(text)) text += ' email';
+  if (channel && /^(?:emails?|mail|gmail)$/.test(text)) text = 'latest emails';
+  if (!/\b(?:mails?|emails?|gmail|inbox|mailbox)\b/.test(text) ||
+      !/\b(?:newest|latest|last|recent|recently|today|this morning|any new)\b/.test(text)) return null;
+  let range = null;
+  const when = /\b(today|this morning)\b/.exec(text);
+  const month = /\b(?:in )?([a-z]+)(?: (20\d\d))?$/.exec(text);
+  const index = month ? MAIL_MONTHS.findIndex(name => name === month[1] || name.slice(0,3) === month[1]) : -1;
+  if (when || (index >= 0 && !text.endsWith('from '+month[0]))) {
+    const zone = retrievalTimeZone(timeZone), local = zonedParts(now,zone);
+    if (when) {
+      const end = localMidnight(calendarDay(local.year, local.month, local.day+1),zone);
+      range = {start:localMidnight(local,zone),end:when[0]==='today' ? end : end-12*3600000,label:when[0]};
+      text = text.replace(when[0],'');
+    } else {
+      const year = Number(month[2] || local.year);
+      range = {start:localMidnight(calendarDay(year,index+1,1),zone),end:localMidnight(calendarDay(year,index+2,1),zone),
+        label:'in '+MAIL_MONTHS[index]+' '+year};
+      text = text.slice(0,month.index);
+    }
+  }
+  text = text.trim();
+  const from = /\bfrom (?!my gmail\b|gmail\b|the |an? |me\b|last |yesterday\b)([\p{L}\d@._+-]+(?: [\p{L}\d._+-]+){0,4})$/u.exec(text);
+  if (from && /\b(?:about|regarding|with|for|on|in|before|after|since|containing|sent|invoice|spend|paid|to)\b/.test(from[1])) return null;
+  if (from) text = text.slice(0,from.index).trim();
+  const words = text.split(/\s+/);
+  const counts = words.filter(word=>Object.hasOwn(MAIL_NUMBERS,word) || /^(?:[1-9]|1[012])$/.test(word));
+  if (counts.length>1 || !words.every(word=>MAIL_WORDS.has(word) || counts.includes(word)) ||
+      !/\b(?:mails?|emails?|gmail|inbox|mailbox)\b/.test(text)) return null;
+  const count = MAIL_NUMBERS[counts[0]] || Number(counts[0]) || (/\b(?:emails|messages|mails)\b/.test(text) ? 5 : 1);
+  return {gmail:words.includes('gmail'),count,range,sender:from?.[1] || null};
 }
 
-// The same whole-request rule for an owner who names no mail provider:
-// "what is my newest email?" or "the last email I got". A bare "message"
-// could be a text, so it needs an inbox. The caller decides which saved
-// mailbox, if any, can answer it.
+export function isNewestGmailQuestion(query) {
+  return newestMailRequest(query)?.gmail === true;
+}
 export function isNewestMailQuestion(query) {
-  return /^(?:(?:(?:can|could) you )?(?:please )?(?:what(?:['’]s| is| was)|which is|show me|tell me|give me|find|pull up) )?(?:(?:my|the) )?(?:newest|latest|most recent|last) (?:(?:e-?mail|mail)(?: message)?(?: in (?:my|the) (?:inbox|mailbox))?|message in (?:my|the) (?:inbox|mailbox|e-?mail|mail))(?: (?:that )?i(?:['’]ve| have)? (?:got|gotten|received))?(?:,? please)?[?.!]?(?: cite (?:the message|it) by subject and date\.?)?$/iu
-    .test(String(query).trim().replace(/\s+/g, ' '));
+  return newestMailRequest(query)?.gmail === false;
 }
 
 /** True only for an explicit present/latest request, not an anchored past one. */
