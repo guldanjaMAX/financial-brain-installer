@@ -271,3 +271,24 @@ test('an unavailable audit receipt cannot leave an installer invitation behind',
   assert.equal(f.sql.prepare('SELECT count(*) n FROM installer_auth_attempts').get().n,0);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM enrollment_codes').get().n,0);
 });
+
+test('installer passkey spacing leaves the address and primary action room in short windows', async () => {
+  const html = await installerPasskeyPage().text();
+  const main = html.match(/<main>([\s\S]*?)<\/main>/)[1];
+  assert.match(main, /<h1>Create your passkey to open your Brain<\/h1>\s*<p>Brain address <strong id="address"><\/strong><\/p>\s*<p>Your device[^<]+<\/p>\s*<button[^>]+>Create my passkey<\/button>/);
+  const css = html.match(/<style[^>]*>([\s\S]+?)<\/style>/)[1];
+  assert.match(css, /#address\s*\{[^}]*overflow-wrap: anywhere/);
+  assert.match(css, /button\s*\{[^}]*min-height: 48px/);
+  // Conservative line budget, not a substitute for a rendered viewport check.
+  // Allow two heading lines, eight wrapped address lines and four for device help.
+  const rule = selector => css.split(selector+' {')[1]?.split('}')[0] || '';
+  const rem = (selector,property,fallback) => {
+    const value = rule(selector).split(property+': ')[1]?.split(';')[0];
+    return value === undefined ? fallback : parseFloat(value)*16;
+  };
+  const heading = rem('h1','font-size',36);
+  const gap = rem('p','margin',18);
+  const top = rem('body','padding',32) + rem('h1','margin',heading*0.67);
+  const buttonBottom = top + heading*1.15*2 + 3*gap + 12*18*1.5 + 54;
+  for (const height of [700,560]) assert.ok(buttonBottom <= height, 'estimated button bottom '+buttonBottom+' at '+height);
+});

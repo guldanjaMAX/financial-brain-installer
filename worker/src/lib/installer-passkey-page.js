@@ -170,9 +170,10 @@ export function installerPasskeyPage() {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Create your passkey to open your Brain</title>
 <style nonce="${nonce}">
-  body { font: 1.125rem/1.5 system-ui, sans-serif; margin: 0; padding: 2rem; }
-  main { max-width: 38rem; margin: auto; }
-  h1 { line-height: 1.15; }
+  body { font: 1.125rem/1.5 system-ui, sans-serif; margin: 0; padding: 1rem; }
+  main { max-width: 40rem; margin: auto; }
+  h1 { font-size: 1.875rem; line-height: 1.15; margin: 0; }
+  p { margin: .75rem 0; }
   #address { overflow-wrap: anywhere; }
   button { font: inherit; padding: .65rem 1rem; min-height: 48px; }
 </style></head><body><main>
