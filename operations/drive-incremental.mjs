@@ -564,7 +564,7 @@ export async function runDriveIncremental({
       const outcome = await processFile({ ...file, scope_root_ids: scope.rootIds }, folder, tally => {
         written = true;
         for (const key of ["created", "updated", "unchanged", "refused"]) result[key] += tally[key] || 0;
-      }, opts, { quiet:Boolean(listedScope), photoLater:!photo && (!recovery || firstLoad) });
+      }, opts, { quiet:Boolean(listedScope), photoLater:!photo && (!recovery || firstLoad || Boolean(state.drive_failures[uid]?.retryable)) });
       if (outcome.photoWaiting) {
         // Its change is settled by this saved place in the photo queue, which
         // holds back "up to date" until the photo itself has a result.
@@ -967,6 +967,7 @@ export async function runDriveIncremental({
     }
     const retryCandidates = () => [...new Set([
       ...Object.keys(state.drive_failures).filter(uid => state.drive_failures[uid].id !== null &&
+        !state.drive_photo_queue?.[uid] &&
         state.drive_failures[uid].code !== 'first_load_folder_scope' &&
         (retryFailures || state.drive_failures[uid].retryable === true || retryUnread(uid)) &&
         (retryFailures || !state.drive_failures[uid].photo_scan_timeout ||

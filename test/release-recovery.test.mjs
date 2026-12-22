@@ -133,3 +133,23 @@ test('a loaded photo at 92% needs no scan and a changed photo waits', async t =>
   assert.equal(state.done['saved.png'],hash);
   assert.equal(Object.keys(state.unread_inputs?.items || {}).length,0);
 });
+
+import { virtualClock, world, FAST } from './fixtures/drive-fast-replay.mjs';
+import { ocrSpendHoldError } from '../ingest/ocr-spend.mjs';
+const night=Date.parse('2026-12-22T05:00:00Z');
+test('a retrying photo cannot spend the rest of the text window at the scan cap',async()=>{
+  const clock=virtualClock(night), w=world({clock});
+  for(let i=0;i<240;i++){const id='text'+i;w.add(id,'text');w.change(id,night-10*864e5+i*6e5);}
+  w.add('old','photo');
+  const state={version:1,sync_token:'c0',done:{},skipped:{},drive_failures:{'drive:old':{id:'old',name:'old.png',
+    reason:'retry',code:'file_failed',retryable:true,retry_class:'retry',version:null,observed_at:'2026-12-20T00:00:00Z'}},
+    drive_first_load:[{id:'root0',shallow:false,checked:0}],credential_scanner_fingerprint:'scanner',
+    drive_policy_fingerprint:'scope',drive_incremental_started_at:'2026-11-30T00:00:00Z'};
+  let scans=0;
+  w.args.ocr.photo=async()=>{scans++; throw ocrSpendHoldError();};
+  try { await clock.run(()=>w.run({...FAST,state,save(){},checkpoint(){},maxMinutes:30})); }
+  catch (error) { assert.equal(error.llm_cap_exceeded,true); }
+  assert.ok(scans>0);
+  assert.equal(w.stored.size,240);
+  assert.ok(state.drive_photo_queue?.['drive:old'] || state.drive_failures['drive:old']);
+});
