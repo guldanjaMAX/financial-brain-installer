@@ -2302,7 +2302,7 @@ test('MJ2 real timeout and busy route bodies offer a shorter period or one accou
   f.env.DB.prepare = () => ({ all: () => { reads++; entered(); return new Promise(() => {}); } });
   const timeout = handleMoneyQuery(f.env, request(f.env, { sql: 'SELECT 1' }));
   await started;
-  t.mock.timers.tick(10001);
+  t.mock.timers.tick(20001);
   for (const [suffix, pending] of [['TIMEOUT', timeout], ['BUSY', null]]) {
     await t.test(suffix, async () => {
       const response = await (pending || handleMoneyQuery(f.env, request(f.env, { sql: 'SELECT 1' })));

@@ -279,3 +279,24 @@ test('completed detail work does not consume the optional proof budget',async t=
   assert.equal(replayReached,1);assert.equal(r.rows.length,2);assert.equal(cooldownWrites,0);
   assert.equal(r.support.consistent_with_certificate,true);assert.equal(r.answer_confidence.percent,95);
 });
+
+test('a late supporting read and its optional proof share the twenty second ceiling', async t=>{
+  const f=book(t),h=await control(f);
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:now()});
+  let reads=0, replay=0;
+  const execute=async(sql,{binds,signal})=>{
+    if (++reads===1) t.mock.timers.tick(19990);
+    if (sql.startsWith('EXPLAIN ') && sql.includes('\n'+headline+'\n')) {
+      replay++;
+      t.mock.timers.tick(11);
+      signal.throwIfAborted();
+    }
+    return {success:true,results:f.db.prepare(sql).all(...binds)};
+  };
+  const result=await queryMoney(f.env,{sql:detail,...period,supports:h.certificate},{execute});
+  assert.equal(replay,1);
+  assert.equal(result.rows.length,2);
+  assert.ok(result.confidence.percent<90);
+  assert.ok(!result.support?.consistent_with_certificate);
+  assert.match(result.owner_correction_notice,/could not be checked/);
+});

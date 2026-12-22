@@ -257,10 +257,18 @@ export async function validateMoneySql(sql, read) {
 }
 
 const busyDatabases = new WeakMap();
+const runningQueries = new WeakMap();
+const MONEY_DEADLINE_MS = 20_000;
+
+// Ignore only JSON property order. SQL, parameters and identifiers stay exact.
+const questionKey = body => JSON.stringify(body, (_, value) =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+
 function databaseCooldown(db, body) {
   // D1 cannot cancel all(). Avoid repeating a witnessed pending read in this
   // isolate while letting unrelated requests and narrower retries proceed.
-  const key = JSON.stringify(body);
+  const key = questionKey(body);
   return {
     get: () => busyDatabases.get(db)?.get(key)?.until ?? 0,
     set(until, pending) {
@@ -369,8 +377,23 @@ export async function helpBankYearCoverage(env) {
   } catch { return null; }
 }
 
-export async function queryMoney(env, body, options) {
-  return queryMoneyWithoutCorrections(env, body, options);
+export async function queryMoney(env, body, options = {}) {
+  // Only identical owner requests share an in-flight result. Internal
+  // replays, scoped overviews and custom limits must run with their own guards.
+  if (!env.DB || Object.keys(options).some(key => !['defaultPageRows', 'waitUntil'].includes(key)))
+    return queryMoneyWithoutCorrections(env, body, options);
+  const running = runningQueries.get(env.DB) ?? new Map();
+  runningQueries.set(env.DB, running);
+  const key = questionKey(body);
+  const prior = running.get(key);
+  if (prior) {
+    if (prior.env !== env || prior.page !== options.defaultPageRows) throw error('MONEY_QUERY_BUSY');
+    return structuredClone(await prior.result);
+  }
+  const result = queryMoneyWithoutCorrections(env, body, options);
+  running.set(key, {env, page:options.defaultPageRows, result});
+  try { return await result; }
+  finally { running.delete(key); }
 }
 async function queryMoneyWithoutCorrections(env, body, options) {
   if (body?.preset !== 'summary') return readMoneyQuery(env, body, options);
@@ -382,7 +405,7 @@ async function queryMoneyWithoutCorrections(env, body, options) {
   catch (failure) { return unavailableMoneySummary(body, summary, failure?.code); }
 }
 
-async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs = 2000, maxScanRows = 10000, maxLoopWork = 20_000_000, now = Date.now, execute, executeBatch, confidenceScope, overflowWindow, maxSnapshotRows = 100000, maxBinds = 90, cooldown = confidenceScope ? null : databaseCooldown(env.DB ?? env, body), pendingQuestion, onHeadlineProof, defaultPageRows = MONEY_QUERY_DEFAULT_ROWS, waitUntil, started = now() } = {}, summary) {
+async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, supportTimeoutMs = 2000, maxScanRows = 10000, maxLoopWork = 20_000_000, now = Date.now, execute, executeBatch, confidenceScope, overflowWindow, maxSnapshotRows = 100000, maxBinds = 90, cooldown = confidenceScope ? null : databaseCooldown(env.DB ?? env, body), pendingQuestion, onHeadlineProof, defaultPageRows = MONEY_QUERY_DEFAULT_ROWS, waitUntil, started = now() } = {}, summary) {
 
   const environment = moneyPlaidEnvironment(env);
   const dataLabel = moneyDataLabel(environment);
@@ -442,11 +465,13 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
     }
     const reason = error('MONEY_QUERY_TIMEOUT'); controller.abort(reason); rejectDeadline(reason);
   };
-  timer = setTimeout(expire, timeoutMs);
+  const remaining = () => Math.max(0, Math.min(timeoutMs, MONEY_DEADLINE_MS) - (now() - started));
+  timer = setTimeout(expire, remaining());
   let transientRetried = false;
   const read = async (sql, binds = []) => {
     for (;;) {
       controller.signal.throwIfAborted();
+      if (!remaining()) throw error('MONEY_QUERY_TIMEOUT');
       try {
         // D1 all() cannot cancel in flight. Retry only a rejected operation,
         // never a still-running read, under this query's original deadline.
@@ -1211,12 +1236,11 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
           countRows:async()=>Number((await read(`WITH ${ctes} SELECT COUNT(*) AS n FROM (${queryCertificate.populationSql})`,binds))[0].n)});
       } catch { /* A certificate failure cannot erase a successfully read amount. */ }
     }
-    if(body.supports!==undefined && !confidenceScope) {
-      // The amount read is finished. Optional proof gets one separate bounded
-      // budget, including post-replay membership reads, and no cooldown writes.
-      // A slow proof must retain these rows and leave the next query available.
-      clearTimeout(timer);
-      const proofTimeout=Number.isFinite(supportTimeoutMs) && supportTimeoutMs>0?Math.min(supportTimeoutMs,2000):2000;
+    if(body.supports!==undefined && !confidenceScope && !controller.signal.aborted && remaining()) {
+      // Optional proof has at most two seconds within the original deadline.
+      // A stalled proof must never erase rows already read.
+      const proofTimeout = Math.min(remaining(), 2000,
+        Number.isFinite(supportTimeoutMs) && supportTimeoutMs > 0 ? supportTimeoutMs : 2000);
       Object.assign(result,await checkHeadlineSupport({body,result,checked,snapshot,timeoutMs:proofTimeout,
         replay:(query,onHeadlineProof,signal)=>queryMoney(env,query,{now,maxScanRows,maxSnapshotRows,maxBinds,
           maxLoopWork:Math.min(maxLoopWork,2_000_000),timeoutMs:proofTimeout,
@@ -1239,10 +1263,10 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     result.ms=now()-started;
     // Correction evidence shares the bounded reader. An expired query must
     // disclose its missing correction check without starting another D1 read.
-    // Headline support clears the amount timer for its separate proof budget.
-    // Keep the following correction lookup bounded as well.
-    if (body.supports !== undefined && !confidenceScope && !controller.signal.aborted)
-      timer = setTimeout(expire, Math.min(timeoutMs, 2000));
+    if (body.supports !== undefined && !confidenceScope && !controller.signal.aborted) {
+      clearTimeout(timer);
+      timer = setTimeout(expire, Math.min(remaining(), 2000));
+    }
     const reply = summary ? moneySummaryReply(summary, result, summaryExample) : boundMoneyQueryReply(result);
     return await withOwnerCorrections(env, reply, {read});
   } catch (e) {

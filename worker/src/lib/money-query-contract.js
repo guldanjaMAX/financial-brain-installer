@@ -32,8 +32,11 @@ export const MONEY_OVERVIEW_NEXT_STEP = 'Do not repeat brain_money_overview for 
 
 export const overviewConfidenceText = confidence => `Confidence: ${confidence.level} (${confidence.percent}%)`;
 
-function unavailableMoneyAnswer(confidence) {
-  return 'The requested amount and period are unverified; no completed money reading is available.' +
+function unavailableMoneyAnswer(confidence, code) {
+  const lead = ['MONEY_QUERY_TIMEOUT','MONEY_QUERY_BUSY','MONEY_QUERY_UNAVAILABLE'].includes(code)
+    ? 'I’m still missing the bank records I need to confirm this amount.'
+    : 'The requested amount and period are unverified; no completed money reading is available.';
+  return lead +
     '\nCoverage: Accounts, account endings and from/through dates are unverified; no bank total is certified here.' +
     '\nMissing or counted twice: ' + confidence.missing.join(' ') + ' Missing or duplicate dollar impact is unknown.' +
     '\nEstimates: No numerical estimate is supported by this failed read. Any available document figure remains a separate dated source statement.' +
@@ -43,7 +46,7 @@ function unavailableMoneyAnswer(confidence) {
 export function unavailableMoneyQuery(code) {
   const confidence = unknownMoneyConfidence('The requested money rows could not be read; their dollar impact is unknown.',
     'Read the requested accounts and dates with a complete bounded query or source statements. Use available overview amounts or document figures separately, with their sources and dates.');
-  return { answer: unavailableMoneyAnswer(confidence), status: 'partial', rows: null, row_count: null, truncated: false,
+  return { answer: unavailableMoneyAnswer(confidence, code), status: 'partial', rows: null, row_count: null, truncated: false,
     code: MONEY_QUERY_ERROR_CODES.includes(code) ? code : 'MONEY_QUERY_UNAVAILABLE',
     confidence, confidence_text: confidenceText(confidence), next_step: MONEY_OVERVIEW_NEXT_STEP + ' A failed lifecycle lookup means amount unknown; never report $0 or none for removed, superseded or pending rows until a complete lookup succeeds. For raw fin_transactions reads omit from/through and to, retain period_from/period_to, and put explicit posted_on bounds in SQL. Use pending, removed_at, removal_reason and superseded_by_id; fin_transactions has no status or superseded_by column.' };
 }

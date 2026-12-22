@@ -1133,7 +1133,7 @@ async function realMoneyRouteBodies(t) {
     const before = f.calls.length;
     const pending = route(f.env, { sql: 'SELECT 1' });
     await started;
-    t.mock.timers.tick(10001);
+    t.mock.timers.tick(20001);
     await keep('TIMEOUT', await pending, /shorter date range or one account/, before, f);
     f.calls.push('busy decision');
     await keep('BUSY', await route(f.env, { sql: 'SELECT 1' }), /one account or a shorter period/, before, f);
