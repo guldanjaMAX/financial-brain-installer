@@ -4849,12 +4849,20 @@ export async function cmdHealth(manifestPath, {
   // propagation, and as a deleted worker still answering 200.
   let res, body;
   const healthAttempts = expectVersion || expectDrainMode ? 6 : 1;
+  let storageRetried = false;
   for (let i = 1; i <= healthAttempts; i++) {
     res = await request(`${base}/health?cb=${i}`, {}, { timeoutMs: 20_000, what: "the health check" });
     body = await res.text();
     let reportedHealth = null;
     try { reportedHealth = JSON.parse(body); } catch { /* validated below */ }
     if (res.ok && reportedHealth?.status === "storage-unavailable") {
+      // Spend one of the existing deployment probes on a fresh receipt.
+      // It must still prove the exact generation, mode and writer state.
+      if (!storageRetried && expectVersion && expectDrainMode !== "paused-for-upgrade" && i < healthAttempts) {
+        storageRetried = true;
+        await wait(1000);
+        continue;
+      }
       die(
         "the Worker is live, but its database could not be read. The deploy is serving and was not treated as missing.\n" +
           "      Restore database availability, then rerun the health check."

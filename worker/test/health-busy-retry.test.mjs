@@ -117,8 +117,8 @@ test("a busy read cannot authorize retrying a separate missing table", async () 
   assert.equal(body.ok, false);
 });
 
-test("at the 12-second request boundary no extra health read starts", async () => {
-  const { env, calls } = fixture({ schema: [{afterMs:12000, message:QUEUED}, null] });
+test("at the 15-second request boundary no extra health read starts", async () => {
+  const { env, calls } = fixture({ schema: [{afterMs:15000, message:QUEUED}, null] });
   const body = await health(env);
   assert.deepEqual(calls, { schema: 1, sources: 1 });
   assert.equal(body.status, "storage-unavailable");
@@ -132,4 +132,13 @@ test("a delayed schema error still is not a busy read", async () => {
   assert.deepEqual(calls, {schema:1, sources:1});
   assert.equal(body.status, "storage-unavailable");
   assert.equal("storage_busy_retry" in body, false);
+});
+
+for (const afterMs of [12000, 14000]) test('one late pressure rejection recovers at '+afterMs+' ms', async () => {
+  const {env,calls} = fixture({schema:[{afterMs,message:QUEUED},null]});
+  const body = await health(env);
+  assert.deepEqual(calls,{schema:2,sources:1});
+  assert.equal(body.storage_busy_retry,true);
+  assert.equal(body.status,'ok');
+  assert.equal(body.schema_version,48);
 });

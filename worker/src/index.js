@@ -4318,7 +4318,9 @@ return {
       let storageBusyRetry = false;
       const retrySchema = schemaPressure && schemaVersion === null;
       const retrySources = sourcesPressure && !countsUsable(sourceCounts);
-      if (activeD1 && (retrySchema || retrySources) && Date.now() - requestStartedAt < 12_000) {
+      // Allow a 14-second queue stall and leave room inside the 20-second
+      // health request for the backoff and one fresh read.
+      if (activeD1 && (retrySchema || retrySources) && Date.now() - requestStartedAt < 15_000) {
         storageBusyRetry = true;
         await new Promise((resolve) => setTimeout(resolve, 300));
         if (retrySchema) schemaVersion = await installedSchemaVersion(env);
