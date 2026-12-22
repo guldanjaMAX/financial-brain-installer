@@ -399,7 +399,7 @@ function releaseOwner(path, token, platform, { removeDirectory, waitSync }) {
   return true;
 }
 
-const setupSteps = new Set(["setup-bank", "daily-schedule"]);
+const setupSteps = new Set(["setup-bank", "daily-schedule", "setup-daily-refresh", "setup-google-sources"]);
 
 function acquireLifecycleSlot({
   coordinates,

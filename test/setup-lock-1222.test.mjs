@@ -18,7 +18,7 @@ function lock(t, operation) {
   return { holder, next:(step, extra = {}) => acquire({ ...options, operation:step, isOwnerAlive:() => false, ...extra }) };
 }
 
-for (const [from,to] of [['setup-bank','daily-schedule'], ['daily-schedule','setup-bank']]) {
+for (const [from,to] of [['setup-bank','daily-schedule'], ['daily-schedule','setup-bank'], ['setup-bank','setup-daily-refresh'], ['setup-daily-refresh','setup-bank'], ['setup-google-sources','setup-bank'], ['setup-bank','setup-google-sources']]) {
   test(from + ' to ' + to + ' recovers a dead process without waiting for expiry', t => {
     const { next } = lock(t, from);
     let checks = 0;
