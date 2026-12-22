@@ -8161,6 +8161,11 @@ export async function cmdUpgrade(manifestPath, options = {}) {
     // Uploading the active Worker is not enough: during propagation the paused
     // generation can still answer. If the run dies in that window the install
     // may stay paused, which is correct but must be explicit to the operator.
+    let remoteStarted = false;
+    const beginRemote = () => {
+      options.beforeRemoteMutation?.();
+      remoteStarted = true;
+    };
     let corpusPauseMayStillBeServing = false;
     let cloudGatePause = null;
     let cloudGateMayBePaused = false;
@@ -8247,7 +8252,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       }
       if (cleanupSql) {
         await runStage("photo cleanup", async () => {
-          options.beforeRemoteMutation?.();
+          beginRemote();
           // The DELETE repeats every check against the live revision.
           const removed = await queryDatabase(accountId, dbId, cleanupSql);
           if (!(removed.meta?.changes > 0)) throw storageFullError();
@@ -8255,7 +8260,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       }
       if (!resumeRuntime && usesD1VectorOutbox && cloudGoogleEnabled && cloudGateContext.schemaVersion >= CLOUD_COMMIT_GATE_SCHEMA) {
         await runStage("cloud write gate closure", async () => {
-          options.beforeRemoteMutation?.();
+          beginRemote();
           cloudGateMayBePaused = true;
           cloudGatePause = await closeCloudCommitGate(cloudGateContext, { reason: "update" });
         });
@@ -8318,7 +8323,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
           // eliminate a remote ingest that begins after the receipt.
           // Persist intent before handing control to deploy: a thrown upload
           // can already have changed the Worker, even before any migration.
-          options.beforeRemoteMutation?.();
+          beginRemote();
           corpusPauseMayStillBeServing = true;
           return deployWithModels({
             ...modelOptions,
@@ -8497,7 +8502,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
         activeWriterModeVerified = true;
       } else if (!resumeRuntime) {
         await runStage("migration", () => {
-          options.beforeRemoteMutation?.();
+          beginRemote();
           return migrate(executionPin.target);
         });
         stageCustomApiMove();
@@ -8507,7 +8512,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       // store repair, secret reconciliation, projection and version commits can
       // partially apply. Preserve dispatch uncertainty before any of them, so a
       // private-package parent cannot restore old executable bytes on failure.
-      if (resumeRuntime) options.beforeRemoteMutation?.();
+      if (resumeRuntime) beginRemote();
       if (movedSource) {
         let verified = false;
         let refusedRows = 0;
@@ -8743,7 +8748,8 @@ export async function cmdUpgrade(manifestPath, options = {}) {
         cloudGateMayBePaused = false;
       }
     } catch (error) {
-      if (isStorageFull(error)) throw storageFullError();
+      const full = isStorageFull(error);
+      if (full && !remoteStarted) throw storageFullError();
       if (cloudGateMayBePaused) warn("Cloud sync may remain paused. Run the verified update again to finish and verify its write gate.");
       const modelRecovery = switchedModelsMayBeDeployed && !switchedModelsCommitted
         ? "Your Brain may already be answering with the new models. Run brain update again to finish.\n"
@@ -8780,6 +8786,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
             ? "The update is incomplete. Active writer mode was verified, but all required checks did not finish. Retrieval and daily imports are not confirmed healthy. Keep the recovery bookmark and run brain update once more."
             : "The update is incomplete. Final active-state and acceptance checks were not verified. Retrieval and daily imports are not confirmed healthy. Keep the recovery bookmark and run brain update once more.";
       const failureMessage =
+        (full ? STORAGE_FULL + "\n" : "") +
         `${ownerRecovery}\n` +
           modelRecovery +
           "If it stops again at the same step, run brain support --preview and send us that note.\n\n" +
@@ -8812,6 +8819,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
               "      Confirm the state any time with `brain health <manifest>`; it reports\n" +
               "      accepting_documents false while this lasts."
             : "");
+      if (full) throw Object.assign(new Fatal(failureMessage), { updateStorageRecovery:true });
       if (slowMigration || migrationOutage) {
         dieWithSupportCode(
           failureMessage,
@@ -40277,7 +40285,13 @@ async function cmdUpdateCore(manifestPath, options = {}) {
     if (error.scheduler_results) {
       safelyReportUpdateResult(options.reportUpdateSchedulers ?? (() => {}), error.scheduler_results);
     }
-    if (isStorageFull(error)) throw storageFullError();
+    if (isStorageFull(error) && failureState.remote === "not_started" && !error.updateStorageRecovery) throw storageFullError();
+    if (error.updateStorageRecovery || isStorageFull(error)) {
+      if (!(error instanceof Fatal)) error = Object.assign(new Fatal(error.message, { cause:error }), error);
+      error.updateStorageRecovery = true;
+      if (!error.message.startsWith(STORAGE_FULL)) error.message = STORAGE_FULL + "\n" + error.message;
+      throw error;
+    }
     // Preserve the technical error, support classification and recovery data
     // for the assistant. Only the CLI's owner-facing rendering changes.
     // Missing sign-in approval and queued indexing are preflight decisions,
@@ -43043,7 +43057,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
 }
 
 export function reportAnticipatedCliFailure(error, { write = console.log, support } = {}) {
-  if (isStorageFull(error)) { write(STORAGE_FULL); return true; }
+  if (!error?.updateStorageRecovery && isStorageFull(error)) { write(STORAGE_FULL); return true; }
   if (error?.code === "storage_wait" && storageLine(error.storagePercent)) { write(storageLine(error.storagePercent)); return true; }
   if (error instanceof LocalCheckTimeout) {
     // Writing a support receipt would enter the same slow folder check again.

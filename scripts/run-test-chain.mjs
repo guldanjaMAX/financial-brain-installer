@@ -18,6 +18,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/drive-fast-command-1221.test.mjs",
   "node --test test/drive-storage-1222.test.mjs",
   "node --test test/photos-off.test.mjs",
+  "node --test test/release-recovery.test.mjs",
   "node --test test/receipt-limits079.test.mjs",
   "node --test test/native-limits079.test.mjs",
   "node --test test/limits079.test.mjs",
