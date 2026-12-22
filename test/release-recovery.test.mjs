@@ -55,3 +55,34 @@ for (const provider of ['quickbooks','notion','hubspot','slack']) test(provider+
   assert.equal(reads,1);
   assert.equal(sent,1);
 });
+
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as ingest from '../ingest/run.mjs';
+import { openStateJournal } from '../ingest/state-journal.mjs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+test('a held journal open falls back to an exact whole save', t => {
+  const root = mkdtempSync(join(tmpdir(),'journal-held-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const path = join(root,'progress.json'), original = {version:1,done:{},skipped:{}};
+  ingest.saveState(path,original);
+  const state = ingest.loadState(path,{strict:true,digest:true});
+  let hits=0;
+  const open=fs.openSync;
+  const mocked=t.mock.method(fs,'openSync',(file,...args)=>{
+    if(file===path+'.journal' && ++hits===1) throw Object.assign(new Error('temporarily held'),{code:'EPERM'});
+    return open(file,...args);
+  });
+  syncBuiltinESMExports();
+  t.after(()=>{mocked.mock.restore();syncBuiltinESMExports();});
+  const journal = openStateJournal({state,path,base:ingest.loadedStateDigest(state),
+    persist:value=>ingest.saveState(path,value,{digest:true})});
+  state.done['drive:record']='revision';
+  journal.save();
+  assert.equal(hits,1);
+  assert.equal(journal.stats.fullSaves,1);
+  assert.equal(ingest.loadState(path,{strict:true}).done['drive:record'],'revision');
+  journal.close();
+});

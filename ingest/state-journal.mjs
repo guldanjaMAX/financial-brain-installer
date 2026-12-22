@@ -228,6 +228,7 @@ export function openStateJournal({ path, state, persist, base = null, assertOwne
       // A torn line hides every later one. Go back to full saves until a new
       // base exists; everything above the torn line stays replayable.
       base = null;
+      if (fd === null && ["EPERM","EACCES","EBUSY"].includes(error.code)) return checkpoint();
       throw error;
     }
     next.commit();
