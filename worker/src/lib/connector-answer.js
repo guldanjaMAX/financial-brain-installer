@@ -3,6 +3,37 @@ import { ownerConfidence } from './confidence.js';
 import { ANSWER_ERROR_MESSAGES, answerReasonText, nextActionText, separateOffers, answerText, safeAnswerErrorText } from './answer-render.js';
 import { DOCUMENT_SET_ASIDE_NOTICE, filterThinkCandidates, SENSITIVE_DOCUMENTS_WITHHELD } from './think-candidate-policy.js';
 
+// max is a UTF-16 offset, after any byte budgeting. Look across the
+// boundary: the period at the edge could still be a decimal point.
+export function readingExcerpt(text, max, preferSentence = true) {
+  if (text.length <= max) return text;
+  let end = Math.floor(max);
+  if (text.codePointAt(end - 1) > 0xffff) end--;
+  const head = text.slice(0, end);
+  if (preferSentence) {
+    let boundary = 0;
+    for (const mark of text.slice(0, end + 1).matchAll(/[.!?]["”’')\]]*(?=\s)|\n/gu)) {
+      const after = mark.index + mark[0].length;
+      if (after <= end) boundary = after;
+    }
+    if (boundary) end = boundary;
+  }
+  // A scale or unit can be any word. If it isn't complete, remove the
+  // preceding number too, including grouped digits and detached signs.
+  const words = [...head.slice(0, end).matchAll(/\S+/gu)];
+  const last = words.at(-1);
+  const partial = last && last.index + last[0].length === end && !/\s/u.test(text[end]);
+  if (partial) words.pop();
+  const amount = word => /[\p{Nd}\p{Sc}]/u.test(word) || /^(?:[+−-]|[A-Z]{3})$/u.test(word);
+  let cut = partial && (preferSentence || amount(last[0])) ? last.index : end;
+  for (let i = words.length - 1; i >= 0; i--) {
+    const [word] = words[i];
+    if (!amount(word) || /[.!?]["”’')\]]*$/u.test(word) || /^\[\d+\]$/u.test(word)) break;
+    cut = words[i].index;
+  }
+  return !preferSentence && cut === end ? head : head.slice(0, cut).trimEnd();
+}
+
 export function documentSetAsideCount(body) {
   const count = body.documents_set_aside ?? body.withheld_documents?.count;
   return Number.isSafeInteger(count) && count > 0 ? count : undefined;

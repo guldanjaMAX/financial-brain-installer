@@ -30,7 +30,7 @@ import {OWNER_SAVE_DESCRIPTION} from '../worker/src/lib/save-anything-schema.js'
  */
 
 import { answerServiceOwnerStatus, connectorDocumentAnswer, documentAnswerUsesExcerpts, documentEvidenceForAssistant, documentExcerptCoverageNote,
-  documentSetAsideCount, DOCUMENT_EXCERPT_INSTRUCTIONS, writtenDocumentAnswer } from "../worker/src/lib/connector-answer.js";
+  readingExcerpt, documentSetAsideCount, DOCUMENT_EXCERPT_INSTRUCTIONS, writtenDocumentAnswer } from "../worker/src/lib/connector-answer.js";
 import { DOCUMENT_SET_ASIDE_NOTICE } from '../worker/src/lib/think-candidate-policy.js';
 import { boundMoneyMcpReply, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION, MONEY_MCP_PAGE_HEADER } from "../worker/src/lib/money-query-contract.js";
 import { unavailableMoneySummary } from '../worker/src/lib/money-query-summary.js';
@@ -685,8 +685,7 @@ const SNIPPET_LIMIT = 1_600;
 function snippetExcerpt(row, alwaysMark = false) {
   const full = String(row.snippet ?? row.text ?? "");
   // Coverage lengths use UTF-16 offsets. Leave a crossing surrogate pair intact.
-  const splitsPair = full.codePointAt(SNIPPET_LIMIT - 1) > 0xffff;
-  const snippet = full.slice(0, SNIPPET_LIMIT - Number(splitsPair));
+  const snippet = readingExcerpt(full, SNIPPET_LIMIT, false);
   const readCoverage = row.read_coverage || null;
   return {
     snippet,
@@ -1410,14 +1409,14 @@ function replyTextPrefix(text, length) {
 const finalizedReadings = new Map();
 const FINALIZED_READING_CACHE_BYTES = 16 * 1024 * 1024;
 
-function readingPrefix(text, bytes) {
+function readingPrefix(text, bytes, preferSentence = false) {
   let low = 0, high = text.length;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
     if (Buffer.byteLength(replyTextPrefix(text, mid), 'utf8') <= bytes) low = mid;
     else high = mid - 1;
   }
-  return replyTextPrefix(text, low);
+  return readingExcerpt(text, low, preferSentence);
 }
 
 function readingCitation(citation, maxBytes = 2000) {
@@ -1450,7 +1449,8 @@ function fetchFinalizedReading({ id, offset = 0, revision }) {
   let length = Math.min(12000, stored.text.length - offset);
   let page;
   do {
-    const text = replyTextPrefix(stored.text.slice(offset), length);
+    const rest = stored.text.slice(offset);
+    const text = readingExcerpt(rest, length, false) || replyTextPrefix(rest, length);
     const next = offset + text.length;
     page = { text, citations: stored.citations, page: { offset, next_offset: next < stored.text.length ? next : null,
       complete: next === stored.text.length, revision: id },
@@ -1479,9 +1479,7 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
   const kept = parts.map((part, i) => {
     if (Buffer.byteLength(part, 'utf8') <= limits[i]) return part;
     omitted++;
-    const prefix = readingPrefix(part, limits[i]);
-    const boundary = Math.max(prefix.lastIndexOf('\n'), ...[...prefix.matchAll(/[.!?](?:["”])?\s/gu)].map(m => m.index + m[0].trimEnd().length));
-    const complete = boundary > prefix.length / 2 ? prefix.slice(0, boundary) : prefix;
+    const complete = readingPrefix(part, limits[i], true);
     // An attribution's marker can occur after its very long quotation. Keep
     // that source identity even when only the quotation opening fits.
     const nextMarker = part.slice(complete.length).split('\n')[0].match(/\[\d+\]/u)?.[0];
@@ -1494,7 +1492,7 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
   const continuation = readingContinuation(id, 0);
   const notShown = omitted + allCitations.filter(c => !mentioned.has(c.n)).length +
     citations.filter(c => c.title_shortened || c.metadata_omitted).length;
-  const note = `${notShown} more sources/sections not shown. Further qualifications may change applicability; completeness remains unverified. Continue the same finalized reading with brain_fetch using the returned continuation (available only in this connection).`;
+  const note = `Some sources and details are not shown. ${notShown} more sources/sections not shown. Further qualifications may change applicability; completeness remains unverified. Continue the same finalized reading with brain_fetch using the returned continuation (available only in this connection).`;
   const reply = { answer: kept.join('\n\n') + '\n\n' + note, citations,
     // The base supplied usable evidence even when it could not supply an answer.
     // Keep that evidence beside this bounded five-part reading as well.
@@ -1577,7 +1575,7 @@ function boundSearchReply(value, measure, max, omitAnswer = false) {
       // The local tool exposes the Worker's record key as ref.
       return {
         n, date, title, source, source_kind, ref, ref_key, source_id, ts, date_reliable, uri,
-        snippet: shorten ? replyTextPrefix(snippet, 1500) : snippet,
+        snippet: shorten ? readingExcerpt(snippet, 1500, false) : snippet,
         snippet_shortened: shorten ? true : snippet_shortened,
       };
     });
@@ -1660,7 +1658,7 @@ function boundSearchReply(value, measure, max, omitAnswer = false) {
   }
 
   if (!finalized && typeof reply.answer === "string" && reply.answer.length > 20000) {
-    reply.answer = replyTextPrefix(reply.answer, 20000) + "\n\n(answer shortened; see the cited records)";
+    reply.answer = readingExcerpt(reply.answer, 20000, false) + "\n\n(answer shortened; see the cited records)";
     reply_shortened.push("answer");
   }
   if (finalized && measure(reply) > max) return boundFinalizedReading(value, measure, max);
@@ -1676,7 +1674,7 @@ function capReadResults(reply, rows, measure, max) {
       measure({ ...reply, results: [], retrieval_coverage: undefined }) > max) return reply;
   let records = rows.map(row => ({
     id: row?.id ?? (row?.source && (row.source_id ?? row.ref) ? `${row.source}:${row.source_id ?? row.ref}` : null),
-    title: typeof row?.title === "string" ? replyTextPrefix(row.title, 120) : row?.title, ts: row?.ts ?? row?.date,
+    title: typeof row?.title === "string" ? readingExcerpt(row.title, 120, false) : row?.title, ts: row?.ts ?? row?.date,
   })).filter(record => record.id);
   const shortened = new Set(reply.reply_shortened || []);
   let base = reply;
@@ -1690,10 +1688,10 @@ function capReadResults(reply, rows, measure, max) {
     if (measure(build()) <= max) break;
     shortened.add("results.snippet");
     results = results.map(row => typeof row?.snippet === "string" && row.snippet.length > chars
-      ? { ...row, snippet: replyTextPrefix(row.snippet, chars), snippet_shortened: true,
+      ? { ...row, snippet: readingExcerpt(row.snippet, chars, false), snippet_shortened: true,
         ...(row.read_coverage && typeof row.read_coverage === "object"
           ? { read_coverage: { ...row.read_coverage, kind: "excerpt", stored_text_complete: false,
-            delivered_chars: replyTextPrefix(row.snippet, chars).length } } : {}) }
+            delivered_chars: readingExcerpt(row.snippet, chars, false).length } } : {}) }
       : row);
   }
   while (measure(build()) > max && results.length) results = results.slice(0, -1);
@@ -1717,7 +1715,8 @@ function boundFetchPage(doc, measure, max) {
   const start = end - all;
   if (start < 0) return doc;
   for (let length = Math.min(all - 1, 12000); length >= 500; length = Math.floor(length / 2)) {
-    const part = replyTextPrefix(text.slice(start, end), length);
+    const record = text.slice(start, end);
+    const part = readingExcerpt(record, length, false) || replyTextPrefix(record, length);
     const next = doc.page.offset + part.length;
     const page = { ...doc,
       text: text.slice(0, start) + part + `\n\nThis page was shortened to fit. Call brain_fetch again with id ${JSON.stringify(doc.id)}, offset=${next}` +

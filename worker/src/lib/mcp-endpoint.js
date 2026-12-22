@@ -3,7 +3,7 @@ import {OWNER_SAVE_DESCRIPTION} from './save-anything-schema.js';
 import {withOwnerCorrections,correctionTargets} from './save-anything.js';
 import { attachGoogleContentDebt, withGoogleContentNotice } from './google-content-debt.js';
 import { answerServiceOwnerStatus, connectorDocumentAnswer, documentEvidenceForAssistant, documentExcerptCoverageNote,
-  documentSetAsideCount, DOCUMENT_EXCERPT_INSTRUCTIONS, writtenDocumentAnswer } from './connector-answer.js';
+  readingExcerpt, documentSetAsideCount, DOCUMENT_EXCERPT_INSTRUCTIONS, writtenDocumentAnswer } from './connector-answer.js';
 import { connectorQueryPermitted } from './connector-query-policy.js';
 import { connectorDisclosure, connectorAllowanceAnswer } from './connector-disclosure.js';
 import { connectorScopedEnvironment, immutableConnectorBoundary, CONNECTOR_READ_SCOPE } from './connector-read-boundary.js';
@@ -272,11 +272,9 @@ function boundedDocumentReply(id, result, search = false, original = null) {
   // boundary, label the excerpt and keep its citation. Never cut a figure.
   function excerpt(section, max) {
     if (section.length <= max) return section;
-    const head = section.slice(0,max);
-    const line = head.lastIndexOf('\n');
-    const end = line > max/2 ? line : Math.max(head.lastIndexOf(' '),line,0);
-    const marker = section.slice(end).split('\n',1)[0].match(/\[\d+\]/)?.[0];
-    return section.slice(0,end).trimEnd() + ' … (excerpt)' + (marker ? ' '+marker : '');
+    const head = readingExcerpt(section, max);
+    const marker = section.slice(head.length).split('\n',1)[0].match(/\[\d+\]/)?.[0];
+    return head + ' … (excerpt)' + (marker ? ' '+marker : '');
   }
   const confidence = ownerConfidence({percent:Math.min(89,reading.confidence?.percent ?? 0),missing:[gap]});
   const base = {
