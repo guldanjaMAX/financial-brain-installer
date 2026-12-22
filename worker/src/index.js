@@ -4912,11 +4912,10 @@ return {
         if (result.isError) return privateNoStore(jsonResponse({error:body},400));
         return privateNoStore(jsonResponse(JSON.parse(body)));
       }
-      if (path === "/api/rag/unified" && request.method === "POST") {
-        return privateNoStore(await handleUnified(env, request, readAccess, scope, scopePrincipalKind, timing));
-      }
-      if (path === "/api/rag/think" && request.method === "POST") {
-        const response = await handleThink(env, request, { startedAt: requestStartedAt, admission }, readAccess, scope, scopePrincipalKind, timing,
+      if (readRoute && request.method === "POST") {
+        const response = path === "/api/rag/unified"
+          ? await handleUnified(env, request, readAccess, scope, scopePrincipalKind, timing)
+          : await handleThink(env, request, { startedAt: requestStartedAt, admission }, readAccess, scope, scopePrincipalKind, timing,
           cfoCapability, async () => {
             if (cfoCapability === "full_admin") return validateAdminKey(request, env);
             if (cfoCapability !== "signed_in_owner") return false;

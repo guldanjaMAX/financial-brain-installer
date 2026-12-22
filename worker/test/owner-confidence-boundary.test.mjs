@@ -71,3 +71,33 @@ test('remote finalized document answers hide server badges in text and structure
     }
   }
 });
+
+test('unified hides the rubric only for the signed-in reader and preserves evidence and errors',async t=>{
+  t.mock.method(Date,'now',()=>NOW);
+  const f=await createProductFixture();
+  t.after(()=>f.close());
+  const admin={'X-Admin-Key':f.env.ADMIN_KEY};
+  const owner=await f.ownerHeaders();
+  const saved=await f.post('/api/admin/brain/ingest',{source_type:'records',source_id:'memo',
+    title:'Synthetic service memo',content:'Synthetic service cost is USD 42 for December 2026.',
+    occurred_at:'2026-12-01',text_source:'native',text_reliable:true,
+    metadata:{evidence_lineage:{version:1,kind:'source_record'}}},admin);
+  assert.equal(saved.status,200);
+  const path='/api/rag/unified', question={q:'Synthetic service memo'};
+  const internal=await f.post(path,question,admin), inside=await internal.json();
+  assert.equal(internal.status,200);
+  assert.ok(Number.isInteger(inside.confidence.percent));
+  assert.ok(inside.confidence_text);
+  const response=await f.post(path,question,owner), outside=await response.json();
+  assert.equal(response.status,200);
+  assert.match(response.headers.get('Cache-Control'),/no-store/);
+  assert.ok(outside.results.length);
+  assert.match(outside.answer,/42.*\nCoverage:.*\nMissing or counted twice:.*\nEstimates:.*\nHow to check:/s);
+  assert.equal(outside.answer,inside.answer);
+  assert.deepEqual(outside.answer_contract,inside.answer_contract);
+  assert.equal(Object.hasOwn(outside,'confidence'),false);
+  assert.equal(Object.hasOwn(outside,'confidence_text'),false);
+  const invalid=await f.post(path,{},owner);
+  assert.equal(invalid.status,400);
+  assert.equal((await invalid.json()).error,'Missing q');
+});
