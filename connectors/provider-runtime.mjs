@@ -1,3 +1,4 @@
+import { storageWait, storageHold } from "../worker/src/lib/storage.js";
 /**
  * Common delivery boundary for owner-machine provider connectors.
  *
@@ -343,12 +344,14 @@ export async function runProviderConnector({
     const cursor = reset || (configurationFingerprint && stored?.configuration_fingerprint !== configurationFingerprint)
       ? null
       : stored?.cursor ?? null;
+    const percent = openingReceipt?.storage_percent;
+    if (!cursor && storageWait(percent,"first")) throw storageHold(percent);
     access ||= await resolveAccess();
     let normalized = normalizeProviderResult(sourceName, await sync({
       accessToken: access.accessToken,
       connection: access.connection,
       cursor,
-      ...(provider === "microsoft" ? {onPhoto:async (photo, requestIds) => {
+      ...(provider === "microsoft" ? {storagePercent:percent,onPhoto:async (photo, requestIds) => {
         const document = restampFirstPartySourceProvenance(photo,{sourceType:sourceName,textSource:"ocr",textReliable:false});
         const tally = await deliverProviderDocuments([document],{sendBatch,base,adminKey,assertOwned,deadlineAt,nowMs});
         countStreamed(tally);

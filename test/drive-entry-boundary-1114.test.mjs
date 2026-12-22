@@ -230,7 +230,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['fast-1221 refused write','while (writing >= writers) await new Promise(resolve => writeQueue.push(resolve));'],
     ['fast-1221 refused write','try { return await work(); }'],
     ['fast-1221 refused write','try { return await oneOf(() => sendBatches(input)); }'],
-    ['fast-1221 refused write','if (width === 1 || ![429, 503].includes(error?.status)) throw error;'],
+    ['fast-1221 refused write','if (error?.code === "storage_full" || width === 1 || ![429, 503].includes(error?.status)) throw error;'],
     ['fast-1221 refused write','await retrySleep(2000);'],
     ['cached-proof-read','? await readCurrentParts({base,adminKey,source:sourceName,proof:saved,request,assertOwned}) : null;'],
     ['cached-family-read','const familyVerified = await checkSingleFamily(file, version, [uid]);'],

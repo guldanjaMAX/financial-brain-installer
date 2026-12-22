@@ -1,11 +1,13 @@
+import {storageLine, storagePercent, isStorageFull, STORAGE_FULL} from "./lib/storage.js";
 import {cleanupDuplicates} from './lib/dedupe-cleanup.js';
 // Local activity is a courtesy signal. The lifecycle lock, upgrade stamp
 // and D1 writer epoch provide the durable update exclusion.
 let lastInteractive = 0;
 let lastFinishCheck = 0;
+let activeRequests = 0;
 import { FOLDER_PHOTO_MAX_BYTES } from "./lib/folder-photo-format.js";
 import { SAVE_IMAGE_BASE64_CHARS } from "./lib/save-anything-schema.js";
-import { validateFolderPhoto, retainFolderPhoto } from "./lib/folder-photo-original.js";
+import { validateFolderPhoto, retainFolderPhoto, reclaimPhotoCopies, PHOTO_CLEANUP_ENABLED } from "./lib/folder-photo-original.js";
 import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
 import { isD1Busy, isD1Pressure, d1BusyResponse } from "./lib/d1-busy.js";
@@ -3141,6 +3143,7 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
         tally[action]++;
       }
     } catch (e) {
+      if (isStorageFull(e)) throw e;
       tally.failed++;
       const failure = retainedIngestFailureReceipt(e);
       results[inputIndex] = { ...slot, status: "failed", ...failure,
@@ -3154,7 +3157,8 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
     let finalized = null;
     try {
       finalized = await store.finalizeIngestBatch(env, staged.map((item) => item.revision));
-    } catch {
+    } catch (error) {
+      if (isStorageFull(error)) throw error;
       // Every staged document still has a pending marker and is retryable.
     }
     for (let index = 0; index < staged.length; index++) {
@@ -3179,7 +3183,10 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
   for (const [index, original] of photos) {
     const row = results[index];
     if (!["created", "updated", "unchanged"].includes(row.status)) continue;
-    if (await retainFolderPhoto(env.DB, row.doc_uid, original).catch(() => false)) {
+    if (await retainFolderPhoto(env.DB, row.doc_uid, original).catch(error => {
+      if (isStorageFull(error)) throw error;
+      return false;
+    })) {
       row.original_sha256 = original.sha256;
     } else {
       tally[row.status]--;
@@ -3440,7 +3447,7 @@ async function handleSourceReceipt(env, request) {
   if (status === "indexing") {
     const startedMs = receiptTimeMs(body?.started_at);
     const startedAt = new Date(startedMs).toISOString();
-    await env.DB.batch([
+    const opened = await env.DB.batch([
       ...driveScopeStatements,
       ...legacyOmission,
       env.DB.prepare(
@@ -3473,7 +3480,15 @@ async function handleSourceReceipt(env, request) {
       ).bind(source, startedAt, `status=indexing run_id=${runId} lane=${lane} ${detail}`.slice(0, 500)),
     ]);
     const driveScopeReadback=driveScopeStatements.length ? await readLocalDriveScope(env,source,body.drive_scope) : null;
+    const percent = storagePercent(opened?.at(-1)?.meta);
+    // A chosen folder may intentionally retain files that have disappeared.
+    // Only ask the connector for an inventory check if old parts exist.
+    const checkPhotos = PHOTO_CLEANUP_ENABLED && kind === "upload" && body.photo_copy_check === true &&
+      await env.DB.prepare("SELECT 1 FROM folder_photo_originals WHERE doc_uid>=? AND doc_uid<? LIMIT 1")
+        .bind(source+":",source+";").first().catch(() => null);
     return jsonResponse({ source, kind, status, run_id: runId, lane, started_at: startedAt,
+      ...(storageLine(percent) ? {storage_percent:percent} : {}),
+      ...(checkPhotos ? {photo_copy_check:true} : {}),
       ...(driveScopeReadback ? {drive_scope:driveScopeReadback} : {}),
       ...(unreadInputs ? { unread_inputs: unreadInputs } : {}),
       ...(kind === "dropbox" ? { dropbox_coverage_version: DROPBOX_COVERAGE_VERSION, dropbox_checkpoint_pending: true } : {}) });
@@ -4259,6 +4274,7 @@ return {
       lastFinishCheck = Date.now();
     const timing = timingRoute ? createQueryTiming({ route: timingRoute, now: timingOptions.now }) : null;
     if (timingRoute !== "mcp" && validateAdminKey(request, env)) timing?.expose();
+    activeRequests++;
     const response = await (async () => {
     const requestStartedAt = Date.now();
     const url = new URL(request.url);
@@ -4301,7 +4317,8 @@ return {
       let schemaPressure = false, sourcesPressure = false;
       const schemaStartedAt = Date.now();
       const causesEnabled = healthCausesEnabled(env);
-      const readSourceCounts = (onError) => sourceFreshnessCounts(env, { includeCauses: causesEnabled, externalSources: causesEnabled ? externalHealthSources(env) : {}, onError });
+      let storage;
+      const readSourceCounts = (onError) => sourceFreshnessCounts(env, { onSize: meta => { storage = storageLine(storagePercent(meta)); }, includeCauses: causesEnabled, externalSources: causesEnabled ? externalHealthSources(env) : {}, onError });
       const countsUsable = (counts) => Boolean(counts &&
         [counts.total, counts.stale, counts.unscheduled].every((value) =>
           Number.isSafeInteger(value) && value >= 0) &&
@@ -4330,7 +4347,7 @@ return {
       const storageAvailable = !activeD1 || (schemaVersion !== null && sourceCountsAvailable);
       const providerSignIns = activeD1 && schemaVersion >= 92 ? await publicSignIns(env).catch(() => null) : null;
       return jsonResponse({
-        ok: !paused && storageAvailable,
+        ok: !paused && storageAvailable, storage,
         status: paused ? "paused-for-upgrade" : storageAvailable ? "ok" : "storage-unavailable",
         ...(paused
           ? {
@@ -5295,6 +5312,12 @@ return {
           schema: await installedSchemaVersion(env), accepting_documents: !upgradePauseHolds(env),
           bank_year_coverage: bankYearCoverage, bank_tie_out_status: bankTieOut,
           ...(scopeIsUnrestricted(scope) && bankTieOut === 'gap' ? {bank_tie_out_reason:'tie_out_gap'} : {}) };
+        if (!sealedHelp && ownerKeyAuthorized && report.help_diagnostics.schema >= 106) {
+          const copies = await env.DB.prepare("SELECT count(*) AS n FROM folder_photo_originals WHERE doc_uid NOT GLOB 'upload:owner:*'").all().catch(() => null);
+          const count = copies?.results?.[0]?.n;
+          if (Number.isSafeInteger(count)) report.photo_copy_pieces = count;
+          report.storage = storageLine(storagePercent(copies?.meta));
+        }
         if (!sealedHelp) return privateNoStore(jsonResponse(report));
         const { readHelpSyncLog } = await import("./lib/help-sync-log.js");
         try {
@@ -5561,6 +5584,9 @@ return {
       }
       return jsonResponse({ error: "not found" }, 404);
     } catch (e) {
+      if (isStorageFull(e)) return privateNoStore(jsonResponse({
+        code: "storage_full", retryable:false, error:STORAGE_FULL,
+      },507));
       const updateRead = (request.method === "GET" &&
         ["/api/admin/brain/freshness", "/api/admin/brain/documents", "/api/admin/brain/diagnose"].includes(path)) ||
         (request.method === "POST" && path === "/api/admin/brain/documents/report");
@@ -5573,7 +5599,7 @@ return {
       }
       return response;
     }
-    })();
+    })().finally(() => { activeRequests--; });
     return queryTimingResponse(timing, response);
   },
 
@@ -5594,6 +5620,10 @@ return {
     // Expired auth state is inert and can wait for the first active cron.
     if (env.VECTOR_DRAIN_MODE === "paused-for-upgrade") return;
     env = resilientEnv(env);
+    const busy = () => activeRequests > 0 || Date.now()-lastInteractive <= 5000 || Date.now()-lastFinishCheck <= 60000;
+    if (!busy()) {
+      await reclaimPhotoCopies(env, event?.scheduledTime, busy).catch(() => console.warn("Photo cleanup deferred"));
+    }
     if (!await admitD1(env, 'background')) return;
     // Promise.all, not three arguments: waitUntil takes ONE promise and would
     // silently drop the rest, leaving both maintenance passes floating.

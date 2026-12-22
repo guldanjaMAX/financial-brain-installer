@@ -44,7 +44,8 @@ class FixedDate extends Date {
 }
 const { handleSourceReceipt } = runInNewContext(section(worker, 'const SOURCE_RECEIPT_STATUSES =',
   '/** Mark or unmark one legacy upload source') + '\n({ handleSourceReceipt });', {
-  ...sourceReceipt, ...signin, ...cloud, ...unread, Date: FixedDate,
+  ...sourceReceipt, ...signin, ...cloud, ...unread, ...await load('worker/src/lib/storage.js'),
+  PHOTO_CLEANUP_ENABLED:true, Date: FixedDate,
   D1: 'd1', backendOf: env => env.STORAGE,
   jsonResponse: (value, status = 200) => new Response(JSON.stringify(value), { status }),
 });

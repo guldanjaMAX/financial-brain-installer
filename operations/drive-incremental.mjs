@@ -1,3 +1,4 @@
+import { storageWait, storageLine } from "../worker/src/lib/storage.js";
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadEntry, unreadInputDecision, unreadInputHoldReason } from "../ingest/unread-inputs.mjs";
 /** Bounded add/update-only Drive ingestion. Checkpoints contain metadata, never bytes. */
 import { createHash } from 'node:crypto';
@@ -317,7 +318,7 @@ export async function runDriveIncremental({
   isOwnerRemoved = async () => false,
   // The same answer for up to 97 waiting files in one request.
   ownerRemovedAmong = null,
-  readStoredFamilies, readStoredPage, firstLoadInventory, runStartedAt,
+  readStoredFamilies, readStoredPage, firstLoadInventory, runStartedAt, storagePercent,
 }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) throw new TypeError("Drive concurrency must be from 1 through 8");
   if (!Number.isInteger(bootstrapLimit) || bootstrapLimit < 0 || bootstrapLimit > 3) throw new TypeError("Setup Drive sample must be bounded by three");
@@ -559,7 +560,7 @@ export async function runDriveIncremental({
       const photoOcrOnly = (error.code === 'owner_upload_ocr_unavailable' && error.status === 502) ||
         (error.code === 'owner_upload_ocr_retry_later' && error.status === 425) || error.photo_scan_timeout === true;
       // A timed-out Brain readback must keep the item retryable even after the first-load budget expires.
-      if (error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' ||
+      if (error.code === 'storage_full' || error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' ||
           !photoOcrOnly && !error.driveRequestTimeout &&
           firstLoad && (error.reason === 'requestDeadline' || now() >= deadlineAt)) throw error;
       // The run ran out of its own time inside this file. Nothing is known
@@ -601,7 +602,7 @@ export async function runDriveIncremental({
   };
   // Lost ownership and a failed save outrank whatever else went wrong meanwhile.
   const worst = errors => errors.find(error => error.code === "source_ingest_lock_lost") ||
-    errors.find(error => error.checkpointFailure) || errors[0];
+    errors.find(error => error.checkpointFailure) || errors.find(error => error.code === 'storage_full') || errors[0];
   /** Bounded side-by-side work. The first failure stops admission; work that
    * already started records its own result before the failure is reported. */
   const together = async (items, width, admit, work) => {
@@ -782,7 +783,7 @@ export async function runDriveIncremental({
     const canWalk = typeof drive.listFolderPage === 'function' && typeof firstLoadInventory === 'function';
     if (canWalk) syncDriveFirstLoad(state,policy,save);
     const firstLoad = async (maxFiles, end) => {
-      if (!canWalk || !firstLoadPending(state)) return;
+      if (!canWalk || !firstLoadPending(state) || storageWait(storagePercent,"first")) return;
       const inventory = async (...args) => {
         try { return await firstLoadInventory(...args); }
         catch (error) {
@@ -799,7 +800,7 @@ export async function runDriveIncremental({
           deadlineAt:end,maxFiles,maxPages:budget.maxPages});
       } catch (error) {
         if (error.reason === 'requestDeadline' || now() >= end && ['AbortError','TimeoutError'].includes(error.name)) return;
-        if (error.driveRequestTimeout || error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' || result.seeded) throw error;
+        if (error.code === 'storage_full' || error.driveRequestTimeout || error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' || result.seeded) throw error;
         result.first_load_error = display(error.message || 'Drive could not finish checking an approved folder.');
       }
     };
@@ -811,7 +812,7 @@ export async function runDriveIncremental({
       save();
       if (canWalk) {
         await firstLoad(bootstrapLimit || Math.max(1,Math.floor(budget.maxFiles / 2)), windowDeadline);
-      } else if (bootstrapLimit) {
+      } else if (bootstrapLimit && !storageWait(storagePercent,"first")) {
         // A Setup-only sample, never a mirror walk or removal baseline. The
         // token is saved BEFORE sampling, so edits during the sample replay.
         // Reuse current metadata, scope, exclusion, owner-removal and scanner
@@ -870,7 +871,7 @@ export async function runDriveIncremental({
     const textWaits = () => !result.feed_caught_up || firstLoadPending(state);
     const photoSlice = async end => {
       const today = timestamp().slice(0, 10);
-      if (!photosWaiting(state) || textWaits() && state.drive_photo_hold_day === today) return;
+      if (storageWait(storagePercent, "photo") || !photosWaiting(state) || textWaits() && state.drive_photo_hold_day === today) return;
       photoTimeouts = 0;
       const newest = ([, a], [, b]) => (Date.parse(b.changed_at) || 0) - (Date.parse(a.changed_at) || 0);
       const more = () => withinFeedBudget() && now() < end && photoTimeouts < PHOTO_TIMEOUTS_IN_A_ROW;
@@ -1298,13 +1299,14 @@ export async function driveIncrementalCommand({
     const width = writers;
     try { return await oneOf(() => sendBatches(input)); }
     catch (error) {
-      if (width === 1 || ![429, 503].includes(error?.status)) throw error;
+      if (error?.code === "storage_full" || width === 1 || ![429, 503].includes(error?.status)) throw error;
       writers = 1;
       await retrySleep(2000);
       assertOwned?.();
       return oneOf(() => sendBatches(input));
     }
   };
+  let storagePercent;
   const processFile = async (file, folder, recordWritten, opts, { quiet = false, photoLater = false } = {}) => {
     const uid = `${sourceName}:${file.id}`, version = drive.driveVersion(file, folder);
     const unreadVersion = unreadVersionFor(version, state.drive_failures[uid]?.code);
@@ -1359,6 +1361,8 @@ export async function driveIncrementalCommand({
     // the photo waits in a saved queue, with every check above still ahead of it.
     // Setup's sample is up to three files that must be searchable at its end.
     if (photosLater && photoLater && !bootstrapLimit && ocr?.photo && needsPhotoScan(file)) return { photoWaiting: true, version };
+    if (storageWait(storagePercent, "photo") && (photoExtension(file.mimeType) || photoMime(extname(String(file.name)).toLowerCase())))
+      return { skip: { code: "storage_wait", reason: storageLine(storagePercent), retryable: true } };
     let prepared;
     try { prepared = await drive.toEnvelope(getToken, file, { sourceName, pathOf: () => folder, ocr }, opts); }
     catch (error) {
@@ -1458,13 +1462,14 @@ export async function driveIncrementalCommand({
     pendingDriveDecisionChecks(state,sourceName).size > 0 && !state.drive_removal_recheck_error;
   const totals = { pages: 0, scanned: 0, created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0, skipped: 0 };
   try {
-    await receipt({ source: sourceName, kind: "drive", status: "indexing", lane: "incremental", started_at: startedAt,
+    const opening = await receipt({ source: sourceName, kind: "drive", status: "indexing", lane: "incremental", started_at: startedAt,
       detail: "Drive bounded add/update-only changes check started" });
+    storagePercent = opening?.storage_percent;
     do {
       const { after, fingerprint } = state.drive_progress_recheck || {};
       result = await runDriveIncremental({
         drive, getToken, state, save, checkpoint, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread,
-        concurrency, newestFirst, ownerRemovedAmong,
+        concurrency, newestFirst, ownerRemovedAmong, storagePercent,
         // Leased daily runs already make this distinction in the scheduler.
         dailyRecent: dailyRecent && windowNumber === 0, runStartedAt:started,
         priorTerminalToken: drainingRestores && result?.feed_caught_up && !result.recovery_pending &&
@@ -1496,7 +1501,7 @@ export async function driveIncrementalCommand({
           (!result.progress_checked && (proofAdvanced || result.created + result.updated > 0))));
       if (result.feed_caught_up && continueAfterFeed) requested.clear();
     } while (drain && !bootstrapLimit && !result.first_load_error && (!result.seeded || result.first_load) &&
-      (!result.feed_caught_up || continueAfterFeed) && now() < deadlineAt);
+      (!result.feed_caught_up || (continueAfterFeed && !storageWait(storagePercent,"history"))) && now() < deadlineAt);
     windowsFinished = true;
     Object.assign(result, totals);
     state.drive_incremental_last_run = { ...result, started_at: startedAt, completed_at: new Date(now()).toISOString() };
@@ -1578,12 +1583,14 @@ export async function driveIncrementalCommand({
         completed_at: new Date(now()).toISOString(), complete_sweep: false, walk_complete: false, provider_check_complete: false,
         files_seen: totals.scanned, docs_added: totals.created, docs_updated: totals.updated, docs_unchanged: totals.unchanged,
         ...metrics.counters, detail: [state.drive_last_spend_hold,firstLoadMessage(driveFirstLoadProgress(state)),metrics.detail].filter(Boolean).join(" "),
-        docs_failed: Math.max(1, metrics.counters.docs_failed), issue_code: error.driveCause?.issue_code || "INGEST_FAILED",
+        docs_failed: error.code === "storage_full" ? metrics.counters.docs_failed : Math.max(1, metrics.counters.docs_failed),
+        issue_code: error.driveCause?.issue_code || "INGEST_FAILED",
         failure_evidence: driveFailureDetail(state, {error}),
         ...(error?.provider_help ? { help_provider: error.provider_help } : {}),
       });
     } catch (receiptError) {
       if (receiptError?.code === "source_ingest_lock_lost") throw receiptError;
+      if (error.code === "storage_full") throw error;
       write("The failed check's source receipt could not be recorded. The local checkpoint remains authoritative.");
     }
     throw translateFailure(error, { settled: windowsFinished });

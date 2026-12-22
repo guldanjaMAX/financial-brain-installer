@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/local-check.mjs";
+import { atStorageLimit, storageLine, storageHold, storageWait, STORAGE_FULL, isStorageFull } from "./worker/src/lib/storage.js";
+import { photoMime } from "./worker/src/lib/folder-photo-format.js";
 import { gmailAttachmentBudget, gmailAttachmentPrefix, recordGmailAttachments, gmailAttachmentSummary, runGmailAttachmentBackfill, settleGmailAttachments } from './operations/gmail-attachments.mjs';
 import { inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
@@ -677,6 +679,19 @@ const sayErr = (s) => console.error(renderCliCommands(s));
  * vanish from the history.
  */
 class Fatal extends Error {}
+
+function storageFullError() {
+  return Object.assign(new Fatal(STORAGE_FULL), {
+    code:"storage_full", retryable:false, driveRunWide:true, system_evidence:true, ownerMessage:STORAGE_FULL,
+  });
+}
+
+function checkStorageResponse(raw) {
+  let body;
+  try { body = JSON.parse(raw); } catch { body = raw; }
+  if (isStorageFull(body) || (Array.isArray(body?.results) &&
+      body.results.some(row => row?.status === "failed" && isStorageFull(row)))) throw storageFullError();
+}
 class InstallerClaudeCheckPending extends Fatal {}
 // A queue decision is a successful safety refusal, not a failed migration.
 // Keep it distinct so the upgrade catch cannot write a misleading history row
@@ -7926,6 +7941,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       die("update stopped because D1 install state was unreadable or ambiguous. Nothing was changed.");
     }
     let before = null;
+    let sizeMeta = tableResponse.meta;
     if (tableResponse.results.length > 0) {
       let stateResponse;
       try {
@@ -7937,6 +7953,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       assertStageFiles("install-state preflight");
       try {
         before = installStateRow(stateResponse);
+        if (stateResponse.meta?.size_after != null) sizeMeta = stateResponse.meta;
       } catch (error) {
         die("update stopped because D1 install state was unreadable or ambiguous. Nothing was changed.\n" +
           databaseReadFailureDetail(error));
@@ -8052,6 +8069,20 @@ export async function cmdUpgrade(manifestPath, options = {}) {
         }
         assertStageFiles("completed update runtime readback");
       } catch { resumeRuntime = false; }
+    }
+
+    // Refuse before the bookmark, deployment or any remote mutation if the
+    // database has no free page and no verified copy can make room.
+    let cleanupSql;
+    if (usesD1VectorOutbox && atStorageLimit(sizeMeta)) {
+      const {PHOTO_CLEANUP_ENABLED, photoCleanupSql} = await import("./worker/src/lib/folder-photo-original.js");
+      if (!PHOTO_CLEANUP_ENABLED || !(recordedSchema >= 106)) throw storageFullError();
+      const table = await queryDatabase(accountId, dbId,
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='d1_turn'");
+      const turns = table.results.length > 0;
+      const preview = await queryDatabase(accountId, dbId, photoCleanupSql({turns,preview:true}));
+      if (preview.results?.[0]?.eligible !== 1) throw storageFullError();
+      cleanupSql = photoCleanupSql({turns});
     }
 
     // Snapshot first. A bookmark taken after a migration is worthless.
@@ -8212,6 +8243,14 @@ export async function cmdUpgrade(manifestPath, options = {}) {
           } catch {
             // A missing or stale pre-update binding is checked again after deploy.
           }
+        });
+      }
+      if (cleanupSql) {
+        await runStage("photo cleanup", async () => {
+          options.beforeRemoteMutation?.();
+          // The DELETE repeats every check against the live revision.
+          const removed = await queryDatabase(accountId, dbId, cleanupSql);
+          if (!(removed.meta?.changes > 0)) throw storageFullError();
         });
       }
       if (!resumeRuntime && usesD1VectorOutbox && cloudGoogleEnabled && cloudGateContext.schemaVersion >= CLOUD_COMMIT_GATE_SCHEMA) {
@@ -8704,6 +8743,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
         cloudGateMayBePaused = false;
       }
     } catch (error) {
+      if (isStorageFull(error)) throw storageFullError();
       if (cloudGateMayBePaused) warn("Cloud sync may remain paused. Run the verified update again to finish and verify its write gate.");
       const modelRecovery = switchedModelsMayBeDeployed && !switchedModelsCommitted
         ? "Your Brain may already be answering with the new models. Run brain update again to finish.\n"
@@ -15882,7 +15922,10 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // first cost 584MB of live strings for 250 files, so a real folder OOMs with
   // a raw V8 abort no handler can catch, and an interrupt during that silent
   // phase threw away every minute of extraction. Peak memory here is one batch.
+  let folderStorage;
   const prepareOne = async (f) => {
+    if (photoMime(extname(f.name).toLowerCase()) && storageWait(folderStorage,"photo"))
+      return {skip:{path:f.rel,code:"storage_wait",reason:storageLine(folderStorage),waiting:true,coverage_gap:true}};
     const inputKey = String(f.rel).split(sep).join("/");
     const revision = unreadRevision(f, unreadPolicy);
     if ((unreadEntry(state,inputKey) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, inputKey, revision, unreadNow())) {
@@ -16110,18 +16153,22 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const sourceRunId = `sync_${randomBytes(16).toString("hex")}`;
   const sourceRunStartedAt = new Date().toISOString();
   let sourceRunClosed = false;
-  await recordSourceReceipt({
+  const opening = await recordSourceReceipt({
     source: sourceName,
     kind: "upload",
     status: "indexing",
     run_id: sourceRunId,
     lane: "manual",
     started_at: sourceRunStartedAt,
+    ...(appendOnlySource && !reportFolder ? {photo_copy_check:true} : {}),
     detail: "local folder ingest started",
   });
 
   try {
 
+  folderStorage = opening?.storage_percent;
+  if (!previouslyKnownKeys.size && !feedMode && !reportFolder && storageWait(folderStorage,"first"))
+    throw storageHold(folderStorage);
   const pendingLocalUids = Object.keys(state.removed || {});
   if (pendingLocalUids.some((uid) => !uid.startsWith(`${sourceName}:`))) {
     throw new Error("the local removal retry state contains a document outside this source");
@@ -16251,7 +16298,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     await removalReview.finish();
   }
 
-  const cloudWaiting = localCloudWaitingCounts(skips, walkResult.bounded === true);
+  const storageWaiting = skips.some(skip => skip.code === "storage_wait");
+  const cloudWaiting = localCloudWaitingCounts(skips.filter(skip => skip.code !== "storage_wait"), walkResult.bounded === true);
   const cloudWaitingReason = localCloudWaitingReason(cloudWaiting);
   state.cloud_waiting = cloudWaiting;
   const localCoverage = localReceiptCoverage(tally, skips);
@@ -16287,14 +16335,14 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // Committing the new scanner fingerprint now would let the next run short-circuit
   // that revision as unchanged, so it would never meet the current scanner. The
   // remote lanes already commit their fingerprint only on a failure-free run.
-  if (tally.failed === 0 && !(scannerPolicyChanged && cloudWaitingReason) &&
+  if (tally.failed === 0 && !(scannerPolicyChanged && (cloudWaitingReason || storageWaiting)) &&
       !(scannerPolicyChanged && Object.keys(state.unread_inputs?.items || {}).some(key => previouslyKnownKeys.has(key))) &&
       !(appendOnlySource && scannerPolicyChanged && missingScannerKeys.length)) {
     state.credential_scanner_fingerprint = scannerFingerprint;
   }
   saveState(statePath, state);
 
-  if (state.ocr_spend_hold && !tally.failed && !flags.limit && !cloudWaitingReason) {
+  if (state.ocr_spend_hold && !tally.failed && !flags.limit && !cloudWaitingReason && !storageWaiting) {
     delete state.ocr_spend_hold; saveState(statePath,state);
   }
   const localCoverageGaps = localCoverage.coverageGaps;
@@ -16319,7 +16367,21 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     warn(unreadInputsOwnerCopy(unreadSummary));
     info(unreadInputsRemedy(unreadSummary));
   }
-  const localWalkComplete = !flags.limit && walkComplete && !cloudWaitingReason;
+  const localWalkComplete = !flags.limit && walkComplete && !cloudWaitingReason && !storageWaiting;
+  let photosChecked = Boolean(checkedLocalFamilies);
+  if (appendOnlySource && opening?.photo_copy_check && localWalkComplete && !walkResult.bounded &&
+      finalStatus === "ready" && !localCoverage.docsRefused && !skips.length) {
+    // Append-only folders also have absent files in state.done. Compare the
+    // indexed family names with this walk, never the saved set.
+    const present = new Set(files.map(file => sourceName + ":" + String(file.rel).split(sep).join("/")));
+    try {
+      const stored = await listPreparedSourceFamilies({base,adminKey,source:sourceName,requireIndexed:true});
+      photosChecked = stored.size > 0 && [...stored].every(uid => present.has(uid));
+    } catch (error) {
+      if (isStorageFull(error) || error?.code === "source_ingest_lock_lost") throw error;
+      // A missing inventory cannot authorize cleanup.
+    }
+  }
   const omissions = localWalkComplete && !walkResult.bounded && finalStatus === "ready" &&
     !reportFolder && !tally.refused && !rejectedOriginals.size && acceptedOriginals.size > 0 &&
     !Object.keys(state.ingest_pending_families || {}).length && refusedFiles === skips.length
@@ -16341,6 +16403,9 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     started_at: sourceRunStartedAt,
     completed_at: new Date().toISOString(),
     complete_sweep: localWalkComplete && tally.failed === 0 && localCoverage.docsRefused === 0,
+    ...(photosChecked && localWalkComplete && !walkResult.bounded && finalStatus === "ready" &&
+      !localCoverage.docsRefused && !Object.keys(state.ingest_pending_families || {}).length &&
+      !state.ingest_removal_plan?.targets?.length ? {delete_action:"photo_sources_checked"} : {}),
     walk_complete: localWalkComplete,
     ...(omissions ? { provider_check_complete:true, refusal_reason:providerWithheldReason(omissions.reasons) } : {}),
     ...(cloudWaitingReason ? { refusal_reason: cloudWaitingReason } : {}),
@@ -16403,7 +16468,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     waiting_for_cloud: cloudWaiting.files,
     cloud_waiting: cloudWaiting,
     unread_inputs: unreadSummary,
-    complete: !cloudWaitingReason && !flags.limit && unreadSummary.count === 0 && !chosenFamilyFailed,
+    complete: !cloudWaitingReason && !storageWaiting && !flags.limit && unreadSummary.count === 0 && !chosenFamilyFailed,
     ...(options.installerFirstFiles === true ? { installerFilesRemaining: files.length - limited.length } : {}),
     bounded: walkResult.bounded === true,
     ...(feedMode ? { placeholders: placeholderCount, excluded: exclusionCount } : {}),
@@ -16435,6 +16500,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
         });
         sourceRunClosed = true;
       } catch (receiptError) {
+        if (isStorageFull(error)) throw storageFullError();
         warn(`the ingest failed and its error receipt could not be recorded: ${String(receiptError?.message || receiptError).slice(0, 160)}`);
       }
     }
@@ -17109,6 +17175,7 @@ export async function postSourceReceipt(base, adminKey, receipt, request = http,
         if (!response.ok && !isRetryableHttpStatus(response.status)) translated.retryable = false;
         throw translated;
       }
+      checkStorageResponse(responseRaw);
       const result = { res: response, raw: responseRaw };
       if (isRetryableHttpStatus(response.status)) {
         throw new RetryableHttpResponse(result, "the source freshness receipt");
@@ -18355,9 +18422,9 @@ export async function cmdIngestIphoneBackup(m, manifestPath, flags, options = {}
 
   const runId = `sync_${randomBytes(16).toString("hex")}`;
   const startedAt = new Date().toISOString();
-  let receiptOpened = false;
+  let receiptOpened = false, opening;
   if (!dry) {
-    await postReceipt(base, adminKey, {
+    opening = await postReceipt(base, adminKey, {
       source: sourceName, kind: "iphone-backup", status: "indexing",
       run_id: runId, lane: "manual", started_at: startedAt,
       detail: "iPhone backup history load started",
@@ -18367,6 +18434,7 @@ export async function cmdIngestIphoneBackup(m, manifestPath, flags, options = {}
 
   let result;
   try {
+    if (storageWait(opening?.storage_percent,"history")) throw storageHold(opening.storage_percent);
     result = await backupLib.loadBackupHistory({
       located,
       sendEnvelopes,
@@ -19710,6 +19778,7 @@ export async function cmdLoad(manifestPath, options = {}) {
         legResults.push(described);
         if (entry.legs.length > 1) legLines.push(`${label}: ${described.text}`);
       } catch (error) {
+        if (isStorageFull(error)) throw storageFullError();
         if (error instanceof DriveRemovalReviewRequired) review = true;
         entry.auto_applied_removals.push(...(error.auto_applied_removals || []));
         const facts = error instanceof DriveRemovalReviewRequired ? removalReviewFacts(error.removal_review, leg.source) : null;
@@ -20374,7 +20443,11 @@ const cmdIngestRemoteRun = async (
         sanitize: sanitizeIngestEnvelope, refusalOf: credentialRefusalOf,
         rememberAccepted: recordAcceptedDocumentState, rememberFamily: removalReview.remember, display: safeIngestDisplay,
         acknowledgeOcr: (requestIds) => acknowledgeStoredOcrPages({ base, adminKey, requestIds, assertOwned: assertLockOwned }),
-        receipt: (receipt) => recordSourceReceipt({ ...receipt, run_id: incrementalRunId }),
+        receipt: (receipt) => recordSourceReceipt({ ...receipt, run_id: incrementalRunId,
+          ...(receipt.status === "ready" && receipt.provider_check_complete && receipt.walk_complete &&
+            !state.drive_removal_review && !Object.keys(state.drive_pending_removals || {}).length && !state.ingest_removal_plan?.targets?.length &&
+            !Object.keys(state.ingest_pending_families || {}).length && !Object.keys(state.drive_restore_pending || {}).length
+              ? {delete_action:"photo_sources_checked"} : {}) }),
         base, adminKey, statePath, assertOwned: assertLockOwned, flags,
         now: options.driveNow ?? Date.now, deadlineAt: options.ingestDeadlineAt, limits: options.driveLimits,
         bootstrapLimit: options.installerGoogleSample === true ? Math.min(limit,3) : 0,
@@ -20516,6 +20589,7 @@ const cmdIngestRemoteRun = async (
   let gmailMoreHistory = false;
   let gmailRecent = false;
   let activeGmailWindow;
+  let remoteStorage;
   let gmailWindowPaused = false;
   let gmailQuotaPaused = false;
   // A Gmail run outside the daily saw the daily waiting for the lifecycle lock.
@@ -21120,10 +21194,13 @@ const cmdIngestRemoteRun = async (
     assertLockOwned?.();
     // The Worker can open the run even if its acknowledgement is lost or rejected.
     runOpeningAttempted = true;
-    await recordSourceReceipt({
+    const opening = await recordSourceReceipt({
       source: sourceName, kind: which, status: "indexing", run_id: runId,
       lane, started_at: runStartedAt, detail: `${which} ${lane} sync started`,
     });
+
+    remoteStorage = opening?.storage_percent;
+    if (!incremental && which !== "gmail" && storageWait(remoteStorage,"first")) throw storageHold(remoteStorage);
 
     // Pending removals stay behind each source's aggregate inventory and
     // approval gate. Retrying one before current source truth is known could
@@ -21463,6 +21540,8 @@ const cmdIngestRemoteRun = async (
           reason: unreadInputHoldReason(unreadEntry(state,key)) } };
       }
       if (unreadEntry(state,key)) unreadRecoveryAttempts++;
+      if (storageWait(remoteStorage,"photo") && (photoMime(extname(f.name).toLowerCase()) || f.mimeType?.startsWith("image/")))
+        return {skip:{path:f.name,code:"storage_wait",reason:storageLine(remoteStorage),retryable:true}};
       const r = await drive.toEnvelope(getToken, f, { sourceName, pathOf, ocr: ocrCallback });
       const unread = recordUnreadInput(state, key, unreadVersionFor(unreadInputDecision(r)?.reason === "too_large"), r, unreadNow());
       if (unread && !dry) saveState(statePath,state);
@@ -21813,6 +21892,8 @@ const cmdIngestRemoteRun = async (
         }
       }
     }
+    if (!gmailRecent && window?.mode === "bootstrap" && storageWait(remoteStorage,"history"))
+      throw storageHold(remoteStorage);
     if (window) {
       authoritativeSnapshot = window.mode === "bootstrap";
       incremental = !authoritativeSnapshot;
@@ -21832,6 +21913,7 @@ const cmdIngestRemoteRun = async (
         }
       }
       if (!incremental && !gmailWindowPaused) {
+        if (storageWait(remoteStorage,"history")) throw storageHold(remoteStorage);
         let recovery = state.gmail_recovery;
         if (!recovery || recovery.policy_fingerprint !== policyFingerprint ||
             recovery.complete === true) {
@@ -23138,7 +23220,7 @@ const cmdIngestRemoteRun = async (
   // the cursor above.
   // Body settlement is already durable. This separate bounded pass can never
   // move the normal body cursor or discard its pending window.
-  if (gmailAttachmentBackfillRun && !gmailWindowPaused && !gmailProviderMore && !gmailOperationalFailure) {
+  if (gmailAttachmentBackfillRun && !storageWait(remoteStorage,"history") && !gmailWindowPaused && !gmailProviderMore && !gmailOperationalFailure) {
     await gmailAttachmentBackfillRun();
   }
   const totalRefused = tally.refused + localRefused;
@@ -23432,6 +23514,7 @@ const cmdIngestRemoteRun = async (
       } catch {
         // Receipt and transport exceptions can carry provider text or opaque
         // identifiers. The outer command guard cannot retract an earlier log.
+        if (isStorageFull(error)) throw storageFullError();
         warn("The refresh did not finish, and its failure status could not be saved.\n" +
           "1. Check the sync settings and connection.\n" +
           "2. Retry the refresh. If it fails again, ask your installer for help.\n" +
@@ -23486,6 +23569,7 @@ async function sendBatches({
         : await request(docs));
     } catch (error) {
       saveState(statePath, state);
+      if (isStorageFull(error)) throw storageFullError();
       if (retryFinalization) {
         if (error && typeof error === "object" && Object.isExtensible(error)) error.operationClass ||= "gmail_ingest_batch";
         throw error;
@@ -26010,7 +26094,7 @@ export async function readOwnerCheckupEvidence(manifestPath, base, options = {})
     typeof source?.name !== "string" || typeof source.kind !== "string" || typeof source.state !== "string")) {
     throw Object.assign(new Error("Source status is unavailable."), { code: freshness.reason?.code ?? "INVALID_DATA", helpDiagnostics: diagnostics });
   }
-  return { sources: result.sources, bankConnection: result.help_diagnostics?.bank_connection,
+  return { sources: result.sources, storage: result.storage, photoCopyPieces: result.photo_copy_pieces, bankConnection: result.help_diagnostics?.bank_connection,
     bankBalanceLines: Array.isArray(result.bank_balance_check_lines) ? result.bank_balance_check_lines : [], diagnostics };
 }
 
@@ -26209,6 +26293,7 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
       ? () => readOwnerDailySchedule(doctorManifest, manifestPath, options.dailyRefreshOptions, { includeHelpIntake: true })
       : null);
     let cloudConnections, bankBalanceLines;
+    const storageLines = [];
     const readSources = options.readOwnerFreshness ?? (IS_MAIN || options.readOwnerCheckupEvidence ? async () => {
       // Address resolution may need the credential scoped to deployed checks.
       const base = checks.find(check => check.name === "upgrade state")?.brainBase;
@@ -26216,6 +26301,9 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
         { sealedHelp: options.sealedHelp });
       cloudConnections = evidence.diagnostics?.cloud_connections;
       bankBalanceLines = evidence.bankBalanceLines;
+      if (/^Storage: (?:8[5-9]|9[0-9]|100)% full$/.test(evidence.storage)) storageLines.push(evidence.storage);
+      if (Number.isSafeInteger(evidence.photoCopyPieces) && evidence.photoCopyPieces >= 0)
+        storageLines.push("Photo copy pieces left: " + evidence.photoCopyPieces);
       // A successful configuration check can coexist with stale bank data.
       const links = evidence.diagnostics?.bank;
       const attention = Array.isArray(links) ? links.filter(link =>
@@ -26271,6 +26359,7 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
     }
     const write = options.reportChecklist ?? printOwnerChecklist;
     if (sourceSummary) write(sourceSummary);
+    for (const line of storageLines) write(line);
     for (const row of new Set(checklist.filter(row => row.startsWith("✔ ")))) write(row);
     if (dailyEvidence?.helpIntake !== undefined) write(dailyHelpIntakeRow(dailyEvidence.helpIntake));
     for (const row of answers.value?.lines || []) write(row);
@@ -29831,6 +29920,7 @@ export function summariseResponseBody(raw) {
 }
 
 export function translatedHttpFailure(error, url, { timeoutMs = HTTP_TIMEOUT_MS, what = "the request" } = {}) {
+  if (isStorageFull(error)) return storageFullError();
   let host = "the server";
   try {
     host = new URL(String(url)).host;
@@ -30000,6 +30090,7 @@ export async function requestIngestBatch({
         if (!res.ok && !isRetryableHttpStatus(res.status)) translated.retryable = false;
         throw translated;
       }
+      checkStorageResponse(raw);
       if (res.ok && docs.some(doc => doc.photo_original)) {
         const rows = JSON.parse(raw).results;
         docs.forEach((doc, index) => {
@@ -40147,6 +40238,7 @@ async function cmdUpdateCore(manifestPath, options = {}) {
     if (error.scheduler_results) {
       safelyReportUpdateResult(options.reportUpdateSchedulers ?? (() => {}), error.scheduler_results);
     }
+    if (isStorageFull(error)) throw storageFullError();
     // Preserve the technical error, support classification and recovery data
     // for the assistant. Only the CLI's owner-facing rendering changes.
     // Missing sign-in approval and queued indexing are preflight decisions,
@@ -42910,6 +43002,8 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
 }
 
 export function reportAnticipatedCliFailure(error, { write = console.log, support } = {}) {
+  if (isStorageFull(error)) { write(STORAGE_FULL); return true; }
+  if (error?.code === "storage_wait" && storageLine(error.storagePercent)) { write(storageLine(error.storagePercent)); return true; }
   if (error instanceof LocalCheckTimeout) {
     // Writing a support receipt would enter the same slow folder check again.
     write(error.message);

@@ -4,6 +4,8 @@ import {
   createPaginationGuard, ProviderSyncError, providerEnvelope, providerJson, providerSyncResult,
 } from "./provider-sync.mjs";
 import { outlookCalendarInstruction as buildOutlookCalendarInstruction } from "../worker/src/lib/microsoft-calendar-event.js";
+import { storageWait } from "../worker/src/lib/storage.js";
+import { photoExtension, photoMime } from "../worker/src/lib/folder-photo-format.js";
 import { stripMarkup } from "../ingest/quality.mjs";
 import { mailReceivedAt, normalizeMailStartAt } from "./microsoft-mail-transition.mjs";
 import { readMailAttachments } from "./microsoft-mail-attachments.mjs";
@@ -492,7 +494,7 @@ export async function syncMicrosoftGraph({
   cursor = null,
   now = Date.now,
   ownerTimeZone = null,
-  ocr = null, sourceName = "microsoft", onPhoto = null,
+  ocr = null, sourceName = "microsoft", onPhoto = null, storagePercent,
 } = {}) {
   if (!accessToken) throw new TypeError("Microsoft Graph accessToken is required");
   const mailStart = normalizeMailStartAt(mailStartAt);
@@ -647,8 +649,16 @@ export async function syncMicrosoftGraph({
   // Earlier deltas settled photos as unsupported. Re-enumerate each drive
   // once with the reader enabled, preserving Outlook and invisible drives.
   const photoBaselines = new Set(Array.isArray(prior.photo_reader_drives) ? prior.photo_reader_drives : []);
+  let held = false;
   for (const driveId of selectedDriveIds) {
-    const saved = ocr?.photo && !photoBaselines.has(driveId) ? null : prior?.drives?.[driveId] || null;
+    // Defer the photo rescan without losing the existing change feed.
+    const rescan = ocr?.photo && !photoBaselines.has(driveId);
+    const saved = rescan && !storageWait(storagePercent,"history") ? null : prior?.drives?.[driveId] || null;
+    if (!saved && storageWait(storagePercent,"first")) {
+      held = true;
+      continue;
+    }
+    let photoWaiting = false;
     if (saved) authoritativeSnapshot = false;
     const url = new URL(`${GRAPH}/drives/${encodeURIComponent(driveId)}/root/delta`);
     url.searchParams.set("$select", "id,name,file,folder,deleted,lastModifiedDateTime,webUrl,size,parentReference,@microsoft.graph.downloadUrl");
@@ -661,6 +671,11 @@ export async function syncMicrosoftGraph({
       const earlySkip = MICROSOFT_SKIP_UNREADABLE_FILES && microsoftFileSkipBeforeDownload(item);
       if (earlySkip) {
         gapCounts.set(earlySkip, (gapCounts.get(earlySkip) || 0) + 1);
+        continue;
+      }
+      if (storageWait(storagePercent,"photo") &&
+          (photoExtension(item.file.mimeType) || photoMime("." + item.name?.split(".").pop()?.toLowerCase()))) {
+        photoWaiting = held = true;
         continue;
       }
       const downloadUrl = await driveItemDownloadUrl(driveId, item, auth);
@@ -707,10 +722,11 @@ export async function syncMicrosoftGraph({
       source_type: "microsoft", source_id: `drive:item:${driveId}:${item.id}`,
       removal_cause: tombstoneCause(item),
     })));
-    proposed.drives[driveId] = page.deltaLink;
-    if (ocr?.photo) photoBaselines.add(driveId);
+    proposed.drives[driveId] = photoWaiting ? saved : page.deltaLink;
+    if (ocr?.photo && !(rescan && saved)) photoBaselines.add(driveId);
     else photoBaselines.delete(driveId);
   }
+  if (held) authoritativeSnapshot = providerCheckComplete = false;
   if (photoBaselines.size) proposed.photo_reader_drives = [...photoBaselines].sort();
 
   for (const [code, count] of gapCounts) {
@@ -744,7 +760,7 @@ export async function syncMicrosoftGraph({
     // The runner checks for preexisting status families before delivering
     // these replacements, including on reset. No source text is read back.
     status_updates: [...statusUpdates.values()],
-    coverage_incomplete: personalDriveUnavailable || skippedCount > 0 || attachmentsPending,
+    coverage_incomplete: held || personalDriveUnavailable || skippedCount > 0 || attachmentsPending,
     skipped_count: skippedCount,
     skip_reasons: Object.fromEntries(gapCounts),
     calendar_check_complete: calendarCheckComplete,
@@ -781,6 +797,8 @@ function scopeMicrosoftBindingResult(result, connection) {
     const retained = doc.metadata?.retained_source_id;
     return restampFirstPartySourceProvenance({
       ...doc,
+      ...(doc.photo_original?.reference ? {photo_original:{...doc.photo_original,
+        reference:{...doc.photo_original.reference,source_id:sourceId(doc.source_id)}}} : {}),
       source_id: retained ? `status:${sourceId(retained)}` : sourceId(doc.source_id),
       metadata: { ...doc.metadata, microsoft_binding_id: id,
         ...(retained ? { retained_source_id: sourceId(retained) } : {}) },

@@ -160,7 +160,7 @@ export function world({ clock, cost = COST, state = {}, policy = { rootFolderIds
     if (slowPhotos.has(identity.sourceItemId)) return noAnswer(bytes, mediaType, identity);
     await clock.wait(cost.ocr);
     return { text:words(`photo ${identity.sourceItemId}`), provenance:{ text_source:'ocr', text_reliable:false, pages_read:1, pages_total:1, original_binary_sha256:sha(bytes) },
-      ocr_page_request_ids:[`ocr-${identity.sourceItemId}`], photo_original:{ media_type:mediaType, sha256:sha(bytes) } };
+      ocr_page_request_ids:[sha(`ocr-${identity.sourceItemId}`)], photo_original:{ media_type:mediaType, sha256:sha(bytes) } };
   } };
   Object.assign(state, { version:1, done:{}, skipped:{}, credential_scanner_fingerprint:'scanner', drive_policy_fingerprint:'scope', ...state });
   // Folder reads and Google errors a test wants to inject, by file id.

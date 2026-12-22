@@ -35,7 +35,8 @@ export async function handleLaptopRefresh(env,request,adapters) {
     const body=JSON.parse(new TextDecoder().decode(bytes));
     if(!body || !exactText(body.source,256) || !['claim','unit','finish'].includes(body.action) ||
       Object.keys(body).some(k=>!['source','action','expected','leaseId','generation','proposal','failed','retryAt'].includes(k))) return respond({code:'invalid'},400);
-    const row=await sourceState(scoped,body.source);
+    const row=await sourceState(scoped,body.source,body.action!=='finish');
+    if(row?.storageWait) return respond({code:"storage_wait"},409);
     const registration=row?.cursor_format===DRIVE_HISTORY_FORMAT?createDriveHistoryAdapter:row?.cursor_format===HISTORY_CURSOR_FORMAT?createGmailHistoryAdapter:row&&adapters[row.kind];
     const adapter=typeof registration==='function'?await registration({env:scoped,row}):registration;
     if(!row || !sameAdapter(row,adapter) || typeof adapter.fromLaptop!=='function') return respond({code:'bridge_required'},409);

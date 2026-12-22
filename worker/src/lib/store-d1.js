@@ -4980,7 +4980,7 @@ export async function coverageGapReport(env, options = {}) {
 }
 
 /** Aggregate-only freshness for the public health receipt. */
-export async function sourceFreshnessCounts(env, { now = Date.now(), includeCauses = false, externalSources = {}, onError } = {}) {
+export async function sourceFreshnessCounts(env, { now = Date.now(), includeCauses = false, externalSources = {}, onError, onSize } = {}) {
   try {
     let result;
     try {
@@ -4994,6 +4994,7 @@ export async function sourceFreshnessCounts(env, { now = Date.now(), includeCaus
       // bounded compatibility retry keeps every older source classification.
       result = await env.DB.prepare(sourceFreshnessSql()).all();
     }
+    onSize?.(result?.meta);
     const cloudFailures = await cloudGoogleRefreshFailures(env);
     const rows = (result?.results || []).map(row => cloudFailures.has(row.name)
       ? { ...row, stale_reason: cloudFailures.get(row.name) } : row);

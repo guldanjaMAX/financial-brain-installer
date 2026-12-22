@@ -111,7 +111,7 @@ test("an unverified daily definition and a spend cap never claim a completed loa
   assert.equal(result.status,"partial"); assert.match(result.line,/midnight UTC/); assert.match(result.line,/Daily refresh for this folder is unverified/);
 });
 
-test("local command walks nested fixtures, stores scan and original, reports types and reuses registration",async t => {
+test("local command walks nested fixtures, stores scan and photo reference, reports types and reuses registration",async t => {
   const h=setup(t), f=await createProductFixture();
   t.after(()=>f.close());
   f.env.INGEST_VERSION = {id:"fixture-runtime"};
@@ -137,7 +137,8 @@ test("local command walks nested fixtures, stores scan and original, reports typ
   assert.equal(result.status,"complete");
   const source=h.m().corpora.chosen_folders.roots[0].source;
   assert.equal(f.first("SELECT count(*) AS n FROM documents WHERE source=? AND deleted_at IS NULL",source).n,3);
-  assert.equal(f.first("SELECT content_base64 FROM folder_photo_originals").content_base64,pic.toString("base64"));
+  assert.equal(f.first("SELECT count(*) AS n FROM folder_photo_originals").n,0);
+  assert.equal(f.first("SELECT json_extract(meta,'$.ocr.original_byte_count') AS bytes FROM documents WHERE json_extract(meta,'$.extracted_as')='photo'").bytes,pic.length);
   const repeat=await h.run(["--path",path],{ingestOptions});
   assert.equal(h.m().corpora.chosen_folders.roots.length,1);
   assert.match(repeat.line,/^Loaded 0,/);
@@ -231,7 +232,8 @@ test("Drive selection walks children, preserves excluded IDs, resumes its spend 
   const done=await h.run(["--name","Cabinet"],options);
   assert.equal(done.line,"Loaded 1, read by scan reader 1, photos 1, set aside 1 (1 unreadable HEIC). Daily refresh will check for new files.");
   assert.equal(done.status,"complete");assert.equal(reads,1);
-  assert.equal(f.first("SELECT content_base64 FROM folder_photo_originals WHERE doc_uid='drive:photo'").content_base64,pic.toString("base64"));
+  assert.equal(f.first("SELECT count(*) AS n FROM folder_photo_originals").n,0);
+  assert.equal(f.first("SELECT json_extract(meta,'$.ocr.original_byte_count') AS bytes FROM documents WHERE doc_uid='drive:photo'").bytes,pic.length);
   nextChange=item("later-file","late.png","child","image/png"); files.push(nextChange);
   const {buildConfiguredDailyPlan,cmdLoad,cmdIngestRemote}=await import("../brain.mjs");
   const {runDailyRefresh}=await import("../operations/daily-refresh-run.mjs");
@@ -251,7 +253,8 @@ test("Drive selection walks children, preserves excluded IDs, resumes its spend 
       return Object.fromEntries(result.sources.map(row=>[row.name,{kind:row.kind,...row.receipt,state:row.freshness?.state,coverage:row.freshness?.coverage}]));
     }});
   assert.ok(daily.sources.some(row=>row.source === "drive" && row.freshness_advanced),JSON.stringify(daily.sources));
-  assert.equal(f.first("SELECT content_base64 FROM folder_photo_originals WHERE doc_uid='drive:later-file'").content_base64,pic.toString("base64"));
+  assert.equal(f.first("SELECT count(*) AS n FROM folder_photo_originals").n,0);
+  assert.equal(f.first("SELECT json_extract(meta,'$.ocr.original_byte_count') AS bytes FROM documents WHERE doc_uid='drive:later-file'").bytes,pic.length);
   // A selected root can subsequently move inside an excluded parent. A new
   // child event must re-check the full ancestry before reading its bytes.
   excluded.parents=["account"];
@@ -307,10 +310,10 @@ test("local load counts earlier set-asides and confirms its first photo before t
   const held=await h.run(["--path",path],{ingestOptions});
   assert.equal(held.status,"partial",held.line);
   assert.match(held.line,/^Loaded 1, read by scan reader 1, photos 1, set aside 1 \(1 unreadable HEIC\).*midnight UTC/);
-  assert.equal(f.first("SELECT count(DISTINCT doc_uid) n FROM folder_photo_originals").n,1);
+  assert.equal(f.first("SELECT count(*) n FROM documents WHERE json_extract(meta,'$.ocr.original_binary_sha256') IS NOT NULL").n,1);
   t.mock.timers.setTime(now+120_000);
   const resumed=await h.run(["--path",path],{ingestOptions});
   assert.equal(resumed.status,"complete");
   assert.match(resumed.line,/^Loaded 1, read by scan reader 1, photos 1,/);
-  assert.equal(f.first("SELECT count(DISTINCT doc_uid) n FROM folder_photo_originals").n,2);
+  assert.equal(f.first("SELECT count(*) n FROM documents WHERE json_extract(meta,'$.ocr.original_binary_sha256') IS NOT NULL").n,2);
 });

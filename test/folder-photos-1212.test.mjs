@@ -24,7 +24,7 @@ const tiff=readFileSync(new URL("./fixtures/ocr-two-pages.tiff",import.meta.url)
 // Both files were generated from solid-colour squares with Pillow and libheif.
 for (const [ext, bytes, mime, pages] of [["png",png,"image/png",1],["jpg",jpeg,"image/jpeg",1],
   ["heic",heic,"image/heic",1],["tiff",tiff,"image/tiff",2]]) {
-  test(ext + " from local, Google and Microsoft keeps its own searchable identity and original", async t => {
+  test(ext + " from local, Google and Microsoft keeps its own searchable identity and original reference", async t => {
     const f = await createProductFixture();
     t.after(() => f.close());
     f.raw("INSERT INTO source_original_id_key_state VALUES ('primary', lower(hex(randomblob(32))))");
@@ -70,7 +70,10 @@ for (const [ext, bytes, mime, pages] of [["png",png,"image/png",1],["jpg",jpeg,"
     assert.equal(result.created, 3, result.error || result.code || result.results?.map(x => x.error).join(" "));
     for (const row of result.results) {
       assert.equal(row.original_sha256, digest(bytes));
-      assert.equal(f.first("SELECT content_base64 FROM folder_photo_originals WHERE doc_uid=?", row.doc_uid).content_base64, bytes.toString("base64"));
+      const stored = JSON.parse(f.first("SELECT meta FROM documents WHERE doc_uid=?", row.doc_uid).meta);
+      assert.equal(stored.ocr.original_binary_sha256,digest(bytes));
+      assert.equal(stored.ocr.original_byte_count,bytes.length);
+      assert.equal(f.first("SELECT count(*) AS n FROM folder_photo_originals").n,0);
       assert.ok(f.first("SELECT 1 FROM chunks_fts f JOIN chunks c ON c.id=f.rowid WHERE chunks_fts MATCH 'Finch' AND c.doc_uid=?", row.doc_uid));
     }
     const replay = JSON.parse((await deliver(docs)).raw);
@@ -177,14 +180,14 @@ for (const [name,mime,make] of [["camera.jpg","image/jpeg",()=>cameraJpeg(12*MiB
       doc=>{doc.photo_original.content_base64="AAAA";},
       doc=>{doc.photo_original.media_type="image/png";},
       doc=>{doc.metadata.ocr.original_binary_sha256="0".repeat(64);},
-      doc=>{doc.metadata.ocr.original_byte_count=doc.photo_original.reference.size_bytes=8*MiB;},
+      doc=>{doc.metadata.ocr.original_byte_count=doc.photo_original.reference.size_bytes=0;},
       doc=>{doc.metadata.ocr.original_byte_count=doc.photo_original.reference.size_bytes=40*MiB+1;},
     ]) {
       const bad=structuredClone(remote.envelope);
       change(bad);
       assert.equal((await f.post("/api/admin/brain/ingest/batch",{docs:[bad]},{"X-Admin-Key":f.env.ADMIN_KEY})).status,400);
     }
-    // A smaller replacement can have the same OCR text. Its inline bytes
+    // A smaller replacement can have the same OCR text. Its receipt
     // must supersede the prior reference even when the text hash matches.
     const small=mime==="image/jpeg" ? jpeg : heic;
     const replacement=await drive.toEnvelope(async()=>"fixture",{id:"camera",name,mimeType:mime,size:small.length},
@@ -194,9 +197,9 @@ for (const [name,mime,make] of [["camera.jpg","image/jpeg",()=>cameraJpeg(12*MiB
     assert.equal(update.updated,1);
     const saved=JSON.parse(f.first("SELECT meta FROM documents WHERE doc_uid='drive:camera'").meta).ocr;
     assert.equal(saved.original_binary_sha256,digest(small));
-    assert.equal(saved.original_byte_count,undefined);
-    assert.equal(saved.original_media_type,undefined);
-    assert.equal(f.first("SELECT content_base64 FROM folder_photo_originals WHERE doc_uid='drive:camera'").content_base64,small.toString("base64"));
+    assert.equal(saved.original_byte_count,small.length);
+    assert.equal(saved.original_media_type,mime);
+    assert.equal(f.first("SELECT count(*) AS n FROM folder_photo_originals").n,0);
   });
 }
 
@@ -240,12 +243,12 @@ test("40 MiB is inclusive, 45 MiB stays too_large, and the actual Drive stream i
   }
 });
 
-test("exactly 8 MiB stays inline and a larger mismatched image never reaches OCR",async()=>{
+test("exactly 8 MiB uses a reference and a larger mismatched image never reaches OCR",async()=>{
   const ocr=makeOcrCallback({httpImpl:async()=>Response.json({text:transcription})});
   const bytes=Buffer.alloc(8*MiB);
   bytes.set(jpeg);
   const doc=await extract(bytes,"inline.jpg",{ocr,ocrDocument:{source:"drive",sourceItemId:"fixture"}});
-  assert.equal(doc.photo_original.content_base64,bytes.toString("base64"));
+  assert.deepEqual(doc.photo_original,{media_type:"image/jpeg",sha256:digest(bytes),reference:{source_id:"fixture",size_bytes:bytes.length}});
   const mismatch=await extract(largeHeic(),"wrong.jpg",{ocr:{photo:makeOcrCallback({httpImpl:()=>assert.fail("model called")}).photo}});
   assert.equal(mismatch.code,"photo_unreadable");
 });
@@ -257,7 +260,7 @@ test("a daily budget hold stays retryable and never becomes a permanent file ski
 });
 
 
-test("a camera-sized JPEG keeps every original byte, stale workers cannot settle it, and deletion removes its parts",async t => {
+test("a camera-sized JPEG keeps a verified reference and stale workers cannot settle it",async t => {
   const f=await createProductFixture(); t.after(()=>f.close());
   const comment=Buffer.alloc(64*1024-1,42);
   comment.set([255,254,255,253]); // Valid JPEG COM segment. The length includes its two length bytes.
@@ -278,9 +281,7 @@ test("a camera-sized JPEG keeps every original byte, stale workers cannot settle
   assert.ok(body.results,body.error || body.code);
   const receipt=body.results[0];
   assert.equal(receipt.original_sha256,digest(bytes));
-  const parts=f.rows("SELECT content_base64 FROM folder_photo_originals WHERE doc_uid=? ORDER BY part",receipt.doc_uid);
-  assert.ok(parts.length>1);
-  assert.ok(Buffer.from(parts.map(r=>r.content_base64).join(""),"base64").equals(bytes));
+  assert.equal(f.first("SELECT count(*) AS n FROM folder_photo_originals").n,0);
   await assert.rejects(send(async()=>Response.json({results:[{source_id:doc.source_id,source_type:doc.source_type,status:"created"}]})),/original photo/i);
   f.raw("UPDATE documents SET deleted_at='2026-12-12' WHERE doc_uid=?",receipt.doc_uid);
   assert.equal(f.first("SELECT count(*) AS n FROM folder_photo_originals WHERE doc_uid=?",receipt.doc_uid).n,0);
@@ -291,7 +292,7 @@ test("an over-limit TIFF is set aside before any model call", async () => {
   assert.equal((await extract(tiff,"fixture.tif",{ocr})).code,"photo_page_limit");
 });
 
-test("OneDrive stores each accepted original before a cap hold and commits delta only after the remaining photo",async t=>{
+test("OneDrive stores each accepted reference before a cap hold and commits delta only after the remaining photo",async t=>{
   const {runProviderConnector}=await import("../connectors/provider-runtime.mjs");
   const f=await createProductFixture();t.after(()=>f.close());
   const receipts=[], acks=[];let state=null, limit=true, modelCalls=0;
@@ -320,13 +321,13 @@ test("OneDrive stores each accepted original before a cap hold and commits delta
     postReceipt:async(_base,_key,receipt)=>{receipts.push(receipt);}});
   await assert.rejects(run(),error=>error.llm_cap_exceeded);
   assert.equal(state,null);
-  assert.equal(f.first("SELECT count(DISTINCT doc_uid) n FROM folder_photo_originals").n,1);
+  assert.equal(f.first("SELECT count(*) n FROM documents WHERE json_extract(meta,'$.ocr.original_binary_sha256') IS NOT NULL").n,1);
   assert.match(receipts.at(-1).detail,/midnight UTC/);
   assert.equal(receipts.at(-1).docs_added,1);
   limit=false;const result=await run();
   assert.equal(result.cursor_advanced,true);
   assert.equal(result.tally.created,1);assert.equal(result.tally.unchanged,1);
-  assert.equal(f.first("SELECT count(DISTINCT doc_uid) n FROM folder_photo_originals").n,2);
+  assert.equal(f.first("SELECT count(*) n FROM documents WHERE json_extract(meta,'$.ocr.original_binary_sha256') IS NOT NULL").n,2);
   assert.equal(modelCalls,2);
   assert.equal(new Set(acks).size,2);
 });

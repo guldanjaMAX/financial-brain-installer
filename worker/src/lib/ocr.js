@@ -1,3 +1,4 @@
+import {storagePercent, storageWait, storageLine, isStorageFull} from "./storage.js";
 // ocr.js — read one page of a scanned document, inside the client's own account.
 //
 // WHY THIS IS A WORKER ROUTE AND NOT A CALL FROM THE INSTALLER
@@ -106,6 +107,12 @@ export async function handleOcr(env, request, { now = () => new Date(), savedPho
     return jsonResponse({ error: "invalid JSON body" }, 400);
   }
 
+  // A folder reader sends the image type. Chat saves may be the only
+  // copy and still follow the independent owner-save path.
+  if (!savedPhotoBody && body?.image_media_type && env.STORAGE === "d1") {
+    const percent = storagePercent((await env.DB.prepare("SELECT 1").all()).meta);
+    if (storageWait(percent, "photo")) return jsonResponse({code:"storage_wait",storage_percent:percent,error:storageLine(percent)},409);
+  }
   if (Array.isArray(body?.acknowledge_request_ids)) {
     try {
       const receipt = await acknowledgeOcrPageRequests(env.DB, {
@@ -160,7 +167,8 @@ export async function handleOcr(env, request, { now = () => new Date(), savedPho
     claim = await claimOcrPageRequest(env.DB, {
       requestId, inputSha256, ownerToken, replayKey, now: now(),
     });
-  } catch {
+  } catch (error) {
+    if (isStorageFull(error)) throw error;
     return jsonResponse({
       error: "OCR could not establish its idempotency receipt",
       detail: "No model call was started, so this page was not charged. Retry after D1 is available.",

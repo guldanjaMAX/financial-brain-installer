@@ -1,3 +1,4 @@
+import { storagePercent, storageWait, refreshWork } from './storage.js';
 import { sourceProgress, refreshCheckpoint, providerRetryAt, SOURCE_STALL_LIMIT, SOURCE_RECOVERY_MS } from './source-progress-policy.js';
 import { commit, openWriter, prepare, preparedPayloadDigest } from './commit-boundary.js';
 import { signInAttemptStatement } from './provider-signin.js';
@@ -16,7 +17,14 @@ export const exactText = (v, max = 16384) => typeof v === 'string' && v.length >
 const guard = (predicate, args) => prepare(`/* AS refresh_guard */ INSERT INTO refresh_run_lock(id)
   VALUES(CASE WHEN ${predicate} THEN 1 ELSE json_extract('{}','refresh-fence') END)
   ON CONFLICT(id) DO NOTHING`).bind(...args);
-export const sourceState = (env, source) => env.DB.prepare(`SELECT s.*, p.receipt AS progress_receipt, ${clock} AS progress_now FROM (SELECT * FROM refresh_sources WHERE source=?) s LEFT JOIN refresh_progress p ON p.source=s.source`).bind(source).first();
+export async function sourceState(env, source, checkStorage = false) {
+  const query = env.DB.prepare(`SELECT s.*, p.receipt AS progress_receipt, ${clock} AS progress_now FROM (SELECT * FROM refresh_sources WHERE source=?) s LEFT JOIN refresh_progress p ON p.source=s.source`).bind(source);
+  if (!checkStorage) return query.first();
+  const result = await query.all();
+  const row = result.results?.[0];
+  if (row && storageWait(storagePercent(result.meta), refreshWork(row))) return {...row, storageWait:true};
+  return row;
+}
 
 // All refresh control and data writes share the existing update/rollback epoch
 // boundary. The source fence is the FIRST payload in that same atomic batch.

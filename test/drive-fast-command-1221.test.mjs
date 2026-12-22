@@ -38,8 +38,13 @@ function command(t, { files = 14, ...options } = {}) {
     if (hostname.endsWith('googleapis.com')) return w.google(url);
     if (existsSync(journal)) seen.journal++;
     bases.add(sha(readFileSync(path)));
+    if (pathname.endsWith('/brain/ocr')) {
+      const { acknowledge_request_ids: ids } = JSON.parse(init.body);
+      return Response.json({ ocr_acknowledged:ids.length });
+    }
     if (pathname.endsWith('/ingest/batch')) {
       seen.batches++;
+      if (seen.full) return Response.json({ code:'storage_full', retryable:false }, { status:503 });
       await clock.wait(8000);
       const { docs } = JSON.parse(init.body);
       return Response.json({ results:docs.map(doc => ({ source_id:doc.source_id, source_type:doc.source_type, status:w.accept(doc),
@@ -123,4 +128,48 @@ test('a Drive run that reaches its time limit says so in its own words and blame
   h.w.drive.toEnvelope = download;
   await h.run();
   assert.equal(h.w.stored.size, 4);
+});
+
+test('at 92 percent the feed saves text and holds photos in the queue until there is room', async t => {
+  const h = command(t, { files:2 });
+  const at = NIGHT - DAY;
+  h.w.add('image', 'photo', { at });
+  h.w.change('image', at);
+  const receipts = [];
+  const run = percent => h.run({ postSourceReceipt:async (_base, _key, row) => {
+    receipts.push(row);
+    return { storage_percent:percent };
+  } });
+  const held = await run(92);
+  assert.equal(held.feed_caught_up, true);
+  assert.equal(h.w.stored.size, 2);
+  assert.equal(h.state().drive_photo_queue['drive:image'].id, 'image');
+  assert.deepEqual(h.state().drive_failures, {});
+  assert.equal(receipts.at(-1).delete_action, undefined);
+  await run(91);
+  assert.equal(h.w.stored.size, 3);
+  assert.deepEqual(h.state().drive_failures, {});
+  assert.deepEqual(h.state().drive_photo_queue, {});
+  await run(91);
+  assert.equal(receipts.at(-1).delete_action, 'photo_sources_checked');
+});
+
+test('a full database stops a queued photo without a retry or a file failure', async t => {
+  const h = command(t, { files:0 });
+  const at = NIGHT - DAY;
+  h.w.add('image', 'photo', { at });
+  h.w.change('image', at);
+  const receipts = [];
+  h.seen.full = true;
+  const full = "Your Brain's storage is full. Nothing is lost. New records save again as soon as there is room.";
+  await assert.rejects(h.run({ postSourceReceipt:async (_base, _key, row) => { receipts.push(row); } }),
+    error => error.code === 'storage_full' && error.message === full && error.ownerMessage === full);
+  assert.equal(h.seen.batches, 1);
+  assert.equal(receipts.at(-1).docs_failed, 0);
+  assert.deepEqual(h.state().drive_failures, {});
+  assert.equal(h.state().drive_photo_queue['drive:image'].id, 'image');
+  h.seen.full = false;
+  await h.run();
+  assert.equal(h.w.stored.size, 1);
+  assert.deepEqual(h.state().drive_photo_queue, {});
 });

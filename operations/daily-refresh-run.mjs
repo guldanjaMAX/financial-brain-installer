@@ -1,3 +1,4 @@
+import { isStorageFull, STORAGE_FULL } from "../worker/src/lib/storage.js";
 import { LocalCheckTimeout } from "./local-check.mjs";
 import { CLOUD_OWNED_REFRESH_REASON, driveFirstLoadContinuing, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
@@ -954,6 +955,7 @@ export async function runDailyRefresh({
         sourceResults.push(receipt);
         await recordSourceReceipt(receipt);
       } catch (error) {
+        if (isStorageFull(error)) throw error;
         const sourceName = source.source_names?.[0] || source.key;
         const safeSource = safeDiagnosticText(sourceName, 128);
         const entryCause = error.entry_failures?.find(entry =>
@@ -1527,7 +1529,7 @@ if (IS_MAIN) {
   }).catch((error) => {
     // Only this typed failure may expose a concrete command. Rebuild it from
     // the entry arguments; arbitrary exception text stays private.
-    console.error(error instanceof LocalCheckTimeout ? error.message
+    console.error(isStorageFull(error) ? STORAGE_FULL : error instanceof LocalCheckTimeout ? error.message
       : error?.code === WINDOWS_BRAIN_FOLDER_ACCESS ? WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE
       : error?.code === "daily_schedule_definition_obsolete"
       ? `Daily refresh did not run: its approved definition is out of date. Next run: ${dailyRefreshRecoveryCommand(process.argv[3])}`

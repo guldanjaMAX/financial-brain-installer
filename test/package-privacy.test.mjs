@@ -1160,6 +1160,7 @@ const expected = [
   "ingest/folder-photo.mjs",
   "ingest/photo-pages.mjs",
   "worker/src/lib/folder-photo-original.js",
+  "worker/src/lib/storage.js",
   "worker/src/lib/folder-photo-format.js",
   "worker/src/lib/saved-report-contract.js",
   "worker/src/lib/saved-reports.js",

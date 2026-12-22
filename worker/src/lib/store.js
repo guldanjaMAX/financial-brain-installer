@@ -1,3 +1,4 @@
+import {isStorageFull} from "./storage.js";
 import { aliasGuard, existingContent, hasCopies, hasPeer, promoteCopies } from './dedupe.js';
 import { prepare as prepareWrite } from "./commit-boundary.js";
 import { activeChunkSql, retainedIngestRequested, checkpointRetainedIngest, retainedActivationStatements, RetainedIngestAdmissionError } from "./retained-ingest.js";
@@ -1489,7 +1490,8 @@ const d1Backend = {
               ? { ok: true }
               : { ok: false, error: "ingest revision could not be verified; retry this document" };
           }
-        } catch {
+        } catch (error) {
+          if (isStorageFull(error)) throw error;
           // Do not quote D1 errors into a per-document receipt. Some platform
           // errors include bound values; the retry instruction is sufficient
           // and keeps source identifiers or content out of the response.

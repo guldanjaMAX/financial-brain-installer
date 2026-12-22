@@ -191,6 +191,7 @@ export async function loadFolder(manifestPath, argv, deps) {
     complete = (result?.folder_check_complete ?? result?.complete) === true;
     if (!complete) hold = " The folder check is incomplete.";
   } catch (error) {
+    if (error.code === "storage_full" || error.code === "storage_wait") throw error;
     hold = error.llm_cap_exceeded ? " " + error.message : " The folder load stopped before completion.";
   }
   return { status: complete && scheduled ? "complete" : "partial", line: counts.line() + hold + " " + daily };

@@ -121,7 +121,8 @@ export async function runRefreshSource(env,source,actor,adapter,options={}) {
   let owned,sourceBudget,failed=false,decisionHold=null,authCode=null,checked=false,retryAt=0,failureCode=null,committing=false;
   const result=receipt('partial');
   try {
-    budget.check();const row=await sourceState(scoped,source);
+    budget.check();const row=await sourceState(scoped,source,true);
+    if(row?.storageWait) return receipt("storage_wait");
     if(!row) return receipt('unmanaged');
     if(actor==='cloud' && (row.kind==='microsoft' ? env.CLOUD_MICROSOFT_ENABLED!=='1' : env.CLOUD_GOOGLE_ENABLED!=='1')) return receipt('off');
     if(row.mode!==actor) return receipt('not_owner');
@@ -221,8 +222,10 @@ async function runDocumentCloudRefresh(env,{adapters,...options}) {
       if(result.sources===2) break;
       // Re-enrollment resets the attempt clocks but preserves the progress deadline.
       if(deferredProgress(row)) continue;
-      budget.check();result.sources++;
+      budget.check();
       const next=await runRefreshSource(env,row.source,'cloud',adapters[row.kind],{budget});
+      if(next.code==='storage_wait') continue;
+      result.sources++;
       result.committed+=next.committed;result.replayed+=next.replayed;result.failed+=next.failed;
       if(next.code!=='complete') result.code='partial';
     }
