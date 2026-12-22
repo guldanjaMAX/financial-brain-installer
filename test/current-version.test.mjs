@@ -306,6 +306,11 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
 assert.deepEqual([...currentNotesOnly.matchAll(/^## (\d+\.\d+\.\d+)\b/gmu)].map(match => match[1]), [version],
   "whatsnew must show exactly one release heading for the installed version");
+assert.ok(currentNotesOnly.includes('- When a bank payment posts late, your Brain checks whether it explains a balance difference. Compare the payment with your statement. Uncertain matches stay visible.'));
+assert.ok(currentNotesOnly.includes('- Your Brain warns you when storage reaches 85% full. At 92%, photos and older files can wait while new changes come in.'));
+assert.ok(currentNotesOnly.includes('- Drive checks new changes first and can load several files at once. Check the latest documents while older files catch up.'));
+assert.ok(currentNotesOnly.includes('- You can leave photos out of folder, Drive and Microsoft imports. Saved copies stay in your Brain. Scanned PDFs still follow your scan setting.'));
+assert.ok(currentNotesOnly.includes('- Setup tries again after a brief interruption. Once your passkey is ready, follow the instruction to return to Setup.'));
 assert.match(currentNotesOnly, /^- Ask for your last five emails or mail from today\..*skipped your inbox appears on its own line\.$/mu);
 assert.match(currentNotesOnly, /^- Drive lists unreadable files and copies you kept by name on your computer\..*other files are up to date\.$/mu);
 assert.match(currentNotesOnly, /^- If Gmail is your only saved mail, ask "What is my newest email\?" Check the subject and receipt time against your newest saved message\.$/mu);
