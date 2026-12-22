@@ -11,6 +11,17 @@ const tenant = env => String(env.BANK_FEED_TENANT || 'primary');
 const gapState = state => state === 'gap' || state === 'pending_gap';
 const identity = a => JSON.stringify([a.id,a.tenant_id,a.account_slug,a.entity_slug,a.external_ref,
   a.source_feed,a.currency,a.account_kind,a.balance_role]);
+// SimpleFIN names no account type. Ours is a guess from words and the sign of the
+// balance, so a card paid into credit changes type overnight. Its positions are
+// already signed, so the guess never decides whether an open difference still
+// belongs to this account. A Plaid type sets the sign and stays part of the match.
+const sameAccount = (saved, a) => {
+  if (!saved || !a.id) return false;
+  if (a.provider !== 'simplefin') return saved === identity(a);
+  const fields = JSON.parse(saved);
+  return Array.isArray(fields) && fields.length === 9 &&
+    JSON.stringify(fields.slice(0,7)) === JSON.stringify(JSON.parse(identity(a)).slice(0,7));
+};
 const inventorySql = environment => `SELECT p.tenant_id,p.item_ref,p.account_ref,p.provider_account_id,p.provider_source_id,p.connection_id,p.provider,
   a.id,a.account_slug,a.entity_slug,a.external_ref,a.source_feed,a.currency,a.account_kind,a.balance_role,a.mask,a.label,a.institution,p.provider_label,i.institution_label AS bank_label,
   b.checked_at,b.as_of,b.identity_json,b.anchor_json,b.bank_position_minor,b.computed_position_minor,
@@ -88,9 +99,9 @@ async function reviewedOpening(read, a, anchor, snapshot, asOf, gap, intervalGap
 async function ledgerSnapshot(read, a, environment, asOf) {
   if (!a.id || !a.account_slug) return null;
   const opening = a.anchor_json ? JSON.parse(a.anchor_json) : null;
-  // Earlier history is already contained in the independent opening position.
-  // Loading it later must not masquerade as money moving after that opening.
-  const fromDay = (opening?.identity === identity(a) ? opening.asOf : asOf)?.slice(0,10) || '0001-01-01';
+  // Keep the opening total fixed. Fingerprint the nearby postings separately:
+  // removing or changing one that explained a gap invalidates a saved match.
+  const fromDay = (sameAccount(opening?.identity,a) ? opening.asOf : asOf)?.slice(0,10) || '0001-01-01';
   const rows = await read(`SELECT id,posted_on,amount_minor,direction,currency,pending,basis_state,recorded_at
     FROM fin_transactions t WHERE tenant_id=? AND account_slug=? AND removed_at IS NULL AND superseded_by_id IS NULL
       AND (t.posted_on>=? OR t.posted_on IS NULL OR t.pending=1)
@@ -110,8 +121,14 @@ async function ledgerSnapshot(read, a, environment, asOf) {
       AND ${moneyLedgerScopeSql('fin_balance_snapshots','b',environment)}
     ORDER BY as_of_date DESC,recorded_at DESC,id DESC LIMIT 1`,[a.tenant_id,a.account_slug,asOf?.slice(0,10) || '9999-12-31']);
   const balance = balances[0] || null;
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify({rows,balance})));
-  return { posted:Number(posted), pending:Number(pending), count, rows, balance,
+  const cut = sameAccount(opening?.identity,a) ? opening.asOf : asOf;
+  const nearby = instant(cut) ? await beforeOpening(read,a,cut,!opening?.listed && Boolean(opening)) : [];
+  if (nearby.length > MAX_ROWS || nearby.some(r=>!exact(r.id) || !exact(r.amount_minor) ||
+      r.amount_minor < 0 || !['inflow','outflow'].includes(r.direction))) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify({
+    rows,balance,...(nearby.length && {nearby:nearby.map(({id,amount_minor,direction})=>[id,amount_minor,direction])})
+  })));
+  return { posted:Number(posted), pending:Number(pending), count, rows, balance, nearby,
     fingerprint:[...new Uint8Array(digest)].map(n => n.toString(16).padStart(2,'0')).join('') };
 }
 const dbReader = env => async (sql, binds = []) => (await env.DB.prepare(sql).bind(...binds).all()).results;
@@ -129,10 +146,10 @@ export async function reviewBankOpening(env,args) {
   const accounts = inventory.filter(a => a.account_slug === args.account_slug);
   const a = accounts[0];
   if (inventory.length > MAX_ACCOUNTS || accounts.length !== 1 || a.provider !== 'simplefin' || a.connection_id == null ||
-      a.state !== 'gap' || !a.unresolved_gap || a.identity_json !== identity(a) || !instant(a.as_of) ||
+      a.state !== 'gap' || !a.unresolved_gap || !sameAccount(a.identity_json,a) || !instant(a.as_of) ||
       !exact(a.gap_minor) || !a.gap_minor || inventory.filter(b => b.account_ref === a.account_ref).length !== 1) return blocked;
   const anchor = JSON.parse(a.anchor_json);
-  if (anchor?.identity !== a.identity_json || anchor.reviewedOpening || !instant(anchor.asOf)) return blocked;
+  if (!sameAccount(anchor?.identity,a) || anchor.reviewedOpening || !instant(anchor.asOf)) return blocked;
   const from = anchor.asOf.slice(0,10), through = a.as_of.slice(0,10);
   const snapshot = await ledgerSnapshot(read,a,environment,a.as_of);
   if (from >= through || !snapshot || snapshot.count || snapshot.fingerprint !== a.ledger_fingerprint ||
@@ -233,10 +250,31 @@ function recheckedPosition(a,anchor,snapshot,current) {
   return {original:BigInt(current) - (remaining + intervalGap), intervalGap};
 }
 
+// The opening balance has a time; bank postings have only a date. Banks post
+// overnight under the day just ended, so a payment dated the day before the
+// opening can move the balance after it. These are the saved postings from the two
+// days before the opening. An opening now keeps which of them it already had. For
+// an older SimpleFIN opening, `later` compares the feed's own saved listings: the
+// first that named the posting against the one that carried the opening balance.
+// Plaid saves no listings, so nothing can prove that for an older Plaid opening.
+function beforeOpening(read,a,asOf,legacy) {
+  const day = asOf.slice(0,10), at = Date.parse(asOf), saved = `JOIN simplefin_sync_windows w USING (tenant_id,item_ref,window_start,window_end)
+    WHERE s.tenant_id=t.tenant_id AND s.item_ref=?6 AND s.provider_account_id=?7`;
+  const later = legacy && a.provider === 'simplefin' ? `(SELECT MIN(w.fetched_at) FROM simplefin_stage_transactions s ${saved}
+      AND s.provider_transaction_id=t.external_id AND t.posted_on BETWEEN w.window_start AND w.window_end)
+    > COALESCE((SELECT MAX(w.fetched_at) FROM simplefin_stage_accounts s ${saved} AND s.balance_epoch=?8 AND w.fetched_at<=?9),?9)` : '0';
+  return read(`SELECT t.id,t.amount_minor,t.direction,${later} AS later
+    FROM fin_transactions t WHERE t.tenant_id=?1 AND t.account_slug=?2 AND t.source_feed=?3 AND t.currency=?5 AND t.posted_on>=date(?4,'-2 days') AND t.posted_on<?4
+      AND t.pending=0 AND t.basis_state='confirmed' AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+    ORDER BY t.id LIMIT ${MAX_ROWS+1}`,
+    [a.tenant_id,a.account_slug,a.source_feed,day,a.currency,
+      ...(later === '0' ? [] : [a.item_ref,a.provider_account_id,Math.floor(at/1000),new Date(at+86400000).toISOString()])]);
+}
+
 /** Capture only a terminal current provider response. A prior bank position and
  * the exact posted ledger at that observation form a fixed opening checkpoint.
  * Never reset that checkpoint on a gap: the next daily pull must not hide it.
- * Backfill before the opening is excluded; net agreement cannot
+ * Only a newly listed overnight group can explain the exact gap. Net agreement cannot
  * certify gross history or detect equal and opposite omitted postings. */
 export async function recordBankBalanceCheck(env, { itemRef, provider, balances = [], now, complete = true }) {
   const read = dbReader(env);
@@ -255,21 +293,45 @@ export async function recordBankBalanceCheck(env, { itemRef, provider, balances 
     const asOf = b?.asOf || null;
     let anchor = a.anchor_json ? JSON.parse(a.anchor_json) : null;
     const boundIdentity = a.id ? identity(a) : null;
-    if (anchor?.identity !== boundIdentity) anchor = null;
+    if (!sameAccount(anchor?.identity,a)) anchor = null;
     let computed = null, gap = null;
     if (state === 'opening_required') {
       // Provider timestamps and the posted listing must describe the same cut.
       // A stale intraday balance with date-only postings cannot prove that cut.
+      // SimpleFIN differs: one answer carries the balance and the list, and its
+      // date is when the balance last changed (simplefin.org/protocol.html). The
+      // posting that moved it has that same day, and a quiet account repeats one
+      // date for weeks. Refusing both left a repaired difference open for good.
+      // Wait only until that day is over, and take a repeated date only while the
+      // bank repeats the exact same balance.
+      const dated = provider === 'simplefin';
+      const repeated = dated && asOf === a.as_of && b.positionMinor === a.bank_position_minor;
       const unplaced = snapshot.rows.some(r => !r.pending && (r.posted_on > asOf?.slice(0,10) ||
-        r.posted_on === asOf?.slice(0,10) && Date.parse(asOf) !== Date.parse(now)));
+        r.posted_on === asOf?.slice(0,10) && Date.parse(asOf) !== Date.parse(now) &&
+        !(dated && r.posted_on < String(now).slice(0,10))));
       if (!instant(asOf) || !instant(now) || Date.parse(asOf) > Date.parse(now) ||
-          Date.parse(now)-Date.parse(asOf) > 86400000 || unplaced ||
+          !dated && Date.parse(now)-Date.parse(asOf) > 86400000 || unplaced ||
           anchor && Date.parse(asOf) <= Date.parse(anchor.asOf) ||
-          a.unresolved_gap && exact(a.gap_minor) && Date.parse(asOf) <= Date.parse(a.as_of)) state = 'time_unverified';
-      else if (!anchor) anchor = { identity:boundIdentity, position:b.positionMinor, posted:snapshot.posted, asOf };
+          a.unresolved_gap && exact(a.gap_minor) && Date.parse(asOf) <= Date.parse(a.as_of) && !repeated) state = 'time_unverified';
+      else if (!anchor) anchor = { identity:boundIdentity, position:b.positionMinor, posted:snapshot.posted, asOf,
+        listed:snapshot.nearby.map(r => r.id) };
       else {
-        const {original,intervalGap} = recheckedPosition(a,anchor,snapshot,b.positionMinor);
-        const placed = anchor.reviewedOpening;
+        const {original:counted,intervalGap} = recheckedPosition(a,anchor,snapshot,b.positionMinor);
+        const placed = anchor.reviewedOpening, expected = BigInt(b.positionMinor) - BigInt(placed?.adjustment || 0);
+        let original = counted;
+        if (anchor.listedLater || counted !== expected) {
+          const rows = snapshot.nearby, known = anchor.listedLater || [];
+          const later = rows.filter(r => !known.includes(r.id) && (anchor.listed ? !anchor.listed.includes(r.id) : r.later));
+          const net = list => list.reduce((n,r) => n + BigInt(r.amount_minor) * (r.direction === 'inflow' ? 1n : -1n),0n);
+          original += net(rows.filter(r => known.includes(r.id)));
+          // New ones must be the whole difference together, to the cent. Keep the same
+          // rows after that, so a later difference shows only its own amount. A partial sum leaves the gap open.
+          const part = original === expected ? 0n : net(later);
+          if (part && original + part === expected) {
+            original = expected;
+            anchor.listedLater = [...known,...later.map(r => r.id)];
+          }
+        }
         computed = Number(original + BigInt(placed?.adjustment || 0));
         gap = b.positionMinor - computed;
         let placement = null;
@@ -295,7 +357,7 @@ export async function recordBankBalanceCheck(env, { itemRef, provider, balances 
         }
         if (!exact(computed) || !exact(gap)) { computed = null; gap = null; state = 'ledger_unverified'; }
         else if (state !== 'ledger_unverified') state = gap === 0 ? 'match' : provider === 'plaid' && snapshot.count && gap === snapshot.pending ? 'pending_gap' : 'gap';
-        if (state === 'match' || gapState(state)) delete anchor.pendingReview;
+        if (state === 'match' || gapState(state) && !repeated) delete anchor.pendingReview;
         if (state === 'match' && placement) anchor.reviewedOpening = placement;
       }
     }
@@ -351,7 +413,7 @@ function describe(row, owner) {
       ledger_unverified:'The posted ledger comparison is unavailable or has changed since the bank check.',
       stale:'The daily bank comparison is out of date.', unchecked:'The daily bank comparison has not run.'})[row.state];
   if (row.unresolved_gap && !gapState(row.state)) {
-    const prior = exact(row.gap_minor) && instant(row.as_of) && row.identity_json === identity(row)
+    const prior = exact(row.gap_minor) && instant(row.as_of) && sameAccount(row.identity_json,row)
       ? ` The last difference was ${money(row.gap_minor)} on ${date}.` : '';
     const checking = `Checking again after the next complete bank update.${prior} The current difference is unknown.`;
     if (owner) return `${label}: ${checking}`;
@@ -399,7 +461,7 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
       if (a.state && a.id && counts.get(a.account_ref) === 1) {
         const snapshot = await ledgerSnapshot(read,a,moneyPlaidEnvironment(env),a.as_of);
         const anchor = a.anchor_json && JSON.parse(a.anchor_json);
-        if (a.identity_json !== identity(a) || !snapshot || snapshot.fingerprint !== a.ledger_fingerprint) state = 'ledger_unverified';
+        if (!sameAccount(a.identity_json,a) || !snapshot || snapshot.fingerprint !== a.ledger_fingerprint) state = 'ledger_unverified';
         else if (state === 'match' && anchor?.reviewedOpening &&
           !await reviewedHistory(read,a,anchor.asOf.slice(0,10),anchor.reviewedOpening.through,anchor.reviewedOpening.proof)) state = 'ledger_unverified';
         else if (['match','opening_required'].includes(state) && (!instant(a.checked_at) || Date.parse(a.checked_at)>now || now-Date.parse(a.checked_at)>86400000 ||
@@ -410,7 +472,7 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
         // An incomplete pull retains the last comparable pair. It is historical
         // evidence only, and must never follow a reassigned account.
         const anchor = a.anchor_json && JSON.parse(a.anchor_json);
-        const same = a.id && counts.get(a.account_ref) === 1 && a.identity_json === identity(a) && anchor?.identity === a.identity_json;
+        const same = a.id && counts.get(a.account_ref) === 1 && sameAccount(a.identity_json,a) && sameAccount(anchor?.identity,a);
         const difference = same && datedDifference(a);
         const oldCheck = !instant(a.checked_at) || now-Date.parse(a.checked_at)>86400000;
         const label = /^\d{4}$/.test(a.mask || '') && !a.shared_mask ? accountLabel(a)

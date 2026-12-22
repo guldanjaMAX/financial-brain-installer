@@ -1039,7 +1039,7 @@ async function requestWindow(env, tenantId, connection, stamp, currentFirst=fals
     if (interval.window_end >= next) next = addDays(interval.window_end, 1);
   }
   const start = next < addDays(end, -2) ? next : addDays(end, -2);
-  return { start, end: [addDays(start, WINDOW_DAYS - 1), end].sort()[0], backfill: false };
+  return { start, end: [addDays(start, WINDOW_DAYS - 1), end].sort()[0], backfill: false, rolling:true };
 }
 
 async function readAccessUrl(env, item) {
@@ -1136,10 +1136,27 @@ async function pullWindow(env, connection, item, {
   scheduled=false,
 }) {
   const { tenantId } = tenantReference(env);
-  const window = await requestWindow(env, tenantId, connection, stamp,currentFirst);
+  const {rolling,...window} = await requestWindow(env, tenantId, connection, stamp,currentFirst);
   const reservation = await reserveRequest(env, tenantId, item.item_ref, stamp);
+  // A bank can list a posting after its date has rolled out of the three-day
+  // overlap. Widen only the first current pull per UTC day while a gap is open.
+  // The atomic reservation serializes simultaneous wakes. The same response
+  // supplies disjoint postings for staging, then one balance comparison.
+  // Exact retries and history cursors must keep their original boundaries.
+  let older;
+  if (reservation.requests_today === 1 && (rolling || currentFirst) &&
+      window.end === dayOf(stamp) && window.start > addDays(window.end,-44)) {
+    const open = await env.DB.prepare(`SELECT 1 AS found FROM bank_balance_checks
+      WHERE tenant_id=? AND item_ref=? AND unresolved_gap=1 LIMIT 1`)
+      .bind(tenantId,item.item_ref).first().catch(()=>null);
+    if (open?.found) older = {start:addDays(window.end,-44),end:addDays(window.start,-1),backfill:false};
+  }
   await bankAttemptStatement(env,tenantId,item.item_ref,stamp,scheduled).run();
   const revision = await beginWindowRevision(env, tenantId, item.item_ref, window, stamp, reservation);
+  // Keep the ordinary listing boundary. A bank may reuse a transaction ID
+  // across dates, and each staged listing admits that ID only once. Claim
+  // both revisions before dispatch so an older response cannot win a race.
+  const olderRevision = older && await beginWindowRevision(env, tenantId, item.item_ref, older, stamp, reservation);
   let payload;
   let accessUrl;
   try {
@@ -1148,7 +1165,7 @@ async function pullWindow(env, connection, item, {
     endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/accounts`;
     endpoint.search = "";
     endpoint.searchParams.set("version", "2");
-    endpoint.searchParams.set("start-date", String(Math.floor(Date.parse(`${window.start}T00:00:00Z`) / 1000)));
+    endpoint.searchParams.set("start-date", String(Math.floor(Date.parse(`${older?.start ?? window.start}T00:00:00Z`) / 1000)));
     // The protocol excludes the end instant. Next midnight includes every
     // second of the final day, including transactions at 23:59:59.
     endpoint.searchParams.set("end-date", String(Math.floor(Date.parse(`${addDays(window.end, 1)}T00:00:00Z`) / 1000)));
@@ -1163,6 +1180,22 @@ async function pullWindow(env, connection, item, {
   } catch (error) {
     if (error instanceof SimpleFinError) throw error;
     throw new SimpleFinError("simplefin_pull_unavailable", 502);
+  }
+  let earlierCount = 0;
+  if (older) {
+    // Validate the unsplit response, including its overall size. An absent
+    // listing must stay absent. Undated entries still block the current read.
+    validatePayload(payload,{accessUrl,omitRangeAdvisory:true});
+    const inOlder = row => {
+      const day = epochDay(row?.posted);
+      return Boolean(day && day >= older.start && day <= older.end);
+    };
+    const portion = earlier => ({...payload, accounts:payload.accounts.map(a =>
+      a.transactions === undefined ? a : {...a, transactions:a.transactions.filter(row => inOlder(row) === earlier)})});
+    const history = await stageResponse(env,{tenantId,itemRef:item.item_ref,
+      windowStart:older.start,windowEnd:older.end,payload:portion(true),accessUrl,stamp,revision:olderRevision});
+    earlierCount = history.transactions;
+    payload = portion(false);
   }
   const { blockingIssueCount, providerIssues, ...staged } = await stageResponse(env, {
     tenantId,
@@ -1199,6 +1232,10 @@ async function pullWindow(env, connection, item, {
       AND revision=? AND staging_revision=? AND state='promoted' AND errlist_json='[]'
       AND i.removed_at IS NULL AND i.status IN ('connected','error')
       AND ${accountListingsCompleteSql()}`,binds:[tenantId,item.item_ref,window.start,window.end,revision,revision]};
+  if (older) {
+    proof.sql += ` AND EXISTS (${proof.sql})`;
+    proof.binds.push(tenantId,item.item_ref,older.start,older.end,olderRevision,olderRevision);
+  }
   const verified=await env.DB.prepare(proof.sql).bind(...proof.binds).first();
   if (!partial && verified && window.end>=dayOf(stamp)) {
     await bankSuccessStatement(env,tenantId,item.item_ref,stamp,window.end,proof,scheduled).run();
@@ -1214,7 +1251,7 @@ async function pullWindow(env, connection, item, {
         asOf:Number.isSafeInteger(a['balance-date']) ? new Date(a['balance-date']*1000).toISOString() : null,
       })) }); } catch { /* Optional diagnostic failure must not stop ingestion. Reads disclose missing proof. */ }
   }
-  return { ...window, ...staged, errlist: providerIssues.map(issue => issue.text), partial };
+  return { ...window, ...staged, start:older?.start ?? window.start, transactions:earlierCount+staged.transactions, errlist: providerIssues.map(issue => issue.text), partial };
 }
 
 /** Run a bounded history slice, plus at most one current pull on a daily wake. */
