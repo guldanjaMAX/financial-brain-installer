@@ -43,6 +43,7 @@ export const STORAGE_FULL = "Your Brain's storage is full. Nothing is lost. New 
 // developers.cloudflare.com/durable-objects/platform/limits/ (SQLite error)
 export function isStorageFull(error) {
   for (let e=error, depth=0; e && depth<5; e=e.cause, depth++) {
+    if (e.code === 'ERR_SQLITE_ERROR') return false;
     if (e.code === 'storage_full' || e.code === 'SQLITE_FULL') return true;
     const text = typeof e === 'string' ? e : e.message ?? e.error;
     if (typeof text === 'string' && (text === STORAGE_FULL ||

@@ -86,3 +86,17 @@ test('a held journal open falls back to an exact whole save', t => {
   assert.equal(ingest.loadState(path,{strict:true}).done['drive:record'],'revision');
   journal.close();
 });
+
+import { DatabaseSync } from 'node:sqlite';
+import { isStorageFull } from '../worker/src/lib/storage.js';
+test('a local SQLite limit is separate from a remote database limit', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec('CREATE TABLE t(x); PRAGMA max_page_count=3');
+  let failure;
+  try { db.exec('INSERT INTO t VALUES(zeroblob(32000))'); } catch (error) { failure=error; }
+  assert.equal(failure?.code,'ERR_SQLITE_ERROR');
+  assert.equal(isStorageFull(failure),false);
+  assert.equal(isStorageFull(new Error('local checkpoint',{cause:failure})),false);
+  assert.equal(isStorageFull(new Error('D1_ERROR: database or disk is full')),true);
+});
