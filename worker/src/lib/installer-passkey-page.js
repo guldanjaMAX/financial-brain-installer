@@ -148,7 +148,14 @@ function pageScript() {
         await signOut();
         step = "done";
         button.hidden = true;
-        status.textContent = "Sign-in verified. Return to Setup to continue.";
+        const title = document.getElementById("page-title");
+        const verified = "Sign-in verified";
+        if (title) title.textContent = verified;
+        status.textContent = (title ? "" : verified + ". ") + "Return to Setup to continue.";
+        if (status.dataset) status.dataset.success = "true";
+        for (const node of document.querySelectorAll?.("main *") ?? []) {
+          if (!node.childElementCount && node.textContent.trim() === "About 1 minute") node.hidden = true;
+        }
       }
     } catch (error) {
       if (mine !== run) return;
