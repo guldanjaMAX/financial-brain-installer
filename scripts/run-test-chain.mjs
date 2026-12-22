@@ -22,6 +22,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/amount-excerpts.test.mjs",
   "node --test test/update-storage-retry.test.mjs",
   "node --test test/setup-readiness-1222.test.mjs",
+  "node --test test/setup-lock-1222.test.mjs",
   "node --test worker/test/money-slow-minute.test.mjs",
   "node --test test/update-indexing-guide.test.mjs",
   "node --test worker/test/gmail-newest.test.mjs",

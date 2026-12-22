@@ -399,6 +399,8 @@ function releaseOwner(path, token, platform, { removeDirectory, waitSync }) {
   return true;
 }
 
+const setupSteps = new Set(["setup-bank", "daily-schedule"]);
+
 function acquireLifecycleSlot({
   coordinates,
   manifestPath,
@@ -410,7 +412,7 @@ function acquireLifecycleSlot({
   lockRootOptions = {},
   staleMs = DEFAULT_STALE_MS,
   isOwnerAlive = ownerAlive,
-  recoverDeadHolder = false,
+  recoverDeadHolder = setupSteps.has(operation),
   identifyProcess = dailyProcessStartIdentity,
   now = () => new Date(),
   removeDirectory = rmdirSync,
@@ -558,8 +560,11 @@ function acquireLifecycleSlot({
       // Empty publications, live/PID-reused holders and ordinary writers keep
       // their existing grace and identity rules. Executable rollback uses its
       // separate custody protocol and does not opt into early recovery.
-      const deadUpdateHolder = recoverDeadHolder === true && operation === "update" && !owner.empty && live === false;
-      if ((stale && ownerDead) || deadUpdateHolder) {
+      // Setup can resume at either step after a restart. Both operations must
+      // belong to this pair, including at the serialized final observation.
+      const canRecover = (holder, alive) => recoverDeadHolder === true && !holder.empty && alive === false &&
+        (operation === "update" || setupSteps.has(operation) && setupSteps.has(holder.operation));
+      if ((stale && ownerDead) || canRecover(owner, live)) {
         // Serialize the entire final observation/removal. Never age-reap this
         // guard: a suspended reaper can resume after any timeout. A crash in
         // recovery requires explicit intervention rather than a second writer.
@@ -585,7 +590,7 @@ function acquireLifecycleSlot({
             contenderProcessInstance: contenderInstance,
           }) || dailyProcessMatch(current, currentLive) === false;
           if (current.token === owner.token && current.mtimeMs === owner.mtimeMs &&
-              ((currentStale && currentDead) || (deadUpdateHolder && !current.empty && currentLive === false))) {
+              ((currentStale && currentDead) || (canRecover(owner, live) && canRecover(current, currentLive)))) {
             assertSameDirectory(path, recoveryDirectory);
             unlinkSync(current.path);
             rmdirSync(path);
