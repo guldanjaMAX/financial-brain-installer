@@ -326,3 +326,78 @@ test('remote recovery starts with the finalized reading and leaves its invitatio
   assert.match(text.split('\n').at(-1), /(?:Would you|Want me|Want to|Next action:)/);
   fiveParts(text);
 });
+
+for (const name of ['ask','search']) test(name+' keeps a many-source reading and its qualifications inside one assistant reply',async()=>{
+  const citations=Array.from({length:12},(_,i)=>({...row,n:i+1,ref:'ref-'+i,source_id:'ref-'+i,title:'Notebook '+i}));
+  const answer=draft+'\n\nCoverage: Read 12 records.\n'+
+    citations.map(c=>'The notebook cover is blue '+ '青🟦'.repeat(800)+' ['+c.n+'].').join('\n')+
+    '\nMissing or counted twice: No earlier records.\nEstimates: None.\nHow to check: Read the originals.';
+  const body={answer,citations,results:citations,confidence:{percent:100},answer_contract:{version:1,kind:'document',read_count:12,retrieved_count:12}};
+  const url=new URL('https://fixture.invalid/mcp');
+  let calls=0;
+  const response=await handleMcp({},new Request(url,{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,
+    method:'tools/call',params:{name,arguments:{question,query:question}}})}),url,
+    {grant:{profile:'librarian'},[name==='ask'?'think':'search']:async()=>{calls++;return body}});
+  const wire=await response.text();
+  assert.equal(calls,1);
+  assert.ok(Buffer.byteLength(answer)>64000);
+  assert.ok(Buffer.byteLength(wire)<=20000);
+  const {result}=JSON.parse(wire);
+  assert.notEqual(result.isError,true);
+  const view=name==='ask'?result.structuredContent:JSON.parse(result.content[0].text);
+  if(name==='ask')assert.equal(view.answer,result.content[0].text);
+  assert.ok(view.answer.startsWith(draft));
+  fiveParts(view.answer);
+  assert.match(view.answer,/No earlier records/);
+  assert.match(view.answer,/not shown/i);
+  assert.doesNotMatch(view.answer,/\ufffd/);
+  assert.ok(view.confidence.percent<90);
+  assert.ok(view.citations.length);
+  for(const [,n] of view.answer.matchAll(/\[(\d+)\]/g))assert.ok(view.citations.some(c=>String(c.n)===n));
+  assert.equal(body.answer,answer);
+  assert.equal(body.confidence.percent,100);
+});
+
+test('an escape-heavy excerpt cannot exhaust the five-part reply or lose its source',async()=>{
+  const first='The notebook cover is blue [1].';
+  const answer=first+'\n\nCoverage: '+('x'.repeat(27000))+
+    '\nMissing or counted twice: A second copy might exist.\nEstimates: None.\nHow to check: Read the original.';
+  const body={answer,citations:[row],results:[{...row,snippet:'\u0001'.repeat(8500)}],confidence:{percent:100},
+    answer_contract:{version:1,kind:'document',read_count:1,retrieved_count:1}};
+  let calls=0;
+  const replies=[];
+  const {result}=localMcp({PROFILE:'owner-assistant',runTool:async()=>{calls++;return body;},ok:(_,r)=>replies.push(r)},
+    'handle({id:1,method:"tools/call",params:{name:"brain_think",arguments:{q:"What color?"}}})');
+  await result;
+  assert.equal(calls,1);
+  assert.equal(replies.length,1);
+  assert.notEqual(replies[0].isError,true);
+  const text=replies[0].content[0].text, view=JSON.parse(text);
+  assert.ok(Buffer.byteLength(text)<=20000);
+  assert.ok(view.answer.startsWith(first));
+  fiveParts(view.answer);
+  assert.equal(view.citations[0].ref,row.ref);
+  assert.ok(view.continuation);
+});
+
+for (const name of ['brain_think', 'brain_search']) test(name+' budgets the escaped JSON envelope too', async () => {
+  const answer = draft+'\n\nCoverage: Read one record [1].\n'+ '"'.repeat(6100) +
+    '\nMissing or counted twice: One old copy is missing.\nEstimates: None.\nHow to check: Read the original.';
+  const body = {answer, citations:[row], results:[row], confidence:{percent:98},
+    answer_contract:{version:1, kind:'document', read_count:1, retrieved_count:1}};
+  const replies = [];
+  let calls = 0;
+  const {result} = localMcp({PROFILE:'owner-assistant', runTool:async () => {calls++; return body;},
+    ok:(_,r) => replies.push(r)}, 'handle({id:1,method:"tools/call",params:{name:"'+name+'",arguments:{q:"What color?"}}})');
+  await result;
+  assert.equal(calls,1);
+  assert.equal(replies.length,1);
+  assert.notEqual(replies[0].isError,true);
+  assert.ok(Buffer.byteLength(JSON.stringify(body)) < 20000);
+  assert.ok(Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',id:1,result:replies[0]})+'\n') <= 20000);
+  const view = JSON.parse(replies[0].content[0].text);
+  fiveParts(view.answer);
+  assert.ok(view.answer.startsWith(draft));
+  assert.match(view.answer,/One old copy is missing/);
+  assert.ok(view.continuation);
+});

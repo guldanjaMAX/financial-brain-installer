@@ -792,7 +792,7 @@ async function importMutant(relativePath, replacements, dependencyPaths) {
   }
   const target = join(root, relativePath);
   writeFileSync(target, source, { mode: 0o600 });
-  const dependencies = [...dependencyPaths,
+  const dependencies = [...dependencyPaths, "operations/local-check.mjs",
     ...(relativePath === "operations/brain-lifecycle-lock.mjs" ? ["operations/brain-lock-root.mjs", "support-journal.mjs"] : []),
     ...(relativePath === "support-recovery.mjs" ? ["connectors/microsoft-week1-rules.mjs"] : [])];
   if (relativePath === "support-journal.mjs" || dependencies.includes("support-journal.mjs")) {

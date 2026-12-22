@@ -3,7 +3,7 @@
 # `security add-generic-password -w` intentionally reads from a terminal. This
 # helper supplies that terminal while reading the credential from its own stdin.
 # log_user stays disabled so the password and prompt never reach stdout/stderr.
-set timeout 12
+set timeout 60
 log_user 0
 
 if {[gets stdin password] < 0 || [llength $argv] < 2} {

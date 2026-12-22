@@ -1,4 +1,5 @@
 /** Reconcile opted-in capture only after the caller's lifecycle lease is released. */
+import { LOCAL_CHECK_MS, runLocalCheck, launchctlRead } from "./local-check.mjs";
 import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { acquireBrainLifecycleLock, readBrainRecoveryFenceReadOnly } from "./brain-lifecycle-lock.mjs";
@@ -20,9 +21,9 @@ const permissionProblem = reason => ({ status: "unverified", reason, withheld: 0
   message: 'One switch to turn on: in System Settings > Privacy & Security > Full Disk Access, turn on "Financial Brain Messages". Messages capture then resumes by itself within a minute.' });
 
 function nativeEffects(path, native, lifecycle, sleep, now) {
-  const launchctl = native.launchctl ?? ((args) => spawnSync("/bin/launchctl", args, {
-    encoding: "utf8", env: launchctlChildEnvironment(), timeout: 3000, maxBuffer: 1024 * 1024,
-  }));
+  const launchctl = native.launchctl ?? ((args) => runLocalCheck(spawnSync, "/bin/launchctl", args, {
+    encoding: "utf8", env: launchctlChildEnvironment(), timeout: LOCAL_CHECK_MS, maxBuffer: 1024 * 1024,
+  }, { retry: launchctlRead(args) }));
   const scheduler = { ...native, launchctl };
   const lockOptions = { ...lifecycle, manifestPath: path, operation: "imessage-capture-repair" };
   const readProof = () => readImessageCaptureProof(path);

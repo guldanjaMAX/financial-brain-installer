@@ -27,6 +27,7 @@
  * for the first second consumer.
  */
 
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import {
   chmodSync,
   closeSync,
@@ -1014,14 +1015,14 @@ function readInstalledDefinitionBytes(path, options = {}) {
 
 function parseInstalledPlist(bytes, options = {}) {
   if (typeof options.parseInstalledPlist === "function") return options.parseInstalledPlist(bytes);
-  const result = (options.plistSpawn || spawnSync)(
+  const result = runLocalCheck(options.plistSpawn || spawnSync,
     "/usr/bin/plutil",
     ["-convert", "json", "-o", "-", "--", "-"],
     {
       input: bytes,
       encoding: "utf8",
       env: { LC_ALL: "C" },
-      timeout: 15_000,
+      timeout: LOCAL_CHECK_MS,
       maxBuffer: MAX_INSTALLED_PLIST_JSON_BYTES,
     },
   );

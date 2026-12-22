@@ -664,14 +664,19 @@ try {
   }
   {
     let error = null;
+    const deadlines = [];
     try {
       resolveScheduledAdminKey(baseManifest, {
         platform: "darwin",
-        runSecurity: () => ({ status: null, error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) }),
+        runSecurity: (_args, options) => {
+          deadlines.push(options.timeout);
+          return { status: null, error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) };
+        },
       });
     } catch (caught) { error = caught; }
     check("a blocked Keychain read has a bounded, explicit timeout failure",
-      /timed out after 15 seconds/i.test(error?.message), error?.message);
+      deadlines.length === 2 && deadlines.every(ms => ms === 60_000) &&
+      /timed out after two attempts of 60 seconds each/i.test(error?.message), error?.message);
   }
 
   /* ================= single instance ================= */

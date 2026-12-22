@@ -3,6 +3,7 @@
  * Source leases are acquired only after this lease, so no source writer can
  * race a deployment transition that has already paused local scheduling.
  */
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./local-check.mjs";
 import {
   chmodSync,
   existsSync,
@@ -65,24 +66,24 @@ export function processStartIdentity(pid, {
       if (!/^[A-Za-z]:\\/u.test(systemRoot)) return null;
       const executable = pathWin32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
       const command = `$p = Get-Process -Id ${numericPid} -ErrorAction Stop; [Console]::Out.Write($p.StartTime.ToUniversalTime().Ticks)`;
-      const result = run(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], {
+      const result = runLocalCheck(run, executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], {
         encoding: "utf8",
         env: {
           ...boundedEnvironment(environment, ["SystemRoot", "WINDIR"]),
           ...(windowsProfile && { USERPROFILE: windowsProfile, APPDATA: windowsProfile,
             LOCALAPPDATA: windowsProfile, TEMP: windowsProfile, TMP: windowsProfile }),
         },
-        timeout: 5_000,
+        timeout: LOCAL_CHECK_MS,
         windowsHide: true,
       });
       const ticks = String(result?.stdout || "").trim();
       return result?.status === 0 && /^\d{15,20}$/u.test(ticks) ? `win32:${ticks}` : null;
     }
     if (platform === "linux" || platform === "darwin") {
-      const result = run("/bin/ps", ["-o", "lstart=", "-p", String(numericPid)], {
+      const result = runLocalCheck(run, "/bin/ps", ["-o", "lstart=", "-p", String(numericPid)], {
         encoding: "utf8",
         env: {},
-        timeout: 5_000,
+        timeout: LOCAL_CHECK_MS,
       });
       const started = Date.parse(String(result?.stdout || "").trim());
       return result?.status === 0 && Number.isFinite(started) ? `posix:${started}` : null;
@@ -449,11 +450,12 @@ function acquireLifecycleSlot({
       if (platform === "win32") {
         try {
           restrictWindowsDirectory(path, { label: "the Brain lifecycle lock" });
-        } catch {
+        } catch (error) {
           try {
             assertSameDirectory(path, acquiredDirectory);
             if (readdirSync(path).length === 0) rmdirSync(path);
           } catch {}
+          if (error instanceof LocalCheckTimeout) throw error;
           throw failure("brain_lifecycle_unsafe", "the local Brain lifecycle lock is not private");
         }
       }
@@ -764,7 +766,10 @@ function adoptLifecycleSlot({ coordinates, manifestPath, delegation, platform = 
   try {
     if (platform === "win32") {
       try { restrictWindowsDirectory(staging, { label: "the update lease handoff" }); }
-      catch { throw failure("brain_lifecycle_unsafe", "the update lease handoff is not private"); }
+      catch (error) {
+        if (error instanceof LocalCheckTimeout) throw error;
+        throw failure("brain_lifecycle_unsafe", "the update lease handoff is not private");
+      }
     }
     assertPrivateDirectory(staging, "update lease handoff", platform);
     writeFileSync(staged, JSON.stringify({ schema_version: 2, pid: process.pid, token,

@@ -1,4 +1,4 @@
-import { providerNoChangeCheckAt } from "../worker/src/lib/source-receipt.js";
+import { providerNoChangeCheckAt, providerWithheldCheckAt } from "../worker/src/lib/source-receipt.js";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -53,6 +53,7 @@ export function dailySlotCovered(name, row, slot, now) {
   if (name === "bank_activity") return row.kind === "bank_activity" && inSlot(passed);
   if (row.kind === "bank_activity") return false;
   if (providerNoChangeCheckAt(row.kind, run) && inSlot(run.finished_at)) return true;
+  if (["drive", "upload"].includes(row.kind) && inSlot(providerWithheldCheckAt(row.kind, run))) return true;
   return inSlot(passed) && inSlot(run?.finished_at) &&
     Date.parse(run.finished_at) === Date.parse(passed) &&
     typeof run.started_at === "string" &&

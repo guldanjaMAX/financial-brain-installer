@@ -304,6 +304,9 @@ export function openUpdateSelfcheck(account, database, options) {
     }));
   }
   const resumed = record !== null;
+  // Keep the expected contents, never a cached ACL or a permission to unlink.
+  // clear() reopens each file and compares the exact bytes under fresh checks.
+  const expectedPassed = new Map();
   const passedStore = category => upgradeSelfcheckCheckpoint(digest([binding, record.salt, category]), options);
   const completed = () => Object.fromEntries(!record ? [] : Object.keys(CHECKS).flatMap(category => {
     const saved = passedStore(category).read();
@@ -316,6 +319,7 @@ export function openUpdateSelfcheck(account, database, options) {
   return {
     before,
     beginAttempt() {
+      expectedPassed.clear();
       if (!record) return;
       // Keep the original baseline, but a new update must re-prove every
       // category. A prior completed category cannot conceal a later mismatch.
@@ -341,11 +345,13 @@ export function openUpdateSelfcheck(account, database, options) {
     },
     remainingCategories() {const saved = completed(); return Object.keys(CHECKS).filter(category => !saved[category]);},
     rememberPassed(report) {
+      expectedPassed.clear();
       for (const check of report.checks) {
         const receipt = passedStore(check.category);
         const previous = receipt.read();
         if (check.status === 'passed') {
           if (previous === null) receipt.claim(check);
+          expectedPassed.set(check.category, structuredClone(previous ?? check));
         } else if (previous !== null) receipt.clear(previous);
       }
     },
@@ -357,7 +363,13 @@ export function openUpdateSelfcheck(account, database, options) {
     },
     clear() {
       for (const category of Object.keys(CHECKS)) {
-        const receipt = passedStore(category), saved = receipt.read();
+        const receipt = passedStore(category);
+        if (expectedPassed.has(category)) {
+          receipt.clear(expectedPassed.get(category));
+          expectedPassed.delete(category);
+          continue;
+        }
+        const saved = receipt.read();
         if (saved !== null) receipt.clear(saved);
       }
       store.clear(record);

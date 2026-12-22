@@ -356,6 +356,41 @@ test('the plain owner question sent with only q cites the newest stored message'
   }
 });
 
+test('an empty delivery comparison cannot fall back to a sent copy or a file about email', async t => {
+  const outgoing = mail('outgoing',target,'Newest email I sent.');
+  outgoing.metadata.labels = ['SENT'];
+  const {f,post} = await mailbox(t,[outgoing]);
+  f.raw("INSERT INTO sources(name,kind,status,created_at) VALUES ('files','drive','ready','2026-01-01')");
+  const file = mail('file',old,'What is my newest email? Newest email guide.','files');
+  file.date_source = 'provider';
+  file.metadata = {category:'files',evidence_lineage:{version:1,kind:'source_record'}};
+  assert.equal((await post('admin/brain/ingest/batch',{docs:[file]})).results[0].status,'created');
+  for (const path of ['rag/think','rag/unified']) {
+    const reply = await post(path,{q:gateQuestion});
+    assert.deepEqual(reply.results,[]);
+    assert.doesNotMatch(JSON.stringify(reply),/Dispatch file|Dispatch outgoing/);
+  }
+});
+
+test('the default search tool and think use the same screened incoming receipt', async t => {
+  const docs = [...gateMail(),mail('outgoing','2026-12-21T01:00:00Z','Newest email sent.'),
+    mail('private','2026-12-21T00:30:00Z','Passport')];
+  for (const d of docs) d.metadata.labels = [d.source_id === 'outgoing' ? 'SENT' : 'INBOX'];
+  const {f,post} = await mailbox(t,docs);
+  const harness = await sourceModuleHarness(new URL('../../components/brain-mcp.mjs', import.meta.url));
+  const {result:run} = harness({PROFILE:'owner-assistant', call:(path,{body})=>post(path.slice(5),body)},'runTool');
+  for (const name of ['brain_search','brain_think']) {
+    const start = f.seen.sql.length;
+    const reply = await run(name,{q:gateQuestion,...(name==='brain_search'?{sort:'newest'}:{})});
+    if (name==='brain_search') assert.equal(reply.newest_record?.id,'inbox:dec21');
+    assert.deepEqual(reply.citations.map(c=>c.ref),['dec21']);
+    assert.match(reply.answer,/newest saved message I can read.*Dispatch dec21.*00:00:18 UTC/);
+    assert.match(reply.answer,/a newer message may exist/i);
+    assert.doesNotMatch(JSON.stringify(reply),/outgoing|Dispatch private|Passport|00:30:00/);
+    assert.equal(f.seen.sql.slice(start).some(sql=>sql.includes('chunks_fts MATCH')),false);
+  }
+});
+
 const plainPositive = [
   gateQuestion,
   "What's my latest email?",
@@ -510,8 +545,7 @@ test('plain wording uses the Gmail comparison only when Gmail holds all the save
   assert.deepEqual((await run(named)).status, {failed:true});
   f.control.failOn = null;
 
-  // No saved Gmail body: the plain wording keeps ordinary retrieval and the
-  // Gmail wording keeps its empty comparison.
+  // With no mail, only a provider-specific question reports a Gmail comparison.
   f.raw("UPDATE sources SET kind='drive' WHERE name='inbox'");
   assert.deepEqual(await claims(gateQuestion), [null, 1, 1]);
   assert.deepEqual(await claims(named), [[], 0, 1]);

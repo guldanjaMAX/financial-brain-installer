@@ -1,5 +1,6 @@
 // The 0436 visual kit wrote its pointer before Finish. Only a separate,
 // installation-specific signed witness can close that gap.
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { createHash, verify } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -75,8 +76,8 @@ export function treeDigest(root) {
 }
 
 export function checkVersion(cli, version, { home, environment }) {
-  const result = spawnSync(process.execPath, [physical(cli), "--version"], {
-    cwd: dirname(cli), windowsHide: true, encoding: "utf8", timeout: 30000, maxBuffer: 4096,
+  const result = runLocalCheck(spawnSync, process.execPath, [physical(cli), "--version"], {
+    cwd: dirname(cli), windowsHide: true, encoding: "utf8", timeout: LOCAL_CHECK_MS, maxBuffer: 4096,
     env: { SystemRoot: environment.SystemRoot, USERPROFILE: home, HOME: home,
       LOCALAPPDATA: environment.LOCALAPPDATA, APPDATA: environment.APPDATA, BRAIN_NO_WRANGLER_LOGIN: "1" },
   });
@@ -294,10 +295,10 @@ foreach ($path in $p.dirs) {
 [Console]::Write($sid)
 `;
   const { home, local, state, offer, run } = paths;
-  const result = spawnSync(join(environment.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+  const result = runLocalCheck(spawnSync, join(environment.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
       input: JSON.stringify({ home, local, roaming: environment.APPDATA, dirs: [state, offer, run] }),
-      env: { SystemRoot: environment.SystemRoot }, timeout: 30000, windowsHide: true, encoding: "utf8" });
+      env: { SystemRoot: environment.SystemRoot }, timeout: LOCAL_CHECK_MS, windowsHide: true, encoding: "utf8" });
   requireProof(result.status === 0 && /^S-1-[\d-]+$/u.test(result.stdout), "session");
   return sha(JSON.stringify("sid:" + result.stdout));
 }

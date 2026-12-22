@@ -1,5 +1,7 @@
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { withManifestSettingsLock } from "./manifest-settings-lock.mjs";
 import { dailyManifestContentHash } from "./daily-refresh-plan.mjs";
+import { quotePowerShellArgument } from "./command-display.mjs";
 /** Cross-platform owned scheduler definitions and update pause/restore rules. */
 import { findStableLauncher, stableLauncherTarget } from "./stable-runtime.mjs";
 import { createHash, randomBytes } from "node:crypto";
@@ -64,8 +66,45 @@ const windowsDailyEntry = [
 ].join(" ");
 const windowsDailyPrefix = ["--input-type=module", "--eval", windowsDailyEntry, "--"].map(quoteWindowsTaskArgument).join(" ") + " ";
 
+// The scheduler owns the whole lifetime and exit code. Hide the waiting host
+// and start Node without a console. A task's Hidden setting only hides its listing.
+const dailyHost = win32Path.join(process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
+  "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+const hostFlags = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command ";
+const hostScript = [
+  "$ErrorActionPreference='Stop'",
+  "$s=[Diagnostics.ProcessStartInfo]::new()",
+  "$s.UseShellExecute=$false", "$s.CreateNoWindow=$true",
+  "$s.EnvironmentVariables.Clear()",
+  "foreach($k in ('SystemRoot WINDIR SystemDrive ProgramData ProgramFiles ProgramFiles(x86) ProgramW6432 USERNAME USERDOMAIN HOMEDRIVE HOMEPATH PATHEXT ComSpec OS PROCESSOR_ARCHITECTURE NUMBER_OF_PROCESSORS PSModulePath USERPROFILE HOME APPDATA LOCALAPPDATA TEMP TMP Path TZ LANG HTTPS_PROXY HTTP_PROXY NO_PROXY NODE_EXTRA_CA_CERTS' -split ' ')){ $v=[Environment]::GetEnvironmentVariable($k); if($null -ne $v){$s.EnvironmentVariables[$k]=$v} }",
+  "$s.RedirectStandardInput=$s.RedirectStandardOutput=$s.RedirectStandardError=$true",
+  "$p=[Diagnostics.Process]::Start($s)", "$p.StandardInput.Close()",
+  "$p.BeginOutputReadLine()", "$p.BeginErrorReadLine()", "$p.WaitForExit()", "exit $p.ExitCode",
+];
+
+function hiddenDailyArguments(node, tail) {
+  const script = [...hostScript.slice(0, 2),
+    "$s.FileName=" + quotePowerShellArgument(node),
+    "$s.Arguments=" + quotePowerShellArgument(windowsDailyPrefix + tail),
+    ...hostScript.slice(2)].join(";");
+  return hostFlags + quoteWindowsTaskArgument(script);
+}
+
+// Only unwrap an exact generated host. Continue to recognize both older
+// direct actions for upgrade and rollback, never as exact new readback.
+function windowsNodeAction(native) {
+  if (native?.command !== dailyHost || !native.arguments?.startsWith(hostFlags)) return native;
+  const script = native.arguments.slice(hostFlags.length + 1, -1)
+    .replace(/(\\*)"/gu, (_, slashes) => "\\".repeat(Math.floor(slashes.length / 2)) + '"');
+  const pair = script.match(/\$s\.FileName='(.*?)';\$s\.Arguments='(.*?)';\$s\.UseShellExecute=/u);
+  if (!pair) return null;
+  const [node, args] = pair.slice(1).map(value => value.replace(/(['\u2018-\u201b])\1/gu, "$1"));
+  return args.startsWith(windowsDailyPrefix) && hiddenDailyArguments(node, args.slice(windowsDailyPrefix.length)) === native.arguments
+    ? {command:node, arguments:args} : null;
+}
+
 function registeredWindowsRunner(definition) {
-  const args = definition?.native_contract?.arguments;
+  const args = windowsNodeAction(definition?.native_contract)?.arguments;
   if (typeof args !== "string") return null;
   const tail = args.startsWith(windowsDailyPrefix) ? args.slice(windowsDailyPrefix.length) : args;
   return tail.match(/^"([^"\n]+)" "run" /u)?.[1] ?? null;
@@ -87,11 +126,12 @@ export function dailyTaskInvokesRuntime(state, { platform, manifestPath, root, i
       sameNames(native.arguments, [process.execPath, ...args]);
   }
   const quoted = args.map(quoteWindowsTaskArgument).join(" ");
-  return native.command?.toLowerCase() === process.execPath.toLowerCase() &&
+  const action = windowsNodeAction(native);
+  return action?.command?.toLowerCase() === process.execPath.toLowerCase() &&
     native.user_id === identity.principal.slice(4) && native.logon_type === "InteractiveToken" &&
     native.run_level === "LeastPrivilege" && native.trigger_enabled && native.days_interval === 1 &&
     native.start_boundary === "2000-01-01T" + clock.hhmm &&
-    [quoted, windowsDailyPrefix + quoted].includes(native.arguments);
+    [quoted, windowsDailyPrefix + quoted].includes(action.arguments);
 }
 
 /**
@@ -271,9 +311,11 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   const definitionHash = hash(JSON.stringify(payload));
   const marker = `${OWNER_MARKER}:${plan.identity.id}:${definitionHash}`;
   const args = [runnerPath, "run", plan.manifest_path, "--definition-hash", definitionHash];
-  const windowsArguments = platform === "win32"
-    ? (options.windowsLegacyDirectRunner ? "" : windowsDailyPrefix) + args.map(quoteWindowsTaskArgument).join(" ")
-    : null;
+  const legacy = options.windowsLegacyDirectRunner || options.windowsLegacyGuardedRunner;
+  const windowsCommand = legacy ? nodePath : dailyHost;
+  const tail = platform === "win32" ? args.map(quoteWindowsTaskArgument).join(" ") : null;
+  const windowsArguments = platform !== "win32" ? null : legacy
+    ? (options.windowsLegacyDirectRunner ? "" : windowsDailyPrefix) + tail : hiddenDailyArguments(nodePath, tail);
   const logonXml = logon
     ? `<LogonTrigger><Enabled>true</Enabled><Delay>${logon.delay}</Delay><UserId>${xml(logon.user_id)}</UserId></LogonTrigger>`
     : "";
@@ -287,7 +329,7 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
         process_type: "Background",
       }
     : {
-        command: nodePath,
+        command: windowsCommand,
         arguments: windowsArguments,
         start_boundary: `2000-01-01T${clock.hhmm}`,
         trigger_enabled: true,
@@ -316,7 +358,7 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   // executable, trigger, principal, and safety contract.
   const serialized = platform === "darwin"
     ? macPlist(name, nodePath, args, clock, marker)
-    : `<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>${xml(marker)}</Description></RegistrationInfo><Triggers><CalendarTrigger><StartBoundary>2000-01-01T${clock.hhmm}</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>${logonXml}</Triggers><Principals><Principal id="Owner">${windowsSid ? `<UserId>${xml(windowsSid)}</UserId>` : ""}<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>true</WakeToRun><ExecutionTimeLimit>${executionTimeLimit}</ExecutionTimeLimit><Priority>7</Priority></Settings><Actions Context="Owner"><Exec><Command>${xml(nodePath)}</Command><Arguments>${xml(windowsArguments)}</Arguments></Exec></Actions></Task>\n`;
+    : `<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>${xml(marker)}</Description></RegistrationInfo><Triggers><CalendarTrigger><StartBoundary>2000-01-01T${clock.hhmm}</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>${logonXml}</Triggers><Principals><Principal id="Owner">${windowsSid ? `<UserId>${xml(windowsSid)}</UserId>` : ""}<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>true</WakeToRun><ExecutionTimeLimit>${executionTimeLimit}</ExecutionTimeLimit><Priority>7</Priority></Settings><Actions Context="Owner"><Exec><Command>${xml(windowsCommand)}</Command><Arguments>${xml(windowsArguments)}</Arguments></Exec></Actions></Task>\n`;
   const observed = platform === "win32" ? observedWindowsContract(serialized, { dailyLogonOwnerSid }) : null;
   if (observed?.valid === false) throw new Error("the daily task builder produced an invalid native contract");
   const projectedContract = observed?.contract ?? nativeContract;
@@ -362,9 +404,9 @@ function adapterFor(plan, options) {
   });
 }
 
-function nodePathFromDefinition(definition, platform) {
+export function nodePathFromDefinition(definition, platform) {
   return platform === "win32"
-    ? definition?.native_contract?.command || null
+    ? windowsNodeAction(definition?.native_contract)?.command || null
     : definition?.native_contract?.arguments?.[0] || null;
 }
 
@@ -514,8 +556,10 @@ export function statusDailyRefreshSchedule(plan, options = {}) {
     ? buildDailyRefreshDefinition(plan, { ...definitionOptions, nodePath: registeredNode.path })
     : null;
   const registeredLegacyDefinition = registeredNode.usable && platform === "win32" &&
-    !state.definition?.native_contract?.arguments?.startsWith(windowsDailyPrefix)
-    ? buildDailyRefreshDefinition(plan, { ...definitionOptions, nodePath: registeredNode.path, windowsLegacyDirectRunner: true })
+    state.definition?.native_contract?.command !== dailyHost
+    ? buildDailyRefreshDefinition(plan, { ...definitionOptions, nodePath: registeredNode.path,
+      windowsLegacyDirectRunner: !state.definition?.native_contract?.arguments?.startsWith(windowsDailyPrefix),
+      windowsLegacyGuardedRunner: true })
     : null;
   const nativeHash = state.definition?.native_definition_hash;
   const registeredPlanMatches = Boolean(registeredPlanDefinition && nativeHash &&
@@ -1293,13 +1337,15 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
   const run = (args) => {
     let result;
     try {
-      result = spawn(command, args, {
+      // A cold scheduler can stall either the named query or the inventory.
+      // Only reads can be repeated. A timed-out write may already have run.
+      result = runLocalCheck(spawn, command, args, {
         encoding: args.includes("/XML") ? null : "utf8",
         windowsHide: true,
         env: childEnvironment,
-        timeout: 60_000,
+        timeout: LOCAL_CHECK_MS,
         maxBuffer: 4 * 1024 * 1024,
-      });
+      }, { retry: args[0] === "/Query" });
     } catch {
       throw new DailyRefreshInspectionError("the Windows scheduler operation failed to return; its outcome is unknown and requires recovery");
     }
@@ -1360,7 +1406,7 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
     ...(spawn === spawnSync && process.platform === "win32" ? {
       verifyRuntime(observed, definition) {
         const runner = registeredWindowsRunner(observed);
-        const paths = [observed.native_contract.command, definition.brain_path, runner];
+        const paths = [observed.native_contract.command, nodePathFromDefinition(observed, "win32"), definition.brain_path, runner];
         if (definition.stable_launcher) {
           paths.push(stableLauncherTarget(runner, "cli"), stableLauncherTarget(runner, "daily"));
         }
@@ -1382,9 +1428,9 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
         "@{known=$true;running=($task.State -eq 4);exit_code=[long]$task.LastTaskResult;last_run_at=(Time $task.LastRunTime);next_run_at=(Time $task.NextRunTime)} | ConvertTo-Json -Compress",
       ].join("; ");
       try {
-        const result = spawn(win32Path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+        const result = runLocalCheck(spawn, win32Path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
           ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-          { encoding: "utf8", windowsHide: true, env: childEnvironment, timeout: 15000, maxBuffer: 16384 });
+          { encoding: "utf8", windowsHide: true, env: childEnvironment, timeout: LOCAL_CHECK_MS, maxBuffer: 16384 });
         if (result?.status !== 0) return { known: false };
         const value = JSON.parse(String(result.stdout || ""));
         if (value.known !== true || typeof value.running !== "boolean" || !Number.isInteger(value.exit_code)) return { known: false };

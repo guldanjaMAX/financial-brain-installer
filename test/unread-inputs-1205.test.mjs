@@ -3,12 +3,113 @@ import test from 'node:test';
 import { mkdtempSync, mkdirSync, writeFileSync, truncateSync, rmSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { cmdIngestLocal, credentialScannerFingerprint } from '../brain.mjs';
+import { cmdIngestLocal, cmdLoad, credentialScannerFingerprint, dailyFreshnessRows } from '../brain.mjs';
+import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
+import { dailySlotCovered } from '../operations/daily-catchup.mjs';
+import { projectSourceFreshness } from '../worker/src/lib/source-inventory-merge.js';
 import * as ingest from '../ingest/run.mjs';
 import { scanPdf, textPdf } from './fixtures/scan-pdf.mjs';
 import { ingestPlanStore } from './helpers/ingest-plan-store.mjs';
 const NOW = Date.parse('2026-12-05T12:00:00.000Z');
 globalThis.fetch = () => assert.fail('unmocked network');
+
+for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken', 'too many', 'all refused']) {
+  test('folder daily with measured omissions, ' + scenario, async t => {
+    t.mock.timers.enable({apis:['Date'], now:NOW});
+    const lines=[];
+    t.mock.method(console, 'log', line => lines.push(String(line)));
+    t.mock.method(console, 'warn', () => {});
+    const {default:worker} = await import('../worker/src/index.js');
+    const {sourceInventory} = await import('../worker/src/lib/store-d1.js');
+    const store = ingestPlanStore();
+    t.after(() => store.db.close());
+    const env = {...store.env, ADMIN_KEY:'fixture-only', SESSION_SIGNING_KEY:'fixture-session'};
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'daily-folder-')));
+    t.after(() => rmSync(root, {recursive:true,force:true}));
+    const path = join(root, 'source'), manifest = join(root, 'brain.manifest.json');
+    mkdirSync(path);
+    writeFileSync(manifest, JSON.stringify({brain:{domain:'fixture.invalid'},client:{slug:'fixture'},
+      safety:{ocr:{enabled:false}},corpora:{upload:{enabled:true,folders:[{path,source:'fixture'}]}}}));
+    const files = [];
+    const file = rel => files.push({rel,name:rel,size:100,version:'v1'});
+    if (scenario !== 'all refused') file('good.txt');
+    const count = scenario === 'too many' ? 26 : 22;
+    for (let i=0; i<count; i++) file('private-' + i + '.opaque');
+    if (scenario === 'broken') file('broken.pdf');
+    const state = {version:1,done:{},skipped:{},credential_scanner_fingerprint:credentialScannerFingerprint()};
+    const posted = [];
+    const options = {
+      withSourceIngestLock: async (_opts,run) => run({assertOwned(){}}),
+      ingestLib: async () => ({...ingest, loadState:()=>structuredClone(state),
+        walk:()=>({files,skipped:[],complete:true}),
+        prepare:async ({rel})=>rel==='good.txt' ? {hash:'fixture-hash',envelope:{
+          source_type:'upload',source_id:rel,title:rel,content:'Synthetic readable project record.'}}
+          : {skip:{path:rel,reason:'Synthetic refusal',code:rel==='broken.pdf'?'extraction_failed':'unsupported_format'}},
+        saveState:(_path,next)=>Object.assign(state,structuredClone(next))}),
+      resolveBaseUrl:async()=>'https://fixture.invalid', resolveAdminKey:()=>env.ADMIN_KEY,
+      postSourceReceipt:async(_base,_key,body)=>{
+        posted.push(body);
+        const response=await worker.fetch(new Request('https://fixture.invalid/api/admin/brain/source-receipt',{
+          method:'POST',headers:{'Content-Type':'application/json','X-Admin-Key':env.ADMIN_KEY},body:JSON.stringify(body)
+        }),env,{waitUntil(){}});
+        assert.equal(response.status,200);
+      },
+      listStoredSourceFamilies:async()=>scenario==='retained'?new Set(['fixture:private-0.opaque']):store.uids(),
+      removalPlanRequest:store.request, removalPlanRuntime:()=> 'fixture-runtime',
+      reportBacklog:async()=>{}, sendBatches:async({groups,onResult})=>{
+        for(const item of groups.flat()) onResult(item,{status:'created'});
+        return {created:groups.flat().length,updated:0,unchanged:0,refused:0,failed:0};
+      },
+    };
+    const plan = {ready:true,enabled:true,identity:{id:'fixture'},manifest_path:manifest,
+      sources:[{key:'upload',source_names:['fixture'],run_key:'upload',class:'machine-pull',owner:'daily-task',status:'ready'}]};
+    const run = () => runDailyRefresh({plan,home:root,now:()=>new Date(),acquireLock:()=>({assertOwned(){},release(){}}),
+      runSource:()=>cmdLoad(manifest,{flags:{only:'upload'},lifecycleLockHeld:true,allowPartialRefresh:true,log(){},
+        commands:{ingestLocal:(m,p,flags)=>cmdIngestLocal(m,p,flags,options)}}),
+      readFreshness:async()=>{
+        const [row]=projectSourceFreshness((await sourceInventory(env,{now:Date.now()})).rows);
+        if (!row) return {};
+        if (scenario==='lost proof') delete row.receipt.latest_run.withheld_reasons;
+        if (scenario==='wrong run') row.receipt.latest_run.run_id='other';
+        return {fixture:{...row.receipt,kind:row.kind,state:row.freshness.state}};
+      }});
+    for (let day=0;day<(scenario==='named'?2:1);day++) {
+      const result=await run(), source=result.sources[0], receipt=posted.at(-1);
+      assert.equal(receipt?.docs_refused, count);
+      assert.equal(receipt.docs_failed, Number(scenario==='broken'));
+      assert.equal(receipt.complete_sweep,false);
+      assert.doesNotMatch(JSON.stringify([posted,result]),/private-\d+\.opaque/);
+      if (scenario!=='named') {
+        if (scenario==='broken') assert.equal(receipt.status,'error');
+        assert.equal(source.status,'failed',scenario);
+        assert.equal(source.freshness_advanced,false);
+        return;
+      }
+      assert.equal(result.status,'complete',source.detail || source.reason);
+      assert.equal(source.check_verified,true);
+      assert.equal(source.freshness_advanced,true);
+      assert.equal(source.docs_refused,count);
+      assert.deepEqual(source.withheld_reasons,{local_file_unsupported:count});
+      const {rows}=await sourceInventory(env,{now:Date.now()});
+      const [row]=projectSourceFreshness(rows);
+      assert.equal(row.receipt.last_check_at,new Date().toISOString());
+      assert.equal(rows[0].receipt.complete_history_through,null);
+      assert.equal(row.receipt.latest_run.outcome,'partial');
+      const saved={kind:'upload',state:row.freshness.state,...row.receipt};
+      assert.equal(dailySlotCovered('fixture',saved, Date.now()-1, Date.now()),true);
+      for (const change of [{docs_failed:1},{docs_refused:21},{provider_check_complete:false},{walk_complete:false}])
+        assert.equal(dailySlotCovered('fixture',{...saved,latest_run:{...saved.latest_run,...change}}, Date.now()-1, Date.now()),false);
+      assert.equal(dailyFreshnessRows(plan,{sources:rows,as_of:new Date().toISOString()})[0].current_state,'checked');
+      assert.equal(Object.keys(state.last_check_omissions).length,count);
+      for (let i=0;i<count;i++) {
+        assert.equal(state.last_check_omissions['private-'+i+'.opaque'],'local_file_unsupported');
+        assert.ok(lines.some(line=>line.includes('private-'+i+'.opaque')));
+      }
+      lines.length=0;
+      t.mock.timers.tick(86400000);
+    }
+  });
+}
 
 test('real folder ingestion retains recovery identities for unread originals and still sends readable siblings', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW });

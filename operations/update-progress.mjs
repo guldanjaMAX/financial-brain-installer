@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { publishDirectoryWithRetrySync } from './rename-retry.mjs';
 import { upgradeSelfcheckCheckpoint } from './upgrade-bookmark.mjs';
 
+export { startFinalChecks } from './update-heartbeat.mjs';
+
 export const UPDATE_PHASES = Object.freeze([
   'schedulers_paused', 'bookmark_saved', 'paused_worker', 'schema_migrated',
   'active_worker', 'acceptance_checked', 'versions_committed', 'remote_complete', 'daily_complete',

@@ -10,7 +10,9 @@ import { claimSimpleFinAccess, assignSimpleFinAccountEntity, runSimpleFinMainten
 import { queryMoney } from '../src/lib/money-query.js';
 import { overviewMoney } from '../src/lib/money-overview.js';
 import { recordBankBalanceCheck, readBankBalanceChecks, bankBalanceCheckReason, helpBankTieOutStatus, bankPositionMinor } from '../src/lib/bank-balance-tie-out.js';
-import { bankHealthMap } from '../src/lib/bank-feed-health.js';
+import { bankHealthMap, reconcileBankFeedHealth } from '../src/lib/bank-feed-health.js';
+import { maintainAccountKind } from '../src/lib/fin-account-kinds.js';
+import { freshnessReport } from '../src/lib/store-d1.js';
 import { encryptAccessReference } from '../src/lib/bank-feed.js';
 import { runPlaidMaintenance } from '../src/lib/plaid-bank-feed.js';
 
@@ -86,6 +88,29 @@ async function setup(t, { missing = false, provider = 'plaid', kind = 'checking'
   const read = (day='02') => readBankBalanceChecks(f.env,{now:Date.parse(stamp(day))});
   return { f,row,capture,read };
 }
+
+test('SimpleFIN type review cannot strand a healthy feed in Plaid document indexing or clear a gap', async t => {
+  const { f,capture } = await setup(t,{provider:'simplefin'});
+  f.raw("INSERT INTO bank_feed_health(tenant_id,item_ref,last_successful_sync_at) VALUES ('primary','synthetic-item',?)",stamp('02'));
+  f.raw('UPDATE simplefin_connections SET next_pull_at=?',stamp('03'));
+  await reconcileBankFeedHealth(f.env,stamp('02'));
+  await capture('01'); await capture('02',9000);
+  const review = {selector:'checking',kind:'card'};
+  const plan = await maintainAccountKind(f.env,review);
+  await maintainAccountKind(f.env,{...review,dryRun:false,approve:plan.plan_hash});
+  const source = async () => (await freshnessReport(f.env,{now:Date.parse(stamp('02')),includeStorageCounts:false})).sources.find(s=>s.name==='bank_activity');
+  f.raw("UPDATE sources SET stale_reason=NULL WHERE name='bank_activity'"); // A prior health write.
+  f.raw("INSERT INTO sync_runs(run_id,source,lane,started_at) VALUES ('active','bank_activity','manual',?)",Date.parse(stamp('02')));
+  await reconcileBankFeedHealth(f.env,stamp('02'));
+  assert.equal((await source()).state,'indexing');
+  f.raw("UPDATE sync_runs SET finished_at=? WHERE run_id='active'",Date.parse(stamp('02')));
+  await reconcileBankFeedHealth(f.env,stamp('02'));
+  assert.equal((await source()).state,'ok');
+  assert.equal(await bankBalanceCheckReason(f.env),'tie_out_gap');
+  f.raw("UPDATE bank_feed_health SET last_error_code='BANK_SYNC_PARTIAL'");
+  await reconcileBankFeedHealth(f.env,stamp('02'));
+  assert.equal((await source()).state,'broken');
+});
 
 test('matching posted change uses the fixed opening and never certifies gross history', async t => {
   const s = await setup(t);
@@ -196,6 +221,10 @@ test('health and private help expose only the closed gap code', async t => {
     {headers:{'X-Admin-Key':s.f.env.ADMIN_KEY}}),s.f.env,{});
   assert.equal(helpResponse.status,200);
   assert.equal((await helpResponse.json()).help_diagnostics.bank_tie_out_reason,'tie_out_gap');
+  const sealed = await s.f.worker.fetch(new Request('https://brain.invalid/api/admin/brain/freshness?sealed_help=1',
+    {headers:{'X-Admin-Key':s.f.env.ADMIN_KEY}}),s.f.env,{});
+  assert.equal(sealed.status,200);
+  assert.equal(Object.hasOwn(await sealed.json(),'bank_balance_check_lines'),false);
 });
 
 test('ambiguous ledger identities never get a match', async t => {
@@ -304,7 +333,7 @@ test('owner checkup prints the exact private balance gap with its opening date a
   });
   assert.ok(requests.includes('/api/admin/brain/freshness'), 'the real private checkup read was reached');
   assert.ok(s.f.seen.sql.some(sql => /ledger_fingerprint.*unresolved_gap/s.test(sql)), 'the saved comparison was read');
-  const expected = 'Bank balance and transactions differ by $10.00 since 2026-12-01; the next daily run re-checks it.';
+  const expected = 'Account ending 1234. On 2026-12-02 the bank reported $90.00, $10.00 less than the expected balance of $100.00. Compare the opening balance and posted entries since 2026-12-01 with your statement.';
   assert.deepEqual(evidence.bankBalanceLines, [expected]);
   // A stale second connection must be visible independently of the balance gap.
   evidence.diagnostics.bank = [{state:'connected'}, {state:'attention'}];
@@ -343,12 +372,13 @@ for (const [currency, position, amount] of [['USD',9999,'$0.01'], ['USD',10001,'
     await capture('01',10000); await capture('02',position);
     const result = await s.read();
     assert.equal(result.checks[0].state, 'gap', 'the real saved comparison reached its gap decision');
-    assert.deepEqual(result.checkup_lines, [`Bank balance and transactions differ by ${amount} since 2026-12-01; the next daily run re-checks it.`]);
+    assert.ok(result.checkup_lines[0].includes(amount + (position<10000 ? ' less' : ' more')));
+    assert.match(result.checkup_lines[0],/1234.*2026-12-02.*posted entries since 2026-12-01/);
     assert.match((await s.read('04')).checkup_lines[0], /last checked 2026-12-02/);
     s.row('changed-ledger',100);
     const changed = await s.read();
     assert.equal(changed.checks[0].state,'ledger_unverified');
-    assert.deepEqual(changed.checkup_lines, ['Bank balance and transactions differed on the last check; the current difference is unknown; the next daily run re-checks it.']);
+    assert.match(changed.checkup_lines[0],/1234.*current difference is unknown.*2026-12-02.*posted entries since 2026-12-01/);
   });
 }
 

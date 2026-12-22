@@ -738,6 +738,21 @@ export function retrievalCandidateProjection(bounded, documentFields = false, ex
   });
 }
 
+// Gmail saves outgoing copies with internalDate too. Check stored system
+// labels before LIMIT and again on the authorized read (labels can change
+// without changing the body hash). An inbox copy can also carry SENT.
+// Keep legacy bodies with no labels, but disclose their uncertain direction.
+export function gmailReceiptBodySql(question) {
+  const inbox = /\binbox\b/i.test(question);
+  const delivered = "EXISTS (SELECT 1 FROM json_each(d.meta,'$.labels') WHERE value='INBOX')";
+  const received = "NOT EXISTS (SELECT 1 FROM json_each(d.meta,'$.labels') WHERE value='SENT')";
+  return `d.content_hash NOT LIKE 'pending:%' AND CASE WHEN json_valid(d.meta)
+    THEN json_extract(d.meta,'$.extracted_as')='gmail' AND (
+      json_type(d.meta,'$.labels') IS NULL OR
+      (json_type(d.meta,'$.labels')='array' AND (${inbox ? delivered : received+' OR '+delivered}))
+    ) END`;
+}
+
 // Drive both mailbox comparisons from registered sources. A chunks-first
 // plan visits unrelated sources before checking the first chunk of a message.
 // Rank narrow identities before projecting text. A split envelope has several
@@ -746,7 +761,7 @@ export function retrievalCandidateProjection(bounded, documentFields = false, ex
 // Twelve rereads fit the shared 2 MB text and 24 MB screening budgets even
 // if every candidate consumes its full 160 KB and 1 MB respectively.
 const NEWEST_GMAIL_WINDOW = 12;
-async function newestStoredGmail(env, { filters, access, scope }) {
+async function newestStoredGmail(env, { query, filters, access, scope }) {
   const f = narrowingFilterSql(filters, 'c', 1);
   const s = scopeSql(scope, 'd', f.nextParam);
   const a = documentAccessSql(access, 'c', 'd', s.nextParam);
@@ -762,8 +777,7 @@ async function newestStoredGmail(env, { filters, access, scope }) {
           THEN d.document_date END AS receipt
       FROM sources src CROSS JOIN documents d ON d.source=src.name AND src.kind='gmail'
       CROSS JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
-      WHERE d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%'
-        AND CASE WHEN json_valid(d.meta) THEN json_extract(d.meta,'$.extracted_as') END='gmail'
+      WHERE d.deleted_at IS NULL AND ${gmailReceiptBodySql(query)}
         ${activeChunkSql('c','d')}${f.clause}${s.clause}${a.clause}${currentMemorySql('d')}${customApiVisibilitySql('d',pointer)}
     ), parts AS (
       SELECT doc_uid, receipt, row_number() OVER (
@@ -775,12 +789,13 @@ async function newestStoredGmail(env, { filters, access, scope }) {
     )
     SELECT ${retrievalCandidateProjection(true, true, {uri:'d.uri'})},
       json_extract(d.meta,'$.gmail_attachment_body_pending')=1 AS body_pending,
+      json_type(d.meta,'$.labels') IS NULL AS missing_labels,
       newest.receipt, EXISTS (SELECT 1 FROM bodies WHERE receipt IS NULL) AS missing_date
     FROM newest JOIN documents d ON d.doc_uid=newest.doc_uid
     JOIN sources src ON src.name=d.source JOIN chunks c ON c.doc_uid=d.doc_uid AND c.chunk_ix=0
     ORDER BY newest.receipt DESC, d.doc_uid ASC`)
     .bind(...f.params, ...s.params, ...a.params).all());
-  const rows = page.results.map(({receipt, missing_date: _missingDate, body_pending, ...row}) => assessStoredProvenance({
+  const rows = page.results.map(({receipt, missing_date: _missingDate, missing_labels: _missingLabels, body_pending, ...row}) => assessStoredProvenance({
     ...row, document_date:receipt, date_reliable:receipt !== null,
     // A placeholder can have a valid receipt and a readable status line.
     // Keep its place in the comparison without admitting it as mail.
@@ -791,6 +806,7 @@ async function newestStoredGmail(env, { filters, access, scope }) {
   return {
     rows,
     status: { dated:receipt !== null, missingDate:Boolean(page.results[0]?.missing_date), tied,
+      missingLabels:page.results.some(row => row.missing_labels),
       moreTies:tied && receipt === page.results[2]?.receipt },
   };
 }
@@ -1197,13 +1213,15 @@ export async function search(env, {
     try {
       compareGmail ||= !(await otherStoredMail(env, { filters, access, scope }));
       if (compareGmail) {
-        latest = await newestStoredGmail(env, { filters, access, scope });
+        latest = await newestStoredGmail(env, { query, filters, access, scope });
       }
     } catch (error) {
       if (memorySupersessionIntegrityFailure(error)) throw error;
       if (compareGmail) newestGmail = { failed:true };
     }
-    if (latest && (namedGmail || latest.rows.length)) {
+    // An empty comparison is conclusive about eligible stored rows. Ranking
+    // again could fill the answer with a sent copy or a file about email.
+    if (latest) {
       const scoped = access?.kind === "grant" || !scopeIsUnrestricted(scope);
       const projection = scoped ? null : await (projectionReadiness ??
         measureQueryStage(timing, "projection_readiness", () => searchProjectionReadiness(env, now))
@@ -1211,7 +1229,8 @@ export async function search(env, {
       const pending = projection && projection.ready !== true &&
         (projection.query_ready !== true || projectionQueryCatchupEligible(projection, { now }));
       const rows = await attachGoogleContentDebt(env, latest.rows);
-      return projectSearchPage(env, rows, { query, filters, limit, now, projection, newestGmail:latest.status,
+      return projectSearchPage(env, rows, { query, filters, limit, now, projection,
+        newestGmail:namedGmail || rows.length ? latest.status : undefined,
         finishAuthority:startQueryStage(timing, "authority_lineage"),
         degraded:scoped ? "scoped-vector" : pending ? "vector" : null,
         degradedReason:scoped ? (access?.kind === "grant" ? "document-scope-keyword-only" : "zone-scope-keyword-only")
@@ -3027,6 +3046,9 @@ async function drainOutboxBatch(env, {
   // First finish the second phase of accepted asynchronous mutations. A newer
   // enqueue clears its submitted receipt through the generation trigger, so a
   // stale confirmation can never acknowledge the newer operation.
+  // Check the receipt index in the same snapshot. With no accepted rows,
+  // LIMIT 0 avoids walking every pending row in queued_at order. Otherwise
+  // preserve the original confirmation order and batch bound.
   const { results: submittedRows } = await env.DB.prepare(
     `SELECT o.chunk_uid, COALESCE(o.vector_id, c.vector_id, o.chunk_uid) AS vector_id,
             o.op, o.queued_at, o.generation, o.submitted_mutation_id, o.submitted_at,
@@ -3036,7 +3058,10 @@ async function drainOutboxBatch(env, {
          ON s.chunk_uid=o.chunk_uid AND s.generation=o.generation
       WHERE o.submitted_mutation_id IS NOT NULL
         AND o.queued_at >= -9223372036854775808
-      ORDER BY o.queued_at LIMIT ?1`
+      ORDER BY o.queued_at
+      LIMIT CASE WHEN EXISTS (
+        SELECT 1 FROM vector_outbox WHERE submitted_mutation_id IS NOT NULL
+      ) THEN ?1 ELSE 0 END`
   ).bind(batchSize).all();
   const submittedByThisInvocation = submittedRows?.length && submittedRows.every((row) =>
     inFlightMutationIds.has(row.submitted_mutation_id));
@@ -4904,7 +4929,7 @@ export async function coverageGapReport(env, options = {}) {
 }
 
 /** Aggregate-only freshness for the public health receipt. */
-export async function sourceFreshnessCounts(env, { now = Date.now(), includeCauses = false, externalSources = {} } = {}) {
+export async function sourceFreshnessCounts(env, { now = Date.now(), includeCauses = false, externalSources = {}, onError } = {}) {
   try {
     let result;
     try {
@@ -4913,7 +4938,7 @@ export async function sourceFreshnessCounts(env, { now = Date.now(), includeCaus
       // public health at one D1 statement even on custom API decision arms.
       result = await env.DB.prepare(sourceFreshnessSql({ includeCustomApiJobs: true })).all();
     } catch (error) {
-      if (!missingCustomApiJobsTable(error)) return { unavailable: true };
+      if (!missingCustomApiJobsTable(error)) { onError?.(error); return { unavailable: true }; }
       // A partially migrated install has no custom API jobs to preserve. Its
       // bounded compatibility retry keeps every older source classification.
       result = await env.DB.prepare(sourceFreshnessSql()).all();
@@ -4929,7 +4954,8 @@ export async function sourceFreshnessCounts(env, { now = Date.now(), includeCaus
       return { unavailable: true };
     }
     return { total, stale, unscheduled };
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return { unavailable: true };
   }
 }
@@ -7626,12 +7652,13 @@ async function confirmAcceleratedBootstrapBatch(env, batch, now) {
  * Fail-soft: any error returns null, because /health must answer even when D1
  * cannot.
  */
-export async function installedSchemaVersion(env) {
+export async function installedSchemaVersion(env, { onError } = {}) {
   try {
     const row = await env.DB.prepare("SELECT schema_version FROM install_state WHERE id = 1").first();
     const version = Number(row?.schema_version);
     return Number.isSafeInteger(version) && version > 0 ? version : null;
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return null;
   }
 }

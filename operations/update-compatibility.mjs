@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
@@ -153,15 +154,15 @@ function dailyNames(options) {
   if (platform === "win32") {
     const system = environment.SystemRoot || environment.WINDIR;
     if (!win32.isAbsolute(system || "")) throw new Error("scheduler unavailable");
-    return readWindowsTaskInventory(spawn(win32.join(system, "System32", "schtasks.exe"), ["/Query", "/FO", "CSV", "/NH"],
-      { env: { SystemRoot: system }, windowsHide: true, encoding: "utf8", timeout: 15000, maxBuffer: 4 * 1024 * 1024 }))
+    return readWindowsTaskInventory(runLocalCheck(spawn, win32.join(system, "System32", "schtasks.exe"), ["/Query", "/FO", "CSV", "/NH"],
+      { env: { SystemRoot: system }, windowsHide: true, encoding: "utf8", timeout: LOCAL_CHECK_MS, maxBuffer: 4 * 1024 * 1024 }))
       .filter(name => /^\\Financial Brain\\daily/iu.test(name));
   }
   if (platform !== "darwin") throw new Error("unsupported scheduler");
   const dir = join(home, "Library", "LaunchAgents");
   const names = new Set((stat(dir) ? readdirSync(dir) : [])
     .filter(name => /^com\.financialbrain\.daily.*\.plist$/iu.test(name)).map(name => name.slice(0, -6)));
-  const live = spawn("/bin/launchctl", ["list"], { env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8", timeout: 15000 });
+  const live = runLocalCheck(spawn, "/bin/launchctl", ["list"], { env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8", timeout: LOCAL_CHECK_MS });
   if (live.status !== 0 || !/^PID\s+Status\s+Label\s*$/mu.test(live.stdout)) throw new Error("scheduler unavailable");
   for (const line of live.stdout.trim().split(/\r?\n/u).slice(1)) {
     const row = /^(?:-|\d+)\s+-?\d+\s+(\S+)$/u.exec(line.trim());

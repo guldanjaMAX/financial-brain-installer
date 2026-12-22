@@ -328,7 +328,10 @@ function accountLabel(row) {
   return `${row.label || row.provider_label || 'Bank account'} (${row.institution || row.bank_label || 'bank not recorded'}; last four not recorded)`;
 }
 function balanceDifference(row, state) {
-  if (!gapState(state) || !/^[A-Z]{3}$/.test(row.currency) || !instant(row.as_of) || !row.gap_minor ||
+  return gapState(state) ? datedDifference(row) : null;
+}
+function datedDifference(row) {
+  if (!/^[A-Z]{3}$/.test(row.currency) || !instant(row.as_of) || !row.gap_minor ||
       ![row.bank_position_minor, row.computed_position_minor, row.gap_minor].every(exact) ||
       row.bank_position_minor - row.computed_position_minor !== row.gap_minor) return null;
   const amount = n => (row.currency === 'USD' ? '$' : row.currency + ' ') + moneyMinorText(n, row.currency);
@@ -402,16 +405,22 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
         else if (['match','opening_required'].includes(state) && (!instant(a.checked_at) || Date.parse(a.checked_at)>now || now-Date.parse(a.checked_at)>86400000 ||
           !instant(a.as_of) || now-Date.parse(a.as_of)>86400000)) state = gapState(a.state) ? a.state : 'stale';
       }
-      if (gapState(state) || a.unresolved_gap) {
-        const since = a.anchor_json ? JSON.parse(a.anchor_json).asOf : null;
-        const datedGap = gapState(state) && exact(a.gap_minor) && instant(since) && /^[A-Z]{3}$/.test(a.currency || '');
-        const amount = datedGap ? (a.currency === 'USD' ? '$' : a.currency + ' ') + moneyMinorText(Math.abs(a.gap_minor),a.currency) : null;
-        const oldCheck = !instant(a.checked_at) || now-Date.parse(a.checked_at)>86400000;
-        checkupLines.push(datedGap
-          ? `Bank balance and transactions differ by ${amount} since ${since.slice(0,10)}${oldCheck ? ` (last checked ${a.checked_at?.slice(0,10) || 'date unknown'})` : ''}; the next daily run re-checks it.`
-          : 'Bank balance and transactions differed on the last check; the current difference is unknown; the next daily run re-checks it.');
-      }
       a.shared_mask = (masks.get(a.mask)?.size || 0)>1;
+      if (gapState(state) || a.unresolved_gap) {
+        // An incomplete pull retains the last comparable pair. It is historical
+        // evidence only, and must never follow a reassigned account.
+        const anchor = a.anchor_json && JSON.parse(a.anchor_json);
+        const same = a.id && counts.get(a.account_ref) === 1 && a.identity_json === identity(a) && anchor?.identity === a.identity_json;
+        const difference = same && datedDifference(a);
+        const oldCheck = !instant(a.checked_at) || now-Date.parse(a.checked_at)>86400000;
+        const label = /^\d{4}$/.test(a.mask || '') && !a.shared_mask ? accountLabel(a)
+          : 'Account #' + a.id + ' ' + String(a.label || a.provider_label || '').replace(/[^\p{L} .-]/gu,' ').trim().slice(0,48);
+        checkupLines.push(difference && instant(anchor.asOf)
+          ? `${label.trim()}. ${gapState(state) ? '' : 'The current difference is unknown. Last comparison only. '}${difference} ` +
+            `Compare the opening balance and posted entries since ${anchor.asOf.slice(0,10)} with your statement` +
+            (oldCheck ? ` (last checked ${a.checked_at?.slice(0,10) || 'date unknown'})` : '') + '.'
+          : 'A bank difference remains open. Check the account and its dated balances before comparing posted entries.');
+      }
       checks.push({ label:accountLabel(a),tenant_id:a.tenant_id,...(includeConnectionRefs ? {item_ref:a.item_ref} : {}),account_slug:a.account_slug || null,state,
         ...(!owner && a.unresolved_gap ? {owner_text:describe({...a,state},true)} : {}),
         ...(owner ? { difference:balanceDifference(a, state) } : {}),

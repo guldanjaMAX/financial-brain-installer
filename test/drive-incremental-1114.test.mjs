@@ -727,11 +727,46 @@ test("the real Drive receipt lets daily verify a quiet feed without certifying h
     assert.equal(h.calls.filter(c => c.id === "changes").length, 1);
     assert.equal(h.saves.at(-1).sync_token, "done-page");
     assert.equal(h.receipts.at(-1).complete_sweep, false);
-    assert.equal(daily.sources[0].freshness_advanced, false);
+    assert.equal(daily.sources[0].freshness_advanced, fault === "download_limit");
     assert.equal(daily.sources[0].last_successful_run_at_after, prior);
     outcomes.push([daily.status, daily.sources[0].check_verified, daily.sources[0].no_change]);
   }
   assert.deepEqual(outcomes, [["complete", true, true], ["complete", true, false], ["failed", false, false]], "held file failures remain a red control");
+});
+
+test("22 named Drive holds move check freshness without claiming a single accepted file", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(stamp) });
+  const fixture = await createProductFixture();
+  t.after(() => fixture.close());
+  const post = async (path, body) => {
+    const response = await fixture.post("/api/admin/brain/" + path, body, { "X-Admin-Key": fixture.env.ADMIN_KEY });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const holds = Array.from({length:22}, (_, i) => ({id:"held-" + i, name:"private-" + i + ".txt",
+    code:"credential_refused", reason:"scanner hold", version:"v1", retryable:false}));
+  const h = harness({ state:{sync_token:"start",drive_failures:Object.fromEntries(holds.map(f=>["drive:"+f.id,f]))},
+    pages:{start:{changes:[],newStartPageToken:"end"}} });
+  h.options.postSourceReceipt = (_base,_key,receipt) => post("source-receipt",receipt);
+  h.readFreshness = async () => {
+    const row = (await post("sources",{mode:"freshness"})).sources.find(row=>row.name==="drive");
+    return row ? {drive:{...row.receipt,kind:row.kind,state:row.freshness.state}} : {};
+  };
+  const result = await dailyDrive(h,Date.now);
+  const saved = (await h.readFreshness()).drive;
+  assert.equal(result.status,"complete",result.sources[0].detail);
+  assert.equal(result.sources[0].check_verified,true);
+  assert.equal(result.sources[0].freshness_advanced,true);
+  assert.deepEqual(result.sources[0].withheld_reasons,{drive_file_credential_hold:22});
+  assert.equal(saved.last_check_at,stamp);
+  assert.equal(saved.last_successful_run_at,null);
+  const {freshnessReport} = await import("../worker/src/lib/store-d1.js");
+  const [health] = (await freshnessReport(fixture.env,{now:Date.now()})).sources;
+  assert.equal(health.last_good_run_at,stamp);
+  assert.equal(health.last_complete_sweep_at,null);
+  assert.doesNotMatch(JSON.stringify([result,saved,health]), /private-\d+\.txt/);
+  const local = renderDriveIncrementalStatus(h.state);
+  for (const hold of holds) assert.ok(local.includes(hold.name));
 });
 
 test("a stale saved token and changed policy still use scoped changes and stable document identity", async () => {

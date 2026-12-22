@@ -1,6 +1,7 @@
 /** Shared Windows lock folders can belong to another local account. A private
  * lease cannot exclude an older CLI that still uses an inaccessible or unsafe
  * shared boundary; acquisition must announce that compatibility limit. */
+import { LocalCheckTimeout } from "./local-check.mjs";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -114,7 +115,8 @@ export function resolveBrainAccountLockRoot({ platform = process.platform, envir
     const root = prepareRoot({ path: join(profile, "AppData", "Local", "FinancialBrain", "account-locks"), kind: "per-user" },
       { platform, fileSystem, restrictWindowsDirectory });
     return Object.freeze({ root, rootKind: "account" });
-  } catch {
+  } catch (error) {
+    if (error instanceof LocalCheckTimeout) throw error;
     throw new BrainLifecycleLockError(UNUSABLE, `${UNUSABLE}: Windows cannot safely use ${accountLabel}. ` +
       `Keep existing locks and recovery records. Ask the installer to inspect this account's folder access and links. ${help(UNUSABLE)}`);
   }
@@ -131,7 +133,7 @@ export function resolveBrainLockRoot({ platform = process.platform, machineLockR
     let root;
     try { root = prepareRoot(candidate, { platform, fileSystem, restrictWindowsDirectory }); }
     catch (error) {
-      if (platform !== "win32") throw error;
+      if (platform !== "win32" || error instanceof LocalCheckTimeout) throw error;
       if (candidate.kind === "shared" && legacyBrainLockUnavailable(error)) continue;
       if (error?.code === "brain_lifecycle_unsafe" && candidate.kind !== "per-user") {
         throw Object.assign(new BrainLifecycleLockError("brain_lifecycle_unsafe",

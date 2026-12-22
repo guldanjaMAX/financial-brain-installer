@@ -241,3 +241,41 @@ test('a page of unverifiable hashes cannot starve later exact copies',async t=>{
   assert.equal(alias(f,'drive:b'),'drive:a');
   counter(f,646,650);
 });
+
+test('batch preflight finds copies by live hash even in an unassigned zone',async t=>{
+  const f=await createProductFixture();t.after(()=>f.close());
+  const store=storeFor(f.env);
+  f.sequence=0;
+  await seed(f,'drive','head','same');
+  await seed(f,'drive','copy','same',2,'private');
+  await seed(f,'other','copy','same');
+  f.raw("UPDATE documents SET meta=json_object('duplicate_of','drive:head') WHERE source_id='copy'");
+  const read=()=>store.preflightIngestBatch(f.env,[doc('new'),doc('head')]);
+  const [fresh,head]=await read();
+  assert.equal(fresh.prepared.prior,null);
+  assert.equal(head.prepared.prior.has_copies,0);
+  f.raw("UPDATE documents SET zone=NULL WHERE doc_uid='drive:copy'");
+  assert.equal((await read())[1].prepared.prior.has_copies,1);
+  f.raw("UPDATE documents SET deleted_at=1 WHERE doc_uid='drive:copy'");
+  assert.equal((await read())[1].prepared.prior.has_copies,0);
+  const i=f.seen.sql.findIndex(sql=>sql.includes('AS has_copies'));
+  assert.ok(i>=0);
+  const plan=f.rows('EXPLAIN QUERY PLAN '+f.seen.sql[i],...f.seen.binds[i]).map(r=>r.detail);
+  assert.ok(plan.some(step=>/SEARCH a USING INDEX idx_documents_live_content_hash/.test(step)),plan.join('\n'));
+});
+
+test('daily cleanup seeks by hash for undated, unzoned documents',async t=>{
+  const f=await createProductFixture();t.after(()=>f.close());
+  f.sequence=0;
+  for(const id of ['a','b','c','d','e','f']) await seed(f,'drive',id,'shared');
+  const preview=await cleanupDuplicates(f.env);
+  assert.equal(preview.verified,10);
+  assert.equal(preview.copies,1);
+  const i=f.seen.sql.findIndex(sql=>sql.includes('candidates AS MATERIALIZED'));
+  assert.ok(i>=0);
+  const plan=f.rows('EXPLAIN QUERY PLAN '+f.seen.sql[i],...f.seen.binds[i]).map(r=>r.detail);
+  for(const table of ['peer','h']) {
+    assert.ok(plan.some(step=>step.startsWith('SEARCH '+table+' ') &&
+      step.includes('idx_documents_live_content_hash')),plan.join('\n'));
+  }
+});

@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
@@ -43,9 +44,9 @@ function snapshots(paths, settings) {
     "foreach ($path in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) { " +
     "[Console]::WriteLine([IO.File]::GetAccessControl($path).GetSecurityDescriptorSddlForm('Owner,Group,Access')) }";
   const { SystemRoot } = settings.environment;
-  const result = spawnSync(join(SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+  const result = runLocalCheck(spawnSync, join(SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
-      input: JSON.stringify(present), env: { SystemRoot }, timeout: 30000, windowsHide: true });
+      input: JSON.stringify(present), env: { SystemRoot }, timeout: LOCAL_CHECK_MS, windowsHide: true });
   requireProof(result.status === 0 && result.stdout.toString().trim().split(/\r?\n/u).length === present.length, "snapshot_acl");
   images.push(result.stdout);
   return images;

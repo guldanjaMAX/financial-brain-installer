@@ -8,6 +8,7 @@
  * An ACL or DPAPI failure therefore leaves any prior working key untouched.
  */
 
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout, guardLocalRetry } from "./local-check.mjs";
 import {
   chmodSync,
   closeSync,
@@ -35,6 +36,7 @@ import {
   readWindowsDpapiSessionMetrics,
   recordWindowsDpapiHelperInvocation,
   resetWindowsDpapiSessionMetrics,
+  runDpapiBridgeCheck,
   runWithWindowsDpapiHelper,
 } from "./windows-dpapi-session.mjs";
 
@@ -156,13 +158,13 @@ function defaultAcl(args) {
   const command = env.SystemRoot
     ? win32Path.join(env.SystemRoot, "System32", "icacls.exe")
     : "windows-icacls-unavailable-off-windows";
-  return spawnSync(command, args, {
+  return runLocalCheck(spawnSync, command, args, {
     encoding: "utf-8",
     env,
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 15_000,
+    timeout: LOCAL_CHECK_MS,
     windowsHide: true,
-  });
+  }, { beforeRetry: guardLocalRetry(args[0]) });
 }
 
 function assertAdminKeyPath(destination) {
@@ -276,14 +278,13 @@ function runWindowsDpapi(input, options, operation, secretForMetadataCheck = nul
         throw new Error("Windows refused to expose the admin key in DPAPI process metadata");
       }
     }
-    return runner(runnerCommand, runnerArgs, {
+    return runDpapiBridgeCheck(runner, runnerCommand, runnerArgs, {
       encoding: null,
       env,
       input,
       maxBuffer: 64 * 1024,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
-      timeout: 30_000,
       windowsHide: true,
     });
   };
@@ -323,6 +324,7 @@ function runWindowsDpapi(input, options, operation, secretForMetadataCheck = nul
       throw error;
     }
   }
+  if (result?.error instanceof LocalCheckTimeout) throw stagedFailure(result.error, "timeout");
   if (result?.error || result?.status !== 0) {
     const stderr = Buffer.isBuffer(result?.stderr)
       ? result.stderr.toString("ascii")
@@ -669,7 +671,8 @@ function createPrivatePayloadFile(path, bytes, expectedUid, platform, username, 
       } catch {
         throw new Error(`Windows could not restrict the admin key ${label} to the current user`);
       }
-      if (result?.status !== 0) {
+      if (result?.error instanceof LocalCheckTimeout) throw result.error;
+      if (result?.status !== 0 || result.error || result.signal) {
         throw new Error(`Windows could not restrict the admin key ${label} to the current user`);
       }
     }

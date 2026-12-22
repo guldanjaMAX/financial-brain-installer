@@ -436,6 +436,7 @@ async function readJsonWithToken({
   mutation,
   allowResultInfo = false,
   allowAbsent404 = false,
+  allowMetadataDuplicate = false,
 }) {
   let authorization = cleanToken(token);
   if (url.href.includes(authorization) || bodyContainsToken(body, authorization)) {
@@ -501,6 +502,11 @@ async function readJsonWithToken({
           result: null,
           evidence: responseEvidence(response, parsed.rawSha256, parsed.contentType),
         };
+      }
+      if (allowMetadataDuplicate && [400, 409].includes(response.status) &&
+          parsed.value?.success === false && Array.isArray(parsed.value.errors) &&
+          parsed.value.errors.length === 1 && /\balready exists\b/i.test(parsed.value.errors[0]?.message)) {
+        return { duplicate: true };
       }
       if (response.status !== 200) refuse("CF_DISPOSABLE_TRANSPORT_API_REFUSED");
       const result = assertEnvelope(parsed.value, { allowResultInfo });
@@ -2163,7 +2169,18 @@ export function createCloudflareDisposableDeploymentTransport({
         body,
         contentType: "application/json",
         mutation: true,
+        allowMetadataDuplicate: true,
       }));
+      if (response.duplicate) {
+        // A conflict by itself cannot supply the journal's required 200 proof.
+        // Reconcile the race once, without retrying a mutation or polling here.
+        const read = await readVectorizeMetadataIndexes({ account_id: accountId, index_name: indexName });
+        if (!read.indexes.some(row => row.property_name === propertyName && row.index_type === input.index_type)) {
+          refuse("CF_DISPOSABLE_TRANSPORT_MUTATION_AMBIGUOUS");
+        }
+        response.evidence = read.response;
+        response.result = {};
+      }
       validateMutationResult(() => {
         if (!onlyKeys(response.result, ["mutationId"], []) ||
             response.result.mutationId !== undefined &&

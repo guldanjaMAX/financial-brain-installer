@@ -13,6 +13,7 @@
  * and concurrently written files are left alone.
  */
 
+import { LocalCheckTimeout } from "./operations/local-check.mjs";
 import {
   chmodSync,
   closeSync,
@@ -130,7 +131,8 @@ function restrictWindowsSupportPath(path, label, before) {
   if (process.platform !== "win32") return before;
   try {
     (before.isDirectory() ? restrictWindowsDirectoryToCurrentUser : restrictWindowsFileToCurrentUser)(path, { label });
-  } catch {
+  } catch (error) {
+    if (error instanceof LocalCheckTimeout) throw error;
     throw supportError(`${label} could not be restricted to the current Windows user`);
   }
   const current = lstatIfPresent(path);

@@ -1,4 +1,5 @@
 /** Owned QuickBooks scheduling. All native and ingest boundaries are injectable. */
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { createHash } from 'node:crypto';
 import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import { win32, resolve } from 'node:path';
@@ -192,8 +193,8 @@ export function removeQuickBooksSchedule(plan, options = {}) {
 export function listQuickBooksProcesses({ spawn = spawnSync, environment = process.env } = {}) {
   const root = environment.SystemRoot || environment.SYSTEMROOT || environment.WINDIR;
   if (!win32.isAbsolute(root || '')) throw failure('SCHEDULE_RUN_FAILED', 'Windows process inspection is unavailable.');
-  const result = spawn(win32.join(root, 'System32', 'tasklist.exe'), ['/FO', 'CSV', '/NH'], {
-    encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 2 * 1024 * 1024, env: { SystemRoot: root, ...(environment.WINDIR ? { WINDIR: environment.WINDIR } : {}) },
+  const result = runLocalCheck(spawn, win32.join(root, 'System32', 'tasklist.exe'), ['/FO', 'CSV', '/NH'], {
+    encoding: 'utf8', windowsHide: true, timeout: LOCAL_CHECK_MS, maxBuffer: 2 * 1024 * 1024, env: { SystemRoot: root, ...(environment.WINDIR ? { WINDIR: environment.WINDIR } : {}) },
   });
   if (result?.status !== 0) throw failure('SCHEDULE_RUN_FAILED', 'Windows process inspection failed.');
   return String(result.stdout || '').split(/\r?\n/u).filter(Boolean).map(line => {

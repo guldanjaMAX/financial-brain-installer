@@ -1,4 +1,5 @@
 /** Local update inventory. File locators are private recovery material, never telemetry. */
+import { LOCAL_CHECK_MS, runLocalCheck, launchctlRead } from "./local-check.mjs";
 import { spawnSync } from "node:child_process";
 import { constants, existsSync, fstatSync, lstatSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
@@ -25,9 +26,9 @@ import { withManifestSettingsLock } from "./manifest-settings-lock.mjs";
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const nativeOptions = options => ({ platform: options.platform ?? process.platform,
   home: options.schedulerOptions?.home ?? homedir(), ...(options.legacySchedulerOptions || {}) });
-const launch = options => options.launchctl ?? (args => spawnSync("/bin/launchctl", args, {
-  encoding: "utf8", env: core.launchctlChildEnvironment(), timeout: 15_000, maxBuffer: 1024 * 1024,
-}));
+const launch = options => options.launchctl ?? (args => runLocalCheck(spawnSync, "/bin/launchctl", args, {
+  encoding: "utf8", env: core.launchctlChildEnvironment(), timeout: LOCAL_CHECK_MS, maxBuffer: 1024 * 1024,
+}, { retry: launchctlRead(args) }));
 const desiredLoaded = snapshot => typeof snapshot.wasDisabled === "boolean" ? !snapshot.wasDisabled : snapshot.wasLoaded;
 // Handles stay outside the durable snapshots. A retry reacquires them before
 // mutation; a live update retains them until acceptance or recovery handoff.
@@ -166,8 +167,8 @@ function readPlist(path, options) {
     let plist;
     if (options.parseInstalledPlist) plist = options.parseInstalledPlist(bytes);
     else {
-      const parsed = spawnSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", "-"], {
-        input: bytes, encoding: "utf8", env: { LC_ALL: "C" }, timeout: 15_000, maxBuffer: 1024 * 1024,
+      const parsed = runLocalCheck(spawnSync, "/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", "-"], {
+        input: bytes, encoding: "utf8", env: { LC_ALL: "C" }, timeout: LOCAL_CHECK_MS, maxBuffer: 1024 * 1024,
       });
       if (parsed.error || parsed.status !== 0) throw new Error("unreadable scheduler definition");
       plist = JSON.parse(parsed.stdout);

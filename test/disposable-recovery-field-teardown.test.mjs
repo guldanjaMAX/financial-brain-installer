@@ -1890,6 +1890,7 @@ function genuineProvisionProvider(role) {
     ? "55555555-5555-4555-8555-555555555555"
     : "66666666-6666-4666-8666-666666666666";
   let d1Created = false;
+  const filters = [];
   let vectorCreated = false;
   let workerCreated = false;
   const providerMetadata = () => ({
@@ -1979,7 +1980,9 @@ function genuineProvisionProvider(role) {
           return providerResult({ accepted: true, created_on: VECTOR_CREATED_ON });
         },
         async reconcileVectorize() { return { outcome: "resume_safe" }; },
+        async listMetadataIndexes() { return filters; },
         async createMetadataIndex({ propertyName, indexType }) {
+          filters.push({ propertyName, indexType });
           return providerResult({ property_name: propertyName, index_type: indexType });
         },
         async reconcileMetadataIndex() { return { outcome: "resume_safe" }; },

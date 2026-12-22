@@ -1,13 +1,15 @@
 #!/usr/bin/env node
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/local-check.mjs";
 import { gmailAttachmentBudget, gmailAttachmentPrefix, recordGmailAttachments, gmailAttachmentSummary, runGmailAttachmentBackfill, settleGmailAttachments } from './operations/gmail-attachments.mjs';
 import { inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
+import { activateMetadataIndexes } from "./operations/vectorize-metadata.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
 import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
 import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
 export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
-import { openUpdateProgress } from "./operations/update-progress.mjs";
+import { openUpdateProgress, startFinalChecks } from "./operations/update-progress.mjs";
 import { OCR_SPEND_HOLD } from "./ingest/ocr-spend.mjs";
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputDecision, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
 import { unreadInputsOwnerCopy, unreadInputsRemedy, normalizeUnreadSummary } from "./worker/src/lib/unread-inputs.js";
@@ -96,7 +98,7 @@ import { PRIVATE_UPDATE_BINDING_ENV, PrivateOfferError,
   assertPrivateUpdateBinding, privateOfferTarget } from "./operations/private-update-offer.mjs";
 import { removalDigest, createIngestRemovalReview, applyApprovedProvenanceFamily } from "./operations/ingest-removal-plan.mjs";
 import { removalReviewFacts, removalOwnerSentence, runLoadRemovalLeg } from "./operations/load-removal-review.mjs";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { TextDecoder, isDeepStrictEqual } from "node:util";
 import { assertIngestionOutcome, ingestionOutcome } from "./ingest/outcome.mjs";
@@ -114,6 +116,7 @@ import { restampFirstPartySourceProvenance, TEXT_RELIABILITY_DOWNGRADE } from ".
 import {
   canonicalGoogleProviderReason,
   GMAIL_FAILURE_OPERATION_CLASSES,
+  LOCAL_OMISSION_LIMIT,
   normalizeSourceFailureEvidence,
   mergeProviderWithheldReasons,
   providerWithheldReason,
@@ -359,6 +362,7 @@ import {
   localToolEnvironment,
   persistWindowsClaudePath,
   run,
+  platformCommandInvocation,
   windowsClaudePathState,
   wranglerProfileArgs,
   WRANGLER_PACKAGE,
@@ -2354,6 +2358,7 @@ export function runCloudflareWranglerCommand(args, {
   renewSessionToken = renewWranglerSessionToken,
   environment = process.env,
   input,
+  signal,
 } = {}) {
   // Through doctor's runner, which knows that npm CLIs are .cmd shims on
   // Windows and that Node refuses to spawn those without a shell since
@@ -2377,50 +2382,59 @@ export function runCloudflareWranglerCommand(args, {
       "BRAIN_TEST_CHAIN refused a real Wrangler command without an injected process runner",
     );
   }
-  const commandRunner = runCommand ?? run;
-  const invoke = () => commandRunner("npx", exactArgs, {
-    timeout: 180_000,
-    inheritEnv: false,
-    env,
-    ...(input === undefined ? {} : { input }),
-  });
+  // The metadata batch has a wall-clock deadline and a progress heartbeat.
+  // Leave the event loop free while npx runs, using the same vetted launcher
+  // and explicit environment as the synchronous command.
+  const invoke = () => {
+    if (signal && !runCommand) {
+      const { command, args } = platformCommandInvocation("npx", exactArgs, { platformName, environment: env });
+      return new Promise(resolve => {
+        const child = execFile(command, args, { env, signal, timeout: 180_000, windowsHide: true },
+          (error, stdout, stderr) => resolve({
+            ok: !error, stdout, stderr, out: stdout + stderr || error?.message || "",
+          }));
+        child.stdin.end(input);
+      });
+    }
+    return (runCommand ?? run)("npx", exactArgs, {
+      timeout: 180_000, inheritEnv: false, env,
+      ...(input === undefined ? {} : { input }),
+    });
+  };
   const normalizeResult = (value) => ({
     ok: value?.ok === true,
     out: String(value?.out || ""),
     stdout: String(value?.stdout ?? value?.out ?? ""),
     stderr: String(value?.stderr || ""),
   });
-  let result = normalizeResult(invoke());
   const authRejected = (value) => {
     const message = String(value?.out || "");
     return /invalid access token|authentication error/i.test(message) ||
       (/\b(9109|10000)\b/.test(message) && /auth|token/i.test(message));
   };
-  if (authProfile && !result.ok && authRejected(result)) {
-    const renewal = renewSessionToken();
-    // An unchanged token means nothing expired: keep the command's own refusal.
-    if (renewal === "unchanged") return { ...result, ok: false, status: 1 };
-    if (renewal === "changed") {
-      result = normalizeResult(invoke());
-      if (result.ok) return { ...result, status: 0 };
-      if (!authRejected(result)) return { ...result, ok: false, status: 1 };
-      return {
-        ok: false,
-        out: namedProfileReauthorizationFailure({ retried: true }).message,
-        stdout: "",
-        stderr: "",
-        status: 1,
-      };
+  function finish(value, retried = false) {
+    const result = normalizeResult(value);
+    if (!authProfile || result.ok || !authRejected(result)) {
+      return { ...result, status: result.ok ? 0 : 1 };
+    }
+    if (!retried && !signal?.aborted) {
+      const renewal = renewSessionToken();
+      if (renewal === "unchanged") return { ...result, status: 1 };
+      if (renewal === "changed") return execute(true);
     }
     return {
       ok: false,
-      out: namedProfileReauthorizationFailure().message,
+      out: namedProfileReauthorizationFailure({ retried }).message,
       stdout: "",
       stderr: "",
       status: 1,
     };
   }
-  return { ...result, status: result.ok ? 0 : 1 };
+  function execute(retried) {
+    const value = invoke();
+    return value?.then ? value.then(result => finish(result, retried)) : finish(value, retried);
+  }
+  return execute(false);
 }
 
 const wrangler = runCloudflareWranglerCommand;
@@ -2472,8 +2486,14 @@ export function recoverableVectorizeProvisionRefusal(error, accountId) {
   return refusal;
 }
 
+function wranglerMetadataError(message) {
+  const error = new Error(String(message));
+  error.permissionRefused = /\b(401|403|9109|10000)\b|permission (?:was )?(?:denied|refused)|authentication error|forbidden|both attempts were rejected|sign-in expired/i.test(error.message);
+  return error;
+}
+
 export function parseWranglerMetadataIndexList(result) {
-  if (!result?.ok) throw new Error(String(result?.out || "Wrangler metadata-index list failed"));
+  if (!result?.ok) throw wranglerMetadataError(result?.out || "Wrangler metadata-index list failed");
   let parsed;
   try {
     parsed = JSON.parse(String(result.stdout || ""));
@@ -2488,7 +2508,7 @@ export function parseWranglerMetadataIndexList(result) {
 }
 
 /**
- * Create one Vectorize metadata index and refuse to continue until it is active.
+ * Request every missing filter in order, then wait for the whole set.
  *
  * Fatal on purpose. Measured against Vectorize on 2026-08-18: a vector written
  * BEFORE the metadata index exists is not filterable afterwards, even though it
@@ -2498,108 +2518,78 @@ export function parseWranglerMetadataIndexList(result) {
  * everything, and a warning here buys a corpus that silently cannot be filtered.
  *
  * The create API returns an asynchronous mutation id, so a successful POST is
- * not proof that the index can filter yet. `exists` polls the list endpoint (or
- * Wrangler) and closes that race before an immediate first ingest.
+ * not proof that the index can filter yet. Polling the list endpoint (or
+ * Wrangler) closes that race before an immediate first ingest.
  *
  * Injectable so retries, activation polling and refusal are covered by a real
  * test.
  */
 export async function ensureMetadataIndex({
-  propertyName = "source",
-  indexType = "string",
-  create,
-  exists,
-  attempts = 3,
-  // How long Cloudflare takes to expose a new metadata index is not stable.
-  // 2026-08-23: just over 30 seconds, so ten polls at three seconds was one
-  // check short. 2026-09-02: two of three rehearsals blew through 90 seconds
-  // on different properties, which stopped a provision at step three of six on
-  // a brain that was otherwise fine.
-  //
-  // This is a WAIT, not a failure, so the patience is now five minutes. The
-  // fail-closed rule is unchanged and must stay: a metadata index applies only
-  // to vectors written after it exists, so continuing early would leave that
-  // filter permanently broken for everything ingested from then on.
-  verifyAttempts = 100,
-  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
-  log = ok,
-  warnLog = warn,
-  onFatal = die,
+  propertyName = "source", indexType = "string", indexes = [{ propertyName, indexType }],
+  create, exists, list, attempts = 3, verifyAttempts, onProgress,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  log = ok, warnLog = warn, onFatal = die,
 }) {
-  if (exists) {
+  const denied = error => error?.recoverySafeAfterProvisionRefusal === true || [401, 403].includes(error?.status);
+  const request = async ({ propertyName, indexType }, attempt, signal) => {
     try {
-      if (await exists()) {
-        log(`metadata index on "${propertyName}" already active`);
-        return true;
-      }
-    } catch (error) {
-      if (error?.recoverySafeAfterProvisionRefusal === true) throw error;
-      warnLog(
-        `could not check whether the search filter on "${propertyName}" already exists; ` +
-          "trying to create it safely"
-      );
-    }
-  }
-  let requested = false;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      await create();
-      requested = true;
-      break;
+      await create({ propertyName, indexType }, signal);
     } catch (e) {
       if (e?.recoverySafeAfterProvisionRefusal === true) throw e;
       const msg = e?.message || String(e);
-      if (/already|exists|conflict/i.test(msg)) {
-        requested = true;
-        break;
+      if (!denied(e) && !e?.permissionRefused) {
+        if (/already|exists|conflict/i.test(msg)) return;
+        if (attempt < attempts) return "retry";
       }
-      if (attempt === attempts) {
-        const finalLines = String(msg).trim().split(/\r?\n/).filter(Boolean).slice(-4).join("\n");
-        const ownerDetail = finalLines.length > 600 ? finalLines.slice(-600) : finalLines;
-        return onFatal(
-          `the ${indexType} metadata index on "${propertyName}" could not be created: ${ownerDetail}` + "\n" +
-            "  This CANNOT be added later. Vectorize applies a metadata index only to" + "\n" +
-            `  vectors written after it exists, so continuing would leave ${propertyName} filtering` + "\n" +
-            "  permanently broken for everything ingested from here on." + "\n" +
-            "  Nothing has been ingested yet, so re-running `brain provision` costs nothing."
-        );
-      }
+      const finalLines = String(msg).trim().split(/\r?\n/).filter(Boolean).slice(-4).join("\n");
+      const ownerDetail = finalLines.length > 600 ? finalLines.slice(-600) : finalLines;
+      onFatal(
+        `the ${indexType} metadata index on "${propertyName}" could not be created: ${ownerDetail}` + "\n" +
+          "  This CANNOT be added later. Vectorize applies a metadata index only to" + "\n" +
+          `  vectors written after it exists, so continuing would leave ${propertyName} filtering` + "\n" +
+          "  permanently broken for everything ingested from here on." + "\n" +
+          "  Nothing has been ingested yet, so re-running `brain provision` costs nothing."
+      );
+      return false;
+    }
+  };
+
+  // Retain the single-filter interface for callers supplying a boolean probe.
+  if (!list && !exists) {
+    for (let attempt = 1; ; attempt++) {
+      const result = await request(indexes[0], attempt);
+      if (result === false) return false;
+      if (result !== "retry") break;
       await sleep(3000);
     }
-  }
-
-  if (!requested) return false;
-  if (!exists) {
     log(`metadata index on "${propertyName}" requested`);
     return true;
   }
-
-  let lastError = null;
-  for (let attempt = 1; attempt <= verifyAttempts; attempt++) {
-    try {
-      if (await exists()) {
-        log(`metadata index on "${propertyName}" active`);
-        return true;
-      }
-      lastError = `not visible after ${attempt} check(s)`;
-    } catch (e) {
-      lastError = e?.message || String(e);
-    }
-    // A silent two-minute pause reads as a hang, and a hang on a screen share
-    // is when people start pressing things.
-    if (attempt % 10 === 0) {
-      log(`still waiting for the "${propertyName}" index to become active (${attempt * 3}s). This is normal.`);
-    }
-    if (attempt < verifyAttempts) await sleep(3000);
-  }
-
-  return onFatal(
-    `the metadata index on "${propertyName}" was requested but never became active: ${String(lastError || "unknown").slice(0, 120)}` + "\n" +
-      "  Provision will not ingest into an index whose filters are not ready, because" + "\n" +
-      "  Vectorize applies one only to vectors written after it exists." + "\n" +
-      "  Cloudflare is being slow rather than broken. Nothing has been written, so" + "\n" +
-      "  re-run `brain provision` and it will carry on from here."
-  );
+  let ready;
+  return setupTimingStep("vectorize-metadata", null, () => activateMetadataIndexes({
+    indexes, request, sleep, verifyAttempts,
+    list: list ?? (async () => await exists() ? indexes : []),
+    measure: action => setupTimingStep("vectorize-metadata", null, action, () => ready),
+    onListError(error, initial) {
+      if (denied(error) || error?.permissionRefused) throw error;
+      if (initial) warnLog("could not check whether the search filter set already exists; trying to create it safely");
+    },
+    onProgress(count) {
+      ready = count;
+      if (count !== undefined) log(`Setting up search: ${count} of ${indexes.length} ready`);
+      onProgress?.(count);
+    },
+    onTimeout({ propertyName }, error) {
+      const lastError = error ?? "not visible within the activation limit";
+      return onFatal(
+        `the metadata index on "${propertyName}" was requested but never became active: ${String(lastError || "unknown").slice(0, 120)}` + "\n" +
+          "  Provision will not ingest into an index whose filters are not ready, because" + "\n" +
+          "  Vectorize applies one only to vectors written after it exists." + "\n" +
+          "  Cloudflare is being slow rather than broken. Nothing has been written, so" + "\n" +
+          "  re-run `brain provision` and it will carry on from here."
+      );
+    },
+  }), () => ready);
 }
 
 export function chooseDbName(cfg, slug) {
@@ -2705,7 +2695,7 @@ export async function assertAdoptable(acctId, db, dbName, slug, query = d1Query,
   }
 }
 
-export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCommand = wrangler } = {}) {
+export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCommand = wrangler, onProvisionStep } = {}) {
   const { path, m } = loadManifest(manifestPath);
   const acct = await resolveAccount(m);
   info(`provisioning into "${acct.name}" (${acct.id})`);
@@ -2915,53 +2905,41 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
 
       // Metadata indexes must be ACTIVE before any vector is written; they do
       // not apply retroactively. Provision all public filter dimensions now.
-      for (const { propertyName, indexType } of VECTOR_METADATA_INDEXES) {
-        await ensureMetadataIndex({
-          propertyName,
-          indexType,
-          create: viaApi
-            ? async () => {
-                try {
-                  return await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/create`, {
-                    method: "POST",
-                    body: { propertyName, indexType },
-                  });
-                } catch (error) {
-                  throw recoverableVectorizeProvisionRefusal(error, acct.id);
-                }
-              }
-            : async () => {
-                const r = wranglerCommand(
-                  ["vectorize", "create-metadata-index", idxName, `--property-name=${propertyName}`, `--type=${indexType}`],
-                  { accountId: acct.id, authProfile: cfg.auth_profile || null }
-                );
-                if (!r.ok && !/already|exists/i.test(r.out)) {
-                  throw new Error(String(r.out || ""));
-                }
-              },
-          exists: viaApi
-            ? async () => {
-                try {
-                  const found = await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/list`);
-                  return (found?.metadataIndexes || []).some(
-                    (x) => x.propertyName === propertyName && String(x.indexType).toLowerCase() === indexType
-                  );
-                } catch (error) {
-                  throw recoverableVectorizeProvisionRefusal(error, acct.id);
-                }
-              }
-            : async () => {
-                const r = wranglerCommand(
-                  ["vectorize", "list-metadata-index", idxName, "--json"],
-                  { accountId: acct.id, authProfile: cfg.auth_profile || null }
-                );
-                const rows = parseWranglerMetadataIndexList(r);
-                return rows.some((x) =>
-                  x.propertyName === propertyName && String(x.indexType || x.type).toLowerCase() === indexType
-                );
-              },
-        });
-      }
+      onProvisionStep?.("vectorize-metadata");
+      await ensureMetadataIndex({
+        indexes: VECTOR_METADATA_INDEXES,
+        onProgress: ready => onProvisionStep?.("vectorize-metadata", ready),
+        async create({ propertyName, indexType }, signal) {
+          if (viaApi) {
+            try {
+              return await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/create`, {
+                method: "POST", body: { propertyName, indexType },
+              });
+            } catch (error) {
+              throw recoverableVectorizeProvisionRefusal(error, acct.id);
+            }
+          }
+          const r = await wranglerCommand(
+            ["vectorize", "create-metadata-index", idxName, `--property-name=${propertyName}`, `--type=${indexType}`],
+            { accountId: acct.id, authProfile: cfg.auth_profile || null, signal }
+          );
+          if (!r.ok) throw wranglerMetadataError(r.out || "");
+        },
+        async list(signal) {
+          if (viaApi) {
+            try {
+              const found = await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/list`);
+              return found?.metadataIndexes || [];
+            } catch (error) {
+              throw recoverableVectorizeProvisionRefusal(error, acct.id);
+            }
+          }
+          return parseWranglerMetadataIndexList(await wranglerCommand(
+            ["vectorize", "list-metadata-index", idxName, "--json"],
+            { accountId: acct.id, authProfile: cfg.auth_profile || null, signal }
+          ));
+        },
+      });
 
       cfg.vectorize_index = idxName;
     } catch (e) {
@@ -11118,6 +11096,34 @@ export function localReceiptCoverage(tally = {}, skips = []) {
   };
 }
 
+// Only a whole, useful folder walk can certify omissions. Every unread
+// identity must match a decision about this revision, with no older copy.
+function localOmissions(skips, state, stored, sourceName, revisions) {
+  if (!stored || !skips.length || skips.length > LOCAL_OMISSION_LIMIT) return null;
+  const storedKeys = stored instanceof Set ? stored : new Set(stored);
+  const files = new Map(), reasons = {};
+  for (const skip of skips) {
+    const key = skip.localKey || String(skip.path || "").split(sep).join("/");
+    if (!key.trim() || key === "." || !skip.reason || skip.failed || skip.retryable || skip.waiting ||
+        skip.bounded || skip.subtree || files.has(key) || storedKeys.has(sourceName + ":" + key) ||
+        Object.hasOwn(state.done, key)) return null;
+    const unread = unreadEntry(state, key);
+    let reason;
+    if (unread) {
+      if (unread.status !== "review" || !unread.original_available || unread.revision !== revisions.get(key) ||
+          !["unsupported", "too_large", "scan", "password_protected"].includes(unread.reason)) return null;
+      reason = "local_file_" + unread.reason;
+    } else if (skip.localKey && skip.code === "credential_refused") reason = "local_file_credential_hold";
+    else if (skip.scope === "file" && skip.coverage_gap === false && skip.adjudication === "empty_content") reason = "local_file_empty";
+    else if (skip.scope === "file" && skip.coverage_gap === false && skip.adjudication === "source_policy") reason = "local_file_excluded";
+    else return null;
+    files.set(key, reason);
+    reasons[reason] = (reasons[reason] || 0) + 1;
+  }
+  if (Object.keys(state.unread_inputs?.items || {}).some(key => !files.has(key))) return null;
+  return {files:Object.fromEntries(files), reasons};
+}
+
 /** Record the current local skip under one portable key, retiring its old alias. */
 export function recordLocalSkippedDocumentState(state, { stateKey, nativePath, reason } = {}) {
   const key = String(stateKey || "");
@@ -15588,10 +15594,13 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const previewOriginals = new Set();
   const completelyReadOriginals = new Set();
   const rejectedOriginals = new Set();
+  const skippedRevisions = new Map();
   let unreadRecoveryAttempts = 0;
   for (const skip of walkSkips) {
     if (skip.scope === "file" && !skip.waiting && skip.coverage_gap !== false)
       recordUnreadInput(state, String(skip.path).split(sep).join("/"), "walk:" + (skip.reason_code || "unavailable"), { skip }, unreadNow());
+    if (["local_file_too_large", "unsupported_format"].includes(skip.reason_code) && skip.scope === "file")
+      skippedRevisions.set(String(skip.path).split(sep).join("/"), "walk:" + skip.reason_code);
   }
   if (!flags.limit && !walkResult.bounded) {
     const observed = new Set([...files.map(file => String(file.rel).split(sep).join("/")),
@@ -15791,6 +15800,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     const inputKey = String(f.rel).split(sep).join("/");
     const revision = unreadRevision(f, unreadPolicy);
     if ((unreadEntry(state,inputKey) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, inputKey, revision, unreadNow())) {
+      skippedRevisions.set(inputKey, revision);
       return { skip: { path: f.rel, code: "unread_input_held", coverage_gap: true,
         reason: unreadInputHoldReason(unreadEntry(state,inputKey)) } };
     }
@@ -15802,6 +15812,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       ...(reportFolder && !capture ? { readReportCompany: true } : {}),
     });
     if (recordUnreadInput(state, inputKey, revision, r, unreadNow())) {
+      if (r.skip) skippedRevisions.set(inputKey, revision);
       if (!dry) saveState(statePath, state);
     }
     if (reportFolder) {
@@ -15861,7 +15872,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       for (const envelope of sanitized) {
         const refusal = credentialRefusalOf(envelope, scannerOn);
         if (refusal) {
-          const skip = { path: safeIngestDisplay(envelope.title, f.rel), reason: refusal.reason };
+          const skip = { path: safeIngestDisplay(f.rel), reason: refusal.reason, localKey:key, code:"credential_refused" };
           recordLocalSkippedDocumentState(state, {
             stateKey: key, nativePath: f.rel, reason: refusal.reason,
           });
@@ -15925,7 +15936,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     const envelope = sanitizeIngestEnvelope(r.envelope);
     const refusal = credentialRefusalOf(envelope, scannerOn);
     if (refusal) {
-      const skip = { path: safeIngestDisplay(envelope.title, f.rel), reason: refusal.reason };
+      const skip = { path: safeIngestDisplay(f.rel), reason: refusal.reason, localKey:key, code:"credential_refused" };
       recordLocalSkippedDocumentState(state, {
         stateKey: key, nativePath: f.rel, reason: refusal.reason,
       });
@@ -16129,6 +16140,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // a family that exists in D1. This matters most for the unattended folder
   // lane, where a missing File Provider mount can otherwise look like the
   // owner deleted everything.
+  let checkedLocalFamilies;
   if (!appendOnlySource) {
     const storedLocalFamilies = await listPreparedSourceFamilies({
       base, adminKey, source: sourceName,
@@ -16147,6 +16159,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       intentionalCandidates: [...intentionalRemovalKeys].map((key) => `${sourceName}:${key}`),
     });
     await removalReview.finish({ sourcePlan: localRemovalPlan, familyKind: "hybrid" });
+    checkedLocalFamilies = storedLocalFamilies;
   } else {
     // Append-only source policy still permits replacement-family review.
     await removalReview.finish();
@@ -16200,21 +16213,38 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   }
   const localCoverageGaps = localCoverage.coverageGaps;
   const adjudicatedSkips = localCoverage.adjudicatedSkips;
-  const localRetryableOcrSkips = skips.filter(
-    (skip) => skip?.retryable === true && skip?.code === "ocr_page_timeout",
-  ).length;
+  // Count a failed read once, even when a later pass is holding it for retry.
+  const failedReads = skips.filter(skip => {
+    if (skip.failed || skip.waiting || skip.bounded) return false;
+    const key = String(skip.path || "").split(sep).join("/");
+    return (skip.retryable && skip.code === "ocr_page_timeout") ||
+      (skippedRevisions.has(key) && ["timeout", "extraction_failed"].includes(unreadEntry(state, key)?.reason));
+  }).length;
+  const refusedFiles = localCoverage.docsRefused - failedReads;
   const chosenFamilyFailed = Boolean(chosenRoot && rejectedOriginals.size > 0);
   // A few accepted parts are not an accepted original. Marking this source
   // ready could leave a figure in those parts at High while its correction
   // was refused. The existing upload error coverage keeps it answerable with
   // a plain missing-source line and a lower internal score.
-  const finalStatus = tally.failed || localRetryableOcrSkips || chosenFamilyFailed ? "error" : "ready";
   const unreadSummary = unreadInputSummary(state);
+  const readFailure = unreadSummary.reasons.extraction_failed || unreadSummary.reasons.timeout;
+  const finalStatus = tally.failed || failedReads || chosenFamilyFailed || readFailure ? "error" : "ready";
   if (unreadSummary.count) {
     warn(unreadInputsOwnerCopy(unreadSummary));
     info(unreadInputsRemedy(unreadSummary));
   }
   const localWalkComplete = !flags.limit && walkComplete && !cloudWaitingReason;
+  const omissions = localWalkComplete && !walkResult.bounded && finalStatus === "ready" &&
+    !reportFolder && !tally.refused && !rejectedOriginals.size && acceptedOriginals.size > 0 &&
+    !Object.keys(state.ingest_pending_families || {}).length && refusedFiles === skips.length
+    ? localOmissions(skips, state, checkedLocalFamilies, sourceName, skippedRevisions) : null;
+  // Keep the exact list private, beside the resumable state. Only the
+  // closed aggregate crosses the receipt boundary.
+  if (omissions || state.last_check_omissions) {
+    if (omissions) state.last_check_omissions = omissions.files;
+    else delete state.last_check_omissions;
+    saveState(statePath, state);
+  }
   chosenReadGuard?.();
   await recordSourceReceipt({
     source: sourceName,
@@ -16226,13 +16256,14 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     completed_at: new Date().toISOString(),
     complete_sweep: localWalkComplete && tally.failed === 0 && localCoverage.docsRefused === 0,
     walk_complete: localWalkComplete,
+    ...(omissions ? { provider_check_complete:true, refusal_reason:providerWithheldReason(omissions.reasons) } : {}),
     ...(cloudWaitingReason ? { refusal_reason: cloudWaitingReason } : {}),
     files_seen: scanned,
     docs_added: tally.created,
     docs_updated: tally.updated,
     docs_unchanged: unchanged + tally.unchanged,
-    docs_refused: localCoverage.docsRefused,
-    docs_failed: tally.failed + localRetryableOcrSkips,
+    docs_refused: refusedFiles,
+    docs_failed: tally.failed + failedReads,
     detail: `local folder ingest ${finalStatus === "ready" ? "completed" : "completed with document failures"}; ` +
       `coverage_gaps=${localCoverageGaps}; adjudicated_skips=${adjudicatedSkips}`,
     ...(tally.failed ? { error: `${tally.failed} document(s) failed` } : {}),
@@ -16262,7 +16293,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       `  See what is unzoned: brain zone ${displayPath(manifestPath)}`,
     );
   }
-  await reportSkips(skips);
+  await reportSkips(skips, { listAll: Boolean(omissions) });
 
   info(`progress saved to ${relative(process.cwd(), statePath)}`);
   assertNoIngestFailures(tally, { noun: "file" });
@@ -16278,8 +16309,9 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     updated: tally.updated,
     unchanged: unchanged + tally.unchanged,
     refused: tally.refused,
-    docs_refused: localCoverage.docsRefused,
+    docs_refused: refusedFiles,
     docs_excluded: adjudicatedSkips,
+    ...(omissions ? { local_check:{source:sourceName, run_id:sourceRunId, reasons:omissions.reasons} } : {}),
     scanned,
     skipped: skips.filter(skip => !skip.waiting && !skip.bounded).length,
     waiting_for_cloud: cloudWaiting.files,
@@ -19368,7 +19400,7 @@ export function describeLoadResult(result) {
         partial,
         refused,
         excluded,
-        refreshSucceeded: !incomplete,
+        refreshSucceeded: !incomplete || Boolean(result.local_check),
         outcome: outcomeOf(partial ? "partial" : "completed"),
         text: `${counts.created} created, ${counts.updated} updated, ${counts.unchanged} unchanged`
           + (extra.length ? `, ${extra.join(", ")}` : ""),
@@ -19581,6 +19613,7 @@ export async function cmdLoad(manifestPath, options = {}) {
             { ...options, automaticRemoval: true }) });
         entry.auto_applied_removals.push(...loaded.auto_applied_removals);
         const described = describeLoadResult(loaded.result);
+        if (loaded.result?.local_check) (entry.local_checks ??= []).push(loaded.result.local_check);
         if (described.partial && loaded.result?.budget_continuation) {
           const { files_loaded, files_total } = loaded.result.budget_continuation;
           described.budget_continuation = {
@@ -23436,7 +23469,7 @@ function reportNotes(notes) {
 }
 
 /** Group skips by reason. A flat list of 40,000 lines tells a client nothing. */
-export async function reportSkips(skips) {
+export async function reportSkips(skips, { listAll = false } = {}) {
   skips = skips.filter(skip => skip?.waiting !== true && skip?.bounded !== true);
   if (!skips.length) return;
   const byReason = new Map();
@@ -23451,7 +23484,7 @@ export async function reportSkips(skips) {
   console.log(`\n  ${skips.length} file(s) not indexed:`);
   for (const [reason, paths] of [...byReason.entries()].sort((a, b) => b[1].length - a[1].length)) {
     console.log(`    ${String(paths.length).padStart(6)}  ${reason}`);
-    for (const p of paths.slice(0, 2)) console.log(`            e.g. ${p}`);
+    for (const p of listAll ? paths : paths.slice(0, 2)) console.log(`            ${listAll ? "" : "e.g. "}${p}`);
   }
   try {
     const { supported } = await import("./ingest/extract.mjs");
@@ -26923,7 +26956,7 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
   observe("provision", "discovery", target);
   console.log(`\n  ${c.bold("STEP 3 of 6 · creating your Brain · about 3 min")}\n`);
   await setupTimingStep("verify", 1, () => (options.cmdVerify ?? cmdVerify)(target));
-  await (options.cmdProvision ?? cmdProvision)(target, { nextSteps: false });
+  await (options.cmdProvision ?? cmdProvision)(target, { nextSteps: false, onProvisionStep: options.onProvisionStep });
   const migrateSetup = (path, migrateOptions = {}) => (options.cmdMigrate ?? cmdMigrate)(path, {
     ...migrateOptions, ...(installer ? {installerMigrations: true} : {}),
   });
@@ -27661,14 +27694,14 @@ export function verifyMcpRuntime(desired, options = {}) {
   ].map((message) => JSON.stringify(message)).join("\n") + "\n";
   let result;
   try {
-    result = spawn(desired.command, desired.args, {
+    result = runLocalCheck(spawn, desired.command, desired.args, {
       encoding: "utf8",
       env: environment,
       input: request,
       maxBuffer: 1024 * 1024,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
-      timeout: options.timeoutMs ?? 15_000,
+      timeout: options.timeoutMs ?? LOCAL_CHECK_MS,
       windowsHide: true,
     });
   } catch {
@@ -31793,7 +31826,7 @@ function supportCommandOperation(label, operation) {
   try {
     return operation();
   } catch (error) {
-    if (error instanceof Fatal) throw error;
+    if (error instanceof Fatal || error instanceof LocalCheckTimeout) throw error;
     if (error?.code === WINDOWS_BRAIN_FOLDER_ACCESS) dieWithSupportCode(WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE, error.code);
     const explained = ["SUPPORT_JOURNAL_UNSAFE_PATH", "SUPPORT_JOURNAL_EXISTS"].includes(error?.code) ||
       error instanceof TypeError;
@@ -38202,6 +38235,7 @@ function updateAnswerSelfcheckInputs(manifestPath, manifest, options) {
   return {
     details: options.details === true,
     perQuestion: true,
+    ownerDetails: options.answerSelfcheckCommand === "doctor" && options.details === true && !options.sealedHelp,
     retryTransient: options.answerSelfcheckCommand !== "doctor",
     sleep: options.answerSelfcheckOptions?.sleep ?? options.updateReadRetryOptions?.sleep,
     now: options.updateReadRetryOptions?.now,
@@ -39452,6 +39486,11 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       }
     }
 
+    // The first private checkpoint can itself block for minutes on Windows.
+    // Cover it, acceptance, the answer check and the finished-Brain readback.
+    if (!options.scheduledQueueUpdate && ((IS_MAIN && cmd === "update") || options.setupCutover || options.startFinalChecks)) {
+      failureState.stopFinalChecks = (options.startFinalChecks ?? startFinalChecks)();
+    }
     if (!reconcileOwnerAgents || ownerAgentRefreshResult?.status === "ready") {
       // A late optional task or diagnostic writer must not overturn independently
       // verified runtime, schema, daily and assistant readbacks. Lease failures
@@ -39655,6 +39694,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   }
   const setupFinishFingerprint = setupAttempt && pinUpdateManifest(pin.target).fingerprint;
   const {note: finishNote, recheckScheduled} = await persistFinish(finishState);
+  failureState.stopFinalChecks?.();
+  failureState.stopFinalChecks = undefined;
   const sessionFolderLabel = ownerSessionFolderLabel(pin.target, options);
   const brainFolderWarning = ownerBrainFolderWarning(pin.target, options);
   const closing = ownerUpdateRows({
@@ -40005,6 +40046,7 @@ async function cmdUpdateCore(manifestPath, options = {}) {
     }
     throw error;
   } finally {
+    failureState.stopFinalChecks?.();
     closePrompts();
     writePrivateUpdateOutcome(process.env, failureState.remote);
     // A private package's parent still has its own scheduler checks to finish.
@@ -42129,11 +42171,19 @@ async function runOwnerUpdateChild(path) {
         "Cloudflare sign-in needs a quick refresh in the browser. Open it now? (y/n)",
       ].includes(question) ? "y" : "n",
       resumeCommand: "brain owner-update",
+      startFinalChecks: () => {
+        const notify = finalChecks => {
+          try { if (process.connected) process.send({finalChecks}, () => {}); }
+          catch { /* The parent may have closed during a check. */ }
+        };
+        notify(true);
+        return () => notify(false);
+      },
       reportUpdateCompletion: result => { completion = result; },
     }), { manifestPath: path });
     receipt = { completion };
   } catch (error) {
-    recordSupportFailure(error, { unexpected: !(error instanceof Fatal) });
+    if (!(error instanceof LocalCheckTimeout)) recordSupportFailure(error, { unexpected: !(error instanceof Fatal) });
     receipt = { code: error?.supportCode ?? error?.code ??
       (error?.ownerChecklist ? "UPDATE_OWNER_CHECK_FAILED" : undefined) };
     process.exitCode = 1;
@@ -42725,6 +42775,11 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
 }
 
 export function reportAnticipatedCliFailure(error, { write = console.log, support } = {}) {
+  if (error instanceof LocalCheckTimeout) {
+    // Writing a support receipt would enter the same slow folder check again.
+    write(error.message);
+    return true;
+  }
   if (error?.code === WINDOWS_BRAIN_FOLDER_ACCESS) {
     error = new Fatal(WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE);
     error.supportCode = WINDOWS_BRAIN_FOLDER_ACCESS;

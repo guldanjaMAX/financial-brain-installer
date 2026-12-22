@@ -24,6 +24,7 @@
 // retired copy still has a local half, `brain token <manifest> --forget`, so a
 // revoked key does not linger in protected storage as clutter.
 
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./local-check.mjs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,15 +70,16 @@ function toBuffer(value) {
  */
 export function loadStoredCloudflareToken(accountId, options = {}) {
   if (!supported(options)) return null;
-  const result = runner(options)(
+  const result = runLocalCheck(runner(options),
     options.securityPath ?? DEFAULT_SECURITY_PATH,
     ["find-generic-password", "-s", SERVICE, "-a", accountLabel(accountId), "-w"],
-    { env: keychainChildEnvironment(options.environment), timeout: options.timeoutMs ?? 15_000 },
+    { env: keychainChildEnvironment(options.environment), timeout: options.timeoutMs ?? LOCAL_CHECK_MS },
   );
   const stdout = toBuffer(result?.stdout);
   const stderr = toBuffer(result?.stderr);
   try {
     if (result?.status !== 0 || result?.error) {
+      if (result?.error instanceof LocalCheckTimeout) throw result.error;
       const text = stderr.toString("utf8");
       if (/could not be found|SecKeychainSearchCopyNext/i.test(text) || result?.status === 44) return null;
       throw new Error("the macOS Keychain could not read the stored Cloudflare token");
@@ -111,7 +113,7 @@ export function storeCloudflareToken(accountId, token, options = {}) {
   const secret = Buffer.from(toBuffer(token));
   try {
     if (!secret.length) throw new Error("an empty Cloudflare token cannot be stored");
-    const result = runner(options)(
+    const result = runLocalCheck(runner(options),
       options.expectPath ?? DEFAULT_EXPECT_PATH,
       [
         options.expectScriptPath ?? DEFAULT_EXPECT_SCRIPT,
@@ -126,9 +128,11 @@ export function storeCloudflareToken(accountId, token, options = {}) {
       {
         env: keychainChildEnvironment(options.environment),
         input: Buffer.concat([secret, Buffer.from("\n")]),
-        timeout: options.timeoutMs ?? 20_000,
+        timeout: options.timeoutMs ?? LOCAL_CHECK_MS,
       },
+      {retry: false},
     );
+    if (result?.error instanceof LocalCheckTimeout || result?.status === 91) throw new LocalCheckTimeout();
     if (result?.status !== 0 || result?.error) {
       throw new Error("the macOS Keychain refused to store the Cloudflare token");
     }

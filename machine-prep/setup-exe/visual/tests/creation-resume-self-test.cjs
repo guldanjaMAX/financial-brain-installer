@@ -17,7 +17,7 @@ const {freshVectorizeIndexName, installerVectorizeIndexMatches} = source.include
 const forms=require(path.join(root,'ui/setup-forms.js'));
 const flow=JSON.parse(fs.readFileSync(path.join(root,'ui/flow.json'),'utf8'));
 const sessionSource=fs.readFileSync(path.join(product,'operations/installer-session.mjs'),'utf8');
-const digest=vm.runInNewContext(sessionSource.slice(sessionSource.indexOf('export function installerDigest'),sessionSource.indexOf('const label =')).replace('export ','' )+';installerDigest',{createHash:crypto.createHash,object:v=>v!==null&&typeof v==='object'&&!Array.isArray(v)});
+const digest=vm.runInNewContext(sessionSource.slice(sessionSource.indexOf('export function installerDigest'),sessionSource.indexOf('\n}',sessionSource.indexOf('export function installerDigest'))+2).replace('export ','' )+';installerDigest',{createHash:crypto.createHash,object:v=>v!==null&&typeof v==='object'&&!Array.isArray(v)});
 function fn(name){const start=source.indexOf('export async function '+name+'(');assert.ok(start>=0,'production entry point reached');const end=source.indexOf('\nexport ',start+1);return source.slice(start,end<0?undefined:end).replace(/^export /,'');}
 function fixture(label){const folder=fs.mkdtempSync(path.join(process.env.CREATION_SCRATCH || path.join(lane,'out/tmp'),label+'-'));
  const manifest=path.join(folder,'brain.manifest.json');
@@ -198,7 +198,7 @@ for(const situation of ['after-database','after-index','unrecorded-index'])test(
    if(url.endsWith('/vectorize/v2/indexes'))return options.method==='POST'?{}:indexExists?[{name:'sample-brain',config:{dimensions:768,metric:'cosine'}}]:[];
    if(url.endsWith('/metadata_index/list')){assert.equal(snapshots.at(-1).infrastructure.cloudflare.vectorize_index,expectedIndex,'ownership saved before metadata wait');return {metadataIndexes:[{propertyName:'source_type',indexType:'string'}]};}
    throw Error('unexpected external operation');},
-  ensureMetadataIndex:async o=>{calls.push(['metadata-decision']);if(!await o.exists())await o.create();},
+  ensureMetadataIndex:async o=>{calls.push(['metadata-decision']);assert.deepEqual(await o.list(),c.VECTOR_METADATA_INDEXES);},
  };
  vm.createContext(c);vm.runInContext(fn('assertAdoptable')+fn('cmdProvision')+';this.run=cmdProvision;',c);
  const provision=()=>c.run(f.manifest,{nextSteps:false,wranglerCommand:()=>{throw Error('host tool forbidden');}});

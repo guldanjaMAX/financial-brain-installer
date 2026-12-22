@@ -130,10 +130,10 @@ export function openUpdateFinishRecheck(manifestPath, manifest, version, {home =
     },
     requireConnections() {if (!requiresConnections()) connections.claim(record);},
     requiresConnections,
-    connectionsComplete() {if (requiresConnections()) connections.clear(record);},
+    connectionsComplete() {connections.clearIfPresent(record);},
     clear() {
-      if (requiresConnections()) connections.clear(record);
-      if (store.read() !== null) store.clear(record);
+      connections.clearIfPresent(record);
+      store.clearIfPresent(record);
     },
     claimHelp() {
       if (help.read() !== null) return false;

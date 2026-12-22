@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -103,9 +104,9 @@ function ensureLauncher(bin) {
 }
 
 function checkedNode(args, { environment = process.env, nodePath = process.execPath } = {}) {
-  return spawnSync(nodePath, args, {
+  return runLocalCheck(spawnSync, nodePath, args, {
     env: localToolEnvironment(environment, { BRAIN_NO_WRANGLER_LOGIN: "1" }),
-    encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 16_384,
+    encoding: "utf8", windowsHide: true, timeout: LOCAL_CHECK_MS, maxBuffer: 16_384,
   });
 }
 

@@ -250,6 +250,23 @@ function makeEnv({
   check("one 1.15M all-upsert drain tick runs the delete-priority probe once",
     drain.has_remaining === true && deletePriorityQueries === 1,
     JSON.stringify({ drain, deletePriorityQueries }));
+  // A queued_at range can still visit every pending row to return zero.
+  // Check the real drain statement and count visits without timing the host.
+  const confirmation = d1Queries.sql.find(sql => /o\.submitted_mutation_id IS NOT NULL/.test(sql));
+  const confirmationPlan = db.prepare(`EXPLAIN QUERY PLAN ${confirmation}`).all(100).map(row => row.detail);
+  let visited = 0;
+  db.function("observe_receipt", value => { visited++; return value; });
+  const observed = db.prepare(confirmation.replace("o.submitted_mutation_id IS NOT NULL",
+    "observe_receipt(o.submitted_mutation_id) IS NOT NULL"));
+  const absent = observed.all(100);
+  const emptyVisits = visited;
+  db.exec("UPDATE vector_outbox SET submitted_mutation_id='accepted', submitted_at=1 WHERE queued_at=2");
+  const present = observed.all(100);
+  check("an empty confirmation set bypasses the queue walk and a new receipt is visible",
+    drain.has_remaining && absent.length === 0 && emptyVisits === 0 && visited > emptyVisits &&
+      present.length === 1 && present[0].queued_at === 2 &&
+      confirmationPlan.some(detail => /SEARCH .*idx_vector_outbox_submitted/.test(detail)),
+    JSON.stringify({ emptyVisits, confirmationPlan }));
   check("the full-size all-upsert drain tick stays inside the statement budget",
     drainStatements < DRAIN_D1_QUERY_BUDGET,
     JSON.stringify({ drainStatements, budget: DRAIN_D1_QUERY_BUDGET }));

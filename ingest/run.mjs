@@ -1,4 +1,4 @@
-import { FOLDER_SCAN_MAX_BYTES, photoMime } from "../worker/src/lib/folder-photo-format.js";
+import { FOLDER_SCAN_MAX_BYTES, photoMatchesType, photoMime } from "../worker/src/lib/folder-photo-format.js";
 import { validateUnreadQueue } from "./unread-inputs.mjs";
 /**
  * Walk a folder, extract text, and load it into the client's brain.
@@ -2014,9 +2014,14 @@ export async function prepare(file, { sourceName, ocr = null, readReportCompany 
   // filename, extracted text, or raw parser error.
   const observation = originalObservationFromExtraction(got, { format: ext });
   if (got.error || got.text == null) {
+    // Only a proven signature mismatch needs a different copy. A decoder
+    // failure on a matching file still counts as a failed read and retries.
+    const mismatchedPhoto = got.code === "photo_unreadable" && !got.retryable &&
+      photoMime(ext) && !photoMatchesType(buf, photoMime(ext));
     return {
       hash,
       observation,
+      ...(mismatchedPhoto ? { unread: { reason: "unsupported" } } : {}),
       skip: {
         path: file.rel,
         reason: got.error || "extraction produced nothing",

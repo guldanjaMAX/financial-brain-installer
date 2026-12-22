@@ -8,7 +8,7 @@ import { SAVE_IMAGE_BASE64_CHARS } from "./lib/save-anything-schema.js";
 import { validateFolderPhoto, retainFolderPhoto } from "./lib/folder-photo-original.js";
 import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
-import { isD1Busy, d1BusyResponse } from "./lib/d1-busy.js";
+import { isD1Busy, isD1Pressure, d1BusyResponse } from "./lib/d1-busy.js";
 import { admitD1, resilientEnv } from "./lib/d1-turns.js";
 import { sourceStatusSummary } from "./lib/owner-source-status.js";
 import { ownerStatusAnswer } from "./lib/owner-status-answer.js";
@@ -500,6 +500,8 @@ function gmailReceiptGaps(status, fallback) {
     'I could not compare Gmail receipt times across the mailbox. The newest message is unverified.');
   if (status.missingDate) add('gmail_receipt_missing',
     'Some saved Gmail messages are missing a reliable receipt time and could be newer.');
+  if (status.missingLabels) add('gmail_receipt_missing',
+    'Some saved messages lack Gmail labels. Their delivery direction and inbox membership are unverified.');
   if (status.tied && !fallback) add('gmail_receipt_tie', status.moreTies
     ? 'More than two messages share the same receipt time. These citations may not include them all.'
     : 'Two messages share the same receipt time. Gmail gives no order between them.');
@@ -991,22 +993,31 @@ async function handleUnified(
   // Reranking is an explicit variant. Merely configuring a provider key must
   // not make /unified diverge from the deterministic order consumed by /think.
   const rerankRequested = explicitlyEnabled(url.searchParams.get("rerank")) && !!env.ANTHROPIC_API_KEY;
-  const retrieve = retrievalUrl => unifiedRetrieve(env, retrievalUrl, { limit, access, scope: grantScope, scopePrincipalKind, timing });
+  // Built-in clients search first. Sorting a relevance page cannot recover
+  // mail outside that page. Use the same bounded comparison as think.
+  const mailReceipt = backendOf(env) === D1 && receiptQuestion(q) &&
+    !url.searchParams.get('from') && !url.searchParams.get('to');
+  const deadline = mailReceipt ? Date.now() + NEWEST_MAIL_ROUTE_MS : null;
+  const retrieve = retrievalUrl => unifiedRetrieve(env, retrievalUrl, { limit, access, scope: grantScope, scopePrincipalKind, timing,
+    boundThinkText:mailReceipt && retrievalUrl.searchParams.get('read_plan') !== 'bounded_keyword' });
   let retrieval = await retrieve(url);
 
   const filters = filtersFrom(url);
-  const coverage = await measureQueryStage(timing, "coverage", () => coverageForRead(env, {
+  const readCoverage = () => measureQueryStage(timing, "coverage", () => coverageForRead(env, {
     access,
     scope: grantScope,
     requestedSource: filters.source || null,
   }));
-  const screen = async ({ matches, degraded, retrievalCoverage }) => {
-    const doRerank = rerankRequested && degraded !== "fts" && !retrievalCoverage;
+  const coverage = await (retrieval.newestGmail && deadline
+    ? mailRead(readCoverage, mailStepEnd(deadline), {gaps:[], unavailable:true}) : readCoverage());
+  const screen = async ({ matches, degraded, retrievalCoverage, newestGmail }) => {
+    const doRerank = !newestGmail && rerankRequested && degraded !== "fts" && !retrievalCoverage;
     const windowed = applyQuestionRetrievalWindow(Array.isArray(matches) ? matches : [], timeWindow);
     const rows = windowed.rows.slice(0, doRerank ? Math.max(30, limit) : limit);
     // A hit can come from the middle of a filing. Use the bounded stored
     // screening before any ranked excerpt goes to a model or a caller.
-    const permitted = await readDocumentEvidence(env, rows, { access, scope: grantScope, filters,
+    const {candidatePolicy:permitted} = await screenDocumentCandidates(env, rows, {
+      newestGmail, deadline, mailReceipt, access, scope: grantScope, filters,
       screening: { question:q, owner:env.BRAIN_OWNER, now:Date.now(), timeZone:env.BRAIN_TIMEZONE },
       keepRankedExcerpts: true });
     return { doRerank, windowed, rows, permitted };
@@ -1090,7 +1101,13 @@ async function handleUnified(
   if (retrievalProjectionIncomplete) truth = { ...truth, status: COVERAGE_INCOMPLETE,
     gaps: [...(truth.gaps || []), { type: 'document_read_incomplete',
       detail: 'The question or retrieval could not be read in full; matching records and current corrections remain unverified.' }] };
-  const prepared = finalizeDocumentAnswer({question:q,docs:results.map(citationCandidateForResult),
+  const receipt = retrieval.newestGmail;
+  const docs = results.map(citationCandidateForResult);
+  if (receipt) {
+    truth.gaps = [...gmailReceiptGaps(receipt, setAside > 0), ...(truth.gaps || [])];
+    if (receipt.dated) for (const [i,doc] of docs.entries()) doc.gmailFrom = gmailFrom(results[i]);
+  }
+  const prepared = finalizeDocumentAnswer({question:q,docs,gmailReceipt:receipt?.dated || Boolean(receipt && setAside && !docs.length),
     gaps:truth.gaps || [],coverage,degraded,retrievedCount:rows.length,screenedCount:setAside,
     searchComplete:!degraded && !truth.status});
 
@@ -1099,6 +1116,7 @@ async function handleUnified(
     ...(degraded === "fts" ? {} : { reranked: doRerank }),
     degraded: degraded || undefined, ...truth, answer:prepared.answer, confidence:prepared.confidence,
     confidence_text:prepared.confidence_text, answer_contract:prepared.answer_contract, results,
+    ...(receipt ? {citations:prepared.usedDocs.map(citationForDocument)} : {}),
     evidence_authority: strongestEvidenceAuthority(results) || undefined,
     ...accessStatus, ...ignored,
   });
@@ -1531,6 +1549,48 @@ async function handleThinkRoute(
   }
 }
 
+async function screenDocumentCandidates(env, documentCandidates, { newestGmail, deadline, onSafeReading, ...options }) {
+  const screen = async (rows, retryTransientRead = false) => {
+    // One deadline includes the retry and the larger screen-only window.
+    // A tied pair shares time, but a late read cannot discard its peer.
+    const until = mailStepEnd(deadline ?? Infinity);
+    const limitRead = run => mailRead(run, until, null);
+    const policy = await readDocumentEvidence(env, rows, {
+      ...options, retryTransientRead, limitRead:newestGmail ? limitRead : undefined,
+    });
+    if (newestGmail) {
+      const readable = policy.rows.filter(row => row.snippet?.trim());
+      policy.incomplete += policy.rows.length - readable.length;
+      policy.rows = readable;
+    }
+    return policy;
+  };
+  // Screen in receipt order, stopping at the first permitted answer.
+  const candidatePolicy = await screen(documentCandidates, newestGmail?.dated);
+  const gmailSetAside = newestGmail && candidatePolicy.rows.length < documentCandidates.length;
+  if (gmailSetAside && !candidatePolicy.rows.length) {
+    for (const backup of newestGmail.backups) {
+      onSafeReading?.([], documentCandidates.length, newestGmail);
+      if (deadline && Date.now() >= deadline) break;
+      const next = await screen([backup]);
+      documentCandidates.push(backup);
+      candidatePolicy.incomplete += next.incomplete;
+      if (next.withheld) {
+        const prior = candidatePolicy.withheld;
+        candidatePolicy.withheld = {count:(prior?.count || 0) + next.withheld.count,
+          examined_count:documentCandidates.length,
+          reasons:[...new Set([...(prior?.reasons || []), ...next.withheld.reasons])].sort()};
+      }
+      if (next.rows.length) {
+        candidatePolicy.rows = next.rows;
+        break;
+      }
+    }
+  }
+  if (gmailSetAside && candidatePolicy.withheld) candidatePolicy.withheld.examined_count = documentCandidates.length;
+  return {candidatePolicy, gmailSetAside};
+}
+
 async function handleDocumentThink(env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion, onSafeReading, deadline) {
   const unsupportedAnswer = "The documents do not answer the question.";
   const timeWindow = questionRetrievalWindow(env, url, q);
@@ -1555,49 +1615,14 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     ? retrievedCandidates.filter(row => row.source !== BANK_ACTIVITY_SOURCE) : retrievedCandidates;
   const bounded = (run, fallback) => newestGmail && deadline
     ? mailRead(run, mailStepEnd(deadline), fallback) : run();
-  const screen = async (rows, retryTransientRead = false) => {
-    // One deadline includes the retry and the larger screen-only window.
-    // A tied pair shares time, but a late read cannot discard its peer.
-    const until = mailStepEnd(deadline ?? Infinity);
-    const limitRead = run => mailRead(run, until, null);
-    const policy = await readDocumentEvidence(env, rows, {
-      access, scope:grantScope, filters:filtersFrom(url), retryTransientRead,
-      limitRead:newestGmail ? limitRead : undefined, mailReceipt:Boolean(deadline), screening: {
-        question: q, taxQuestion, owner: env.BRAIN_OWNER, now: Date.now(), timeZone: env.BRAIN_TIMEZONE,
-        // Related, solicited tax evidence still reaches the exact-scope guard.
-        deferTaxScope: taxQuestion.applicable && taxQuestion.resolved,
-      },
-    });
-    if (newestGmail) {
-      const readable = policy.rows.filter(row => row.snippet?.trim());
-      policy.incomplete += policy.rows.length - readable.length;
-      policy.rows = readable;
-    }
-    return policy;
-  };
-  // Screen in receipt order, stopping at the first permitted answer.
-  const candidatePolicy = await screen(documentCandidates, newestGmail?.dated);
-  const gmailSetAside = newestGmail && candidatePolicy.rows.length < documentCandidates.length;
-  if (gmailSetAside && !candidatePolicy.rows.length) {
-    for (const backup of newestGmail.backups) {
-      onSafeReading([], documentCandidates.length, newestGmail);
-      if (deadline && Date.now() >= deadline) break;
-      const next = await screen([backup]);
-      documentCandidates.push(backup);
-      candidatePolicy.incomplete += next.incomplete;
-      if (next.withheld) {
-        const prior = candidatePolicy.withheld;
-        candidatePolicy.withheld = {count:(prior?.count || 0) + next.withheld.count,
-          examined_count:documentCandidates.length,
-          reasons:[...new Set([...(prior?.reasons || []), ...next.withheld.reasons])].sort()};
-      }
-      if (next.rows.length) {
-        candidatePolicy.rows = next.rows;
-        break;
-      }
-    }
-  }
-  if (gmailSetAside && candidatePolicy.withheld) candidatePolicy.withheld.examined_count = documentCandidates.length;
+  const {candidatePolicy, gmailSetAside} = await screenDocumentCandidates(env, documentCandidates, {
+    newestGmail, deadline, onSafeReading, access, scope:grantScope, filters:filtersFrom(url),
+    mailReceipt:Boolean(deadline), screening: {
+      question:q, taxQuestion, owner:env.BRAIN_OWNER, now:Date.now(), timeZone:env.BRAIN_TIMEZONE,
+      // Related, solicited tax evidence still reaches the exact-scope guard.
+      deferTaxScope:taxQuestion.applicable && taxQuestion.resolved,
+    },
+  });
   const screeningIncomplete = candidatePolicy.incomplete || retrievalProjectionIncomplete;
   const setAside = (candidatePolicy.withheld?.count || 0) + candidatePolicy.incomplete;
   const windowed = applyQuestionRetrievalWindow(candidatePolicy.rows, timeWindow);
@@ -4253,16 +4278,41 @@ return {
       // paused brain is not a candidate for an update anyway. Caught by the
       // route suite's zero-call assertion rather than by review.
       const activeD1 = !paused && backendOf(env) === D1;
-      const schemaVersion = activeD1 ? await installedSchemaVersion(env) : null;
+      // A read that only lost its turn to a busy database is repeated once,
+      // below. Nothing is guessed or remembered: "ok" still needs both reads
+      // to succeed inside this same request, so a real outage fails twice
+      // and reports storage-unavailable exactly as before.
+      // Pressure is a known busy signature, or any refusal that arrived only
+      // after a long wait: a missing table or bad value fails at once.
+      // A separate failed read must supply its own evidence of contention.
+      let schemaPressure = false, sourcesPressure = false;
+      const schemaStartedAt = Date.now();
       const causesEnabled = healthCausesEnabled(env);
-      const sourceCounts = activeD1 ? await sourceFreshnessCounts(env, { includeCauses: causesEnabled, externalSources: causesEnabled ? externalHealthSources(env) : {} }) : null;
-      const sourceCountsAvailable = Boolean(sourceCounts &&
-        [sourceCounts.total, sourceCounts.stale, sourceCounts.unscheduled].every((value) =>
+      const readSourceCounts = (onError) => sourceFreshnessCounts(env, { includeCauses: causesEnabled, externalSources: causesEnabled ? externalHealthSources(env) : {}, onError });
+      const countsUsable = (counts) => Boolean(counts &&
+        [counts.total, counts.stale, counts.unscheduled].every((value) =>
           Number.isSafeInteger(value) && value >= 0) &&
-        sourceCounts.stale + sourceCounts.unscheduled <= sourceCounts.total);
-      const storageAvailable = !activeD1 || (schemaVersion !== null && sourceCountsAvailable);
+        counts.stale + counts.unscheduled <= counts.total);
+      let schemaVersion = activeD1 ? await installedSchemaVersion(env, {
+        onError(error) { schemaPressure = isD1Pressure(error, Date.now() - schemaStartedAt); },
+      }) : null;
+      const sourcesStartedAt = Date.now();
+      let sourceCounts = activeD1 ? await readSourceCounts(error => {
+        sourcesPressure = isD1Pressure(error, Date.now() - sourcesStartedAt);
+      }) : null;
       const flags = await publicHealthFlags(env, activeD1);
       const daily = await dailyHealthCauses(env, activeD1, Date.now());
+      let storageBusyRetry = false;
+      const retrySchema = schemaPressure && schemaVersion === null;
+      const retrySources = sourcesPressure && !countsUsable(sourceCounts);
+      if (activeD1 && (retrySchema || retrySources) && Date.now() - requestStartedAt < 12_000) {
+        storageBusyRetry = true;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (retrySchema) schemaVersion = await installedSchemaVersion(env);
+        if (retrySources) sourceCounts = await readSourceCounts();
+      }
+      const sourceCountsAvailable = countsUsable(sourceCounts);
+      const storageAvailable = !activeD1 || (schemaVersion !== null && sourceCountsAvailable);
       const providerSignIns = activeD1 && schemaVersion >= 92 ? await publicSignIns(env).catch(() => null) : null;
       return jsonResponse({
         ok: !paused && storageAvailable,
@@ -4297,6 +4347,9 @@ return {
           }
           : {}),
         source_status_summary: paused ? "Source updates are paused while the Brain update finishes; saved records remain available." : sourceStatusSummary(sourceCounts),
+        // Stays visible on an "ok" answer, so database pressure is counted
+        // by whoever watches this page instead of being hidden by the retry.
+        ...(storageBusyRetry ? { storage_busy_retry: true } : {}),
         vector_writer_protocol: "lease-v1",
         vector_drain_mode: paused ? "paused-for-upgrade" : "active",
         rollback_write_fence: paused && env.VECTOR_ROLLBACK_FENCE === "1",
@@ -4664,6 +4717,7 @@ return {
         } catch { return privateNoStore(jsonResponse({ error: "Use a question number from 1 to 10." }, 400)); }
       }
       const receipt = await answerSelfcheck(env, {
+        ownerDetails: check.question !== undefined && request.headers.get('X-Brain-Owner-Details') === '1',
         ...(check.question === undefined ? {} : { question: check.question }),
         ...(check.checked_at === undefined ? {} : { now: () => Date.parse(check.checked_at) }),
         retrieve: async newest => {
@@ -5220,13 +5274,14 @@ return {
         const cloudConnections = bank.cloudConnections ?? [];
         if (outlook) cloudConnections.push(outlook);
         // Dollar amounts are owner data, never public health or support diagnostics.
-        report.bank_balance_check_lines = (await readBankBalanceChecks(env)).checkup_lines || [];
+        if (ownerKeyAuthorized && !sealedHelp)
+          report.bank_balance_check_lines = (await readBankBalanceChecks(env)).checkup_lines || [];
         report.help_diagnostics = { microsoft_calendar: microsoftCalendar, bank_connection: bank.state, bank_connections: bank.connections,
           ...(cloudConnections.length ? {cloud_connections:cloudConnections} : {}),
           schema: await installedSchemaVersion(env), accepting_documents: !upgradePauseHolds(env),
           bank_year_coverage: bankYearCoverage, bank_tie_out_status: bankTieOut,
           ...(scopeIsUnrestricted(scope) && bankTieOut === 'gap' ? {bank_tie_out_reason:'tie_out_gap'} : {}) };
-        if (!sealedHelp) return jsonResponse(report);
+        if (!sealedHelp) return privateNoStore(jsonResponse(report));
         const { readHelpSyncLog } = await import("./lib/help-sync-log.js");
         try {
           report.help_diagnostics.sync_log = { available: true, ...await readHelpSyncLog(env.DB, report.sources) };

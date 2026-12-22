@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { spawnSync } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { win32 } from 'node:path';
@@ -164,9 +165,9 @@ export function resolveQbdProcessor({ environment = {}, run = spawnSync, signatu
   try {
     const env = qbdEnvironment(environment);
     if (!/^[A-Za-z]:\\Windows$/i.test(env.SystemRoot || '')) return refuse('QB_PROCESSOR_UNTRUSTED');
-    const query = (key, view) => registryValue(run(win32.join(env.SystemRoot, 'System32', 'reg.exe'),
+    const query = (key, view) => registryValue(runLocalCheck(run, win32.join(env.SystemRoot, 'System32', 'reg.exe'),
       ['query', `HKLM\\SOFTWARE\\Classes\\${key}`, '/ve', `/reg:${view}`], {
-        env, shell: false, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, maxBuffer: 8192,
+        env, shell: false, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: LOCAL_CHECK_MS, maxBuffer: 8192,
       }));
     const registrations = [];
     for (const [view, architecture] of [[32, 'x86'], [64, 'x64']]) {

@@ -12,6 +12,21 @@ export function isD1Busy(error) {
   return false;
 }
 
+// Wider than isD1Busy on purpose, and only for deciding whether public health
+// may repeat ONE failed read. A request that waited in the database queue is
+// refused when the queue clears, seconds after the retry wrapper's own
+// deadline, so that refusal is never retried there. A missing table, a missing
+// column or an invalid value is not pressure and is never repeated.
+export function isD1Pressure(error, elapsedMs = 0) {
+  let pressure = isD1Busy(error) || elapsedMs >= 1500;
+  for (let depth = 0; error && depth < 4; depth++, error = error.cause) {
+    const message = typeof error.message === 'string' ? error.message.slice(0, 1024) : '';
+    if (/no such (?:table|column)/i.test(message)) return false;
+    if (/\b(?:overloaded|too many resources|queued for too long|timed? ?out|exceeded timeout|object to be reset|connection lost)\b/i.test(message)) pressure = true;
+  }
+  return pressure;
+}
+
 export function d1BusyResponse() {
   const response = privateNoStore(jsonResponse({
     error: 'Your Brain database is busy. Try again shortly.', code: 'D1_BUSY',

@@ -11,6 +11,10 @@ const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
+  "node --test test/drive-window-priority.test.mjs",
+  "node --test test/receipt-limits079.test.mjs",
+  "node --test test/native-limits079.test.mjs",
+  "node --test test/limits079.test.mjs",
   "node --test test/update-indexing-guide.test.mjs",
   "node --test worker/test/gmail-newest.test.mjs",
   "node --test worker/test/gmail-newest-readable.test.mjs",
@@ -34,6 +38,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/microsoft-cloud-page.test.mjs",
   "node --test test/imessage-body-recovery.test.mjs",
   "node --test test/imessage-update-access.test.mjs",
+  "node --test test/vectorize-batch.test.mjs",
   "node --test test/samename-recreate-1209.test.mjs test/vectorize-index-name-1209.test.mjs",
   "node --test test/chosen-folders.test.mjs test/chosen-folders-integration.test.mjs test/chosen-folder-coverage.test.mjs test/chosen-folders-cli.test.mjs",
   "node --test test/chosen-folders-reader.test.mjs test/chosen-folders-ingest.test.mjs",
@@ -1470,6 +1475,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node worker/test/routes.test.mjs",
   "node worker/test/zoom.test.mjs",
   "node worker/test/health-honesty.test.mjs",
+  "node --test worker/test/health-busy-retry.test.mjs",
   "node worker/test/degraded-absence.test.mjs",
   "node worker/test/secret-scan.test.mjs",
   "node worker/test/provider-routing.test.mjs",

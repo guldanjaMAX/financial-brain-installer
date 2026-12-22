@@ -1662,6 +1662,25 @@ test("provision collision scan exhausts Worker and D1 pages and sends no Vectori
   assert.ok(tokens[0].every((byte) => byte === 0));
 });
 
+test("only an exact readback can confirm an already-existing disposable filter", async () => {
+  for (const indexType of ["string", "number"]) {
+    const calls = [];
+    const transport = createCloudflareDisposableDeploymentTransport({
+      resolveToken: tokenResolver([]),
+      fetchImpl: capturedFetch([
+        jsonResponse({ success: false, errors: [{ message: "Metadata index already exists" }] }, { status: 409 }),
+        jsonResponse(envelope({ metadataIndexes: [{ propertyName: "source", indexType }] })),
+      ], calls),
+    });
+    const request = transport.createVectorizeMetadataIndex({
+      account_id: ACCOUNT_ID, index_name: SCRIPT_NAME, property_name: "source", index_type: "string",
+    });
+    if (indexType === "string") assert.equal((await request).accepted, true);
+    else await assert.rejects(request, /MUTATION_AMBIGUOUS/);
+    assert.deepEqual(calls.map(call => call.method), ["POST", "GET"]);
+  }
+});
+
 test("D1, Vectorize, and six metadata indexes use exact create and readback contracts", async () => {
   const calls = [];
   const tokens = [];

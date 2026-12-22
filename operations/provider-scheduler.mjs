@@ -7,6 +7,7 @@
  * sparse child environment, and durable admin-key resolution.
  */
 
+import { LOCAL_CHECK_MS, runLocalCheck, launchctlRead } from "./local-check.mjs";
 import { resolve } from "node:path";
 import { existsSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -171,9 +172,9 @@ export function runProviderScheduledIngest(provider, manifestPath, options = {})
 }
 
 function quickBooksLaunchctl(options) {
-  return options.launchctl || (args => (options.spawn || spawnSync)("/bin/launchctl", args, {
-    encoding: "utf8", env: launchctlChildEnvironment(options.environment || process.env), timeout: 15000,
-  }));
+  return options.launchctl || (args => runLocalCheck(options.spawn || spawnSync, "/bin/launchctl", args, {
+    encoding: "utf8", env: launchctlChildEnvironment(options.environment || process.env), timeout: LOCAL_CHECK_MS,
+  }, { retry: launchctlRead(args) }));
 }
 function plistArguments(serialized) {
   const block = serialized.match(/<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/u)?.[1] || "";

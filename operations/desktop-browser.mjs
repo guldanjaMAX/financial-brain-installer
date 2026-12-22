@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS } from "./local-check.mjs";
 import { spawn } from "node:child_process";
 import { win32 } from "node:path";
 import { windowsFileChildEnvironment } from "./current-user-file.mjs";
@@ -36,7 +37,7 @@ function validUri(uri, schemes) {
     URL.canParse(uri) && schemes.includes(new URL(uri).protocol);
 }
 
-function dispatch({ command, args, env }, { input, spawnChild = spawn, timeoutMs = 5000 } = {}) {
+function dispatch({ command, args, env }, { input, spawnChild = spawn, timeoutMs = LOCAL_CHECK_MS } = {}) {
   return new Promise(resolve => {
     let child;
     let timer;

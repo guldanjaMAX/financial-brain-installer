@@ -57,7 +57,7 @@ import { helpNoteTool, sendHelpNote, helpNoteResult } from './help-note.js';
  * deletion or reach owner settings and administration.
  */
 
-import { documentConfidence, unansweredDocumentConfidence, ownerConfidenceLine, documentResponseConfidence } from "./confidence.js";
+import { ownerConfidence, documentConfidence, unansweredDocumentConfidence, ownerConfidenceLine, documentResponseConfidence } from "./confidence.js";
 import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 // The same rule the owner's app obeys: a search that did not complete must
 // never be reported as an absence. retrieval-status.js names an MCP server as
@@ -221,6 +221,94 @@ function text(value) {
   return { content: [{ type: "text", text: String(value) }] };
 }
 
+// Measure the actual JSON-RPC envelope. Ask repeats the reading in structured
+// content, while search embeds JSON as a string. Neither size is its JS length.
+const documentReplyLimit = 20_000;
+const utf8 = new TextEncoder();
+function boundedDocumentReply(id, result, search = false, original = null) {
+  const fits = candidate => utf8.encode(JSON.stringify({jsonrpc:'2.0', id, result:candidate})).length <= documentReplyLimit;
+  if (result.isError || fits(result)) return result;
+  const reading = search ? JSON.parse(result.content[0].text) : result.structuredContent;
+  const contract = reading?.answer_contract;
+  if (contract?.kind !== 'document' || typeof reading.answer !== 'string') return result;
+  const render = value => search ? text(JSON.stringify(value)) :
+    { ...result, ...text(value.answer), structuredContent:value };
+  // When the reading fits but its supplementary material does not, keep
+  // the full answer, assessment, every citation identity and a useful
+  // excerpt. A short answer should not become a partial answer simply
+  // because its complete internal evidence assessment is large.
+  if (original && utf8.encode(original).length * 2 < documentReplyLimit) {
+    const [first] = reading.results || [];
+    const citations = (reading.citations || []).map(({n, ref, source, source_id}) =>
+      ref ? {n, ref} : {n, source, source_id});
+    const primary = reading.citations?.[0];
+    const source = primary ? '\n\nSources:\n['+primary.n+'] '+primary.title+(primary.ts ? ' · '+primary.ts : '') : '';
+    const compact = {
+      answer: original, answer_kind: reading.answer_kind, confidence: reading.confidence,
+      evidence_gate: reading.evidence_gate, documents_set_aside: reading.documents_set_aside,
+      answer_contract: {version: contract.version, kind: contract.kind, rung: contract.rung},
+      citations, results: first ? [{n:first.n, snippet:first.snippet}] : [], snippets_omitted: true,
+    };
+    const complete = render({...compact, answer:reading.answer});
+    if (fits(complete)) return complete;
+    const intact = {...result, ...text(ownerOutputText(original+source)), structuredContent:compact};
+    if (fits(intact)) return intact;
+  }
+  // Try dropping only duplicate snippets before touching the reading.
+  const rows = (reading.results || []).map(({id,title,date,ts}) => ({id,title,date,ts}));
+  const brief = render({...reading, results:rows, retrieval_coverage:undefined, snippets_omitted:true});
+  if (fits(brief)) return brief;
+
+  const labels = ['Coverage:', 'Missing or counted twice:', 'Estimates:', 'How to check:'];
+  const answer = ownerOutputText(reading.answer);
+  const starts = labels.map(label => answer.lastIndexOf('\n'+label));
+  const sections = starts.every((at,i) => at >= 0 && (!i || at > starts[i-1]))
+    ? [answer.slice(0,starts[0]), ...starts.map((at,i) => answer.slice(at+1,starts[i+1] ?? answer.length))]
+    : [answer,'Coverage: This is part of the saved reading.',
+      'Missing or counted twice: Some evidence and limits are not shown.',
+      'Estimates: Check the full records for estimates.', 'How to check: Search for each source and read it in full.'];
+  const gap = 'Some sources and details are not shown. Read the full records to check what may be missing.';
+  // Prefer whole lines. If a quotation alone is too large, stop at a word
+  // boundary, label the excerpt and keep its citation. Never cut a figure.
+  function excerpt(section, max) {
+    if (section.length <= max) return section;
+    const head = section.slice(0,max);
+    const line = head.lastIndexOf('\n');
+    const end = line > max/2 ? line : Math.max(head.lastIndexOf(' '),line,0);
+    const marker = section.slice(end).split('\n',1)[0].match(/\[\d+\]/)?.[0];
+    return section.slice(0,end).trimEnd() + ' … (excerpt)' + (marker ? ' '+marker : '');
+  }
+  const confidence = ownerConfidence({percent:Math.min(89,reading.confidence?.percent ?? 0),missing:[gap]});
+  const base = {
+    answer_kind:reading.answer_kind, documents_set_aside:reading.documents_set_aside,
+    answer_contract:{version:contract.version,kind:'document',rung:contract.rung,
+      read_count:contract.read_count,retrieved_count:contract.retrieved_count,bounded_reading:true},
+    confidence, results:[], snippets_omitted:true,
+  };
+  for (const scale of [1, 0.5, 0.25, 0.125, 0.0625]) {
+    const parts = sections.map((part,i) => excerpt(part,[3200,3200,1800,1000,1000][i]*scale));
+    parts[2] += ' '+gap;
+    const shown = parts.join('\n\n');
+    const refs = new Set([...shown.matchAll(/\[(\d+)\]/g)].map(m => Number(m[1])));
+    const citations = (reading.citations || []).filter(c => refs.has(c.n)).map(c => ({
+      n:c.n, source:c.source, ref:c.ref, title:c.title, ts:c.ts, date_reliable:c.date_reliable,
+      text_reliable:c.text_reliable, scanned:c.scanned,
+    }));
+    const sources = citations.map(c => '['+c.n+'] '+c.title+(c.ts?' ('+c.ts+')':''));
+    const rendered = ownerOutputText(shown + (sources.length ? '\n\nSources:\n'+sources.join('\n') : ''));
+    const projected = render({...base, answer:rendered, citations});
+    if (fits(projected)) return projected;
+    // Long titles are optional. Never substitute a shortened record identity.
+    const compact = render({...base,answer:shown,citations:citations.map(({n,source,ref,ts})=>({n,source,ref,ts}))});
+    if (fits(compact)) return compact;
+  }
+  // Pathological identifiers can exceed the entire envelope. Keep the
+  // reading with the original marker numbers and state the mapping gap.
+  const parts = sections.map((part,i) => excerpt(part,i===0?240:120));
+  parts[2] += ' '+gap+' The source list did not fit. Search by the quoted words to check each original.';
+  return render({...base, answer:parts.join('\n\n'), citations:[], source_list_omitted:true});
+}
+
 function toolError(message) {
   return { content: [{ type: "text", text: String(message) }], isError: true };
 }
@@ -271,7 +359,7 @@ function citationUrl(uri, origin) {
   return `${origin}/app`;
 }
 
-async function runAsk(env, deps, args, profile) {
+async function runAsk(env, deps, args, profile, id) {
   const question = String(args?.question || "").trim();
   if (!question) return toolError("a question is required");
 
@@ -363,12 +451,13 @@ async function runAsk(env, deps, args, profile) {
       : [...guidance, ...statusLines, thought.answer, ...addenda];
     // Hide standalone server scores without rewriting finalized source evidence.
     const rendered = ownerOutputText(lines.join('\n'));
-    return { ...answerResult(rendered), structuredContent: { answer: rendered, answer_kind: 'document_reading',
+    return boundedDocumentReply(id, { ...answerResult(rendered), structuredContent: { answer: rendered, answer_kind: 'document_reading',
       answer_fallback_reason: thought.answer_contract?.fallback_reason,
       citations, results, evidence_gate, gaps, ...aside,
       answer_contract: thought.answer_contract,
       confidence: documentResponseConfidence(thought),
-      retrieval_coverage: thought.retrieval_coverage } };
+      retrieval_coverage: thought.retrieval_coverage } }, false,
+        finalInvitation ? null : ownerOutputText([...guidance, ...statusLines, thought.answer].join('\n')));
   }
   const refusalExplanation = () => {
     const lines = [];
@@ -1152,12 +1241,12 @@ async function handleMcpImpl(env, request, url, deps) {
       if (name === "ask") {
         if (profileHas(profile.name, "diagnostics:read")) deps.timing?.expose();
         deps.timing?.setRoute("mcp.ask");
-        return rpcResult(id, await runAsk(env, deps, args, profile));
+        return rpcResult(id, await runAsk(env, deps, args, profile, id));
       }
       if (name === "search") {
         if (profileHas(profile.name, "diagnostics:read")) deps.timing?.expose();
         deps.timing?.setRoute("mcp.search");
-        return rpcResult(id, await runSearch(deps, args, url.origin));
+        return rpcResult(id, boundedDocumentReply(id, await runSearch(deps, args, url.origin), true));
       }
       if (name === "fetch") return rpcResult(id, await readOwnerDocumentPage(env, args, url.origin, {requireRevision:Boolean(deps.transport?.modern)}));
       // The former one-call deletion name is permanently inert. In particular,

@@ -30,9 +30,13 @@ export const historyChunks = (expected,d="d") => `EXISTS (SELECT 1 FROM document
   AND ${pointer('head')} IS NULL AND (SELECT count(*)=${expected} AND min(ch.chunk_ix)=0
     AND max(ch.chunk_ix)=${expected}-1 FROM chunks ch WHERE ch.doc_uid=head.doc_uid${activeChunkSql('ch','head')}))`;
 
+// A new document has no prior hash and cannot own a copy. For existing
+// heads, many documents can share a zone (including NULL). Prefer the live
+// hash index while retaining the exact source, zone and pointer checks.
 export const hasCopies = d => `EXISTS (SELECT 1 FROM documents a
-  WHERE a.content_hash=${d}.content_hash AND a.content_hash!='' AND a.deleted_at IS NULL
-  AND a.source=${d}.source AND a.zone IS ${d}.zone AND ${pointer('a')}=${d}.doc_uid)`;
+  WHERE ${d}.content_hash IS NOT NULL
+  AND a.content_hash=${d}.content_hash AND a.content_hash!='' AND a.deleted_at IS NULL
+  AND a.source=${d}.source AND likely(a.zone IS ${d}.zone) AND ${pointer('a')}=${d}.doc_uid)`;
 
 // Keep the table check in the existing read to preserve refresh statement budgets.
 // NULL also keeps same-batch peers out of dedupe until all alias guards can run.

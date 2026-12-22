@@ -291,6 +291,7 @@ export async function runDriveIncremental({
   let repairAdvanced = false;
   let windowFailed = false;
   let changesScanned = 0;
+  let photoRetries = 0;
   const failure = (file, reason, code = "file_failed", retryable = true, details = {}) => {
     const uid = details.key || `${sourceName}:${file.id}`;
     const previous = state.drive_failures[uid];
@@ -454,9 +455,13 @@ export async function runDriveIncremental({
       delete state.drive_restore_pending[uid];
       return { prepared: true };
     } catch (error) {
+      // A definitive per-page OCR reply can arrive after the walk deadline.
+      // Save the retry before moving the offset, even in that case.
+      const photoOcrOnly = (error.code === 'owner_upload_ocr_unavailable' && error.status === 502) ||
+        (error.code === 'owner_upload_ocr_retry_later' && error.status === 425);
       // A timed-out Brain readback must keep the item retryable even after the first-load budget expires.
       if (error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' ||
-          !error.driveRequestTimeout &&
+          !photoOcrOnly && !error.driveRequestTimeout &&
           firstLoad && (error.reason === 'requestDeadline' || now() >= deadlineAt)) throw error;
       const permanent = drive.isPermanentFileFailure(error);
       if (permanent && !firstLoad) {
@@ -473,8 +478,7 @@ export async function runDriveIncremental({
         { version, ...held });
       // One photo's failed or held private OCR call (HTTP 502 or 425) is about that
       // page, not the run. Keep it as a visible retry and let the walk and feed go on.
-      const photoOcrOnly = (error.code === 'owner_upload_ocr_unavailable' && error.status === 502) ||
-        (error.code === 'owner_upload_ocr_retry_later' && error.status === 425);
+      if (photoOcrOnly) photoRetries++;
       if (!permanent && !photoOcrOnly && runWideFailure(error, recovery)) throw error;
       result.skipped++;
       state.drive_retry_feed_pending = true;
@@ -561,9 +565,9 @@ export async function runDriveIncremental({
     feedStarted = true;
     // Proof and removal inventory can spend the whole window, even with
     // retries disabled. Give every daily its changes turn before those reads.
-    const feedFirst = dailyRecent;
+    let feedFirst = dailyRecent;
     if (feedFirst) result.recent_pass = true;
-    if (!feedFirst && canWalk && firstLoadPending(state) && withinBudget()) {
+    if (!feedFirst && canWalk && (firstLoadPending(state) || priorTerminalToken !== state.sync_token) && withinBudget()) {
       // A saved, covered page anchors this new work to the existing feed.
       // An expired or malformed feed must still go through reviewed recovery.
       const prior = state.drive_change_page;
@@ -577,10 +581,18 @@ export async function runDriveIncremental({
       } else if (!validChangeCheckpoint(prior,state.sync_token)) {
         throw new Error("Drive saved page checkpoint is invalid; preserve it for review");
       }
-      const feedTurn = budget.maxFiles === 1 && state.drive_first_load_feed_turn === true;
-      if (budget.maxFiles === 1) { state.drive_first_load_feed_turn = !feedTurn; save(); }
-      if (!feedTurn) await firstLoad(Math.max(1,Math.floor(budget.maxFiles / 2)), Math.min(windowDeadline,started + budget.timeBudgetMs / 2));
+      // Give a busy feed a whole turn ahead of ALL background reads.
+      // Finish a parked token transition or root check too. During repair
+      // settle even a parked no-op before repair probes the token again.
+      const page = state.drive_change_page;
+      feedFirst = !state.drive_history_turn && Boolean(page.changes.length ||
+        prior && (page.nextToken !== page.token || page.root_verification || driveRepairPending(state) || budget.maxFiles === 1));
     }
+    if (canWalk) state.drive_history_turn = feedFirst;
+    const backgroundLimit = () => Math.min(budget.maxFiles - result.scanned, Math.max(1, Math.floor(budget.maxFiles / 2)));
+    const walkSlice = () => firstLoad(backgroundLimit(),
+      Math.min(windowDeadline, started + budget.timeBudgetMs / 2));
+    if (!feedFirst && withinBudget()) await walkSlice();
     const checkProgress = () => validateProgress({deadlineAt:Math.min(deadlineAt, started + budget.timeBudgetMs / 3), maxEntries:100});
     if (!feedFirst) {
       progressChecked = await checkProgress();
@@ -589,6 +601,14 @@ export async function runDriveIncremental({
     // A held-family repair can spend the entire time budget at any file limit.
     // Persist alternating turns so it cannot starve the saved change page.
     const repairTurn = !feedFirst && state.drive_repair_feed_turn !== true;
+    const repairSlice = async () => {
+      state.drive_repair_feed_turn = true; save();
+      const repair = state.drive_repair;
+      const before = driveRepairPosition(repair);
+      await runDriveRepair({drive,getToken,state,sourceName,policy,policyFingerprint,process,readStoredPage,save,now,
+        deadlineAt:windowDeadline,maxFiles:backgroundLimit(),maxPages:budget.maxPages});
+      repairAdvanced = repair === state.drive_repair && driveRepairPosition(repair) !== before;
+    };
     if (!feedFirst && !repairTurn && driveRepairPending(state)) {
       state.drive_repair_feed_turn = false; save();
     }
@@ -603,12 +623,7 @@ export async function runDriveIncremental({
       const checkedPage = {token:state.sync_token,...observed,offset:0};
       if (!validChangeCheckpoint(checkedPage,state.sync_token)) throw new Error('Drive saved page checkpoint is invalid; preserve it for review');
       if (!cached) {state.drive_change_page = checkedPage;requested.add(state.sync_token);save();}
-      state.drive_repair_feed_turn = true; save();
-      const repair = state.drive_repair;
-      const before = driveRepairPosition(repair);
-      await runDriveRepair({drive,getToken,state,sourceName,policy,policyFingerprint,process,readStoredPage,save,now,
-        deadlineAt:windowDeadline,maxFiles:Math.max(1,Math.floor(budget.maxFiles/2)),maxPages:budget.maxPages});
-      repairAdvanced = repair === state.drive_repair && driveRepairPosition(repair) !== before;
+      await repairSlice();
     }
     const retryCandidates = () => [...new Set([
       ...Object.keys(state.drive_failures).filter(uid => state.drive_failures[uid].id !== null &&
@@ -767,6 +782,13 @@ export async function runDriveIncremental({
       }
       if (page.terminal) break;
     }
+    // A fast terminal page has already proved the feed usable. Spend spare
+    // capacity on history without an extra changes request.
+    if (feedFirst && !dailyRecent && result.feed_caught_up && withinBudget()) {
+      if (firstLoadPending(state)) await walkSlice();
+      if (!firstLoadPending(state) && driveRepairPending(state) && typeof readStoredPage === 'function' && withinBudget())
+        await repairSlice();
+    }
     // Fresh account-wide events need the same absence check as carried ones.
     // Otherwise a harmless event could ask for owner attention until tomorrow.
     await recheckDecisions();
@@ -836,7 +858,7 @@ export async function runDriveIncremental({
     const recoveryBlocked = result.recovery_pending > 0 && !restoring &&
       (result.retryable_failures > 0 || !folderPending);
     const walkAdvanced = folderPending && result.first_load.checked > firstChecked &&
-      !result.failed && !result.refused && !result.cause;
+      result.failed === photoRetries && !result.refused && !result.cause;
     // Either pass can spend the window before reaching an old decision error.
     // Keep the error for the next attempt. A failed read still vetoes this one.
     const recheckDeferred = ((retriesDeferred && advancing) || walkAdvanced) &&

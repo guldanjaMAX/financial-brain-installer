@@ -194,9 +194,25 @@ async function walkDriveFolders({drive,getToken,repair,policy,process,save,now,d
     const stored = inventory && await inventory(page.files.slice(page.offset).filter(file => file.mimeType !== drive.FOLDER_MIME), deadlineAt);
     while (page.offset < page.files.length && files < maxFiles && now() < deadlineAt) {
       const file = page.files[page.offset];
+      // One indexed inventory reply proves this entire contiguous run.
+      // Commit it together, stopping before any folder or unproved item.
+      if (file.mimeType !== drive.FOLDER_MIME && stored?.has(file.id)) {
+        let count = 1;
+        while (files + count < maxFiles && page.offset + count < page.files.length) {
+          const next = page.files[page.offset + count];
+          if (next.mimeType === drive.FOLDER_MIME || !stored.has(next.id)) break;
+          count++;
+        }
+        commitRepair(repair,save,()=>{
+          repair.scanned += count;
+          repair.prepared += count;
+          page.offset += count;
+        });
+        files += count;
+        continue;
+      }
       if (!(folder.shallow && file.mimeType === drive.FOLDER_MIME)) {
-        const outcome = stored?.has(file.id) ? { prepared:true } :
-          await process({fileId:file.id,file}, {recovery:true,repair:true,firstLoad:Boolean(inventory),deadlineAt});
+        const outcome = await process({fileId:file.id,file}, {recovery:true,repair:true,firstLoad:Boolean(inventory),deadlineAt});
         const descend = file.mimeType === drive.FOLDER_MIME && !seen.has(file.id) &&
           outcome?.descend !== false && (!inventory || outcome?.descend);
         commitRepair(repair,save,()=>{

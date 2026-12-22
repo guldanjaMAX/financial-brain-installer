@@ -1,3 +1,4 @@
+import { LocalCheckTimeout } from "./local-check.mjs";
 import { CLOUD_OWNED_REFRESH_REASON, driveFirstLoadContinuing, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
@@ -39,6 +40,7 @@ import {
   normalizeGmailSetAside,
   providerNoChangeCheckAt,
   providerWithheldCheckAt,
+  providerWithheldReason,
 } from "../worker/src/lib/source-receipt.js";
 import { redactAll, sanitizeSensitiveLinks, scan } from "../worker/src/lib/secret-scan.js";
 import {
@@ -372,6 +374,7 @@ export async function runDailyRefresh({
   }
 
   const sourceResults = [];
+  let failedDuringRemovalReview = false;
   let attentionEntries = [...scheduleAttention];
   try {
     lock.assertOwned();
@@ -797,15 +800,24 @@ export async function runDailyRefresh({
             Date.parse(check) <= Date.parse(checkedAt) && (!prior || Date.parse(check) > Date.parse(prior)) &&
             (beforeBySource[name] === afterBySource[name] || terminalContinuation);
         });
+        const localChecks = selectedEntries?.[0]?.local_checks || [];
         const withheldBySource = Object.keys(afterBySource).map((name) => {
           const row = afterInventory?.[name];
           const check = providerWithheldCheckAt(row?.kind, row?.latest_run);
-          const prior = validTimestamp(baseline?.[name]?.last_check_at) || beforeBySource[name];
+          if (row?.kind === "upload") {
+            const proof = localChecks.find(item => item.source === name);
+            if (!proof || row.status !== "ready" || row.latest_run?.run_id !== proof.run_id ||
+                providerWithheldReason(proof.reasons) !== providerWithheldReason(row.latest_run.withheld_reasons)) return null;
+          }
+          const prior = validTimestamp(baseline?.[name]?.last_check_at) ||
+            validTimestamp(baseline?.[name]?.latest_run?.finished_at) || beforeBySource[name];
           return check && Date.parse(row.latest_run.started_at) >= Date.parse(sourceStartedAt) &&
             Date.parse(check) <= Date.parse(checkedAt) && (!prior || Date.parse(check) > Date.parse(prior)) ? check : null;
         });
         const withheldAggregate = dailyWithheldAggregate(latestRuns, withheldBySource);
-        const withholdingEvidenceInvalid = withheldAggregate === null;
+        const withholdingEvidenceInvalid = withheldAggregate === null || localChecks.some(proof =>
+          afterInventory?.[proof.source]?.kind !== "upload" ||
+          !withheldBySource[Object.keys(afterBySource).indexOf(proof.source)]);
         const docsWithheld = withholdingEvidenceInvalid ? null : withheldAggregate.count;
         const docsRefused = latestRuns.every((run) => Number.isSafeInteger(run?.docs_refused))
           ? latestRuns.reduce((sum, run) => sum + run.docs_refused, 0) : null;
@@ -840,8 +852,12 @@ export async function runDailyRefresh({
         const docsExcluded = Number.isSafeInteger(runResult?.excluded) ? runResult.excluded : null;
         // Certified Drive set-asides and mail/calendar credential omissions allow a
         // completed daily check while keeping the omitted count visible.
-        const policyCheck = (isDrive || ["gmail", "calendar"].includes(source.key)) && withheldBySource.length > 0 &&
-          withheldBySource.every(Boolean);
+        const localPolicyCheck = ["upload", "local_folder", "chosen_folders"].includes(source.run_key) &&
+          localChecks.length > 0 && !withholdingEvidenceInvalid &&
+          latestRuns.every((run, i) => withheldBySource[i] ||
+            (run?.docs_refused === 0 && (noChangeBySource[i] || run.outcome === "completed")));
+        const policyCheck = localPolicyCheck || ((isDrive || ["gmail", "calendar"].includes(source.key)) &&
+          withheldBySource.length > 0 && withheldBySource.every(Boolean));
         if (checkVerified && !policyCheck && (latestRuns.some((run) => run?.outcome === "partial") ||
             runResult?.partial > 0 || docsExcluded > 0)) outcome = "partial";
         if (!checkVerified) {
@@ -878,12 +894,21 @@ export async function runDailyRefresh({
             try {
               const evidence = normalizeSourceFailureEvidence(row.last_failure, {status:"error", kind:"drive",
                 metricsVersion:run.metrics_version, measuredDocsFailed:run.docs_failed, measuredDocsRefused:run.docs_refused});
-              return driveFileAttentionPresentation(evidence, {...run,error:"INGEST_FAILED"},Date.parse(checkedAt));
+              const counts = evidence?.reason_counts;
+              const review = driveFileAttentionPresentation(evidence, {...run,error:"INGEST_FAILED"},Date.parse(checkedAt));
+              // A verified removal review can coexist with a failed file. Show
+              // that check and its retained copies without passing the daily run.
+              if (counts?.item_retry) {
+                if (!review || !(counts.removal_hold || counts.removal_kept)) return null;
+                return { ...review, failedReadOrWrite: true };
+              }
+              return review;
             } catch { return null; }
           });
           if (attention.length && attention.every(value=>value?.state === "review")) {
             outcome = "partial";
             reason = attention.map(value=>value.reason).join(" ");
+            failedDuringRemovalReview ||= attention.some(value => value.failedReadOrWrite);
             driveCheckedAt = attention.map(value=>value.checked_at).sort().at(-1);
           }
         }
@@ -897,7 +922,7 @@ export async function runDailyRefresh({
           completed_at: timestamp(now),
           last_successful_run_at_before: before,
           last_successful_run_at_after: after,
-          freshness_advanced: freshnessAdvanced || driveCheckedAt !== null,
+          freshness_advanced: freshnessAdvanced || driveCheckedAt !== null || ((isDrive || localPolicyCheck) && policyCheck && checkVerified),
           ...(freshnessUnknown ? {
             freshness_state: "unknown",
             reason_code: "source_inventory_unavailable",
@@ -1024,7 +1049,8 @@ export async function runDailyRefresh({
     const noSourceCheck = scheduledInvocation && !previouslyCovered && sourceResults.every(entry =>
       entry.more_history !== true && (["held", "skipped", "unavailable", "deferred"].includes(entry.status) ||
         (entry.source === "bank_activity" && entry.reason_code === "bank_slot_unverified")));
-    const status = mixedCoverage ? "partial"
+    const status = failedDuringRemovalReview ? "failed"
+      : mixedCoverage ? "partial"
       : failed ? "failed"
       : sourceResults.some(entry => entry.status === "waiting_for_owner") ? "waiting_for_owner"
       : noSourceCheck ? "deferred"
@@ -1501,7 +1527,8 @@ if (IS_MAIN) {
   }).catch((error) => {
     // Only this typed failure may expose a concrete command. Rebuild it from
     // the entry arguments; arbitrary exception text stays private.
-    console.error(error?.code === WINDOWS_BRAIN_FOLDER_ACCESS ? WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE
+    console.error(error instanceof LocalCheckTimeout ? error.message
+      : error?.code === WINDOWS_BRAIN_FOLDER_ACCESS ? WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE
       : error?.code === "daily_schedule_definition_obsolete"
       ? `Daily refresh did not run: its approved definition is out of date. Next run: ${dailyRefreshRecoveryCommand(process.argv[3])}`
       : new Set(["daily_schedule_node_missing", "daily_schedule_node_unusable"]).has(error?.code)

@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck } from "../operations/local-check.mjs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { win32 } from "node:path";
@@ -45,21 +46,21 @@ export function nativeCloudMetadata(paths, { platform = process.platform, spawn 
     // requiring permission to execute a downloaded .ps1, without changing the
     // owner's execution policy or accepting a caller-supplied command.
     const script = readFileSync(WINDOWS_HELPER, "utf8");
-    result = spawn(win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    result = runLocalCheck(spawn, win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
         input: JSON.stringify(paths).replace(/[^\x00-\x7f]/g,
           character => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`),
         encoding: "utf8", windowsHide: true,
         env: { SystemRoot: systemRoot, WINDIR: systemRoot,
           ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
-          ...(process.env.TMP ? { TMP: process.env.TMP } : {}) }, timeout: 15_000,
+          ...(process.env.TMP ? { TMP: process.env.TMP } : {}) }, timeout: LOCAL_CHECK_MS,
         maxBuffer: Math.max(16_384, paths.length * 128),
       });
   } else {
     // BSD stat uses lstat unless -L is supplied. %f is st_flags, including
     // SF_DATALESS; neither stat nor this helper opens the data fork.
-    result = spawn("/usr/bin/stat", ["-f", "%f", "--", ...paths], {
-      encoding: "utf8", env: {}, timeout: 15_000, maxBuffer: Math.max(16_384, paths.length * 32),
+    result = runLocalCheck(spawn, "/usr/bin/stat", ["-f", "%f", "--", ...paths], {
+      encoding: "utf8", env: {}, timeout: LOCAL_CHECK_MS, maxBuffer: Math.max(16_384, paths.length * 32),
     });
   }
   if (result.error || result.status !== 0) throw new Error("cloud metadata unavailable");

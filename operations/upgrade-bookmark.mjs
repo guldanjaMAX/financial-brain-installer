@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout, guardLocalRetry } from "./local-check.mjs";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -127,10 +128,11 @@ export function secureMacUpgradeBookmarkPath(path, {
   const invoke = (command, args) => {
     let result;
     try {
-      result = run(command, args, {
+      result = runLocalCheck(run, command, args, {
         env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, encoding: null,
-        shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 15_000,
-      });
+        shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: LOCAL_CHECK_MS,
+      }, { beforeRetry: command === "/bin/chmod" ? guardLocalRetry(path) : undefined });
+      if (result?.error instanceof LocalCheckTimeout) throw result.error;
       if (result?.status !== 0 || result.error || result.signal) throw new Error("ACL unavailable");
       return String(result.stdout);
     } finally {
@@ -153,7 +155,8 @@ export function secureMacUpgradeBookmarkPath(path, {
       }
     }
     if (header[10] === "+" && lines.length === 0) throw new Error("missing ACL entries");
-  } catch {
+  } catch (error) {
+    if (error instanceof LocalCheckTimeout) throw error;
     throw new Error("recovery receipt macOS ACL could not be protected and verified");
   }
 }
@@ -171,6 +174,7 @@ function accessUpgradeFile(record, {
   macAcl = secureMacUpgradeBookmarkPath,
   platform = process.platform,
 } = {}, { filename = `${randomUUID()}.json`, action = "write", stamp = true } = {}) {
+  const allowMissing = action === "read" || action === "clearIfPresent";
   const sameFile = (left, right) => left.dev === right.dev && left.ino === right.ino;
   const assertDirectory = (path) => {
     const stat = io.lstatSync(path);
@@ -194,16 +198,19 @@ function accessUpgradeFile(record, {
     const parent = dirname(path);
     if (parent !== path) ensureDirectory(parent);
     try {
-      assertDirectory(path);
+      return assertDirectory(path);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
       io.mkdirSync(path, { mode: 0o700 });
       syncDirectory(parent);
-      assertDirectory(path);
+      return assertDirectory(path);
     }
   };
   directory = resolve(directory);
-  if (action === "write") ensureDirectory(directory);
+  // Consume the leaf stat returned by the walk immediately. Canonical,
+  // private-mode and post-I/O checks are separate observations.
+  let directoryStat;
+  if (action === "write") directoryStat = ensureDirectory(directory);
   else {
     // Check parents first. A missing child beneath a junction is not evidence
     // that a private receipt has never been written.
@@ -213,13 +220,12 @@ function accessUpgradeFile(record, {
       if (dirname(path) === path) break;
     }
     for (const path of ancestors.reverse()) {
-      try { assertDirectory(path); } catch (error) {
-        if (error.code === "ENOENT" && action === "read") return null;
+      try { directoryStat = assertDirectory(path); } catch (error) {
+        if (error.code === "ENOENT" && allowMissing) return null;
         throw error;
       }
     }
   }
-  const directoryStat = assertDirectory(directory);
   // Native casing can differ on case-insensitive volumes. Check the identity
   // of both spellings after checking every component for actual links.
   const canonical = io.realpathSync.native(directory);
@@ -254,14 +260,14 @@ function accessUpgradeFile(record, {
       bytes = io.readFileSync(fd, "utf8");
       if (Buffer.byteLength(bytes) !== observed.size) throw new Error("update checkpoint changed");
     } catch (error) {
-      if (!observed && error.code === "ENOENT" && action === "read") return null;
+      if (!observed && error.code === "ENOENT" && allowMissing) return null;
       throw error;
     } finally { if (fd !== undefined) io.closeSync(fd); }
     if (!sameFile(observed, io.lstatSync(path)) || !sameFile(directoryStat, assertDirectory(directory))) {
       throw new Error("update checkpoint identity changed");
     }
     const value = JSON.parse(bytes);
-    if (action === "clear") {
+    if (action === "clear" || action === "clearIfPresent") {
       if (bytes !== JSON.stringify(record) + "\n") throw new Error("update checkpoint changed");
       io.unlinkSync(path);
       syncDirectory(directory);
@@ -324,5 +330,6 @@ export function upgradeSelfcheckCheckpoint(binding, { home = homedir(), ...optio
     read: () => accessUpgradeFile(null, settings, { filename, action: "read" }),
     claim: record => accessUpgradeFile(record, settings, { filename, stamp: false }),
     clear: record => accessUpgradeFile(record, settings, { filename, action: "clear" }),
+    clearIfPresent: record => accessUpgradeFile(record, settings, { filename, action: "clearIfPresent" }),
   };
 }

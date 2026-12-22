@@ -7,6 +7,7 @@
  * credential input. Cleanup never removes the packaged image.
  */
 
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout, guardLocalRetry } from "./local-check.mjs";
 import { inspectWindowsDpapiSignedHelper } from "./windows-dpapi-signed.mjs";
 
 import { createHash } from "node:crypto";
@@ -131,7 +132,7 @@ function assertFixedSource(path = WINDOWS_DPAPI_SOURCE) {
 
 function privateDirectory(details, run) {
   const directory = mkdtempSync(join(details.temporaryRoot, "brain-dpapi-"));
-  const result = run(details.icacls, [
+  const result = runLocalCheck(run, details.icacls, [
     directory,
     "/inheritance:r",
     "/grant:r", `${details.identity}:(OI)(CI)F`,
@@ -140,13 +141,14 @@ function privateDirectory(details, run) {
     env: details.env,
     shell: false,
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 15_000,
+    timeout: LOCAL_CHECK_MS,
     windowsHide: true,
-  });
+  }, { beforeRetry: guardLocalRetry(directory) });
   const passed = result?.status === 0 && !result?.error;
   wipeResult(result);
   if (!passed) {
     try { rmdirSync(directory); } catch {}
+    if (result?.error instanceof LocalCheckTimeout) throw staged("timeout", result.error.message);
     throw staged("build_acl", "Windows could not restrict the DPAPI build directory");
   }
   return directory;
@@ -154,7 +156,8 @@ function privateDirectory(details, run) {
 
 function compile(details, directory, source, run) {
   const helper = join(directory, "windows-dpapi-helper.exe");
-  const result = run(details.compiler, [
+  const revalidate = guardLocalRetry(directory);
+  const result = runLocalCheck(run, details.compiler, [
     "/nologo", "/target:exe", "/optimize+", `/out:${helper}`,
     "/reference:System.Security.dll", source,
   ], {
@@ -162,11 +165,17 @@ function compile(details, directory, source, run) {
     env: details.env,
     shell: false,
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 30_000,
+    timeout: LOCAL_CHECK_MS,
     windowsHide: true,
-  });
+  }, { beforeRetry() {
+    revalidate();
+    assertFixedSource(source);
+    // Do not overwrite an incomplete or unrecognized compiler artifact.
+    if (readdirSync(directory).length) throw staged("timeout", "DPAPI compilation timed out");
+  } });
   const passed = result?.status === 0 && !result?.error;
   wipeResult(result);
+  if (result?.error instanceof LocalCheckTimeout) throw staged("timeout", result.error.message);
   if (!passed) throw staged("compile", "Windows could not compile the DPAPI helper");
   const identity = lstatSync(helper);
   if (!identity.isFile() || identity.isSymbolicLink() || identity.nlink !== 1 ||
@@ -365,6 +374,20 @@ export function prepareWindowsDpapiSession(options = {}) {
   }
 }
 
+// The helper has its own 60s watchdog. Both that exact bridge report and
+// the outer watchdog consume the same one retry. A fresh bridge revalidates
+// the pinned image before accepting input. Launch refusals remain separate.
+export function runDpapiBridgeCheck(run, command, args, options) {
+  return runLocalCheck((program, argv, settings) => {
+    const result = run(program, argv, settings);
+    if (result?.status === 1 && !result.error && !result.signal && !outputLength(result.stdout) &&
+        String(result.stderr) === "BRAIN_DPAPI_STAGE:timeout\n") {
+      return {...result, error: new LocalCheckTimeout()};
+    }
+    return result;
+  }, command, args, {timeout: 90_000, ...options});
+}
+
 function outputLength(value) {
   if (Buffer.isBuffer(value)) return value.length;
   return value === undefined || value === null ? 0 : String(value).length;
@@ -396,11 +419,11 @@ function recordLaunchAttempts(attempts) {
  * credential record). `invoke(session)` runs the bridge against that session's
  * captured helper and returns the raw child result for the caller to judge.
  *
- * Only an unsigned fallback launch refusal is retried. A signed-image refusal
+ * Only an unsigned fallback launch refusal replaces the helper. A signed-image refusal
  * fails closed without compiling. The unsigned helper is disposed through the
  * normal captured-identity cleanup, and the next prepare compiles a new helper
  * into a new random private folder with the same compiler discovery, ACL, and
- * hard-link checks. Preparation and compile failures propagate unretried.
+ * hard-link checks. This loop does not retry preparation or compilation.
  */
 export function runWithWindowsDpapiHelper(invoke, {
   prepare = prepareWindowsDpapiSession,

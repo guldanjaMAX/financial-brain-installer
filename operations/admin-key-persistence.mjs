@@ -8,6 +8,7 @@
  * small allowlisted environment.
  */
 
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./local-check.mjs";
 import { spawnSync } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
@@ -168,7 +169,7 @@ function childOptions(options, input = undefined) {
     maxBuffer: MAX_KEYCHAIN_OUTPUT_BYTES,
     shell: false,
     stdio: input === undefined ? ["ignore", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
-    timeout: options.timeoutMs ?? 15_000,
+    timeout: options.timeoutMs ?? LOCAL_CHECK_MS,
     windowsHide: true,
   };
 }
@@ -193,7 +194,7 @@ export function readAdminKeyFromKeychain(locator, options = {}) {
     "-w",
   ];
   const runOptions = childOptions(options);
-  const result = processRunner(options)(command, args, runOptions);
+  const result = runLocalCheck(processRunner(options), command, args, runOptions);
   let stdout;
   let stderr;
   try {
@@ -202,8 +203,8 @@ export function readAdminKeyFromKeychain(locator, options = {}) {
     if (result?.status !== 0 || result?.error) {
       if (keychainNotFound({ ...result, stderr })) return null;
       if (result?.error?.code === "ETIMEDOUT") {
-        const seconds = Math.round((options.timeoutMs ?? 15_000) / 1000);
-        throw new Error(`reading the macOS Keychain admin key timed out after ${seconds} seconds`);
+        const seconds = Math.round((options.timeoutMs ?? LOCAL_CHECK_MS) / 1000);
+        throw new Error(`reading the macOS Keychain admin key timed out after two attempts of ${seconds} seconds each`);
       }
       throw new Error("macOS Keychain could not read the declared admin key item");
     }
@@ -254,7 +255,8 @@ function writeKeychainValue(locator, secret, options) {
   assertSecretOutsideMetadata(secret, command, args, runOptions.env);
   let result;
   try {
-    result = processRunner(options)(command, args, runOptions);
+    result = runLocalCheck(processRunner(options), command, args, runOptions, {retry: false});
+    if (result?.error instanceof LocalCheckTimeout || result?.status === 91) throw new LocalCheckTimeout();
     if (result?.status !== 0 || result?.error) {
       throw new Error("macOS Keychain could not update the declared admin key item");
     }

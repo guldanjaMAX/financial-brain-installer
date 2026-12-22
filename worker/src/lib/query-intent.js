@@ -239,7 +239,7 @@ const normalizedTokens = (value) => String(value || "")
 // Match the whole request. A sender, subject, time bound or other qualifier
 // requires ordinary retrieval, even when the question also asks for recency.
 export function isNewestGmailQuestion(query) {
-  return /^(?:(?:what(?:['’]s| is)|show me|find) )?(?:(?:my|the) )?(?:newest|latest|most recent) (?:(?:e-?mail|message) (?:in|from) (?:my )?gmail|gmail (?:e-?mail|message))[?.!]?(?: cite (?:the message|it) by subject and date\.?)?$/iu
+  return /^(?:(?:what(?:['’]s| is)|show me|find) )?(?:(?:my|the) )?(?:newest|latest|most recent) (?:(?:e-?mail|message) (?:in|from) (?:my )?gmail(?: inbox)?|gmail (?:e-?mail|message))[?.!]?(?: cite (?:the message|it) by subject and date\.?)?$/iu
     .test(String(query).trim().replace(/\s+/g, ' '));
 }
 

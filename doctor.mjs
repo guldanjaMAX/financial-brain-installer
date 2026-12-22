@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/local-check.mjs";
 import { checkDecision } from './operations/check-policy.mjs';
 /**
  * Preflight for an install.
@@ -395,7 +396,7 @@ export function wranglerProfileArgs(
 }
 
 export function run(cmd, args = [], {
-  timeout = 20_000,
+  timeout = LOCAL_CHECK_MS,
   env,
   inheritEnv = true,
   input,
@@ -420,7 +421,12 @@ export function run(cmd, args = [], {
     const invocation = platformCommandInvocation(cmd, args, {
       platformName, nodePath, environment: finalEnv, existsImpl,
     });
-    const r = processRunner(invocation.command, invocation.args, {
+    // CLI registration writes and remote commands have their own recovery.
+    const retry = (args.length === 1 && args[0] === "--version") ||
+      (args.length === 2 && ["auth", "login"].includes(args[0]) && args[1] === "status") ||
+      (args[0] === "mcp" && ["get", "list"].includes(args[1])) ||
+      args.at(-1) === WINDOWS_ELEVATION_PROBE;
+    const r = runLocalCheck(processRunner, invocation.command, invocation.args, {
       encoding: "utf-8",
       timeout,
       shell: false,
@@ -429,11 +435,14 @@ export function run(cmd, args = [], {
       ...(maxBuffer === undefined ? {} : { maxBuffer }),
       ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       windowsHide: true,
-    });
+    }, { retry });
+    if (r.error instanceof LocalCheckTimeout) {
+      return { ok: false, timedOut: true, out: r.error.message, stdout: "", stderr: "", missing: false };
+    }
     const stdout = String(r.stdout || "");
     const stderr = String(r.stderr || "");
     return {
-      ok: r.status === 0,
+      ok: r.status === 0 && !r.error && !r.signal,
       out: `${stdout}${stderr}`,
       stdout,
       stderr,
@@ -552,10 +561,11 @@ export function checkInstallPrivilege({
       const result = runCommand(command, [
         "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_ELEVATION_PROBE,
       ], {
-        timeout: 30_000,
+        timeout: LOCAL_CHECK_MS,
         inheritEnv: false,
         env: localToolEnvironment(environment),
       });
+      if (result.timedOut) return check("Install session", FAIL, result.out);
       if (result.ok && /BRAIN_STANDARD_USER/.test(result.out)) elevated = false;
       else if (result.ok && /BRAIN_ELEVATED/.test(result.out)) elevated = true;
     }
@@ -744,10 +754,11 @@ export function checkClaudeCode({
     ? { PATH: [windowsState.bin, environment.PATH || environment.Path || ""].filter(Boolean).join(";") }
     : {});
   const r = runCommand(command, ["--version"], {
-    timeout: 30_000,
+    timeout: LOCAL_CHECK_MS,
     inheritEnv: false,
     env: environmentForProbe,
   });
+  if (r.timedOut) return check("Claude Code", required ? FAIL : WARN, r.out);
   if (r.ok) {
     const version = (r.out.trim().split("\n")[0] || "present").slice(0, 40);
     if (windowsState?.installed && !windowsState.onPath) {
@@ -759,10 +770,11 @@ export function checkClaudeCode({
       );
     }
     const auth = runCommand(command, ["auth", "status"], {
-      timeout: 30_000,
+      timeout: LOCAL_CHECK_MS,
       inheritEnv: false,
       env: environmentForProbe,
     });
+    if (auth.timedOut) return check("Claude Code", required ? FAIL : WARN, auth.out);
     if (auth.ok) return check("Claude Code", OK, `${version}; signed in`);
     return check(
       "Claude Code",
@@ -858,10 +870,11 @@ export function checkCodex({
 } = {}) {
   const childEnvironment = localToolEnvironment(environment);
   const r = runCommand("codex", ["--version"], {
-    timeout: 30_000,
+    timeout: LOCAL_CHECK_MS,
     inheritEnv: false,
     env: childEnvironment,
   });
+  if (r.timedOut) return { ...check("Codex", WARN, r.out), available: false };
   if (!r.ok) {
     return {
       ...check("Codex", OK, "isn't installed. That's fine unless you want to use your Brain from Codex."),
@@ -870,10 +883,11 @@ export function checkCodex({
   }
   const version = (r.out.trim().split("\n")[0] || "present").slice(0, 40);
   const auth = runCommand("codex", ["login", "status"], {
-    timeout: 30_000,
+    timeout: LOCAL_CHECK_MS,
     inheritEnv: false,
     env: childEnvironment,
   });
+  if (auth.timedOut) return { ...check("Codex", WARN, auth.out), available: true };
   if (auth.ok) return { ...check("Codex", OK, `${version}; signed in`), available: true };
   return {
     ...check(

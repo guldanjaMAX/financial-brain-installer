@@ -1294,41 +1294,34 @@ export function prepareCloudflareDisposableProvisioningProvider(
         }),
       });
     };
-    const createMetadataIndex = async ({ propertyName, indexType }, {
-      sleep = (milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds)),
-      attempts = 100,
-    } = {}) => {
-      const expected = VECTOR_METADATA_INDEXES.find((entry) =>
-        entry.property_name === propertyName && entry.index_type === indexType);
-      if (!expected || typeof sleep !== "function" || !Number.isSafeInteger(attempts) ||
-          attempts < 1 || attempts > 100) {
+    const listMetadataIndexes = async () => {
+      const read = await transport.readVectorizeMetadataIndexes({
+        account_id: checkedAccountId, index_name: resourceName,
+      });
+      return read.indexes.map(({ property_name: propertyName, index_type: indexType }) => {
+        const expected = VECTOR_METADATA_INDEXES.find(entry => entry.property_name === propertyName);
+        if (expected && expected.index_type !== indexType ||
+            read.indexes.filter(entry => entry.property_name === propertyName).length !== 1) {
+          refuse("CF_DISPOSABLE_PROVIDER_METADATA_INDEX_MISMATCH");
+        }
+        const receipt = journalProviderResult(read,
+          { property_name: propertyName, index_type: indexType }, `read_metadata_${propertyName}`);
+        return { propertyName, indexType, receipt };
+      });
+    };
+    const createMetadataIndex = async ({ propertyName, indexType }) => {
+      if (!VECTOR_METADATA_INDEXES.some(entry =>
+        entry.property_name === propertyName && entry.index_type === indexType)) {
         refuse("CF_DISPOSABLE_PROVIDER_REQUEST_INVALID");
       }
-      const evidence = [];
       const created = await transport.createVectorizeMetadataIndex({
         account_id: checkedAccountId,
         index_name: resourceName,
         property_name: propertyName,
         index_type: indexType,
       });
-      evidence.push(directResponseEvidence(created, `create_metadata_${propertyName}`));
-      for (let attempt = 1; attempt <= attempts; attempt += 1) {
-        const read = await transport.readVectorizeMetadataIndexes({
-          account_id: checkedAccountId,
-          index_name: resourceName,
-        });
-        evidence.push(directResponseEvidence(read, `read_metadata_${propertyName}_${attempt}`));
-        const exact = read.indexes.filter((entry) => entry.property_name === propertyName);
-        if (exact.length === 1 && exact[0].index_type === indexType) {
-          return Object.freeze({
-            provider_metadata: aggregateProviderMetadata(evidence),
-            result: Object.freeze({ property_name: propertyName, index_type: indexType }),
-          });
-        }
-        if (exact.length > 0) refuse("CF_DISPOSABLE_PROVIDER_METADATA_INDEX_MISMATCH");
-        if (attempt < attempts) await sleep(3_000);
-      }
-      refuse("CF_DISPOSABLE_PROVIDER_METADATA_INDEX_UNCONFIRMED");
+      return journalProviderResult(created,
+        { property_name: propertyName, index_type: indexType }, `create_metadata_${propertyName}`);
     };
     const reconcileMetadataIndex = async (
       { propertyName, indexType }, beforeBoundary = async () => true,
@@ -1975,6 +1968,7 @@ export function prepareCloudflareDisposableProvisioningProvider(
       createVectorize: boundOperation(createVectorize),
       reconcileVectorize:
         boundOperation(reconcileVectorize),
+      listMetadataIndexes: boundOperation(listMetadataIndexes),
       createMetadataIndex:
         boundOperation(createMetadataIndex),
       reconcileMetadataIndex:

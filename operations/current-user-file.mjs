@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout, guardLocalRetry } from "./local-check.mjs";
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -46,18 +47,20 @@ function restrictWindowsPathToCurrentUser(path, grant, options = {}) {
   const args = [path, "/inheritance:r", "/grant:r", `${username}:${grant}`];
   let result;
   try {
-    result = (options.runAcl || spawnSync)(command, args, {
+    result = runLocalCheck(options.runAcl || spawnSync, command, args, {
       encoding: null,
       env,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: options.timeoutMs || 15_000,
+      timeout: options.timeoutMs || LOCAL_CHECK_MS,
       windowsHide: true,
-    });
-    if (result?.status !== 0 || result?.error) {
+    }, { beforeRetry: guardLocalRetry(path) });
+    if (result?.error instanceof LocalCheckTimeout) throw result.error;
+    if (result?.status !== 0 || result?.signal || result?.error) {
       throw new Error(`Windows could not restrict ${label} to the current user`);
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof LocalCheckTimeout) throw error;
     throw new Error(`Windows could not restrict ${label} to the current user`);
   } finally {
     wipeChildResult(result);
@@ -114,26 +117,28 @@ export function ensureWindowsBrainDirectoryAccess(options = {}) {
   const root = join(options.home ?? homedir(), '.brain');
   let before;
   try {
-    try { before = lstatSync(root); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    try { before = lstatSync(root, { bigint: true }); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
     if (!before.isDirectory() || before.isSymbolicLink()) throw new Error('unsafe root');
     const env = windowsFileChildEnvironment(options.environment ?? process.env);
     if (!win32Path.isAbsolute(String(env.SystemRoot || ''))) throw new Error('missing system runtime');
     const nativeOptions = {
       encoding: null, env: {...env, BRAIN_ACL_DIRECTORY: root}, shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'], timeout: options.timeoutMs || 15_000, windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'], timeout: options.timeoutMs || LOCAL_CHECK_MS, windowsHide: true,
       maxBuffer: 16 * 1024,
     };
     const assertIdentity = () => {
-      const after = lstatSync(root);
-      if (!after.isDirectory() || after.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino) throw new Error('changed root');
+      const after = lstatSync(root, { bigint: true });
+      if (!after.isDirectory() || after.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino ||
+          before.birthtimeNs !== after.birthtimeNs) throw new Error('changed root');
     };
     const inspect = () => {
       let result;
       try {
         assertIdentity();
-        result = (options.runProbe ?? spawnSync)(win32Path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-          ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(BRAIN_DIRECTORY_ACL_PROBE, 'utf16le').toString('base64')], nativeOptions);
-        if (result?.status !== 0 || result?.error) throw new Error('probe failed');
+        result = runLocalCheck(options.runProbe ?? spawnSync, win32Path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+          ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(BRAIN_DIRECTORY_ACL_PROBE, 'utf16le').toString('base64')], nativeOptions, { beforeRetry: assertIdentity });
+        if (result?.error instanceof LocalCheckTimeout) throw result.error;
+        if (result?.status !== 0 || result?.signal || result?.error) throw new Error('probe failed');
         const state = JSON.parse(String(result.stdout));
         if (!/^S-1-(?:\d+-)+\d+$/u.test(state.sid) || typeof state.protected !== 'boolean' || typeof state.inheritable !== 'boolean') throw new Error('invalid probe');
         assertIdentity();
@@ -145,14 +150,19 @@ export function ensureWindowsBrainDirectoryAccess(options = {}) {
     let result;
     try {
       assertIdentity();
-      result = (options.runAcl ?? spawnSync)(win32Path.join(env.SystemRoot, 'System32', 'icacls.exe'),
-        [root, '/grant:r', `*${state.sid}:(OI)(CI)F`], nativeOptions);
-      if (result?.status !== 0 || result?.error) throw new Error('grant failed');
+      result = runLocalCheck(options.runAcl ?? spawnSync, win32Path.join(env.SystemRoot, 'System32', 'icacls.exe'),
+        [root, '/grant:r', `*${state.sid}:(OI)(CI)F`], nativeOptions, { beforeRetry: assertIdentity });
+      if (result?.error instanceof LocalCheckTimeout) throw result.error;
+      if (result?.status !== 0 || result?.signal || result?.error) throw new Error('grant failed');
     } finally { wipeChildResult(result); }
     const verified = inspect();
     if (verified.sid !== state.sid || !verified.inheritable) throw new Error('grant not verified');
     return true;
-  } catch {
+  } catch (cause) {
+    if (cause instanceof LocalCheckTimeout) {
+      cause.message = 'Checking the local Brain folder timed out. Wait a minute, then try again.';
+      throw cause;
+    }
     const error = new Error(WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE);
     error.code = WINDOWS_BRAIN_FOLDER_ACCESS;
     error.supportCode = WINDOWS_BRAIN_FOLDER_ACCESS;

@@ -33,7 +33,7 @@ function launchRefused() {
 
 async function stagedAsync(stage, operation) {
   try { return await operation(); } catch (caught) {
-    if (caught?.stage === "launch") throw caught;
+    if (caught?.stage === "launch" || caught?.stage === "timeout") throw caught;
     const error = new Error(`Windows DPAPI stage failed: ${stage}`);
     error.stage = stage;
     throw error;
@@ -155,13 +155,19 @@ async function invoke({ helper, helperIdentity, expected, operation, expectedLen
     child.once("error", () => resolvePromise({ code: null, failed: true, launched: child.pid !== undefined }));
     child.once("close", (code) => resolvePromise({ code, failed, launched: true }));
   });
-  const timer = setTimeout(() => { failed = true; child.kill(); }, 20_000);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = !failed;
+    failed = true;
+    child.kill();
+  }, 60_000);
   child.stdin.on("error", () => { failed = true; });
   child.stdin.end(input);
   const result = await completed;
   clearTimeout(timer);
   if (result.failed || result.code !== 0 || total < 1 || total > maxOutput) {
     for (const chunk of chunks) chunk.fill(0);
+    if (timedOut) throw Object.assign(new Error("DPAPI timed out"), {stage: "timeout"});
     if (!result.launched && total === 0) throw launchRefused();
     throw new Error("DPAPI child failed");
   }

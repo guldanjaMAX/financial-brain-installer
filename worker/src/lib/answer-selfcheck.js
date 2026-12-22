@@ -3,6 +3,8 @@ import { normalizeLedgerText } from './money-analysis.js';
 import { PLATFORM_NAMES } from './money-platform.js';
 import { localDateFor } from './money-query-contract.js';
 import { DEFAULT_TENANT } from './fin-d1.js';
+import { effectiveAccountKindSql } from './fin-account-kinds.js';
+import { moneyMinorText } from './money-format.js';
 import { answerSelfcheckErrorReason } from './answer-selfcheck-reasons.mjs';
 import { moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { searchFailureCategory } from './store-d1.js';
@@ -48,10 +50,14 @@ async function boundedRead(action, ms = 10000) {
 const openWords = ['transfer', 'loan payment', 'card payment', 'credit card', 'payment thank you'];
 const returnedWords = ['refund', 'reversal', 'return'];
 const worded = words => words.map(word => `p.wording LIKE '%${word}%'`).join(' OR ');
-const raw = (environment, open, payerDetails) => `WITH posted AS MATERIALIZED (
+// Account type is an input fact, not a movement decision. Respect only the
+// current, identity-bound owner review. Keep conflicting deposits visible.
+const reviewedKind = `CASE WHEN a.balance_role='liability' AND ${effectiveAccountKindSql('a')} IN (${cash})
+  THEN a.account_kind ELSE ${effectiveAccountKindSql('a')} END`;
+const raw = (environment, open, payerDetails, kind) => `WITH posted AS MATERIALIZED (
   SELECT t.id,t.account_slug,t.posted_on,t.amount_minor,t.direction,t.currency,t.description,${payerDetails ? 't.payee,' : ''}${open ? `
     lower(replace(coalesce(t.category,'') || ' ' || coalesce(t.description,''),'_',' ')) AS wording,` : ''}
-    a.account_kind,a.entity_slug,a.mask,
+    ${kind} AS account_kind,a.entity_slug,a.mask,
     lower(trim(coalesce(nullif(trim(t.payee),''),t.description,t.payee))) AS payer
   FROM fin_transactions t JOIN fin_accounts a USING (tenant_id,account_slug)
   WHERE t.tenant_id=? AND t.posted_on BETWEEN date(?,'-6 days') AND date(?,'+6 days')
@@ -104,8 +110,10 @@ const raw = (environment, open, payerDetails) => `WITH posted AS MATERIALIZED (
   FROM strict s
 )` : ''}`;
 
-const grouped = (measure, table, where = '') =>
-  `SELECT currency, ${measure} AS figure, count(*) AS evidence FROM ${table} ${where} GROUP BY currency ORDER BY currency`;
+const traceColumn = (amount, engine) => amount
+  ? `,json_group_array(json_array(id,account_slug,posted_on,${amount},${engine ? 'money_kind' : 'account_kind'})) AS entries` : '';
+const grouped = (measure, table, where = '', trace = '') =>
+  `SELECT currency, ${measure} AS figure, count(*) AS evidence${trace} FROM ${table} ${where} GROUP BY currency ORDER BY currency`;
 
 // Q5 shares the vocabulary, never the engine's processor or movement decisions.
 // Only the structured payee can be an exact identity. A memo needs bank wording.
@@ -137,7 +145,7 @@ function rawWinners(rows) {
   if (rows.some(row => row.overflow)) return rows;
   if (rows.length === 1 && rows[0].evidence === null && rows[0].id === null) return [];
   const totals = new Map(), highest = new Map(), seen = new Set();
-  for (const { id, currency, label, payee, description, figure, evidence } of rows) {
+  for (const { id, currency, label, payee, description, figure, evidence,account_slug,posted_on,account_kind } of rows) {
     if (evidence !== rows.length || !Number.isSafeInteger(id) || seen.has(id) ||
         !Number.isSafeInteger(figure) || figure <= 0 ||
         typeof currency !== 'string' || typeof label !== 'string' || payee === undefined || description === undefined)
@@ -147,6 +155,7 @@ function rawWinners(rows) {
     const key = JSON.stringify([currency, label]);
     const group = totals.get(key) || { currency, label, figure: 0, evidence: 0 };
     group.figure += figure;
+    if (account_slug) (group.entries ??= []).push([id,account_slug,posted_on,figure,account_kind]);
     group.evidence++;
     if (!Number.isSafeInteger(group.figure)) throw new Error();
     totals.set(key, group);
@@ -155,43 +164,47 @@ function rawWinners(rows) {
   return [...totals.values()].filter(row => row.figure === highest.get(row.currency));
 }
 
-const largestPayer = (table, payer, measure, where) => `WITH payers AS (
-  SELECT currency, ${payer} AS label, sum(${measure}) AS figure, count(*) AS evidence
+const largestPayer = (table, payer, measure, where, trace) => `WITH payers AS (
+  SELECT currency, ${payer} AS label, sum(${measure}) AS figure, count(*) AS evidence${traceColumn(trace && measure,true)}
   FROM ${table} WHERE ${where} AND ${measure}>0 AND ${payer} IS NOT NULL GROUP BY currency,${payer}
 ), ranked AS (
   SELECT *, rank() OVER (PARTITION BY currency ORDER BY figure DESC) AS ranking FROM payers
-) SELECT currency,label,figure,evidence FROM ranked WHERE ranking=1 ORDER BY currency,label`;
-const overlap = (table, where, marked) => `WITH postings AS (
+) SELECT currency,label,figure,evidence${trace ? ',entries' : ''} FROM ranked WHERE ranking=1 ORDER BY currency,label`;
+const overlap = (table, where, marked, trace) => {
+  const amount = marked
+    ? 'CASE WHEN duplicate_minor>0 THEN duplicate_minor WHEN marked=0 AND account_slug>first_account THEN amount_minor ELSE 0 END'
+    : 'CASE WHEN account_slug>first_account THEN amount_minor ELSE 0 END';
+  return `WITH postings AS (
   SELECT *,min(account_slug) OVER (PARTITION BY posted_on,currency,direction,amount_minor) AS first_account
     ${marked ? ',max(duplicate_minor) OVER (PARTITION BY posted_on,currency,direction,amount_minor) AS marked' : ''}
   FROM ${table} ${where}
-) ${grouped(marked
-    ? 'sum(CASE WHEN duplicate_minor>0 THEN duplicate_minor WHEN marked=0 AND account_slug>first_account THEN amount_minor ELSE 0 END)'
-    : 'sum(CASE WHEN account_slug>first_account THEN amount_minor ELSE 0 END)', 'postings')}`;
+) ${grouped('sum('+amount+')','postings','',traceColumn(trace && amount,marked))}`;
+};
 
-const repeating = (table, payer, measure, where, lastMonth) => `WITH history AS (
+const repeating = (table, payer, measure, where, lastMonth, trace) => `WITH history AS (
   SELECT currency, ${payer} AS label, posted_on, ${measure} AS figure,
+    ${trace ? `json_array(json_array(id,account_slug,posted_on,${measure},${table==='txn'?'money_kind':'account_kind'})) AS entries,` : ''}
     lag(posted_on) OVER (PARTITION BY currency,${payer} ORDER BY posted_on,id) AS prior_day,
     lag(${measure}) OVER (PARTITION BY currency,${payer} ORDER BY posted_on,id) AS prior_amount,
     row_number() OVER (PARTITION BY currency,${payer} ORDER BY posted_on DESC,id DESC) AS latest
   FROM ${table} WHERE ${where} AND ${measure}>0 AND ${payer} IS NOT NULL
 )
-SELECT currency,label,figure,2 AS evidence FROM history WHERE latest=1 AND posted_on>='${lastMonth}'
+SELECT currency,label,figure,2 AS evidence${trace?',entries':''} FROM history WHERE latest=1 AND posted_on>='${lastMonth}'
   AND substr(posted_on,1,7)<>substr(prior_day,1,7)
   AND julianday(posted_on)-julianday(prior_day) BETWEEN 25 AND 35
   AND abs(figure-prior_amount)*10<=prior_amount ORDER BY currency,label`;
 
-function balances(kind, through, tenant, engine, environment) {
-  const accountFilter = `a.account_kind IN (${kind}) AND a.superseded_by_id IS NULL
+function balances(kind, through, tenant, engine, environment, accountKind, trace) {
+  const accountFilter = `${engine ? 'a.account_kind' : accountKind} IN (${kind}) AND a.superseded_by_id IS NULL
     AND a.status<>'closed' AND a.tenant_id=${tenant}`;
   const snapshotFilter = `b.tenant_id=a.tenant_id AND b.account_slug=a.account_slug
     AND b.currency=a.currency AND b.basis_state='confirmed' AND b.as_of_date<='${through}'
     AND b.current_minor IS NOT NULL`;
   const accounts = engine
-    ? `SELECT a.currency,(SELECT b.current_minor FROM fin_balance_snapshots b WHERE ${snapshotFilter}
+    ? `SELECT a.currency,(SELECT ${trace ? 'json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,a.account_kind)' : 'b.current_minor'} FROM fin_balance_snapshots b WHERE ${snapshotFilter}
        ORDER BY b.as_of_date DESC,b.recorded_at DESC,b.id DESC LIMIT 1) AS balance
        FROM fin_accounts a WHERE ${accountFilter}`
-    : `SELECT a.currency,b.current_minor AS balance FROM fin_accounts a LEFT JOIN fin_balance_snapshots b
+    : `SELECT a.currency,${trace ? `json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,${accountKind})` : 'b.current_minor'} AS balance FROM fin_accounts a LEFT JOIN fin_balance_snapshots b
        ON ${snapshotFilter} AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', environment)}
        WHERE ${accountFilter} AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)} AND NOT EXISTS (
          SELECT 1 FROM fin_balance_snapshots newer WHERE newer.tenant_id=b.tenant_id
@@ -200,11 +213,13 @@ function balances(kind, through, tenant, engine, environment) {
            AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'newer', environment)}
            AND (newer.as_of_date,newer.recorded_at,newer.id)>(b.as_of_date,b.recorded_at,b.id)
        )`;
-  return `SELECT currency, CASE WHEN count(balance)=count(*) THEN sum(balance) END AS figure,
-    count(balance) AS evidence FROM (${accounts}) GROUP BY currency ORDER BY currency`;
+  const amount = trace ? "json_extract(balance,'$[3]')" : 'balance';
+  return `SELECT currency, CASE WHEN count(${amount})=count(*) THEN sum(${amount}) END AS figure,
+    count(${amount}) AS evidence${trace ? ',json_group_array(json(balance)) AS entries' : ''}
+    FROM (${accounts}) GROUP BY currency ORDER BY currency`;
 }
 
-function questions(today, tenant, environment) {
+function questions(today, tenant, environment, trace = false, accountKind = reviewedKind) {
   const [from, to] = month(today, -1);
   const [history, earlierEnd] = month(today, -3);
   const filter = (start, end) => `tenant_id=${tenant} AND posted_on BETWEEN '${start}' AND '${end}'`;
@@ -212,13 +227,13 @@ function questions(today, tenant, environment) {
   const rawQuery = (sql, start = from, end = to, open = false, payerDetails = false) => {
     // The left join emits a sentinel even when the query has no evidence.
     // That distinguishes a genuinely empty period from a capped scan.
-    return [`${raw(environment, open, payerDetails)}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
+    return [`${raw(environment, open, payerDetails, accountKind)}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
       SELECT report.*,cap.overflow FROM cap LEFT JOIN report ON NOT cap.overflow`,
     [start, end, start, end]];
   };
   const sums = (engine, oracle, start = from, end = to) => [
-    grouped(engine, 'txn', `WHERE ${filter(start, end)}`),
-    rawQuery(grouped(`sum(${oracle})`, 'activity'), start, end),
+    grouped(`SUM(${engine})`, 'txn', `WHERE ${filter(start, end)}`,traceColumn(trace && engine,true)),
+    rawQuery(grouped(`sum(${oracle})`, 'activity','',traceColumn(trace && oracle,false)), start, end),
     { from: start, through: end },
     // Second reading: the far bound, plus each posting that separates it from the first.
     rawQuery(`SELECT currency, sum(${oracle}_open) AS figure, count(*) AS evidence,
@@ -227,25 +242,26 @@ function questions(today, tenant, environment) {
   ];
   const receipts = open => {
     const measure = open ? 'received_open' : 'received';
-    return rawQuery(`SELECT id,currency,payer AS label,payee,description,${measure} AS figure,count(*) OVER () AS evidence
+    return rawQuery(`SELECT id,currency,payer AS label,payee,description,${trace?'account_slug,posted_on,account_kind,':''}${measure} AS figure,count(*) OVER () AS evidence
       FROM activity WHERE ${measure}>0 AND payer IS NOT NULL`, from, to, open, true);
   };
-  const balance = (kind, date) => [balances(kind, date, tenant, true), [balances(kind, date, '?', false, environment)]];
+  const balance = (kind, date) => [balances(kind,date,tenant,true,environment,accountKind,trace),
+    [balances(kind,date,'?',false,environment,accountKind,trace)]];
   // Owner rehearsal order. The affordability question checks its opening cash
   // figure. The recurring-pay question checks the observed deposit pattern.
   return [
-    sums('SUM(income_minor)', 'received'),
-    sums('sum(expense_minor+interest_expense_minor)', 'spent'),
+    sums('income_minor', 'received'),
+    sums('expense_minor+interest_expense_minor', 'spent'),
     balance("'checking'", today),
     balance("'savings'", to),
-    [largestPayer('txn', 'payer_group', 'income_minor', `${current} AND processor IS NULL`),
+    [largestPayer('txn', 'payer_group', 'income_minor', `${current} AND processor IS NULL`,trace),
       receipts(false), { from, through: to }, receipts(true)],
-    sums("sum(CASE WHEN money_kind='own_transfer' AND direction='outflow' THEN amount_minor ELSE 0 END)", 'moved'),
-    [overlap('txn', `WHERE ${current}`, true), rawQuery(overlap('activity', '', false)), { from, through: to }],
-    [repeating('txn', 'payer_group', 'income_minor', `${filter(history, to)} AND processor IS NULL`, from),
-      rawQuery(repeating('activity', 'payer', 'received', '1=1', from), history, to), { from: history, through: to },
+    sums("CASE WHEN money_kind='own_transfer' AND direction='outflow' THEN amount_minor ELSE 0 END", 'moved'),
+    [overlap('txn', `WHERE ${current}`, true,trace), rawQuery(overlap('activity', '', false,trace)), { from, through: to }],
+    [repeating('txn', 'payer_group', 'income_minor', `${filter(history, to)} AND processor IS NULL`, from,trace),
+      rawQuery(repeating('activity', 'payer', 'received', '1=1', from,trace), history, to), { from: history, through: to },
       rawQuery(repeating('activity', 'payer', 'received_open', '1=1', from), history, to, true)],
-    sums('SUM(income_minor)', 'received', history, earlierEnd),
+    sums('income_minor', 'received', history, earlierEnd),
     balance(cash, today),
   ];
 }
@@ -321,6 +337,71 @@ function unsettledMovement(result, truth, open, question) {
   return true;
 }
 
+// Only the admin's explicit detail request can collect these lines. A second
+// read can explain a verdict, never change it. Check both totals and the row
+// identities before naming a posting. Never export a payer, memo or feed ID.
+const groupKey = row => JSON.stringify([row.currency,row.label ?? null]);
+function contributions(row, original, question) {
+  if (!original && !row) return new Map();
+  if (!row || !original || row.figure !== original.figure || row.evidence !== original.evidence) throw new Error();
+  const entries = Array.isArray(row.entries) ? row.entries : JSON.parse(row.entries);
+  if (entries.length !== (question===8 ? 1 : row.evidence)) throw new Error();
+  const byId = new Map();
+  let total = 0n;
+  for (const [id,account,date,amount,kind] of entries) {
+    if (!Number.isSafeInteger(id) || byId.has(id) || !Number.isSafeInteger(amount) ||
+        !/^[a-z0-9_-]{1,64}$/i.test(account) || !/^\d{4}-\d\d-\d\d$/.test(date)) throw new Error();
+    total += BigInt(amount);
+    byId.set(id,{account,date,amount,kind:/^[a-z_]{1,40}$/.test(kind) ? kind : 'unknown'});
+  }
+  if (total !== BigInt(original.figure)) throw new Error();
+  return byId;
+}
+
+async function ownerComparison({question, result, truth, stored, period, replay}) {
+  const keyed = rows => new Map(rows.map(r=>[groupKey(r),r]));
+  const answer = keyed(result.rows), check = keyed(truth);
+  const lines = [];
+  const balance = [3,4,10].includes(question);
+  let left, right;
+  try {
+    // Keep the extra reads inside the CLI's per-question deadline, even
+    // following the two independent readings and the engine's full budgets.
+    const [rawRows,engine] = await boundedRead(replay);
+    if (engine.complete && !engine.truncated && !rawRows.some(r=>r.overflow)) {
+      left = keyed(engine.rows);
+      right = keyed(rawRows);
+    }
+  } catch { /* Show the original figures even if the detail read fails. */ }
+  for (const key of new Set([...answer.keys(),...check.keys()])) {
+    const a = answer.get(key), b = check.get(key);
+    if (a?.figure === b?.figure) continue;
+    const currency = (a || b).currency;
+    if (!/^[A-Z]{3}$/.test(currency)) continue;
+    const value = n => n == null ? 'absent' : moneyMinorText(n,currency);
+    const direction = (x,y) => {
+      const gap = BigInt(x)-BigInt(y);
+      return `${value(gap < 0n ? -gap : gap)} ${gap < 0n ? 'lower' : 'higher'}`;
+    };
+    lines.push(`Money ${question} ${period}, ${currency} answer ${value(a?.figure)}, ${stored?'before account type reviews':'independent check'} ${value(b?.figure)}` +
+      (a && b ? `, answer ${direction(a.figure,b.figure)}.` : '. Groups differ.'));
+    try {
+      const x = contributions(left.get(key),a,question), y = contributions(right.get(key),b,question);
+      let count = 0;
+      for (const id of new Set([...x.keys(),...y.keys()])) {
+        const m = x.get(id), n = y.get(id), row = m || n;
+        if (m?.amount === n?.amount || !(m?.amount || n?.amount)) continue;
+        if (++count > 50) continue;
+        const source = `${row.date} ${row.account} ${balance?'balance':'posting'} #${id}`;
+        const reading = r => r ? `${r.kind.replaceAll('_',' ')} ${value(r.amount)}` : 'excluded';
+        lines.push(`  ${source}. Answer ${reading(m)}, ${stored?'stored type':'check'} ${reading(n)}. Answer ${direction(m?.amount ?? 0,n?.amount ?? 0)}.`);
+      }
+      if (count>50) lines.push(`  ${count-50} more differing rows not shown.`);
+    } catch { lines.push('  Could not verify the individual rows against both totals.'); }
+  }
+  return lines;
+}
+
 async function newestCitation(env, retrieve) {
   const candidates = index => read(env, `SELECT doc_uid,source,title FROM documents${index}
     WHERE deleted_at IS NULL AND source IN ('gmail','drive')
@@ -339,7 +420,7 @@ async function newestCitation(env, retrieve) {
   return await retrieve(newest) === true;
 }
 
-export async function answerSelfcheck(env, { now = Date.now, query = queryMoney, retrieve, question: selected } = {}) {
+export async function answerSelfcheck(env, { now = Date.now, query = queryMoney, retrieve, question: selected, ownerDetails = false } = {}) {
   if (selected !== undefined && (!Number.isInteger(selected) || selected < 1 || selected > 10))
     throw new TypeError('The answer check needs a question number from 1 to 10.');
   const started = now();
@@ -358,7 +439,8 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
   const queryOptions = { now: () => started, timeoutMs: 10000,
     cooldown: { get: async () => 0, set: async () => {} } };
   const tenantLiteral = "'" + tenant.replaceAll("'", "''") + "'";
-  for (const [index, [sql, first, window, second]] of questions(today, tenantLiteral, moneyPlaidEnvironment(env)).entries()) {
+  const environment = moneyPlaidEnvironment(env);
+  for (const [index, [sql, first, window, second]] of questions(today, tenantLiteral, environment).entries()) {
     const question = index + 1;
     if (selected !== undefined && selected !== question) continue;
     const oracle = async ([statement, binds = []]) => {
@@ -378,7 +460,8 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
       // below its overflow threshold. Use the supported explicit period too.
       const result = await query(env, { sql, max_rows: 100, ...window }, queryOptions);
       let decided = verdict(result, truth, question);
-      if (second && ['FIGURE_MISMATCH', 'RESULT_KEYS_MISMATCH'].includes(decided.reason_code)) {
+      const disputed = ['FIGURE_MISMATCH', 'RESULT_KEYS_MISMATCH'].includes(decided.reason_code);
+      if (second && disputed) {
         try {
           const open = await oracle(second);
           if (!open.some(row => row.overflow) && unsettledMovement(result, truth, open, question))
@@ -386,7 +469,23 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
               reason: 'movement_unsettled', reason_code: 'FIGURE_UNAVAILABLE' };
         } catch { /* The first reading's disagreement stands. */ }
       }
-      money.push({ question, ...decided });
+      const receipt = { question, ...decided };
+      money.push(receipt);
+      if (ownerDetails && selected && (disputed || decided.pass && [1,3,9,10].includes(question))) {
+        try {
+          // Also explain an old warning that disappears with the reviewed type.
+          const stored = !disputed;
+          if (stored && !(await boundedRead(()=>read(env,`SELECT 1 FROM fin_accounts a
+            WHERE a.tenant_id=? AND a.superseded_by_id IS NULL AND ${reviewedKind}<>a.account_kind LIMIT 1`,tenant))).length) continue;
+          const [detailSql, detailRaw] = questions(today,tenantLiteral,environment,true,stored?'a.account_kind':reviewedKind)[index];
+          const baseline = stored ? await oracle(detailRaw) : truth;
+          if (stored && !['FIGURE_MISMATCH','RESULT_KEYS_MISMATCH'].includes(verdict(result,baseline,question).reason_code)) continue;
+          const period = window ? window.from+' to '+window.through : 'through '+(question===4?month(today,-1)[1]:today);
+          receipt.owner_lines = await ownerComparison({question,result,truth:baseline,stored,period,
+            replay:async()=>[stored ? baseline : await oracle(detailRaw),
+              await query(env,{sql:detailSql,max_rows:100,...window},queryOptions)]});
+        } catch { /* Optional diagnostics must never replace the verdict. */ }
+      }
     } catch (error) {
       money.push({ question, ...verdict(null, [], question), reason: answerSelfcheckErrorReason(error), reason_code: 'SELFCHECK_QUERY_FAILED' });
     }

@@ -134,6 +134,12 @@ test(`probe: ${mode} removal work is partial through load, daily and durable sou
   assert.equal(runs, 1, 'actual source decision reached');
   assert.deepEqual(h.sent, ['first', 'second']);
   assert.equal(h.state.done['drive:held'], 'accepted-old');
+  if (mode === 'poison') {
+    assert.equal(h.calls.filter(call => call === 'extract:poison').length, 1);
+    assert.equal(h.receipts.at(-1).failure_evidence.reason_counts.item_retry, 1);
+    assert.equal(daily.status, 'failed', 'a failed read still fails the daily run');
+    assert.match(daily.sources[0].reason, /retry/);
+  } else assert.equal(daily.status, 'partial');
   assert.equal(daily.sources[0].status, 'partial');
   assert.equal(daily.sources[0].freshness_advanced, true);
   assert.equal(daily.sources[0].check_verified, true);

@@ -1,3 +1,4 @@
+import { startFinalChecks } from "./update-heartbeat.mjs";
 import { fork } from "node:child_process";
 import { HELP_REFERENCE, HELP_ADDRESS } from "../help-intake-contract.mjs";
 
@@ -61,16 +62,29 @@ async function ownerUpdate(manifestPath, { discover, checkRuntime, runUpdate, wr
 }
 
 // Ignore the update subprocess's descriptors, including inherited output from
-// native helpers. A private IPC receipt is the only output used by this command.
-export function runQuietOwnerUpdate(scriptPath, manifestPath, env) {
+// native helpers. Only fixed progress signals and the completion receipt cross IPC.
+export function runQuietOwnerUpdate(scriptPath, manifestPath, env, {start = startFinalChecks} = {}) {
   return new Promise((resolve, reject) => {
     const child = fork(scriptPath, ["owner-update", "--internal-run", manifestPath], {
       env, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true,
     });
     let receipt;
-    child.once("message", value => { receipt = value; });
-    child.once("error", reject);
+    let stop;
+    let started = false;
+    const finishProgress = () => {
+      stop?.();
+      stop = undefined;
+    };
+    child.on("message", value => {
+      if (value?.finalChecks === true) {
+        if (!started && !receipt) stop = start();
+        started = true;
+      } else if (value?.finalChecks === false) finishProgress();
+      else receipt ??= value;
+    });
+    child.once("error", error => { finishProgress(); reject(error); });
     child.once("close", (status) => {
+      finishProgress();
       if (status === 0 && receipt) resolve(receipt.completion);
       else reject(Object.assign(new Error("No verified update completion"), { code: receipt?.code }));
     });

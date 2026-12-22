@@ -395,7 +395,7 @@ test("required fields and extra execution remain refused with unchanged ownershi
   assert.equal(statusDailyRefreshSchedule(plan, { ...options, adapter: h.adapter }).verified, true, "green control");
   const mutations = [
     ["command", s => s.replace("C:\\Runtime\\node.exe", "C:\\Foreign\\node.exe")],
-    ["arguments", s => s.replace('&quot;run&quot;', '&quot;other&quot;')],
+    ["arguments", s => s.replace('&quot;run\\&quot;', '&quot;other\\&quot;')],
     ["argument whitespace", s => s.replace("<Arguments>", "<Arguments> ")],
     ["kind", s => s.replaceAll("CalendarTrigger", "LogonTrigger")],
     ["clock", s => s.replace("T09:00:00", "T10:00:00")],

@@ -8,6 +8,7 @@
  * execution time. A success receipt and support event contain aggregates only.
  */
 
+import { LOCAL_CHECK_MS, runLocalCheck, launchctlRead } from "./local-check.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -335,10 +336,10 @@ function stageCuratedPlist(path, text) {
 /** Explicit local replacement. Staging, identity checks and rollback precede success. */
 export function reinstallScheduledCuratedSync(planPath, options = {}) {
   const plan = buildCuratedSchedulerPlan(planPath, options);
-  const launchctl = options.launchctl ?? (args => spawnSync("/bin/launchctl", args, {
+  const launchctl = options.launchctl ?? (args => runLocalCheck(spawnSync, "/bin/launchctl", args, {
     encoding: "utf8", env: launchctlChildEnvironment(options.env ?? process.env),
-    timeout: 15_000, shell: false,
-  }));
+    timeout: LOCAL_CHECK_MS, shell: false,
+  }, { retry: launchctlRead(args) }));
   const desired = renderCuratedLaunchAgentPlist(plan, options);
   ensurePrivateDirectory(join(plan.home, "Library"), true);
   ensurePrivateDirectory(dirname(plan.plistPath));
@@ -496,7 +497,7 @@ function defaultLockParentExecutable(options = {}, expectedLock) {
   if (!Number.isSafeInteger(parentPid) || parentPid < 1) {
     fail("curated scheduler could not verify its lockf parent");
   }
-  const result = spawnSync(
+  const result = runLocalCheck(spawnSync,
     PS_PATH,
     ["-p", String(parentPid), "-o", "comm="],
     {
@@ -505,7 +506,7 @@ function defaultLockParentExecutable(options = {}, expectedLock) {
       maxBuffer: 4 * 1024,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 5_000,
+      timeout: LOCAL_CHECK_MS,
     },
   );
   if (result?.error || result?.status !== 0) {
@@ -517,7 +518,7 @@ function defaultLockParentExecutable(options = {}, expectedLock) {
 
   // The lockf parent must still hold fd 3 on this exact inode. Asking lsof for
   // field output without `n` avoids reading or retaining any path string.
-  const descriptor = spawnSync(
+  const descriptor = runLocalCheck(spawnSync,
     LSOF_PATH,
     ["-a", "-p", String(parentPid), "-d", String(LOCK_CHILD_FD), "-F", "pftDi"],
     {
@@ -526,7 +527,7 @@ function defaultLockParentExecutable(options = {}, expectedLock) {
       maxBuffer: 4 * 1024,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 5_000,
+      timeout: LOCAL_CHECK_MS,
     },
   );
   const fields = String(descriptor.stdout ?? "").split(/\r?\n/).filter(Boolean);
@@ -550,14 +551,14 @@ function defaultLockParentExecutable(options = {}, expectedLock) {
 }
 
 function defaultLockContentionProbe(descriptor) {
-  return spawnSync(
+  return runLocalCheck(spawnSync,
     LOCKF_PATH,
     ["-k", "-s", "-t", "0", `/dev/fd/${LOCK_CHILD_FD}`, TRUE_PATH],
     {
       env: lockProofEnvironment(),
       shell: false,
       stdio: ["ignore", "ignore", "ignore", descriptor],
-      timeout: 5_000,
+      timeout: LOCAL_CHECK_MS,
     },
   );
 }

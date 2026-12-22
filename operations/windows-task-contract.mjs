@@ -94,7 +94,10 @@ export function decodeWindowsTaskXml(value, { spawn, systemRoot, environment, ta
   // leaving pure ASCII even though an action path or owner name lost data.
   const argumentsText = ascii?.match(/<Arguments>([^<]*)<\/Arguments>/u)?.[1]?.replaceAll("&quot;", '"') ?? "";
   const argumentsList = argumentsText.match(/"(?:\\.|[^"\\])*"|[^\s"]+/gu) ?? [];
-  const lossyArgument = argumentsList.some(argument => {
+  // The hidden host nests the Node paths inside a quoted PowerShell command.
+  // The guarded bootstrap itself has one optional chain, outside the paths.
+  const lossyHost = argumentsText.includes("$s.FileName=") && argumentsText.replace("error?.code", "").includes("?");
+  const lossyArgument = lossyHost || argumentsList.some(argument => {
     const path = argument.startsWith('"') ? argument.slice(1, -1) : argument;
     return path.includes("?") && win32.isAbsolute(path);
   });

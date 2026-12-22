@@ -15,7 +15,7 @@ const options = {
   runnerPath: String.raw`C:\Runtime\operations\daily-refresh-run.mjs`,
   nodeRealpath: (path) => path,
 };
-async function dailyDefinition(m) {
+async function dailyDefinition(m, runnerOptions = {}) {
   let decisions = 0;
   const plan = await planDailyRefresh({
     m, manifestPath: "/fixtures/brain.manifest.json", platform: "win32",
@@ -30,16 +30,19 @@ async function dailyDefinition(m) {
   const path = "/fixtures/brain.manifest.json";
   return scheduler.buildDailyRefreshDefinition({ ...plan, manifest_path: path,
     manifest_path_hash: `sha256:${createHash("sha256").update(path).digest("hex")}`,
-  }, options);
+  }, { ...options, ...runnerOptions });
 }
 
 test("the no-QuickBooks daily definition pins Windows authorization version 4", async () => {
   const definition = await dailyDefinition(fixture);
   assert.equal(definition.contract_version, 4);
   assert.equal(definition.definition_hash, "sha256:a241774cae6e10ae4e8d2e62b6771bd69fc06f5fecc9d5a6fcddf199f48e21d1");
-  // the previous release wraps the same runner in the reviewed missing-tools bootstrap.
-  // The logical authorization above stays unchanged; the native argv digest changes.
-  assert.equal(definition.native_definition_hash, "sha256:557b9011c413ba1e5560a3dcb7695530bf5fed928ad68ed3fe6eb51daac52a91");
+  // Pin both task actions. Hiding the console changes the native action
+  // while the logical authorization and predecessor must remain identical.
+  const previous = await dailyDefinition(fixture, { windowsLegacyGuardedRunner: true });
+  assert.equal(previous.definition_hash, definition.definition_hash);
+  assert.equal(definition.native_definition_hash, "sha256:168b1e446f6597beb0d66d3e2f7f5f27054d5aac56dbabc37e66d3769b6445dc");
+  assert.equal(previous.native_definition_hash, "sha256:557b9011c413ba1e5560a3dcb7695530bf5fed928ad68ed3fe6eb51daac52a91");
 });
 
 test("one-shot task carries a bounded visible interactive invocation", () => {

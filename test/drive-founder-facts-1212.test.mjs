@@ -288,8 +288,10 @@ for (const retries of [0, 2, 26]) test(`Drive exclusions and ${retries} real ret
   assert.equal(h.sent.length, 1);
   assert.equal(d.observed.refused, REFUSED + FAILED);
   assert.equal(d.observed.failed, retries);
-  assert.equal(d.observed.daily, retries ? 'partial' : 'complete');
-  assert.equal(d.row.owner_status.tier, retries > 25 ? 'needs_you' : 'ok', d.row.owner_status.sentence);
+  assert.equal(d.observed.daily, retries ? 'failed' : 'complete');
+  assert.equal(d.source.freshness_advanced, !retries);
+  assert.equal(d.source.check_verified, !retries);
+  assert.equal(d.row.owner_status.tier, retries ? 'needs_you' : 'ok', d.row.owner_status.sentence);
   if (retries) assert.match(d.row.owner_status.sentence, /waiting to be tried again/);
 });
 

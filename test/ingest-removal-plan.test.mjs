@@ -341,7 +341,7 @@ test("runtime binding works in a packed installation without a lockfile and cove
       "operations/removal-causes.mjs", "operations/load-removal-review.mjs",
       "operations/cli-guidance.mjs", "operations/source-family-inventory-retry.mjs", "operations/command-display.mjs",
       "connectors/google-connect-client.mjs", "connectors/google-auth.mjs",
-      "operations/installer-session.mjs", "operations/desktop-browser.mjs",
+      "operations/installer-session.mjs", "operations/desktop-browser.mjs", "operations/local-check.mjs",
       "worker/src/lib/help-provider-diagnostics.js", "worker/src/lib/help-provider-codes.js",
       "operations/current-user-file.mjs", "operations/windows-dpapi-session.mjs", "operations/windows-dpapi-signed.mjs",
       "worker/src/lib/stored-family-identity.js", "worker/src/lib/secret-scan.js"]) {

@@ -4,7 +4,7 @@ import { documentEvidenceRevision, storedReadCoverage } from './document-read-co
 export * from './document-answer-reading.js';
 import { moneyMinorText } from './money-format.js';
 import { ownerConfidenceLine } from './confidence.js';
-import { documentAccessSql, scopeSql, filterSql, searchFailureCategory } from './store-d1.js';
+import { documentAccessSql, scopeSql, filterSql, gmailReceiptBodySql, searchFailureCategory } from './store-d1.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
 import { withMicrosoftStatusText } from './microsoft-retained-status.js';
 import { filterThinkCandidates } from './think-candidate-policy.js';
@@ -106,9 +106,8 @@ export async function readDocumentEvidence(env, rows, {
       // A refresh can change the pending-body marker without changing
       // content_hash. Recheck it on every screen, including ranked fallbacks.
       const gmailBody = mailReceipt && row.source_kind === 'gmail'
-        ? ` AND d.content_hash NOT LIKE 'pending:%' AND CASE WHEN json_valid(d.meta)
-            THEN json_extract(d.meta,'$.extracted_as')='gmail'
-              AND coalesce(json_extract(d.meta,'$.gmail_attachment_body_pending'),0)=0 END` : '';
+        ? ` AND ${gmailReceiptBodySql(screening?.question)}
+            AND CASE WHEN json_valid(d.meta) THEN coalesce(json_extract(d.meta,'$.gmail_attachment_body_pending'),0)=0 END` : '';
       // The calendar status is a closed metadata value read with the same
       // authorized row. It crosses the binding once, on the first row only,
       // and only as one of the values the cancellation presentation reads.

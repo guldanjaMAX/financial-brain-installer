@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter } from "../operations/daily-refresh-scheduler.mjs";
+import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, statusDailyRefreshSchedule } from "../operations/daily-refresh-scheduler.mjs";
 
 const plan = { identity: { id: "v1-0123456789abcdef", principal: "sid:S-1-5-21-101-202-303-1001" },
   manifest_path: String.raw`C:\Fixture\brain.manifest.json`, manifest_path_hash: "sha256:path",
@@ -14,6 +14,45 @@ const plan = { identity: { id: "v1-0123456789abcdef", principal: "sid:S-1-5-21-1
 const definition = buildDailyRefreshDefinition(plan, { platform: "win32", nodePath: String.raw`C:\ownér\node.exe`,
   brainPath: String.raw`C:\Runtime\brain.mjs`, runnerPath: String.raw`C:\Runtime\daily-refresh-run.mjs` });
 const systemRoot = String.raw`C:\Windows`;
+
+test("the former guarded Windows task is owned but still needs replacement", () => {
+  const options = {
+    platform:"win32", nodePath:definition.node_path, runnerPath:definition.runner_path, brainPath:definition.brain_path,
+    nodeRealpath:path=>path, nodePathExists:()=>true, nodePathStat:()=>({isFile:()=>true}), nodePathAccess:()=>{},
+    runnerPathUsable:()=>true, includeOwnerLogon:true,
+  };
+  const old = buildDailyRefreshDefinition(plan,{...options,windowsLegacyGuardedRunner:true});
+  const adapter = {read:()=>({exists:true,owned:true,enabled:true,definition:old})};
+  const status = statusDailyRefreshSchedule(plan,{...options,adapter});
+  assert.equal(status.plan_matches_registered_definition,true);
+  assert.equal(status.verified,false);
+});
+
+test("daily waits for a console-free Windows runner and preserves argv and exit status", {skip:process.platform!=="win32"}, t => {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "daily owner's & files-")));
+  t.after(() => rmSync(home, {recursive:true,force:true}));
+  const runnerPath = join(home, "daily runner.mjs");
+  const marker = join(home, "checked.json");
+  const manifest_path = join(home, "owner's $file & sample.json");
+  const task = buildDailyRefreshDefinition({...plan,manifest_path}, {platform:"win32",nodePath:process.execPath,runnerPath,home});
+  const {command,arguments:args}=task.native_contract;
+  assert.match(command,/powershell\.exe$/i);
+  assert.match(args,/-WindowStyle Hidden/i);
+  assert.match(args,/CreateNoWindow\s*=\s*\$true/i);
+  const invoke = () => {
+    const child = spawnSync(command,[args],{windowsVerbatimArguments:true,windowsHide:true,stdio:"ignore",
+      env:{SystemRoot:process.env.SystemRoot,USERPROFILE:home,TEMP:home,TMP:home,DAILY_UNRELATED:"drop"},timeout:15000});
+    assert.ifError(child.error);
+    return child.status;
+  };
+  assert.equal(invoke(),24,"missing tools remain distinguishable");
+  writeFileSync(runnerPath, `import {writeFileSync} from 'node:fs';
+    await new Promise(resolve=>setTimeout(resolve,150));
+    writeFileSync(${JSON.stringify(marker)},JSON.stringify([process.argv.slice(1),!!process.stdout.isTTY,!!process.env.DAILY_UNRELATED]));
+    process.exitCode=17;`);
+  assert.equal(invoke(),17);
+  assert.deepEqual(JSON.parse(readFileSync(marker)),[[runnerPath,"run",manifest_path,"--definition-hash",task.definition_hash],false,false]);
+});
 
 function adapter(home, result) {
   let mutations = 0; let exports = 0;

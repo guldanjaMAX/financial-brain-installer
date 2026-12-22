@@ -84,7 +84,17 @@ export function providerNoChangeCheckAt(kind, run) {
 // Reuse the existing durable refusal_reason column with a versioned, closed
 // aggregate. It carries no document identities or arbitrary provider strings.
 const PROVIDER_WITHHELD_PREFIX = "provider_withheld_v1:";
-const PROVIDER_KINDS = new Set(["drive", "gmail", "calendar", "microsoft", "slack", "notion", "dropbox", "hubspot", "quickbooks"]);
+const PROVIDER_KINDS = new Set(["drive", "gmail", "calendar", "microsoft", "slack", "notion", "dropbox", "hubspot", "quickbooks", "upload"]);
+export const LOCAL_OMISSION_LIMIT = 25;
+const LOCAL_SET_ASIDE_REASONS = Object.freeze({
+  local_file_unsupported: "unsupported file type",
+  local_file_too_large: "over the file size limit",
+  local_file_scan: "needs OCR",
+  local_file_password_protected: "password protected",
+  local_file_credential_hold: "held by the credential safety check",
+  local_file_empty: "empty file",
+  local_file_excluded: "excluded by source policy",
+});
 const DRIVE_SET_ASIDE_REASONS = Object.freeze({
   drive_file_unsupported_type: "unsupported file type",
   drive_file_no_text: "files contain no readable text",
@@ -106,6 +116,7 @@ export const PROVIDER_WITHHELD_REASON_CODES = Object.freeze([
   "calendar_event_incomplete",
   "credential_detected",
   ...Object.keys(DRIVE_SET_ASIDE_REASONS),
+  ...Object.keys(LOCAL_SET_ASIDE_REASONS),
   ...Object.keys(DROPBOX_SET_ASIDE_REASONS),
   "microsoft_file_file_too_large",
   "microsoft_file_unsupported_file_type",
@@ -160,10 +171,12 @@ export function providerSetAsideOwnerCopy(run) {
   if (credentials) causes.push(`${credentials} ${credentials === 1 ? "item" : "items"} held by the credential safety check for review`);
   for (const [code, count] of Object.entries(aggregate.reasons)) {
     if (Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) causes.push(`${count} ${DRIVE_SET_ASIDE_REASONS[code]}`);
+    if (Object.hasOwn(LOCAL_SET_ASIDE_REASONS, code)) causes.push(`${count} ${LOCAL_SET_ASIDE_REASONS[code]}`);
     if (Object.hasOwn(DROPBOX_SET_ASIDE_REASONS, code)) causes.push(`${count} Dropbox: ${DROPBOX_SET_ASIDE_REASONS[code]}`);
     if (code.startsWith("microsoft_file_")) causes.push(`${count} Microsoft ${count === 1 ? "file" : "files"} skipped: ${code.slice(15).replaceAll("_", " ")}`);
   }
-  const noun = Object.keys(aggregate.reasons).every(code => Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code) || Object.hasOwn(DROPBOX_SET_ASIDE_REASONS, code)) ? "file" : "item";
+  const noun = Object.keys(aggregate.reasons).every(code => Object.hasOwn(LOCAL_SET_ASIDE_REASONS, code) ||
+    Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code) || Object.hasOwn(DROPBOX_SET_ASIDE_REASONS, code)) ? "file" : "item";
   return `${aggregate.count} ${noun}${aggregate.count === 1 ? "" : "s"} set aside (${causes.join("; ")})`;
 }
 
@@ -173,6 +186,8 @@ export function providerWithheldReason(value) {
 }
 
 function reasonAllowedForProvider(code, kind) {
+  if (kind === "upload" || Object.hasOwn(LOCAL_SET_ASIDE_REASONS, code))
+    return kind === "upload" && Object.hasOwn(LOCAL_SET_ASIDE_REASONS, code);
   if (Object.hasOwn(DROPBOX_SET_ASIDE_REASONS, code)) return kind === "dropbox";
   if (Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) return kind === "drive";
   if (kind === "drive") return false;
@@ -186,7 +201,7 @@ export function parseProviderWithheldReason(value, kind, refused) {
   try {
     const reasons = JSON.parse(value.slice(PROVIDER_WITHHELD_PREFIX.length));
     const aggregate = normalizeProviderWithheldReasons(reasons);
-    if (!aggregate || providerWithheldReason(aggregate.reasons) !== value ||
+    if (!aggregate || (kind === "upload" && refused > LOCAL_OMISSION_LIMIT) || providerWithheldReason(aggregate.reasons) !== value ||
         !Number.isSafeInteger(refused) || aggregate.count !== refused ||
         Object.keys(aggregate.reasons).some(code => !reasonAllowedForProvider(code, kind))) return null;
     return aggregate;
@@ -196,6 +211,8 @@ export function parseProviderWithheldReason(value, kind, refused) {
 /** A completed check with policy omissions proves freshness, never full history. */
 export function providerWithheldCheckAt(kind, run) {
   const aggregate = normalizeProviderWithheldReasons(run?.withheld_reasons);
+  if (kind === "upload" && (aggregate?.count > LOCAL_OMISSION_LIMIT ||
+      ![run?.docs_added, run?.docs_updated, run?.docs_unchanged].some(n => n > 0))) return null;
   if (!PROVIDER_KINDS.has(kind) || run?.outcome !== "partial" || run.walk_complete !== true ||
       run.provider_check_complete !== true || run.metrics_version !== 1 || run.docs_failed !== 0 ||
       !Number.isSafeInteger(run.docs_withheld) || run.docs_withheld <= 0 || run.docs_withheld !== run.docs_refused ||

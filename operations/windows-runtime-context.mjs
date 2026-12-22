@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { spawnSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, realpathSync } from "node:fs";
 import { win32 } from "node:path";
@@ -41,10 +42,10 @@ export function verifyWindowsRuntime(paths, environment = process.env) {
     const powershell = resolveWindowsPowerShellPath({ environment });
     const systemRoot = environment.SystemRoot || environment.SYSTEMROOT;
     const script = PACKAGE_IDENTITY.replace("NODE_PID", String(process.pid));
-    const result = spawnSync(powershell, [
+    const result = runLocalCheck(spawnSync, powershell, [
       "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
     ], {
-      windowsHide: true, timeout: 15_000, maxBuffer: 16_384,
+      windowsHide: true, timeout: LOCAL_CHECK_MS, maxBuffer: 16_384,
       env: { SystemRoot: systemRoot, TEMP: environment.TEMP, TMP: environment.TMP },
     });
     if (result.error || result.signal || result.status !== 0 ||

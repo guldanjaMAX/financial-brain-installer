@@ -83,12 +83,14 @@ export function answerSelfcheckLines(receipt, { details = false, noteSaved } = {
   return [summary + note + (explanation ? ' ' + explanation : '') + next];
 }
 
-export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, details = false, recordNote, perQuestion = false,
+export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, details = false, ownerDetails = false, recordNote, perQuestion = false,
   deadlineAt = Infinity, now = Date.now, retryTransient = false, sleep, checkBudgetMs = UPDATE_READ_BUDGET_MS }) {
   let receipt;
   let collectionError;
   const collectionErrors = new Map();
   const money = [];
+  const privateRead = perQuestion && details && ownerDetails;
+  const ownerLines = [];
   let document = false, citationProof, checkedAt;
   let keyRead = false, key, keyError, target;
   const credential = () => {
@@ -114,7 +116,8 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
       // would cancel a real fetch response before its JSON could be consumed.
       const value = await boundedUpdateFinishRead(async signal => {
         const response = await fetchBrainWithAdminKey((url, init) => request(url, {...init, signal}, Math.min(45_000, remaining)), target,
-          { method: 'POST', headers: { Accept: 'application/json', ...(perQuestion ? { 'Content-Type': 'application/json' } : {}) },
+          { method: 'POST', headers: { Accept: 'application/json', ...(perQuestion ? { 'Content-Type': 'application/json' } : {}),
+              ...(privateRead ? { 'X-Brain-Owner-Details':'1' } : {}) },
             ...(perQuestion ? { body: JSON.stringify({ question, ...(checkedAt ? { checked_at: checkedAt } : {}) }) } : {}) }, credential);
         if (!response.ok) {
           void response.body?.cancel().catch(() => {});
@@ -155,7 +158,10 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
         receipt = citationProof === false && value.document === true ? { ...value, document: false } : value;
         break;
       }
-      money.push(value.money[0]);
+      const {owner_lines, ...row} = value.money[0];
+      if (privateRead && rowsValid && Array.isArray(owner_lines))
+        for (const line of owner_lines) if (typeof line==='string' && /^[ -~]{1,300}$/.test(line)) ownerLines.push(line);
+      money.push(row);
       if (question === 1) {
         if (typeof value.checked_at === 'string' && Number.isFinite(Date.parse(value.checked_at))) checkedAt = value.checked_at;
       }
@@ -206,7 +212,7 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
     receipt.money.every(row => row.pass || (row.reason_code === 'FIGURE_MISMATCH' &&
       ['small', 'large'].includes(row.difference) && row.confidence !== 'unknown' &&
       ['verified', 'limited'].includes(row.coverage)));
-  return { lines: answerSelfcheckLines(receipt, { details, noteSaved }), state, passed: state === 'passed', figureMismatchOnly, diagnostics,
+  return { lines: [...answerSelfcheckLines(receipt, { details, noteSaved }), ...ownerLines], state, passed: state === 'passed', figureMismatchOnly, diagnostics,
     noteSaved, moneyMismatch: Array.isArray(receipt?.money) && receipt.money.some(mismatch),
     diagnosticDocument: typeof receipt?.document === 'boolean' ? receipt.document : undefined,
     diagnosticReceiptCode: collectionError ?? (validReceipt(receipt) ? 'CHECK_OK' : receipt ? 'RECEIPT_INVALID' : 'TRANSPORT_FAILED') };

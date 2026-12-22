@@ -3,7 +3,8 @@ import test from 'node:test';
 import { fixture } from './helpers/clean-money-fixture.mjs';
 import { answerSelfcheck } from '../src/lib/answer-selfcheck.js';
 import { ANSWER_SELFCHECK_REASONS } from '../src/lib/answer-selfcheck-reasons.mjs';
-import { answerSelfcheckLines } from '../../operations/answer-selfcheck.mjs';
+import { answerSelfcheckLines, readAnswerSelfcheck } from '../../operations/answer-selfcheck.mjs';
+import { maintainAccountKind } from '../src/lib/fin-account-kinds.js';
 import { queryMoney } from '../src/lib/money-query.js';
 import worker from '../src/index.js';
 
@@ -33,6 +34,102 @@ function ledger(t) {
 }
 
 const cited = async newest => newest.doc_uid === 'synthetic-doc';
+
+test('one current type review changes both income months and both cash checks together', async t => {
+  const f = fixture(t);
+  f.account('cash');
+  f.account('second', { mask:'2222' });
+  f.account('reserve', { kind:'savings', mask:'3333' });
+  for (const [slug, amount] of [['cash',50000],['second',7500],['reserve',10000]])
+    f.run("INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,currency,provenance,basis_state,recorded_at) VALUES (?,'2026-11-30',?,'USD','owner_stated','confirmed','2026-11-30')",slug,amount);
+  for (const month of ['09','10','11']) {
+    f.row('customer'+month,'cash',30000,{day:'2026-'+month+'-02',payee:'Synthetic client'});
+    if (month !== '10') f.row('credit'+month,'second',month==='09'?1234:2222,{day:'2026-'+month+'-06',payee:'Synthetic other'});
+  }
+  const options = { now:() => Date.parse('2026-12-21T12:00:00Z') };
+  const check = async () => {
+    const figures = [];
+    const { money } = await answerSelfcheck(f.env,{...options,query:async (...args) => {
+      const result = await queryMoney(...args);
+      figures.push(result.rows[0]?.figure);
+      return result;
+    }});
+    assert.deepEqual(money.filter(r=>!r.pass).map(r=>[r.question,r.reason_code,r.difference]), []);
+    return [1,3,9,10].map(q=>figures[q-1]);
+  };
+  const original = [32222,57500,31234,67500];
+  assert.deepEqual(await check(),original);
+  const review = { selector:'second',kind:'card' };
+  const plan = await maintainAccountKind(f.env,review);
+  await maintainAccountKind(f.env,{...review,dryRun:false,approve:plan.plan_hash});
+  assert.deepEqual(await check(),[30000,50000,30000,60000]);
+  for (const [question,amount,ref] of [[1,'22.22','posting #5'],[3,'75.00','balance #2'],
+    [9,'12.34','posting #2'],[10,'75.00','balance #2']]) {
+    const {money:[row]} = await answerSelfcheck(f.env,{...options,question,ownerDetails:true});
+    assert.equal(row.pass,true);
+    assert.ok(row.owner_lines?.[0].includes('before account type reviews') && row.owner_lines[0].includes(amount+' lower'));
+    assert.ok(row.owner_lines?.[1].includes('second '+ref),row.owner_lines?.join('\n'));
+  }
+  const {money:[fault]} = await answerSelfcheck(f.env,{...options,question:3,ownerDetails:true,query:async (...args)=>{
+    const answer = await queryMoney(...args);
+    answer.rows[0].figure++;
+    return answer;
+  }});
+  assert.equal(fault.reason_code,'FIGURE_MISMATCH');
+  assert.match(fault.owner_lines.join(' '),/500\.01.*500\.00.*0\.01 higher.*Could not verify/);
+  f.run("UPDATE fin_accounts SET mask='4321' WHERE account_slug='second'");
+  assert.deepEqual(await check(),original,'a stale review is no evidence');
+});
+
+test('only private doctor details identify the actual disputed posting and signed difference', async t => {
+  t.mock.method(Date,'now',now);
+  const f = ledger(t);
+  f.row('private-id','checking',10205,{memo:'CHARGEBACK', payee:'Private payee'});
+  const key = crypto.randomUUID(), notes = [];
+  const unauthorized = await worker.fetch(new Request('https://brain.invalid/api/admin/brain/answer-selfcheck',{
+    method:'POST',headers:{'X-Brain-Owner-Details':'1'},body:'{"question":1}'
+  }),{...f.env,ADMIN_KEY:key},{});
+  assert.equal(unauthorized.status,401);
+  const read = async ownerDetails => readAnswerSelfcheck({
+    baseUrl:async ()=>'https://brain.invalid', resolveKey:()=>key, perQuestion:true, details:true, ownerDetails,
+    recordNote:note=>{notes.push(note);return {event_id:'evt_'+'a'.repeat(32)};},
+    request:async (url,init)=>{
+      const response = await worker.fetch(new Request(url,init),{...f.env,ADMIN_KEY:key},{});
+      assert.match(response.headers.get('cache-control'),/no-store/);
+      if (!ownerDetails) assert.doesNotMatch(await response.clone().text(),/10205|private-id|Private payee|checking/);
+      return response;
+    }
+  });
+  const ordinary = await read(false), owner = await read(true);
+  assert.equal(owner.state,'mismatch');
+  assert.deepEqual(owner.diagnostics,ordinary.diagnostics);
+  assert.match(owner.lines.join('\n'),/USD.*1,837\.41.*1,939\.46.*102\.05 lower/);
+  assert.match(owner.lines.join('\n'),/2026-10-02.*checking.*posting #10.*refund.*0\.00.*102\.05.*102\.05 lower/);
+  assert.doesNotMatch(owner.lines.join('\n'),/private-id|Private payee|posting #9\b/);
+  assert.doesNotMatch(JSON.stringify([notes,ordinary,owner.diagnostics]),/10205|102\.05|checking|private-id|Private payee/);
+});
+
+test('balance differences stay separate by currency and point to the selected observation', async t => {
+  const f = fixture(t);
+  for (const currency of ['JPY','KWD']) {
+    const slug = currency.toLowerCase();
+    f.account(slug,{currency});
+    for (const date of ['2026-10-01','2026-11-11'])
+      f.run("INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,currency,provenance,basis_state,recorded_at) VALUES (?,?,10000,?,'owner_stated','confirmed',?)",slug,date,currency,date);
+  }
+  for (const question of [3,10]) {
+    const {money:[row]} = await answerSelfcheck(f.env,{now,question,ownerDetails:true,query:async (...args)=>{
+      f.run("UPDATE fin_balance_snapshots SET current_minor=CASE currency WHEN 'JPY' THEN 10100 ELSE 9999 END WHERE as_of_date='2026-11-11'");
+      try { return await queryMoney(...args); }
+      finally { f.run('UPDATE fin_balance_snapshots SET current_minor=10000'); }
+    }});
+    assert.equal(row.reason_code,'FIGURE_MISMATCH');
+    const lines = row.owner_lines.join(' ');
+    assert.match(lines,/JPY.*10,100.*10,000.*100 higher.*2026-11-11 jpy balance #2/);
+    assert.match(lines,/KWD.*9\.999.*10\.000.*0\.001 lower.*2026-11-11 kwd balance #4/);
+    assert.doesNotMatch(lines,/2026-10-01/);
+  }
+});
 
 test('checks ten figures and newest citation without exporting private values', async t => {
   const { env } = ledger(t);

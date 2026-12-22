@@ -216,11 +216,25 @@ export async function reconcileBankFeedHealth(env, now) {
   const last=allSuccessful ? rows.map(row=>row.last_successful_sync_at).sort()[0] : null;
   const health=rows.map(row=>bankConnectionHealth(row,now));
   const problem=health.find(row=>row.state==='needs_reconnect') || health.find(row=>row.state==='login_required') || health.find(row=>row.overdue) || health.find(row=>row.state==='error');
+  // A type review invalidates Plaid documents even on SimpleFIN-only installs.
+  // Older health writes already nulled the reason but left indexing behind.
+  // Do not acknowledge a document generation, touch a cursor or clear an error.
+  const simpleOnly = env.BANK_FEED_PROVIDER==='simplefin' && allSuccessful && !problem &&
+    rows.every(r=>r.help_provider==='simplefin' && r.status==='connected');
   await env.DB.prepare(`INSERT INTO sources (name,kind,status,created_at,last_ingest_at,expected_refresh_seconds,stale_reason)
     VALUES ('bank_activity','bank_activity','ready',?,?,?,?)
     ON CONFLICT(name) DO UPDATE SET expected_refresh_seconds=excluded.expected_refresh_seconds,
+      status=CASE WHEN ?=1 AND sources.kind='bank_activity' AND sources.status='indexing'
+        AND sources.sync_cursor IS NULL AND sources.last_complete_sweep_at IS NULL
+        AND coalesce(sources.stale_reason,'bank activity refresh pending')='bank activity refresh pending'
+        AND EXISTS (SELECT 1 FROM bank_activity_refresh_state WHERE id=1 AND generation>completed_generation)
+        AND NOT EXISTS (SELECT 1 FROM sync_runs WHERE source='bank_activity' AND finished_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM bank_feed_items i WHERE NOT EXISTS
+          (SELECT 1 FROM simplefin_connections c WHERE c.tenant_id=i.tenant_id AND c.item_ref=i.item_ref))
+        AND NOT EXISTS (SELECT 1 FROM documents WHERE source='bank_activity' AND deleted_at IS NULL)
+        THEN 'ready' ELSE sources.status END,
       last_ingest_at=excluded.last_ingest_at,stale_reason=excluded.stale_reason`)
-    .bind(now,last,BANK_SYNC_SECONDS,problem ? problem.status_line : null).run();
+    .bind(now,last,BANK_SYNC_SECONDS,problem ? problem.status_line : null,simpleOnly ? 1 : 0).run();
   return {needs_attention:health.filter(row=>row.state!=='healthy').length};
 }
 

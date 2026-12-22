@@ -674,6 +674,9 @@ function provisioningProvider(role, calls, collision = null, { failOnceAt = null
               } }
             : { outcome: "resume_safe" };
         },
+        async listMetadataIndexes() {
+          return [...remote.metadata].map(([propertyName, indexType]) => ({ propertyName, indexType }));
+        },
         async createMetadataIndex({ propertyName, indexType }) {
           calls.push(`metadata:${propertyName}:${indexType}`);
           commit(`create_metadata_${propertyName}`, () => {

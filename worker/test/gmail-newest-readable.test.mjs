@@ -133,6 +133,58 @@ for (const q of [plain, named]) test('three incomplete screens then a readable r
   assert.equal(calls.keyword + calls.embeddings + calls.vectors, 0);
 });
 
+test('received mail excludes sent-only copies before the twelve-message window', async t => {
+  const { save, ask, calls } = mailbox(t);
+  save('delivery','12:33',{ meta:{ labels:['INBOX'] } });
+  for (let i=0; i<13; i++) save('outbound'+i,'13:'+(10+i),{ meta:{ labels:['SENT','STARRED'] } });
+  for (const q of ['what is my newest email?',named,'Last email I got']) {
+    const result = await ask(q);
+    assert.deepEqual(result.citations.map(c=>c.ref),['delivery'],q);
+    assert.doesNotMatch(JSON.stringify(result),/outbound/);
+  }
+  assert.deepEqual(calls.reads,Array(3).fill('gmail:delivery'));
+  assert.equal(calls.keyword,0);
+});
+
+test('inbox requires inbox membership, a delivered self-copy counts and archived mail is still mail', async t => {
+  const { save, ask } = mailbox(t);
+  save('delivery','12:33',{ meta:{ labels:['INBOX'] } });
+  save('self','12:43',{ meta:{ labels:['SENT','INBOX'] } });
+  save('archived','12:53',{ meta:{ labels:[] } });
+  for (const q of ['show me the most recent message in my inbox','What is the latest email in my Gmail inbox?']) {
+    assert.deepEqual((await ask(q)).citations.map(c=>c.ref),['self'],q);
+  }
+  assert.deepEqual((await ask(plain)).citations.map(c=>c.ref),['archived']);
+});
+
+test('legacy mail cannot establish inbox membership without labels', async t => {
+  const { save, ask } = mailbox(t);
+  save('legacy','12:33');
+  const result = await ask('What is the newest message in my inbox?');
+  assert.match(result.answer,/inbox membership.*unverified/i);
+});
+
+test('a label-only change during screening cannot turn a sent copy into a delivery', async t => {
+  const { save, ask } = mailbox(t,{ onRead(id,db) {
+    if (id === 'gmail:outbound') db.prepare("UPDATE documents SET meta=json_set(meta,'$.labels',json_array('SENT')) WHERE doc_uid=?").run(id);
+  } });
+  save('outbound','13:23',{ meta:{ labels:['INBOX'] } });
+  save('delivery','12:33',{ meta:{ labels:['INBOX'] } });
+  const result = await ask(plain);
+  assert.deepEqual(result.citations.map(c=>c.ref),['delivery']);
+  assert.match(result.answer,/a newer message may exist/i);
+  assert.doesNotMatch(JSON.stringify(result),/outbound/);
+});
+
+test('a failed comparison cannot reintroduce a sent copy through ranked search', async t => {
+  const { save, ask, calls } = mailbox(t,{ onReceipt(){ throw Error('unavailable'); } });
+  save('outbound','13:23',{ meta:{ labels:['SENT'] }, body:'Newest email received in Gmail.' });
+  const result = await ask(named);
+  assert.ok(calls.keyword);
+  assert.equal(result.citations.length,0);
+  assert.doesNotMatch(JSON.stringify(result),/outbound/);
+});
+
 test('a private leader cannot supply a sender, title, time, citation or body', async t => {
   const { save, ask, calls } = mailbox(t);
   save('sealed', '13:23', { body:'Passport' });

@@ -276,7 +276,7 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
       source.status !== "failed" && !backlog && source.source_status !== "ready_with_warnings") {
     return needs(`${aside.text}. Review the pending removal${openRemovals === 1 ? "" : "s"} with your installer.`);
   }
-  const routineFileHold = checkedFileHold && !openRemovals && !(kept && reasons.item_retry) &&
+  const routineFileHold = checkedFileHold && !openRemovals && !reasons.item_retry &&
     fileFailed === source.failed_documents;
   const attachmentNote = source.kind === 'microsoft' && source.source_status === 'ready' && code === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ';
   const informationalReason = attachmentNote || (code === "bank_safety_net_checked" && source.kind === "bank_activity" &&

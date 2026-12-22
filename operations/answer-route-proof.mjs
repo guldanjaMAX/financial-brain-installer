@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { setupProxyEnvironment } from "./setup-proxy-environment.mjs";
 import { readFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
@@ -476,9 +477,9 @@ export function readCurrentUserProcessList({
     return Object.freeze(result.stdout === "1" ? ["claude"] : []);
   }
   if (!Number.isSafeInteger(uid) || uid < 0) throw new Error("current-user process query unavailable");
-  const result = run("/bin/ps", ["-U", String(uid), "-o", "comm="], {
+  const result = runLocalCheck(run, "/bin/ps", ["-U", String(uid), "-o", "comm="], {
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: LOCAL_CHECK_MS,
     env: { LC_ALL: "C" },
   });
   if (result?.status !== 0 || typeof result.stdout !== "string") {

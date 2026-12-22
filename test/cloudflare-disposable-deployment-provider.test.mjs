@@ -821,18 +821,21 @@ testWithMacosPrivateReceipt("provisioning provider resolves bounded Keychain val
     assert.equal(calls.every((entry) => entry.startsWith("keychain:")), true);
     const d1 = await mutation.createD1();
     const vector = await mutation.createVectorize();
+    assert.deepEqual(await mutation.listMetadataIndexes(), []);
     for (const [propertyName, indexType] of [
       ["source", "string"], ["client", "string"], ["category", "string"],
       ["top_folder", "string"], ["platform", "string"], ["document_date", "number"],
     ]) {
       const result = await mutation.createMetadataIndex(
-        { propertyName, indexType }, { sleep: async () => {}, attempts: 1 },
+        { propertyName, indexType },
       );
       assert.deepEqual(result.result, {
         property_name: propertyName,
         index_type: indexType,
       });
     }
+    assert.equal(calls.filter(call => call === "provider:readMetadata").length, 1);
+    assert.equal((await mutation.listMetadataIndexes()).length, 6);
     const worker = await mutation.createWorker({ campaignFingerprint: HASH });
     const identity = await mutation.readFinalIdentity({
       workerId: worker.result.worker_id,

@@ -1,6 +1,7 @@
 /** A write-once interpreter identity for macOS Full Disk Access. Package
  * updates may rebind JS entry points, but must never replace this executable.
  * This is a real file, not a symlink to a version-managed Node installation. */
+import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -21,9 +22,9 @@ function directory(path, create = false) {
 
 function smoke(executable, home) {
   // No owner configuration, credentials, Node preload or browser is needed.
-  const result = spawnSync(executable, ['--no-warnings', '--input-type=module', '--eval',
+  const result = runLocalCheck(spawnSync, executable, ['--no-warnings', '--input-type=module', '--eval',
     'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync(":memory:"); db.close(); console.log(JSON.stringify({version:process.versions.node,arch:process.arch,platform:process.platform}));'], {
-    encoding: 'utf8', timeout: 10_000, maxBuffer: 4096,
+    encoding: 'utf8', timeout: LOCAL_CHECK_MS, maxBuffer: 4096,
     env: { HOME: home, PATH: '/usr/bin:/bin', BRAIN_NO_WRANGLER_LOGIN: '1' },
   });
   let identity;

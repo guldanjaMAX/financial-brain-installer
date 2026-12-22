@@ -1499,7 +1499,7 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
     // The base supplied usable evidence even when it could not supply an answer.
     // Keep that evidence beside this bounded five-part reading as well.
     results: (value.results || []).slice(0, 1).map(row => ({ ...readingCitation(row),
-      snippet: readingPrefix(row.snippet || '', 6000), snippet_shortened: true })),
+      snippet: readingPrefix(row.snippet || '', Math.min(6000, Math.ceil(24000 * scale))), snippet_shortened: true })),
     answer_contract: { version: 1, kind: 'document', rung: value.answer_contract.rung,
       read_count: value.answer_contract.read_count, retrieved_count: value.answer_contract.retrieved_count,
       bounded_reading: true },
@@ -1508,7 +1508,14 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
     continuation, sources_sections_omitted_count: notShown, reply_shortened: ['finalized_reading'] };
   // Reduce the displayed sections together with their citation mappings. Never
   // drop a kept quotation's citation just to fit the transport budget.
-  if (measure(reply) > max) return boundFinalizedReading(value, measure, max, scale / 2);
+  if (measure(reply) > max) {
+    // JSON escaping can make even a small raw excerpt exceed the budget.
+    // Always make progress and stop before the section limits reach a fixed point.
+    if (scale > 1 / 256) return boundFinalizedReading(value, measure, max, scale / 2);
+    reply.results = [];
+    reply.citations = citations.map(({n}) => ({n, metadata_omitted:true}));
+    reply.answer += '\nSource details continue in the saved pages.';
+  }
   const text = value.answer;
   // Each snapshot retains the original answer and full source map. The normal
   // citation inventory fits the reserved budget; page oversized inventories too.
@@ -1692,7 +1699,12 @@ function capReadResults(reply, rows, measure, max) {
   while (measure(build()) > max && results.length) results = results.slice(0, -1);
   while (measure(build()) > max && records.length) records = records.slice(0, -1);
   if (results.length < rows.length) shortened.add("results");
-  return { ...build(), reply_shortened: [...shortened] };
+  const capped = { ...build(), reply_shortened: [...shortened] };
+  // Adding the read note and reduction labels can itself cross the limit.
+  if (reply.answer_contract?.kind === 'document' && typeof reply.answer === 'string' && measure(capped) > max) {
+    return measure(reply) <= max ? reply : boundFinalizedReading(reply, measure, max);
+  }
+  return capped;
 }
 
 // The Worker serves up to 60,000 characters per page. Deliver that page in
@@ -1774,7 +1786,14 @@ async function handle(msg) {
           jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(value) }] },
         }) + "\n"));
       } else if (params?.name === "brain_search" || params?.name === "brain_think") {
-        const measure = value => Buffer.byteLength(JSON.stringify(value), "utf8");
+        // A finalized reading is encoded twice. Count both layers, including
+        // the actual timing receipt, so an escaped quotation still fits.
+        const measure = visible?.answer_contract?.kind === 'document'
+          ? value => Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result: {
+            content: [{ type: 'text', text: JSON.stringify(value) }],
+            ...(timing || fallbackReason ? { _meta: { timing, fallback_reason: fallbackReason } } : {}),
+          } }) + "\n", "utf8")
+          : value => Buffer.byteLength(JSON.stringify(value), "utf8");
         bounded = capReadResults(boundSearchReply(visible, measure, MCP_READ_MAX_BYTES, params.name === "brain_search"),
           visible?.results, measure, MCP_READ_MAX_BYTES);
       } else if (params?.name === "brain_fetch") {

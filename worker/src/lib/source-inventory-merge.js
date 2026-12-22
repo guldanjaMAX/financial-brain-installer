@@ -209,6 +209,7 @@ export function projectSourceFreshness(rows) {
         status: row.receipt?.status ?? null,
         registered_at: row.receipt?.registered_at ?? null,
         last_successful_run_at: row.receipt?.last_successful_run_at ?? null,
+        last_check_at: row.receipt?.last_check_at ?? null,
         latest_run: row.receipt?.latest_run ?? null,
       },
     };

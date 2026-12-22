@@ -1,3 +1,4 @@
+import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "../operations/local-check.mjs";
 import { installerChildEnvironment, verifiedInstallerSession, installerPause } from "../operations/installer-session.mjs";
 /**
  * A release can carry the Financial Brain Desktop app's public client ID.
@@ -26,6 +27,7 @@ import { startSignInHandoff } from "../operations/desktop-browser.mjs";
 import { helpProviderReceipt } from "../worker/src/lib/help-provider-diagnostics.js";
 import {
   disposeWindowsDpapiSession, prepareWindowsDpapiSession, recordWindowsDpapiHelperInvocation,
+  runDpapiBridgeCheck,
   runWithWindowsDpapiHelper,
 } from "../operations/windows-dpapi-session.mjs";
 
@@ -690,7 +692,7 @@ function runWindowsDpapi(input, options, operation) {
     // shared launch retry replaces a helper Windows refused to start.
     const runner = options.runPowerShell ?? options.runDpapiBridge ?? spawnSync;
     const runnerCommand = options.runPowerShell ? command : process.execPath;
-    const invoke = (session) => runner(runnerCommand, options.runPowerShell ? powerShellArgs : [
+    const invoke = (session) => runDpapiBridgeCheck(runner, runnerCommand, options.runPowerShell ? powerShellArgs : [
       WINDOWS_DPAPI_BRIDGE,
       "--helper", session.helper,
       "--sha256", session.sha256,
@@ -707,7 +709,7 @@ function runWindowsDpapi(input, options, operation) {
       maxBuffer: MAX_DPAPI_OUTPUT_BYTES,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
-      timeout: options.timeoutMs || 30_000,
+      ...(options.timeoutMs ? {timeout: options.timeoutMs} : {}),
       windowsHide: true,
     });
     result = options.runPowerShell ? invoke(null) : runWithWindowsDpapiHelper(invoke, {
@@ -717,6 +719,7 @@ function runWindowsDpapi(input, options, operation) {
       }),
       dispose: () => (options.disposeWindowsDpapiSession ?? disposeWindowsDpapiSession)(),
     });
+    if (result?.error instanceof LocalCheckTimeout) throw result.error;
     stdout = childResultBuffer(result?.stdout);
     stderr = childResultBuffer(result?.stderr);
     if (result?.status !== 0 || result?.error || !stdout.length ||
@@ -730,6 +733,7 @@ function runWindowsDpapi(input, options, operation) {
   } catch (caught) {
     // Only the fixed launch-refusal text is safe to add; any other raw error
     // may carry child or credential data and is replaced by the fixed message.
+    if (caught instanceof LocalCheckTimeout || caught?.stage === "timeout") throw new LocalCheckTimeout();
     if (caught?.code === "WINDOWS_DPAPI_LAUNCH_REFUSED") {
       throw Object.assign(new Error(`${failureMessage}. ${caught.message}`), {
         code: caught.code,
@@ -1172,16 +1176,16 @@ function security(options, args, input) {
   const platform = options.platform || process.platform;
   const environment = options.environment || process.env;
   try {
-    return runSecurity(args, {
+    return runLocalCheck((_command, argv, settings) => runSecurity(argv, settings), options.securityPath || "/usr/bin/security", args, {
       encoding: "utf-8",
       env: googleAuthChildEnvironment(environment, { platform }),
       input,
       maxBuffer: 2 * 1024 * 1024,
       shell: false,
       stdio: input === undefined ? ["ignore", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
-      timeout: options.timeoutMs || 15_000,
+      timeout: options.timeoutMs || LOCAL_CHECK_MS,
       windowsHide: true,
-    });
+    }, {retry: args[0] === "find-generic-password"});
   } catch {
     return { status: 1, stdout: "", stderr: "" };
   }
@@ -1200,7 +1204,7 @@ function securityPasswordWrite(options, args, payload) {
   const platform = options.platform || process.platform;
   const environment = options.environment || process.env;
   try {
-    return (options.runExpect || spawnSync)(options.expectPath || "/usr/bin/expect", [
+    return runLocalCheck(options.runExpect || spawnSync, options.expectPath || "/usr/bin/expect", [
       helper,
       options.securityPath || "/usr/bin/security",
       ...args,
@@ -1211,9 +1215,9 @@ function securityPasswordWrite(options, args, payload) {
       maxBuffer: 2 * 1024 * 1024,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
-      timeout: options.timeoutMs || 15_000,
+      timeout: options.timeoutMs || LOCAL_CHECK_MS,
       windowsHide: true,
-    });
+    }, {retry: false});
   } catch {
     return { status: 1, stdout: "", stderr: "" };
   }
@@ -1235,6 +1239,7 @@ function readKeychainValue(options, account, { metadataOnly = false } = {}) {
   ];
   if (!metadataOnly) args.push("-w");
   const result = security(options, args);
+  if (result?.error instanceof LocalCheckTimeout) throw result.error;
   if (result?.status === 0) return metadataOnly ? "present" : resultText(result);
   if (keychainNotFound(result)) return null;
   throw new Error(
@@ -1261,6 +1266,7 @@ function writeKeychainValue(options, account, value) {
     "-w",
   ];
   const result = securityPasswordWrite(options, args, value);
+  if (result?.error instanceof LocalCheckTimeout || result?.status === 91) throw new LocalCheckTimeout();
   if (result?.status !== 0) {
     throw new Error(
       "macOS Keychain could not store the connection. Unlock the login keychain and try again, " +

@@ -8,6 +8,7 @@
  * is journaled prepared-before-call. An unconfirmed call is never retried.
  */
 
+import { activateMetadataIndexes } from "./vectorize-metadata.mjs";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -1061,7 +1062,9 @@ export async function runDisposableRecoveryProvisionPhase({
         !Number.isFinite(Date.parse(vector.created_on))) {
       refuse("DISPOSABLE_RECOVERY_PROVISION_PROVIDER_RESULT_INVALID");
     }
-    for (const { propertyName, indexType } of VECTOR_METADATA_INDEXES) {
+    // Keep the journal's prepared/confirmed boundary around each request.
+    // A confirmed request is not an activation proof, even on journal replay.
+    const recordFilter = async ({ propertyName, indexType }, existing) => {
       const metadata = await journalMutation({
         binding, role, directory, journalPath,
         step: `create_metadata_${propertyName}`,
@@ -1069,7 +1072,7 @@ export async function runDisposableRecoveryProvisionPhase({
         request: { action: binding.action, account_id: binding.account_id,
           resource_name: binding.resource_name, property_name: propertyName,
           index_type: indexType },
-        mutate: () => mutationProvider.createMetadataIndex({ propertyName, indexType }),
+        mutate: () => existing ? existing.receipt : mutationProvider.createMetadataIndex({ propertyName, indexType }),
         reconcile: () => mutationProvider.reconcileMetadataIndex(
           { propertyName, indexType }, beforeBoundary,
         ),
@@ -1078,7 +1081,19 @@ export async function runDisposableRecoveryProvisionPhase({
       if (metadata.property_name !== propertyName || metadata.index_type !== indexType) {
         refuse("DISPOSABLE_RECOVERY_PROVISION_PROVIDER_RESULT_INVALID");
       }
-    }
+    };
+    await activateMetadataIndexes({
+      indexes: VECTOR_METADATA_INDEXES,
+      async list() {
+        await beforeBoundary();
+        const rows = await mutationProvider.listMetadataIndexes();
+        await beforeBoundary();
+        return rows;
+      },
+      request: entry => recordFilter(entry),
+      recordExisting: recordFilter,
+      onTimeout: () => refuse("CF_DISPOSABLE_PROVIDER_METADATA_INDEX_UNCONFIRMED"),
+    });
     const worker = await journalMutation({
       binding, role, directory, journalPath,
       step: "create_worker_identity", effect: "create_worker_identity",

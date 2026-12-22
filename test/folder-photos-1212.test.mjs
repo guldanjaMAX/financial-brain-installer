@@ -351,3 +351,26 @@ test("OneDrive's daily cap is visible in local health without advancing its prov
   assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(dir,".brain-ingest-microsoft.json"))),"sync_token"),false);
   held=false; await run(); assert.deepEqual(localUnreadInputHealth(path),[]);
 });
+
+test("a local signature mismatch needs a readable copy but a failed decoder needs a retry", async t => {
+  const folder = mkdtempSync(join(tmpdir(), "folder-photo-type-"));
+  t.after(() => rmSync(folder, {recursive:true, force:true}));
+  writeFileSync(join(folder, "wrong.tiff"), png);
+  writeFileSync(join(folder, "real.png"), png);
+  let calls = 0;
+  const reader = makeOcrCallback({httpImpl:() => assert.fail("unexpected model call")});
+  const ocr = { photo: async (bytes, type, identity) => {
+    calls++;
+    return type === "image/png" ? {code:"photo_unreadable", error:"decoder failed"} :
+      reader.photo(bytes, type, identity);
+  }};
+  const decisions = {};
+  for (const file of walk(folder).files) {
+    const result = await prepare(file, {sourceName:"local", ocr});
+    assert.equal(result.skip.code, "photo_unreadable");
+    decisions[file.name] = unreadInputDecision(result).reason;
+  }
+  assert.equal(calls, 2);
+  assert.equal(decisions["real.png"], "extraction_failed");
+  assert.equal(decisions["wrong.tiff"], "unsupported");
+});
