@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {WORKER_VERSION} from '../src/lib/version.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -17,8 +18,8 @@ function mailbox(t, { onRead, onQuery, onCoverage, onReceipt, onCorrection, onAd
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   for (const sql of schema) db.exec(sql);
-  db.prepare("INSERT INTO install_state(id,client_slug,product_version,schema_version,installed_at) VALUES (1,'fixture','0.4.79',106,?)")
-    .run(new Date(now).toISOString());
+  db.prepare("INSERT INTO install_state(id,client_slug,product_version,schema_version,installed_at) VALUES (1,'fixture',?,106,?)")
+    .run(WORKER_VERSION, new Date(now).toISOString());
   db.prepare("INSERT INTO sources(name,kind,created_at,status) VALUES ('gmail','gmail',?,'ready')")
     .run(new Date(now).toISOString());
   function save(id, clock, { title = id, from = id + '@example.invalid', body = 'Saved text.', meta = {} } = {}) {

@@ -4,6 +4,59 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.80 (2026-12-21)
+
+0.4.80 · 2026-12-21 · Checking mail, late payments and Drive files
+
+- Ask for your last five emails or mail from today. Check the senders and arrival times. A newer message that skipped your inbox appears on its own line.
+- If a bank balance differs, the daily check looks back up to 45 days for late payments. Check that the payment appears once in your totals.
+- Drive lists unreadable files and copies you kept by name on your computer. Check that the other files are up to date.
+
+- Long results keep amounts and units together. Ask to continue reading if you need the rest of a record.
+- A slow bank search now has more time to finish. If records are still missing, the answer tells you what it could not confirm.
+- An update checks again after a brief storage interruption. Look for the final confirmation before closing the window.
+- The passkey button fits in shorter windows. Check the address before you create your passkey.
+- Signed-in search answers explain what is missing without showing a score.
+
+- If Gmail is your only saved mail, ask "What is my newest email?" Check the subject and receipt time against your newest saved message.
+- Long search results and answers now come in smaller pages. Ask your assistant to continue reading a cited record from where it stopped.
+- A source waiting for its next retry now leaves room for other scheduled imports. Check when Gmail last ran while another source was waiting.
+
+- The updated app shows when your newest saved Gmail message arrived. If two messages tie, check both subjects and the shared receipt time.
+- Ask for your newest email in Gmail. Check the subject and receipt time against Gmail. Your Brain tells you when messages tie or receipt times are missing.
+- If indexing holds up the start of an update, your assistant can wait 15 minutes and retry once in the same session. Check for the final update confirmation.
+
+- When a Gmail import resumes, it now checks saved messages in groups so it can reach waiting mail sooner. Check import progress after the next run.
+
+- If you approve a Drive folder and its parent, the cloud import now scans the folder once. Check that files from both folders appear.
+- If your computer cannot read one Drive photo, it can keep importing other files. Check import progress for files waiting for another try.
+
+- Ask about this month’s cash flow to see posted deposits and payments. Check the cited transactions and any missing dates before treating deposits as income.
+- A bank difference stays visible until a complete update can check it again. Compare the date and amount with your statement.
+- Drive can keep scanning folders while older files wait for recovery. If a file could not be saved earlier, the daily import can now use the time left when the scan makes progress. Check the entry count and any files still waiting.
+
+- Update with one step, including owners installed through Setup.
+- Windows updates now wait for a slow start instead of stopping early.
+- Daily imports you approved keep running when you change sources. Paused imports stay paused.
+- You can search supported Gmail attachments. Check the cited file and message for the original amount.
+- While older imports continue, daily updates check for new Gmail messages and Drive changes first. Check import progress to see what remains.
+- If a daily update fails to start, you can still see when Gmail is catching up. Check the failed update separately.
+- Setup shows your Cloudflare sign-in code with the original capital and lowercase letters. Enter it exactly as shown.
+- Setup checks the Workers plan for your selected Cloudflare account. If the result is unclear, confirm the plan yourself.
+- When you approve using the bank feed for overlapping dates, each bank debit can replace only one old file entry. Check repeated purchases against your statement.
+- If an update is still finishing, daily imports may wait until the next scheduled run. Check import progress after that run.
+- If your Brain is briefly paused during an update, the update now tries again to confirm your daily import settings. Check that your schedule still matches your choice.
+- If a money check needs a review, the update now tells you in one line. Please ask your installer to review it, even if a help note was sent.
+- If Cloudflare rejects your saved sign-in while the update checks for unfinished work, the update can refresh it once and check again. Wait for the update to confirm it finished.
+- Daily imports now save time for Calendar when Drive is busy. Check the last update for each source.
+- If a Google test sign-in has passed its expected end date, you’ll see an expiry warning only if Google rejects it.
+- Your installer can check older Drive files after catch-up. Look for a new history date before relying on older records.
+- Drive checks for changes before restoring saved files. If a replacement could not be read, check which older copies were kept.
+- Source status now shows when an update ran and which files or messages still need attention.
+- Document answers summarize reading gaps. Ask for full gap details to see the individual checks.
+- If you used Windows Setup 0.4.36, the updater can now verify your original installation and finish your first update. Check that the new version starts.
+- If a scheduled update keeps failing for more than a week, check the source status for help from your installer.
+
 ## 0.4.79 (2026-12-21)
 
 0.4.79 · 2026-12-21 · Finding your newest email and reading long results
