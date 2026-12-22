@@ -46,22 +46,33 @@ async function bank(t, { name = 'Business Checking', opening = 100, rows = [], a
     WHERE state<>'promoted' OR revision<>staging_revision`).n };
 }
 import {queryMoney} from '../src/lib/money-query.js';
-test('a debit first listed six days late reaches the real money query once',async t=>{
+test('a debit first listed six days late keeps its difference open and asks only for the usual days',async t=>{
+  // 0.4.80 does not reread older days. Reading them safely needs one identity
+  // decision across the whole bank response, so the difference stays visible.
   const s=await bank(t);
   const late={id:'late',day:3,amount:-10};
   for (const day of [3,4,5,6,7,8]) assert.equal((await s.pull(day,90)).gap_minor,-1000);
   const check=await s.pull(9,90,[late]);
-  assert.ok(s.requests.some(r=>r.day===9));
-  assert.equal(check.state,'match');
-  assert.equal((await s.pull(10,90,[late])).state,'match');
-  assert.deepEqual(s.requests.map(r=>r.days),[3,45,45,45,45,45,45,3]);
-  assert.ok(s.requests.every(r=>r.days<=45));
-  assert.equal(s.requests.filter(r=>r.day===10 && r.days>3).length,0);
-  const answer=await queryMoney(s.f.env,{sql:"SELECT COUNT(*) AS postings, SUM(amount_minor) AS total_minor FROM fin_transactions WHERE posted_on BETWEEN '2026-12-01' AND '2026-12-09' GROUP BY currency",period_end:'2026-12-09'},{now:()=>Date.parse(at(10))});
-  assert.equal(answer.rows.length,1);
-  assert.equal(answer.rows[0].postings,1);
-  assert.equal(answer.rows[0].total_minor,1000);
+  assert.equal(check.state,'gap');
+  assert.equal(check.gap_minor,-1000);
+  assert.deepEqual(s.requests.map(r=>r.days),[3,3,3,3,3,3,3]);
+  const answer=await queryMoney(s.f.env,{sql:"SELECT COUNT(*) AS postings FROM fin_transactions WHERE posted_on BETWEEN '2026-12-01' AND '2026-12-09'",period_end:'2026-12-09'},{now:()=>Date.parse(at(9))+60_000});
+  assert.equal(answer.rows?.[0]?.postings ?? 0,0);
   assert.equal(s.unfinished(),0);
+});
+
+test('a corrected posting date never counts the payment twice or hides an open difference',async t=>{
+  const s=await bank(t);
+  assert.equal((await s.pull(3,90)).gap_minor,-1000);
+  for (const day of [4,5]) assert.equal((await s.pull(day,80,[{id:'moved',day:4,amount:-10}])).gap_minor,-1000);
+  for (const day of [6,7]) {
+    const check=await s.pull(day,80,[{id:'moved',day:3,amount:-10}]);
+    assert.equal(check.state,'gap');
+    assert.equal(check.gap_minor,-1000);
+    assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions WHERE removed_at IS NULL AND superseded_by_id IS NULL').n,1);
+  }
+  const answer=await queryMoney(s.f.env,{sql:"SELECT COUNT(*) AS postings, SUM(amount_minor) AS total_minor FROM fin_transactions WHERE posted_on BETWEEN '2026-12-03' AND '2026-12-04' GROUP BY currency",period_end:'2026-12-04'},{now:()=>Date.parse(at(7))+60_000});
+  assert.deepEqual(answer.rows.map(r=>[r.postings,r.total_minor]),[[1,1000]]);
 });
 
 for (const legacy of [true,false]) test('only a new overnight listing can explain its exact difference, legacy='+legacy,async t=>{
@@ -74,30 +85,33 @@ for (const legacy of [true,false]) test('only a new overnight listing can explai
   assert.equal((await s.pull(4,65,[row])).gap_minor,-2500);
   assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n,1);
 });
-test('payments already in the opening or explaining only part never clear a gap',async t=>{
+test('a payment already in the opening never clears a gap',async t=>{
   const known={id:'known',day:1,amount:-10};
   const s=await bank(t,{rows:[known]});
   assert.equal((await s.pull(3,90,[known])).gap_minor,-1000);
-  assert.equal((await s.pull(4,60,[known,{...known,id:'other',amount:-15}])).gap_minor,-4000);
+  assert.equal(await bankBalanceCheckReason(s.f.env),'tie_out_gap');
+});
+test('a new overnight payment that explains only part never clears a gap',async t=>{
+  const known={id:'known',day:1,amount:-10};
+  const s=await bank(t,{rows:[known]});
+  assert.equal((await s.pull(3,60,[known,{...known,id:'other',amount:-15}])).gap_minor,-4000);
   assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n,2);
   assert.equal(await bankBalanceCheckReason(s.f.env),'tie_out_gap');
 });
 
-test('the first daily reservation widens once and never bypasses the 24-call ceiling',async t=>{
+test('an open difference never adds bank calls or bypasses the 24-call ceiling',async t=>{
   const s=await bank(t);
   assert.equal((await s.pull(3,90)).gap_minor,-1000);
   const force=()=>s.f.raw('UPDATE simplefin_connections SET next_pull_at=?',at(4));
   await s.pull(4,90);
   force();
   await s.pull(4,90);
-  assert.deepEqual(s.requests.filter(r=>r.day===4).map(r=>r.days),[45,3]);
+  assert.deepEqual(s.requests.filter(r=>r.day===4).map(r=>r.days),[3,3]);
   s.f.raw('UPDATE simplefin_connections SET requests_today=24');
   force();
-  const start=s.f.seen.sql.length;
   const report=await runSimpleFinMaintenance(s.f.env,{now:at(4),daily:true,fetchImpl:async()=>{
     assert.fail('the daily limit was bypassed');
   }});
-  assert.ok(s.f.seen.sql.slice(start).some(sql=>sql.includes('RETURNING request_day,requests_today')));
   assert.equal(report.items[0].code,'simplefin_daily_request_limit');
   assert.equal(s.f.first('SELECT requests_today FROM simplefin_connections').requests_today,24);
 });
@@ -110,7 +124,7 @@ test('changing a payment used in an overnight comparison invalidates that match'
   assert.equal(read.checks[0].state,'ledger_unverified');
 });
 
-test('a widened daily response keeps an earlier purchase when the current listing reuses its ID',async t=>{
+test('the daily response keeps an earlier purchase when the current listing reuses its ID',async t=>{
   const first={id:'repeat',day:2,amount:-10};
   const s=await bank(t,{rows:[first]});
   s.f.raw("UPDATE fin_transactions SET category='supplies', category_basis_state='confirmed'");
@@ -124,6 +138,6 @@ test('a widened daily response keeps an earlier purchase when the current listin
     assert.deepEqual([rows[0].id,rows[0].txn_uid,rows[0].category],[prior.id,prior.txn_uid,'supplies']);
     assert.notEqual(rows[0].txn_uid,rows[1].txn_uid);
   }
-  assert.deepEqual(s.requests.map(r=>r.days),[3,45,3]);
+  assert.deepEqual(s.requests.map(r=>r.days),[3,3,3]);
   assert.equal(s.unfinished(),0);
 });

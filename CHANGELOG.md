@@ -6,10 +6,10 @@ the brain, not for whoever built it: what changed for them, and what to check.
 
 ## 0.4.80 (2026-12-21)
 
-0.4.80 · 2026-12-21 · Checking mail, late payments and Drive files
+0.4.80 · 2026-12-21 · Checking mail, bank differences and Drive files
 
 - Ask for your last five emails or mail from today. Check the senders and arrival times. A newer message that skipped your inbox appears on its own line.
-- If a bank balance differs, the daily check looks back up to 45 days for late payments. Check that the payment appears once in your totals.
+- A payment your bank adds overnight can now clear a bank difference. If a difference stays, compare its date and amount with your statement.
 - Drive lists unreadable files and copies you kept by name on your computer. Check that the other files are up to date.
 
 - Long results keep amounts and units together. Ask to continue reading if you need the rest of a record.
