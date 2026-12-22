@@ -247,6 +247,7 @@ function resultDetail(result, tally, removal, cursorAdvanced) {
   return [
     ...(result.progress_detail ? [result.progress_detail] : []),
     prefix,
+    ...(result.photos_off ? [`photos_off=${result.photos_off}`] : []),
     `${tally.created} created`, `${tally.updated} updated`, `${tally.unchanged} unchanged`,
     `${tally.withheld} item(s) withheld by design`, `${tally.refused - tally.withheld} unresolved refusals`,
     `${tally.failed} failed`, `${removal.applied} removed`,

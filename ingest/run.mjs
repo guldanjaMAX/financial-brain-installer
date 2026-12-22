@@ -1,4 +1,4 @@
-import { FOLDER_SCAN_MAX_BYTES, photoMatchesType, photoMime } from "../worker/src/lib/folder-photo-format.js";
+import { FOLDER_SCAN_MAX_BYTES, photoMatchesType, photoMime, isImageFile, PHOTOS_OFF_LINE } from "../worker/src/lib/folder-photo-format.js";
 import { validateUnreadQueue } from "./unread-inputs.mjs";
 /**
  * Walk a folder, extract text, and load it into the client's brain.
@@ -619,6 +619,7 @@ function feedExclusionMatcher(patterns = []) {
 }
 
 export function walk(root, {
+  photos = true,
   privatePrefixes = [],
   maxBytes,
   archiveBytes = MAX_ARCHIVE_BYTES,
@@ -748,6 +749,13 @@ export function walk(root, {
         continue;
       }
       const directory = e.isDirectory() || (cloud.cloudPlaceholder && cloud.directory);
+      // Before cloud hydration, size checks and the extractor registry. A
+      // present photo protects the old family without authorizing removal.
+      if (!photos && !directory && isImageFile(e.name)) {
+        skipped.push({ path: rel, reason: PHOTOS_OFF_LINE, reason_code: "photos_off",
+          coverage_gap: false, scope: "file" });
+        continue;
+      }
       if (chosenRootBinding) {
         // A known policy exclusion will never become an eligible original
         // after download. Apply it before availability so waiting counts do
@@ -1901,7 +1909,8 @@ export function removedSinceLastRun(knownKeys, present) {
 /**
  * Read one file and turn it into an ingest envelope, or into a reasoned skip.
  */
-export async function prepare(file, { sourceName, ocr = null, readReportCompany = false, acceptedPhotoHash }) {
+export async function prepare(file, { sourceName, ocr = null, photos = true, readReportCompany = false, acceptedPhotoHash }) {
+  if (!photos && isImageFile(file.name)) return { skip: { path: file.rel, code: "photos_off", reason: PHOTOS_OFF_LINE, coverage_gap: false } };
   const ext = extensionOf(file.name);
 
   // Local mbox archives are admitted independently of their total size. The

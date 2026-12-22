@@ -201,7 +201,7 @@ export async function previewChosenFolders(manifestPath, rawRequest, options = {
     const result = now() >= deadlineAt
       ? { files: [], skipped: [{ path: '.', subtree: true, bounded: true, reason_code: 'local_walk_bounded', scope: 'subtree' }],
         complete: true, bounded: true, scannedEntries: 0 }
-      : walk(root.path, { privatePrefixes: manifest.safety?.private_path_prefixes ?? [],
+      : walk(root.path, { photos: manifest.safety?.ocr?.photos !== false, privatePrefixes: manifest.safety?.private_path_prefixes ?? [],
         chosenRootBinding: root.binding, deadlineAt, now, ...(options.cloudMetadata ? { cloudMetadata: options.cloudMetadata } : {}) });
     counts.push({ source: root.source, ...summarizeChosenWalk(result, root.binding), bounded: result.bounded,
       held: result.complete !== true && !result.bounded });

@@ -1124,6 +1124,11 @@
               "type": "boolean",
               "default": true
             },
+            "photos": {
+              "type": "boolean",
+              "default": true,
+              "description": "Include image files from folders, Drive and Microsoft. Turning this off keeps saved copies and leaves scanned PDF reading unchanged."
+            },
             "owner_configured": {
               "type": "boolean",
               "description": "Setup or the scan-reading command recorded the owner's choice in enabled."

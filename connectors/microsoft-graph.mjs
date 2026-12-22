@@ -5,7 +5,7 @@ import {
 } from "./provider-sync.mjs";
 import { outlookCalendarInstruction as buildOutlookCalendarInstruction } from "../worker/src/lib/microsoft-calendar-event.js";
 import { storageWait } from "../worker/src/lib/storage.js";
-import { photoExtension, photoMime } from "../worker/src/lib/folder-photo-format.js";
+import { photoExtension, photoMime, isImageFile } from "../worker/src/lib/folder-photo-format.js";
 import { stripMarkup } from "../ingest/quality.mjs";
 import { mailReceivedAt, normalizeMailStartAt } from "./microsoft-mail-transition.mjs";
 import { readMailAttachments } from "./microsoft-mail-attachments.mjs";
@@ -494,7 +494,7 @@ export async function syncMicrosoftGraph({
   cursor = null,
   now = Date.now,
   ownerTimeZone = null,
-  ocr = null, sourceName = "microsoft", onPhoto = null, storagePercent,
+  ocr = null, photos = true, sourceName = "microsoft", onPhoto = null, storagePercent,
 } = {}) {
   if (!accessToken) throw new TypeError("Microsoft Graph accessToken is required");
   const mailStart = normalizeMailStartAt(mailStartAt);
@@ -599,10 +599,11 @@ export async function syncMicrosoftGraph({
   const liveMail = new Set(mailFolderLiveIds.flatMap(ids => [...ids]));
   const mailDate = message => microsoftMailTime(message.receivedDateTime, ownerTimeZone)?.date || message.receivedDateTime || null;
   const attachments = await readMailAttachments({
-    messages: mailMessages, prior: prior.mail_attachments, folderIds: selectedMailFolders,
+    photos, messages: mailMessages, prior: prior.mail_attachments, folderIds: selectedMailFolders,
     removed: new Set([...mailTombstones].filter(id => !liveMail.has(`outlook:message:${id}`))),
     mailStart, mailFields: MAIL_FIELDS, prefer: MAIL_PREFER, auth, dateFor: mailDate,
   });
+  let photosOff = attachments.photos_off || 0;
   if (attachments.pending.length) proposed.mail_attachments = attachments.pending;
   for (const [id, { message, folderId }] of mailMessages) {
     const coverage = attachments.coverage.get(id);
@@ -652,7 +653,7 @@ export async function syncMicrosoftGraph({
   let held = false;
   for (const driveId of selectedDriveIds) {
     // Defer the photo rescan without losing the existing change feed.
-    const rescan = ocr?.photo && !photoBaselines.has(driveId);
+    const rescan = photos && ocr?.photo && !photoBaselines.has(driveId);
     const saved = rescan && !storageWait(storagePercent,"history") ? null : prior?.drives?.[driveId] || null;
     if (!saved && storageWait(storagePercent,"first")) {
       held = true;
@@ -668,6 +669,11 @@ export async function syncMicrosoftGraph({
       if (!item?.file || !item?.id) continue;
       const sourceId = `drive:item:${driveId}:${item.id}`;
       snapshotSourceIds.push(sourceId);
+      // Its identity still protects a saved copy during full reconciliation.
+      if (!photos && isImageFile(item.name, item.file.mimeType)) {
+        photosOff++;
+        continue;
+      }
       const earlySkip = MICROSOFT_SKIP_UNREADABLE_FILES && microsoftFileSkipBeforeDownload(item);
       if (earlySkip) {
         gapCounts.set(earlySkip, (gapCounts.get(earlySkip) || 0) + 1);
@@ -723,7 +729,7 @@ export async function syncMicrosoftGraph({
       removal_cause: tombstoneCause(item),
     })));
     proposed.drives[driveId] = photoWaiting ? saved : page.deltaLink;
-    if (ocr?.photo && !(rescan && saved)) photoBaselines.add(driveId);
+    if (!photos || (ocr?.photo && !(rescan && saved))) photoBaselines.add(driveId);
     else photoBaselines.delete(driveId);
   }
   if (held) authoritativeSnapshot = providerCheckComplete = false;
@@ -761,6 +767,7 @@ export async function syncMicrosoftGraph({
     // these replacements, including on reset. No source text is read back.
     status_updates: [...statusUpdates.values()],
     coverage_incomplete: held || personalDriveUnavailable || skippedCount > 0 || attachmentsPending,
+    ...(photosOff ? { photos_off: photosOff } : {}),
     skipped_count: skippedCount,
     skip_reasons: Object.fromEntries(gapCounts),
     calendar_check_complete: calendarCheckComplete,

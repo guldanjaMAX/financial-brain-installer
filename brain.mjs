@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/local-check.mjs";
 import { atStorageLimit, storageLine, storageHold, storageWait, STORAGE_FULL, isStorageFull } from "./worker/src/lib/storage.js";
-import { photoMime } from "./worker/src/lib/folder-photo-format.js";
+import { photoMime, isImageFile, PHOTOS_OFF_LINE } from "./worker/src/lib/folder-photo-format.js";
 import { gmailAttachmentBudget, gmailAttachmentPrefix, recordGmailAttachments, gmailAttachmentSummary, runGmailAttachmentBackfill, settleGmailAttachments } from './operations/gmail-attachments.mjs';
 import { inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
@@ -10823,7 +10823,7 @@ function withScanReadingDefault(manifest, options) {
 // Recording the same preference must not restart retries for unread files.
 function ocrRetrySettings(ocr) {
   if (!ocr) return null;
-  const { owner_configured, default_on_applied, ...settings } = ocr;
+  const { owner_configured, default_on_applied, photos, ...settings } = ocr;
   return settings;
 }
 
@@ -15604,11 +15604,13 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // encountering a moved retired directory still has a truthful zero-effects
   // refusal. `walk` returns the complete file list before preparation or send.
   const privatePrefixes = m.safety?.private_path_prefixes || [];
+  const photos = m.safety?.ocr?.photos !== false;
+  const walkStarted = (options.ingestNowMs || Date.now)();
   info(`walking ${root}`);
   let walkResult;
   try {
     walkResult = walk(root, {
-      privatePrefixes,
+      photos, privatePrefixes,
       retiredDirectoryIdentity: retired?.retired_identity || null,
       // A custom-named provider mount may evade name heuristics. Every new
       // source gets the same first-pass ceiling before any content is opened.
@@ -15652,8 +15654,6 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   if (capture && (files.length !== 1 || !/^[a-f0-9]{64}$/u.test(capture.digest ?? ""))) {
     dieInputRefused("The QuickBooks reader's completed capture could not be found in its mapped source folder. Run the daily refresh again.");
   }
-  const limited = flags.limit ? files.slice(0, parseInt(flags.limit, 10)) : files;
-  if (flags.limit) warn(`--limit ${flags.limit}: only the first ${limited.length} file(s) will be considered`);
 
   // A dry run sends nothing, so it must not demand credentials it will never
   // use. Requiring a Cloudflare token to preview what WOULD be loaded turns the
@@ -15710,6 +15710,25 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   }
   const removalReview = ingestRemovalReview(m, manifestPath, sourceName, state,
     () => saveState(statePath, state), base, adminKey, options, assertLockOwned);
+  // One cutoff for the folder, never a ledger of omitted photos. The walk
+  // must finish its retired-root checks before we can read saved state.
+  const eligible = photos && Number.isSafeInteger(state.photos_off_through_ms)
+    ? files.filter(file => {
+        if (!isImageFile(file.name)) return true;
+        const identity = file._localApproval?.identity;
+        const cutoff = BigInt(state.photos_off_through_ms) * 1000000n;
+        return !identity || BigInt(identity.ctimeNs) > cutoff || BigInt(identity.mtimeNs) > cutoff;
+      }) : files;
+  const limited = flags.limit ? eligible.slice(0, parseInt(flags.limit, 10)) : eligible;
+  if (flags.limit) warn(`--limit ${flags.limit}: only the first ${limited.length} file(s) will be considered`);
+  const photosOff = walkSkips.filter(skip => skip.reason_code === "photos_off");
+  for (const skip of photosOff) {
+    const key = String(skip.path).split(sep).join("/");
+    resolveUnreadInput(state, key);
+    delete state.skipped[key];
+    options.folderLoadCounts?.skipped(key, "photos_off", key);
+  }
+  if (photosOff.length) info(`${photosOff.length} left out on purpose. ${PHOTOS_OFF_LINE}`);
   const previouslyKnownKeys = new Set(Object.keys(savedState.done || {}));
   const unreadNow = options.ingestNowMs || Date.now;
   const unreadPolicy = JSON.stringify([{ ...ocrRetrySettings(m.safety?.ocr), enabled: ocrPolicy(m).enabled }, m.safety?.credential_scanner || null]);
@@ -15792,7 +15811,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     skips.push(skip);
     options.folderLoadCounts?.skipped(skip.path, skip.code || skip.reason_code, skip.path);
   };
-  walkSkips.forEach(recordSkip);
+  walkSkips.filter(skip => skip.reason_code !== "photos_off").forEach(recordSkip);
   const notes = [];
   const adjudicatedRemovals = appendOnlySource
     ? { policy: [], intentional: [] }
@@ -15801,6 +15820,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const intentionalRemovalKeys = new Set(adjudicatedRemovals.intentional);
   const adjudicatedRemovalSet = new Set([...privateRemovalKeys, ...intentionalRemovalKeys]);
   const candidateLocalKeys = new Set(files.map((file) => String(file.rel).split(sep).join("/")));
+  const excludedPhotoKeys = new Set(photosOff.map(skip => String(skip.path).split(sep).join("/")));
+  const deferredScanner = scannerPolicyChanged && [...previouslyKnownKeys].some(key => excludedPhotoKeys.has(key));
   const heldCloudPaths = walkSkips.filter(skip => skip?.waiting === true || skip?.bounded === true);
   const heldInCloud = key => heldCloudPaths.some(skip => {
     const path = String(skip.path).split(sep).join("/");
@@ -15808,7 +15829,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     return path === "." || normalized === path || (skip.subtree && normalized.startsWith(`${path}/`));
   });
   const missingScannerKeys = [...previouslyKnownKeys].filter(
-    (key) => !candidateLocalKeys.has(key) && !adjudicatedRemovalSet.has(key) && !heldInCloud(key)
+    (key) => !excludedPhotoKeys.has(key) && !candidateLocalKeys.has(key) && !adjudicatedRemovalSet.has(key) && !heldInCloud(key)
   );
   if (scannerPolicyChanged && missingScannerKeys.length && appendOnlySource) {
     warn(
@@ -15936,7 +15957,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     if (unreadEntry(state,inputKey)) unreadRecoveryAttempts++;
     const isReportFile = [".csv", ".xlsx"].includes(extname(f.name).toLowerCase());
     const r = reportFolder && !capture && !isReportFile ? {} : await prepare(f, {
-      sourceName, ocr: ocrCallback,
+      sourceName, ocr: ocrCallback, photos,
       acceptedPhotoHash: !scannerPolicyChanged && !flags.reset ? state.done[inputKey] : undefined,
       ...(reportFolder && !capture ? { readReportCompany: true } : {}),
     });
@@ -16138,6 +16159,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       ...(chosenRoot ? { original_files: { candidates: limited.length, would_send: previewOriginals.size,
         unchanged: acceptedOriginals.size, count: chosenCount } } : {}),
       would_send: scanned,
+      ...(photosOff.length ? { photos_off: photosOff.length } : {}),
       unchanged,
       skipped: skips.filter(skip => !skip.waiting && !skip.bounded).length,
       waiting_for_cloud: localCloudWaitingCounts(skips, walkResult.bounded === true).files,
@@ -16335,7 +16357,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // Committing the new scanner fingerprint now would let the next run short-circuit
   // that revision as unchanged, so it would never meet the current scanner. The
   // remote lanes already commit their fingerprint only on a failure-free run.
-  if (tally.failed === 0 && !(scannerPolicyChanged && (cloudWaitingReason || storageWaiting)) &&
+  if (tally.failed === 0 && !deferredScanner && !(scannerPolicyChanged && (cloudWaitingReason || storageWaiting)) &&
       !(scannerPolicyChanged && Object.keys(state.unread_inputs?.items || {}).some(key => previouslyKnownKeys.has(key))) &&
       !(appendOnlySource && scannerPolicyChanged && missingScannerKeys.length)) {
     state.credential_scanner_fingerprint = scannerFingerprint;
@@ -16344,6 +16366,10 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
 
   if (state.ocr_spend_hold && !tally.failed && !flags.limit && !cloudWaitingReason && !storageWaiting) {
     delete state.ocr_spend_hold; saveState(statePath,state);
+  }
+  if (!photos && !flags.limit && !walkResult.bounded && !tally.failed && !cloudWaitingReason && !storageWaiting) {
+    state.photos_off_through_ms = walkStarted;
+    saveState(statePath, state);
   }
   const localCoverageGaps = localCoverage.coverageGaps;
   const adjudicatedSkips = localCoverage.adjudicatedSkips;
@@ -16403,7 +16429,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     started_at: sourceRunStartedAt,
     completed_at: new Date().toISOString(),
     complete_sweep: localWalkComplete && tally.failed === 0 && localCoverage.docsRefused === 0,
-    ...(photosChecked && localWalkComplete && !walkResult.bounded && finalStatus === "ready" &&
+    ...(photos && photosChecked && localWalkComplete && !walkResult.bounded && finalStatus === "ready" &&
       !localCoverage.docsRefused && !Object.keys(state.ingest_pending_families || {}).length &&
       !state.ingest_removal_plan?.targets?.length ? {delete_action:"photo_sources_checked"} : {}),
     walk_complete: localWalkComplete,
@@ -16416,7 +16442,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     docs_refused: refusedFiles,
     docs_failed: tally.failed + failedReads,
     detail: `local folder ingest ${finalStatus === "ready" ? "completed" : "completed with document failures"}; ` +
-      `coverage_gaps=${localCoverageGaps}; adjudicated_skips=${adjudicatedSkips}`,
+      `coverage_gaps=${localCoverageGaps}; adjudicated_skips=${adjudicatedSkips}` +
+      (photosOff.length ? `; photos_off=${photosOff.length}` : ""),
     ...(tally.failed ? { error: `${tally.failed} document(s) failed` } : {}),
     ...(chosenFamilyFailed ? { issue_code: 'INDEX_WRITE_FAILED', error: 'A chosen original was not completely stored.' } : {}),
   });
@@ -16461,7 +16488,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     unchanged: unchanged + tally.unchanged,
     refused: tally.refused,
     docs_refused: refusedFiles,
-    docs_excluded: adjudicatedSkips,
+    docs_excluded: adjudicatedSkips + photosOff.length,
+    ...(photosOff.length ? { photos_off: photosOff.length } : {}),
     ...(omissions ? { local_check:{source:sourceName, run_id:sourceRunId, reasons:omissions.reasons} } : {}),
     scanned,
     skipped: skips.filter(skip => !skip.waiting && !skip.bounded).length,
@@ -16469,7 +16497,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     cloud_waiting: cloudWaiting,
     unread_inputs: unreadSummary,
     complete: !cloudWaitingReason && !storageWaiting && !flags.limit && unreadSummary.count === 0 && !chosenFamilyFailed,
-    ...(options.installerFirstFiles === true ? { installerFilesRemaining: files.length - limited.length } : {}),
+    ...(options.installerFirstFiles === true ? { installerFilesRemaining: eligible.length - limited.length } : {}),
     bounded: walkResult.bounded === true,
     ...(feedMode ? { placeholders: placeholderCount, excluded: exclusionCount } : {}),
   };
@@ -20438,13 +20466,13 @@ const cmdIngestRemoteRun = async (
         drive, getToken, state, save: driveJournal ? driveJournal.save : () => saveState(statePath, state),
         checkpoint: driveJournal?.checkpoint, sourceName,
         folderLoadCounts:options.folderLoadCounts, folderLoadId:options.folderLoadId,
-        policy: sourcePolicy, policyFingerprint, scannerOn, scannerFingerprint, ocr: ocrCallback,
+        policy: sourcePolicy, policyFingerprint, scannerOn, scannerFingerprint, ocr: ocrCallback, photos: m.safety?.ocr?.photos !== false,
         batchStream, splitOversized, sendBatches: sendPreparedBatches, retrySleep: options.ingestRetrySleep,
         sanitize: sanitizeIngestEnvelope, refusalOf: credentialRefusalOf,
         rememberAccepted: recordAcceptedDocumentState, rememberFamily: removalReview.remember, display: safeIngestDisplay,
         acknowledgeOcr: (requestIds) => acknowledgeStoredOcrPages({ base, adminKey, requestIds, assertOwned: assertLockOwned }),
         receipt: (receipt) => recordSourceReceipt({ ...receipt, run_id: incrementalRunId,
-          ...(receipt.status === "ready" && receipt.provider_check_complete && receipt.walk_complete &&
+          ...(m.safety?.ocr?.photos !== false && receipt.status === "ready" && receipt.provider_check_complete && receipt.walk_complete &&
             !state.drive_removal_review && !Object.keys(state.drive_pending_removals || {}).length && !state.ingest_removal_plan?.targets?.length &&
             !Object.keys(state.ingest_pending_families || {}).length && !Object.keys(state.drive_restore_pending || {}).length
               ? {delete_action:"photo_sources_checked"} : {}) }),
@@ -21501,6 +21529,12 @@ const cmdIngestRemoteRun = async (
       scanned++;
       const key = `${sourceName}:${f.id}`;
       const folder = pathOf(f);
+      if (m.safety?.ocr?.photos === false && isImageFile(f.name, f.mimeType)) {
+        resolveUnreadInput(state, key);
+        delete state.skipped[key];
+        adjudicatedSkipped++;
+        return { skip: { code:"photos_off", reason:PHOTOS_OFF_LINE, id:f.id, path:f.name } };
+      }
       const excluded = drive.exclusionReason(f, folder, sourcePolicy);
       if (excluded) {
         const displayPath = [folder, f.name].filter(Boolean).join("/");
@@ -21542,7 +21576,7 @@ const cmdIngestRemoteRun = async (
       if (unreadEntry(state,key)) unreadRecoveryAttempts++;
       if (storageWait(remoteStorage,"photo") && (photoMime(extname(f.name).toLowerCase()) || f.mimeType?.startsWith("image/")))
         return {skip:{path:f.name,code:"storage_wait",reason:storageLine(remoteStorage),retryable:true}};
-      const r = await drive.toEnvelope(getToken, f, { sourceName, pathOf, ocr: ocrCallback });
+      const r = await drive.toEnvelope(getToken, f, { sourceName, pathOf, ocr: ocrCallback, photos:m.safety?.ocr?.photos !== false });
       const unread = recordUnreadInput(state, key, unreadVersionFor(unreadInputDecision(r)?.reason === "too_large"), r, unreadNow());
       if (unread && !dry) saveState(statePath,state);
       if (!unread && r && !r.skip) readableForDelivery.add(key);
@@ -23674,6 +23708,11 @@ function reportNotes(notes) {
 
 /** Group skips by reason. A flat list of 40,000 lines tells a client nothing. */
 export async function reportSkips(skips, { listAll = false } = {}) {
+  const photosOff = skips.filter(skip => (skip.code || skip.reason_code) === "photos_off").length;
+  if (photosOff) {
+    info(`${photosOff} left out on purpose. ${PHOTOS_OFF_LINE}`);
+    skips = skips.filter(skip => (skip.code || skip.reason_code) !== "photos_off");
+  }
   skips = skips.filter(skip => skip?.waiting !== true && skip?.bounded !== true);
   if (!skips.length) return;
   const byReason = new Map();
@@ -40856,7 +40895,7 @@ async function cmdIngestProviderRun(
     ...providerAdapterOptions(provider, configuration, access.connection),
     ...(dropboxSelection ? { pathRoot: dropboxSelection.pathRoot } : {}),
     ...(["dropbox","microsoft"].includes(provider) ? batchOptions : {}),
-    ...(provider === "microsoft" ? { ownerTimeZone: m.client?.timezone || null, ocr: providerOcr, sourceName } : {}),
+    ...(provider === "microsoft" ? { ownerTimeZone: m.client?.timezone || null, ocr: providerOcr, photos: m.safety?.ocr?.photos !== false, sourceName } : {}),
     fetchImpl: (await import("./connectors/provider-oauth.mjs")).providerDataFetch(provider, {
       accessToken: access.accessToken,
       fetchImpl: options.fetchImpl || fetch,
@@ -40873,6 +40912,7 @@ async function cmdIngestProviderRun(
     const stored = flags.reset ? {} : await loadState();
     const cursor = stored?.configuration_fingerprint === fingerprint ? stored.cursor ?? null : null;
     const result = await adapter({ cursor, access: access || await resolveAccess() });
+    if (result.photos_off) info(`${result.photos_off} left out on purpose. ${PHOTOS_OFF_LINE}`);
     info(`${result.documents.length} document(s) would be sent; ${result.deletions.length} source removal(s) would need review.`);
     for (const warning of result.warnings || []) warn(warning);
     if (result.mail_transition) info(`${result.mail_transition.excluded_messages} mail message(s) precede the cutover; ${result.mail_transition.retained_tombstones} mail removal notice(s) retained without deletion.`);
@@ -40961,6 +41001,7 @@ async function cmdIngestProviderRun(
   const tally = result.tally;
   ok(`${provider} sync: ${tally.created} created, ${tally.updated} updated, ${tally.unchanged} unchanged, ${result.removed} removed`);
   if (result.mail_transition) info(`${result.mail_transition.excluded_messages} mail message(s) precede the cutover; ${result.mail_transition.retained_tombstones} mail removal notice(s) retained without deletion.`);
+  if (result.photos_off) info(`${result.photos_off} left out on purpose. ${PHOTOS_OFF_LINE}`);
   if (provider === "microsoft") for (const warning of result.warnings || []) warn(warning);
   if (result.outcome.kind !== "completed") warn(result.outcome.reason || `${provider} completed with an explicit coverage gap`);
   info(result.cursor_advanced ? "the terminal provider cursor was saved" : "no provider cursor was advanced");

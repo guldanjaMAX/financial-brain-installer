@@ -1128,6 +1128,11 @@ undifferentiated wall of sentences. It is the same converter the live Zoom
 connector uses, so a call saved by hand and a call delivered by webhook read
 identically.
 
+To leave photos out of folder, Drive and Microsoft imports, set
+`safety.ocr.photos` to `false` in the manifest. This keeps saved copies and
+leaves scanned PDF reading alone. Set it to `true` to include new or changed
+photos from then on. Leaving the setting out also includes photos.
+
 **Local folders and Google Drive accept photos and PDFs up to 40 MiB.**
 For photos over 8 MiB, keep the original in place. Your Brain saves the
 transcription, the Drive file ID or relative path, the file size and a SHA-256

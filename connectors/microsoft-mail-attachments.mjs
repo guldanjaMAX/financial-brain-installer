@@ -1,4 +1,5 @@
 /** Bounded attachment work for messages admitted by the local mail delta. */
+import { isImageFile } from "../worker/src/lib/folder-photo-format.js";
 import { createHash } from "node:crypto";
 import { ProviderSyncError, providerEnvelope, providerJson } from "./provider-sync.mjs";
 import { mailReceivedAt } from "./microsoft-mail-transition.mjs";
@@ -49,10 +50,11 @@ function attachmentDocument(attachment, extracted, message, folderId, occurredAt
 }
 
 export async function readMailAttachments({
-  messages, prior, folderIds, removed, mailStart, mailFields, prefer, auth, dateFor,
+  messages, prior, folderIds, removed, mailStart, mailFields, prefer, auth, dateFor, photos = true,
 }) {
   const pending = new Map();
   const gaps = new Map();
+  let photosOff = 0;
   const coverage = new Map();
   const documents = [];
   let filesLeft = ATTACHMENT_LIMIT;
@@ -152,6 +154,10 @@ export async function readMailAttachments({
             recordGap(task, "unsupported_file_type");
             continue;
           }
+          if (!photos && isImageFile(attachment.name, attachment.contentType)) {
+            photosOff++;
+            continue;
+          }
           if (Number(attachment.size) > MICROSOFT_FILE_MAX_BYTES) {
             recordGap(task, "file_too_large");
             continue;
@@ -196,5 +202,5 @@ export async function readMailAttachments({
     coverage.set(task.id, { skipped: task.skipped, pending: pending.has(task.id) });
   }
   for (const task of pending.values()) coverage.set(task.id, { skipped: task.skipped, pending: true });
-  return { documents, gaps, coverage, pending: [...pending.values()] };
+  return { documents, gaps, coverage, ...(photosOff ? { photos_off: photosOff } : {}), pending: [...pending.values()] };
 }

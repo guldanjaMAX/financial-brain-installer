@@ -2,7 +2,7 @@ import { storageWait, storageLine } from "../worker/src/lib/storage.js";
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadEntry, unreadInputDecision, unreadInputHoldReason } from "../ingest/unread-inputs.mjs";
 /** Bounded add/update-only Drive ingestion. Checkpoints contain metadata, never bytes. */
 import { createHash } from 'node:crypto';
-import { photoExtension, photoMime } from "../worker/src/lib/folder-photo-format.js";
+import { photoExtension, photoMime, PHOTOS_OFF_LINE, isImageFile } from "../worker/src/lib/folder-photo-format.js";
 import { extname } from "node:path";
 import { DOWNLOAD_LIMIT, downloadLimitFor, triage, validDriveChangeId } from '../connectors/google-drive.mjs';
 import { driveScanOnly, driveFailureDetail, driveFileAttentionPresentation, pairedDriveRemovalFailure, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
@@ -275,6 +275,7 @@ export function renderDriveIncrementalStatus(state, display = String) {
     `Last successful change-token time: ${status.last_successful_change_token_at || "never"}`,
     `Change feed position: ${status.change_feed_position || "unknown"}`,
     ...(status.newest_first ? [`Newest files first: ${status.newest_first.waiting} older changes still wait, back to ${status.newest_first.oldest_at || "an unknown time"}. The feed position moves only when all of them are settled.`] : []),
+    ...(status.last_run?.photos_off ? [`${status.last_run.photos_off} left out on purpose. ${PHOTOS_OFF_LINE}`] : []),
     ...(status.photos_waiting ? [`Photos waiting for their private text scan: ${status.photos_waiting}`] : []),
     `Last run: ${status.last_run?.created || 0} added, ${status.last_run?.updated || 0} updated; ${status.last_run?.feed_caught_up ? "change feed caught up" : "change feed incomplete or not yet checked"}; coverage ${status.last_run?.complete ? "checked for this window" : "incomplete"}`,
     ...(status.failure_detail.error_class === "file_attention" ? [
@@ -311,7 +312,7 @@ export async function runDriveIncremental({
   now = Date.now, deadlineAt = Infinity, limits = {}, retryFailures = false, display = String,
   // How many files may wait for Google and the Brain at the same time, and
   // whether a long gap is worked from its newest change.
-  concurrency = 1, newestFirst = false,
+  concurrency = 1, newestFirst = false, photos = true,
   requested = new Set(), onWindow, folderLoadCounts, folderLoadId, bootstrapLimit = 0, retryUnread = () => false,
   dailyRecent = false, priorTerminalToken, validateProgress = async () => true,
   // "Clean my Brain": true when the owner removed this file from the Brain.
@@ -355,6 +356,37 @@ export async function runDriveIncremental({
   }
   const result = { created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0, scanned: 0, skipped: 0,
     complete: false, seeded: false, pages: 0 };
+  const leftOut = new Set();
+  const leavePhotoOut = uid => {
+    resolveUnreadInput(state, uid);
+    delete state.skipped[uid];
+    delete state.drive_failures[uid];
+    if (!leftOut.has(uid)) result.skipped++;
+    leftOut.add(uid);
+    result.photos_off = leftOut.size;
+  };
+  if (!photos) {
+    // A queued scan is already identified. Settle it before storage, daily
+    // spend and retry holds, keeping every accepted version and family proof.
+    for (const [uid, item] of Object.entries(state.drive_photo_queue || {})) {
+      leavePhotoOut(uid);
+      folderLoadCounts?.skipped(item.id, "photos_off", item.name);
+      delete state.drive_photo_queue[uid];
+    }
+    if (state.drive_photo_hold_day) {
+      delete state.drive_photo_hold_day;
+      delete state.drive_last_spend_hold;
+    }
+    for (const [uid, failure] of Object.entries(state.drive_failures)) {
+      if (state.drive_pending_removals[uid] || state.ingest_pending_families?.[uid] ||
+          state.drive_restore_pending[uid] || needsIdentityReview(failure)) continue;
+      let version;
+      try { version = JSON.parse(failure.version); } catch { /* Legacy revision. */ }
+      if (failure.photo_scan_timeout || failure.code?.startsWith("photo_") ||
+          (Array.isArray(version) && isImageFile(version[2], version[3]))) leavePhotoOut(uid);
+    }
+    if (result.photos_off) save();
+  }
   const windowDeadline = Math.min(deadlineAt, started + budget.timeBudgetMs);
   const withinBudget = () => result.scanned < budget.maxFiles && now() < windowDeadline;
   // Side by side, a feed turn is bounded by its minute. One page of files that
@@ -488,6 +520,11 @@ export async function runDriveIncremental({
       if (!scope.inScope) {
         if (!firstLoad) settleOutsideScope(id, uid, file);
         return;
+      }
+      if (!photos && triage(file, { photos }).skipCode === "photos_off") {
+        if (scope.rootIds?.includes(folderLoadId)) folderLoadCounts?.skipped(id, "photos_off", file.name);
+        leavePhotoOut(uid);
+        return { quiet: true };
       }
       const priorDecision = state.drive_pending_removals[uid];
       if (!firstLoad && priorDecision?.reason !== "replacement_family_needs_review") delete state.drive_pending_removals[uid];
@@ -1204,7 +1241,7 @@ export async function driveIncrementalCommand({
   maxMinutes = 30, bootstrapLimit = 0, folderLoadCounts, folderLoadId, dailyRecent,
   // Several files side by side, a long gap from its newest change, and photos
   // after text files. The command turns these on.
-  concurrency = 1, newestFirst = false, photosLater = false,
+  concurrency = 1, newestFirst = false, photosLater = false, photos = true,
   isOwnerRemoved = async () => false, ownerRemovedAmong = null,
   readDriveFamily = readDriveSingleFamily, readCurrentParts = readCurrentIngestParts, request = fetch,
   readStoredFamilies, readStoredPage, firstLoadInventory, readStoredInventory, rerunAnswerSelfcheck,
@@ -1364,7 +1401,7 @@ export async function driveIncrementalCommand({
     if (storageWait(storagePercent, "photo") && (photoExtension(file.mimeType) || photoMime(extname(String(file.name)).toLowerCase())))
       return { skip: { code: "storage_wait", reason: storageLine(storagePercent), retryable: true } };
     let prepared;
-    try { prepared = await drive.toEnvelope(getToken, file, { sourceName, pathOf: () => folder, ocr }, opts); }
+    try { prepared = await drive.toEnvelope(getToken, file, { sourceName, pathOf: () => folder, ocr, photos }, opts); }
     catch (error) {
       // Unexpected extractor exceptions may contain source text or paths. Keep
       // typed provider/OCR/ownership failures intact for the shared boundary.
@@ -1469,7 +1506,7 @@ export async function driveIncrementalCommand({
       const { after, fingerprint } = state.drive_progress_recheck || {};
       result = await runDriveIncremental({
         drive, getToken, state, save, checkpoint, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread,
-        concurrency, newestFirst, ownerRemovedAmong, storagePercent,
+        concurrency, newestFirst, ownerRemovedAmong, storagePercent, photos,
         // Leased daily runs already make this distinction in the scheduler.
         dailyRecent: dailyRecent && windowNumber === 0, runStartedAt:started,
         priorTerminalToken: drainingRestores && result?.feed_caught_up && !result.recovery_pending &&
@@ -1477,7 +1514,8 @@ export async function driveIncrementalCommand({
         folderLoadCounts, folderLoadId,
         readStoredFamilies, readStoredPage, firstLoadInventory,
         onWindow: (window, changesScanned) => {
-          for (const key of Object.keys(totals)) totals[key] += window[key];
+          if (window.photos_off) totals.photos_off ??= 0;
+          for (const key of Object.keys(totals)) totals[key] += window[key] ?? 0;
           write(`Drive window ${++windowNumber}: ${window.pages} ${window.pages === 1 ? "page" : "pages"}, ${changesScanned} changes scanned, ${window.created} added, ${window.updated} updated`);
         },
         validateProgress: ({ deadlineAt, maxEntries }) => revalidateIngestProgress({
@@ -1550,6 +1588,7 @@ export async function driveIncrementalCommand({
         result.complete ? `Drive is up to date; pending_owner_decisions=${result.pending_removals}; historical_backfill_unproven=${Number(historyUnproven)}`
           : ready ? result.cause?.stage === "approved_root" ? ROOT_VERIFICATION_TIMEOUT
             : "Drive checkpoint saved; the bounded changes check will resume." : null,
+        result.photos_off ? `photos_off=${result.photos_off}` : null,
         metrics.detail,
       ].filter(Boolean).join(". "),
       ...(!ready ? { issue_code: result.review_required && result.feed_caught_up !== true ? "SAFETY_REVIEW_REQUIRED" : "INGEST_FAILED",

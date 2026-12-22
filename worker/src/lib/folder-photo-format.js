@@ -2,6 +2,14 @@
 // batch upload allowance to accommodate a larger file on disk or Drive.
 export const FOLDER_PHOTO_MAX_BYTES = 8 * 1024 * 1024;
 export const FOLDER_SCAN_MAX_BYTES = 40 * 1024 * 1024;
+// The policy covers image formats even when there is no installed decoder.
+// Keep reader support and the owner's choice independent.
+export const PHOTOS_OFF_LINE = "Photos are left out, as you chose.";
+export function isImageFile(name, mime) {
+  if (/^image\//i.test(mime)) return true;
+  if (/^application\/(?:pdf(?:;|$)|vnd\.google-apps\.)/i.test(mime)) return false;
+  return /\.(?:jpe?g|jpe|jfif|pjpeg|png|apng|gif|webp|tiff?|heic|heif|avif|bmp|dib|ico|svgz?|jxl|jp2|psd|raw|dng|cr[23]|nef|arw|orf|rw2|raf|pef|rwl|srw|tga|dds|ppm|pgm|pbm|pnm|exr|hdr|hif)$/i.test(String(name || ""));
+}
 const types = {
   ".png":"image/png", ".jpg":"image/jpeg", ".jpeg":"image/jpeg",
   ".tif":"image/tiff", ".tiff":"image/tiff", ".heic":"image/heic", ".heif":"image/heic",

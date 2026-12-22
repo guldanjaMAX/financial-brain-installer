@@ -24,7 +24,7 @@
  *    only way deletions are ever learned.
  */
 
-import { FOLDER_SCAN_MAX_BYTES, photoExtension, photoMime } from "../worker/src/lib/folder-photo-format.js";
+import { FOLDER_SCAN_MAX_BYTES, photoExtension, photoMime, isImageFile, PHOTOS_OFF_LINE } from "../worker/src/lib/folder-photo-format.js";
 import { extract, canExtract, extensionOf } from "../ingest/extract.mjs";
 import "../ingest/formats.mjs";
 import { textQuality, isLikelyBinary } from "../ingest/quality.mjs";
@@ -947,7 +947,7 @@ export async function listChanges(getAccessToken, pageToken, opts = {}) {
 }
 
 /** Should this file be fetched at all? Decided before spending a request. */
-export function triage(file) {
+export function triage(file, { photos = true } = {}) {
   if (file.trashed) return { skip: "the file is in the trash", skipCode: "source_deleted" };
   if (file.mimeType === FOLDER_MIME) return { skip: null, folder: true };
   if (file.mimeType === SHORTCUT_MIME) {
@@ -966,6 +966,7 @@ export function triage(file) {
     }
     return { export: e };
   }
+  if (!photos && isImageFile(file.name, file.mimeType)) return { skip: PHOTOS_OFF_LINE, skipCode: "photos_off" };
   const photo = photoExtension(file.mimeType);
   if (!photo && SKIP_MIME.test(file.mimeType || "")) {
     return { skip: `${file.mimeType} carries no text`, skipCode: "non_text_media" };
@@ -1115,8 +1116,8 @@ export async function fetchContent(getAccessToken, file, plan, opts = {}) {
  * Deliberately mirrors ingest/run.mjs prepare() so a Drive document and a local
  * one are judged by exactly the same rules.
  */
-export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYPE, pathOf = () => "", ocr = null } = {}, opts = {}) {
-  const plan = triage(file);
+export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYPE, pathOf = () => "", ocr = null, photos = true } = {}, opts = {}) {
+  const plan = triage(file, { photos });
   if (plan.folder) return null;
   if (plan.skip) {
     return { skip: { path: file.name, id: file.id, reason: plan.skip, code: plan.skipCode || "unknown" } };

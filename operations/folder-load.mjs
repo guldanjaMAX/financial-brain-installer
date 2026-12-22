@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { extname, posix } from "node:path";
 import { withManifestSettingsLock } from "./manifest-settings-lock.mjs";
 import { writeManifestAtomically } from "./folder-retirement.mjs";
-import { photoMime } from "../worker/src/lib/folder-photo-format.js";
+import { photoMime, PHOTOS_OFF_LINE } from "../worker/src/lib/folder-photo-format.js";
 import * as google from "../connectors/google-drive.mjs";
 
 const usage = "Use brain folder load <manifest> with one folder name, Drive ID, or absolute path.";
@@ -95,6 +95,7 @@ export function folderLoadCounts() {
   return {
     accepted(id, kind) { items.set(id, {kind}); },
     skipped(id, code, name) {
+      if (code === "photos_off") return items.set(id,{off:true});
       const type = photoMime(extname(String(name || "")).toLowerCase())?.slice(6).toUpperCase();
       const ext = extname(String(name || "")).slice(1).toUpperCase();
       const reasons = { photo_ocr_off:"scan reader off", photo_page_limit:"over scan page limit", photo_too_large:"photo over 40 MiB", photo_unreadable:"unreadable photo",
@@ -107,14 +108,16 @@ export function folderLoadCounts() {
       items.set(id,{why});
     },
     line() {
-      let loaded = 0, scans = 0, photos = 0, aside = 0;
+      let loaded = 0, scans = 0, photos = 0, aside = 0, leftOut = 0;
       const reasons = new Map();
       for (const item of items.values()) {
-        if (item.why) { aside++; reasons.set(item.why,(reasons.get(item.why) || 0)+1); }
+        if (item.off) leftOut++;
+        else if (item.why) { aside++; reasons.set(item.why,(reasons.get(item.why) || 0)+1); }
         else { loaded++; if (["ocr","photo"].includes(item.kind)) scans++; if (item.kind === "photo") photos++; }
       }
       const detail = [...reasons].sort(([a],[b]) => a.localeCompare(b)).map(([key,n]) => n+" "+key).join(", ");
-      return `Loaded ${loaded}, read by scan reader ${scans}, photos ${photos}, set aside ${aside}${detail ? " ("+detail+")" : ""}.`;
+      return `Loaded ${loaded}, read by scan reader ${scans}, photos ${photos}, set aside ${aside}${detail ? " ("+detail+")" : ""}.` +
+        (leftOut ? ` ${leftOut} left out on purpose. ${PHOTOS_OFF_LINE}` : "");
     },
   };
 }

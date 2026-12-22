@@ -86,7 +86,7 @@ export function summarizeChosenWalk(result, binding) {
     waiting_folders: waitingFolders,
     metadata_waiting_files: metadataFiles,
     metadata_waiting_folders: metadataFolders,
-    skipped_files: result.skipped.filter(skip => !skip.waiting && !skip.subtree && skip.scope === 'file').length,
+    skipped_files: result.skipped.filter(skip => skip.reason_code !== 'photos_off' && !skip.waiting && !skip.subtree && skip.scope === 'file').length,
     unsupported_files: result.skipped.filter(skip => skip.reason_code === 'unsupported_format').length,
     exact,
     lower_bound: !exact,

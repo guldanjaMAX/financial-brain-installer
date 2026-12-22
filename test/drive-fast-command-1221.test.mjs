@@ -14,13 +14,13 @@ import { FAST, sha, virtualClock, world } from './fixtures/drive-fast-replay.mjs
 
 const NIGHT = Date.parse('2026-12-22T05:00:00Z'), DAY = 86_400_000;
 
-function command(t, { files = 14, ...options } = {}) {
+function command(t, { files = 14, photos, ...options } = {}) {
   const clock = virtualClock(NIGHT), w = world({ clock, policy:{ rootFolderIds:['root0'] }, ...options });
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'drive-fast-command-')));
   t.after(() => rmSync(dir, { recursive:true, force:true, maxRetries:3 }));
   const manifestPath = join(dir, 'manifest.json'), output = [], bases = new Set();
   const manifest = { brain:{ domain:'owner.invalid' }, corpora:{ google_drive:{ enabled:true, root_folder_ids:['root0'] } },
-    safety:{ ocr:{ enabled:true }, credential_scanner:{ enabled:true } } };
+    safety:{ ocr:{ enabled:true, photos }, credential_scanner:{ enabled:true } } };
   writeFileSync(manifestPath, JSON.stringify(manifest));
   writeFileSync(join(dir, '.brain-admin-key'), randomBytes(32).toString('hex'), { mode:0o600 });
   const path = canonicalSourceIngestStatePath({ manifestPath, sourceName:'drive' }), journal = `${path}.journal`;
@@ -172,4 +172,17 @@ test('a full database stops a queued photo without a retry or a file failure', a
   await h.run();
   assert.equal(h.w.stored.size, 1);
   assert.deepEqual(h.state().drive_photo_queue, {});
+});
+
+test('the manifest photo choice reaches the journalled Drive loader before a scan', async t => {
+  const h = command(t, { files:1, photos:false });
+  h.w.add('image','photo');
+  h.w.change('image',NIGHT-1000);
+  const result = await h.run();
+  assert.equal(h.state().sync_token,'c2');
+  assert.equal(result.photos_off,1);
+  assert.deepEqual([...h.w.stored.keys()],['text00']);
+  assert.equal(h.w.seen.download,1);
+  assert.equal(h.w.seen.scan || 0,0);
+  assert.ok(h.output.join('\n').includes('Photos are left out, as you chose.'));
 });
