@@ -307,7 +307,6 @@ assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}
 assert.deepEqual([...currentNotesOnly.matchAll(/^## (\d+\.\d+\.\d+)\b/gmu)].map(match => match[1]), [version],
   "whatsnew must show exactly one release heading for the installed version");
 assert.match(currentNotesOnly, /^- Ask for your last five emails or mail from today\..*skipped your inbox appears on its own line\.$/mu);
-assert.match(currentNotesOnly, /^- A payment your bank adds overnight can now clear a bank difference\..*amount with your statement\.$/mu);
 assert.match(currentNotesOnly, /^- Drive lists unreadable files and copies you kept by name on your computer\..*other files are up to date\.$/mu);
 assert.match(currentNotesOnly, /^- If Gmail is your only saved mail, ask "What is my newest email\?" Check the subject and receipt time against your newest saved message\.$/mu);
 assert.match(currentNotesOnly, /^- Long search results and answers now come in smaller pages\. Ask your assistant to continue reading a cited record from where it stopped\.$/mu);

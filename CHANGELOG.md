@@ -6,10 +6,9 @@ the brain, not for whoever built it: what changed for them, and what to check.
 
 ## 0.4.80 (2026-12-21)
 
-0.4.80 · 2026-12-21 · Checking mail, bank differences and Drive files
+0.4.80 · 2026-12-21 · Checking mail and Drive files
 
 - Ask for your last five emails or mail from today. Check the senders and arrival times. A newer message that skipped your inbox appears on its own line.
-- A payment your bank adds overnight can now clear a bank difference. If a difference stays, compare its date and amount with your statement.
 - Drive lists unreadable files and copies you kept by name on your computer. Check that the other files are up to date.
 
 - Long results keep amounts and units together. Ask to continue reading if you need the rest of a record.
