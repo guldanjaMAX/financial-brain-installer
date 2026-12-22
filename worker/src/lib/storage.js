@@ -42,9 +42,13 @@ export function refreshWork(row) {
 export const STORAGE_FULL = "Your Brain's storage is full. Nothing is lost. New records save again as soon as there is room.";
 // developers.cloudflare.com/d1/observability/debug-d1/ (per-database limit)
 // developers.cloudflare.com/durable-objects/platform/limits/ (SQLite error)
-export function isStorageFull(error) {
+// The CLI also opens local SQLite files. Only the Worker's database
+// boundary may treat a native SQLite FULL result (13) as remote storage.
+export const isWorkerStorageFull = error => isStorageFull(error, { worker:true });
+
+export function isStorageFull(error, { worker = false } = {}) {
   for (let e=error, depth=0; e && depth<5; e=e.cause, depth++) {
-    if (e.code === 'ERR_SQLITE_ERROR') return false;
+    if (e.code === 'ERR_SQLITE_ERROR') return worker && e.errcode === 13;
     if (e.code === 'storage_full' || e.code === 'SQLITE_FULL') return true;
     const text = typeof e === 'string' ? e : e.message ?? e.error;
     if (typeof text === 'string' && (text === STORAGE_FULL ||

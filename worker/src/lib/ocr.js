@@ -1,4 +1,4 @@
-import {storagePercent, storageWait, storageLine, isStorageFull} from "./storage.js";
+import {storagePercent, storageWait, storageLine, isWorkerStorageFull} from "./storage.js";
 // ocr.js — read one page of a scanned document, inside the client's own account.
 //
 // WHY THIS IS A WORKER ROUTE AND NOT A CALL FROM THE INSTALLER
@@ -168,7 +168,7 @@ export async function handleOcr(env, request, { now = () => new Date(), savedPho
       requestId, inputSha256, ownerToken, replayKey, now: now(),
     });
   } catch (error) {
-    if (isStorageFull(error)) throw error;
+    if (isWorkerStorageFull(error)) throw error;
     return jsonResponse({
       error: "OCR could not establish its idempotency receipt",
       detail: "No model call was started, so this page was not charged. Retry after D1 is available.",

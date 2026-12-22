@@ -1,4 +1,4 @@
-import {storageLine, storagePercent, isStorageFull, STORAGE_FULL} from "./lib/storage.js";
+import {storageLine, storagePercent, isWorkerStorageFull, STORAGE_FULL} from "./lib/storage.js";
 import {cleanupDuplicates} from './lib/dedupe-cleanup.js';
 // Local activity is a courtesy signal. The lifecycle lock, upgrade stamp
 // and D1 writer epoch provide the durable update exclusion.
@@ -3143,7 +3143,7 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
         tally[action]++;
       }
     } catch (e) {
-      if (isStorageFull(e)) throw e;
+      if (isWorkerStorageFull(e)) throw e;
       tally.failed++;
       const failure = retainedIngestFailureReceipt(e);
       results[inputIndex] = { ...slot, status: "failed", ...failure,
@@ -3158,7 +3158,7 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
     try {
       finalized = await store.finalizeIngestBatch(env, staged.map((item) => item.revision));
     } catch (error) {
-      if (isStorageFull(error)) throw error;
+      if (isWorkerStorageFull(error)) throw error;
       // Every staged document still has a pending marker and is retryable.
     }
     for (let index = 0; index < staged.length; index++) {
@@ -3184,7 +3184,7 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
     const row = results[index];
     if (!["created", "updated", "unchanged"].includes(row.status)) continue;
     if (await retainFolderPhoto(env.DB, row.doc_uid, original).catch(error => {
-      if (isStorageFull(error)) throw error;
+      if (isWorkerStorageFull(error)) throw error;
       return false;
     })) {
       row.original_sha256 = original.sha256;
@@ -5584,7 +5584,7 @@ return {
       }
       return jsonResponse({ error: "not found" }, 404);
     } catch (e) {
-      if (isStorageFull(e)) return privateNoStore(jsonResponse({
+      if (isWorkerStorageFull(e)) return privateNoStore(jsonResponse({
         code: "storage_full", retryable:false, error:STORAGE_FULL,
       },507));
       const updateRead = (request.method === "GET" &&
