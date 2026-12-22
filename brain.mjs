@@ -4809,7 +4809,7 @@ export async function checkSetupReadiness(target, healthSetup, expectDrainMode, 
             timer = setTimeout(() => reject(timeout()), remaining());
           });
           const result = await Promise.race([deadline, healthSetup(target, {
-            durableAdminKeyOnly:true, expectVersion:PRODUCT_VERSION, expectDrainMode,
+            durableAdminKeyOnly:true, expectVersion:creationStatus ? null : PRODUCT_VERSION, expectDrainMode,
             setupRemaining:remaining, creationStatus, wait,
           })]);
           if (!remaining()) throw timeout();

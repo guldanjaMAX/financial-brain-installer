@@ -172,8 +172,8 @@ test('creation status rechecks storage then 503 before proving the exact saved i
   ]);
 });
 
-test('creation retries 404 and an old generation only on the bounded creation schedule', async t => {
-  const f = creation(t, [404, { ...active, version:'older', brain:'synthetic' }, ...Array(8).fill(503)]);
+test('creation retries 404 and a paused generation only on the bounded creation schedule', async t => {
+  const f = creation(t, [404, { ...active, ok:false, status:'paused-for-upgrade', vector_drain_mode:'paused-for-upgrade', accepting_documents:false, brain:'synthetic' }, ...Array(8).fill(503)]);
   assert.equal((await f.run()).status, 'pending');
   assert.deepEqual(f.waits, [2000,4000,6000,10000,15000,20000,30000]);
   assert.equal(f.lines()[1].retry, 'health-generation');
@@ -189,4 +189,12 @@ for (const [reason, replies, options] of [
   assert.equal((await f.run()).status, 'pending');
   assert.deepEqual(f.waits, []);
   assert.ok(f.calls.length <= 1);
+});
+
+test('resumed creation accepts the verified installation across package versions',async t=>{
+  const f=creation(t,[{...active,version:'other',brain:'synthetic'},{...ready,version:'other'}]);
+  const result=await f.run();
+  assert.ok(f.calls.includes('/health'));
+  assert.equal(result.status,'verified');
+  assert.deepEqual(f.waits,[]);
 });
