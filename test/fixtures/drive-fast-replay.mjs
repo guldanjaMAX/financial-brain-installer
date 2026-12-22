@@ -46,7 +46,7 @@ export function virtualClock(start) {
 }
 
 // Seconds. The save is measured (facts.md: 0.35 s to build, 0.25 to 0.6 s to
-// write). The request times are set so that 0.4.80 lands on the measured pace:
+// write). The request times are set so that the original loader lands on the measured pace:
 // about 13 s for a written file and 4 to 5 feed changes a minute.
 export const COST = Object.freeze({ save:775, append:3, list:500, metadata:400, download:700, export:1200,
   folder:500, removals:400, batch:8000, proof:500, family:500, inventory:600, ocr:9000, scanLimit:60_000,
@@ -210,7 +210,7 @@ export function world({ clock, cost = COST, state = {}, policy = { rootFolderIds
  * The gap in facts.md: the feed stands at 2026-12-07T14:23 and today is the 22nd.
  * Three hand runs met 371 changes for 3.5 days of Drive, so about 107 a day.
  * Most carry no text. The first load is at 2 of 11 folder selections. The exact
- * mix was not measured. This one gives 0.4.80 its measured windows: 60 to 70 s,
+ * mix was not measured. This one gives that loader its measured windows: 60 to 70 s,
  * 5 to 14 changes, about 13 s for a written file, 4 to 5 changes a minute.
  */
 export const MIX = Object.freeze([...Array(34).fill("code"), ...Array(12).fill("media"), ...Array(8).fill("outside"),

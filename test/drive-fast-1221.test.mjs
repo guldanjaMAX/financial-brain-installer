@@ -487,7 +487,7 @@ test('zero through five changes finish within the original window cost', async (
   }
 });
 
-// What the untouched 0.4.80 loader does in the same replay (facts.md: 4 to 5 a
+// What the original loader does in the same replay (facts.md: 4 to 5 a
 // minute, 60 to 70 second windows, about 13 s for a written file).
 const BEFORE = Object.freeze({ changesAMinute:5.3, filesAMinute:3.2, daysWithHandRun:13, today:1 });
 test('replay of the measured gap: at least eight times faster, current in days, today first', async t => {
