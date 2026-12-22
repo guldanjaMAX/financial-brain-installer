@@ -4,7 +4,7 @@ import { gmailAttachmentBudget, gmailAttachmentPrefix, recordGmailAttachments, g
 import { inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { activateMetadataIndexes } from "./operations/vectorize-metadata.mjs";
-import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
+import { withSetupTimings, setupTimingStep, isReadinessRetry } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
 import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
 import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
@@ -4767,6 +4767,58 @@ export function localUnreadInputHealth(manifestPath, { details = true } = {}) {
   return [...new Set(rows)];
 }
 
+// Only the two final, read-only checks of a new install get a second chance.
+// Inner propagation waits and in-flight requests share this one deadline.
+export async function checkSetupReadiness(target, healthSetup, expectDrainMode, {
+  now = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  creationStatus = false,
+} = {}) {
+  const delays = creationStatus ? [2000, 4000, 6000, 10000, 15000, 20000, 30000] : [3000, 6000, 10000, 15000];
+  const until = now() + 90_000;
+  const remaining = () => Math.max(0, Math.floor(until - now()));
+  const timeout = () => Object.assign(translatedHttpFailure(
+    new DOMException("", "TimeoutError"), "", { timeoutMs:90_000, what:"the private readiness check" },
+  ), { retry:"timeout" });
+  const wait = async ms => {
+    if (ms >= remaining()) throw timeout();
+    await sleep(ms);
+    if (!remaining()) throw timeout();
+  };
+  let invalid = 0;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await setupTimingStep(creationStatus ? "creation-status" : "readiness", 1, async () => {
+        let timer;
+        try {
+          const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(timeout()), remaining());
+          });
+          const result = await Promise.race([deadline, healthSetup(target, {
+            durableAdminKeyOnly:true, expectVersion:PRODUCT_VERSION, expectDrainMode,
+            setupRemaining:remaining, creationStatus, wait,
+          })]);
+          if (!remaining()) throw timeout();
+          return result;
+        } catch (error) {
+          const code = error?.cause?.code ?? error?.code;
+          if (error?.name === "TimeoutError" || error?.name === "AbortError" ||
+              error?.transport === "timeout" || code === "ETIMEDOUT") error.retry = "timeout";
+          else if ((error?.code === "NETWORK_UNREACHABLE" && error.retryable !== false) ||
+              ["ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_SOCKET"].includes(code)) error.retry = "network";
+          else if (error?.status === 429) error.retry = "health-429";
+          else if (error?.status >= 500 && error.status < 600) error.retry = "health-5xx";
+          throw error;
+        } finally { clearTimeout(timer); }
+      }, null, { finalReadiness:true });
+    } catch (error) {
+      const delay = delays[attempt] ?? delays.at(-1);
+      invalid = error?.retry === "invalid-json" ? invalid + 1 : 0;
+      if (!isReadinessRetry(error?.retry) || invalid >= 3 || delay >= remaining()) throw error;
+      await wait(delay);
+    }
+  }
+}
+
 export async function cmdHealth(manifestPath, {
   expectVersion = null,
   expectDrainMode = null,
@@ -4777,13 +4829,24 @@ export async function cmdHealth(manifestPath, {
   expectBrainName = null,
   requireProjectionReady = false,
   prepareProjectionReadiness = null,
-  request = http,
+  request: healthRequest = http,
   wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   resolveKey = resolveAdminKey,
   dailyObservationOptions = {},
+  setupRemaining = null,
+  creationStatus = false,
   logDailyAttention = info,
   healthOutput = null,
 } = {}) {
+  const request = setupRemaining ? (url, init, options) => {
+    const timeoutMs = Math.min(options.timeoutMs, setupRemaining());
+    if (!timeoutMs) throw new DOMException("", "TimeoutError");
+    return healthRequest(url, init, { ...options, timeoutMs });
+  } : healthRequest;
+  const failHealth = (retry, message) => {
+    if (setupRemaining && retry) throw Object.assign(new Fatal(message), { retry });
+    die(message);
+  };
   const { m } = loadManifest(manifestPath);
   for (const row of localUnreadInputHealth(manifestPath, { details: false })) logDailyAttention(row);
   const checkDaily = !installerReceipt && !expectVersion && !expectDrainMode && m.operations?.daily_refresh?.enabled === true;
@@ -4848,13 +4911,20 @@ export async function cmdHealth(manifestPath, {
   // conclusion to hand someone mid-deploy. Same lag class as secret
   // propagation, and as a deleted worker still answering 200.
   let res, body;
-  const healthAttempts = expectVersion || expectDrainMode ? 6 : 1;
+  const healthAttempts = !creationStatus && (expectVersion || expectDrainMode) ? 6 : 1;
+  const invalidHealth = "the public health endpoint did not return one exact Worker version and writer state." + "\n" +
+    "      Health cannot combine that response with authenticated readiness evidence.";
   let storageRetried = false;
   for (let i = 1; i <= healthAttempts; i++) {
     res = await request(`${base}/health?cb=${i}`, {}, { timeoutMs: 20_000, what: "the health check" });
     body = await res.text();
     let reportedHealth = null;
-    try { reportedHealth = JSON.parse(body); } catch { /* validated below */ }
+    try { reportedHealth = JSON.parse(body); } catch {
+      if (setupRemaining && res.ok) failHealth("invalid-json", invalidHealth);
+    }
+    if (creationStatus && reportedHealth?.brain != null && reportedHealth.brain !== expectBrainName) {
+      throw installerPause("INSTALLER_RECORD_CHANGED");
+    }
     if (res.ok && reportedHealth?.status === "storage-unavailable") {
       // Spend one of the existing deployment probes on a fresh receipt.
       // It must still prove the exact generation, mode and writer state.
@@ -4863,7 +4933,7 @@ export async function cmdHealth(manifestPath, {
         await wait(1000);
         continue;
       }
-      die(
+      failHealth("storage-unavailable",
         "the Worker is live, but its database could not be read. The deploy is serving and was not treated as missing.\n" +
           "      Restore database availability, then rerun the health check."
       );
@@ -4884,6 +4954,13 @@ export async function cmdHealth(manifestPath, {
     });
     if (verdict === "accept") break;
 
+    if (setupRemaining && res.ok && healthProbeVerdict({ ok:true, body, attempts:1 }) !== "accept") {
+      failHealth("health-incomplete", invalidHealth);
+    }
+    if (setupRemaining && (creationStatus && res.status === 404 || res.status === 429 || res.status >= 500 && res.status < 600)) {
+      failHealth(res.status === 404 ? "health-404" : res.status === 429 ? "health-429" : "health-5xx",
+        `/health returned ${res.status} after ${i} attempts: ${body.slice(0, 200)}`);
+    }
     if (res.ok && (expectVersion || expectDrainMode)) {
       let live = null;
       let liveDrainMode = null;
@@ -4901,7 +4978,7 @@ export async function cmdHealth(manifestPath, {
         await wait(5000);
         continue;
       }
-      die(
+      failHealth(creationStatus ? "health-generation" : null,
         `the deploy is not live. /health still reports ${live || "no version"}/${liveDrainMode || "no drain mode"} after ${healthAttempts} attempts,` + "\n" +
           `  but ${expectVersion || "the expected version"}/${expectDrainMode || "the expected drain mode"} was just deployed.` + "\n" +
           "  The upgrade is NOT verified. Re-run it, and if this repeats the worker is" + "\n" +
@@ -4930,10 +5007,7 @@ export async function cmdHealth(manifestPath, {
   if (!healthReceipt || typeof healthReceipt !== "object" || Array.isArray(healthReceipt) ||
       typeof healthReceipt.version !== "string" || !healthReceipt.version.trim() ||
       healthReceipt.vector_writer_protocol !== "lease-v1" || !healthStateMatches) {
-    die(
-      "the public health endpoint did not return one exact Worker version and writer state." + "\n" +
-        "      Health cannot combine that response with authenticated readiness evidence."
-    );
+    die(invalidHealth);
   }
   (healthOutput ?? info)(`public /health ${res.status}; exact version and writer state received, binding it to authenticated inventory`);
   if (expectBrainName !== null && healthReceipt.brain !== expectBrainName) {
@@ -4983,7 +5057,7 @@ export async function cmdHealth(manifestPath, {
       // transport attempt is safe to repeat. Keep the retry outside response
       // handling: HTTP, authentication, JSON, and receipt-contract failures
       // must still stop on their first observed response.
-      if (!documentsTransportRetryAvailable || error?.retryable !== true) throw error;
+      if (setupRemaining || !documentsTransportRetryAvailable || error?.retryable !== true) throw error;
       documentsTransportRetryAvailable = false;
       (healthOutput ?? info)("the private readiness check took longer than expected; still checking once more");
       await wait(2_000);
@@ -5000,7 +5074,7 @@ export async function cmdHealth(manifestPath, {
       try {
         inventory = JSON.parse(dbody);
       } catch {
-        die(
+        failHealth("invalid-json",
           `documents endpoint ${docs.status} did not return JSON, so authenticated access was not proven.` + "\n" +
             "      Re-run `brain health`; if this repeats, the configured domain is not serving this brain."
         );
@@ -5015,6 +5089,25 @@ export async function cmdHealth(manifestPath, {
       }
       const boundVersion = expectVersion || healthReceipt.version;
       const boundDrainMode = expectDrainMode || healthMode;
+      const actualBackend = inventory.backend.trim().toLowerCase();
+      const expectedBackend = String(m.infrastructure?.cloudflare?.storage || "d1").trim().toLowerCase();
+      const verifyBackend = () => {
+        if (!["d1", "supabase"].includes(actualBackend)) {
+          die(
+            "the authenticated documents endpoint returned an unsupported storage backend." + "\n" +
+              "      Health cannot pass because the deployed Worker and installer do not match."
+          );
+        }
+        // An omitted storage field must not allow an old Supabase Worker.
+        if (actualBackend !== expectedBackend) {
+          die(
+            "the authenticated documents endpoint is serving a different storage backend than this manifest." + "\n" +
+            "      Health cannot pass because this URL may point at an old or misbound brain."
+          );
+        }
+      };
+      // A wrong backend is terminal even if the version is also behind.
+      if (setupRemaining) verifyBackend();
       // Explicit update/setup checks are deploy waiters: the public endpoint
       // can reach the new Worker one request before this authenticated route.
       // Ordinary health remains a one-snapshot fail-closed check.
@@ -5022,7 +5115,7 @@ export async function cmdHealth(manifestPath, {
       // between /health and this authenticated route. Once version and writer
       // mode agree, every backend, shape, and projection-readiness gate below
       // remains a one-observation fail-closed decision.
-      const receiptAttempts = (expectVersion || expectDrainMode) ? attempts : 1;
+      const receiptAttempts = !setupRemaining && (expectVersion || expectDrainMode) ? attempts : 1;
       const missingVersion = typeof inventory.version !== "string" || !inventory.version.trim();
       const missingMode = !["active", "paused-for-upgrade"].includes(inventory.vector_drain_mode);
       if ((missingVersion || missingMode) && i < receiptAttempts) {
@@ -5034,13 +5127,13 @@ export async function cmdHealth(manifestPath, {
         continue;
       }
       if (missingVersion) {
-        die(
+        failHealth("documents-generation",
           "the authenticated documents endpoint could not prove its Worker version." + "\n" +
             "      Health cannot bind this readiness receipt to one deployed Worker generation."
         );
       }
       if (missingMode) {
-        die(
+        failHealth("documents-generation",
           "the authenticated documents endpoint could not prove its vector writer mode." + "\n" +
             "      No readiness or recovery advice is safe from an unbound receipt."
         );
@@ -5062,29 +5155,14 @@ export async function cmdHealth(manifestPath, {
         continue;
       }
       if (receiptVerdict === "fail") {
-        die(
+        failHealth("documents-generation",
           `the authenticated documents receipt did not match the public Worker's version and writer mode` +
             `${receiptAttempts > 1 ? ` after ${receiptAttempts} attempts` : ""}.` + "\n" +
             "      /health and /documents may be serving different Worker generations. Health cannot" + "\n" +
             "      combine their state, so no readiness or recovery advice was accepted. Keep any update pause in place and retry this verification."
         );
       }
-      const actualBackend = inventory.backend.trim().toLowerCase();
-      if (!["d1", "supabase"].includes(actualBackend)) {
-        die(
-          "the authenticated documents endpoint returned an unsupported storage backend." + "\n" +
-            "      Health cannot pass because the deployed Worker and installer do not match."
-        );
-      }
-      // D1 is the schema and deploy default. An omitted storage field must not
-      // make health accept an old Supabase Worker at the configured URL.
-      const expectedBackend = String(m.infrastructure?.cloudflare?.storage || "d1").trim().toLowerCase();
-      if (actualBackend !== expectedBackend) {
-        die(
-          "the authenticated documents endpoint is serving a different storage backend than this manifest." + "\n" +
-          "      Health cannot pass because this URL may point at an old or misbound brain."
-        );
-      }
+      if (!setupRemaining) verifyBackend();
       if (requireProjectionReady && typeof prepareProjectionReadiness === "function" &&
           !projectionReadinessPrepared) {
         // Version, mode, authentication, and backend are now bound to one
@@ -5213,7 +5291,7 @@ export async function cmdHealth(manifestPath, {
           const queuedAt = backlog.oldest_queued_at;
           const oldest = Math.max(0, Math.floor((Date.now() - queuedAt) / 60000));
           if (oldest > 30) {
-            die(
+            failHealth("vector-pending",
               `${pendingLabel} are still processing${componentDetail}, oldest queued ${oldest} min ago.` + "\n" +
                 "      Age alone does not prove a stall. This one snapshot cannot tell whether the" + "\n" +
                 "      queue is moving. If the pending count is falling between checks, indexing is" + "\n" +
@@ -5229,7 +5307,7 @@ export async function cmdHealth(manifestPath, {
                 legacyExactNote
             );
           }
-          die(
+          failHealth("vector-pending",
             `${pendingLabel} are not query-visible yet` +
               `${backlog.component_counts_exact !== false ? ` (${backlog.submitted} accepted by Vectorize)` : ""}, oldest queued ${oldest} min ago.` + "\n" +
               "      Provider acceptance is not completion. This resolves on its own, usually" + "\n" +
@@ -5251,7 +5329,7 @@ export async function cmdHealth(manifestPath, {
                 "      Reindex and drain are refused in this state. Run `brain update <manifest>` to resume the durable paused bootstrap."
             );
           }
-          die(
+          failHealth("vector-visibility",
             "Vectorize has accepted work that is not query-visible yet." + "\n" +
               "      Search is still catching up. New documents are saved and can already be found" + "\n" +
               "      by their exact words. Leave the Brain alone; it catches up fastest when nothing" + "\n" +
@@ -5283,12 +5361,12 @@ export async function cmdHealth(manifestPath, {
       throw mismatch;
     }
     if (docs.status === 503) {
-      die(
+      failHealth("documents-503",
         "Your Brain is up but couldn't check its documents just now." + "\n" +
           "      Wait a minute and run `brain health` again."
       );
     }
-    die(
+    failHealth(docs.status === 429 ? "documents-429" : docs.status >= 500 && docs.status < 600 ? "documents-5xx" : null,
       `documents endpoint ${docs.status}, so authenticated access was not proven.` + "\n" +
         "      Fix the endpoint and re-run `brain health`."
     );
@@ -27231,12 +27309,9 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
   }
   // Prove that Step 4 actually committed durable desired state. A shell key is
   // still preserved for the caller, but setup health must not depend on it.
-  await setupTimingStep("readiness", 1, () => healthSetup(target, {
-    durableAdminKeyOnly: true,
-    expectVersion: PRODUCT_VERSION,
-    expectDrainMode:
-      (m.infrastructure?.cloudflare?.storage || "d1") === "d1" ? "active" : null,
-  }));
+  await checkSetupReadiness(target, healthSetup,
+    (m.infrastructure?.cloudflare?.storage || "d1") === "d1" ? "active" : null,
+    options.setupReadiness);
   ok("Brain key saved on this computer");
   console.log(`  ${c.green("✅ STEP 4 of 6 done: Brain key and connection checked")}`);
   observe("assistant", "verify");
@@ -34569,16 +34644,29 @@ function productionNumberedProofs(current, options = {}) {
   const origin = `https://${current.hostname}`;
   const request = (url, init, timing) => {
     if (new URL(url).origin !== origin) throw installerPause('INSTALLER_RECORD_CHANGED');
+    options.checkCreation?.();
     return http(url, { ...init, redirect: 'error' }, timing);
   };
-  const health = options.health ?? (async manifest => {
+  const probe = options.health ?? ((manifest, setup) => cmdHealth(manifest, {
+    ...setup, durableAdminKeyOnly:true, installerReceipt:true,
+    expectBrainName:options.expectedBrainName ?? null, request,
+  }));
+  const health = async manifest => {
+    if (options.checkCreation) {
+      // Only the bound CREATE-STARTED proof may wait for a new deployment.
+      // Recheck the record even when an intermediate request rejected.
+      return withSetupTimings(dirname(manifest), () => checkSetupReadiness(manifest, async (path, setup) => {
+        options.checkCreation();
+        try { return await probe(path, setup); }
+        finally { options.checkCreation(); }
+      }, "active", { ...options.setupReadiness, creationStatus:true }));
+    }
+    if (options.health) return options.health(manifest);
     try {
-      return await cmdHealth(manifest, { durableAdminKeyOnly: true, installerReceipt: true,
-        expectBrainName: options.expectedBrainName ?? null,
-        request });
+      return await probe(manifest);
     }
     catch { return null; }
-  });
+  };
   const descriptorFor = manifest => mcpRegistrationDescriptor(current.m, manifest, { baseUrl: `https://${current.hostname}` });
   return {
     health,
@@ -34838,7 +34926,12 @@ export async function inspectNumberedCreationStatus(manifest, input, native = {}
         current.m.brain.worker_name !== resource || cfg.d1_database_name !== resource ||
         !installerVectorizeIndexMatches(cfg.vectorize_index, choices.slug, cfg.d1_database_id) ||
         current.m.safety?.ocr?.enabled !== choices.ocr) return pending;
-    const {health} = productionNumberedProofs(current, {...native.production, expectedBrainName:choices.slug});
+    const checkCreation = () => {
+      if (readFileSync(sidecar, "utf8") !== prior || readFileSync(manifest, "utf8") !== original) {
+        throw installerPause("INSTALLER_RECORD_CHANGED");
+      }
+    };
+    const {health} = productionNumberedProofs(current, {...native.production, expectedBrainName:choices.slug, checkCreation});
     const proof = await health(manifest);
     if (proof?.reachable !== true || readFileSync(sidecar, "utf8") !== prior ||
         readFileSync(manifest, "utf8") !== original) return pending;

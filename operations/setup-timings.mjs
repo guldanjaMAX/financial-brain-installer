@@ -8,7 +8,7 @@ import { performance } from 'node:perf_hooks';
 export const SETUP_TIMING_STEPS = Object.freeze([
   'verify', 'storage', 'd1', 'r2', 'vectorize', 'vectorize-metadata', 'migrations', 'migration',
   'deployment', 'worker-build', 'worker-upload', 'index-schedule', 'secrets', 'secret-write', 'readiness',
-  'worker-inventory', 'writer-pause', 'first-files-load', 'first-index',
+  'worker-inventory', 'writer-pause', 'first-files-load', 'first-index', 'creation-status',
 ]);
 const context = new AsyncLocalStorage();
 const count = value => Number.isInteger(value) && value >= 0 && value <= 2147483647 ? value : null;
@@ -57,7 +57,16 @@ export async function withSetupTimings(directory, action, options = {}) {
   return context.run({ recorder, parent: 0 }, action);
 }
 
-export async function setupTimingStep(step, items, action, resultCount) {
+// Only these fixed labels can enter the timing file. Never copy a response,
+// exception message or provider-supplied error code into a receipt.
+const readinessRetries = new Set([
+  'network', 'timeout', 'health-429', 'health-5xx', 'storage-unavailable',
+  'health-incomplete', 'health-404', 'health-generation', 'documents-429', 'documents-503', 'documents-5xx',
+  'documents-generation', 'vector-pending', 'vector-visibility', 'invalid-json',
+]);
+export const isReadinessRetry = reason => readinessRetries.has(reason);
+
+export async function setupTimingStep(step, items, action, resultCount, { finalReadiness = false } = {}) {
   const active = context.getStore();
   if (!active || !SETUP_TIMING_STEPS.includes(step)) return action();
   const { recorder, parent } = active;
@@ -67,7 +76,7 @@ export async function setupTimingStep(step, items, action, resultCount) {
     span = ++recorder.next;
     startMs = stamp(recorder.now()); started = recorder.monotonic();
   } catch { return action(); }
-  const record = (status, result) => {
+  const record = (status, result, error) => {
     // Each sink and clock is optional; diagnostics cannot change setup's result or thrown error.
     try {
       let observed = count(items);
@@ -76,7 +85,11 @@ export async function setupTimingStep(step, items, action, resultCount) {
         endMs: status === 'running' ? null : stamp(recorder.now()),
         elapsedMs: status === 'running' ? null : count(Math.max(0, Math.round(recorder.monotonic() - started))),
         items: observed, status };
-      try { recorder.write(receipt); } catch {}
+      if (finalReadiness && isReadinessRetry(error?.retry)) receipt.retry = error.retry;
+      // Keep the live progress signal, with one completed line per final probe.
+      if (!finalReadiness || status !== 'running') {
+        try { recorder.write(receipt); } catch {}
+      }
       try { recorder.emit(receipt); } catch {}
     } catch {}
   };
@@ -85,5 +98,5 @@ export async function setupTimingStep(step, items, action, resultCount) {
     const result = await context.run({ recorder, parent: span }, action);
     record('done', result);
     return result;
-  } catch (error) { record('failed'); throw error; }
+  } catch (error) { record('failed', undefined, error); throw error; }
 }
