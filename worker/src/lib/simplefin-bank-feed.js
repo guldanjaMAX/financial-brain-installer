@@ -1,4 +1,4 @@
-import { recordBankBalanceCheck, bankPositionMinor, bankDifferenceSince, lastComparedDay, lateRowsExplained, noteUnclearRows, openDifference } from './bank-balance-tie-out.js';
+import { recordBankBalanceCheck, bankPositionMinor } from './bank-balance-tie-out.js';
 import { BANK_SYNC_SECONDS, bankAttemptStatement, bankSuccessStatement, bankErrorStatement, bankHealthMap, reconcileBankFeedHealth } from './bank-feed-health.js';
 import { accountKindReviewSql, applyAccountKindReview } from "./fin-account-kinds.js";
 import { balanceRoleFor, prepareBankExportImport } from "./fin-import.js";
@@ -7,7 +7,7 @@ import { SIMPLEFIN_EXACT_MINOR_MARK } from "./simplefin-minor-unit-evidence.js";
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from "./bank-feed-profiles.js";
 import { bankConnectionRef } from "./bank-connection-ref.js";
 import { simpleFinCoverageStatements, simpleFinCoverageSummaryStatement } from "./simplefin-ledger.js";
-import { simpleFinTransactionInventory, simpleFinInventoryGuard, simpleFinRestoreStatements, simpleFinReconciliationPlan, simpleFinPromotionIntent } from "./simplefin-reconciliation.js";
+import { simpleFinTransactionInventory, simpleFinRestoreStatements, simpleFinReconciliationPlan, simpleFinPromotionIntent } from "./simplefin-reconciliation.js";
 import {
   BANK_ACCESS_WRAPPING_KEY_VERSION,
   decryptAccessReference,
@@ -24,18 +24,6 @@ const PROVIDER_ISSUE_LIMIT = 25;
 const UNREADABLE_ISSUE = "SimpleFIN reported an issue without readable details.";
 const DEFAULT_REQUESTS_PER_RUN = 3;
 const DAILY_REQUEST_LIMIT = 24;
-// A difference open for a week makes the one daily request reach further back.
-// It never exceeds the range the bridge recommends for one request.
-const LATE_AFTER_DAYS = 7;
-const LATE_MARGIN_DAYS = 7;
-const LATE_REACH_DAYS = 45;
-const LATE_ROW_LIMIT = 40;
-// A bank can list one ID twice. The second row is staged under its own key.
-// A real ID is at most 128 code units. Use a disjoint space even if a real
-// reference contains the delimiter, digits, spaces or a JSON string.
-const MAX_PROVIDER_ID = 128;
-const stageRepeat = (id, index) => JSON.stringify([id, index]).padStart(MAX_PROVIDER_ID + 1);
-const providerId = key => key.length > MAX_PROVIDER_ID ? JSON.parse(key)[0] : key;
 // This evidence version proves exclusive full-day requests and posted-only
 // reconciliation. An arbitrary older revision is never coverage authority.
 export const POSTED_HISTORY_REVISION = SIMPLEFIN_POSTED_HISTORY_REVISION;
@@ -489,7 +477,7 @@ async function stageResponse(env, {
       .bind(tenantId,itemRef,connectionId,account.id).first();
     // An approved legacy binding keeps every ledger reference and kind review.
     const storageKey = existing?.provider_account_id ?? identityKey;
-    const transactionIds = new Map();
+    const transactionIds = new Set();
     const currency = account.currency;
     const ref = existing?.account_ref ?? await accountRef(tenantId, itemRef, identityKey);
     const occupied = await env.DB.prepare(`SELECT connection_id,source_account_id,account_ref FROM simplefin_account_assignments
@@ -547,9 +535,10 @@ async function stageResponse(env, {
     ));
     for (const transaction of account.transactions || []) {
       if (!transaction || typeof transaction !== "object" || transaction.id == null ||
-          String(transaction.id).length > MAX_PROVIDER_ID) {
+          String(transaction.id).length > 128 || transactionIds.has(String(transaction.id))) {
         throw new SimpleFinError("simplefin_response_invalid", 502);
       }
+      transactionIds.add(String(transaction.id));
       if (Object.hasOwn(transaction, "pending") && typeof transaction.pending !== "boolean") {
         throw new SimpleFinError("simplefin_response_invalid", 502);
       }
@@ -557,14 +546,6 @@ async function stageResponse(env, {
       // pending entries, including posted=0 and changing IDs. Never turn them
       // into completed money; the later posted event is imported normally.
       if (transaction.pending === true) continue;
-      // An ID should be unique in its account. When a bank reuses one, refusing
-      // the whole reply would stop every later update. The same day and amount
-      // is the same row listed twice. Different facts are two payments.
-      const id = String(transaction.id), facts = providerFacts(transaction, currency);
-      const known = transactionIds.get(id) || [];
-      if (known.includes(facts)) continue;
-      transactionIds.set(id, [...known, facts]);
-      const stagedId = known.length ? stageRepeat(id, known.length + 1) : id;
       transactionCount++;
       statements.push(env.DB.prepare(
         `INSERT INTO simplefin_stage_transactions
@@ -576,7 +557,7 @@ async function stageResponse(env, {
            amount_decimal=excluded.amount_decimal,description=excluded.description,
            payee=excluded.payee,memo=excluded.memo,currency=excluded.currency,revision=excluded.revision`,
       ).bind(
-        tenantId, itemRef, windowStart, windowEnd, storageKey, stagedId,
+        tenantId, itemRef, windowStart, windowEnd, storageKey, String(transaction.id),
         transaction.posted != null && Number.isSafeInteger(Number(transaction.posted)) ? Number(transaction.posted) : null,
         transaction.transacted_at != null && Number.isSafeInteger(Number(transaction.transacted_at)) ? Number(transaction.transacted_at) : null,
         transaction.amount == null ? null : String(transaction.amount),
@@ -631,25 +612,6 @@ function epochDay(value) {
 
 function accountKey(accountRef) { return `simplefin-${accountRef.slice(4)}`.slice(0, 64); }
 
-function providerFacts(transaction, currency) {
-  return JSON.stringify([epochDay(transaction.posted),
-    exactMinor(transaction.amount, FINANCIAL_CURRENCY_EXPONENTS[currency]) ?? String(transaction.amount)]);
-}
-
-const signedMinor = row => (row.direction === "outflow" ? -1 : 1) * (row.amountMinor ?? row.amount_minor);
-const isLive = row => row.superseded_by_id === null && row.removed_at === null;
-const daysApart = (a, b) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
-const providerAccountKey = account => JSON.stringify([account.connection_id ?? "", account.source_account_id]);
-
-async function newTransactionUid(txn, sameId, accountSlug) {
-  const facts = [txn.externalId, txn.postedOn, txn.rawAmountMinor, txn.currency, txn.description];
-  const uid = `${accountSlug}:event:${await sha256Hex(JSON.stringify(facts))}`;
-  // A corrected row can still own the UID derived from its original facts.
-  let next = uid;
-  for (let suffix = 1; sameId.some(row => row.txn_uid === next); suffix++) next = `${uid}:${suffix}`;
-  return next;
-}
-
 // A Bridge may recycle an ID. Match the posted facts first, including on
 // replay of a pre-upgrade row. A stable occurrence timestamp also ties an
 // amount or posting-date correction to the original purchase.
@@ -660,36 +622,17 @@ async function identifySimpleFinTransactions(current, inventory, window) {
     if (!byId.has(row.external_id)) byId.set(row.external_id, []);
     byId.get(row.external_id).push(row);
   }
-  const lastListed = new Map((inventory.listed || []).map(row => [row.id, dayOf(row.recorded_at)]));
-  // Older ledger rows can carry the exact amount and direction without a raw amount.
-  const sameAmount = (row, txn) => row.amount_minor === txn.amountMinor && row.direction === txn.direction;
-  // A bank can list one ID twice. Settle the unchanged rows first, so another
-  // row with that ID cannot take over a purchase that is still listed.
-  const claimed = new Set();
-  const claim = (txn, row) => { txn.uid = row.txn_uid; claimed.add(row.txn_uid); };
-  // A payment already listed as posted cannot post on a later day than that
-  // listing, so a later date can be a reused ID. Offer both readings here. The
-  // balance decides, and without its support this stays one corrected payment.
-  const correct = async (txn, row, saved) => {
-    claim(txn, row);
-    if (!row.posted_on || !isLive(row) || !sameAmount(row, txn) || !(txn.postedOn > lastListed.get(row.id))) return;
-    // A stable occurrence already identifies the same purchase, even when
-    // an unrelated debit changes the balance by the identical amount.
-    if (txn.source.transacted_epoch && row.locator === txn.locator) return;
-    txn.redated = row.txn_uid;
-    txn.uid = await newTransactionUid(txn, saved, inventory.accountSlug);
-  };
-  for (const txn of current) {
-    const exact = (byId.get(txn.externalId) || []).find(row => row.currency === txn.currency &&
-      row.description === txn.description && row.posted_on === txn.postedOn && sameAmount(row, txn) && !claimed.has(row.txn_uid));
-    if (exact) claim(txn, exact);
-  }
-  for (const txn of current) {
-    if (txn.uid) continue;
-    const saved = byId.get(txn.externalId) || [], sameId = saved.filter(row => !claimed.has(row.txn_uid));
+  await Promise.all(current.map(async txn => {
+    const sameId = byId.get(txn.externalId) || [];
     const candidates = sameId.filter(row =>
       row.currency === txn.currency && row.description === txn.description);
-    const sameSignedAmount = row => sameAmount(row, txn);
+    // Older ledger rows can carry the exact amount and direction without a raw amount.
+    const sameSignedAmount = row => row.amount_minor === txn.amountMinor && row.direction === txn.direction;
+    const exact = candidates.find(row => row.posted_on === txn.postedOn && sameSignedAmount(row));
+    if (exact) {
+      txn.uid = exact.txn_uid;
+      return;
+    }
     // A posting in this listing cannot claim a purchase outside it.
     const outsideListing = row => row.posted_on && inWindow(txn.postedOn) && !inWindow(row.posted_on);
     const corrections = candidates.filter(row => {
@@ -700,181 +643,24 @@ async function identifySimpleFinTransactions(current, inventory, window) {
         (!row.posted_on || !txn.postedOn || row.posted_on === txn.postedOn);
     });
     if (corrections.length === 1) {
-      await correct(txn, corrections[0], saved);
-      continue;
+      txn.uid = corrections[0].txn_uid;
+      return;
     }
-    // Each saved row answers for one incoming row, so no other incoming row
-    // can claim this match when the bank edits the text or date.
+    // Staging admits one incoming row per account and provider ID, so no other
+    // incoming row can claim this match when the bank edits the text or date.
     const amountMatches = sameId.filter(row => row.superseded_by_id === null && row.removed_at === null &&
       row.currency === txn.currency && txn.amountMinor !== null && sameSignedAmount(row));
     if (amountMatches.length === 1 && !outsideListing(amountMatches[0])) {
-      await correct(txn, amountMatches[0], saved);
-      continue;
+      txn.uid = amountMatches[0].txn_uid;
+      return;
     }
-    txn.uid = await newTransactionUid(txn, saved, inventory.accountSlug);
-  }
-}
-
-// A new row may be a payment that is already saved, listed again with another
-// date or another ID. Counting it would count one payment twice. When the reply
-// cannot tell, the row is left out and named to the owner, and any real
-// difference stays on show. Without a new balance to compare, both rows stay
-// for the owner's own replacement review.
-async function unclearSimpleFinRows(env, { tenantId, account, inventory, mapped, window, currentMinor, stamp, older }) {
-  const onePayment = () => { for (const txn of mapped) if (txn.redated) txn.uid = txn.redated; return []; };
-  const known = new Set(inventory.rows.map(row => row.txn_uid));
-  const fresh = mapped.filter(txn => !txn.unparsedReason && !known.has(txn.uid));
-  if (!fresh.length || currentMinor === null) return onePayment();
-  const check = await env.DB.prepare(`SELECT as_of,gap_minor,bank_position_minor,ledger_fingerprint,unresolved_gap,anchor_json FROM bank_balance_checks
-    WHERE tenant_id=? AND item_ref=? AND account_ref=? AND provider='simplefin'`)
-    .bind(tenantId, window.item_ref, account.account_ref).first();
-  const anchor = check?.anchor_json ? JSON.parse(check.anchor_json) : null;
-  // A repeat read of older days follows today's comparison and shares its balance.
-  // A day without an answer leaves no date, so the opening is the last known cut.
-  const newer = Number(account.balance_epoch) * 1000 - Date.parse(check?.as_of ?? anchor?.asOf);
-  if (!anchor || !(newer > 0 || newer === 0 && window.window_end < dayOf(stamp))) return onePayment();
-  // An apparent change of reference can turn out to be a second charge
-  // with a matching refund. Use only the exact previously promoted receipt.
-  // Do not mark that payment as listed today or certify a match from the sum.
-  const refund = fresh.length === 1 ? fresh[0] : null;
-  const waiting = (anchor.late || []).filter(n => n.receipt && refund && n.day >= window.window_start &&
-    n.day <= refund.postedOn && refund.postedOn <= check.as_of?.slice(0, 10) &&
-    daysApart(n.day, refund.postedOn) <= 1 && n.amount === -signedMinor(refund));
-  if (waiting.length === 1 && !check.unresolved_gap && check.bank_position_minor === currentMinor &&
-      Number(account.balance_epoch) * 1000 === Date.parse(stamp) && window.errlist_json === '[]') {
-    const { first, second, revision } = waiting[0].receipt;
-    const prior = inventory.rows.find(row => row.txn_uid === first && isLive(row));
-    if (prior && !known.has(second) && signedMinor(prior) === waiting[0].amount) {
-      const saved = rowsOf(await env.DB.prepare(`SELECT t.* FROM simplefin_stage_transactions t
-        JOIN simplefin_sync_windows w USING (tenant_id,item_ref,window_start,window_end,revision)
-        JOIN simplefin_stage_accounts s USING (tenant_id,item_ref,window_start,window_end,revision,provider_account_id)
-        WHERE t.tenant_id=? AND t.item_ref=? AND t.provider_account_id=? AND t.revision=? AND t.currency=?
-          AND s.identity_account_ref=? AND w.state='promoted' AND w.revision=w.staging_revision AND w.errlist_json='[]'`)
-        .bind(tenantId, window.item_ref, account.provider_account_id, revision, account.currency, account.account_ref).all());
-      for (const raw of saved) {
-        const txn = mapSimpleFinRow(raw, account.currency);
-        if (txn.unparsedReason || txn.postedOn !== waiting[0].day || signedMinor(txn) !== -signedMinor(refund) ||
-            [...mapped, ...inventory.rows].some(r => (r.externalId ?? r.external_id) === txn.externalId)) continue;
-        txn.uid = await newTransactionUid(txn, [], inventory.accountSlug);
-        if (txn.uid === second && await sha256Hex(JSON.stringify(raw)) === waiting[0].receipt.digest) return [{ account_ref: account.account_ref, kind: "pair", day: txn.postedOn,
-          saved: prior.posted_on, amount: signedMinor(txn), first, second, recovered: txn }];
-      }
-    }
-  }
-  const listedNow = new Set(mapped.map(txn => txn.uid));
-  const listedOlder = new Set((older || []).map(row => JSON.stringify([row.externalId, row.postedOn, signedMinor(row)])));
-  const from = older?.start ?? window.window_start;
-  // Every live saved row that this reply does not repeat unchanged.
-  const absent = inventory.rows.filter(row => isLive(row) && !row.pending && row.posted_on && !listedNow.has(row.txn_uid) &&
-    !listedOlder.has(JSON.stringify([row.external_id, row.posted_on, signedMinor(row)])));
-  // A row whose own reference is still listed is accounted for by that listing.
-  const references = new Set([...mapped, ...(older || [])].map(txn => txn.externalId));
-  const near = (row, txn) => !references.has(row.external_id) && row.currency === txn.currency &&
-    signedMinor(row) === signedMinor(txn) && daysApart(row.posted_on, txn.postedOn) <= LATE_MARGIN_DAYS;
-  const candidates = absent.filter(row => fresh.some(txn => row.external_id === txn.externalId || near(row, txn)));
-  if (!candidates.length) return onePayment();
-  const listings = new Map(rowsOf(await env.DB.prepare(`SELECT t.id,t.recorded_at,EXISTS(SELECT 1 FROM simplefin_account_windows r
-      WHERE r.tenant_id=t.tenant_id AND r.item_ref=? AND r.account_ref=? AND r.complete=1 AND r.recorded_at>t.recorded_at
-        AND t.posted_on BETWEEN r.window_start AND r.window_end) AS dropped
-    FROM fin_transactions t WHERE t.tenant_id=? AND t.id IN (SELECT value FROM json_each(?))`)
-    .bind(window.item_ref, account.account_ref, tenantId, JSON.stringify(candidates.map(row => row.id))).all())
-    .map(row => [row.id, row]));
-  const dropped = row => row.posted_on >= from || listings.get(row.id)?.dropped === 1;
-  const openingDay = anchor.asOf.slice(0, 10), prior = openDifference(check);
-  const opening = anchor.position - anchor.posted + (anchor.reviewedOpening?.adjustment || 0);
-  const unclear = new Set(), notes = [];
-  const difference = () => {
-    const ledger = new Map(inventory.rows.filter(row => isLive(row) && !row.pending && row.posted_on)
-      .map(row => [row.txn_uid, { day: row.posted_on, amount: signedMinor(row) }]));
-    for (const txn of mapped) if (!txn.unparsedReason && !unclear.has(txn))
-      ledger.set(txn.uid, { day: txn.postedOn, amount: signedMinor(txn) });
-    return currentMinor - opening - [...ledger.values()].reduce((sum, row) => sum + (row.day >= openingDay ? row.amount : 0), 0);
-  };
-  const leaveOut = (txn, row, kind) => {
-    unclear.add(txn);
-    notes.push({ txn, account_ref: account.account_ref, kind, day: txn.postedOn, amount: signedMinor(txn), saved: row.posted_on });
-  };
-  const undecided = [];
-  for (const txn of fresh) {
-    const sameId = candidates.filter(row => row.external_id === txn.externalId);
-    // A row already listed as posted cannot have posted after that listing. A
-    // later posting day can therefore be a reused ID, and the balance decides
-    // below. An earlier or equal day can be a corrected date, which must not
-    // become a second payment.
-    const corrected = sameId.find(row => txn.postedOn <= dayOf(listings.get(row.id)?.recorded_at || "9999"));
-    if (corrected) { leaveOut(txn, corrected, "same_reference"); continue; }
-    if (sameId.length) { undecided.push([txn, sameId[0], "same_reference"]); continue; }
-    const others = candidates.filter(row => near(row, txn)), gone = others.find(dropped);
-    if (gone) undecided.push([txn, gone, "replaced"]);
-    else if (others.length) undecided.push([txn, others[0], "unmoved"]);
-  }
-  // The saved row is outside these days, so the reply cannot show whether it is
-  // still listed. The balance can: a new payment moves it, the same one does not.
-  // A balance taken before today's rows cannot be compared with them.
-  const placed = Number(account.balance_epoch) * 1000 === Date.parse(stamp) ||
-    !mapped.some(txn => txn.postedOn >= epochDay(account.balance_epoch));
-  // Rows in doubt that cancel each other out would agree with any balance.
-  const cancel = rows => rows.length > 12 || Array.from({ length: (1 << rows.length) - 1 }, (_, i) => i + 1)
-    .some(pick => rows.reduce((sum, txn, i) => sum + (pick & 1 << i ? signedMinor(txn) : 0), 0) === 0);
-  // The balance speaks for these rows only when nothing else in the reply is in
-  // doubt. An open difference must stay as it was, or be explained by payments
-  // dated after the last comparison. An older one could be a saved payment
-  // listed again, so it waits for the longer read of the whole listing.
-  const supported = () => {
-    if (!placed || unclear.size) return false;
-    const rows = undecided.map(entry => entry[0]).filter(txn => txn.uid !== txn.redated), left = difference();
-    // Money that moved since the last comparison cannot be a payment dated
-    // before it. That balance already held every payment of the earlier days.
-    const cut = check.as_of ? lastComparedDay(check) : anchor.asOf.slice(0, 10);
-    if (rows.some(txn => txn.postedOn < cut)) return false;
-    if (!prior) return left === 0;
-    return !cancel(rows) && (left === prior || left === 0 && rows.every(txn => txn.postedOn > cut));
-  };
-  const doubtful = kind => undecided.filter(entry => entry[2] === kind);
-  // Omission alone cannot retract a distinct current reference. A new debit
-  // can land while yesterday's equal purchase has dropped out of the subset.
-  // A later refund or a second charge may still be missing. Do not throw
-  // away the only sighting of a distinct payment just because the net is off.
-  // Keep both in doubt until one reply lists both. A payment dated before
-  // the last agreement still cannot explain money that moved only today.
-  const cut = check.as_of ? lastComparedDay(check) : openingDay;
-  for (const [txn, row, kind] of undecided) {
-    if (kind === "same_reference") continue;
-    const earlier = txn.postedOn < cut && !prior && difference() === 0 && check.bank_position_minor !== currentMinor;
-    const replacement = kind === "replaced" && txn.postedOn > row.posted_on && txn.postedOn <= cut &&
-      !prior && difference() === -signedMinor(txn);
-    if (placed && !unclear.size && undecided.length === 1 && txn.postedOn > openingDay && !earlier && !replacement &&
-        (kind === "replaced" || prior || txn.postedOn <= cut)) {
-      notes.push({ account_ref: account.account_ref, kind: "pair", day: txn.postedOn, saved: row.posted_on,
-        amount: signedMinor(txn), first: row.txn_uid, second: txn.uid });
-      return notes;
-    }
-    if (kind === "replaced") {
-      leaveOut(txn, row, kind);
-      if (replacement && placed && undecided.length === 1)
-        notes.at(-1).receipt = { first: row.txn_uid, second: txn.uid, revision: window.revision,
-          digest: await sha256Hex(JSON.stringify(txn.source)) };
-    }
-  }
-  // SimpleFIN gives one payment one ID, so a repeated ID needs the balance to
-  // count it again. A new ID is a new payment unless the balance denies it.
-  if (supported()) for (const [txn, row] of doubtful("same_reference")) {
-    // Net agreement cannot distinguish a recycled ID from a date change
-    // alongside a missing payment. Keep both dates visible to the owner.
-    notes.push({ account_ref: account.account_ref, kind: "reuse", day: txn.postedOn,
-      amount: signedMinor(txn), saved: row.posted_on });
-  }
-  else for (const [txn, row, kind] of doubtful("same_reference")) {
-    if (txn.redated) txn.uid = txn.redated;
-    else leaveOut(txn, row, kind);
-  }
-  if (placed && !supported()) for (const [txn, row, kind] of doubtful("unmoved")) {
-    // An out-of-window purchase was not requested. Its absence is no
-    // evidence against a distinct new payment on today's statement.
-    if (!prior && txn.postedOn > cut && !unclear.size && undecided.length === 1) continue;
-    leaveOut(txn, row, signedMinor(txn) === prior ? "not_added" : kind);
-  }
-  return notes;
+    const facts = [txn.externalId, txn.postedOn, txn.rawAmountMinor, txn.currency, txn.description];
+    const uid = `${inventory.accountSlug}:event:${await sha256Hex(JSON.stringify(facts))}`;
+    // A corrected row can still own the UID derived from its original facts.
+    txn.uid = uid;
+    for (let suffix = 1; sameId.some(row => row.txn_uid === txn.uid); suffix++)
+      txn.uid = `${uid}:${suffix}`;
+  }));
 }
 
 function namedAccountKind(label, currentMinor) {
@@ -891,76 +677,7 @@ function namedAccountKind(label, currentMinor) {
   return ["card", "loan", "line_of_credit"].includes(kind) && (currentMinor === null || currentMinor > 0) ? "other" : kind;
 }
 
-function mapSimpleFinRow(row, currency) {
-  const rawMinor = exactMinor(row.amount_decimal, FINANCIAL_CURRENCY_EXPONENTS[currency]);
-  // An occurrence timestamp does not establish the date of posting.
-  const postedOn = epochDay(row.posted_epoch);
-  const externalId = providerId(row.provider_transaction_id);
-  const unread = rawMinor === null
-    ? "the amount SimpleFIN reported could not be represented exactly in supported minor units"
-    : postedOn === null
-      ? "SimpleFIN reported no usable posting date"
-      : null;
-  return {
-    locator: `simplefin/transaction/${row.transacted_epoch || row.posted_epoch || 'undated'}/${externalId}`,
-    externalId,
-    postedOn,
-    description: row.description || row.memo || null,
-    payee: row.payee || null,
-    rawAmountMinor: unread ? null : rawMinor,
-    amountMinor: unread ? null : Math.abs(rawMinor),
-    direction: unread ? null : rawMinor < 0 ? "outflow" : "inflow",
-    pending: false,
-    currency,
-    unparsedReason: unread,
-    source: row,
-  };
-}
-
-function simpleFinEnvelope(account, itemRef, window, transactions) {
-  const currency = account.currency, exponent = FINANCIAL_CURRENCY_EXPONENTS[currency];
-  const currentMinor = exactMinor(account.balance_decimal, exponent);
-  const accountKind = namedAccountKind(account.account_label, currentMinor);
-  return {
-    ok: true,
-    format: PROVIDER,
-    signConvention: "simplefin_negative_amount_is_outflow",
-    establishedBy: "SimpleFIN Bridge reports signed account deltas; negative leaves the account",
-    sourceDocUid: null,
-    sourceLabel: feedScopeKey(itemRef) + (exponent === 3 ? SIMPLEFIN_EXACT_MINOR_MARK : ""),
-    accounts: [{
-      accountKey: accountKey(account.account_ref),
-      institution: account.institution_label || "SimpleFIN Bridge",
-      label: account.account_label || "Bank account",
-      mask: null,
-      accountKind,
-      balanceRole: balanceRoleFor(accountKind),
-      currency,
-      externalRef: account.account_ref,
-      periodStart: window.start,
-      periodEnd: window.end,
-      // Plaid and the financial ledger express liabilities as amounts owed;
-      // SimpleFIN balances are signed account positions. Transaction deltas
-      // keep their provider sign regardless of the account's kind.
-      ledgerBalanceMinor: currentMinor === null ? null : balanceRoleFor(accountKind) === "liability" ? -currentMinor : currentMinor,
-      providerPositionMinor: currentMinor,
-      availableBalanceMinor: exactMinor(account.available_decimal, exponent),
-      // Retained staging predates current payload validation. An unknown
-      // balance timestamp must never become the requested window's end.
-      balanceAsOf: epochDay(account.balance_epoch),
-      transactions,
-    }],
-  };
-}
-
-function revokeReviewsStatement(env, tenantId, accountRef, stamp, days) {
-  return env.DB.prepare(
-    `UPDATE simplefin_coverage_reviews SET revoked_at=? WHERE tenant_id=? AND account_ref=? AND revoked_at IS NULL
-      AND EXISTS(SELECT 1 FROM json_each(?) day WHERE day.value IS NULL OR day.value BETWEEN covered_from AND covered_to)`)
-    .bind(stamp, tenantId, accountRef, JSON.stringify([...new Set(days)]));
-}
-
-async function promoteWindow(env, tenantId, window, stamp, olderRows = null) {
+async function promoteWindow(env, tenantId, window, stamp) {
   // A complete but overtaken snapshot stays retryable. Do not let assignment
   // replay apply it over a newer overlapping observation, even in later runs.
   const current = await env.DB.prepare(
@@ -996,7 +713,7 @@ async function promoteWindow(env, tenantId, window, stamp, olderRows = null) {
     .bind(tenantId,feedScopeKey(window.item_ref),tenantId,window.item_ref,window.window_start,window.window_end,window.revision)]);
   let transactions = 0;
   let unread = false;
-  const coverage = [], unclear = [], listed = [];
+  const coverage = [];
   for (const account of accounts) {
     const transactionRows = rowsOf(await env.DB.prepare(
       `SELECT * FROM simplefin_stage_transactions
@@ -1006,36 +723,79 @@ async function promoteWindow(env, tenantId, window, stamp, olderRows = null) {
       tenantId, window.item_ref, window.window_start, window.window_end, account.provider_account_id, window.revision,
     ).all());
     const currency = account.currency;
+    const exponent = FINANCIAL_CURRENCY_EXPONENTS[currency];
     // A staged receipt may predate the provider currency validation.
     if (!Object.hasOwn(FINANCIAL_CURRENCY_EXPONENTS, currency)) {
       throw new SimpleFinError("simplefin_currency_unsupported", 502);
     }
-    const mapped = transactionRows.map(row => mapSimpleFinRow(row, currency));
+    const currentMinor = exactMinor(account.balance_decimal, exponent);
+    const availableMinor = exactMinor(account.available_decimal, exponent);
+    const accountKind = namedAccountKind(account.account_label, currentMinor);
+    const mapped = transactionRows.map((row) => {
+      const rawMinor = exactMinor(row.amount_decimal, exponent);
+      // An occurrence timestamp does not establish the date of posting.
+      const postedOn = epochDay(row.posted_epoch);
+      const unread = rawMinor === null
+        ? "the amount SimpleFIN reported could not be represented exactly in supported minor units"
+        : postedOn === null
+          ? "SimpleFIN reported no usable posting date"
+          : null;
+      return {
+        locator: `simplefin/transaction/${row.transacted_epoch || row.posted_epoch || 'undated'}/${row.provider_transaction_id}`,
+        externalId: row.provider_transaction_id,
+        postedOn,
+        description: row.description || row.memo || null,
+        payee: row.payee || null,
+        rawAmountMinor: unread ? null : rawMinor,
+        amountMinor: unread ? null : Math.abs(rawMinor),
+        direction: unread ? null : rawMinor < 0 ? "outflow" : "inflow",
+        pending: false,
+        currency,
+        unparsedReason: unread,
+        source: row,
+      };
+    });
     unread ||= mapped.some(row => row.unparsedReason);
+    const envelope = {
+      ok: true,
+      format: PROVIDER,
+      signConvention: "simplefin_negative_amount_is_outflow",
+      establishedBy: "SimpleFIN Bridge reports signed account deltas; negative leaves the account",
+      sourceDocUid: null,
+      sourceLabel: feedScopeKey(window.item_ref) + (exponent === 3 ? SIMPLEFIN_EXACT_MINOR_MARK : ""),
+      accounts: [{
+        accountKey: accountKey(account.account_ref),
+        institution: account.institution_label || "SimpleFIN Bridge",
+        label: account.account_label || "Bank account",
+        mask: null,
+        accountKind,
+        balanceRole: balanceRoleFor(accountKind),
+        currency,
+        externalRef: account.account_ref,
+        periodStart: window.window_start,
+        periodEnd: window.window_end,
+        // Plaid and the financial ledger express liabilities as amounts owed;
+        // SimpleFIN balances are signed account positions. Transaction deltas
+        // keep their provider sign regardless of the account's kind.
+        ledgerBalanceMinor: currentMinor === null ? null : balanceRoleFor(accountKind) === "liability" ? -currentMinor : currentMinor,
+        providerPositionMinor: currentMinor,
+        availableBalanceMinor: availableMinor,
+        // Retained staging predates current payload validation. An unknown
+        // balance timestamp must never become the requested window's end.
+        balanceAsOf: epochDay(account.balance_epoch),
+        transactions: mapped,
+      }],
+    };
     const inventory = await simpleFinTransactionInventory(env, { tenantId,
       accountSlug: accountKey(account.account_ref), sourceFeed: feedScopeKey(window.item_ref) });
-    inventory.listed = rowsOf(await env.DB.prepare(`SELECT t.id,t.recorded_at FROM fin_transactions t
-      WHERE t.tenant_id=? AND t.account_slug=? AND t.external_id IN (SELECT value FROM json_each(?))`)
-      .bind(tenantId, inventory.accountSlug, JSON.stringify(mapped.map(txn => txn.externalId))).all());
     await identifySimpleFinTransactions(mapped, inventory, window);
-    const notes = await unclearSimpleFinRows(env, { tenantId, account, inventory, mapped, window, stamp,
-      currentMinor: exactMinor(account.balance_decimal, FINANCIAL_CURRENCY_EXPONENTS[currency]),
-      older: olderRows?.revision === window.revision ? olderRows.accounts.get(providerAccountKey(account)) : null });
-    const leftOut = new Set(notes.filter(note => note.txn).map(note => note.txn));
-    const kept = mapped.filter(row => !leftOut.has(row));
-    const received = [...kept, ...notes.map(note => note.recovered).filter(Boolean)];
-    unclear.push(...notes.map(({ txn, recovered, ...note }) => note));
-    listed.push(...kept.filter(row => !row.unparsedReason).map(row => row.uid));
-    const envelope = simpleFinEnvelope(account, window.item_ref, { start: window.window_start, end: window.window_end }, received);
-    const intent = await simpleFinPromotionIntent(env,{inventory,current:received,accountRef:account.account_ref,window,stamp});
-    await revisionBatch(env,tenantId,window,[...intent.statements,
-      // An owner's review of a day no longer holds when that day has a row in doubt.
-      ...(notes.length ? [revokeReviewsStatement(env,tenantId,account.account_ref,stamp,notes.map(note => note.day))] : [])]);
+    const intent = await simpleFinPromotionIntent(env,{inventory,current:mapped,accountRef:account.account_ref,window,stamp});
+    await revisionBatch(env,tenantId,window,intent.statements);
     const before = intent.before;
     const complete = account.transactions_present === 1 && window.errlist_json === '[]' &&
       mapped.every(row => !row.unparsedReason && row.postedOn >= window.window_start && row.postedOn <= window.window_end);
-    const restore = await simpleFinRestoreStatements(env,inventory,new Set(kept.map(r => r.uid)),stamp,
-      { current: kept, window, complete });
+    const restore = await simpleFinRestoreStatements(env,inventory,new Set(mapped.map(r => r.uid)),stamp,
+      { current: mapped, window, complete });
     if (restore.length) await revisionBatch(env,tenantId,window,restore);
     const plan = prepareBankExportImport(envelope, {
       tenantId,
@@ -1052,7 +812,7 @@ async function promoteWindow(env, tenantId, window, stamp, olderRows = null) {
       `UPDATE fin_transactions SET source_provider='simplefin'
         WHERE tenant_id=? AND source_feed=? AND (source_provider IS NULL OR source_provider='simplefin')`,
     ).bind(tenantId, feedScopeKey(window.item_ref))]);
-    const reconciliation = await simpleFinReconciliationPlan(env, { before, current: kept,
+    const reconciliation = await simpleFinReconciliationPlan(env, { before, current: mapped,
       tenantId,itemRef: window.item_ref,accountRef: account.account_ref,
       window: { ...window, provider_account_id: account.provider_account_id },stamp,complete: coverage.at(-1).complete });
     if (reconciliation.statements.length) await revisionBatch(env,tenantId,window,reconciliation.statements);
@@ -1071,7 +831,10 @@ async function promoteWindow(env, tenantId, window, stamp, olderRows = null) {
       }
       // Backfill outside a reviewed period cannot change that period's facts.
       // Date corrections invalidate both the old and the new posting periods.
-      await revisionBatch(env,tenantId,window,[revokeReviewsStatement(env,tenantId,account.account_ref,stamp,[...changedDays])]);
+      await revisionBatch(env,tenantId,window,[env.DB.prepare(
+        `UPDATE simplefin_coverage_reviews SET revoked_at=? WHERE tenant_id=? AND account_ref=? AND revoked_at IS NULL
+          AND EXISTS(SELECT 1 FROM json_each(?) day WHERE day.value IS NULL OR day.value BETWEEN covered_from AND covered_to)`)
+        .bind(stamp,tenantId,account.account_ref,JSON.stringify([...changedDays]))]);
     }
     transactions += Number(plan.receipt.transactions || 0);
   }
@@ -1082,7 +845,7 @@ async function promoteWindow(env, tenantId, window, stamp, olderRows = null) {
   // Usable rows and balances survive, but a missing array or an out-of-window
   // posting is retryable work just like an unread row. An explicit [] is valid.
   if (unread || coverage.some(account => !account.complete))
-    return { promoted: false, unread, incomplete: true, transactions, unclear };
+    return { promoted: false, unread, incomplete: true, transactions };
   // The current response may omit an account with an older incomplete receipt.
   // Keep that work staged; the atomic promotion guard repeats this decision.
   const listings = await env.DB.prepare(
@@ -1124,165 +887,7 @@ async function promoteWindow(env, tenantId, window, stamp, olderRows = null) {
   if (rowsOf(result[1])[0]?.promotion_verified !== 1) {
     throw new SimpleFinError("simplefin_promotion_unverified", 503);
   }
-  return { promoted: true, transactions, unclear, revision: window.revision, listed };
-}
-
-// Only while a difference has been open for a week does the daily request reach
-// further back. It stays one request. The usual days are saved as always, and
-// the older rows are only read here until every one of them is accounted for.
-async function lateReadStart(env, itemRef, window, stamp) {
-  const since = window.end === dayOf(stamp) ? await bankDifferenceSince(env, itemRef) : null;
-  if (!since || addDays(since, LATE_AFTER_DAYS) > dayOf(stamp)) return null;
-  const start = [addDays(since, -LATE_MARGIN_DAYS), addDays(window.end, 1 - LATE_REACH_DAYS)].sort()[1];
-  return start < window.start ? start : null;
-}
-
-function takeOlderRows(payload, { start, before, revision }) {
-  const accounts = new Map();
-  for (const account of payload.accounts) {
-    const older = [], usual = [], seen = new Set();
-    for (const row of account.transactions || []) {
-      const day = row && typeof row === "object" && row.id != null && row.pending !== true ? epochDay(row.posted) : null;
-      if (!day || day >= before) { usual.push(row); continue; }
-      // The older portion bypasses staging. Do not let it bypass validation.
-      if (day < start || String(row.id).length > MAX_PROVIDER_ID ||
-          (Object.hasOwn(row, "pending") && typeof row.pending !== "boolean")) {
-        older.invalid = true;
-        continue;
-      }
-      const key = JSON.stringify([String(row.id), providerFacts(row, account.currency)]);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      older.push(mapSimpleFinRow({ provider_transaction_id: String(row.id), posted_epoch: Number(row.posted),
-        transacted_epoch: row.transacted_at != null && Number.isSafeInteger(Number(row.transacted_at)) ? Number(row.transacted_at) : null,
-        amount_decimal: row.amount == null ? null : String(row.amount),
-        description: row.description == null ? null : String(row.description).slice(0, 500),
-        payee: row.payee == null ? null : String(row.payee).slice(0, 300),
-        memo: row.memo == null ? null : String(row.memo).slice(0, 500) }, account.currency));
-    }
-    if (account.transactions) account.transactions = usual;
-    older.start = start;
-    accounts.set(providerAccountKey({ connection_id: account.conn_id, source_account_id: account.id }), older);
-  }
-  return { start, revision, accounts };
-}
-
-// Decide which row is which across the whole reply before changing any ledger
-// row. Every saved payment in these days must still be listed as itself, and
-// every other row must be provably new. Then a row is saved only if it explains
-// a movement of the bank balance on its own days, to the cent. All of them are
-// saved in one step. Whatever stays unexplained stays on show.
-async function addLateRows(env, { tenantId, itemRef, window, revision, older, balances, stamp, confirmed }) {
-  const notes = [];
-  const accounts = rowsOf(await env.DB.prepare(
-    `SELECT s.*,a.account_ref,a.entity_slug,b.gap_minor,b.anchor_json,b.unresolved_gap FROM simplefin_stage_accounts s
-       JOIN simplefin_account_assignments a ON a.tenant_id=s.tenant_id AND a.item_ref=s.item_ref
-        AND a.provider_account_id=s.provider_account_id AND a.connection_id=s.connection_id
-        AND a.source_account_id=s.source_account_id AND a.account_ref=s.identity_account_ref
-       JOIN bank_balance_checks b ON b.tenant_id=a.tenant_id AND b.item_ref=a.item_ref AND b.account_ref=a.account_ref
-        AND b.provider='simplefin' AND (b.unresolved_gap=1 OR b.state='match') AND b.anchor_json IS NOT NULL
-      WHERE s.tenant_id=? AND s.item_ref=? AND s.window_start=? AND s.window_end=? AND s.revision=? AND a.entity_slug IS NOT NULL`)
-    .bind(tenantId, itemRef, window.start, window.end, revision).all());
-  for (const account of accounts) {
-    const listedOlder = older.accounts.get(providerAccountKey(account));
-    if (!listedOlder?.length || listedOlder.invalid) continue;
-    const usual = rowsOf(await env.DB.prepare(`SELECT * FROM simplefin_stage_transactions WHERE tenant_id=? AND item_ref=?
-      AND window_start=? AND window_end=? AND provider_account_id=? AND revision=?`)
-      .bind(tenantId, itemRef, window.start, window.end, account.provider_account_id, revision).all())
-      .map(row => mapSimpleFinRow(row, account.currency));
-    const listed = [...listedOlder, ...usual];
-    const inventory = await simpleFinTransactionInventory(env, { tenantId,
-      accountSlug: accountKey(account.account_ref), sourceFeed: feedScopeKey(itemRef) });
-    const lastListed = new Map(rowsOf(await env.DB.prepare(`SELECT id,recorded_at FROM fin_transactions
-      WHERE tenant_id=? AND account_slug=?`).bind(tenantId, inventory.accountSlug).all()).map(row => [row.id, dayOf(row.recorded_at)]));
-    const openingDay = JSON.parse(account.anchor_json).asOf.slice(0, 10);
-    const inDays = row => isLive(row) && row.posted_on >= older.start && row.posted_on <= window.end;
-    const unmatched = new Set(inventory.rows.filter(inDays));
-    const remaining = listed.filter(txn => {
-      const same = [...unmatched].find(row => row.external_id === txn.externalId && row.posted_on === txn.postedOn &&
-        signedMinor(row) === signedMinor(txn));
-      if (!same) return true;
-      unmatched.delete(same);
-      confirmed.add(same.txn_uid);
-      return false;
-    });
-    // A wider request includes the other accounts too. Their totals can
-    // agree even when an equal payment and refund are missing. Surface the
-    // new evidence without importing against another account's difference.
-    if (!account.unresolved_gap) {
-      for (const txn of remaining.filter(r => !r.unparsedReason && r.postedOn > openingDay && r.postedOn < window.start).slice(0, 5))
-        notes.push({ account_ref: account.account_ref, kind: "unplaced", day: txn.postedOn, amount: signedMinor(txn) });
-      continue;
-    }
-    let clear = listed.every(txn => !txn.unparsedReason);
-    const added = [], amended = [];
-    for (const txn of remaining) {
-      const sameId = [...unmatched].filter(row => row.external_id === txn.externalId);
-      if (sameId.length) {
-        const row = sameId[0], alone = sameId.length === 1 && remaining.filter(next => next.externalId === txn.externalId).length === 1;
-        unmatched.delete(row);
-        if (alone && !row.protected && row.posted_on === txn.postedOn && row.direction === txn.direction &&
-            row.currency === txn.currency && row.description === txn.description && row.payee === txn.payee &&
-            row.locator === txn.locator) amended.push({ txn, row });
-        // The same reference and amount on another date is one payment here.
-        // The saved row stays as it is, so the ledger total does not change.
-        else if (!alone || signedMinor(row) !== signedMinor(txn)) clear = false;
-        continue;
-      }
-      if (txn.postedOn <= openingDay) {
-        if (signedMinor(txn) === account.gap_minor)
-          notes.push({ account_ref: account.account_ref, kind: "before_opening", day: txn.postedOn, amount: signedMinor(txn) });
-        continue;
-      }
-      // An older use of this ID outside these days could be the same payment.
-      const elsewhere = inventory.rows.filter(row => row.external_id === txn.externalId && !inDays(row));
-      if (txn.postedOn >= window.start || elsewhere.some(row => !isLive(row) || txn.postedOn <= (lastListed.get(row.id) || "9999"))) clear = false;
-      added.push(txn);
-    }
-    // A saved payment that is no longer listed could be any of the new rows.
-    if (unmatched.size || amended.length > 1 || added.length + amended.length > LATE_ROW_LIMIT) clear = false;
-    if (!added.length && !amended.length) continue;
-    // One corrected amount a day keeps each correction tied to its own movement.
-    const changes = [...added.map(txn => ({ day: txn.postedOn, signed: signedMinor(txn) })),
-      ...amended.slice(0, 1).map(({ txn, row }) => ({ day: txn.postedOn, signed: signedMinor(txn) - signedMinor(row), any: true }))];
-    const explained = new Set(clear ? await lateRowsExplained(env, { itemRef, accountRef: account.account_ref, balances, now: stamp, rows: changes }) : []);
-    // A subset that happens to fit could just as easily be the wrong set.
-    // No entry beyond the rolling window is safe to choose by reply order.
-    if (explained.size !== changes.length) explained.clear();
-    const late = added.filter((_, index) => explained.has(index)), corrected = explained.has(added.length) ? amended.slice(0, 1) : [];
-    notes.push(...added.filter(txn => !late.includes(txn) && txn.postedOn < window.start).slice(0, 3)
-      .map(txn => ({ account_ref: account.account_ref, kind: "not_added", day: txn.postedOn, amount: signedMinor(txn) })));
-    if (!late.length && !corrected.length) continue;
-    for (const txn of late)
-      txn.uid = await newTransactionUid(txn, inventory.rows.filter(row => row.external_id === txn.externalId), inventory.accountSlug);
-    for (const { txn, row } of corrected) txn.uid = row.txn_uid;
-    const rows = [...late, ...corrected.map(({ txn }) => txn)];
-    const plan = prepareBankExportImport(simpleFinEnvelope(account, itemRef, { start: older.start, end: window.end }, rows), {
-      tenantId, entitySlug: account.entity_slug, now: stamp, origin: { provenance: "feed", sourceFeed: feedScopeKey(itemRef) },
-      uidForTransaction: (_accountKey, txn) => txn.uid,
-    });
-    if (!plan.receipt.imported) continue;
-    await env.DB.batch([
-      env.DB.prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM simplefin_sync_windows w JOIN bank_feed_items i
-          ON i.tenant_id=w.tenant_id AND i.item_ref=w.item_ref
-        WHERE w.tenant_id=? AND w.item_ref=? AND w.window_start=? AND w.window_end=? AND w.revision=? AND w.staging_revision=w.revision
-          AND w.state='promoted' AND w.errlist_json='[]' AND i.removed_at IS NULL AND ${observationFence()})
-        THEN 1 ELSE json_extract('simplefin revision superseded','$') END AS revision_guard`)
-        .bind(tenantId, itemRef, window.start, window.end, revision),
-      simpleFinInventoryGuard(env, inventory),
-      ...plan.statements.filter(([sql]) => /^\s*INSERT INTO fin_transactions\b/.test(sql)).map(([sql, binds]) => env.DB.prepare(sql).bind(...binds)),
-      env.DB.prepare(`UPDATE fin_transactions SET source_provider='simplefin'
-        WHERE tenant_id=? AND source_feed=? AND (source_provider IS NULL OR source_provider='simplefin')`).bind(tenantId, feedScopeKey(itemRef)),
-      env.DB.prepare(`UPDATE fin_account_coverage SET coverage_status='partial',basis_note='SimpleFIN listed older rows late. Compare the bank history again.'
-        WHERE tenant_id=? AND account_slug=? AND source_feed=? AND superseded_by_id IS NULL`)
-        .bind(tenantId, inventory.accountSlug, feedScopeKey(itemRef)),
-      revokeReviewsStatement(env, tenantId, account.account_ref, stamp, rows.map(txn => txn.postedOn)),
-    ]);
-    notes.push(...late.map(txn => ({ account_ref: account.account_ref, kind: "added", day: txn.postedOn, amount: signedMinor(txn) })),
-      ...corrected.map(({ txn, row }) => ({ account_ref: account.account_ref, kind: "amended", day: txn.postedOn,
-        before: signedMinor(row), amount: signedMinor(txn) })));
-  }
-  return notes;
+  return { promoted: true, transactions };
 }
 
 async function refreshSimpleFinCoverage(env, tenantId, itemRef, stamp) {
@@ -1313,7 +918,7 @@ async function refreshSimpleFinCoverage(env, tenantId, itemRef, stamp) {
   ]);
 }
 
-export async function promoteSimpleFinWindows(env, { itemRef = null, now = null, older = null } = {}) {
+export async function promoteSimpleFinWindows(env, { itemRef = null, now = null } = {}) {
   const { tenantId } = tenantReference(env);
   const stamp = stampOf(now);
   // Old receipts used a truncated endpoint and may contain completed pending
@@ -1332,7 +937,7 @@ export async function promoteSimpleFinWindows(env, { itemRef = null, now = null,
       ORDER BY fetched_at,window_start`,
   ).bind(tenantId, itemRef, itemRef, POSTED_HISTORY_REVISION.length, POSTED_HISTORY_REVISION).all());
   const report = [];
-  for (const window of windows) report.push(await promoteWindow(env, tenantId, window, stamp, older));
+  for (const window of windows) report.push(await promoteWindow(env, tenantId, window, stamp));
   const items = rowsOf(await env.DB.prepare(
     `SELECT item_ref,backfill_next,backfill_end FROM simplefin_connections
       WHERE tenant_id=? AND (? IS NULL OR item_ref=?)`,
@@ -1529,29 +1134,21 @@ async function pullWindow(env, connection, item, {
   stamp,
   currentFirst=false,
   scheduled=false,
-  usualDays=false,
 }) {
   const { tenantId } = tenantReference(env);
   const window = await requestWindow(env, tenantId, connection, stamp,currentFirst);
-  // An unavailable optional comparison must not stop the usual daily read.
-  let lateStart = null;
-  if (!usualDays) {
-    try { lateStart = await lateReadStart(env, item.item_ref, window, stamp); }
-    catch { /* Keep the normal dates and try the comparison again next time. */ }
-  }
   const reservation = await reserveRequest(env, tenantId, item.item_ref, stamp);
   await bankAttemptStatement(env,tenantId,item.item_ref,stamp,scheduled).run();
   const revision = await beginWindowRevision(env, tenantId, item.item_ref, window, stamp, reservation);
   let payload;
   let accessUrl;
-  let older = null, rangeRefused = false;
   try {
     accessUrl = await readAccessUrl(env, item);
     const endpoint = new URL(accessUrl);
     endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/accounts`;
     endpoint.search = "";
     endpoint.searchParams.set("version", "2");
-    endpoint.searchParams.set("start-date", String(Math.floor(Date.parse(`${lateStart ?? window.start}T00:00:00Z`) / 1000)));
+    endpoint.searchParams.set("start-date", String(Math.floor(Date.parse(`${window.start}T00:00:00Z`) / 1000)));
     // The protocol excludes the end instant. Next midnight includes every
     // second of the final day, including transactions at 23:59:59.
     endpoint.searchParams.set("end-date", String(Math.floor(Date.parse(`${addDays(window.end, 1)}T00:00:00Z`) / 1000)));
@@ -1559,19 +1156,11 @@ async function pullWindow(env, connection, item, {
     const response = await fetchImpl(request);
     if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502);
     if (response.status === 429) throw new SimpleFinError('simplefin_rate_limited',429);
-    rangeRefused = [400, 413, 416, 422].includes(response.status);
     if ((response.status >= 300 && response.status < 400) || !response.ok) {
       throw new SimpleFinError("simplefin_pull_refused", 502);
     }
     payload = JSON.parse(await boundedText(response, MAX_BODY_BYTES));
-    if (lateStart) {
-      validatePayload(payload, { accessUrl, omitRangeAdvisory: true });
-      older = takeOlderRows(payload, { start: lateStart, before: window.start, revision });
-    }
   } catch (error) {
-    // A refused longer read must not cost the owner today's usual update.
-    if (lateStart && (rangeRefused || error?.code === "simplefin_response_too_large"))
-      return pullWindow(env, connection, item, { fetchImpl, stamp, currentFirst, scheduled, usualDays: true });
     if (error instanceof SimpleFinError) throw error;
     throw new SimpleFinError("simplefin_pull_unavailable", 502);
   }
@@ -1601,7 +1190,7 @@ async function pullWindow(env, connection, item, {
       item.item_ref,
     ),
   ]);
-  const promoted = await promoteSimpleFinWindows(env, { itemRef: item.item_ref, now: stamp, older });
+  await promoteSimpleFinWindows(env, { itemRef: item.item_ref, now: stamp });
   // A provider read can succeed while its account listing or owner assignment
   // still prevents promotion. Only the exact current revision proves a sync.
   const proof={sql:`SELECT 1 AS ok FROM simplefin_sync_windows w
@@ -1619,28 +1208,11 @@ async function pullWindow(env, connection, item, {
   // Reuse this response: no extra SimpleFIN request or daily-budget bypass.
   // Historical slices alone cannot certify the current ledger cut.
   if (window.end >= dayOf(stamp)) {
-    const complete = !partial && Boolean(verified), late = promoted.flatMap(result => result.unclear || []);
-    const balances = (payload.accounts || []).map(a => ({
-      providerAccountId:a.id, connectionId:a.conn_id ?? '', currency:a.currency, positionMinor:bankPositionMinor(a.balance,a.currency),
-      asOf:Number.isSafeInteger(a['balance-date']) ? new Date(a['balance-date']*1000).toISOString() : null,
-      // This is only a timing clue. Never count a pending amount as posted.
-      holds:(a.transactions || []).filter(row => row.pending === true)
-        .map(row => exactMinor(row.amount, FINANCIAL_CURRENCY_EXPONENTS[a.currency])).filter(n => n < 0),
-    }));
-    const listed = new Set(promoted.find(result => result.revision === revision)?.listed);
-    if (older && complete) {
-      // The rows and their guards share one transaction. A failure saves none of
-      // them, and the difference stays on show for the next daily read.
-      try {
-        late.push(...await addLateRows(env, { tenantId, itemRef:item.item_ref, window, revision, older, balances, stamp, confirmed:listed }));
-        if (late.some(note => ['added','amended'].includes(note.kind))) await refreshSimpleFinCoverage(env, tenantId, item.item_ref, stamp);
-      } catch { /* The comparison below still runs and still shows the difference. */ }
-    }
-    try { await recordBankBalanceCheck(env, { itemRef:item.item_ref, provider:PROVIDER, now:stamp, complete, balances, late, listed });
-    } catch { /* Optional diagnostic failure must not stop ingestion. Reads disclose missing proof. */ }
-  } else {
-    const late = promoted.flatMap(result => result.unclear || []);
-    if (late.length) await noteUnclearRows(env, { itemRef:item.item_ref, late, now:stamp });
+    try { await recordBankBalanceCheck(env, { itemRef:item.item_ref, provider:PROVIDER, now:stamp,
+      complete:!partial && Boolean(verified), balances:(payload.accounts || []).map(a => ({
+        providerAccountId:a.id, connectionId:a.conn_id ?? '', currency:a.currency, positionMinor:bankPositionMinor(a.balance,a.currency),
+        asOf:Number.isSafeInteger(a['balance-date']) ? new Date(a['balance-date']*1000).toISOString() : null,
+      })) }); } catch { /* Optional diagnostic failure must not stop ingestion. Reads disclose missing proof. */ }
   }
   return { ...window, ...staged, errlist: providerIssues.map(issue => issue.text), partial };
 }

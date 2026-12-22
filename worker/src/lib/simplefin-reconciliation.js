@@ -25,7 +25,6 @@ export async function simpleFinTransactionInventory(env, { tenantId, accountSlug
   if (rows.length > 10000) throw Error('SimpleFIN reconciliation inventory limit');
   return { json, rows, tenantId, accountSlug, sourceFeed };
 }
-export const simpleFinInventoryGuard = (env, inventory) => guard(env, inventory);
 const guard = (env, inventory) => env.DB.prepare(`SELECT CASE WHEN (${inventorySql})=?4
   THEN 1 ELSE json_extract('simplefin reconciliation snapshot changed','$') END AS verified`)
   .bind(inventory.tenantId,inventory.accountSlug,inventory.sourceFeed,inventory.json);

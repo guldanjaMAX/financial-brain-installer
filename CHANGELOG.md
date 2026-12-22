@@ -6,9 +6,8 @@ the brain, not for whoever built it: what changed for them, and what to check.
 
 ## 0.4.81 (2026-12-22)
 
-0.4.81 · 2026-12-22 · Late payments, storage and faster imports
+0.4.81 · 2026-12-22 · Storage and faster imports
 
-- When a bank payment posts late, your Brain checks whether it explains a balance difference. Compare the payment with your statement. Uncertain matches stay visible.
 - Your Brain warns you when storage reaches 85% full. At 92%, photos and older files can wait while new changes come in.
 - Drive checks new changes first and can load several files at once. Check the latest documents while older files catch up.
 - You can leave photos out of folder, Drive and Microsoft imports. Saved copies stay in your Brain. Scanned PDFs still follow your scan setting.

@@ -12,7 +12,6 @@ const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/bank-late-postings.test.mjs",
-  "node --test worker/test/bank-late-cleared.test.mjs",
   "node --test test/drive-settled-files.test.mjs",
   "node --test test/drive-window-priority.test.mjs",
   "node --test test/drive-fast-1221.test.mjs",
