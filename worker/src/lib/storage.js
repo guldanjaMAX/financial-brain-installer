@@ -32,8 +32,9 @@ export function refreshWork(row) {
     try { cursor = JSON.parse(row.cursor); } catch { return null; } // adapter validates it
     // Promoted Drive cursors keep the history format for their change feed.
     if (history && !['ready','catchup'].includes(cursor?.phase)) return 'history';
-    if (row.cursor_format === 'drive-refresh-v1' && ['start','walk'].includes(cursor?.phase)) return 'first';
-    if (row.cursor_format === 'outlook-delta-v1' && cursor?.links?.[cursor.folder] === null) return 'first';
+    if (row.cursor_format === 'drive-refresh-v1' && ['start','walk'].includes(cursor?.phase) && !cursor.firstLoad) return 'first';
+    if (row.cursor_format === 'outlook-delta-v1' && cursor?.links?.[cursor.folder] === null &&
+        !cursor.rebaselines && cursor.links.every(link => link === null)) return 'first';
   }
   return 'current';
 }

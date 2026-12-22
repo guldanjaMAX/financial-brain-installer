@@ -192,3 +192,18 @@ test('quiet daily runs explain the storage hold instead of asking for checkpoint
   assert.equal(row.progress.reason_code,'storage_wait');
   assert.equal(row.progress.no_progress_count,0);
 });
+
+import { refreshWork } from '../worker/src/lib/storage.js';
+import { addedDriveRootsCursor, initialDriveCursor } from '../worker/src/lib/drive-refresh.js';
+test('a lost mail position or an extra Drive root is not an initial import',()=>{
+  const mail=(links,rebaselines)=>refreshWork({cursor_format:'outlook-delta-v1',cursor:JSON.stringify({folder:0,links,rebaselines})});
+  assert.equal(mail([null,null],0),'first');
+  assert.equal(mail([null,'saved'],1),'current');
+  assert.equal(mail([null,'saved'],0),'current');
+  const drive=cursor=>refreshWork({cursor_format:'drive-refresh-v1',cursor});
+  const delta=JSON.stringify({v:1,phase:'delta',feed:'t1',folders:[],position:900,window:null});
+  const added=addedDriveRootsCursor(delta,JSON.stringify({root_folder_ids:['old']}),JSON.stringify({root_folder_ids:['old','new']}));
+  assert.equal(drive(initialDriveCursor()),'first');
+  assert.equal(JSON.parse(added).phase,'walk');
+  assert.equal(drive(added),'current');
+});
