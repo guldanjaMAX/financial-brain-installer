@@ -19588,6 +19588,7 @@ export function describeLoadResult(result) {
         pending_removals: result.pending_removals || 0,
         retained_removals: result.retained_removals || 0,
         drive_feed_checked: result.drive_feed_checked === true,
+        ...(result.storage_wait ? {storage_wait:result.storage_wait} : {}),
         first_load_started: firstLoadStarted,
         partial,
         refused,
@@ -19842,6 +19843,8 @@ export async function cmdLoad(manifestPath, options = {}) {
       entry.recent_pass = true;
       entry.recent_run_id = legResults[0].recent_run_id;
     }
+    const storageHoldPercent = legResults.find(result => result.storage_wait)?.storage_wait;
+    if (storageHoldPercent) entry.storage_wait = storageHoldPercent;
     entry.drive_feed_checked = entry.key === 'google_drive' && legResults.length > 0 && legResults.every(result => result.drive_feed_checked === true);
     entry.drive_first_load_started = entry.key === 'google_drive' && !legFailures.length && legResults.length > 0 &&
       legResults.every(result => result.first_load_started === true);

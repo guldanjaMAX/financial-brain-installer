@@ -3,7 +3,7 @@
 export const SOURCE_STALL_LIMIT = 3;
 export const SOURCE_RECOVERY_MS = 6 * 60 * 60_000;
 export const SOURCE_PROGRESS_ACTION = "Ask your installer to check this source's saved checkpoint.";
-const reasons = ['current', 'progress', 'retry', 'checkpoint_unavailable', 'unreadable', 'deletion_review', 'provider_cooldown', 'authorization', 'stalled'];
+const reasons = ['current', 'progress', 'retry', 'checkpoint_unavailable', 'unreadable', 'deletion_review', 'provider_cooldown', 'authorization', 'storage_wait', 'stalled'];
 const keys = ['schema_version','checkpoint_revision','phase','last_provider_check_at','last_progress_at','queued_work','no_progress_count','next_retry_at','reason_code'];
 const time = n => n === null || Number.isSafeInteger(n) && n >= 0;
 export function validSourceProgress(p) {
@@ -30,7 +30,7 @@ export function sourceProgress(previous, evidence, now) {
   let reason = current ? 'current' : advanced ? 'progress' : revision === null ? 'checkpoint_unavailable' : 'retry';
   let next = null;
   // Known holds are their own explanation, never evidence of a stalled cursor.
-  if (evidence.hold === 'deletion_review' || evidence.hold === 'unreadable' || evidence.hold === 'authorization') { reason = evidence.hold; count = 0; }
+  if (evidence.hold === 'storage_wait' || evidence.hold === 'deletion_review' || evidence.hold === 'unreadable' || evidence.hold === 'authorization') { reason = evidence.hold; count = 0; }
   else if (evidence.hold === 'provider_cooldown') {
     reason = 'provider_cooldown'; count = 0;
     next = Math.max(now + SOURCE_RECOVERY_MS, Number.isSafeInteger(evidence.retry_at) ? evidence.retry_at : 0);

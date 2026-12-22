@@ -1,4 +1,4 @@
-import { isStorageFull, STORAGE_FULL } from "../worker/src/lib/storage.js";
+import { isStorageFull, STORAGE_FULL, storageLine } from "../worker/src/lib/storage.js";
 import { LocalCheckTimeout } from "./local-check.mjs";
 import { CLOUD_OWNED_REFRESH_REASON, driveFirstLoadContinuing, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
@@ -596,6 +596,7 @@ export async function runDailyRefresh({
         const hold = receipt.status === "waiting_for_owner" || runResult?.review_required ? "deletion_review"
           : runResult?.gmail_quota_paused || receipt.issue_code === "RATE_LIMITED" ? "provider_cooldown"
           : ["AUTH_EXPIRED", "REMOTE_PERMISSION_DENIED"].includes(receipt.issue_code) ? "authorization"
+          : storageLine(selected?.storage_wait) ? "storage_wait"
           : (!gmailBudget && (selected?.gmail_unreadable_count || receipt.gmail_unreadable_count || runResult?.gmail_review_count) > 0) ||
             (selected?.key === 'chosen_folders' && selected.chosen_holds > 0) ? "unreadable" : null;
         const progress = sourceProgress(priorProgress, { ...checkpointAfter,
@@ -713,13 +714,14 @@ export async function runDailyRefresh({
           const cause = isDrive && runResult.entries?.find(entry =>
             ["approved_root", "recovery_blocked"].includes(entry.cause?.stage))?.cause;
           const completedAt = timestamp(now);
-          const continuationReason = driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
+          const storage = isDrive && storageLine(runResult.entries?.find(entry => entry.key === source.run_key)?.storage_wait);
+          const continuationReason = storage || (driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
             cause ? dailySourceAttention({ source: source.source_names?.[0] || source.key, issue_code: cause.issue_code, cause }) : gmailCause ? "Gmail could not check saved messages. Ask your installer to check it." :
             isGmail && runResult.gmail_quota_paused ? GMAIL_QUOTA_PAUSE :
             isGmail && runResult.gmail_window_stalled ? "Gmail could not finish this window and will retry from its saved checkpoint." :
             isGmail && !(gmailBudgetOnly && gmailProgressSeen) ? "Gmail has more mail to check. The next scheduled run will retry." :
             isDrive ? "Drive is still loading. The next scheduled update will continue from the saved checkpoint." :
-            "Bounded Gmail progress was saved; the next scheduled daily run resumes its checkpoint.";
+            "Bounded Gmail progress was saved; the next scheduled daily run resumes its checkpoint.");
           const receipt = Object.freeze({ schema_version: 1, kind: "daily_refresh_source",
             identity: plan.identity.id, source: source.source_names?.[0] || source.key,
             status: "deferred", started_at: sourceStartedAt, completed_at: completedAt,

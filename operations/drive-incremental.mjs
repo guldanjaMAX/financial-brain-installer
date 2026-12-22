@@ -275,6 +275,7 @@ export function renderDriveIncrementalStatus(state, display = String) {
     `Last successful change-token time: ${status.last_successful_change_token_at || "never"}`,
     `Change feed position: ${status.change_feed_position || "unknown"}`,
     ...(status.newest_first ? [`Newest files first: ${status.newest_first.waiting} older changes still wait, back to ${status.newest_first.oldest_at || "an unknown time"}. The feed position moves only when all of them are settled.`] : []),
+    ...(status.last_run?.storage_wait ? [storageLine(status.last_run.storage_wait)] : []),
     ...(status.last_run?.photos_off ? [`${status.last_run.photos_off} left out on purpose. ${PHOTOS_OFF_LINE}`] : []),
     ...(status.photos_waiting ? [`Photos waiting for their private text scan: ${status.photos_waiting}`] : []),
     `Last run: ${status.last_run?.created || 0} added, ${status.last_run?.updated || 0} updated; ${status.last_run?.feed_caught_up ? "change feed caught up" : "change feed incomplete or not yet checked"}; coverage ${status.last_run?.complete ? "checked for this window" : "incomplete"}`,
@@ -1168,6 +1169,8 @@ export async function runDriveIncremental({
     result.recovery_pending = Object.keys(state.drive_restore_pending).filter(uid => state.drive_failures[uid]?.retryable !== false).length;
     result.first_load = driveFirstLoadProgress(state);
     if (photosWaiting(state)) result.photos_waiting = photosWaiting(state);
+    if (storageWait(storagePercent,"history") && (result.photos_waiting || firstLoadPending(state)))
+      result.storage_wait = storagePercent;
     result.drive_feed_checked = !windowFailed && result.feed_caught_up === true && progressChecked &&
       result.recovery_pending === 0 && !result.photos_waiting && !state.drive_change_page && !state.drive_removal_recheck_error && !driveRepairPending(state) && !firstLoadPending(state);
     const checking = typeof readStoredFamilies === 'function' ? pendingDriveDecisionChecks(state,sourceName) : new Set();
@@ -1584,6 +1587,8 @@ export async function driveIncrementalCommand({
       provider_check_complete: !checkpointPending && !firstLoadPending(state) && result.feed_caught_up === true,
       ...(checkpointPending ? { checkpoint_pending: true } : {}),
       detail: [
+        result.storage_wait ? storageLine(result.storage_wait) : null,
+        result.storage_wait && result.photos_waiting ? `${result.photos_waiting} photos waiting` : null,
         firstLoadMessage(result.first_load),
         result.first_load_error,
         result.complete ? `Drive is up to date; pending_owner_decisions=${result.pending_removals}; historical_backfill_unproven=${Number(historyUnproven)}`

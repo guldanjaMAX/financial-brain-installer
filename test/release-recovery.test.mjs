@@ -153,3 +153,42 @@ test('a retrying photo cannot spend the rest of the text window at the scan cap'
   assert.equal(w.stored.size,240);
   assert.ok(state.drive_photo_queue?.['drive:old'] || state.drive_failures['drive:old']);
 });
+
+import { sourceProgress } from '../worker/src/lib/source-progress-policy.js';
+for (const first of [false,true]) test('storage hold stays visible for a waiting '+(first?'first load':'photo'),async()=>{
+  const clock=virtualClock(night), state={version:1,done:{},skipped:{},sync_token:'c0',
+    drive_first_load:first?[]:[{id:'root0',shallow:false,checked:0}]};
+  const w=world({clock,state}), receipts=[];
+  w.add('new','photo');w.change('new',night-1000);
+  let progress;
+  for(let i=0;i<5;i++){
+    const r=await clock.run(()=>w.run({...FAST,receipt:async row=>{receipts.push(row);return {storage_percent:92};}}));
+    assert.ok(first ? r.first_load.complete<r.first_load.total : r.photos_waiting>0);
+    assert.match(receipts.at(-1).detail,/Storage: 92% full/);
+    assert.equal(r.storage_wait,92);
+    progress=sourceProgress(progress,{unfinished:true,hold:'storage_wait'},clock.now());
+    assert.equal(progress.reason_code,'storage_wait');
+    assert.equal(progress.no_progress_count,0);
+    clock.set(clock.now()+86400000);
+  }
+});
+
+import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
+test('quiet daily runs explain the storage hold instead of asking for checkpoint repair',async()=>{
+  let saved=null, checks=0;
+  const receipts=[];
+  const source={key:'drive',run_key:'google_drive',class:'machine-pull',owner:'daily-task',status:'ready',source_names:['drive']};
+  const plan={ready:true,enabled:true,identity:{id:'v1-progress'},manifest_path:'/synthetic/brain.json',max_runtime_minutes:1,sources:[source]};
+  for(let day=0;day<4;day++) await runDailyRefresh({plan,now:()=>new Date(night+day*86400000),
+    acquireLock:()=>({assertOwned(){},release(){}}),
+    progressStore:{read:()=>saved,write:value=>{saved=structuredClone(value);}},
+    readCheckpoint:async()=>({checkpoint_revision:'sha256:'+'a'.repeat(64),phase:'history',queued_work:1}),
+    readFreshness:async()=>({}),writeReceipt:r=>receipts.push(r),
+    runSource:async()=>{checks++;return {more_history:true,entries:[{key:'google_drive',storage_wait:92}]};},
+  });
+  const row=receipts.filter(r=>r.source==='drive').at(-1);
+  assert.ok(checks>=3);
+  assert.match(row.reason,/Storage: 92% full/);
+  assert.equal(row.progress.reason_code,'storage_wait');
+  assert.equal(row.progress.no_progress_count,0);
+});
