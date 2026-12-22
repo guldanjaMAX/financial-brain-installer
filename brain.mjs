@@ -16658,7 +16658,7 @@ export async function listStoredSourceFamilies({
     let body = null;
     try { body = JSON.parse(raw); } catch { /* validated below */ }
     if (requireIndexed && (!res.ok || body?.indexed !== true)) {
-      throw new Error("Bounded Gmail inventory requires the completed family projection and a matching Worker; no compatibility scan was attempted");
+      throw new Error("A bounded inventory of stored files requires the completed family projection and a matching Worker; no compatibility scan was attempted");
     }
     if (cursor === "" && requestLabels && res.status === 400 &&
         body?.code === "unknown_field" && body?.field === "include_labels") {
@@ -20098,7 +20098,7 @@ const cmdIngestRemoteRun = async (
 ) => {
   // Validate a saved Drive cursor before credentials, receipts or provider calls.
   const ingest = await (options.ingestLib ?? ingestLib)();
-  const savedState = ingest.loadState(statePath, { strict: which === "drive" });
+  const savedState = ingest.loadState(statePath, { strict: which === "drive", digest: which === "drive" && !dry });
   // A deployed connector talks to the brain's authenticated data-plane route.
   // The Cloudflare control token is an install/deploy credential, not something
   // a daily Drive or Gmail refresh should retain forever. A dry run talks only
@@ -20133,9 +20133,9 @@ const cmdIngestRemoteRun = async (
     saveState: persistState,
     prefetch,
   } = ingest;
-  const saveState = (path, value) => {
+  const saveState = (path, value, saveOptions) => {
     assertLockOwned?.();
-    try { return persistState(path, value); }
+    try { return persistState(path, value, saveOptions); }
     catch (error) {
       // A failed durable write cannot become a settled per-message skip.
       if (error && typeof error === "object") error.ingestStateWriteFailed = true;
@@ -20221,8 +20221,11 @@ const cmdIngestRemoteRun = async (
   let unreadRecoveryAttempts = 0;
   const unreadNow = options.ingestNowMs || Date.now;
   const unreadPolicy = JSON.stringify(ocrRetrySettings(m.safety?.ocr));
+  // Drive writes its large progress file once per window and keeps the steps in
+  // between in a journal beside it. Every save of this run must go through it.
+  let driveJournal = null;
   const removalReview = ingestRemovalReview(m, manifestPath, sourceName, state,
-    () => saveState(statePath, state), base, adminKey, { ...options, removalSourceKind: which }, assertLockOwned);
+    () => driveJournal ? driveJournal.save() : saveState(statePath, state), base, adminKey, { ...options, removalSourceKind: which }, assertLockOwned);
   const scannerOn = m.safety?.credential_scanner?.enabled !== false;
   const scannerFingerprint = credentialScannerFingerprint(scannerOn);
   const scannerPolicyChanged = state.credential_scanner_fingerprint !== scannerFingerprint;
@@ -20232,6 +20235,7 @@ const cmdIngestRemoteRun = async (
   let sourcePolicy = null;
   let policyFingerprint = null;
   let driveDecision = null;
+  let driveBase = ingest.loadedStateDigest?.(savedState) ?? null;
   if (which === "drive") {
     // The production token provider exposes its verified grant identity. Source
     // checkpoints survive a reset and remain tied to that user, even if the
@@ -20254,11 +20258,14 @@ const cmdIngestRemoteRun = async (
           legacy_original:savedState.drive_account_id===identity.account_id || getToken.driveOriginal===true},
         request:http,assertOwned:assertLockOwned,
       });
+      const bound = state.drive_account_id===identity.account_id && state.drive_grant_generation===identity.grant_generation;
       state.drive_account_id=identity.account_id;state.drive_grant_generation=identity.grant_generation;
-      if (!dry) saveState(statePath,state);
+      // An unchanged binding is already on disk. Writing the whole file again
+      // for it cost every daily window one more full save.
+      if (!dry && !(bound && ingest.loadedStateDigest?.(savedState))) driveBase = saveState(statePath,state,{digest:true}) ?? null;
     }
     if (!dry && flags["full-walk-review"] !== true) {
-      const { driveIncrementalCommand, verifyDriveIncrementalWorker } = await import("./operations/drive-incremental.mjs");
+      const { driveIncrementalCommand, verifyDriveIncrementalWorker, DRIVE_FAST } = await import("./operations/drive-incremental.mjs");
       await (options.verifyDriveIncrementalWorker ?? verifyDriveIncrementalWorker)(base, adminKey, {
         request: (url, requestOptions) => http(url, requestOptions, { timeoutMs: 30_000 }),
         assertOwned: assertLockOwned,
@@ -20268,9 +20275,21 @@ const cmdIngestRemoteRun = async (
       const readStoredFamilies = (uids, {deadlineAt = options.ingestDeadlineAt} = {}) =>
         listPreparedSourceFamilies({base,adminKey,source:sourceName,uids,
           requireIndexed:true,deadlineAt,now:options.driveNow ?? Date.now});
-      const result = await driveIncrementalCommand({
+      const ownerRemovedAmong = uids => (options.listOwnerRemovedFamilies ?? listOwnerRemovedFamilies)(
+        { base, adminKey, source: sourceName, uids });
+      // An injected connector settles one change at a time, with a whole save
+      // after each step, unless it asks for more.
+      const driveMode = options.driveMode ?? (options.drive ? {} : DRIVE_FAST);
+      if (driveMode.concurrency > 1 && typeof ingest.loadedStateDigest === "function") {
+        const { openStateJournal } = await import("./ingest/state-journal.mjs");
+        driveJournal = openStateJournal({ path: statePath, state, base: driveBase, assertOwned: assertLockOwned,
+          persist: value => saveState(statePath, value, { digest: true }) });
+      }
+      const runDrive = () => driveIncrementalCommand({
         dailyRecent: options.dailyRecent,
-        drive, getToken, state, save: () => saveState(statePath, state), sourceName,
+        ...driveMode, ownerRemovedAmong,
+        drive, getToken, state, save: driveJournal ? driveJournal.save : () => saveState(statePath, state),
+        checkpoint: driveJournal?.checkpoint, sourceName,
         folderLoadCounts:options.folderLoadCounts, folderLoadId:options.folderLoadId,
         policy: sourcePolicy, policyFingerprint, scannerOn, scannerFingerprint, ocr: ocrCallback,
         batchStream, splitOversized, sendBatches: sendPreparedBatches, retrySleep: options.ingestRetrySleep,
@@ -20299,8 +20318,7 @@ const cmdIngestRemoteRun = async (
           request:(target,init)=>http(target,init,{timeoutMs:Math.max(1,Math.min(45_000,
             (options.ingestDeadlineAt ?? Infinity) - (options.driveNow ?? Date.now)())),what:"the answer self-check"}),
         }),
-        isOwnerRemoved: async (uid) => (await (options.listOwnerRemovedFamilies ?? listOwnerRemovedFamilies)(
-          { base, adminKey, source: sourceName, uids: [uid] })).has(uid),
+        isOwnerRemoved: async (uid) => (await ownerRemovedAmong([uid])).has(uid),
         write: options.write ?? console.log,
         translateFailure: (error, { settled } = {}) => {
           // OCR uncertainty carries the retry/no-double-charge contract through the CLI.
@@ -20316,6 +20334,17 @@ const cmdIngestRemoteRun = async (
           return failure;
         },
       });
+      let result;
+      try {
+        result = await runDrive();
+        // Other readers open the plain file, so finish with everything in it.
+        if (driveJournal?.pending()) driveJournal.checkpoint();
+      } catch (error) {
+        // After a failure the journal already holds every finished step. A lost
+        // lease refuses this write, and the next start replays the journal.
+        if (driveJournal?.pending()) try { driveJournal.checkpoint(); } catch { /* the journal stays */ }
+        throw error;
+      } finally { driveJournal?.close(); driveJournal = null; }
       if (result.recent_pass && result.feed_caught_up && !result.failures && !result.refused &&
           !result.review_required && !result.recovery_pending && !result.cause &&
           result.created + result.updated > 0) result.recent_run_id = incrementalRunId;
@@ -23383,8 +23412,13 @@ async function sendBatches({
         if (error && typeof error === "object" && Object.isExtensible(error)) error.operationClass ||= "gmail_ingest_batch";
         throw error;
       }
+      // The shared deadline helper speaks for the Gmail window. This path also
+      // carries Drive files and folders, so name the limit and not a source.
+      const why = error?.reason === "requestDeadline"
+        ? "the time for this run ended before the Brain answered; the saved position did not move"
+        : String(error?.message || error);
       throw Object.assign(new Fatal(
-        `batch ${n}/${groups.length} could not be confirmed: ${String(error?.message || error)}\n` +
+        `batch ${n}/${groups.length} could not be confirmed: ${why}\n` +
           "      Progress was saved. Re-run the same command to continue."
       ), { driveRunWide:true, cause:error });
     }

@@ -580,6 +580,8 @@ const expected = [
   // Physical selected-root consent, metadata inventory and read verification.
   "ingest/chosen-root.mjs",
   "ingest/sms-backup.mjs",
+  // Append-only journal beside one large saved progress file.
+  "ingest/state-journal.mjs",
   "ingest/whatsapp-export.mjs",
   "manifest.schema.json",
   "migrations/d1/0001_install_state.sql",

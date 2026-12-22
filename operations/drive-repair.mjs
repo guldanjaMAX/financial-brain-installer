@@ -47,8 +47,10 @@ export async function reconcileDriveRemovalDecisions({ state, sourceName, policy
   const stored = await readStoredFamilies(batch.map(([uid]) => uid));
   if (!(stored instanceof Set)) throw new Error('Drive removal inventory was incomplete; every decision was retained.');
   for (const [uid, decision] of batch) {
-    if (stored.has(uid)) { decision.stored_verified = true; continue; }
+    // Assign the row again after changing it, so a journaled save sees it.
+    if (stored.has(uid)) { decision.stored_verified = true; state.drive_pending_removals[uid] = decision; continue; }
     delete decision.stored_verified;
+    state.drive_pending_removals[uid] = decision;
     // This very walk already checked a policy-excluded non-folder. Repeating
     // its completed walk would rediscover the same exclusion forever. Exact
     // stored absence is still mandatory before settling the bookkeeping.

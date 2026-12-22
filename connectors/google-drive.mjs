@@ -723,8 +723,10 @@ export const validDriveChangeId = (id) => typeof id === "string" && id.length <=
 
 /** One bounded changes page. The consumer owns durable page settlement. */
 export async function listChangePage(getAccessToken, pageToken, { pageSize = 50, ...opts } = {}) {
-  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
-    throw new TypeError("Drive incremental pageSize must be from 1 through 100");
+  // 1000 is Google's documented maximum. Only a list-ahead uses it; a page that
+  // is settled right away stays small.
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 1000) {
+    throw new TypeError("Drive incremental pageSize must be from 1 through 1000");
   }
   const token = googlePageToken(pageToken, "changes", { required: true });
   const page = await api(getAccessToken, "/changes", {
@@ -756,6 +758,10 @@ export async function listChangePage(getAccessToken, pageToken, { pageSize = 50,
   return { changes, nextToken, terminal };
 }
 
+// Folder reads that are still under way, per shared metadata map. Files that
+// are settled side by side often share a folder, and one read answers them all.
+const ANCESTOR_READS = new WeakMap();
+
 /** Resolve current ancestors, never trusting the old full-walk index for scope. */
 export async function changeScope(getAccessToken, file, {
   rootFolderIds = [], includeMyDriveRootFiles = false, metadata = new Map(),
@@ -766,9 +772,24 @@ export async function changeScope(getAccessToken, file, {
     ? `Scope could not be proved within ${maxDepth} ancestor visits; accepted text is retained. Review the source scope before retrying.`
     : 'A required ancestor is unavailable for this file; scope is unproved and accepted text is retained. Restore ancestor access before retrying.' } });
   const malformedAncestor = () => new DriveError("Drive ancestor metadata is incomplete or mismatched", 200, "invalidAncestor");
+  const readAncestor = (id) => {
+    let reads = ANCESTOR_READS.get(metadata);
+    if (!reads) ANCESTOR_READS.set(metadata, reads = new Map());
+    let read = reads.get(id);
+    if (!read) {
+      const settled = () => { if (reads.get(id) === read) reads.delete(id); };
+      read = getFileMetadata(getAccessToken, id, opts);
+      reads.set(id, read);
+      read.then(settled, settled);
+    }
+    return read;
+  };
   const get = async (id) => {
+    // Use the reply itself. Another file's change event can drop the shared
+    // copy while this read is under way.
+    let value = metadata.get(id);
     if (!metadata.has(id)) {
-      try { metadata.set(id, await getFileMetadata(getAccessToken, id, opts)); }
+      try { value = await readAncestor(id); metadata.set(id, value); }
       catch (error) {
         // A provider's file-specific denial can settle this event, but auth,
         // account policy, malformed replies and unknown transport cannot.
@@ -778,7 +799,6 @@ export async function changeScope(getAccessToken, file, {
         throw error;
       }
     }
-    const value = metadata.get(id);
     if (!value?.id || (id !== "root" && value.id !== id) || value.mimeType !== FOLDER_MIME ||
         (value.parents != null && !Array.isArray(value.parents))) {
       throw malformedAncestor();

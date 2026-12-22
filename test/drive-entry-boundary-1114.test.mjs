@@ -196,23 +196,42 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     return source.slice(start,end);
   };
   const regions=[section('function checkpointWriter','export function driveIncrementalStatus'),
-    section('  const failure =','  const pending ='),section('  const process = async','  try {\n    settleWaitingRemovals'),
+    section('  const failure =','  const pending ='),section('  const settle = async','  try {\n    settleWaitingRemovals'),
     section('  const checkSingleFamily =','  let result;'),section('export async function readDriveSingleFamily','/** Reject mixed CLI')];
   const actual=regions.flatMap(s=>s.split('\n').filter(line=>!line.trim().startsWith('//')&&/\b(?:await|throw)\b/.test(line)).map(s=>s.trim()));
   const expected=[
     ['failure-checkpoint','catch (error) { throw Object.assign(error, { checkpointFailure:true }); }'],
-    ['provisional-scope','try { scope = await drive.changeScope(getToken, file, { ...policy, metadata }); }'],
-    ['metadata','file = await drive.getFileMetadata(getToken, id, opts);'],
+    ['provisional-scope','try { scope = await drive.changeScope(getToken, file, { ...policy, metadata, ...(opts ? { opts } : {}) }); }'],
+    ['metadata','if (!listedScope) file = await drive.getFileMetadata(getToken, id, opts);'],
     ['metadata-validation','throw new Error("Drive current file metadata is incomplete or mismatched");'],
-    ['scope','const scope = await drive.changeScope(getToken, file, { ...policy, metadata, opts });'],
+    ['scope','const scope = listedScope || await drive.changeScope(getToken, file, { ...policy, metadata, opts });'],
     ['first-load folder scope',"throw Object.assign(new Error('A Drive first-load folder scope could not be proved.'), {"],
-    ['owner-removal','if (await isOwnerRemoved(uid)) {'],
+    ['owner-removal','if (!listedScope && await ownerRemoved(uid)) {'],
     ['prepare','const outcome = await processFile({ ...file, scope_root_ids: scope.rootIds }, folder, tally => {'],
     ['ownership/checkpoint/deadline',"firstLoad && (error.reason === 'requestDeadline' || now() >= deadlineAt)) throw error;"],
+    // The points below with "fast-1221" have their fault arms in drive-fast-1221.test.mjs.
+    ['fast-1221 end of the run','if (!firstLoad && runTimeEnded(error, runEnded())) throw Object.assign(new Error("The time for this Drive run ended."), { driveTimeEnded:true, cause:error });'],
     ['global controls','if (!permanent && !photoOcrOnly && runWideFailure(error, recovery)) throw error;'],
+    ['entry result','const outcome = await settle(change, options);'],
+    ['fast-1221 bounded photos and retries','while (active.size >= width) await Promise.race(active);'],
+    ['fast-1221 bounded photos and retries','await Promise.all(active);'],
+    ['fast-1221 bounded photos and retries','if (errors.length) throw worst(errors);'],
+    ['offset save','throw error;'],
+    ['fast-1221 owner-removal group','return (await ledger.get(group)).has(uid);'],
+    ['fast-1221 files in flight','await Promise.race(active.keys());'],
+    ['fast-1221 files in flight','if (errors.length) throw worst(errors);'],
+    ['fast-1221 list ahead','if (asked.has(token)) throw new Error("Drive repeated a change page token");'],
+    ['fast-1221 list ahead','const listed = await drive.listChangePage(getToken, token, { pageSize:NEWEST_FIRST_LIST.pageSize, deadlineAt:windowDeadline, now });'],
+    ['fast-1221 list ahead','if (error.reason !== "requestDeadline" && now() < windowDeadline) throw error;'],
+    ['fast-1221 list save','throw error;'],
     ['decision-inventory','const checked = await reconcileDriveRemovalDecisions({state,sourceName,policyFingerprint,readStoredFamilies,save,'],
     ['decision-global','if (runWideFailure(error, false)) throw error;'],
     ['family-read','const verified = await readDriveFamily({ base, adminKey, source: sourceName, id: file.id, request, assertOwned });'],
+    ['fast-1221 refused write','while (writing >= writers) await new Promise(resolve => writeQueue.push(resolve));'],
+    ['fast-1221 refused write','try { return await work(); }'],
+    ['fast-1221 refused write','try { return await oneOf(() => sendBatches(input)); }'],
+    ['fast-1221 refused write','if (width === 1 || ![429, 503].includes(error?.status)) throw error;'],
+    ['fast-1221 refused write','await retrySleep(2000);'],
     ['cached-proof-read','? await readCurrentParts({base,adminKey,source:sourceName,proof:saved,request,assertOwned}) : null;'],
     ['cached-family-read','const familyVerified = await checkSingleFamily(file, version, [uid]);'],
     // The existing prepare fault and global controls reach this redaction/rethrow.
@@ -222,7 +241,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['batch-next/end','for await (const group of batchStream([file], async () => ({ envelopes: parts,'],
     // One more try after a second for an explicit temporary write failure. The
     // single and lasting fault arms are in drive-incremental-1114 and drive-retained-r2.
-    ['send','const part = await sendBatches({ base, adminKey, groups: [pending], state, statePath, skips: [], quiet: true,'],
+    ['send','const part = await sendInTurn({ base, adminKey, groups: [pending], state, statePath, skips: [], quiet: true,'],
     ['send-retry-wait','await retrySleep(1000);'],
     ['writer-outcome','throw Object.assign(new Error(held.reason),{ driveFailure:held });'],
     ['current-proof-read','const proof = await readCurrentParts({base,adminKey,source:sourceName,envelopes:parts,request,assertOwned});'],
@@ -234,7 +253,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['family-json','const body = await response.json();'],
   ];
   assert.deepEqual(actual,expected.map(([,line])=>line));
-  assert.equal(actual.length,29);
+  assert.equal(actual.length,47);
 });
 
 test('R6 metadata gap: a new failed identity explicitly records unavailable source version',async()=>{

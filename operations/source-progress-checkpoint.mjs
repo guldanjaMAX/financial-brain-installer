@@ -32,7 +32,8 @@ export function readSourceCheckpoint(plan, source) {
       page ? [page.token,page.offset,page.nextPageToken] : null,state.drive_change_feed_position ?? null,
       ...(state.drive_repair ? [driveRepairPosition(state.drive_repair)] : []),
       ...(firstLoad ? [firstLoad.map(({id,shallow,walk}) => [id,shallow,
-        walk?.folders.map(folder => [folder.id,folder.page_token ?? null]),walk?.page?.offset ?? null])] : [])],
+        walk?.folders.map(folder => [folder.id,folder.page_token ?? null]),walk?.page?.offset ?? null])] : []),
+      ...(state.drive_photo_queue ? [Object.keys(state.drive_photo_queue).length] : [])],
       phase: w?.mode === 'bootstrap' || (gmailRecovery && gmailRecovery.complete !== true && !gmailRecovery.awaiting_owner) ||
         pendingRoots.length || !state.history_id && !state.sync_token ? 'history' : 'live',
       queued_work: w?.remaining_ids?.length ?? (pendingRoots.length || (page?.changes ? Math.max(0,page.changes.length-page.offset) : null)) });

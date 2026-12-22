@@ -48,6 +48,7 @@ eval/eval.config.local.json
 # machine-local operational state and must never become a tracked artifact.
 .brain-ingest-*.json
 .brain-ingest-*.json.tmp-*
+.brain-ingest-*.json.journal
 ._brain-ingest/
 
 # Exact curated inventories, target locators and coverage receipts are private

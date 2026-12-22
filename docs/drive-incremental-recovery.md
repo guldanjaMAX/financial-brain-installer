@@ -29,6 +29,8 @@ prevent a current check. This local checkpoint policy needs no schema change.
    prior runtime separately before replacing any installed byte. Capture the
    manifest and adjacent `.brain-ingest-drive.json` together in an owner-only
    backup directory. If the checkpoint is absent, record absence explicitly.
+   A stopped run can leave `.brain-ingest-drive.json.journal` beside it. That
+   file holds later finished steps, so it belongs to the same backup pair.
    Hash each copied file and verify the copy against its original. Do not copy
    an adjacent admin key or an OAuth store into this backup. Keep each credential
    in its declared protected store. A source checkpoint may contain private names.
@@ -162,6 +164,23 @@ transaction. Before activation, a durable journal contains the old document,
 old chunks, new envelope and new chunks. No automatic journal cleanup or chunk
 or document deletion runs. Shortened revisions retain the old tail outside the
 active reading. A lost successful response is recovered by an unchanged replay.
+
+The checkpoint is written whole once per window. Between two of those writes each
+finished step is one checksummed line in `.brain-ingest-drive.json.journal`. The
+next start replays the whole lines and the next full write removes the file. A
+journal names the exact bytes of its checkpoint and is ignored beside any other,
+so restoring an earlier checkpoint alone stays safe. An older runtime does not
+read it: that runtime starts at the last full write and checks the later files
+again, which the Brain answers as unchanged.
+
+When the saved token is more than one page and one day behind, the loader first
+lists the gap and keeps it in the one open page, newest change first. The token
+and the feed position stay at the old end until every listed change is settled.
+New changes join in front of the list. Photos wait in a saved queue behind the
+text files, and a photo scan without an answer becomes that photo's own retry.
+Status shows both counts. The source is not current while either still waits.
+Files are settled up to six at a time. The offset still moves only over changes
+that are settled together with everything before them.
 
 Deterministic source omissions (too large, unreadable or unsupported) and the
 paired writer's explicit retained-revision admission limits settle differently:

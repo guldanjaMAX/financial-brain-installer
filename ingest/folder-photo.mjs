@@ -27,7 +27,10 @@ export function folderPhotoReader({ base, adminKey, model, httpImpl, assertOwned
         throw ocrSpendHoldError();
       }
       // A provider or transport failure must never settle the file or cursor.
-      throw Object.assign(error, { fatal: true, retryable: true, system_evidence: true });
+      // Only a scan that gave no answer in its time says so by name: Drive keeps
+      // that photo as a retry and goes on. A lost connection still stops the run.
+      throw Object.assign(error, { fatal: true, retryable: true, system_evidence: true,
+        ...(error.transport === "timeout" ? { photo_scan_timeout: true } : {}) });
     }
     return result;
   }

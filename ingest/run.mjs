@@ -59,6 +59,7 @@ import { MboxStreamSplitter, mboxMessageKey } from "./mbox.mjs";
 import { validateDriveRepairCheckpoint } from "../operations/drive-repair.mjs";
 import { createCloudAvailabilityReader } from "./cloud-availability.mjs";
 import { assertChosenRootBinding } from "./chosen-root.mjs";
+import { removeStateJournal, replayStateJournal, stateDigest } from "./state-journal.mjs";
 
 const CLOUD_READER = Symbol("cloudAvailabilityReader");
 const defaultCloudReader = createCloudAvailabilityReader();
@@ -2291,7 +2292,12 @@ export async function* prefetch(items, fn, { concurrency = 8 } = {}) {
   }
 }
 
-export function loadState(path, { strict = false } = {}) {
+// The digest of the exact bytes a state object was read from. Only the journal
+// needs it, and only for a base that no journal has extended.
+const LOADED_BASE = new WeakMap();
+export const loadedStateDigest = (state) => LOADED_BASE.get(state) ?? null;
+
+export function loadState(path, { strict = false, digest = false } = {}) {
   const empty = () => ({ version: 1, done: {}, skipped: {} });
   const recoveryError = () => {
     const error = new Error("Drive checkpoint is invalid or unreadable; preserve it and restore a verified checkpoint before retrying. Owner-reviewed recovery is required; no token was seeded.");
@@ -2311,7 +2317,11 @@ export function loadState(path, { strict = false } = {}) {
     }
   }
   try {
-    const s = JSON.parse(readFileSync(path, "utf-8"));
+    const bytes = readFileSync(path);
+    const s = JSON.parse(bytes.toString("utf-8"));
+    // Work that a stopped run finished after its last full save. Replay before
+    // validation, so the shape checks below judge the state that is returned.
+    const journal = s && typeof s === "object" ? replayStateJournal(path, bytes, s) : null;
     if (strict && s?.drive_repair !== undefined && s.drive_repair !== null) validateDriveRepairCheckpoint(s.drive_repair);
     const record = value => value && typeof value === "object" && !Array.isArray(value);
     const token = s?.sync_token;
@@ -2324,6 +2334,7 @@ export function loadState(path, { strict = false } = {}) {
       return empty();
     }
     if (s.unread_inputs !== undefined) validateUnreadQueue(s.unread_inputs);
+    if (digest && !journal?.lines) LOADED_BASE.set(s, stateDigest(bytes));
     return s;
   } catch (error) {
     if (error.unreadStateInvalid === true) throw error;
@@ -2341,7 +2352,10 @@ export function saveState(path, state, options = {}) {
   // the next run back to a full walk.
   const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
   try {
-    writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
+    const text = JSON.stringify(state, null, 2);
+    // A journaled run writes the base once per window, so it can afford to wait
+    // until the disk has it before the older copy and the journal go away.
+    writeFileSync(tmp, text, { mode: 0o600, ...(options.digest ? { flush: true } : {}) });
     const rename = options.rename ?? renameSync;
     const sleep = options.sleep ?? (ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
     for (let attempt = 0; ; attempt++) {
@@ -2357,6 +2371,9 @@ export function saveState(path, state, options = {}) {
     // rename preserves the temp file's mode. chmod also repairs an older state
     // file that may have been created by the pre-hardening implementation.
     chmodSync(path, 0o600);
+    // The new base holds everything an older journal added.
+    removeStateJournal(path);
+    return options.digest ? stateDigest(text) : undefined;
   } catch (error) {
     try { rmSync(tmp, { force: true }); } catch { /* original error wins */ }
     throw error;

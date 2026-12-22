@@ -13,7 +13,7 @@ const validDatabase = value => /^[a-f0-9]{32}$/.test(value?.instance) && /^[a-f0
  * creating a body done marker; all existing callers keep the body revision.
  */
 export async function revalidateIngestProgress({ state, source, proofs, checkpointKey, policyFingerprint,
-  read, invalidate, save, maxEntries = 97, expired = () => false, batchGmail = false, onProgress, revisionOf = key => state.done?.[key] }) {
+  read, invalidate, save, maxEntries = 97, expired = () => false, batchGmail = false, together = false, onProgress, revisionOf = key => state.done?.[key] }) {
   const keys = Object.keys(proofs || {}).filter(key => key.startsWith(`${source}:`)).sort();
   if (!keys.length) {
     if (state[checkpointKey]) { delete state[checkpointKey]; save(); }
@@ -42,6 +42,31 @@ export async function revalidateIngestProgress({ state, source, proofs, checkpoi
   if (check.complete === true) return true;
   let count = 0;
   let invalidated = false;
+  const isReusable = key => Array.isArray(proofs[key]?.parts) && proofs[key].parts.length > 0 &&
+    proofs[key].revision === revisionOf(key) && proofs[key].policy_fingerprint === policyFingerprint;
+  // The same exact readback for up to 50 parts at once. Each file is still
+  // judged alone, in the same order, on its own parts.
+  const answered = new Map();
+  const readKey = async key => {
+    if (!together) return read({proof:proofs[key]});
+    if (!answered.has(key)) {
+      const { geometry } = proofs[key], group = [];
+      let parts = 0;
+      for (let i = keys.indexOf(key); i < keys.length && group.length < maxEntries - count + 1; i++) {
+        const next = proofs[keys[i]];
+        if (group.length && (!isReusable(keys[i]) || parts + next.parts.length > 50 ||
+            next.geometry?.size !== geometry?.size || next.geometry?.overlap !== geometry?.overlap)) break;
+        group.push(keys[i]); parts += next.parts.length;
+      }
+      const reply = await read({proof:{...proofs[key],parts:group.flatMap(next => proofs[next].parts)}});
+      if (!reply) return null;
+      for (const next of group) {
+        const own = new Set(proofs[next].parts.map(part => part.source_id));
+        answered.set(next, {...reply,parts:reply.parts.filter(part => own.has(part.source_id))});
+      }
+    }
+    return answered.get(key);
+  };
   const finish = complete => {
     // Hash once per slice, rather than once per accepted entry. A crash before
     // this save conservatively restarts the scan if invalidation changed its set.
@@ -52,9 +77,8 @@ export async function revalidateIngestProgress({ state, source, proofs, checkpoi
     if (check.after !== null && key <= check.after) continue;
     if (count++ >= maxEntries || expired()) return finish(false);
     const saved = proofs[key];
-    const reusable = Array.isArray(saved?.parts) && saved.parts.length > 0 && saved.revision === revisionOf(key) &&
-      saved.policy_fingerprint === policyFingerprint;
-    const proof = reusable ? await read({proof:saved}) : null;
+    const reusable = isReusable(key);
+    const proof = reusable ? await readKey(key) : null;
     if (reusable && !proof) return finish(false);
     if (proof && !sameDatabase(check.database,proof.database)) {
       // Preserve every unvisited identity; a suffix at a different cut cannot

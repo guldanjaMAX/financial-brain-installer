@@ -14,6 +14,8 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/bank-late-postings.test.mjs",
   "node --test test/drive-settled-files.test.mjs",
   "node --test test/drive-window-priority.test.mjs",
+  "node --test test/drive-fast-1221.test.mjs",
+  "node --test test/drive-fast-command-1221.test.mjs",
   "node --test test/receipt-limits079.test.mjs",
   "node --test test/native-limits079.test.mjs",
   "node --test test/limits079.test.mjs",
