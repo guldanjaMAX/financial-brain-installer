@@ -15953,9 +15953,10 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // phase threw away every minute of extraction. Peak memory here is one batch.
   let folderStorage;
   const prepareOne = async (f) => {
-    if (photoMime(extname(f.name).toLowerCase()) && storageWait(folderStorage,"photo"))
-      return {skip:{path:f.rel,code:"storage_wait",reason:storageLine(folderStorage),waiting:true,coverage_gap:true}};
     const inputKey = String(f.rel).split(sep).join("/");
+    const holdPhoto = photoMime(extname(f.name).toLowerCase()) && storageWait(folderStorage,"photo");
+    const storageSkip = () => ({skip:{path:f.rel,code:"storage_wait",reason:storageLine(folderStorage),waiting:true,coverage_gap:true}});
+    if (holdPhoto && (!state.done[inputKey] || scannerPolicyChanged || flags.reset)) return storageSkip();
     const revision = unreadRevision(f, unreadPolicy);
     if ((unreadEntry(state,inputKey) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, inputKey, revision, unreadNow())) {
       skippedRevisions.set(inputKey, revision);
@@ -15965,10 +15966,11 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     if (unreadEntry(state,inputKey)) unreadRecoveryAttempts++;
     const isReportFile = [".csv", ".xlsx"].includes(extname(f.name).toLowerCase());
     const r = reportFolder && !capture && !isReportFile ? {} : await prepare(f, {
-      sourceName, ocr: ocrCallback, photos,
+      sourceName, ocr: ocrCallback, photos, holdPhoto,
       acceptedPhotoHash: !scannerPolicyChanged && !flags.reset ? state.done[inputKey] : undefined,
       ...(reportFolder && !capture ? { readReportCompany: true } : {}),
     });
+    if (r.photoHeld) return storageSkip();
     if (recordUnreadInput(state, inputKey, revision, r, unreadNow())) {
       if (r.skip) skippedRevisions.set(inputKey, revision);
       if (!dry) saveState(statePath, state);

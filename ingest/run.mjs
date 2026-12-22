@@ -1909,7 +1909,7 @@ export function removedSinceLastRun(knownKeys, present) {
 /**
  * Read one file and turn it into an ingest envelope, or into a reasoned skip.
  */
-export async function prepare(file, { sourceName, ocr = null, photos = true, readReportCompany = false, acceptedPhotoHash }) {
+export async function prepare(file, { sourceName, ocr = null, photos = true, holdPhoto = false, readReportCompany = false, acceptedPhotoHash }) {
   if (!photos && isImageFile(file.name)) return { skip: { path: file.rel, code: "photos_off", reason: PHOTOS_OFF_LINE, coverage_gap: false } };
   const ext = extensionOf(file.name);
 
@@ -1940,6 +1940,7 @@ export async function prepare(file, { sourceName, ocr = null, photos = true, rea
   let hash = sha(buf);
   let actualBytes = buf.length;
   if (acceptedPhotoHash === hash && photoMime(ext)) return { hash, unchangedPhoto: true };
+  if (holdPhoto && photoMime(ext)) return { photoHeld:true };
 
   // Content-sniffed, not extension-alone: most files with these extensions
   // are not a message export, and the ordinary extractor below is exactly

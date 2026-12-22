@@ -100,3 +100,36 @@ test('a local SQLite limit is separate from a remote database limit', t => {
   assert.equal(isStorageFull(new Error('local checkpoint',{cause:failure})),false);
   assert.equal(isStorageFull(new Error('D1_ERROR: database or disk is full')),true);
 });
+
+import { createHash } from 'node:crypto';
+import { cmdIngestLocal, credentialScannerFingerprint } from '../brain.mjs';
+import { ingestPlanStore } from './helpers/ingest-plan-store.mjs';
+test('a loaded photo at 92% needs no scan and a changed photo waits', async t => {
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'held-photo-')));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const path=join(root,'files'), manifest=join(root,'sample.json');
+  mkdirSync(path); writeFileSync(manifest,'{}');
+  const file=join(path,'saved.png');
+  writeFileSync(file,'synthetic');
+  const hash=createHash('sha256').update('synthetic').digest('hex');
+  const state={version:1,done:{'saved.png':hash},skipped:{},credential_scanner_fingerprint:credentialScannerFingerprint(true)};
+  const store=ingestPlanStore();
+  t.after(()=>store.db.close());
+  store.put('cabinet:saved.png');
+  const receipts=[];
+  const run=()=>cmdIngestLocal({brain:{domain:'fixture.invalid'}},manifest,{path,source:'cabinet'},{
+    withSourceIngestLock:async (_o,run)=>run({assertOwned(){}}),
+    ingestLib:async()=>({...ingest,loadState:()=>state,saveState:()=>{}}),
+    resolveBaseUrl:async()=>'https://fixture.invalid',resolveAdminKey:()=>'fixture',
+    postSourceReceipt:async(_b,_k,body)=>{receipts.push(body);return {storage_percent:92};},
+    listStoredSourceFamilies:async()=>store.uids(),removalPlanRequest:store.request,removalPlanRuntime:()=>'fixture',
+    reportBacklog:async()=>{},sendBatches:async()=>assert.fail('unexpected write')});
+  const result=await run();
+  assert.ok(receipts.length>=2);
+  assert.equal(result.unchanged,1);
+  assert.equal(receipts.at(-1).complete_sweep,true);
+  writeFileSync(file,'changed');
+  assert.equal((await run()).complete,false);
+  assert.equal(state.done['saved.png'],hash);
+  assert.equal(Object.keys(state.unread_inputs?.items || {}).length,0);
+});
