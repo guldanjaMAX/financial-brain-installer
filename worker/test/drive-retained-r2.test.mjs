@@ -366,12 +366,13 @@ test('real CLI page recovery composes with retained D1 activation and the real b
     return worker.fetch(request, f.env, { waitUntil(){} });
   };
   t.after(()=>{ globalThis.fetch = savedFetch; });
+  // A lasting fault. The run sends the same part once more, so both tries must fail.
   f.setFault(sql => {
-    if (/INSERT INTO chunks/.test(sql) && ++chunkWrites === 2) { interruptions++; return true; }
+    if (/INSERT INTO chunks/.test(sql) && ++chunkWrites >= 2) { interruptions++; return true; }
     return false;
   });
   assert.equal((await cmdIngestRemote(manifest, manifestPath, { from:'drive' }, options)).complete,false);
-  assert.equal(interruptions, 1, 'real writer fault reached through CLI');
+  assert.equal(interruptions, 2, 'real writer fault reached in both tries through CLI');
   assert.ok(f.text() === accepted, 'complete accepted revision survives the failed CLI run');
   const failedState = ingest.loadState(statePath, { strict:true });
   assert.equal(failedState.sync_token, 'next-page');
@@ -805,10 +806,10 @@ test('DRIVE-R7: transient part reason survives real sender and checkpoint, then 
   const f = fixture(); t.after(() => { t.diagnostic(workCounts(f)); f.db.close(); });
   const h = await driveFeedFixture(t,f,['record','addition']);
   let faults=0;
-  f.setFault(sql=>{ if (/INSERT INTO retained_ingest_stages/.test(sql) && faults===0) { faults++; return true; } return false; });
+  f.setFault(sql=>{ if (/INSERT INTO retained_ingest_stages/.test(sql) && faults<2) { faults++; return true; } return false; });
   const partial=await h.run();
   assert.equal(partial.complete,false); assert.equal(partial.created,1,'healthy suffix accepted during writer fault');
-  assert.equal(faults,1,'real transient writer decision reached');
+  assert.equal(faults,2,'real transient writer decision reached in both tries');
   const state=h.state(), held=state.drive_failures['drive:record'];
   assert.equal(state.sync_token,'next-page'); assert.equal(state.drive_change_page,undefined);
   assert.equal(held.code,'ingest_write_failed'); assert.equal(held.retry_class,'retry'); assert.equal(held.retryable,true);
@@ -818,6 +819,21 @@ test('DRIVE-R7: transient part reason survives real sender and checkpoint, then 
   assert.equal((await h.run()).created,1,'ordinary retry repairs the failed writer identity');
   assert.equal(h.counts().feeds,2); assert.equal(h.state().sync_token,'next-page');
   assert.deepEqual(h.state().drive_failures,{});
+});
+
+test('DRIVE-R7: one transient writer failure is repaired in the same run and stored once', async t => {
+  const f = fixture(); t.after(() => { t.diagnostic(workCounts(f)); f.db.close(); });
+  const h = await driveFeedFixture(t,f,['record','addition']);
+  const waits=[]; let faults=0;
+  h.options.ingestRetrySleep=async ms=>{ waits.push(ms); };
+  f.setFault(sql=>{ if (/INSERT INTO retained_ingest_stages/.test(sql) && faults===0) { faults++; return true; } return false; });
+  const result=await h.run();
+  assert.equal(faults,1,'real transient writer decision reached'); assert.deepEqual(waits,[1000]);
+  assert.equal(result.complete,true); assert.equal(result.created,2);
+  assert.equal(h.counts().preparations,2,'the same prepared bytes are sent again');
+  assert.deepEqual(h.state().drive_failures ?? {},{}); assert.equal(h.state().sync_token,'next-page');
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM documents WHERE doc_uid='drive:record'").get().n,1);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM chunks c JOIN documents d ON d.doc_uid=c.doc_uid WHERE d.doc_uid='drive:record'").get().n,1);
 });
 
 test('DRIVE-R6: interruption after durable skip but before page settlement replays safely and recovers on a later valid update', async t => {

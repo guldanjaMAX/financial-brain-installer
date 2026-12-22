@@ -599,7 +599,7 @@ async function updateClosingBoundary({ platform = "win32", platformName, folder 
   let persisted = 0;
   const finishObservations = selfcheckReport?.status === "not_checked" ? [{state: "not_finished"}] : [];
   const bindings = {
-    ownerUpdate: false, finishObservations, scanReadingNote: "",
+    ownerUpdate: false, finishObservations, scanReadingNote: "", repairedDaily: false,
     persistFinish: async state => { persisted++; assert.equal(state, finishObservations.length ? "not_finished" : "passed"); return {note: state === "passed" ? "" : UPDATE_FINISH_PENDING, recheckScheduled: state !== "passed"}; },
     updateAttention: [guidance, guidance],
     schedulerResults: [],

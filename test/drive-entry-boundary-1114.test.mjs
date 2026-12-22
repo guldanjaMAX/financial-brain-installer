@@ -220,7 +220,10 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['prepare-error-redaction','throw error;'],
     ['missing-outcome','if (!prepared) throw new Error("Drive produced no document outcome");'],
     ['batch-next/end','for await (const group of batchStream([file], async () => ({ envelopes: parts,'],
-    ['send','const part = await sendBatches({ base, adminKey, groups: [group], state, statePath, skips: [], quiet: true,'],
+    // One more try after a second for an explicit temporary write failure. The
+    // single and lasting fault arms are in drive-incremental-1114 and drive-retained-r2.
+    ['send','const part = await sendBatches({ base, adminKey, groups: [pending], state, statePath, skips: [], quiet: true,'],
+    ['send-retry-wait','await retrySleep(1000);'],
     ['writer-outcome','throw Object.assign(new Error(held.reason),{ driveFailure:held });'],
     ['current-proof-read','const proof = await readCurrentParts({base,adminKey,source:sourceName,envelopes:parts,request,assertOwned});'],
     ['proof-validation',"if (proof?.parts.length !== parts.length) throw new Error('Drive parts are not all readable in the current database; retry the file.');"],
@@ -231,7 +234,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['family-json','const body = await response.json();'],
   ];
   assert.deepEqual(actual,expected.map(([,line])=>line));
-  assert.equal(actual.length,28);
+  assert.equal(actual.length,29);
 });
 
 test('R6 metadata gap: a new failed identity explicitly records unavailable source version',async()=>{
