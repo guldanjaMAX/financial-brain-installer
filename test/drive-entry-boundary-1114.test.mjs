@@ -235,7 +235,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['cached-proof-read','? await readCurrentParts({base,adminKey,source:sourceName,proof:saved,request,assertOwned}) : null;'],
     ['cached-family-read','const familyVerified = await checkSingleFamily(file, version, [uid]);'],
     // The existing prepare fault and global controls reach this redaction/rethrow.
-    ['prepare','try { prepared = await drive.toEnvelope(getToken, file, { sourceName, pathOf: () => folder, ocr }, opts); }'],
+    ['prepare','try { prepared = await drive.toEnvelope(getToken, file, { sourceName, pathOf: () => folder, ocr, photos }, opts); }'],
     ['prepare-error-redaction','throw error;'],
     ['missing-outcome','if (!prepared) throw new Error("Drive produced no document outcome");'],
     ['batch-next/end','for await (const group of batchStream([file], async () => ({ envelopes: parts,'],
