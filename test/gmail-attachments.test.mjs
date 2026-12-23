@@ -76,6 +76,8 @@ test('normal Gmail delivery checkpoints attachment children before accepting the
 }));
 
 test('a failed attachment delivery retains accepted siblings and resumes without replay',async()=>fixture(async f=>{
+  let now=Date.parse('2026-12-22T12:00:00Z');
+  f.options={ingestNowMs:()=>now};
   f.ids=['fixture-message','healthy-message'];
   f.customEnvelope=id=>read([csv],{id});
   let fail=true;
@@ -95,6 +97,16 @@ test('a failed attachment delivery retains accepted siblings and resumes without
   assert.ok(first.state.gmail_attachment_messages?.['gmail:fixture-message']?.pending,'child inventory is durable before coverage');
   fail=false;
   const offset=f.calls.length;
+  const pending=first.state.gmail_attachment_messages['gmail:fixture-message'];
+  assert.equal(pending.tried_ms,now);
+  assert.equal(pending.tries,1);
+  now+=3600000-1;
+  const early=await f.once();
+  assert.ifError(early.error);
+  assert.equal(early.state.gmail_attachment_messages['gmail:fixture-message'].pending,true);
+  assert.equal(early.state.gmail_attachment_messages['gmail:fixture-message'].tries,1);
+  assert.deepEqual(f.calls.slice(offset).flat(),[],'no replay inside the retry hour');
+  now++;
   const second=await f.once();
   assert.ifError(second.error);
   assert.deepEqual(f.calls.slice(offset).flat(),['fixture-message#mime1.2']);
@@ -437,6 +449,8 @@ test('a credential-bearing attachment filename does not discard a readable sibli
 
 
 test('a refused parent records independent child delivery and resumes without replaying successful siblings',async()=>fixture(async f=>{
+  let now=Date.parse('2026-12-22T12:00:00Z');
+  f.options={ingestNowMs:()=>now};
   const secret=['sk','proj','C9'.repeat(20)].join('-');
   f.ids=['fixture-message'];
   f.customEnvelope=()=>read([{...csv,name:`${secret}.csv`},csv]);
@@ -457,6 +471,16 @@ test('a refused parent records independent child delivery and resumes without re
   assert.equal(first.state.done['gmail:fixture-message'],undefined,'the parent is not accepted');
   fail=false;
   const offset=f.calls.length;
+  const pending=first.state.gmail_attachment_messages['gmail:fixture-message'];
+  assert.equal(pending.tried_ms,now);
+  assert.equal(pending.tries,1);
+  now+=3600000-1;
+  const early=await f.once();
+  assert.ifError(early.error);
+  assert.equal(early.state.gmail_attachment_messages['gmail:fixture-message'].pending,true);
+  assert.equal(early.state.gmail_attachment_messages['gmail:fixture-message'].tries,1);
+  assert.deepEqual(f.calls.slice(offset).flat(),[],'no replay inside the retry hour');
+  now++;
   const second=await f.once();
   assert.ifError(second.error);
   assert.deepEqual(f.calls.slice(offset).flat(),['fixture-message#mime1.3']);
