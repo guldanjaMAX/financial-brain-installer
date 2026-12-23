@@ -270,3 +270,30 @@ test('an answer that is still under way when the check slice ends does not end D
   assert.deepEqual(windows.map(window => window.cause).filter(Boolean), []);
   assert.equal(windows.at(-1).complete, true);
 });
+
+test('300 loaded files and one new file a day are up to date every day', async t => {
+  const h = owner(t, { prepare(w, state) { loaded(w, state, 300); } });
+  for (let day = 1; day <= 4; day++) {
+    const { windows, state } = await h.day({ hours: 24, before(w, at) { w.add('new' + day, 'text', { at }); w.change('new' + day, at); } });
+    assert.ok(h.w.stored.has('new' + day));
+    assert.equal(windows.at(-1).complete, true, 'day ' + day);
+    assert.equal(state.drive_progress_recheck.complete, true);
+  }
+});
+
+test('a check of loaded files that needs several minutes is finished on the same day', async t => {
+  const cut = [], h = owner(t, { engine: slowBrain(8000, cut), prepare(w, state) { loaded(w, state, 600); } });
+  const { windows, state } = await h.day();
+  assert.ok(windows.length > 1 && windows.length < 5, `${windows.length} minutes`);
+  assert.deepEqual(cut, []);
+  assert.equal(windows.at(-1).complete, true);
+  assert.equal(state.drive_progress_recheck.complete, true);
+});
+
+test('files that this check finds missing in the Brain are loaded again on the same day', async t => {
+  const h = owner(t, { prepare(w, state) { loaded(w, state, 300); for (const id of ['kept97', 'kept98', 'kept99']) w.stored.delete(id); } });
+  const { windows, state } = await h.day();
+  assert.deepEqual(h.w.log.filter(entry => entry.kind === 'write').map(entry => entry.id).sort(), ['kept97', 'kept98', 'kept99']);
+  assert.deepEqual(state.drive_restore_pending, {});
+  assert.equal(windows.at(-1).complete, true);
+});

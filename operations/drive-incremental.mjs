@@ -1191,6 +1191,14 @@ export async function runDriveIncremental({
       // The list goes on after this turn, whatever became of the old files.
       retriesDeferred = true;
     }
+    // Nothing else needs this minute: go on with the check of loaded files. Any write restarts it, and at 100 files
+    // a minute it never reached the end on a Drive that gets a new file every day.
+    if (result.feed_caught_up && !progressChecked && !retriesDeferred && !Object.keys(state.drive_restore_pending).length &&
+        !firstLoadPending(state) && !driveRepairPending(state) && !photosWaiting(state) && withinFeedBudget()) {
+      progressChecked = await validateProgress({deadlineAt:windowDeadline, maxEntries:Infinity});
+      // Files it found missing in the Brain are loaded again from the next window on.
+      retriesDeferred = Object.keys(state.drive_restore_pending).length > 0;
+    }
     if (result.feed_caught_up) result.complete = canComplete();
     return result;
   } catch (error) {
