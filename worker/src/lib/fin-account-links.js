@@ -76,6 +76,22 @@ export function bankActivityInvalidationStatements(env, options) {
     .map(([sql, binds]) => env.DB.prepare(sql).bind(...binds));
 }
 
+// One bank account shows the same payments in its file and in its live link. So the preview says how many of the
+// different amounts in the file, on the days both cover, are in the live link too (within five days).
+async function amountsInBoth(env, binds) {
+  const { results } = await env.DB.prepare(`SELECT account_slug,posted_on AS day,amount_minor || '|' || direction AS kind FROM fin_transactions
+    WHERE tenant_id=?1 AND account_slug IN (?2,?3) AND removed_at IS NULL AND superseded_by_id IS NULL AND pending=0
+      AND amount_minor>0 AND posted_on IS NOT NULL ORDER BY posted_on`).bind(...binds).all();
+  const file = results.filter(r => r.account_slug === binds[1]), live = results.filter(r => r.account_slug === binds[2]);
+  if (!file.length || !live.length) return null;
+  const from = [file[0].day, live[0].day].sort()[1], through = [file.at(-1).day, live.at(-1).day].sort()[0];
+  const days = new Map(), amounts = new Map();
+  for (const r of live) days.set(r.kind, [...(days.get(r.kind) || []), Date.parse(r.day)]);
+  for (const r of file) if (r.day >= from && r.day <= through)
+    amounts.set(r.kind, amounts.get(r.kind) || (days.get(r.kind) || []).some(d => Math.abs(d - Date.parse(r.day)) <= 5 * 86400000));
+  return { from, through, in_file: amounts.size, in_both: [...amounts.values()].filter(Boolean).length };
+}
+
 export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT || 'primary',
   manualSlug, liveSlug, unlink = false, dryRun = true, approve = null, now = new Date(Date.now()).toISOString() } = {}) {
   if (![tenantId, manualSlug, liveSlug].every(s => typeof s === 'string' && SLUG.test(s)) ||
@@ -97,13 +113,25 @@ export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT
   const conflict = links.some(l => l.unlinked_at === null && l.id !== active?.id);
   // Unlink must remain possible after an account changes or is retired. A new
   // link requires eligible current accounts and no competing active approval.
-  const blocked = !unlink && (!eligible || conflict || Boolean(active && !holds));
+  const same = unlink || holds || !eligible || conflict ? null : await amountsInBoth(env, binds);
+  const otherPayments = Boolean(same && same.in_file >= 5 && same.in_both < same.in_file / 2);
+  const blocked = !unlink && (!eligible || conflict || otherPayments || Boolean(active && !holds));
+  const blockedReason = !blocked ? null
+    : !manual || !live ? `There is no account named "${manual ? liveSlug : manualSlug}".`
+    : manual.feed_mode !== 'manual' || live.feed_mode !== 'live' ? 'The first account must come from a file and the second from a live bank link.'
+    : manual.entity_slug !== live.entity_slug ? `The file account belongs to the company "${manual.entity_slug}" and the live one to "${live.entity_slug}".`
+    : active && !holds ? 'The live link has become another account since these two were tied. Take the old tie away first with --unlink.'
+    : conflict ? 'One of the two is already tied to another account.'
+    : otherPayments ? `From ${same.from} to ${same.through} only ${same.in_both} of the ${same.in_file} different amounts in the file are in the live account too. This looks like another account.`
+    : manual.account_kind !== live.account_kind ? `The file account is kept as ${manual.account_kind} and the live one as ${live.account_kind}. If they are one account, load the file again with --account-kind ${live.account_kind}.`
+    : null;
   const desired = unlink ? !active : !!active && !blocked;
   const planHash = await digest(JSON.stringify(['account-link-v1', ...binds, unlink, snapshot.accounts, snapshot.links]));
   const receipt = { dry_run: dryRun, action: unlink ? 'unlink' : 'link', manual_account_slug: manualSlug,
     live_account_slug: liveSlug, accounts: accounts.map(a => ({ account_slug: a.account_slug,
       institution: a.institution, mask: a.mask, kind: a.account_kind, label: a.label, feed_mode: a.feed_mode })),
-    blocked, complete: desired, mutation_count: 0, plan_hash: planHash };
+    blocked, ...(blockedReason ? { blocked_reason: blockedReason } : {}), ...(same ? { amounts_in_both: same } : {}),
+    complete: desired, mutation_count: 0, plan_hash: planHash };
   if (dryRun) {
     const brings = blocked || desired || unlink ? null : (await env.DB.prepare(STILL_BRINGS).bind(...binds).first())?.days;
     return brings ? { ...receipt, feed_still_brings: brings } : receipt;
@@ -112,7 +140,7 @@ export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT
   // current state. An old link hash cannot undo a later unlink or relink.
   const replay = desired && last && approve === (unlink ? last.unlink_plan_hash : last.link_plan_hash);
   if (!replay && approve !== planHash) throw new Error('Account link approval is stale; preview again.');
-  if (blocked) throw new Error('Account link is blocked. Review ownership and any existing link; unlink an outdated approval first.');
+  if (blocked) throw new Error(`Account link is blocked. ${blockedReason || 'Review ownership and any existing link; unlink an outdated approval first.'}`);
   const guard = env.DB.prepare(`SELECT CASE WHEN (${ACCOUNTS})=?4 AND (${LINKS})=?5 THEN 1
     ELSE json_extract('account link snapshot changed','$') END AS verified`).bind(...binds, snapshot.accounts, snapshot.links);
   const statements = [guard];

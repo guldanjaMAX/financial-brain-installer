@@ -377,6 +377,10 @@ export async function importBankExport(env, envelope, options = {}) {
   }
   if (options.origin?.provenance !== "feed" &&
       await bankExportOverlapNeedsReview(env, envelope, options.tenantId)) return overlapRefusal();
+  if (options.origin?.provenance !== "feed") {
+    const refusal = await fileAccountRefusal(env, envelope, options);
+    if (refusal) return refusal;
+  }
   // Every extracted-import caller shares this authority. Keep projection debt
   // in the first batch that can change account or transaction inventory so a
   // failed fence cannot leave a ready document describing the old inventory.
@@ -386,6 +390,37 @@ export async function importBankExport(env, envelope, options = {}) {
     : [...bankActivityInvalidationPlan({ at: nowIso(options.now) }), ...plan.statements];
   await runAll(env, statements);
   return plan.receipt;
+}
+
+/**
+ * A file lands under the company and the account name a person types. A slip there would be taken without a word and
+ * show up later as doubled months or as a tie that cannot be made, so the slips that can be seen are refused here.
+ */
+async function fileAccountRefusal(env, envelope, { tenantId = DEFAULT_TENANT, entitySlug, entityLabel = null } = {}) {
+  const refused = (code, reason) => ({ imported: false, refused: true, code, reason: `Nothing from this import was written. ${reason}` });
+  const read = async (sql, ...binds) => (await env.DB.prepare(sql).bind(tenantId, ...binds).all()).results;
+  const companies = (await read("SELECT entity_slug FROM fin_entities WHERE tenant_id=? AND superseded_by_id IS NULL ORDER BY entity_slug")).map(e => e.entity_slug);
+  if (companies.length && !companies.includes(entitySlug) && !entityLabel) {
+    return refused("company_unknown", `There is no company "${entitySlug}" here, only: ${companies.join(", ")}. Use one of these. For a new company add --entity-label "<its name>".`);
+  }
+  const accounts = await read("SELECT account_slug,entity_slug,feed_mode FROM fin_accounts WHERE tenant_id=? AND superseded_by_id IS NULL");
+  for (const account of envelope.accounts) {
+    const name = account.accountKey, held = accounts.find(a => a.account_slug === name);
+    if (held?.feed_mode === "live") return refused("account_is_live", `"${name}" is the live bank link itself. Load the file under a name of its own, then tie the two with brain ledger link-accounts.`);
+    if (held?.entity_slug && held.entity_slug !== entitySlug) {
+      return refused("account_has_other_company", `"${name}" is kept under the company "${held.entity_slug}", not "${entitySlug}". Use --entity ${held.entity_slug}, or take it out first with brain ledger remove-import.`);
+    }
+    // A name that is not here yet: are these payments here already, under the name of another file account?
+    const rows = account.transactions.filter(t => t.postedOn && t.amountMinor && !t.unparsedReason), days = rows.map(t => t.postedOn).sort();
+    if (held || new Set(rows.map(t => t.amountMinor)).size < 5) continue;
+    const mine = new Set(rows.map(t => `${t.postedOn}|${t.amountMinor}|${t.direction}`)), shared = new Map();
+    for (const r of await read(`SELECT DISTINCT account_slug,posted_on || '|' || amount_minor || '|' || direction AS payment FROM fin_transactions
+      WHERE tenant_id=? AND provenance='extracted' AND removed_at IS NULL AND superseded_by_id IS NULL AND amount_minor>0 AND posted_on BETWEEN ? AND ?`,
+    days[0], days.at(-1))) if (mine.has(r.payment)) shared.set(r.account_slug, (shared.get(r.account_slug) || 0) + 1);
+    const twin = [...shared].find(([, n]) => n >= mine.size * 0.8);
+    if (twin) return refused("file_already_loaded", `${twin[1]} of its ${mine.size} payments are already here under the name "${twin[0]}". One bank account keeps one name: load this file as ${twin[0]}.`);
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------ row builders */

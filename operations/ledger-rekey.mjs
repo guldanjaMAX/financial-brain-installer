@@ -99,7 +99,9 @@ export async function runLedgerLink(args, deps) {
     throw new Error('Invalid account link receipt. No completion is claimed.');
   }
   write(JSON.stringify(receipt));
-  if (receipt.blocked) write('This link needs review of account ownership or an outdated approval. No money or account rows changed.');
+  const same = receipt.amounts_in_both;
+  if (args.dryRun && !receipt.blocked && same) write(`From ${same.from} to ${same.through}, ${same.in_both} of the ${same.in_file} different amounts in the file are in the live account too.${same.in_file < 5 ? ' That is too few to tell: compare the last digits of both accounts at the bank.' : ''}`);
+  if (receipt.blocked) write(`${receipt.blocked_reason || 'This link needs review of account ownership or an outdated approval.'} No money or account rows changed.`);
   else if (receipt.feed_still_brings) write(renderCliCommands(`Wait with this link. ${receipt.feed_still_brings === 'history'
     ? 'The bank feed is still loading older payments of the live account.' : `The bank feed can still bring payments from ${receipt.feed_still_brings} on.`} Those that this file holds too would then count twice. Take the file out with brain ledger remove-import <manifest> --account ${args.manualSlug} --preview and import it again ${
     receipt.feed_still_brings === 'history' ? 'when the history is loaded, with only what the live account does not have then.' : 'without the payments from that day on.'}`));
