@@ -39535,7 +39535,10 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       // Existing recovery must retain its custody and finish through the
       // recovery path; it cannot be described as a new pre-change stop.
       if (!existingDailyTransaction && manageDailyDefinition && !dailyPlan.ready) {
-        const message = 'A source needs attention before this update can keep daily imports running; say "Help with my Brain" so I can fix that source and retry the update.';
+        const message = dailyPlan.timezone_matches_machine === false
+          ? `This computer's time zone is ${dailyPlan.local_timezone}, but your Brain's daily imports use ${dailyPlan.timezone}. ` +
+            `Nothing was changed. Set the computer back to ${dailyPlan.timezone} and run the update again. If you moved for good, say "Help with my Brain".`
+          : 'A source needs attention before this update can keep daily imports running; say "Help with my Brain" so I can fix that source and retry the update.';
         const failure = new Fatal(message);
         failure.ownerChecklist = true;
         failure.ownerMessage = message;
