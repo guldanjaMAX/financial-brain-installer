@@ -2,7 +2,7 @@
 export function recoveryPage() {
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Recover owner access</title><body><main><h1>Recover owner access</h1>
-<p>Create a replacement passkey on this device. Completing recovery signs out every previous device and disconnects assistants. Security notices will be queued for the owner and help@financialbrain.ai.</p>
+<p>Create a replacement passkey on this device. Completing recovery signs out every previous device and disconnects assistants.</p>
 <button id="recover" type="button">Create replacement passkey</button><p id="status" role="status"></p><a href="/app">Go to sign in</a></main>
 <script type="module" src="/auth/recovery/client.js"></script></body></html>`, { headers: {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
@@ -17,14 +17,22 @@ const button = document.getElementById('recover'), status = document.getElementB
 const decode = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/') + '='.repeat((4-s.length%4)%4)), c => c.charCodeAt(0));
 const encode = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
 async function post(path, body) {
-  const response = await fetch(path, { method:'POST', cache:'no-store', credentials:'omit',
-    headers:{'Content-Type':'application/json','X-Brain-App':'1'}, body:JSON.stringify(body) });
+  const opening = path.endsWith('/options');
+  let response;
+  try {
+    response = await fetch(path, { method:'POST', cache:'no-store', credentials:'omit',
+      headers:{'Content-Type':'application/json','X-Brain-App':'1'}, body:JSON.stringify(body) });
+    if (response.ok) return await response.json();
+  } catch { throw new Error(opening ? 'no_answer' : 'retry'); }
   // The last step gives one refusal for a used link and for a passkey that
   // could not be checked, so only the first step can call the link expired.
-  if (!response.ok) throw new Error(response.status === 403 && path === '/auth/recovery/options' ? 'expired' : 'retry');
-  return response.json();
+  if (!opening) throw new Error('retry');
+  if (response.status === 403) throw new Error('expired');
+  const problem = await response.json().catch(() => null);
+  throw new Error(problem?.code === 'recovery_not_ready' ? 'not_ready' : 'no_answer');
 }
-if (!ceremony) { button.disabled = true; status.textContent = 'Start recovery again from your Brain installer.'; }
+const nextStep = 'In Claude on this computer, say "I need a new passkey for my Brain".';
+if (!ceremony) { button.disabled = true; status.textContent = 'This page was opened without its private link. ' + nextStep; }
 button.addEventListener('click', async () => {
   button.disabled = true;
   try {
@@ -36,11 +44,13 @@ button.addEventListener('click', async () => {
     if (!credential) throw new Error('cancelled');
     await post('/auth/recovery/complete', {ceremony,clientDataJSON:encode(credential.response.clientDataJSON),
       attestationObject:encode(credential.response.attestationObject)});
-    status.textContent = 'Recovery completed. Security notices are queued. Go to sign in with your replacement passkey.';
+    status.textContent = 'Recovery completed. Go to sign in with your replacement passkey.';
   } catch (error) {
     status.textContent = error.name === 'NotAllowedError' || error.message === 'cancelled'
       ? 'Passkey creation was cancelled. You can try again while this recovery is valid.'
       : error.message === 'expired' ? 'This recovery has expired or was already completed. Try signing in with the replacement passkey, or start recovery again.'
+      : error.message === 'not_ready' ? 'This page cannot replace a lost passkey yet. No passkey was made and nothing changed. ' + nextStep
+      : error.message === 'no_answer' ? 'Your Brain did not answer. No passkey was made. Wait a minute, then try again.'
       : 'Recovery could not be confirmed. Try signing in with the replacement passkey first. If it was not saved, you can retry recovery.';
     button.disabled = false;
   }
