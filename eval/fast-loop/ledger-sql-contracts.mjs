@@ -1,6 +1,8 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // Six linked-read binds unchanged. Emit final same-day pairs at the seed of the nearby-day walk.
+  ['94e5bf6b5f4716790773b08fe3c67b57e3c42cbbf51ba902cea2a17612f1f24f', 'transactions'],
   // Account inventory with declared, intact OFX statement periods. Same tenant and 201-row limit.
   ['22a0fe0264f5aa519d566ea66e36f384c89147ac7d7e66a5d1edf9fce8fb4560', 'inventory'],
   // Pair linked postings by direction, same day first. Same tenant, date, amount and row bounds across six binds.

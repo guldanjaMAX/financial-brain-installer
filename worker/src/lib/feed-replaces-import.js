@@ -75,8 +75,13 @@ export function feedImportCtes(links, imports, environment) {
       WINDOW one_day AS (PARTITION BY link_id,direction,currency,amount_minor,posted_on))
     WINDOW postings AS (PARTITION BY link_id,direction,currency,amount_minor,live,same_day ORDER BY day,id)
   ), mq_feed_walk(old_id,bank_id,matched_id,peer_id) AS (
-    SELECT max(CASE WHEN NOT live THEN id END),max(CASE WHEN live THEN id END),NULL,NULL
-    FROM mq_feed_ordered WHERE position=1 AND NOT same_day GROUP BY link_id,direction,currency,amount_minor HAVING count(*)=2
+    -- Same-day pairs are final. Emit them in this seed, with no heads to
+    -- advance. Only the first unmatched file and bank rows start a walk.
+    -- A separate join to the ranked history expands its whole SQLite plan.
+    SELECT max(CASE WHEN NOT same_day AND NOT live THEN id END),max(CASE WHEN NOT same_day AND live THEN id END),
+      max(CASE WHEN same_day AND NOT live THEN id END),max(CASE WHEN same_day AND live THEN id END)
+    FROM mq_feed_ordered WHERE position=1 OR same_day
+    GROUP BY link_id,direction,currency,amount_minor,same_day,position HAVING count(*)=2
     UNION ALL
     -- Consume both heads on a match. Otherwise only the earlier head
     -- expires, since it cannot match any later row on the opposite side.
@@ -90,10 +95,9 @@ export function feedImportCtes(links, imports, environment) {
       coalesce(l.feed_replaces_import_from,s.first_day) AS first_day,
       coalesce(l.feed_replaces_import_through,s.last_day) AS last_day,
       l.feed_replaces_import_from IS NOT NULL AS decided,
-      w.peer_id IS NOT NULL OR coalesce(o.same_day,0) AS twin
+      w.peer_id IS NOT NULL AS twin
     FROM ${links} l JOIN mq_feed_span s ON s.tenant_id=l.tenant_id AND s.account_slug=l.live_account_slug
     JOIN ${imports} t ON t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
-    LEFT JOIN mq_feed_ordered o ON o.id=t.id
     LEFT JOIN mq_feed_walk w ON w.matched_id=t.id
     WHERE ${fileEntry('t')} AND t.currency IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on
       AND t.posted_on BETWEEN s.first_day AND s.last_day

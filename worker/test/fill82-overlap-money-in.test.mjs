@@ -55,3 +55,17 @@ test('an account with deposits only can be answered too', async t => {
   await yes(f);
   assert.deepEqual(await months(f), [['2026-08', 'inflow', 1, 25000]]);
 });
+
+test('two same-day payments and a later pair survive one bounded read per direction', async t => {
+  const entries = [];
+  for (const amount of [3125, -3125]) {
+    for (const source of ['file', 'live']) {
+      entries.push([source, '2026-09-03', amount, source + ' first'], [source, '2026-09-03', amount, source + ' second'],
+        [source, source === 'file' ? '2026-09-04' : '2026-09-05', amount, source + ' third']);
+    }
+  }
+  const f = setup(t, entries);
+  await decideFeedReplacement(f.env, { selector: 'live', undo: false, now: '2026-10-31T12:00:00Z' });
+  assert.deepEqual(await months(f), [['2026-09', 'inflow', 3, 9375], ['2026-09', 'outflow', 3, 9375]]);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM fin_transactions').get().n, 12);
+});
