@@ -583,10 +583,11 @@ test("an exact scheduled readback defers a durably covered slot before the loade
   h.native = windowsReadback(definition);
   let reads = 0, writes = 0, leases = 0;
   const at = "2026-10-14T16:00:00.000Z";
+  const lines = [];
   const result = await runDailyRefreshCli(path, {
     brainModule: {}, buildPlan: async () => activePlan, expectedDefinitionHash: definition.definition_hash,
     platform: "win32", home: h.home, principal: `sid:${SID}`, appendObservation() {}, schedulerAdapter: h.adapter,
-    definitionOptions: options, readUpdateTransaction: () => null, writeReceipt() {}, silent: true,
+    definitionOptions: options, readUpdateTransaction: () => null, writeReceipt() {}, log: line => lines.push(line),
     acquireLock: () => { leases++; return { assertOwned() {}, release() {} }; },
     catchupAttemptStore: { read: () => null, write: () => assert.fail("a covered slot is not an attempt") },
     now: () => new Date(at),
@@ -602,6 +603,7 @@ test("an exact scheduled readback defers a durably covered slot before the loade
   assert.equal(result.reason_code, "daily_slot_already_checked");
   assert.equal(reads, 1);
   assert.equal(writes, 0);
+  assert.ok(lines.includes("Daily update: Already checked."), lines.join("\n"));
 });
 
 for (const encoding of ["utf8", "utf16le", "utf16be"]) {
