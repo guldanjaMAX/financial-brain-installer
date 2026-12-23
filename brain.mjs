@@ -2,7 +2,7 @@
 import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/local-check.mjs";
 import { atStorageLimit, storageLine, storageHold, storageWait, STORAGE_FULL, isStorageFull } from "./worker/src/lib/storage.js";
 import { photoMime, isImageFile, PHOTOS_OFF_LINE } from "./worker/src/lib/folder-photo-format.js";
-import { gmailAttachmentBudget, gmailAttachmentPrefix, recordGmailAttachments, gmailAttachmentSummary, runGmailAttachmentBackfill, settleGmailAttachments } from './operations/gmail-attachments.mjs';
+import { gmailAttachmentBudget, deferGmailChildren, runWaitingGmailAttachments, gmailAttachmentSummary, runGmailAttachmentBackfill } from './operations/gmail-attachments.mjs';
 import { brainNotReadyMessage, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { activateMetadataIndexes } from "./operations/vectorize-metadata.mjs";
@@ -31,7 +31,7 @@ import { providerAuthCode } from './worker/src/lib/provider-signin.js';
 import { markCalendarCancellations, pendingCalendarCancellations } from './operations/calendar-cancellations.mjs';
 import { processGmailEntries, gmailDeadlineError, gmailDeadlineSleep, GMAIL_YIELD_NOTE } from "./operations/gmail-entry.mjs";
 import { createGmailQuota, GMAIL_QUOTA_EXHAUSTED, GMAIL_QUOTA_PAUSE } from "./operations/gmail-quota.mjs";
-import { gmailFailureMessage, GMAIL_REVIEW_ACTION } from "./operations/gmail-failure.mjs";
+import { gmailFailureMessage, gmailStopEvidence, GMAIL_REVIEW_ACTION } from "./operations/gmail-failure.mjs";
 import { planGmailParts, acceptGmailPart, clearGmailParts } from "./operations/gmail-part-progress.mjs";
 import { collectBoundedInventory, inventoryPageFailure, inventoryTimeLimitMs, requestInventoryPage,
   SOURCE_INVENTORY_HELP_URL, sourceInventoryAction, sourceInventoryDiagnostic } from "./operations/source-inventory-pages.mjs";
@@ -105,7 +105,7 @@ import { createInterface } from "node:readline";
 import { TextDecoder, isDeepStrictEqual } from "node:util";
 import { assertIngestionOutcome, ingestionOutcome } from "./ingest/outcome.mjs";
 import { microsoftMailTransition, microsoftMailTransitionSummary, normalizeMailStartAt } from "./connectors/microsoft-mail-transition.mjs";
-import { readGmailBatchWindow, openGmailBatchWindow, openRecentGmailWindow, checkpointGmailBatch,
+import { readGmailBatchWindow, openGmailBatchWindow, listRecentGmailWindow, checkpointGmailBatch,
   gmailNeedsFamilyReconciliation, pruneGmailSinglePartPlans, GMAIL_BATCH_WINDOW_MAX_IDS, isGmailItemFailure } from "./operations/gmail-batch-window.mjs";
 import { clearGmailSetAside, gmailSetAsideDue, gmailSetAsideRecord, gmailSetAsideSummary,
   recordGmailSetAside } from "./operations/gmail-set-aside.mjs";
@@ -403,7 +403,8 @@ import {
 } from "./support-journal.mjs";
 import { helpCheckupBinding, readHelpReviewInput, recordHelpCheckup, runSupportSend, runReadOnlyHelpCheckup } from "./support-send.mjs";
 import { helpEncryptionAvailable } from "./help-seal.mjs";
-import { readHelpLocalJson, collectLocalHelpEvidence, discoverHelpCopies, helpEvidenceCode, helpOwnerReasonLines, helpSetupBinding, recordHelpRunEvidence, recordDriveHelpDryRun, sanitizeHelpRunLine } from "./help-evidence.mjs";
+import { gmailAttachmentFields, gmailAttachmentLine } from "./help-intake-contract.mjs";
+import { readGmailCounts, readHelpLocalJson, collectLocalHelpEvidence, discoverHelpCopies, helpEvidenceCode, helpOwnerReasonLines, helpSetupBinding, recordHelpRunEvidence, recordDriveHelpDryRun, sanitizeHelpRunLine } from "./help-evidence.mjs";
 import { helpLifecycleCode } from "./help-reasons.mjs";
 import { assertNotInRepair, REPAIR_IN_FLIGHT_ENV } from "./operations/repair/guard.mjs";
 import { REPAIR_REGISTRY, runRepair } from "./operations/repair/runner.mjs";
@@ -4772,9 +4773,13 @@ export function localUnreadInputHealth(manifestPath, { details = true } = {}) {
     const names = readdirSync(dir).filter(name => /^\.brain-ingest-[a-z0-9][a-z0-9_-]{0,63}\.json$/u.test(name));
     for (const name of names.slice(0, 1000)) {
       try {
-        const state = readHelpLocalJson(join(dir,name));
+        const path = join(dir,name);
+        const counts = readGmailCounts(path);
+        const state = counts ? null : readHelpLocalJson(path);
+        const files = counts?.gmail_attachments ?? (state?.gmail_attachment_messages ? gmailAttachmentSummary(state) : null);
+        if (files) rows.push(gmailAttachmentLine(files) + (files.waiting ? " · catching up" : ""));
         if (state?.ocr_spend_hold || state?.drive_last_spend_hold) rows.push(OCR_SPEND_HOLD);
-        const summary = unreadInputSummary(state);
+        const summary = counts ? normalizeUnreadSummary(counts.unread) : unreadInputSummary(state);
         for (const key of ["count", "retrying", "review"]) total[key] += summary[key];
         for (const [reason, count] of Object.entries(summary.reasons)) total.reasons[reason] = (total.reasons[reason] || 0) + count;
       } catch { rows.push("Unread file recovery counts could not be checked on this computer."); }
@@ -11353,7 +11358,7 @@ function gmailIngestFailureCause(error) {
     403: ["rate_limit_exceeded", "user_rate_limit_exceeded"].includes(canonicalGoogleProviderReason(error?.providerReason))
       ? "RATE_LIMITED" : "REMOTE_PERMISSION_DENIED", 404: "REMOTE_NOT_FOUND", 429: "RATE_LIMITED",
   }[httpStatus] || (httpStatus >= 500 ? "REMOTE_UNAVAILABLE" : httpStatus ? "INGEST_FAILED" : fallback);
-  return { issue_code: issueCode, ...(httpStatus ? { http_status: httpStatus } : {}) };
+  return { issue_code: issueCode, ...(httpStatus ? { http_status: httpStatus } : {}), ...gmailStopEvidence(error) };
 }
 
 function clearGmailLocalOutcome(state, field, key) {
@@ -15079,11 +15084,21 @@ export async function cmdApplyIngestRemovals(m, manifestPath, flags, options = {
   });
 }
 
+function gmailAttachmentsOnly(flags) {
+  if (!Object.hasOwn(flags, "attachments-only")) return false;
+  if (flags["attachments-only"] !== true || String(flags.from).toLowerCase() !== "gmail" ||
+      Object.keys(flags).some(key => !["from","source","attachments-only","max-minutes"].includes(key)) ||
+      (flags["max-minutes"] !== undefined && !/^(?:[1-9]|[1-9]\d|1[01]\d|120)$/.test(flags["max-minutes"]))) {
+    die("--attachments-only requires Gmail and accepts --source and --max-minutes from 1 through 120.");
+  }
+  return true;
+}
+
 async function cmdIngestUnlocked(manifestPath, options = {}) {
   if (repairIngestRemovalsRequested(options)) assertNotInRepair("ingest --apply-removals");
   const { m } = loadManifest(manifestPath);
   const flags = options.flags || parseFlags(process.argv.slice(4));
-  if (flags["max-minutes"] !== undefined && String(flags.from).toLowerCase() !== "drive") {
+  if (!gmailAttachmentsOnly(flags) && flags["max-minutes"] !== undefined && String(flags.from).toLowerCase() !== "drive") {
     die("--max-minutes is only valid for incremental Drive ingest.");
   }
   if (flags.from === 'quickbooks-desktop-reports') {
@@ -20186,6 +20201,7 @@ export function gmailFailureEvidence(error, statePath, beforeState, { workerRead
 }
 
 export async function cmdIngestRemote(m, manifestPath, flags, options = {}) {
+  const attachmentsOnly = gmailAttachmentsOnly(flags);
   if (flags["apply-removals"] !== undefined) return cmdApplyIngestRemovals(m, manifestPath, flags, options);
   const which = String(flags.from).toLowerCase();
   if (!["drive", "gmail", "imap"].includes(which)) {
@@ -20198,7 +20214,7 @@ export async function cmdIngestRemote(m, manifestPath, flags, options = {}) {
     dieWithSupportCode("Drive full-walk review is read-only. Add --dry-run for provider review; use ordinary incremental ingest for bounded writes.", "CONFIG_INVALID");
   }
   const maxMinutes = flags["max-minutes"] ?? "30";
-  if (flags["max-minutes"] !== undefined &&
+  if (!attachmentsOnly && flags["max-minutes"] !== undefined &&
       (which !== "drive" || flags["dry-run"] || flags.status || !/^(?:[1-9]|[12]\d|30)$/.test(maxMinutes))) {
     die("--max-minutes needs a whole number from 1 through 30 for incremental Drive ingest.");
   }
@@ -20352,6 +20368,7 @@ const cmdIngestRemoteRun = async (
   const scheduledGmail = which === "gmail" && options.deferGmailRemovals === true;
   let gmailAttachments;
   const recordSourceReceipt = (receipt) => {
+    if (which === "gmail" && flags["attachments-only"]) return;
     assertLockOwned?.();
     const unread = unreadInputSummary(state, scheduledGmail ? gmailAttachments?.setAside : undefined);
     const driveScope = which === "drive" && sourcePolicy
@@ -20375,6 +20392,20 @@ const cmdIngestRemoteRun = async (
       // A failed durable write cannot become a settled per-message skip.
       if (error && typeof error === "object") error.ingestStateWriteFailed = true;
       throw error;
+    }
+  };
+  const saveGmailCounts = summary => {
+    if (dry || (!state.gmail_attachment_messages && !state.gmail_attachment_backfill)) return;
+    assertLockOwned?.();
+    try {
+      const file = lstatSync(statePath);
+      persistState(statePath + ".gmail-counts", { ...gmailAttachmentFields(summary),
+        size:file.size, mtime:file.mtimeMs, ino:file.ino, unread:unreadInputSummary(state) });
+    } catch (error) {
+      assertLockOwned?.();
+      if (error?.code === "source_ingest_lock_lost") throw error;
+      // Optional diagnostic projection. The verified checkpoint is authoritative.
+      warn("Gmail attachment counts could not be saved.");
     }
   };
   const sendPreparedBatches = options.sendBatches ?? sendBatches;
@@ -20639,10 +20670,10 @@ const cmdIngestRemoteRun = async (
     source: which === "drive" ? "Drive" : which === "imap" ? "IMAP" : "Gmail",
     limit, dryRun: dry, incremental,
   });
-  if (!dry && scannerPolicyChanged) {
+  if (!dry && !flags["attachments-only"] && scannerPolicyChanged) {
     ensureCredentialScannerProgress(state, scannerFingerprint);
     saveState(statePath, state);
-  } else if (!dry && state.credential_scanner_progress) {
+  } else if (!dry && !flags["attachments-only"] && state.credential_scanner_progress) {
     // A completed fingerprint is authoritative. Any leftover progress receipt
     // is stale bookkeeping from an older build or interrupted cleanup.
     delete state.credential_scanner_progress;
@@ -20689,8 +20720,8 @@ const cmdIngestRemoteRun = async (
   let gmailQuotaPaused = false;
   // A Gmail run outside the daily saw the daily waiting for the lifecycle lock.
   let gmailYielded = false;
-  let gmailAttachmentBackfillRun = null;
-  let gmailFilesPaused = false;
+  let gmailAttachmentBackfillRun = null, runGmailFiles = null;
+  let gmailWaitingRun = null, gmailChildAudit = null, gmailChildrenChecked = true;
   let imapSnapshotGaps = 0;
   const storedDriveRemovalReview = which === "drive" &&
     state.drive_removal_review?.issue_code === "SAFETY_REVIEW_REQUIRED"
@@ -21176,16 +21207,8 @@ const cmdIngestRemoteRun = async (
         }
       }
       if (proof?.parts.length !== plan.expectedParts) throw new Error("Gmail parts are not all readable in the current database; retry the message.");
-      if (plan.attachmentProof && !plan.keptSourceIds) {
-        const parts = [...proof.parts, ...plan.attachmentProof.parts];
-        proof = await (options.readCurrentIngestParts ?? readCurrentIngestParts)({
-          base, adminKey, source: sourceName, request: http, assertOwned: assertLockOwned, proof: { ...proof, parts },
-        });
-        if (proof?.parts.length !== parts.length) throw new Error('Gmail attachment prefix could not be confirmed.');
-      }
       state.gmail_accepted_parts ||= {};
       state.gmail_accepted_parts[plan.stateKey] = { ...proof, revision:plan.hash, policy_fingerprint:policyFingerprint };
-      if (plan.attachmentOutcomes && state.gmail_attachment_accepted_parts) delete state.gmail_attachment_accepted_parts[plan.stateKey];
     }
     const settlement = remoteFamilySettlement(outcome, rejectedFamilyParts);
     removalReview.remember(which === "gmail"
@@ -21209,7 +21232,6 @@ const cmdIngestRemoteRun = async (
       recordAcceptedDocumentState(state, plan);
       if (!plan.keptSourceIds && readableForDelivery.has(plan.stateKey)) resolveUnreadInput(state, plan.stateKey);
       if (which === "gmail") {
-        if (!plan.keptSourceIds && plan.attachmentOutcomes) recordGmailAttachments(state, plan.stateKey, plan.attachmentOutcomes, plan.hash, false);
         clearGmailRetry(state, plan.stateKey, sourceName);
       }
       if (scannerPolicyChanged) {
@@ -21908,11 +21930,24 @@ const cmdIngestRemoteRun = async (
     // Checkpoint changes that the next durable save must carry. Declared
     // before the first saved-window check below can run.
     let resolvedSinceSave = 0;
-    const attachmentBudget = gmailAttachmentBudget();
+    // Share one allowance across the daily's history windows. New mail gets
+    // the first half as before. Leave ten percent for its files in a busy
+    // turn, and let them use the remaining time once mail has caught up.
+    const turn = options.gmailAttachmentTurn ?? {};
+    const started = gmailNow();
+    const end = flags["attachments-only"]
+      ? Math.min(options.ingestDeadlineAt ?? Infinity, started + Number(flags["max-minutes"] ?? 30) * 60000)
+      : options.ingestDeadlineAt ?? started + 30 * 60000;
+    const span = Math.max(0, end - started);
+    turn.fresh ??= Math.min(span / 4, Math.max(60000, Math.floor(span / 10)));
+    turn.old ??= Math.floor(span / 20);
+    let attachmentDeadline = end;
+    const yielded = () => gmailYielded || options.lifecycleYieldRequested?.() === true;
     const attachmentDelivery = {
       policyFingerprint,
       readCurrentParts: args => (options.readCurrentIngestParts ?? readCurrentIngestParts)({
         base, adminKey, source: sourceName, request: http, assertOwned: assertLockOwned, ...args,
+        deadlineAt:attachmentDeadline, now:gmailNow,
       }),
       deliver: async envelopes => {
         for await (const group of batchStream(envelopes, envelope => ({ envelopes: [envelope],
@@ -21920,29 +21955,80 @@ const cmdIngestRemoteRun = async (
           const part = await sendPreparedBatches({ base, adminKey, groups: [group], state, statePath, skips,
             quiet: true, saveState, assertOwned: assertLockOwned, retryFinalization: true,
             retrySleep: options.ingestRetrySleep, retryBudget: finalizationRetryBudget,
-            deadlineAt: options.ingestDeadlineAt, now: gmailNow,
+            deadlineAt: attachmentDeadline, now: gmailNow,
             onAccepted: () => saveState(statePath, state),
           });
-          addTally(part);
           if (part.failed || part.refused) throw new Error('Gmail attachment delivery remains incomplete');
+          addTally(part);
         }
       },
     };
-    if (!dry && gmail.GMAIL_ATTACHMENT_POLICY_VERSION) gmailAttachmentBackfillRun = () => runGmailAttachmentBackfill({
-      state, sourceName, policyFingerprint, query: gmailFullQuery, since: gmailSince,
-      now: gmailNow, deadlineAt: options.ingestDeadlineAt,
-      maxMessages: options.gmailAttachmentBackfillMaxMessages ?? 10, budget: attachmentBudget,
-      save: () => saveState(statePath, state), assertOwned: assertLockOwned || (() => {}),
-      list: args => gmailRead(opts => gmail.listMessagePage(getToken, { ...args, opts })),
-      read: (id, attachmentBudget, attachmentPrefix) => gmailRead(opts => gmail.toEnvelope(getToken, id, { sourceName, trustedEligible: true, attachmentBudget, attachmentPrefix }, opts)),
-      isOwnerRemoved: async id => {
-        const removed = await gmailRead(opts => (options.listOwnerRemovedFamilies ?? listOwnerRemovedFamilies)({
-          base, adminKey, source: sourceName, uids: [`${sourceName}:${id}`], ...opts,
-        }));
-        return removed?.has(`${sourceName}:${id}`) === true;
-      },
-      ...attachmentDelivery,
-    });
+    const justInvalidated = new Set();
+    const attachmentOptions = (deadlineAt = end) => {
+      attachmentDeadline = deadlineAt;
+      const attachmentBudget = gmailAttachmentBudget(gmailNow, deadlineAt, yielded);
+      const opts = { now: gmailNow, deadlineAt, quota };
+      return {
+        state, sourceName, policyFingerprint, query: gmailFullQuery, since: gmailSince,
+        now: gmailNow, deadlineAt, budget: attachmentBudget, justInvalidated,
+        maxMessages: options.gmailAttachmentBackfillMaxMessages,
+        save: () => saveState(statePath, state), assertOwned: assertLockOwned || (() => {}),
+        yielded,
+        list: args => gmail.listMessagePage(getToken, { ...args, opts }),
+        read: async (id, attachmentBudget, attachmentPrefix) => {
+          const decision = await gmail.messagePolicy(getToken, id, { ...opts, since: gmailSince });
+          if (!decision.allowed) return decision;
+          return gmail.toEnvelope(getToken, id, { sourceName, trustedEligible: true, attachmentBudget, attachmentPrefix }, opts);
+        },
+        isOwnerRemoved: async id => {
+          const uid = sourceName + ':' + id;
+          const removed = await (options.listOwnerRemovedFamilies ?? listOwnerRemovedFamilies)({
+            base, adminKey, source: sourceName, uids: [uid], ...opts,
+          });
+          return removed.has(uid);
+        },
+        ...attachmentDelivery,
+      };
+    };
+    const hasNextMailWindow = () => !turn.last && (gmailWindowPaused || gmailProviderMore);
+    if (!dry) gmailWaitingRun = async () => {
+      const before = gmailNow();
+      const busy = hasNextMailWindow();
+      const reserve = state.gmail_attachment_backfill?.scope === "corpus" &&
+        state.gmail_attachment_backfill.complete ? 0 : turn.old;
+      const until = Math.min(end - reserve, busy ? before + turn.fresh : end);
+      const result = before < until && await runWaitingGmailAttachments(attachmentOptions(until));
+      turn.fresh = Math.max(0, turn.fresh - Math.max(0, gmailNow() - before));
+      return { paused:result?.paused, spill:!busy && reserve > 0 && gmailNow() >= until };
+    };
+    if (!dry && gmail.GMAIL_ATTACHMENT_POLICY_VERSION) gmailAttachmentBackfillRun = async () => {
+      const before = gmailNow();
+      const until = hasNextMailWindow() ? Math.min(end, before + turn.old) : end;
+      if (before >= until || yielded()) return;
+      try { return await runGmailAttachmentBackfill(attachmentOptions(until)); }
+      finally { turn.old = Math.max(0, turn.old - Math.max(0, gmailNow() - before)); }
+    };
+    if (!dry) runGmailFiles = async () => {
+      const fresh = await gmailWaitingRun();
+      if (fresh.paused || yielded()) return;
+      if (gmailAttachmentBackfillRun) await gmailAttachmentBackfillRun();
+      if (fresh.spill && gmailNow() < end && !yielded() && state.gmail_attachment_queue?.length) {
+        await runWaitingGmailAttachments(attachmentOptions(end));
+      }
+    };
+    if (flags["attachments-only"]) {
+      if (storageWait(remoteStorage,"history")) throw storageHold(remoteStorage);
+      if (!gmailAttachmentBackfillRun) throw new Error("Gmail attachment reading is unavailable");
+      try { await runGmailFiles(); }
+      catch (error) { if (error?.reason !== "requestDeadline" && error?.reason !== GMAIL_QUOTA_EXHAUSTED) throw error; }
+      gmailAttachments = gmailAttachmentSummary(state);
+      const pending = !!gmailAttachments.waiting || !state.gmail_attachment_backfill?.complete;
+      // A file pass can neither advance nor replace the daily mail check.
+      runClosed = true;
+      saveGmailCounts(gmailAttachments);
+      info(gmailAttachmentLine(gmailAttachments) + (pending ? " · catching up" : ""));
+      return { ...tally, attachments_pending:pending };
+    }
     const verifyGmailAccepted = async (key, version) => {
       const saved = state.gmail_accepted_parts?.[key];
       if (!saved || saved.revision !== version || saved.policy_fingerprint !== policyFingerprint) {
@@ -21965,6 +22051,16 @@ const cmdIngestRemoteRun = async (
       state.gmail_accepted_parts[key] = {...saved,...proof};
       return true;
     };
+    // Split legacy combined proofs without changing any proof bytes.
+    if (!dry) for (const [key, proof] of Object.entries(state.gmail_accepted_parts || {})) {
+      if (proof?.parts?.length < 2) continue;
+      const prefix = key.slice(sourceName.length + 1) + "#mime";
+      const children = proof?.parts?.filter(p => p.source_id.startsWith(prefix));
+      if (children?.length && children.length < proof.parts.length) {
+        (state.gmail_attachment_accepted_parts ||= {})[key] ??= { ...proof, parts: children };
+        state.gmail_accepted_parts[key] = { ...proof, parts: proof.parts.filter(p => !p.source_id.startsWith(prefix)) };
+      }
+    }
     const savedGmailWindow = !dry ? readGmailBatchWindow(state, policyFingerprint) : null;
     if (!dry) pruneGmailSinglePartPlans(state, sourceName);
     let nextHistory = null;
@@ -21985,26 +22081,27 @@ const cmdIngestRemoteRun = async (
     // scanner, owner-removal and exact part checks. The provider cursor stays
     // behind them even if the process stops before the first part is saved.
     const anchor = state.gmail_recovery?.anchor_history_id || state.history_id;
-    // Only the first daily turn lists the mailbox head. If its half-budget
-    // expired, finish those additions before resuming the parked history.
-    if (!dry && (options.dailyRecent || state.gmail_recent_window) && anchor && Number.isFinite(options.ingestDeadlineAt)) {
+    if (!dry && (options.dailyRecent || state.gmail_recent_window || state.gmail_recent_page) &&
+        anchor && Number.isFinite(options.ingestDeadlineAt)) {
       const start = gmailNow();
       const deadlineAt = options.dailyRecent ? start + Math.max(0, (options.ingestDeadlineAt - start) / 2) : options.ingestDeadlineAt;
-      const newest = !options.dailyRecent ? { ids: [] } : await gmailRead(opts => gmail.listMessagePage(getToken,
-        { query: gmailFullQuery, pageToken: null, pageSize: 50, opts: { ...opts, deadlineAt } }));
-      if (newest) {
-        const recent = openRecentGmailWindow(state, newest.ids, policyFingerprint, anchor, id => {
-          const key = sourceName + ":" + id;
-          return !Object.hasOwn(state.done || {}, key) && !Object.hasOwn(state.skipped || {}, key) &&
-            !gmailRetriesAtStart.has(id) && !gmailSetAsideRecord(state, id) &&
-            !savedGmailWindow?.deleted_ids.includes(id);
-        });
-        if (recent) {
-          gmailRecent = true;
-          options = { ...options, ingestDeadlineAt: deadlineAt };
-          window = recent;
-        }
+      const saved = id => Object.hasOwn(state.done || {}, sourceName + ":" + id);
+      const recent = await listRecentGmailWindow({
+        state, policyFingerprint, anchor, daily: options.dailyRecent, now: gmailNow, deadlineAt, saved,
+        list: pageToken => gmailRead(opts => gmail.listMessagePage(getToken,
+          { query: gmailFullQuery, pageToken, pageSize: 50, opts: { ...opts, deadlineAt } })),
+        save: () => saveState(statePath, state),
+        unseen: id => !saved(id) && !Object.hasOwn(state.skipped || {}, sourceName + ":" + id) &&
+          !gmailRetriesAtStart.has(id) && !gmailSetAsideRecord(state, id) && !savedGmailWindow?.deleted_ids.includes(id),
+      });
+      if (recent) {
+        gmailRecent = true;
+        options = { ...options, ingestDeadlineAt: deadlineAt };
+        window = recent;
       }
+    }
+    if (!dry && !gmailRecent && gmail.GMAIL_ATTACHMENT_POLICY_VERSION && Number.isFinite(options.ingestDeadlineAt)) {
+      options = { ...options, ingestDeadlineAt:end - Math.min(span / 3, turn.fresh + turn.old) };
     }
     if (!gmailRecent && window?.mode === "bootstrap" && storageWait(remoteStorage,"history"))
       throw storageHold(remoteStorage);
@@ -22265,8 +22362,7 @@ const cmdIngestRemoteRun = async (
       if (!authoritativeSnapshot || !storedBeforeSweep) return null;
       const key = `${sourceName}:${id}`;
       if (gmail.GMAIL_ATTACHMENT_POLICY_VERSION &&
-          (state.gmail_attachment_messages?.[key]?.version !== gmail.GMAIL_ATTACHMENT_POLICY_VERSION ||
-           state.gmail_attachment_messages[key].pending)) return null;
+          state.gmail_attachment_messages?.[key]?.version !== gmail.GMAIL_ATTACHMENT_POLICY_VERSION) return null;
       const version = state.done?.[key];
       if (typeof version !== "string" || !version || !storedBeforeSweep.has(key)) return null;
       if (scannerPolicyChanged && !hasCredentialScannerProgress(
@@ -22337,18 +22433,13 @@ const cmdIngestRemoteRun = async (
           retain_existing: true, retry_review: true,
         } };
       }
-      const attachmentReadNeeded = state.gmail_attachment_messages?.[`${sourceName}:${id}`]?.pending === true;
-      // A cached body refusal cannot settle a missing MIME child. Read and
-      // scan the message again so its safe siblings can be repaired while
-      // the original body remains subject to the credential gate below.
-      if (hasGmailRefusal(state, `${sourceName}:${id}`, policyFingerprint) && !attachmentReadNeeded) {
+      if (hasGmailRefusal(state, key, policyFingerprint)) {
         return { id, policyResult: policy, refusedPreviously: true };
       }
       const resumedVersion = setAside ? null : await resumableStoredRevision(id);
       if (resumedVersion !== null) return { id, policyResult: policy, resumedVersion };
-      const attachmentPrefix = await gmailAttachmentPrefix(state, key, attachmentDelivery);
       const read = await messageRead(id, "gmail_message_read", opts => gmail.toEnvelope(getToken, id, {
-        sourceName, attachmentBudget, attachmentPrefix,
+        sourceName, attachmentBudget: { defer: true },
         trustedEligible: (!incremental && !gmailRetriesAtStart.has(id)) || policy?.allowed === true,
       }, opts));
       if (read.isolated) return { id, isolated: read.isolated };
@@ -22402,19 +22493,10 @@ const cmdIngestRemoteRun = async (
       if (scanned % 200 === 0) process.stdout.write(`\r  fetched ${scanned}...   `);
       const key = `${sourceName}:${id}`;
       gmailActiveUids.add(key);
-      if (r?.attachmentsPending) {
-        // Hold the exact message in its window. Only a verified prefix can
-        // be combined with a later run's remaining MIME parts.
-        if (!dry && r.attachments.length) await settleGmailAttachments({
-          state, key, result: r, ...attachmentDelivery,
-          save: () => saveState(statePath, state), assertOwned: assertLockOwned || (() => {}),
-        });
-        gmailFilesPaused = true;
-        gmailWindowPaused = true;
-        gmailMoreHistory = true;
-        return null;
-      }
-      if (r?.unread) {
+      // Persist the MIME obligation in the same save as the body or refusal.
+      // The attachment reader has no say in body acceptance or deletion review.
+      if (!dry && r?.envelope && r.attachments) deferGmailChildren(state, key, r);
+      if (r?.unread && (r.unread.reason !== 'attachment' || !r.attachments?.length)) {
         recordUnreadInput(state, key, String(r.version || id), r, unreadNow());
         if (!dry) saveState(statePath,state);
       } else if (r?.envelope && !r.skip) readableForDelivery.add(key);
@@ -22493,8 +22575,6 @@ const cmdIngestRemoteRun = async (
       const storedFamilyConfirmed = storedBeforeSweep == null || storedBeforeSweep.has(key);
       if (!gmailRetriesAtStart.has(id) && storedFamilyConfirmed &&
           (!scannerPolicyChanged || scannerResumeAccepted) && state.done[key] === r.version &&
-          (!r.attachments || (state.gmail_attachment_messages?.[key]?.revision === r.version &&
-            !state.gmail_attachment_messages[key].pending)) &&
           !dry && await verifyGmailAccepted(key,r.version)) {
         if (state.gmail_set_aside && gmailSetAsideRecord(state, id)) clearGmailRetry(state, key, sourceName);
         recordAcceptedDocumentState(state, {
@@ -22511,14 +22591,6 @@ const cmdIngestRemoteRun = async (
       const envelope = sanitizeIngestEnvelope(r.envelope);
       const refusal = credentialRefusalOf(envelope, scannerOn);
       if (refusal) {
-        // Keep the existing body credential refusal, but settle independently
-        // scanned children before this message's credential checkpoint moves.
-        // On interruption the inventory stays pending and accepted siblings
-        // are proved in the current database before any replay.
-        if (!dry && r.attachments?.length) await settleGmailAttachments({
-          state, key, result: r, ...attachmentDelivery,
-          save: () => saveState(statePath, state), assertOwned: assertLockOwned || (() => {}),
-        });
         const skip = { path: "Gmail message", id, reason: "Gmail credential safety check refused this message" };
         recordGmailRefusal(state, key, policyFingerprint);
         localRefused++;
@@ -22534,12 +22606,7 @@ const cmdIngestRemoteRun = async (
         }
         return { skip };
       }
-      const envelopes = [envelope, ...(r.attachments || []).flatMap(part => part.envelope ? [part.envelope] : [])]
-        .flatMap(document => splitOversized(document));
-      if (r.attachments && !dry) {
-        recordGmailAttachments(state, key, r.attachments, r.version, true);
-        saveState(statePath, state);
-      }
+      const envelopes = splitOversized(envelope);
       const currentProof = !dry && state.gmail_part_progress?.[key]
         ? await gmailRead(opts => (options.readCurrentIngestParts ?? readCurrentIngestParts)({
           base, adminKey, source:sourceName, envelopes, request:http, assertOwned:assertLockOwned, ...opts,
@@ -22556,10 +22623,8 @@ const cmdIngestRemoteRun = async (
         keep_doc_uids: envelopes.map(envelope => `${envelope.source_type}:${envelope.source_id}`),
         family_kind: "structural",
         skipKeys: [key, ...envelopes.map(envelope => envelope.source_id)],
-        legacyPartRoot: id, gmailParts, envelopes, attachmentOutcomes: r.attachments,
-        attachmentProof: r.attachmentProof,
+        legacyPartRoot: id, gmailParts, envelopes,
       };
-      for (const part of r.attachmentProof?.parts || []) familyPlan.keep_doc_uids.push(sourceName + ':' + part.source_id);
       familyPlans.set(key, familyPlan);
       return {
         hash: r.version, envelopes: gmailParts.pending, rel: id, stateKey: key, deferState: true, familyPlan,
@@ -22580,7 +22645,7 @@ const cmdIngestRemoteRun = async (
         if (!dry) saveState(statePath, state);
       },
       budgetExpired: () => {
-        const expired = gmailFilesPaused || gmailBudgetExpired();
+        const expired = gmailBudgetExpired();
         // Resolved skips may amortize disk writes, but never cross a deadline
         // without their exact decisions and queue positions in the same save.
         if (!dry && expired && resolvedSinceSave) { saveState(statePath, state); resolvedSinceSave = 0; }
@@ -22743,9 +22808,8 @@ const cmdIngestRemoteRun = async (
       }, save:() => saveState(statePath,state),
     }));
     // MIME children without an accepted body have their own revision map.
-    // Audit them at the same bounded current-database cut without inventing a
-    // body done marker. A lost child records its existing message retry.
-    const attachmentProgressChecked = dry || (!gmailRecent && await revalidateIngestProgress({
+    // Recheck only after body settlement and removal decisions.
+    if (!dry && !gmailRecent) gmailChildAudit = async () => revalidateIngestProgress({
       state, source: sourceName,
       proofs: Object.fromEntries(Object.entries(priorGmailAttachmentProofs)
         .filter(([key, proof]) => state.gmail_attachment_accepted_parts?.[key] === proof)),
@@ -22760,18 +22824,17 @@ const cmdIngestRemoteRun = async (
           deadlineAt: gmailProofDeadline, now: gmailNow,
         }); } catch (error) {
           if (error?.code === 'source_ingest_lock_lost') throw error;
-          if (error?.reason !== 'requestDeadline') gmailOperationalFailure = error;
+          if (error?.ingestStateWriteFailed) throw error;
           return null;
         }
       },
       invalidate: key => {
         delete state.gmail_attachment_accepted_parts[key];
         if (state.gmail_attachment_messages?.[key]) state.gmail_attachment_messages[key].pending = true;
-        recordGmailRetry(state, { stateKey: key }, sourceName);
+        justInvalidated.add(key);
       },
       save: () => saveState(statePath, state),
-    }));
-    gmailProgressChecked = gmailProgressChecked && attachmentProgressChecked;
+    });
     if (!gmailProgressChecked) info(gmailOperationalFailure
       ? "Gmail could not check saved messages. Ask your installer to check it."
       : "Gmail saved-progress verification is deferred. The next refresh will continue the check.");
@@ -23311,7 +23374,7 @@ const cmdIngestRemoteRun = async (
       for (const key of pendingCursor.deleteKeysOnScannerCommit || []) delete state[key];
     }
     saveState(statePath, state);
-  } else if (pendingCursor && !gmailQuotaPaused && !((gmailYielded || gmailFilesPaused) && !gmailLabelGaps && !gmailHistoryMarkerMissing && !tally.failed)) {
+  } else if (pendingCursor && !gmailQuotaPaused && !(gmailYielded && !gmailLabelGaps && !gmailHistoryMarkerMissing && !tally.failed)) {
     const reason = which === "gmail" &&
       (gmailLabelGaps || gmailHistoryMarkerMissing)
       ? `${gmailLabelGaps} message(s) lacked label evidence, ${gmailHistoryMarkerMissing} pre-sweep history marker(s) were unavailable`
@@ -23332,8 +23395,29 @@ const cmdIngestRemoteRun = async (
   // the cursor above.
   // Body settlement is already durable. This separate bounded pass can never
   // move the normal body cursor or discard its pending window.
-  if (gmailAttachmentBackfillRun && !storageWait(remoteStorage,"history") && !gmailWindowPaused && !gmailProviderMore && !gmailOperationalFailure) {
-    await gmailAttachmentBackfillRun();
+  // Check removals before any child request. Keep a nonempty preview
+  // private until it is bound to the last saved state and database marker.
+  const previewGmailRemovals = async () => {
+    try {
+      await removalReview.finish({ sourcePlan: gmailSourceRemovalPlan });
+      return null;
+    } catch (error) {
+      if (!(error instanceof DriveRemovalReviewRequired) || !error.removal_review ||
+          !state.ingest_removal_plan?.targets?.length) throw error;
+      return state.ingest_removal_plan;
+    }
+  };
+  let gmailReviewPlan = which === "gmail" && options.deferGmailRemovals !== true
+    ? await previewGmailRemovals() : null;
+  if (runGmailFiles && !storageWait(remoteStorage,"history") && !gmailYielded && !gmailOperationalFailure) {
+    try {
+      if (gmailChildAudit) gmailChildrenChecked = await gmailChildAudit();
+      await runGmailFiles();
+    } catch (error) {
+      assertLockOwned?.();
+      if (error?.ingestStateWriteFailed || String(error?.code).startsWith("source_ingest_lock_")) throw error;
+      gmailChildrenChecked = false;
+    }
   }
   const totalRefused = tally.refused + localRefused;
   const gmailRetryBacklog = which === "gmail" ? gmailRetryMessageIds(state, sourceName).length : 0;
@@ -23369,15 +23453,16 @@ const cmdIngestRemoteRun = async (
       delete state.gmail_sweep_pending;
       saveState(statePath, state);
     }
-    // Scheduled refresh keeps the durable decision queues without opening a
-    // removal preview. An owner can request the exact plan with direct ingest.
-    if (options.deferGmailRemovals !== true) try { await removalReview.finish({ sourcePlan: gmailSourceRemovalPlan }); }
-    catch (error) {
-      // Only a proved, nonempty owner review is nonblocking. An unverified
-      // inventory, transport failure or malformed plan still fails visibly.
-      if (!(error instanceof DriveRemovalReviewRequired) || !error.removal_review ||
-          !state.ingest_removal_plan?.targets?.length) throw error;
-      const plan = state.ingest_removal_plan;
+  }
+  if (gmailReviewPlan) {
+    const { ingest_removal_plan, ...checkpoint } = state;
+    // Never re-sign a stale preview. A changed checkpoint requires the same
+    // authoritative preview and all the original approval gates again.
+    if (gmailReviewPlan !== ingest_removal_plan || gmailReviewPlan.state !== removalDigest(checkpoint)) {
+      gmailReviewPlan = await previewGmailRemovals();
+    }
+    if (gmailReviewPlan) {
+      const plan = gmailReviewPlan;
       const approval = plan.providerApproval || (plan.sourcePlan?.tooLarge || plan.requireSourceApproval
         ? plan.sourcePlan.fingerprint : null);
       info(`Kept ${plan.targets.length} stored email document(s) for owner review; Gmail can keep updating.`);
@@ -23413,7 +23498,7 @@ const cmdIngestRemoteRun = async (
   // Stepping aside for the daily is not a failure. With nothing else wrong the
   // window closes as catching up, and walk_complete, complete_sweep and
   // provider_check_complete below stay false, so it can never read as current.
-  const gmailYieldedCalmly = which === "gmail" && (gmailYielded || gmailFilesPaused) && !itemGap && !gmailReviewCount && !gmailRetryBacklog &&
+  const gmailYieldedCalmly = which === "gmail" && gmailYielded && !itemGap && !gmailReviewCount && !gmailRetryBacklog &&
     !tally.failed && !coverageGaps && !gmailLabelGaps && !gmailHistoryMarkerMissing && !gmailMeasuredFailure &&
     (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit);
   // A yield before the first item is a clean handoff with no new progress.
@@ -23426,7 +23511,7 @@ const cmdIngestRemoteRun = async (
     lane, started_at: runStartedAt, completed_at: new Date().toISOString(),
     complete_sweep: ["drive", "gmail", "imap"].includes(which) &&
       (!incremental || (which === "gmail" && gmailSweepReady)) &&
-      !hasRemoteGap && totalRefused === 0 && gmailOwnerPending === 0 && !gmailSetAside?.count && !gmailAttachments?.missing && !backfillPending,
+      !hasRemoteGap && totalRefused === 0 && gmailOwnerPending === 0 && !gmailSetAside?.count && !gmailAttachments?.missing && !gmailAttachments?.waiting && gmailChildrenChecked && !backfillPending,
     // Reaching this terminal path means the provider enumeration itself
     // finished. Refused/failed documents and unresolved coverage remain
     // separate measured outcomes and still block complete_sweep.
@@ -23470,7 +23555,11 @@ const cmdIngestRemoteRun = async (
   if (tally.failed || retryableOcrSkips || gmailRetryBacklog) info(summary);
   else ok(summary);
   if (gmailKeptMessages) info(`Kept the more reliable stored text for ${gmailKeptMessages} Gmail message(s).`);
-  if (backfillPending) info("Gmail saved its progress checking older attachments. The next refresh will continue.");
+  if (gmailAttachments && !dry) {
+    saveGmailCounts(gmailAttachments);
+    if (state.gmail_attachment_messages || backfillPending)
+      info(gmailAttachmentLine(gmailAttachments) + (backfillPending || gmailAttachments.waiting ? " · catching up" : ""));
+  }
   if (gmailReviewCount) info(renderCliCommands(GMAIL_REVIEW_ACTION));
   if (gmailSetAside?.count) info(`Gmail ${finalStatus === "ready" && !gmailMoreHistory ? "ok, " : ""}${gmailSetAsideOwnerCopy(gmailSetAsideFields(gmailSetAside))}`);
   if (gmailRetryBacklog) info(`${gmailRetryBacklog} held for retry; ${gmailNewRetryFailures} newly held. This ingest remains incomplete.`);
@@ -42972,6 +43061,8 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            --dry-run for read-only provider review
                                            --verify-drive-history checks a quiet sync
                                            against every approved folder and stored copy
+    brain ingest     <manifest> --from gmail --attachments-only [--max-minutes 120]
+                                           resume Gmail files, leaving mail history in place
     brain ingest     <manifest> --from gmail  sync connected Gmail (--dry-run to preview;
                                            --pace-vectors-per-minute N bounds new vector work)
     brain ingest     <manifest> --from calendar  sync Google Calendar (--dry-run to preview)

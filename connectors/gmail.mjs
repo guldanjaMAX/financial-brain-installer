@@ -9,10 +9,9 @@ export { DEFAULT_QUERY, DEFAULT_EXCLUDED_LABEL_IDS, normalizeGmailSince, gmailQu
  *
  * TWO DESIGN CHOICES WORTH KNOWING
  *
- * format=raw, not format=full. Raw returns the whole RFC 822 message, which the
- * local .eml extractor already parses correctly, including RFC 2047 encoded
- * subjects where names and clients actually appear. Using format=full would mean
- * reimplementing MIME traversal against a second shape for no gain.
+ * The Mac sync uses Gmail's structured body and MIME descriptors. Fetch
+ * external bytes only for admissible attachments, after the body commits.
+ * The raw RFC 822 adapter remains available for local callers.
  *
  * Marketing mail is excluded by default, and this is not tidiness. A real
  * mailbox is mostly newsletters, and in a previous corpus newsletter HTML took
@@ -20,6 +19,9 @@ export { DEFAULT_QUERY, DEFAULT_EXCLUDED_LABEL_IDS, normalizeGmailSince, gmailQu
  * mail dominate retrieval, so it is filtered at the query rather than after.
  */
 
+import { decodeWords } from "postal-mime";
+import { gmailPayloadParts, gmailHeader } from "../worker/src/lib/cloud-gmail-reader.js";
+import { attachmentPreflightStatus } from "../worker/src/lib/email-attachments.js";
 import { createHash } from "node:crypto";
 import { extract } from "../ingest/extract.mjs";
 import "../ingest/formats.mjs";
@@ -437,6 +439,82 @@ export async function messagePolicy(getAccessToken, id, opts = {}) {
   };
 }
 
+function payloadPart(payload, path) {
+  for (const n of path.split('.').slice(1)) payload = payload?.parts?.[Number(n) - 1];
+  return payload;
+}
+
+// Gmail can move even the plain or HTML message body behind a part
+// handle. Fetch only unnamed body text here. Named and attachment-disposition
+// parts always stay on the independent, size-limited attachment path.
+async function resolveBodyText(getToken, id, payload, opts) {
+  const pending = [payload];
+  let remaining = MAX_RAW_MESSAGE_BYTES;
+  while (pending.length) {
+    const part = pending.pop();
+    if (!part || part.filename || /^attachment\b/i.test(gmailHeader(part,'Content-Disposition'))) continue;
+    const handle = part.body?.attachmentId;
+    if (!handle && Array.isArray(part.parts)) {
+      for (const child of part.parts) pending.push(child);
+    }
+    if (!/^text\/(plain|html)$/i.test(part.mimeType)) continue;
+    if (handle) {
+      const size = part.body.size;
+      if (!Number.isSafeInteger(size) || size < 0 || size > remaining ||
+          typeof handle !== 'string' || !/^[A-Za-z0-9_-]{1,4096}$/.test(handle)) return false;
+      const {content} = await loadGmailPart(getToken,id,payload,{attachmentId:handle,
+        mimePartPath:'1',size},opts,size);
+      if (!content) return false;
+      part.body = {size, data:content.toString('base64url')};
+    }
+    if (part.body?.size != null) {
+      const {size, data = ''} = part.body;
+      if (!Number.isSafeInteger(size) || size < 0 || size > remaining ||
+          typeof data !== 'string' || Buffer.byteLength(data,'base64url') !== size) return false;
+      remaining -= size;
+    }
+  }
+  return true;
+}
+
+function structuredEmail(payload) {
+  const { body, manifest, unreadable } = gmailPayloadParts(payload);
+  if (!body && !manifest.length) return { error:true, code:'email_unreadable' };
+  const headers = ['From','To','Cc','Date','Subject'].map(name => [name, decodeWords(gmailHeader(payload,name))]);
+  const head = headers.filter(([,value]) => value).map(([name,value]) => name + ': ' + value);
+  const { From:from, Date:sent } = Object.fromEntries(headers);
+  // The complete original names still pass through the parent's credential
+  // gate. Descriptors, provider handles and bytes never enter the checkpoint.
+  const names = manifest.map(part => payloadPart(payload,part.mimePartPath)?.filename).filter(Boolean);
+  if (names.length) head.push('Attachments: ' + names.join(', '));
+  return { text:[...head, '', body].join('\n'), incomplete:unreadable,
+    ...(unreadable ? { note:'Some body text could not be decoded.' } : {}),
+    email:{from, occurredAt:Number.isFinite(Date.parse(sent)) ? new Date(sent).toISOString() : null, attachments:manifest} };
+}
+
+async function loadGmailPart(getToken, id, payload, part, opts, limit = EMAIL_ATTACHMENT_LIMITS.fileBytes) {
+  let data = payloadPart(payload, part.mimePartPath)?.body;
+  if (part.attachmentId) {
+    try {
+      data = await api(getToken, '/users/me/messages/' + encodeURIComponent(id) + '/attachments/' +
+        encodeURIComponent(part.attachmentId), { ...opts, search:{fields:'data,size'},
+        maxResponseBytes:Math.ceil(limit / 3) * 4 + 4096 });
+    } catch (error) {
+      if (isPermanentMessageFailure(error)) return { ...part, missingStatus:'fetch_missing' };
+      if (error?.reason === 'responseLimit') return { ...part, missingStatus:'file_limit' };
+      throw gmailOperationError(error, GMAIL_OPERATIONS.message);
+    }
+  }
+  if (typeof data?.data !== 'string') return { ...part, missingStatus:'fetch_missing' };
+  if (data.size > limit || data.data.length > Math.ceil(limit / 3) * 4) return { ...part, missingStatus:'file_limit' };
+  if (!/^[A-Za-z0-9_-]*={0,2}$/.test(data.data) || data.data.replace(/=+$/, '').length % 4 === 1)
+    throw new Error('Invalid Gmail attachment encoding');
+  const content = fromB64Url(data.data);
+  if (content.length !== data.size || (part.size !== null && content.length !== part.size))
+    throw new Error('Gmail attachment length changed');
+  return { ...part, content };
+}
+
 /** One message to one envelope, parsed by the same code that reads .eml files. */
 let mimeParserTail = Promise.resolve();
 export async function toEnvelope(
@@ -453,7 +531,8 @@ export async function toEnvelope(
   let msg;
   try {
     msg = await api(getAccessToken, `/users/me/messages/${id}`, {
-      search: { format: "raw" }, maxResponseBytes: MAX_RAW_RESPONSE_BYTES, ...opts,
+      search: attachmentBudget ? { format:"full", fields:"id,threadId,historyId,labelIds,internalDate,payload" }
+        : { format:"raw" }, maxResponseBytes: MAX_RAW_RESPONSE_BYTES, ...opts,
     });
   } catch (e) {
     if (e instanceof DriveError && e.reason === "responseLimit" && e.status === 200) return oversize();
@@ -487,7 +566,8 @@ export async function toEnvelope(
       cursor_blocking: labelDecision.cursor_blocking,
     };
   }
-  if (!msg?.raw) {
+  if (msg?.payload && msg.id !== id) throw new Error('Gmail message identity changed');
+  if (!msg?.payload && !msg?.raw) {
     return {
       skip: { path: id, id, reason: "the message had no content" },
       unreadable_content: "empty",
@@ -496,12 +576,12 @@ export async function toEnvelope(
     };
   }
 
-  if (Number(msg.sizeEstimate) > MAX_RAW_MESSAGE_BYTES ||
-      (typeof msg.raw === "string" && msg.raw.length > Math.ceil(MAX_RAW_MESSAGE_BYTES / 3) * 4)) {
+  if (!msg.payload && (Number(msg.sizeEstimate) > MAX_RAW_MESSAGE_BYTES ||
+      (typeof msg.raw === "string" && msg.raw.length > Math.ceil(MAX_RAW_MESSAGE_BYTES / 3) * 4))) {
     return oversize();
   }
-  if (typeof msg.raw !== "string" || !/^[A-Za-z0-9_-]+={0,2}$/.test(msg.raw) ||
-      msg.raw.replace(/=+$/, "").length % 4 === 1) {
+  if (!msg.payload && (typeof msg.raw !== "string" || !/^[A-Za-z0-9_-]+={0,2}$/.test(msg.raw) ||
+      msg.raw.replace(/=+$/, "").length % 4 === 1)) {
     return unreadable("malformed_mime", "the message could not be parsed");
   }
   // Transport can overlap; decoded MIME, archive expansion and PDF children
@@ -512,7 +592,10 @@ export async function toEnvelope(
   mimeParserTail = new Promise(resolve => { release = resolve; });
   await previous;
   try {
-  const got = await extract(fromB64Url(msg.raw), "message.eml", { checkAttachments: true, includeAttachments: true });
+  if (msg.payload && !await resolveBodyText(getAccessToken,id,msg.payload,opts)) {
+    return unreadable("malformed_mime", "the message body was incomplete");
+  }
+  const got = msg.payload ? structuredEmail(msg.payload) : await extract(fromB64Url(msg.raw), "message.eml", { checkAttachments: true, includeAttachments: true });
   if (got.error || got.text == null) {
     if (got.code === "email_attachment_unreadable") return unreadable("attachment_unreadable", "the message had an unreadable attachment");
     if (got.code === "email_oversize") return oversize();
@@ -540,19 +623,26 @@ export async function toEnvelope(
   const prefix = attachmentPrefix?.revision === version && attachmentPrefix.outcomes.length < inventory.length &&
     attachmentPrefix.outcomes.every((part, i) => inventory[i].mimePartPath === part.path) ? attachmentPrefix : null;
   const offset = prefix?.outcomes.length || 0;
-  const slice = inventory.slice(offset, offset + (attachmentBudget?.left ?? EMAIL_ATTACHMENT_LIMITS.files));
-  if (attachmentBudget) attachmentBudget.left -= slice.length;
-  const attachments = await extractEmailAttachments(slice, {
-    sourceName, messageId: id, sender: got.email?.from, sentAt: got.email?.occurredAt || null,
-    receivedAt, uri,
-  });
+  const attachments = [];
+  const context = { sourceName, messageId:id, sender:got.email?.from,
+    sentAt:got.email?.occurredAt || null, receivedAt, uri };
+  for (const part of inventory.slice(offset)) {
+    const status = attachmentPreflightStatus({ ...part, size:part.size ?? part.content?.byteLength });
+    if (attachmentBudget?.defer || (status && msg.payload)) {
+      attachments.push({ mime_part_path:part.mimePartPath, status:status || 'waiting' });
+      continue;
+    }
+    if (!status && attachmentBudget?.expired?.()) break;
+    const loaded = msg.payload ? await loadGmailPart(getAccessToken, id, msg.payload, part, opts) : part;
+    attachments.push(...await extractEmailAttachments([loaded], context));
+  }
   if (prefix) attachments.unshift(...prefix.outcomes.map(({path, status}) => ({ mime_part_path: path, status })));
   // The MIME parser inventories attachments before their contents are read.
   // Replace that provisional omission with the actual child outcomes. Keep
   // unrelated extraction warnings and every unread/withheld child as gaps.
-  const missingAttachments = attachments.filter(part => !['extracted', 'inline_excluded'].includes(part.status)).length;
+  const missingAttachments = attachments.filter(part => !['extracted', 'inline_excluded', 'waiting'].includes(part.status)).length;
   const legacyAttachmentGap = got.unread?.reason === 'attachment';
-  const unread = missingAttachments ? { reason: 'attachment', attachments: missingAttachments }
+  const unread = !attachmentBudget?.defer && missingAttachments ? { reason: 'attachment', attachments: missingAttachments }
     : legacyAttachmentGap ? undefined : got.unread;
   const incomplete = Boolean(unread) || (got.incomplete === true && (!legacyAttachmentGap || Boolean(got.note)));
 

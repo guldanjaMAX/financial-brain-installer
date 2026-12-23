@@ -193,7 +193,7 @@ for (const mode of ["verified", "wrong receipt", "invalid count", "refusal"]) {
       const calls = [];
       f.messagePage = (_, options) => {
         calls.push(options.pageToken);
-        return { ids: ["arrival"], nextPageToken: "other" };
+        return options.pageToken ? { ids: [], nextPageToken: null } : { ids: ["arrival"], nextPageToken: "other" };
       };
       if (mode === "refusal") {
         const accept = f.respond;
@@ -230,7 +230,7 @@ for (const mode of ["verified", "wrong receipt", "invalid count", "refusal"]) {
       });
       assert.ok(f.calls.length, "the actual batch writer ran");
       assert.equal(f.calls[0][0], "arrival");
-      assert.deepEqual(calls, [null]);
+      assert.deepEqual(calls, [null, "other"]);
       assert.deepEqual(snapshots[0].gmail_batch_window, state.gmail_batch_window);
       assert.deepEqual(snapshots[0].gmail_recovery, state.gmail_recovery);
       assert.deepEqual(f.reads, ["arrival", "older"]);
@@ -276,7 +276,7 @@ test("an interrupted recent pass resumes unseen mail even after the newest page 
   t.mock.timers.enable({ apis: ["Date"], now: start });
   await fixture(async f => {
     f.options = { dailyRecent: true, ingestDeadlineAt: start + 60_000 };
-    f.messagePage = () => ({ ids: ["one", "two"], nextPageToken: "more" });
+    f.messagePage = (_, { pageToken }) => pageToken ? { ids: [], nextPageToken: null } : { ids: ["one", "two"], nextPageToken: "more" };
     const respond = f.respond;
     f.respond = docs => {
       t.mock.timers.setTime(start + 31_000);

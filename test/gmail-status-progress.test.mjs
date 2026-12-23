@@ -490,8 +490,9 @@ test("unsupported attachments found by the backfill never turn Gmail into an unr
   const ids = Array.from({ length: 44 }, (_, i) => "older-" + i);
   for (const id of ids) storeReadableGmail(product, id);
   const file = { name: "sample.zip", mime: "application/zip", bytes: Buffer.from("PK synthetic") };
-  f.options = { ingestNowMs: Date.now, gmail: {
+  f.options = { ingestNowMs: Date.now, gmailAttachmentBackfillMaxMessages: 10, gmail: {
     GMAIL_ATTACHMENT_POLICY_VERSION: 1,
+    messagePolicy: async () => ({allowed:true}),
     currentHistoryId: async () => f.marker,
     listHistory: async () => ({ ids: [], deletedIds: [], historyId: f.marker, hasMore: false }),
     listMessagePage: async () => ({ ids, nextPageToken: null }),

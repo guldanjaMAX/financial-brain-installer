@@ -46,7 +46,7 @@ test("Gmail stores the year-end native 1099 as a verified child of its delivery 
   };
   const run = await f.once();
   assert.ifError(run.error);
-  assert.deepEqual(f.reads, ["yearend-notice"], "the real connector extraction decision was reached");
+  assert.deepEqual(f.reads, ["yearend-notice","yearend-notice"], "the real connector reached both body and file reads");
   const parent = f.remoteParts.get("yearend-notice"), doc=f.remoteParts.get("yearend-notice#mime1.2");
   assert.ok(parent && doc, "the message and its independently identified attachment were acknowledged");
   assert.match(doc.content, /1099-NEC/);assert.match(doc.content, /120000\.00/);
@@ -87,14 +87,14 @@ test("Gmail names a no-text PDF gap and preserves independently readable sibling
   assert.equal(result.envelope.text_reliable,false,"missing sibling contents remain measured");
 });
 
-test("Gmail names corrupt and oversized files, reads through file twelve and defers file thirteen", async t => {
+test("Gmail names corrupt and oversized files, reads through file thirteen while time remains", async t => {
   const result = await attachmentEnvelope(t, pdfMail([
     ["broken.pdf", Buffer.from("not a PDF")],["large.pdf", Buffer.alloc(8 * 1024 * 1024 + 1, 32)],
     ...Array.from({ length: 11 }, () => ["form.pdf", yearend("synthetic-1099-nec-2025.pdf")]),
   ]));
   assert.match(result.envelope.content,/Synthetic message body/);
-  assert.equal(result.attachments.length,12);
-  assert.equal(result.attachmentsPending,true);
+  assert.equal(result.attachments.length,13);
+  assert.equal(result.attachmentsPending,undefined);
   assert.equal(result.attachments[0].status,'type_mismatch');
   assert.equal(result.attachments[1].status,'file_limit');
   assert.ok(result.attachments.slice(2).every(part => part.status === 'extracted'));
@@ -152,14 +152,15 @@ test("the complete attachment credential gate withholds sensitive PDF text befor
   f.ids=["attachment-secret"];
   f.customEnvelope=async(id,options,readOptions)=>{
     const result=await toEnvelope(async()=>"fixture",id,options,readOptions);
-    assert.equal(result.attachments[0].status,'credential_withheld',"the complete-document privacy decision was reached");
+    assert.equal(result.attachments[0].status,options.attachmentBudget?.defer ? 'waiting' : 'credential_withheld',"the complete-document privacy decision was reached");
     assert.equal(credentialRefusalOf(result.envelope),null,'the independently safe email body remains usable');
     assert.equal(JSON.stringify(result).includes(marker),false,'no sensitive attachment text leaves extraction');
     return result;
   };
   f.providerFetch=()=>json({raw:message,labelIds:["INBOX"],historyId:"fixture-revision"});
   const run=await f.once();assert.ifError(run.error);
-  assert.deepEqual(f.reads,["attachment-secret"]);assert.equal(f.calls.length,1,'the safe family reached the real batch writer');
+  assert.deepEqual(f.reads,["attachment-secret","attachment-secret"]);
+  assert.deepEqual(f.calls,[["attachment-secret"],["attachment-secret#mime1.2"]], 'the writer accepted the body before the withheld marker');
   assert.equal(f.calls.flat().length,2,'both safe body and explicit withheld marker were delivered');
   assert.equal(f.stored.size,2);assert.equal(JSON.stringify([...f.remoteParts.values()]).includes(marker),false);
   assert.equal(f.remoteParts.get('attachment-secret#mime1.2').metadata.attachment.status,'credential_withheld');

@@ -460,3 +460,6 @@ export async function readMailboxChanges({ cursor, pageSize = 100, maxMessages =
   for (const item of outcomes) counts[item.outcome]++;
   return { outcomes, counts, ...(counts.not_read === 0 ? { nextCursor: changes.nextCursor } : {}) };
 }
+
+// Pure MIME helpers shared with the Mac connector. No cloud credentials or request path.
+export { extractParts as gmailPayloadParts, header as gmailHeader };

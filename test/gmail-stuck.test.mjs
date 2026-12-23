@@ -127,7 +127,10 @@ test("failed background readback defers the proof and keeps accepted new mail", 
   assert.equal(daily.sources[0].issue_code, "REMOTE_UNAVAILABLE");
   assert.equal(daily.sources[0].http_status, 503);
   const strict = await f.once({ only: "gmail" }, { allowPartialRefresh: false, deferGmailRemovals: true });
-  assert.deepEqual(strict.error?.entry_failures?.[0]?.cause, { issue_code: "REMOTE_UNAVAILABLE", http_status: 503 });
+  const cause = strict.error?.entry_failures?.[0]?.cause;
+  assert.ok(Number.isSafeInteger(cause?.gmail_stop?.line) && cause.gmail_stop.line > 0);
+  assert.deepEqual(cause, { issue_code: "REMOTE_UNAVAILABLE", http_status: 503,
+    gmail_stop: { class_name:"Error", file:"brain.mjs", line:cause.gmail_stop.line } });
 }));
 
 test("provider history alone produces a catching-up receipt", () => fixture(async f => {

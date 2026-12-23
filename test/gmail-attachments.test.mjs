@@ -86,8 +86,10 @@ test('a failed attachment delivery retains accepted siblings and resumes without
   })});
   const first=await f.once();
   assert.ok(f.calls.length && f.sleeps.length,'real writer and retry decision reached');
-  assert.equal(first.state.done['gmail:fixture-message'],undefined);
-  assert.equal(first.state.gmail_retry?.['gmail:fixture-message'],true);
+  assert.ifError(first.error);
+  assert.equal(first.state.done['gmail:fixture-message'],'fixture-revision');
+  assert.equal(first.state.gmail_retry?.['gmail:fixture-message'],undefined);
+  assert.equal(first.state.history_id,'next');
   assert.ok(f.remoteParts.has('fixture-message'),'accepted body survives');
   assert.ok(f.remoteParts.has('healthy-message#mime1.2'),'later healthy attachment survives');
   assert.ok(first.state.gmail_attachment_messages?.['gmail:fixture-message']?.pending,'child inventory is durable before coverage');
@@ -153,9 +155,13 @@ test('row omissions and cached formulas remain useful but cannot claim reliable 
   assert.equal(got.attachments[1].status,'extracted');
 });
 
-test('raw Gmail pauses after twelve files and keeps the thirteenth for the next run',async()=>{
+test('raw Gmail can read a thirteenth file or pause on elapsed time',async()=>{
   const parts=Array.from({length:13},(_,i)=>({...csv,name:'table-'+i+'.csv'}));
-  const count=await read(parts);
+  const all=await read(parts);
+  assert.equal(all.attachments.length,13);
+  assert.ok(all.attachments.every(x=>x.status==='extracted'));
+  let elapsed=0;
+  const count=await read(parts,{attachmentBudget:{expired:()=>elapsed++ >= 12}});
   assert.equal(count.attachments.length,12);
   assert.ok(count.attachments.every(x=>x.status==='extracted'));
   assert.equal(count.attachmentsPending,true);
@@ -430,7 +436,7 @@ test('a credential-bearing attachment filename does not discard a readable sibli
 }));
 
 
-test('a refused parent waits for child delivery and resumes without replaying successful siblings',async()=>fixture(async f=>{
+test('a refused parent records independent child delivery and resumes without replaying successful siblings',async()=>fixture(async f=>{
   const secret=['sk','proj','C9'.repeat(20)].join('-');
   f.ids=['fixture-message'];
   f.customEnvelope=()=>read([{...csv,name:`${secret}.csv`},csv]);
@@ -441,12 +447,13 @@ test('a refused parent waits for child delivery and resumes without replaying su
     return {source_id:doc.source_id,status:'created',chunks:1};
   })});
   const first=await f.once();
-  assert.ok(first.error,'the actual child writer failure stops settlement');
+  assert.ifError(first.error);
+  assert.equal(first.receipt.docs_refused,1,'parent refusal is already settled');
   assert.ok(f.calls.flat().includes('fixture-message#mime1.3') && f.sleeps.length,'writer and retry decisions were reached');
   assert.ok(f.remoteParts.has('fixture-message#mime1.2'),'accepted withheld outcome survives');
   assert.equal(first.state.gmail_attachment_messages['gmail:fixture-message'].pending,true);
   assert.equal(first.state.history_id,'next','existing Gmail cursor settlement carries a durable retry obligation');
-  assert.equal(first.state.gmail_retry['gmail:fixture-message'],true,'the failed child cannot be crossed without its exact retry');
+  assert.equal(first.state.gmail_retry?.['gmail:fixture-message'],undefined,'only the pending child is retried');
   assert.equal(first.state.done['gmail:fixture-message'],undefined,'the parent is not accepted');
   fail=false;
   const offset=f.calls.length;
@@ -515,7 +522,7 @@ test('a cached parent credential refusal cannot bypass missing attachment repair
   const checked=await f.once();
   assert.ifError(checked.error);
   assert.ok(f.partProofCalls.slice(proofOffset).flat().includes('fixture-message#mime1.3'),'the missing child reached current-database verification');
-  assert.equal(checked.state.gmail_retry['gmail:fixture-message'],true);
+  assert.equal(checked.state.gmail_retry?.['gmail:fixture-message'],undefined);
   assert.equal(checked.state.gmail_attachment_messages['gmail:fixture-message'].pending,true);
   const offset=f.calls.length, reads=f.reads.length;
   const repaired=await f.once();

@@ -15,7 +15,7 @@ test('daily finishes interrupted new mail before returning to older history', as
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
   await gmailFixture(async f => {
     f.ids = ['older', 'today', 'newest'];
-    f.messagePage = () => ({ ids: ['newest', 'today'], nextPageToken: 'older-page' });
+    f.messagePage = (_, { pageToken }) => pageToken ? { ids: [], nextPageToken: null } : { ids: ['newest', 'today'], nextPageToken: 'older-page' };
     f.options = { dailyRecent: true, ingestDeadlineAt: NOW + 60000 };
     const send = f.respond;
     f.respond = docs => {
@@ -48,7 +48,7 @@ for (const scenario of ['backfill', 'unsupported', 'mixed failure']) {
       f.options = { gmail: {
         GMAIL_ATTACHMENT_POLICY_VERSION: 1,
         listHistory: async () => ({ ids: ['today'], deletedIds: [], historyId: 'next', hasMore: false }),
-        listMessagePage: async () => ({ ids: ['old'], nextPageToken: scenario === 'backfill' ? 'more' : null }),
+        listMessagePage: async (_, {pageToken}) => pageToken ? null : ({ ids: ['old'], nextPageToken: scenario === 'backfill' ? 'more' : null }),
         messagePolicy: async () => ({ allowed: true }),
         toEnvelope: async (_, id) => {
           f.reads.push(id);
@@ -114,7 +114,7 @@ function fixture() {
   return {options,calls,store,disk:()=>disk,restart:()=>{options.state=structuredClone(disk);}};
 }
 
-test('90-day backfill resumes its bounded page without changing normal body state',async()=>{
+test('whole-period backfill resumes its bounded page without changing normal body state',async()=>{
   const f=fixture();
   const before=structuredClone(f.options.state);
   const a=await runGmailAttachmentBackfill(f.options);
@@ -124,8 +124,9 @@ test('90-day backfill resumes its bounded page without changing normal body stat
   assert.equal(f.calls.write.length,1);
   const checkpoint=f.disk().gmail_attachment_backfill;
   assert.equal(checkpoint.upper_ms,NOW);
-  assert.equal(checkpoint.lower_ms,NOW-90*86400000);
-  assert.match(f.calls.list[0].query,/has:attachment after:\d+ before:\d+/);
+  assert.equal(checkpoint.lower_ms,0);
+  assert.match(f.calls.list[0].query,/has:attachment before:\d+/);
+  assert.doesNotMatch(f.calls.list[0].query,/after:/);
   f.restart();
   f.options.now=()=>NOW+86400000;
   const b=await runGmailAttachmentBackfill(f.options);
@@ -154,6 +155,7 @@ test('a failed child delivery cannot checkpoint its message, while successful si
 
 test('owner removals and out-of-bound provider results cannot admit attachment content',async()=>{
   const f=fixture();f.options.maxMessages=2;
+  f.options.since='2026-01-01';
   f.options.isOwnerRemoved=async id=>{f.calls.owner.push(id);return id==='first';};
   const readFixture=f.options.read;
   f.options.read=async id=>{const r=await readFixture(id);r.envelope.occurred_at='2025-01-01T00:00:00.000Z';return r;};
@@ -237,7 +239,7 @@ test('a restored database cannot certify a historical MIME child that had no acc
   assert.ifError(next.error);
   assert.equal(next.state.history_id,first.state.history_id,'restore audit does not rewind the body cursor');
   assert.equal(next.state.done['gmail:old-message'],undefined,'a child proof never invents body acceptance');
-  assert.equal(next.state.gmail_retry['gmail:old-message'],true,'missing child leaves its exact parent retry');
+  assert.equal(next.state.gmail_retry?.['gmail:old-message'],undefined,'a missing child never retries the parent');
   assert.equal(next.state.gmail_attachment_messages['gmail:old-message'].pending,true);
   const offset=f.calls.length;
   const repaired=await f.once();
@@ -249,8 +251,9 @@ test('a restored database cannot certify a historical MIME child that had no acc
 
 }));
 
-test('a run shares twelve files across deliveries and resumes without replaying the prefix', async () => gmailFixture(async f => {
+test('a timed cut across deliveries resumes without replaying the prefix', async () => gmailFixture(async f => {
   f.ids = ['first','second'];
+  let elapsed = 0, stopped = false;
   const parts = Array.from({length: 8}, (_,i) => ({...csv, name:'report-'+i+'.csv'}));
   f.options = { ingestNowMs: () => NOW, gmail: {
     GMAIL_ATTACHMENT_POLICY_VERSION: 1,
@@ -258,7 +261,13 @@ test('a run shares twelve files across deliveries and resumes without replaying 
     listHistory: async () => ({ ids:f.ids, deletedIds:[], historyId:f.marker, hasMore:false }),
     listMessagePage: async () => ({ids:[], nextPageToken:null}),
     messagePolicy: async () => ({allowed:true}),
-    toEnvelope: async (_token,id,options) => read(parts,{id,...options}),
+    toEnvelope: async (_token,id,options) => {
+      if (!options.attachmentBudget.defer && !stopped) options.attachmentBudget = { expired: () => {
+        elapsed += 5000;
+        return stopped = elapsed > 60000;
+      } };
+      return read(parts,{id,...options});
+    },
   }};
   f.respond = docs => Response.json({results:docs.map(doc=>{
     f.stored.add(doc.metadata?.family_of || 'gmail:'+doc.source_id);
@@ -267,13 +276,14 @@ test('a run shares twelve files across deliveries and resumes without replaying 
   const first = await f.once();
   assert.ifError(first.error);
   assert.equal(f.calls.flat().filter(x=>x.includes('#mime')).length,12);
-  assert.equal(first.state.history_id,'prior');
+  assert.equal(first.state.history_id,'next');
   assert.equal(first.state.gmail_attachment_prefix['gmail:second'].outcomes.length,4);
   assert.equal(first.receipt.status,'ready');
   const second = await f.once();
   assert.ifError(second.error);
   assert.equal(second.state.history_id,'next');
-  assert.equal(second.state.gmail_accepted_parts['gmail:second'].parts.length,9);
+  assert.equal(second.state.gmail_accepted_parts['gmail:second'].parts.length,1);
+  assert.equal(second.state.gmail_attachment_accepted_parts['gmail:second'].parts.length,8);
   const ids = f.calls.flat().filter(x=>x.includes('#mime'));
   assert.equal(ids.length,16);
   assert.equal(new Set(ids).size,16);

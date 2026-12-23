@@ -1,4 +1,4 @@
-import { projectHelpCloudConnections, helpBankTieOut, projectHelpDaily, projectHelpCalendar } from './help-intake-contract.mjs';
+import { gmailAttachmentFields, gmailStopFields, projectHelpCloudConnections, helpBankTieOut, projectHelpDaily, projectHelpCalendar } from './help-intake-contract.mjs';
 import { buildHelpDiagnostics, HELP_SOURCE_KINDS, isHelpDiagnosticLine } from "./help-diagnostics.mjs";
 import { buildHelpEvidence, helpEvidenceCode, validHelpEvidence } from "./help-evidence.mjs";
 import { helpBankCode } from "./worker/src/lib/help-bank-codes.js";
@@ -54,6 +54,8 @@ export function projectHelpBundle(input, now = Date.now()) {
       last_attempt_at: instant(row?.last_attempt_at, now), last_good_run_at: instant(row?.last_good_run_at, now),
       failed: count(row?.failed), refused: count(row?.refused),
       ...(kind === "gmail" ? {
+        ...gmailStopFields(row.gmail_stop),
+        ...gmailAttachmentFields(row.gmail_attachments),
         emails_with_unread_attachments: count(row.emails_with_unread_attachments),
         gmail_unreadable_count: count(row.gmail_unreadable_count),
         gmail_set_aside_count: count(row.gmail_set_aside_count),
@@ -136,6 +138,8 @@ export function collectHelpBundle(checkup, now) {
         failed: source.failed_documents, refused: source.last_attempt_refused, schedule: source.schedule,
         // These measurements can overlap. Keep them separate and content-free.
         emails_with_unread_attachments: normalizeUnreadSummary(source.unread_inputs)?.reasons.attachment,
+        ...gmailStopFields(source.gmail_stop),
+        ...gmailAttachmentFields(source.gmail_attachments),
         gmail_unreadable_count: source.gmail_unreadable_count,
         gmail_set_aside_count: source.gmail_set_aside_count,
         next_run: source.next_run, schedule_present: source.schedule_present, schedule_fired: source.schedule_fired,

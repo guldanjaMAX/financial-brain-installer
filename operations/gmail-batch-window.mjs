@@ -107,7 +107,7 @@ export function openGmailBatchWindow(state, history, policyFingerprint, retryIds
 
 // The independent additions page never commits a provider cursor. Re-admit
 // unfinished identities under current policy, even if newer arrivals have
-// pushed them off the first page. Leave overflow on the normal history feed.
+// pushed them off the first page. The separate page token covers overflow.
 export function openRecentGmailWindow(state, newest, policyFingerprint, anchor, unseen) {
   const prior = readGmailBatchWindow({ history_id: state.history_id,
     gmail_batch_window: state.gmail_recent_window }, policyFingerprint);
@@ -153,4 +153,46 @@ export function pruneGmailSinglePartPlans(state, source) {
         state.done?.[entry.stateKey] === entry.hash && !state.skipped?.[entry.stateKey] &&
         !gmailNeedsFamilyReconciliation(entry.family)) delete state.ingest_pending_families[base];
   }
+}
+
+// A page and its unread IDs must become durable together. Never advance a
+// provider token past a partial page. The history window remains independent.
+export async function listRecentGmailWindow({ state, policyFingerprint, anchor, daily, unseen,
+  saved, now, deadlineAt, list, save }) {
+  const prior = readGmailBatchWindow({ history_id: state.history_id,
+    gmail_batch_window: state.gmail_recent_window }, policyFingerprint);
+  const page = state.gmail_recent_page;
+  let token = page?.policy === policyFingerprint && page.anchor === anchor ? page.token : null;
+  if (token !== null && (typeof token !== 'string' || !token.length || token.length > 8192)) invalid();
+  const pending = (prior?.remaining_ids || []).filter(unseen);
+  const additions = new Set();
+  const tokens = new Set();
+  let window = prior;
+  const resuming = token !== null;
+  // Resume from the parked page before testing for a saved item. The last
+  // run's newly saved page would otherwise hide the unsaved page behind it.
+  while ((daily || token) && now() < deadlineAt && tokens.size < 40 &&
+      additions.size + pending.length <= GMAIL_BATCH_WINDOW_MAX_IDS - 50) {
+    if (tokens.has(token)) invalid();
+    tokens.add(token);
+    const next = await list(token);
+    if (!next) break;
+    if (!Array.isArray(next.ids) || next.ids.length > 50 || !next.ids.every(identity)) invalid();
+    let reached = false;
+    for (const id of next.ids) {
+      if (saved(id)) { reached = true; break; }
+      if (unseen(id)) additions.add(id);
+    }
+    token = reached ? null : next.nextPageToken ?? null;
+    if (token !== null && (typeof token !== 'string' || !token.length || token.length > 8192)) invalid();
+    if (token) state.gmail_recent_page = { policy: policyFingerprint, anchor, token };
+    else delete state.gmail_recent_page;
+    const admitted = resuming ? [...pending, ...additions] : [...additions, ...pending];
+    window = openRecentGmailWindow({ history_id: state.history_id }, [...new Set(admitted)], policyFingerprint, anchor, unseen);
+    if (window) state.gmail_recent_window = window;
+    else delete state.gmail_recent_window;
+    save();
+    if (!token) break;
+  }
+  return window;
 }

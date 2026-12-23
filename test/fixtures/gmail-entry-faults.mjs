@@ -26,7 +26,7 @@ for (const [needle, branch] of [
   ["recordAcceptedDocumentState(state, {", "unchanged"],
   ["const envelope = sanitizeIngestEnvelope(r.envelope);", "normal"],
   ["const refusal = credentialRefusalOf(envelope, scannerOn);", "normal"],
-  ["const envelopes = [envelope, ...(r.attachments || []).flatMap(", "normal"],
+  ["const envelopes = splitOversized(envelope);", "normal"],
 ]) {
   // The two acceptance branches have deliberately identical first statements.
   const section = branch === "unchanged" ? "if (!gmailRetriesAtStart.has(id) && storedFamilyConfirmed &&" : "const prepareGmail =";
@@ -71,7 +71,7 @@ for (const [section, needle] of [
   ["export async function messagePolicy", "const decision = gmailLabelDecision("],
   ["export async function toEnvelope", "msg = await api(getAccessToken,"],
   ["export async function toEnvelope", "const observedDecision = gmailLabelDecision("],
-  ["export async function toEnvelope", "const got = await extract(fromB64Url(msg.raw), \"message.eml\", { checkAttachments: true, includeAttachments: true });"],
+  ["export async function toEnvelope", "const got = msg.payload ? structuredEmail(msg.payload) : await extract(fromB64Url(msg.raw), \"message.eml\", { checkAttachments: true, includeAttachments: true });"],
   ["export async function toEnvelope", "const q = textQuality(got.text);"],
   ["export async function toEnvelope", "const ts = msg.internalDate ? Number(msg.internalDate) : null;"],
   ["export async function toEnvelope", "envelope: withFirstPartySourceProvenance({"],

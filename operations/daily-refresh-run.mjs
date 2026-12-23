@@ -1,3 +1,4 @@
+import { gmailStopFields } from '../help-intake-contract.mjs';
 import { isStorageFull, STORAGE_FULL, storageLine } from "../worker/src/lib/storage.js";
 import { LocalCheckTimeout } from "./local-check.mjs";
 import { brainNotReadyMessage, CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
@@ -131,7 +132,7 @@ function validTimestamp(value) {
 function closedDailySourceCause(cause) {
   if (!SUPPORT_ERROR_CODES.includes(cause?.issue_code)) return null;
   const status = cause.http_status;
-  return { issue_code: cause.issue_code,
+  return { issue_code: cause.issue_code, ...gmailStopFields(cause.gmail_stop),
     ...(Number.isInteger(status) && status >= 400 && status <= 599 ? { http_status: status } : {}) };
 }
 
@@ -653,11 +654,13 @@ export async function runDailyRefresh({
         let brainNotReady = false;
         let driveRead = 0, driveCaughtUp = false, driveFileErrors = false, driveBacklog;
         const gmailReadAttempts = isGmail ? new Set() : undefined;
+        const gmailAttachmentTurn = isGmail ? {} : undefined;
         let windowCheckpoint = checkpointBefore;
         do {
           const dailyRecent = windows === 0 && (isGmail || isDrive);
+          if (isGmail) gmailAttachmentTurn.last = windows === 31;
           runResult = await runSource(source, { assertOwned: lock.assertOwned, deadlineAt: sourceDeadlineAt,
-            dailyRecent, gmailReadAttempts });
+            dailyRecent, gmailReadAttempts, gmailAttachmentTurn });
           if (runResult?.refresh_owner_deferred === true) break;
           windows++;
           const selected = runResult?.entries?.find(entry => entry.key === source.run_key || entry.manifestKey === source.key);
@@ -1038,7 +1041,7 @@ export async function runDailyRefresh({
         const entryCause = error.entry_failures?.find(entry =>
           entry.key === source.run_key || entry.manifestKey === source.key)?.cause;
         const driveStop = source.run_key === "google_drive" ? driveStopFields(entryCause?.stage) : {};
-        const cause = (error.driveCause?.stage === "approved_root" ? error.driveCause : null) || closedDailySourceCause(entryCause);
+        const cause = (error.driveCause?.stage === "approved_root" ? error.driveCause : null) || closedDailySourceCause(entryCause ?? (source.key === "gmail" ? error.sourceCause : null));
         const httpStatus = cause?.http_status;
         const issueCode = cause?.issue_code || dailyIssueCode(error);
         const repairAction = googleRefreshRecovery(source.key === "google_drive" ? "drive" : source.key, "broken", issueCode);
@@ -1074,6 +1077,7 @@ export async function runDailyRefresh({
         await recordSourceReceipt(receipt);
         await writeFailureLog({
           observed_at: timestamp(now),
+          ...(source.key === "gmail" ? gmailStopFields(cause?.gmail_stop) : {}),
           source: safeSource,
           issue_code: issueCode,
           ...driveStop,
@@ -1111,6 +1115,7 @@ export async function runDailyRefresh({
       attentionEntries.push(attention);
       await writeFailureLog({ ...issue, observed_at: entry.completed_at,
         ...driveStopFields(entry.drive_stop_reason),
+        ...gmailStopFields(entry.gmail_stop ?? entry.cause?.gmail_stop),
         ...(entry.http_status ? { http_status: entry.http_status } : {}),
         detail: (entry.http_status ? attention + " (HTTP " + entry.http_status + ")" : attention).slice(0, 200),
         ...((fixedReason && entry.reason_code !== "bank_slot_unverified") || (ownerAttention && entry.reason_code === "source_inventory_unavailable") || (entry.status === "deferred" && entry.cause?.stage === "approved_root") ? { attention } : {}) });
@@ -1388,7 +1393,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       const loaded = await brain.cmdLoad(path, {
         flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, deferGmailRemovals: true,
         ...(source.run_key === "upload" && !options.silent ? { dailyOwnerSummary: true } : {}),
-        ingestDeadlineAt: lease.deadlineAt, dailyRecent: lease.dailyRecent, gmailReadAttempts: lease.gmailReadAttempts, gmailQuota, assertOwned: lease.assertOwned,
+        ingestDeadlineAt: lease.deadlineAt, dailyRecent: lease.dailyRecent, gmailReadAttempts: lease.gmailReadAttempts, gmailAttachmentTurn: lease.gmailAttachmentTurn, gmailQuota, assertOwned: lease.assertOwned,
         ...(source.run_key === 'chosen_folders' && options.chosenFolderPreviews
           ? { chosenFolderPreviews: options.chosenFolderPreviews } : {}),
         ...(quickBooksCaptureResults ? { quickBooksCaptureResults, quickBooksCaptureManifest: JSON.stringify(m) } : {}),

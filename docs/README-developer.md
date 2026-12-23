@@ -1430,13 +1430,11 @@ sweep claim. Use `brain support --send --prepare --manifest <manifest>` to
 include the count and failure codes in a reviewed help note.
 
 Gmail reads provider-supported files including Excel, Word, CSV, plain text
-and text-layer PDFs. Each run admits twelve files up to 8 MiB each. The raw
-reader and structured cursor both resume a message across runs. Attachment outcomes and
-part proofs are durable before message settlement; body IDs and extraction
-policy remain unchanged. A distinct fixed 90-day pass runs after body settlement
-and checkpoints at most ten historical messages per invocation. It does not
-move the body cursor. Missing attachment content remains visible in source
-omission receipts on quiet runs. See `docs/gmail-bounded-rollout.md` for limits,
+and text-layer PDFs. The Mac reader retains the 8 MiB limit and saves mail
+before reading files. New files and the full configured history have separate
+time allowances, queues and exact child readback. For a resumable file-only run
+use `brain ingest <manifest> --from gmail --attachments-only --max-minutes 120`.
+See `docs/gmail-bounded-rollout.md` for limits,
 privacy boundaries, dedupe scope and the still-required real-mailbox gates.
 
 A per-document Worker `failed` result and other item-specific read/preparation or

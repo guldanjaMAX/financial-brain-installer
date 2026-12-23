@@ -580,8 +580,7 @@ and does not print confidence labels or percentages.
 
 ## Ingest lifecycle
 
-The Gmail attachment reader adds children to the existing message
-family's acceptance/readback plan. MIME tree paths supply child identities;
+The Mac Gmail reader verifies MIME children independently of their parent body. MIME tree paths supply child identities;
 the registered mailbox source remains the zone and removal boundary. The child
 title is the citation origin (attachment filename, sender, email date), with
 sheet/page labels in extracted text. Scanned provenance retains MIME, byte size,
@@ -590,12 +589,12 @@ prevents reattached copies from adding independent corroboration, while physical
 message families remain separately removable. This does not establish
 cross-source dedupe or extend the path-only original-receipt signing contract.
 
-The separate attachment backfill has fixed 90-day bounds, one provider page per
-invocation and a ten-message admission limit. Its private queue contains IDs and
-closed outcomes, with no bytes or extracted text. It runs after normal body
-cursor settlement. Missing child content and pending history persist into Gmail
-omission counts; neither a quiet history window nor native extraction certifies
-complete financial evidence. Real-mailbox proof remains pending.
+The historical file pass covers the configured Gmail period with an independent
+page token, frozen upper bound and time allowance. The local queue stores up to
+512 message and part pairs, ordered by receipt time, with a refill pointer.
+Mail cursors and removal review proceed before child delivery. Missing content
+still limits coverage. The local health snapshot retains counts and closed
+reasons tied to the exact checkpoint file. Real-mailbox proof remains pending.
 
 Generic single-document, batch, owner-upload, and owner-note entry points share
 one registered-source custody check. Only an authenticated owner may file into a

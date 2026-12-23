@@ -1,0 +1,537 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fixture } from './helpers/gmail-batch-fixture.mjs';
+import { csv, read } from './helpers/gmail-attachment-fixtures.mjs';
+
+const NOW = Date.parse('2026-12-03T12:00:00Z');
+const ids = n => Array.from({length:n}, (_, i) => 'entry-' + i);
+function mailbox(f, parts) {
+  f.options = { ingestNowMs: () => NOW, ingestDeadlineAt: NOW + 1800000, gmail: {
+    GMAIL_ATTACHMENT_POLICY_VERSION: 1,
+    listHistory: async () => ({ ids:f.ids, deletedIds:f.deleted || [], historyId:f.marker, hasMore:f.hasMore }),
+    listMessagePage: async (_, opts) => opts.query.includes('has:attachment')
+      ? {ids:[], nextPageToken:null} : f.page(opts),
+    messagePolicy: async (_, id) => { f.policyReads.push(id); return f.policy(id); },
+    toEnvelope: async (_, id, options) => {
+      f.reads.push(id);
+      return read(parts(id), { id, ...options });
+    },
+  }};
+}
+
+test('busy MIME mail cannot stop later bodies, deletion review or the history marker', async () => fixture(async f => {
+  f.ids = ids(15);
+  f.deleted = ['gone'];
+  f.stored.add('gmail:gone');
+  mailbox(f, () => [csv]);
+  const run = await f.once();
+  assert.ok(f.reads.includes('entry-12'), 'the old stopping point was reached');
+  assert.ifError(run.error);
+  assert.deepEqual(f.calls.flat().slice(0,15), f.ids, 'all bodies precede child work');
+  assert.equal(Object.keys(run.state.done).length, 15);
+  assert.equal(run.state.history_id, 'next');
+  assert.equal(run.state.gmail_batch_window, undefined);
+  assert.ok(f.previews && f.selectors.some(x => JSON.stringify(x).includes('gone')));
+}));
+
+test('a child write interruption leaves accepted mail and the following message settled', async () => fixture(async f => {
+  f.ids = ids(2);
+  mailbox(f, () => [csv]);
+  const send = f.respond;
+  let failures = 0;
+  f.respond = docs => {
+    if (docs.some(d => d.source_id.includes('#mime'))) { failures++; throw new Error('offline interruption'); }
+    return send(docs);
+  };
+  const run = await f.once();
+  assert.ok(failures > 0);
+  assert.ifError(run.error);
+  assert.equal(run.state.history_id, 'next');
+  assert.equal(Object.keys(run.state.done).length, 2);
+  assert.equal(run.state.gmail_attachment_messages['gmail:entry-0'].pending, true);
+  assert.equal(run.receipt.docs_failed, 0);
+}));
+
+for (const interrupted of [false, true]) test('23 hours, 180 new messages and 90 files' +
+    (interrupted ? ' across a listing cutoff' : ''), async () => fixture(async f => {
+  const fresh = ids(180);
+  const inbox = [...fresh, 'saved', 'outside'];
+  const tokens = [];
+  const state = f.state();
+  state.done['gmail:saved'] = 'earlier';
+  state.gmail_last_batch_at = new Date(NOW - 23 * 3600000).toISOString();
+  f.setState(state);
+  mailbox(f, id => fresh.indexOf(id) % 2 ? [] : [csv]);
+  let time = NOW;
+  f.options.dailyRecent = true;
+  f.options.ingestNowMs = () => time;
+  f.page = ({pageToken, pageSize}) => {
+    assert.equal(pageSize, 50);
+    tokens.push(pageToken);
+    if (interrupted && tokens.length === 2) time += 900001;
+    const start = Number(pageToken);
+    return { ids:inbox.slice(start, start + 50), nextPageToken:String(start + 50) };
+  };
+  let run = await f.once();
+  assert.ifError(run.error);
+  assert.ok(tokens.length > 1, 'the first page was full and a second was needed');
+  if (interrupted) {
+    assert.equal(run.state.gmail_recent_page.token, '100');
+    assert.equal(run.state.gmail_recent_window.remaining_ids.length, 100);
+    time += 86400000;
+    f.options.ingestDeadlineAt = time + 1800000;
+    run = await f.once();
+    assert.ifError(run.error);
+  }
+  assert.ok(tokens.includes('150'));
+  assert.deepEqual(f.calls.flat().filter(x => !x.includes('#mime')), fresh);
+  assert.equal(run.state.history_id, 'prior');
+  assert.equal(run.state.gmail_recent_window, undefined);
+  assert.equal(run.state.gmail_recent_page, undefined);
+  assert.equal(f.policyReads.includes('outside'), false);
+  assert.equal(Object.values(run.state.gmail_attachment_messages).filter(x => x.outcomes.length).length, 90);
+  assert.equal(new Set(f.calls.flat().filter(x => x.includes('#mime'))).size,90);
+}));
+
+test('private MIME queue is newest first, capped and refills across a restart from the next part', async () => {
+  const { deferGmailChildren, runWaitingGmailAttachments } = await import('../operations/gmail-attachments.mjs');
+  let state = {};
+  for (let i = 0; i < 260; i++) {
+    const id = 'm' + i;
+    deferGmailChildren(state, 'gmail:' + id, {
+      envelope:{ source_id:id, occurred_at:new Date(NOW + i).toISOString() }, version:'v',
+      attachments:['1.2','1.3'].map(mime_part_path => ({mime_part_path, filename:'private.csv', status:'waiting'})),
+    });
+  }
+  assert.equal(Object.keys(state.gmail_attachment_messages).length, 260);
+  assert.equal(state.gmail_attachment_queue.length, 512);
+  assert.deepEqual(state.gmail_attachment_queue.slice(0,2), [{id:'m259',part:'1.2'},{id:'m259',part:'1.3'}]);
+  assert.deepEqual(state.gmail_attachment_next, {id:'m3',part:'1.2'});
+  state = structuredClone(state);
+  const checked = [];
+  await runWaitingGmailAttachments({state, sourceName:'gmail', now:()=>NOW, deadlineAt:NOW+60000,
+    budget:{left:1000}, justInvalidated:new Set(), yielded:()=>checked.length >= 2, assertOwned(){}, save(){},
+    isOwnerRemoved:async id=>{checked.push(id); return true;},
+    read:async()=>assert.fail('removed mail must stay removed')});
+  assert.deepEqual(checked, ['m259','m258']);
+  assert.deepEqual(state.gmail_attachment_queue.at(-1), {id:'m2',part:'1.3'});
+  assert.deepEqual(state.gmail_attachment_next, {id:'m1',part:'1.2'});
+  assert.doesNotMatch(JSON.stringify(state), /private\.csv/);
+});
+
+test('structured Gmail rejects unreadable descriptors before download and time replaces file count', async () => {
+  const { toEnvelope } = await import('../connectors/gmail.mjs');
+  const calls = [];
+  const descriptor = (filename,mimeType,size,attachmentId) => ({filename,mimeType,body:{size,attachmentId}});
+  const parts = [{mimeType:'text/plain',body:{data:Buffer.from('Synthetic mail about an orchard harvest.').toString('base64url')}},
+    descriptor('a.zip','application/zip',100,'zip'),
+    {...descriptor('b.png','image/png',100,'inline'),headers:[{name:'Content-Disposition',value:'inline'}]},
+    descriptor('c.pdf','image/png',100,'mismatch'),
+    descriptor('d.csv','text/csv',8388609,'large'),
+    ...ids(15).map(id=>descriptor('table.csv','text/csv',csv.bytes.length,id))];
+  const fetchImpl = async url => {
+    const request = new URL(url);
+    calls.push(request.searchParams.get('format') || request.pathname.split('/').at(-1));
+    if (request.pathname.includes('/attachments/')) return Response.json({data:csv.bytes.toString('base64url'),size:csv.bytes.length});
+    return Response.json({id:'mail',historyId:'version',labelIds:['INBOX'],internalDate:String(NOW),
+      payload:{mimeType:'multipart/mixed',headers:[{name:'Subject',value:'Synthetic orchard'}],parts}});
+  };
+  const get = budget => toEnvelope(async()=>'synthetic', 'mail', {sourceName:'gmail',attachmentBudget:budget},{fetchImpl});
+  const first = await get({defer:true});
+  assert.deepEqual(calls,['full']);
+  assert.match(first.envelope.content,/orchard harvest/);
+  assert.deepEqual(first.attachments.slice(0,4).map(x=>x.status),['unsupported','inline_excluded','type_mismatch','file_limit']);
+  assert.equal(first.attachments.filter(x=>x.status==='waiting').length,15);
+  const result = await get({expired:()=>false});
+  assert.deepEqual(calls,['full','full',...ids(15)]);
+  assert.equal(result.attachments.filter(x=>x.status==='extracted').length,15);
+  assert.equal(result.attachments.at(-1).envelope.source_id,'mail#mime1.20');
+  const cut = await get({expired:()=>calls.length>=20});
+  assert.equal(cut.attachmentsPending,true);
+  assert.equal(cut.attachments.filter(x=>x.status==='extracted').length,2);
+});
+
+test('an early mail finish gives new files at least a minute and the remaining time', async () => fixture(async f => {
+  f.ids = ids(18);
+  let time = NOW;
+  mailbox(f, () => [csv]);
+  f.options.ingestNowMs = () => time;
+  const send = f.respond;
+  f.respond = docs => {
+    if (docs.some(doc => doc.source_id.includes('#mime'))) time += 20000;
+    return send(docs);
+  };
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.equal(f.calls.flat().filter(x=>x.includes('#mime')).length,18);
+  assert.equal(time - NOW, 360000);
+  assert.equal(run.state.gmail_attachment_queue.length,0);
+}));
+
+test('unclassified Gmail stop survives the daily log and help projection without exception text', async t => {
+  const { dailyFixture } = await import('./helpers/gmail-batch-fixture.mjs');
+  const { appendDailySourceFailure, readDailyObservation } = await import('../operations/daily-refresh-observation.mjs');
+  const { buildHelpEvidence, collectLocalHelpEvidence, validHelpEvidence } = await import('../help-evidence.mjs');
+  const { collectHelpBundle } = await import('../help-bundle-data.mjs');
+  const { dirname } = await import('node:path');
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  await fixture(async f => {
+    const home = dirname(f.manifestPath), identity = {id:'v1-synthetic'};
+    const issue = Object.assign(new TypeError('forbidden marker'),{code:'BAD_LOCAL_STATE'});
+    issue.stack = 'TypeError: forbidden marker\n    at other (file:///private/brain.mjs:23:7)\n' +
+      '    at handler (' + new URL('../operations/gmail-attachments.mjs',import.meta.url).href + ':132:17)\n' +
+      '    at later (' + new URL('../brain.mjs',import.meta.url).href + ':5:7)';
+    f.history = () => { throw issue; };
+    const daily = await dailyFixture(f, {now:NOW}, {writeFailureLog:record=>appendDailySourceFailure(identity,record,{home})});
+    assert.equal(f.historyReads,1);
+    const issues = readDailyObservation(identity,{home}).source_failures;
+    assert.ok(issues?.length);
+    const expected = {class_name:'TypeError',code:'BAD_LOCAL_STATE',file:'gmail-attachments.mjs',line:132};
+    assert.deepEqual(issues[0].gmail_stop,expected);
+    const checkup = collectLocalHelpEvidence({manifestPath:f.manifestPath, home, now:NOW,
+      checkup:{sources:[{name:'gmail',kind:'gmail',state:'broken'}]},daily:{reasonEvidence:{issues}}});
+    const text = buildHelpEvidence(checkup,NOW);
+    assert.match(text,/TypeError.*BAD_LOCAL_STATE.*gmail-attachments\.mjs:132/);
+    assert.ok(validHelpEvidence(text));
+    assert.equal(validHelpEvidence(text.replace('BAD_LOCAL_STATE','bad1')),false);
+    assert.deepEqual(collectHelpBundle(checkup,NOW).sources[0].gmail_stop,expected);
+    assert.doesNotMatch(JSON.stringify([issues,daily,text]),/forbidden marker|file:\/\/|private\/brain/);
+  });
+});
+
+test('Gmail exception data cannot smuggle message lines, paths or arbitrary class labels', async () => {
+  const { gmailStopEvidence } = await import('../operations/gmail-failure.mjs');
+  const line = '\n    at spoof (' + new URL('../brain.mjs',import.meta.url).href + ':777:1)';
+  for (const code of ['ab','A'.repeat(49),'PRIVATE-KEY','BAD_1','ABC\n',{},null]) {
+    const error = Object.assign(new RangeError('unsafe' + line), {code,name:'private-name'});
+    assert.ok(error.stack.includes('777:1'));
+    assert.deepEqual(gmailStopEvidence(error),{gmail_stop:{class_name:'RangeError'}});
+  }
+  const hostile = {name:'provider-private',message:'secret',stack:'no',code:'bad-token'};
+  assert.deepEqual(gmailStopEvidence(hostile),{});
+});
+
+test('older files start while history remains and include the whole owner period', async () => fixture(async f => {
+  f.ids = ['new'];
+  f.hasMore = true;
+  mailbox(f, id => id === 'new' ? [] : [csv]);
+  const pages = [];
+  f.options.gmail.listMessagePage = async (_, opts) => {
+    pages.push(opts.query);
+    return {ids:['ancient'],nextPageToken:null};
+  };
+  const get = f.options.gmail.toEnvelope;
+  f.options.gmail.toEnvelope = async (...args) => {
+    const result = await get(...args);
+    if (args[1] === 'ancient') result.envelope.occurred_at = '2014-06-03T00:00:00.000Z';
+    return result;
+  };
+  const result = await f.once();
+  assert.ifError(result.error);
+  assert.equal(result.state.history_id,'next');
+  assert.ok(f.remoteParts.has('new'));
+  assert.equal(pages.length,1);
+  assert.equal(result.state.gmail_attachment_backfill.lower_ms,0);
+  assert.ok(f.remoteParts.has('ancient#mime1.2'));
+  assert.equal(result.state.done['gmail:ancient'],undefined);
+}));
+
+test('120 minute attachment-only pass resumes its page and leaves body checkpoints parked', async () => fixture(async f => {
+  const initial = f.state();
+  initial.gmail_owner_removals = {'gmail:outside':'explicit_deletion'};
+  initial.gmail_recovery = {anchor_history_id:'parked'};
+  initial.done = {'gmail:prior':'v'};
+  f.setState(initial);
+  const pages = [], owner = [];
+  let clock = NOW;
+  mailbox(f, () => [csv]);
+  f.options.ingestNowMs = () => clock;
+  delete f.options.ingestDeadlineAt;
+  f.options.listOwnerRemovedFamilies = async ({uids}) => {
+    owner.push(...uids);
+    return new Set(uids.filter(x=>x==='gmail:entry-2'));
+  };
+  f.options.gmail.listMessagePage = async (_, {pageToken,opts}) => {
+    pages.push(pageToken);
+    assert.equal(opts.deadlineAt,clock + 7200000);
+    return pageToken ? {ids:['last'],nextPageToken:null} : {ids:ids(15),nextPageToken:'more'};
+  };
+  const send = f.respond;
+  // Leave time for current readback. Stop immediately after the first
+  // confirmed child, not between a write and its proof.
+  f.respond = docs => { if (f.calls.length===1) clock+=7199900; return send(docs); };
+  f.beforeSave = state => {
+    if (state.gmail_attachment_backfill?.remaining_ids.length === 14 && clock === NOW + 7199900) clock+=100;
+  };
+  const flags = {'attachments-only':true,'max-minutes':'120'};
+  const first = await f.once(flags);
+  assert.ifError(first.error);
+  assert.equal(first.state.gmail_attachment_backfill.remaining_ids.length,14);
+  const second = await f.once(flags);
+  assert.ifError(second.error);
+  assert.equal(second.state.gmail_attachment_backfill.complete,true);
+  assert.deepEqual(pages,[null,'more']);
+  assert.equal(owner.length,16);
+  assert.deepEqual(f.receipts, [], 'a file-only pass cannot supersede the daily mail check');
+  assert.equal(f.reads.includes('entry-2'),false);
+  assert.equal(new Set(f.calls.flat()).size,15);
+  assert.equal(f.calls.flat().length,15);
+  assert.ok(f.calls.flat().every(x=>x.endsWith('#mime1.2')));
+  for (const key of ['history_id','done','gmail_owner_removals','gmail_recovery']) assert.deepEqual(second.state[key],initial[key]);
+  assert.equal(f.forgotten,0);
+}));
+
+test('historical share is available even when bodies cannot finish a window', async () => fixture(async f => {
+  let clock = NOW;
+  f.ids = ids(2);
+  mailbox(f, id=>id==='old' ? [csv] : []);
+  f.options.ingestNowMs = () => clock;
+  const deadlines = [];
+  f.options.gmail.listMessagePage = async (_, opts) => {
+    deadlines.push(opts.opts.deadlineAt - clock);
+    return {ids:['old'],nextPageToken:null};
+  };
+  const send = f.respond;
+  f.respond = docs => { if (f.calls.length===1) clock += 1530001; return send(docs); };
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.deepEqual(deadlines,[90000]);
+  assert.ok(f.remoteParts.has('old#mime1.2'));
+  assert.deepEqual(run.state.gmail_batch_window.remaining_ids,['entry-1']);
+  assert.equal(run.state.history_id,'prior');
+}));
+
+test('attachments-only validation runs before any source opens',async () => fixture(async f => {
+  for (const invalid of [{'max-minutes':'121'},{'max-minutes':'0'},{from:'drive'},{reset:true},{'apply-removals':'x'},{'dry-run':true}]) {
+    const run = await f.once({'attachments-only':true,...invalid});
+    assert.match(run.error?.message,/--attachments-only/);
+    assert.equal(f.receipts.length,0);
+  }
+}));
+
+test('health and help expose only attachment counts and closed reasons even for a large checkpoint',async () => fixture(async f=>{
+  const { localUnreadInputHealth } = await import('../brain.mjs');
+  const { collectLocalHelpEvidence, buildHelpEvidence, validHelpEvidence } = await import('../help-evidence.mjs');
+  const { collectHelpBundle } = await import('../help-bundle-data.mjs');
+  const { dirname } = await import('node:path');
+  const state = f.state();
+  state.padding = 'x'.repeat(2100000);
+  f.setState(state);
+  f.ids = ['readable','delayed','ignored'];
+  mailbox(f,id=>id==='ignored' ? [{...csv,name:'private.zip',mime:'application/zip'},
+    {...csv,name:'private.pdf',mime:'image/jpeg'}] : [csv]);
+  const send = f.respond;
+  let stopped = false;
+  f.respond = docs => {
+    if (docs.some(doc => doc.source_id === 'delayed#mime1.2')) { stopped = true; throw new Error('synthetic'); }
+    return send(docs);
+  };
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.ok(stopped && f.remoteParts.has('readable#mime1.2'));
+  assert.equal(run.receipt.docs_failed,0);
+  assert.equal(run.state.history_id,'next');
+  const health = localUnreadInputHealth(f.manifestPath).join(' ');
+  const checkup = collectLocalHelpEvidence({manifestPath:f.manifestPath,home:dirname(f.manifestPath),now:NOW,
+    checkup:{sources:[{name:'gmail',kind:'gmail',state:'ok'}]}});
+  const note = buildHelpEvidence(checkup,NOW);
+  for (const text of [health,note]) {
+    assert.match(text,/attachments.*read 1.*waiting 1.*cannot be read 2.*unsupported 1.*type_mismatch 1/i);
+    assert.doesNotMatch(text,/private\.zip|delayed|private\.pdf|#mime/);
+  }
+  assert.match(health,/catching up/i);
+  assert.doesNotMatch(health,/failed|needs you/i);
+  assert.ok(validHelpEvidence(note));
+  assert.equal(validHelpEvidence(note.replace('type_mismatch','malicious')),false);
+  assert.deepEqual(collectHelpBundle(checkup,NOW).sources[0].gmail_attachments,
+    {read:1,waiting:1,cannot_read:2,reasons:{unsupported:1,type_mismatch:1}});
+}));
+
+test('a separate body handle still saves text without downloading a sibling file', async () => {
+  const {toEnvelope} = await import('../connectors/gmail.mjs');
+  const bytes = Buffer.from('Synthetic body stored separately from the message.');
+  const paths = [];
+  const fetchImpl = async url => {
+    paths.push(url.pathname);
+    if (url.pathname.endsWith('/attachments/body')) return Response.json({data:bytes.toString('base64url'),size:bytes.length});
+    return Response.json({id:'separate',labelIds:['INBOX'],payload:{mimeType:'multipart/mixed',parts:[
+      {mimeType:'text/plain',body:{size:bytes.length,attachmentId:'body'}},
+      {mimeType:'application/zip',filename:'archive.zip',body:{size:100,attachmentId:'skip'}}]}});
+  };
+  const result = await toEnvelope(async()=>'fixture','separate',{attachmentBudget:{defer:true}},{fetchImpl});
+  assert.deepEqual(paths,['/gmail/v1/users/me/messages/separate','/gmail/v1/users/me/messages/separate/attachments/body']);
+  assert.match(result.envelope.content,/Synthetic body stored separately/);
+  assert.deepEqual(result.attachments,[{mime_part_path:'1.2',status:'unsupported'}]);
+});
+
+test('attachment work cannot consume the time needed to preview owner removals', async () => fixture(async f => {
+  f.ids = ['arrival'];
+  f.deleted = ['gone'];
+  f.stored.add('gmail:gone');
+  mailbox(f, () => [csv]);
+  const previews = [];
+  const get = f.options.gmail.toEnvelope;
+  f.options.gmail.toEnvelope = (...args) => {
+    if (!args[2].attachmentBudget.defer) previews.push(f.previews);
+    return get(...args);
+  };
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.deepEqual(previews,[1]);
+  assert.ok(f.selectors.some(x => JSON.stringify(x).includes('gone')));
+}));
+
+test('unused historical seconds return to new files even at the last daily window', async () => {
+  for (const last of [false,true]) await fixture(async f => {
+    let time = NOW;
+    f.ids = ids(20);
+    f.hasMore = last;
+    mailbox(f, () => [csv]);
+    f.options.gmailAttachmentTurn = {last};
+    f.options.ingestDeadlineAt = NOW + 200000;
+    f.options.ingestNowMs = () => time;
+    const send = f.respond;
+    f.respond = docs => {
+      if (docs.some(doc=>doc.source_id.includes('#mime'))) time+=9999;
+      return send(docs);
+    };
+    let confirmed = 0;
+    f.beforeSave = state => {
+      const count = Object.keys(state.gmail_attachment_accepted_parts || {}).length;
+      if (count > confirmed) { time++; confirmed=count; }
+    };
+    const run = await f.once();
+    assert.ifError(run.error);
+    assert.equal(confirmed,20);
+    assert.equal(run.state.gmail_attachment_backfill.complete,true);
+    assert.equal(f.calls.flat().filter(x=>x.includes('#mime')).length,20);
+    assert.equal(time,NOW+200000);
+    assert.equal(run.state.gmail_attachment_queue.length,0);
+  });
+});
+
+test('a retryable attachment pause stops further requests without disturbing body coverage', async () => fixture(async f => {
+  f.ids = ids(12);
+  mailbox(f, () => [csv]);
+  let attempts = 0;
+  const get = f.options.gmail.toEnvelope;
+  f.options.gmail.toEnvelope = (...args) => {
+    if (!args[2].attachmentBudget.defer) {
+      attempts++;
+      throw Object.assign(new Error('synthetic quota'), {reason:'gmailQuotaWaitExhausted',retryable:true});
+    }
+    return get(...args);
+  };
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.equal(attempts,1);
+  assert.equal(run.state.gmail_attachment_queue.length,12);
+  assert.equal(run.state.history_id,'next');
+  assert.equal(run.receipt.docs_failed,0);
+}));
+
+test('an item error cannot starve the entries behind a full attachment queue', async () => {
+  const { deferGmailChildren, runWaitingGmailAttachments } = await import('../operations/gmail-attachments.mjs');
+  const state = {};
+  for (const [id, count] of [['first',513],['second',1]]) {
+    deferGmailChildren(state,'gmail:'+id,{envelope:{source_id:id,occurred_at:new Date(NOW).toISOString()},
+      version:'v',attachments:ids(count).map((_,i)=>({mime_part_path:'1.'+(i+2),status:'waiting'}))});
+  }
+  const checked = [];
+  await runWaitingGmailAttachments({state,sourceName:'gmail',now:()=>NOW,deadlineAt:NOW+60000,
+    budget:{},justInvalidated:new Set(),yielded:()=>false,assertOwned(){},save(){},
+    isOwnerRemoved:async id=>{checked.push(id);return id==='second';},
+    read:async()=>{throw new TypeError('synthetic item failure');}});
+  assert.deepEqual(checked,['first','second']);
+  assert.equal(state.gmail_attachment_queue.length,512);
+  assert.deepEqual(state.gmail_attachment_next,{id:'first',part:'1.514'});
+});
+
+test('a cutoff between file write and proof keeps the exact id without a duplicate write', async () => fixture(async f => {
+  let clock = NOW;
+  mailbox(f, () => [csv]);
+  f.options.ingestNowMs = () => clock;
+  delete f.options.ingestDeadlineAt;
+  f.options.gmail.listMessagePage = async () => ({ids:['older'],nextPageToken:null});
+  const send = f.respond;
+  f.respond = docs => { clock+=60000; return send(docs); };
+  const flags = {'attachments-only':true,'max-minutes':'1'};
+  const first = await f.once(flags);
+  assert.ifError(first.error);
+  assert.deepEqual(f.calls,[['older#mime1.2']]);
+  assert.deepEqual(first.state.gmail_attachment_backfill.remaining_ids,['older']);
+  const second = await f.once(flags);
+  assert.ifError(second.error);
+  assert.equal(second.state.gmail_attachment_backfill.complete,true);
+  assert.equal(second.state.gmail_attachment_messages['gmail:older'].pending,false);
+  assert.deepEqual(f.calls,[['older#mime1.2']]);
+}));
+
+test('a completed empty attachment inventory reports three zeros in health and help', async () => fixture(async f => {
+  const { localUnreadInputHealth } = await import('../brain.mjs');
+  const { collectLocalHelpEvidence, buildHelpEvidence } = await import('../help-evidence.mjs');
+  const { dirname } = await import('node:path');
+  f.ids = ['only-text'];
+  mailbox(f,()=>[]);
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.equal(run.state.gmail_attachment_backfill.complete,true);
+  assert.deepEqual(f.calls,[['only-text']]);
+  const checkup = collectLocalHelpEvidence({manifestPath:f.manifestPath,home:dirname(f.manifestPath),now:NOW,
+    checkup:{sources:[{name:'gmail',kind:'gmail',state:'ok'}]}});
+  for (const text of [localUnreadInputHealth(f.manifestPath).join(' '),buildHelpEvidence(checkup,NOW)]) {
+    assert.match(text,/attachments.*read 0.*waiting 0.*cannot be read 0/i);
+  }
+}));
+
+test('a fresh attachment deadline cannot take the reserved historical share', async () => fixture(async f => {
+  let time = NOW;
+  f.ids = ['recent'];
+  f.hasMore = true;
+  mailbox(f, () => [csv]);
+  f.options.ingestNowMs = () => time;
+  const deadlines = [];
+  f.options.gmail.listMessagePage = async (_,opts) => {
+    deadlines.push(opts.opts.deadlineAt-time);
+    return {ids:['older'],nextPageToken:null};
+  };
+  const get = f.options.gmail.toEnvelope;
+  f.options.gmail.toEnvelope = (...args) => {
+    if (args[1] === 'recent' && !args[2].attachmentBudget.defer) {
+      time += 180000;
+      throw Object.assign(new Error('synthetic cutoff'),{reason:'requestDeadline'});
+    }
+    return get(...args);
+  };
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.equal(time,NOW+180000);
+  assert.deepEqual(deadlines,[90000]);
+  assert.deepEqual(f.calls,[['recent'],['older#mime1.2']]);
+  assert.equal(run.state.history_id,'next');
+  assert.equal(run.state.gmail_attachment_queue[0].id,'recent');
+}));
+
+test('a removal fingerprint covers the final attachment checkpoint and only that plan is printed', async () => fixture(async f => {
+  const {removalDigest} = await import('../operations/ingest-removal-plan.mjs');
+  f.ids = ['arrival'];
+  f.deleted = ['gone'];
+  f.stored.add('gmail:gone');
+  f.previewTargets = ['gmail:gone'];
+  mailbox(f, () => [csv]);
+  const previews = [];
+  const get = f.options.gmail.toEnvelope;
+  f.options.gmail.toEnvelope = (...args) => {
+    if (!args[2].attachmentBudget.defer) previews.push(f.previews);
+    return get(...args);
+  };
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.deepEqual(previews,[1]);
+  assert.deepEqual(f.calls,[['arrival'],['arrival#mime1.2']]);
+  const {ingest_removal_plan:plan,...checkpoint} = run.state;
+  assert.deepEqual(plan.targets,['gmail:gone']);
+  assert.equal(plan.state,removalDigest(checkpoint));
+  assert.equal(f.previews,2);
+  assert.deepEqual([...run.output.matchAll(/--apply-removals ([a-f0-9]{64})/g)].map(x=>x[1]),[plan.fingerprint]);
+}));

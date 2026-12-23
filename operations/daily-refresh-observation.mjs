@@ -8,7 +8,7 @@ import { restrictWindowsDirectoryToCurrentUser, restrictWindowsFileToCurrentUser
 import { replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { removalReviewFacts, removalOwnerSentence } from "./load-removal-review.mjs";
 import { WINDOWS_DAILY_TOOLS_MISSING, WINDOWS_DAILY_TOOLS_MISSING_EXIT } from "./windows-runtime-context.mjs";
-import { HELP_VERSION } from "../help-intake-contract.mjs";
+import { HELP_VERSION, gmailStopFields } from "../help-intake-contract.mjs";
 
 export const DAILY_LOG_MAX_BYTES = 64 * 1024;
 const PRIVATE_DIRECTORY = Symbol("private daily log directory");
@@ -82,7 +82,7 @@ function failureFields(record, options) {
   // Bind progress to one local sync attempt. Legacy observations lack this proof.
   const runId = ["GMAIL_CONTINUATION", "SOURCE_PROGRESS_STALLED"].includes(record.issue_code) && typeof record.gmail_run_id === "string" &&
     /^sync_[a-f0-9]{32}$/u.test(record.gmail_run_id) ? record.gmail_run_id : null;
-  return { ...fields, detail: record.detail, ...driveStopFields(record.drive_stop_reason), ...(runId ? { gmail_run_id: runId } : {}) };
+  return { ...fields, ...gmailStopFields(record.gmail_stop), detail: record.detail, ...driveStopFields(record.drive_stop_reason), ...(runId ? { gmail_run_id: runId } : {}) };
 }
 
 export function dailyLogPaths(identity, { home = homedir() } = {}) {

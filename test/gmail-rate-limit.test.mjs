@@ -23,8 +23,9 @@ function provider(f, reply) {
     if (id === "history") return json({ historyId: "next", history: [{
       id: "101", messagesAdded: f.ids.map(id => ({ message: { id } })),
     }] });
-    return json({ labelIds: ["INBOX"], ...(format === "raw" ? {
-      raw: Buffer.from("Subject: Synthetic mail\r\n\r\nOrdinary invented correspondence for the offline storage probe.").toString("base64url"),
+    return json({ id, labelIds: ["INBOX"], ...(format === "full" ? {
+      payload: { mimeType:"text/plain", headers:[{ name:"Subject", value:"Synthetic mail" }],
+        body:{ data:Buffer.from("Ordinary invented correspondence for the offline storage probe.").toString("base64url") } },
     } : {}) });
   };
   const opts = options => ({ ...options, fetchImpl, sleep: async ms => { waits.push(ms); now += ms; } });
@@ -48,7 +49,7 @@ for (const header of ["7", "Thu, 01 Jan 2026 12:00:07 GMT"]) {
     let active = 0;
     let peakAfterPause = 0;
     const { calls, waits } = provider(f, async ({ id, format }) => {
-      if (id === "mail-02" && format === "raw" && !throttled) {
+      if (id === "mail-02" && format === "full" && !throttled) {
         throttled = true;
         return quota("rateLimitExceeded", 403, { "Retry-After": header });
       }
@@ -61,7 +62,7 @@ for (const header of ["7", "Thu, 01 Jan 2026 12:00:07 GMT"]) {
     assert.ifError(run.error);
     assert.deepEqual(waits, [7000]);
     assert.equal(peakAfterPause, 1);
-    assert.equal(calls.filter(call => call.id === "mail-02" && call.format === "raw").length, 2);
+    assert.equal(calls.filter(call => call.id === "mail-02" && call.format === "full").length, 2);
     assert.equal(f.stored.size, f.ids.length);
     assert.equal(run.state.history_id, "next");
     assert.equal(run.result.complete, true);
@@ -72,7 +73,7 @@ test("persistent quota saves the remaining window and resumes without fetching a
   f.ids = ["accepted", "pending", "sibling"];
   let limited = true;
   const { calls, waits } = provider(f, async ({ id, format }) => {
-    if (limited && id === "pending" && format === "raw") {
+    if (limited && id === "pending" && format === "full") {
       await new Promise(resolve => setImmediate(resolve));
       return quota("userRateLimitExceeded");
     }
@@ -139,7 +140,7 @@ test("healthy Gmail retains parallel fetches and completes without quota waits",
   let active = 0;
   let peak = 0;
   const { waits } = provider(f, async ({ format }) => {
-    if (format !== "raw") return;
+    if (format !== "full") return;
     peak = Math.max(peak, ++active);
     await new Promise(resolve => setImmediate(resolve));
     active--;

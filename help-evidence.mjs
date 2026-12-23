@@ -12,7 +12,7 @@ import { helpWireVersion } from './worker/src/lib/version.js';
 import { buildHelpReasonLines, HELP_REASONS_HEADER, validHelpReasonLine } from './help-reasons.mjs';
 
 import { codes, HELP_CHECKUP_FAILURES, commands, kinds as intakeKinds, states as intakeStates, bankStates, parts, results, steps,
-  prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
+  gmailAttachmentFields, gmailAttachmentLine, gmailStopFields, gmailStopLine, prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
   projectHelpCloudConnections, helpBankTieOut, projectHelpCalendar, projectHelpDaily, HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
 const version = value => intakeVersion(helpWireVersion(value));
 const kinds = new Set([...intakeKinds, 'granola']);
@@ -60,6 +60,12 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
     if(s.kind==='upload' && s.cloud_waiting) {
       const w=s.cloud_waiting;
       sourceRows.push(`Source ${n} cloud waiting: files: ${number(w.files)}; folders: ${number(w.folders)}; metadata unavailable: ${bool(w.metadata_unavailable)}; bounded: ${bool(w.bounded)}`);
+    }
+    if (s.kind === 'gmail') {
+      const counts = gmailAttachmentLine(s.gmail_attachments);
+      if (counts) sourceRows.push('Source ' + n + ' ' + counts);
+      const line = gmailStopLine(n, s.gmail_stop);
+      if (line) failureRows.push(line);
     }
     failureRows.push(sourceFailureDetailLine(s,n));
     const signIn = signInHelpLine(s.sign_in,n);
@@ -236,6 +242,19 @@ export function readHelpLocalJson(path,{publicMetadata=false}={}) {
   }finally{closeSync(fd);}
 }
 
+// Large Gmail checkpoints exceed the help reader's size ceiling. Keep
+// diagnostics bounded and reject an observation from any earlier checkpoint.
+export function readGmailCounts(path, readJson = readHelpLocalJson) {
+  try {
+    const snapshot = readJson(path + '.gmail-counts');
+    const file = lstatSync(path);
+    if (!file.isFile() || file.nlink !== 1 || snapshot.size !== file.size ||
+        snapshot.mtime !== file.mtimeMs || snapshot.ino !== file.ino) return null;
+    const fields = gmailAttachmentFields(snapshot.gmail_attachments);
+    return fields.gmail_attachments ? { ...fields, unread:snapshot.unread } : null;
+  } catch { return null; }
+}
+
 /** Reuse already-observed doctor data and local checkpoints, never rerun a check. */
 export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},daily,workerSchedule,now=Date.now(),readJson=readHelpLocalJson,installedCopies=[],home=checkup.helpHome,sealed=false}={}) {
   const d={...checkup.diagnostics,observed_at:new Date(now).toISOString(),brain_host:manifest.brain?.domain ?? checkup.diagnostics?.brain_host,
@@ -274,6 +293,15 @@ export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},da
     if(['custom_api','bank_feed','plaid','simplefin'].includes(s.kind)){
       s.schedule=workerSchedule===true&&s.worker_refresh==='active'?'on':workerSchedule===false?'off':undefined;
       if(s.kind==='custom_api'&&s.worker_refresh==='active'&&typeof workerSchedule==='boolean')s.schedule_present=workerSchedule;
+    }
+    if (s.kind === 'gmail' && typeof s.name === 'string') {
+      if (root && /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(s.name)) {
+        const counts = readGmailCounts(join(root, '.brain-ingest-' + s.name + '.json'), readJson);
+        if (counts) s.gmail_attachments = counts.gmail_attachments;
+      }
+      const issues = daily?.reasonEvidence?.issues;
+      const last = Array.isArray(issues) && issues.findLast(row => row?.source === s.name);
+      Object.assign(s, gmailStopFields(last?.gmail_stop));
     }
     if(s.kind!=='drive'||!root)continue;
     try{

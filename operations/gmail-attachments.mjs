@@ -1,20 +1,21 @@
-import { GMAIL_ATTACHMENT_POLICY_VERSION, EMAIL_ATTACHMENT_LIMITS } from '../ingest/email-attachments.mjs';
+import { GMAIL_ATTACHMENT_POLICY_VERSION } from '../ingest/email-attachments.mjs';
 import { recordUnreadInput, resolveUnreadInput, unreadEntry } from '../ingest/unread-inputs.mjs';
+import { GMAIL_QUOTA_EXHAUSTED } from './gmail-quota.mjs';
 import { splitOversized } from '../ingest/envelope-batching.mjs';
 
-const statuses = new Set(['extracted', 'inline_excluded', 'unsupported', 'file_limit', 'message_limit',
+const statuses = new Set(['waiting', 'extracted', 'inline_excluded', 'unsupported', 'file_limit', 'message_limit',
   'file_count_limit', 'type_mismatch', 'encrypted', 'scan_only', 'unreadable', 'incomplete', 'credential_withheld', 'text_limit', 'fetch_missing']);
 
 // A run may end inside a message. Reuse its prefix only after current
 // readback, with the same policy and MIME order. No message text is saved.
-export function gmailAttachmentBudget() {
-  return { left: EMAIL_ATTACHMENT_LIMITS.files };
+export function gmailAttachmentBudget(now = Date.now, deadlineAt = Infinity, yielded = () => false) {
+  return { expired: () => now() >= deadlineAt || yielded() };
 }
 
 export async function gmailAttachmentPrefix(state, key, { policyFingerprint, readCurrentParts }) {
   const saved = state.gmail_attachment_prefix?.[key];
   if (!saved || saved.policy !== policyFingerprint || !Array.isArray(saved.outcomes)) return null;
-  if (!saved.proof) return saved.outcomes.every(x => x.status === 'inline_excluded') ? saved : null;
+  if (!saved.proof) return saved.outcomes.every(x => statuses.has(x.status) && !['waiting','extracted'].includes(x.status)) ? saved : null;
   const current = await readCurrentParts({ proof: saved.proof });
   return current?.parts.length === saved.proof.parts.length ? saved : null;
 }
@@ -32,19 +33,29 @@ export function recordGmailAttachments(state, key, attachments, revision, pendin
   state.gmail_attachment_messages ||= {};
   state.gmail_attachment_messages[key] = {
     version: GMAIL_ATTACHMENT_POLICY_VERSION, revision, pending, outcomes,
+    ...(state.gmail_attachment_messages[key]?.received_ms != null
+      ? { received_ms: state.gmail_attachment_messages[key].received_ms } : {}),
   };
 }
 
 export function gmailAttachmentSummary(state) {
-  let missing = 0, unsupported = 0;
+  let missing = 0, unsupported = 0, waiting = 0, read = 0, cannot_read = 0;
+  const reasons = {};
   const setAside = new Set();
   for (const [key, record] of Object.entries(state.gmail_attachment_messages || {})) {
     if (record?.version !== GMAIL_ATTACHMENT_POLICY_VERSION || !Array.isArray(record.outcomes)) {
       throw new Error('Saved Gmail attachment outcomes are invalid');
     }
+    const prefix = state.gmail_attachment_prefix?.[key]?.outcomes || [];
+    for (const [index, part] of record.outcomes.entries()) {
+      if (!statuses.has(part.status)) throw new Error('Invalid Gmail attachment status');
+      if (part.status === 'waiting' || (record.pending && part.status === 'extracted' && index >= prefix.length)) waiting++;
+      else if (part.status === 'extracted') read++;
+      else { cannot_read++; reasons[part.status] = (reasons[part.status] || 0) + 1; }
+    }
     if (record.pending) {
-      // A saved MIME prefix is bounded work in progress, not a failed read.
-      if (!state.gmail_attachment_prefix?.[key]) missing++;
+      // Pre-upgrade prefixes do not enumerate their remaining MIME suffix.
+      if (prefix.length === record.outcomes.length) waiting++;
       continue;
     }
     const gaps = record.outcomes.filter(part => !['extracted', 'inline_excluded'].includes(part.status));
@@ -57,7 +68,7 @@ export function gmailAttachmentSummary(state) {
     if (aside && aside === gaps.length && entry?.reason === 'attachment' && entry.status === 'review' &&
         entry.revision === record.revision && entry.coverage.attachments === aside) setAside.add(key);
   }
-  return { missing, unsupported, setAside };
+  return { missing, unsupported, waiting, read, cannot_read, reasons, setAside };
 }
 
 export const gmailAttachmentMissing = state => gmailAttachmentSummary(state).missing;
@@ -73,7 +84,12 @@ export async function settleGmailAttachments({ state, key, result, readCurrentPa
     throw new Error('Gmail attachment parent identity is unavailable');
   }
   if (!Array.isArray(result.attachments)) throw new Error('Gmail attachment inventory is unavailable');
+  const previousParts = state.gmail_attachment_messages?.[key]?.outcomes || [];
   recordGmailAttachments(state, key, result.attachments, result.version, true);
+  const inventory = state.gmail_attachment_messages[key];
+  if (result.attachmentsPending) {
+    inventory.outcomes.push(...previousParts.slice(result.attachments.length));
+  }
   assertOwned(); save();
   const envelopes = result.attachments.flatMap(part => part.envelope ? splitOversized(part.envelope) : []);
   let proof = result.attachmentProof;
@@ -89,32 +105,19 @@ export async function settleGmailAttachments({ state, key, result, readCurrentPa
   if (result.attachmentsPending) {
     state.gmail_attachment_prefix ||= {};
     state.gmail_attachment_prefix[key] = { policy: policyFingerprint, revision: result.version,
-      proof, outcomes: state.gmail_attachment_messages[key].outcomes };
+      proof, outcomes: inventory.outcomes.slice(0, result.attachments.length) };
     assertOwned(); save();
     return;
   }
   if (proof) {
-    // Extend an existing accepted body proof without rewriting its
-    // revision or cursor. Recovery then audits children behind older
-    // history positions through the same current-database mechanism.
-    const saved = state.gmail_accepted_parts?.[key];
-    if (saved) {
-      const combined = { ...saved, ...proof, parts: [
-        ...saved.parts.filter(part => !part.source_id.startsWith(`${id}#mime`)), ...proof.parts,
-      ] };
-      const complete = await readCurrentParts({ proof: combined });
-      if (complete?.parts.length !== combined.parts.length) throw new Error('Gmail attachment family storage is not confirmed');
-      state.gmail_accepted_parts[key] = { ...combined, ...complete };
-      if (state.gmail_attachment_accepted_parts) delete state.gmail_attachment_accepted_parts[key];
-    } else {
-      if (!/^[a-f0-9]{64}$/.test(policyFingerprint || '')) throw new Error('Gmail attachment proof policy is unavailable');
-      // Historical-only delivery and a credential-refused body still need
-      // durable restore evidence. Keep their receipts separate from body
-      // acceptance; neither done nor the normal body cursor is advanced.
-      state.gmail_attachment_accepted_parts ||= {};
-      state.gmail_attachment_accepted_parts[key] = { ...proof, revision: result.version,
-        policy_fingerprint: policyFingerprint };
-    }
+    // A missing child must never invalidate an accepted body. Audit the
+    // child proof independently, including historical and refused parents.
+    if (!/^[a-f0-9]{64}$/.test(policyFingerprint || '')) throw new Error('Gmail attachment proof policy is unavailable');
+    const complete = await readCurrentParts({ proof });
+    if (complete?.parts.length !== proof.parts.length) throw new Error('Gmail attachment family storage is not confirmed');
+    state.gmail_attachment_accepted_parts ||= {};
+    state.gmail_attachment_accepted_parts[key] = { ...complete, revision: result.version,
+      policy_fingerprint: policyFingerprint };
   }
   // A successful backfill can retire an older names-only receipt only
   // after confirming every child. It cannot clear missing body evidence.
@@ -138,7 +141,7 @@ function validateCheckpoint(value) {
       !validToken(value.page_token) || !validToken(value.next_page_token) ||
       !Array.isArray(value.remaining_ids) || value.remaining_ids.length > 500 ||
       !value.remaining_ids.every(validId) || new Set(value.remaining_ids).size !== value.remaining_ids.length ||
-      !Number.isSafeInteger(value.pages) || value.pages < 0 || value.pages > 2000 ||
+      !Number.isSafeInteger(value.pages) || value.pages < 0 ||
       !Number.isSafeInteger(value.excluded) || value.excluded < 0) {
     throw new Error('Saved Gmail attachment backfill is invalid; no cursor was changed');
   }
@@ -148,20 +151,36 @@ function validateCheckpoint(value) {
 /** A distinct, fixed-bound pass. It never changes done, history_id, the body
  * window or the body policy. Its queue contains provider ids only. A saved
  * child inventory and exact current readback must precede queue advancement. */
-export async function runGmailAttachmentBackfill({ state, sourceName, policyFingerprint, query, since = null,
-  now = Date.now, deadlineAt = Infinity, maxMessages = 10, budget = gmailAttachmentBudget(), list, read, deliver, readCurrentParts,
+export async function runGmailAttachmentBackfill(options) {
+  const { now = Date.now, deadlineAt = Infinity, maxMessages = Infinity, yielded = () => false } = options;
+  let processed = 0;
+  // A safety bound for one invocation must not cap the lifetime of a mailbox.
+  for (let pages = 0; pages < 2000; pages++) {
+    if (yielded()) break;
+    const page = await attachmentPage({ ...options, maxMessages:maxMessages - processed });
+    processed += page.processed;
+    if (page.complete || processed >= maxMessages || now() >= deadlineAt ||
+        options.state.gmail_attachment_backfill.page_loaded || !page.advanced) return {complete:page.complete,processed};
+  }
+  return {complete:false,processed};
+}
+
+async function attachmentPage({ state, sourceName, policyFingerprint, query, since = null,
+  now = Date.now, deadlineAt = Infinity, maxMessages = Infinity, budget = gmailAttachmentBudget(), list, read, deliver, readCurrentParts,
   isOwnerRemoved, save, assertOwned = () => {} }) {
-  if (!Number.isInteger(maxMessages) || maxMessages < 1 || maxMessages > 100) throw new TypeError('Invalid attachment backfill bound');
+  if (maxMessages !== Infinity && (!Number.isSafeInteger(maxMessages) || maxMessages < 1)) throw new TypeError('Invalid attachment backfill bound');
   let checkpoint = state.gmail_attachment_backfill;
   if (checkpoint !== undefined) validateCheckpoint(checkpoint);
-  if (!checkpoint || checkpoint.policy !== policyFingerprint) {
+  // A completed or partial legacy 90-day pass proves nothing about the
+  // remainder. Re-enumerate once, retaining exact child proofs and IDs.
+  if (!checkpoint || checkpoint.policy !== policyFingerprint || checkpoint.scope !== 'corpus') {
     const upper = now();
     const floor = since ? Date.parse(`${since}T00:00:00.000Z`) : 0;
     if (!Number.isSafeInteger(upper) || !Number.isFinite(floor)) throw new Error('Invalid attachment backfill clock or date floor');
-    const lower = Math.min(upper, Math.max(upper - 90 * 86400000, floor));
+    const lower = Math.min(upper, floor);
     checkpoint = { version: GMAIL_ATTACHMENT_POLICY_VERSION, policy: policyFingerprint,
-      lower_ms: lower, upper_ms: upper,
-      query: `${query} has:attachment after:${Math.floor(lower / 1000) - 1} before:${Math.ceil(upper / 1000)}`,
+      scope:'corpus', lower_ms: lower, upper_ms: upper,
+      query: `${query} has:attachment before:${Math.ceil(upper / 1000)}`,
       page_token: null, next_page_token: null, page_loaded: false, remaining_ids: [], complete: false, pages: 0, excluded: 0 };
     state.gmail_attachment_backfill = checkpoint;
     assertOwned(); save();
@@ -169,7 +188,6 @@ export async function runGmailAttachmentBackfill({ state, sourceName, policyFing
   if (checkpoint.complete) return { complete: true, processed: 0 };
   if (now() >= deadlineAt) return { complete: false, processed: 0 };
   if (!checkpoint.page_loaded) {
-    if (checkpoint.pages >= 2000) throw new Error('Gmail attachment backfill page limit reached');
     const page = await list({ query: checkpoint.query, pageToken: checkpoint.page_token });
     if (!page) return { complete: false, processed: 0 };
     if (!Array.isArray(page.ids) || page.ids.length > 500 || !page.ids.every(validId) ||
@@ -184,11 +202,18 @@ export async function runGmailAttachmentBackfill({ state, sourceName, policyFing
     assertOwned(); save();
   }
   let processed = 0;
-  while (checkpoint.remaining_ids.length && processed < maxMessages && budget.left > 0 && now() < deadlineAt) {
+  while (checkpoint.remaining_ids.length && processed < maxMessages && !budget.expired?.() && now() < deadlineAt) {
     assertOwned();
     const id = checkpoint.remaining_ids[0], key = `${sourceName}:${id}`;
+    const inventory = state.gmail_attachment_messages?.[key];
+    const proof = state.gmail_attachment_accepted_parts?.[key];
     if (await isOwnerRemoved(id)) checkpoint.excluded++;
-    else {
+    else if (inventory?.pending === false && proof?.policy_fingerprint === policyFingerprint &&
+        proof.revision === inventory.revision && proof.parts?.length &&
+        (await readCurrentParts({proof}))?.parts?.length === proof.parts.length) {
+      // Already settled by the independent new-mail queue. Its body and
+      // individual attachment payloads need no second provider download.
+    } else {
       const result = await read(id, budget, await gmailAttachmentPrefix(state, key, { policyFingerprint, readCurrentParts }));
       if (!result) break;
       if (result.skip) {
@@ -226,5 +251,112 @@ export async function runGmailAttachmentBackfill({ state, sourceName, policyFing
     checkpoint.page_loaded = false;
     assertOwned(); save();
   }
-  return { complete: checkpoint.complete, processed };
+  return { complete: checkpoint.complete, processed, advanced:true };
+}
+
+// This index is a bounded projection of the existing outcome receipts. The
+// first omitted position is durable too. Rebuild it from receipts on restart
+// so a crash between child readback and refill cannot lose an obligation.
+const QUEUE_LIMIT = 512;
+function indexMessage(state, sourceName, id, record) {
+  const queue = state.gmail_attachment_queue ||= [];
+  const lookup = entry => state.gmail_attachment_messages[sourceName + ':' + entry.id]?.received_ms || 0;
+  const newer = queue.findIndex(entry => lookup(entry) < (record.received_ms || 0));
+  const offset = newer < 0 ? queue.length : newer;
+  const skip = state.gmail_attachment_prefix?.[sourceName + ':' + id]?.outcomes?.length || 0;
+  const remaining = record.outcomes.slice(skip);
+  const waiting = remaining.filter(part => part.status === 'waiting');
+  const entries = (waiting.length ? waiting : remaining).slice(0, QUEUE_LIMIT + 1).map(x => ({ id, part:x.path }));
+  // An old prefix did not store the unparsed suffix. Re-inventory its parent.
+  if (!entries.length) entries.push({id, part:'1'});
+  queue.splice(offset, 0, ...entries);
+  if (queue.length > QUEUE_LIMIT) {
+    const next = queue[QUEUE_LIMIT];
+    if (!state.gmail_attachment_next || lookup(next) >= lookup(state.gmail_attachment_next)) state.gmail_attachment_next = next;
+    queue.length = QUEUE_LIMIT;
+  }
+}
+
+function refill(state, sourceName, attempted, onlyIds) {
+  state.gmail_attachment_queue = [];
+  delete state.gmail_attachment_next;
+  for (const [key, record] of Object.entries(state.gmail_attachment_messages || {})) {
+    if (!record.pending || !key.startsWith(sourceName + ':')) continue;
+    const id = key.slice(sourceName.length + 1);
+    if (attempted?.has(id) || (onlyIds && !onlyIds.has(id))) continue;
+    if (validId(id)) indexMessage(state, sourceName, id, record);
+  }
+}
+
+// The body has its own durable acceptance. Never lend the attachment walk
+// authority to advance or pause that cursor, including on a quota timeout.
+export function deferGmailChildren(state, key, result) {
+  const saved = state.gmail_attachment_messages?.[key];
+  if (saved?.revision === result.version) return;
+  // Do not create a second mailbox-sized index of messages without files.
+  if (!saved && !result.attachments.length && !result.attachmentsPending) return;
+  const inventory = result.attachments.map(part => ({
+    mime_part_path:part.mime_part_path, status:part.envelope ? 'waiting' : part.status,
+  }));
+  recordGmailAttachments(state, key, inventory, result.version,
+    inventory.some(part => part.status === 'waiting') || !!result.attachmentsPending);
+  const record = state.gmail_attachment_messages[key];
+  if (record.pending) {
+    const id = result.envelope.source_id;
+    const received = Date.parse(result.envelope.occurred_at);
+    if (Number.isFinite(received)) record.received_ms = received;
+    if (saved?.pending) state.gmail_attachment_queue = (state.gmail_attachment_queue || []).filter(entry => entry.id !== id);
+    indexMessage(state, key.slice(0, -id.length - 1), id, record);
+  }
+}
+
+export async function runWaitingGmailAttachments(options) {
+  const { state, sourceName, read, budget, now, deadlineAt, isOwnerRemoved, save, assertOwned } = options;
+  if (!state.gmail_attachment_messages) return;
+  refill(state, sourceName);
+  const attempted = new Set();
+  let paused = false, cutoff = false;
+  do {
+    // Page past attempted items in memory. Checkpoints always retain the
+    // unfiltered queue and its overflow pointer, even if an item throws.
+    let view = state;
+    if (options.onlyIds || attempted.size) {
+      view = { gmail_attachment_messages:state.gmail_attachment_messages,
+        gmail_attachment_prefix:state.gmail_attachment_prefix };
+      refill(view, sourceName, attempted, options.onlyIds);
+    }
+    const ids = new Set(view.gmail_attachment_queue.map(entry => entry.id));
+    const before = attempted.size;
+    for (const id of ids) {
+      const key = sourceName + ':' + id;
+      if (options.justInvalidated.has(key) || attempted.has(id)) continue;
+      if (now() >= deadlineAt || budget.expired?.() || options.yielded()) break;
+      attempted.add(id);
+      assertOwned();
+      try {
+        const removed = await isOwnerRemoved(id);
+        const result = removed ? null : await read(id, budget, await gmailAttachmentPrefix(state, key, options));
+        if (removed || result?.source_deleted || result?.policy_skip) {
+          delete state.gmail_attachment_messages[key];
+          if (state.gmail_attachment_prefix) delete state.gmail_attachment_prefix[key];
+          assertOwned(); save();
+        } else if (result?.envelope) {
+          await settleGmailAttachments({ ...options, key, result });
+        }
+      } catch (error) {
+        // Keep the exact work for replay. A broken lock or checkpoint is fatal
+        // even after the mail itself has committed.
+        assertOwned();
+        if (error?.ingestStateWriteFailed || String(error?.code).startsWith('source_ingest_lock_')) throw error;
+        // The local time slice is independent of the quota shared by Gmail.
+        if (error?.reason === 'requestDeadline') { cutoff = true; break; }
+        if (error?.reason === GMAIL_QUOTA_EXHAUSTED ||
+            error?.needsReauth || error?.retryable) { paused = true; break; }
+      }
+    }
+    if (attempted.size === before) break;
+    refill(state, sourceName);
+    assertOwned(); save();
+  } while (!paused && !cutoff && state.gmail_attachment_queue.length && !options.yielded() && !budget.expired?.() && now() < deadlineAt);
+  return {paused};
 }

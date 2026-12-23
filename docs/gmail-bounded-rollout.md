@@ -7,7 +7,7 @@ Do not paste credentials or private inventory into commands or receipts.
 
 ## Gmail attachment reading
 
-Ordinary laptop refresh reads raw MIME. Scheduled cloud Gmail, the returned
+Ordinary laptop refresh, scheduled cloud Gmail, the returned
 laptop cursor and managed history use the structured message and fetch one
 file at a time. The file's name and the message link travel with searchable
 text, including Excel, CSV, Word, PowerPoint, plain text and text-layer PDFs.
@@ -26,10 +26,10 @@ historical attachment children were stored; a changed MIME path cannot restore
 that removed message. Cross-source byte matching with folder/Drive copies remains a
 follow-up. Raw attachment bytes are not persisted.
 
-The limits are 8 MiB per file and 12 files per run, with the shared
-5,000-row table cap and ZIP safety preflight. Attachment-capable refresh admits
-one raw message at a time; a process-wide parser permit also serializes MIME,
-Office and PDF parsing. A later run resumes the remaining files. Signatures, inline images and
+The Mac reader keeps the 8 MiB per-file limit, shared 5,000-row table cap
+and ZIP safety preflight. It reads one structured message at a time, checks
+MIME descriptors before any separate file request and serializes MIME, Office
+and PDF parsing. Gmail can embed small files in the body response. Signatures, inline images and
 unsupported files have explicit outcomes. Attached messages are read without
 recursively following their attachments. VBA is never loaded or executed.
 Encrypted, scan-only, mismatched, omitted and partial readings remain missing
@@ -42,22 +42,24 @@ Report extraction does not write
 ledger transactions. Credential scanning covers complete extracted text and
 provenance before splitting or storage. A parent body that fails its credential
 check keeps that refusal while its separately scanned attachment children are
-settled with exact readback. Failed child writes retain the existing Gmail
-retry obligation before cursor settlement. General SSN redaction is not implemented.
+settled with exact readback. Unconfirmed children keep an independent retry.
+General SSN redaction is not implemented.
 
-Each normal refresh also runs up to ten historical attachment messages from one
-separately checkpointed provider page. The first invocation fixes its upper bound
-and 90-day lower bound, respecting the configured Gmail date floor and filters.
-Restart keeps those bounds, pending IDs and provider page token. The pass never
-changes body `done`, the body window or `history_id`; body settlement precedes it.
-Current part readback avoids duplicate writes after interruption and extends an
-existing body acceptance proof to cover its children. Historical deliveries and
-credential-refused bodies also retain separate child-only proofs. The bounded
-restore audit checks those proofs without inventing a body acceptance marker;
-a missing child becomes an explicit pending message retry. Pending child repairs
-read and scan the MIME contents again even when the parent body has a cached
-credential refusal; the unsafe body remains withheld. Pending backfill and missing
-attachment outcomes prevent a complete-coverage claim, including on quiet days.
+The newest-first pass checkpoints 50-message pages and stops at a saved body.
+The private attachment queue indexes up to 512 message and MIME part pairs,
+newest first. Its overflow pointer and durable outcomes let a restart refill it.
+Each daily reserves 10% for new files and 5% for older files so most of the
+turn remains for mail. A short turn shares what fits. After mail finishes,
+new files can use all remaining time, including unused historical seconds.
+The historical pass freezes an upper bound and covers the configured mail
+period, including when the previous 90-day scan was marked complete.
+For a longer pass run `brain ingest <manifest> --from gmail --attachments-only --max-minutes 120`.
+Run the same command again to resume. This leaves the body window, approvals
+and history cursor in place. Exact child readback prevents duplicate writes.
+Child proofs remain separate from body acceptance, including for refused bodies.
+Waiting or missing content prevents a complete-coverage claim. Health and help
+show read, waiting and unreadable counts with reasons. A local summary next to
+the checkpoint supports large mailboxes without exposing names in diagnostics.
 
 Field verification should cover the same cases with synthetic mail, including
 restart, source-zone access, removal and scheduled refresh.

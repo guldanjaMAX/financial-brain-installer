@@ -1,3 +1,5 @@
+import { gmailFramePaths, gmailStopFields } from '../help-intake-contract.mjs';
+
 export const GMAIL_REVIEW_ACTION = "Ask your assistant to reset and rescan this entire Gmail source " +
   "with brain ingest <manifest> --from gmail --source <name> --reset to retry the messages that could not be read.";
 
@@ -34,4 +36,24 @@ export function gmailFailureMessage(error) {
   return "Gmail refresh did not finish. Accepted work is saved and stored email was kept. " +
     "Check the sync settings and Google connection, then retry the refresh. " +
     "Code: INGEST_FAILED. Help: https://financialbrain.ai/help/INGEST_FAILED";
+}
+
+const frames = new Map(gmailFramePaths.map(path => [new URL('../' + path,import.meta.url).href,path.split('/').at(-1)]));
+
+// Skip the entire exception header, including embedded newlines. Neither
+// function names nor arbitrary files, paths, columns or stack text escape.
+export function gmailStopEvidence(error) {
+  try {
+    const class_name = error?.constructor?.name;
+    const stop = {class_name,code:error?.code};
+    const header = Error.prototype.toString.call(error);
+    if (typeof error.stack === 'string' && error.stack.startsWith(header + '\n')) {
+      for (const row of error.stack.slice(header.length + 1).split('\n')) {
+        const match = /^\s+at (?:.*\()?((?:file:\/\/)[^()]+):(\d+):\d+\)?$/u.exec(row);
+        const file = match && frames.get(match[1]);
+        if (file) { stop.file = file; stop.line = Number(match[2]); break; }
+      }
+    }
+    return gmailStopFields(stop);
+  } catch { return {}; }
 }

@@ -596,12 +596,79 @@ const validHelpReasonLine = (() => {
 })();
 
 /** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
+// Shared by the local log, the sealed bundle and the help intake. A frame
+// can only be a shipped module, never a provider path or an arbitrary basename.
+const gmailClasses = new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','URIError',
+  'AggregateError','AbortError','TimeoutError','DriveError','GoogleAuthError','Fatal','SourceIngestLockError',
+  'DOMException','AssertionError','EvalError']);
+export const gmailFramePaths = Object.freeze([
+  'brain.mjs', 'connectors/gmail.mjs', 'connectors/google-drive.mjs', 'connectors/google-auth.mjs',
+  'operations/gmail-attachments.mjs','operations/gmail-batch-window.mjs','operations/gmail-set-aside.mjs',
+  'operations/gmail-entry.mjs','operations/gmail-part-progress.mjs','operations/gmail-refusal.mjs',
+  'operations/gmail-refresh-bridge.mjs','operations/brain-lifecycle-lock.mjs',
+  'operations/gmail-quota.mjs','operations/daily-refresh-run.mjs','operations/gmail-failure.mjs',
+  'ingest/extract.mjs','ingest/formats.mjs','ingest/run.mjs','ingest/envelope-batching.mjs',
+  'ingest/email-attachments.mjs','ingest/unread-inputs.mjs','worker/src/lib/email-attachments.js',
+  'worker/src/lib/cloud-gmail-reader.js','worker/src/lib/secret-scan.js',
+]);
+const gmailFiles = new Set(gmailFramePaths.map(path => path.split('/').at(-1)));
+export function gmailStopFields(stop) {
+  if (!gmailClasses.has(stop?.class_name)) return {};
+  const {class_name,code,file,line} = stop;
+  return { gmail_stop:{class_name,
+    ...(typeof code === 'string' && /^[A-Za-z_]{3,48}$/u.test(code) ? {code} : {}),
+    ...(gmailFiles.has(file) && Number.isSafeInteger(line) && line > 0 && line < 10000000 ? {file,line} : {})} };
+}
+
+export function gmailStopLine(n, stop) {
+  const {gmail_stop:clean} = gmailStopFields(stop);
+  return clean ? `Source ${n} Gmail stop ${clean.class_name} ${clean.code ?? '-'} ${clean.file ? clean.file + ':' + clean.line : '-'}` : null;
+}
+
+function validGmailStopLine(line) {
+  const match = /^Source ([1-9]\d{0,5}) Gmail stop (\w+) ([A-Za-z_]{3,48}|-) (?:([a-z.-]+):([1-9]\d{0,6})|-)$/u.exec(line);
+  return !!match && line === gmailStopLine(match[1], {class_name:match[2],code:match[3],file:match[4],line:Number(match[5])});
+}
+
+const gmailReasons = ['unsupported','inline_excluded','file_limit','message_limit','file_count_limit',
+  'type_mismatch','encrypted','scan_only','unreadable','incomplete','credential_withheld','text_limit','fetch_missing'];
+export function gmailAttachmentFields(value) {
+  const count = x => Number.isSafeInteger(x) && x >= 0 && x <= 1000000000;
+  if (!count(value?.read) || !count(value.waiting) || !count(value.cannot_read)) return {};
+  const reasons = {};
+  let total = 0;
+  for (const reason of gmailReasons) {
+    const n = value.reasons?.[reason];
+    if (count(n) && n) { reasons[reason] = n; total += n; }
+  }
+  return total !== value.cannot_read ? {} : { gmail_attachments:{
+    read:value.read, waiting:value.waiting, cannot_read:total, reasons,
+  } };
+}
+
+export function gmailAttachmentLine(value) {
+  const { gmail_attachments:counts } = gmailAttachmentFields(value);
+  if (!counts) return null;
+  const reasons = Object.entries(counts.reasons).map(([key,n]) => key + ' ' + n);
+  return ['Gmail attachments', 'read ' + counts.read, 'waiting ' + counts.waiting,
+    'cannot be read ' + counts.cannot_read, ...reasons].join(' · ');
+}
+
+function validGmailAttachmentLine(line) {
+  const match = /^Source [1-9]\d{0,5} (Gmail attachments · read (\d+) · waiting (\d+) · cannot be read (\d+)((?: · [a-z_]+ \d+)*))$/u.exec(line);
+  if (!match) return false;
+  const reasons = Object.fromEntries([...match[5].matchAll(/ · ([a-z_]+) (\d+)/gu)].map(([,k,n]) => [k,Number(n)]));
+  return match[1] === gmailAttachmentLine({read:Number(match[2]),waiting:Number(match[3]),cannot_read:Number(match[4]),reasons});
+}
+
 export function validHelpEvidence(text, acceptExtraLine = () => false) {
   if(typeof text!=='string'||!text||new TextEncoder().encode(text).byteLength > HELP_MAX_DIAGNOSTICS_BYTES)return false;
   const numeric='(?:unknown|0|[1-9]\\d{0,9})',dt='(?:unknown|\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z)?)';
   const sourceKind = [...kinds, 'unknown'].join('|');
   const grammar=[
     {test: isSourceFailureDetailLine},
+    {test: validGmailStopLine},
+    {test: validGmailAttachmentLine},
     /^Checkup completion: (?:completed|interrupted|unknown)$/u,
     new RegExp(`^Brain schema: ${numeric}; accepting documents: (?:yes|no|unknown); ready: ${numeric}; pending: ${numeric}; unregistered: ${numeric}$`,'u'),
     new RegExp(`^Source inventory: sources observed: ${numeric}; stale: ${numeric}; schedules off: ${numeric}$`,'u'),
