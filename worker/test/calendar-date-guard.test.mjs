@@ -18,13 +18,14 @@ const entry = (id, summary, extra = {}) => ({ ...buildEnvelope({
 const at = (day, time) => ({ start: { dateTime: `${day}T${time}:00-07:00` }, end: { dateTime: `${day}T${time}:30-07:00` } });
 
 /** Load the entries, ask, and let an approving checker leave the date guard as the only judge. */
-async function ask(t, { question, answer, docs }) {
+async function ask(t, { question, answer, docs, filtered = true }) {
   t.mock.method(Date, "now", () => NOW);
   t.mock.method(globalThis, "fetch", async () => { throw new Error("network forbidden"); });
-  let draft = "";
+  let draft = "", checks = 0;
   const fixture = await createProductFixture({ env: { BRAIN_TIMEZONE: "America/Phoenix", AI: { async run(model, input) {
     if (model.includes("bge-")) return { data: [[0.1, 0.2, 0.3]] };
     if (String(input.messages?.[0]?.content).includes("verify a proposed answer")) {
+      checks++;
       return { response: { supported: true, complete: true, conflicts: [], reason: "made-up approval",
         evidence: [...draft.matchAll(/\[(\d+)\]/g)].map(match => Number(match[1])) } };
     }
@@ -41,9 +42,19 @@ async function ask(t, { question, answer, docs }) {
     const loaded = await fixture.post("/api/admin/brain/ingest/batch", { docs }, { "X-Admin-Key": fixture.env.ADMIN_KEY });
     assert.deepEqual((await loaded.json()).results.map(row => row.status), docs.map(() => "created"));
     fixture.env.VECTORIZE.query = async () => ({ matches: fixture.rows("SELECT chunk_uid AS id FROM chunks") });
-    const reply = await fixture.post("/api/rag/think", { q: question, limit: 20 }, { "X-Admin-Key": fixture.env.ADMIN_KEY });
+    // A date filter keeps all the seeded events but routes the question through
+    // document retrieval, where a model draft actually reaches the date guard.
+    const reply = await fixture.post("/api/rag/think", { q: question, limit: 20, ...(filtered ? { from: "2031-04-01" } : {}) }, { "X-Admin-Key": fixture.env.ADMIN_KEY });
     assert.equal(reply.status, 200);
-    return await reply.json();
+    const body = await reply.json();
+    if (filtered) {
+      assert.ok(draft && checks > 0, "the model drafted an answer and the verifier approved it");
+    } else {
+      assert.ok(body.calendar);
+      assert.equal(draft, "");
+      assert.equal(checks, 0);
+    }
+    return body;
   } finally { fixture.close(); }
 }
 
@@ -70,6 +81,22 @@ test("a wrong time, a call that is over and a later call named as next are still
     const body = await ask(t, { question, answer, docs });
     assert.equal(body.evidence_gate.supported, false, why);
     assert.equal(body.gaps.some(gap => gap.type === "temporal_conflict"), true, why);
+    // The ordinary owner route reads the calendar directly. Check the actual
+    // answer as well as the guard on the independent document route.
+    const direct = await ask(t, { question, answer, docs, filtered: false });
+    assert.equal(direct.evidence_gate.supported, true, why);
+    assert.match(direct.answer, /Coverage:[\s\S]*Missing or counted twice:[\s\S]*Estimates:[\s\S]*How to check:/);
+    assert.doesNotMatch(direct.answer, /4:00 PM|Confidence:|\d+%/);
+    const lead = direct.answer.split("\n")[0];
+    if (docs.length === 2) {
+      assert.match(lead, /First call.*April 8.*2:00 PM/);
+      assert.doesNotMatch(lead, /Second call/);
+      assert.match(direct.answer, /After that:.*Second call/);
+    } else if (answer.includes("April 4")) {
+      assert.match(lead, /Nothing .*coming up/);
+    } else {
+      assert.match(lead, /Intro call.*April 8.*2:00 PM/);
+    }
   }
 });
 
