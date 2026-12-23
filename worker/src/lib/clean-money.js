@@ -1,6 +1,6 @@
 import { currentMoneyLinksSql, feedImportCtes } from './feed-replaces-import.js';
 import { linkedPostingMatchCtes, linkedFileCounts, linkedFileWindow, linkedFileHold } from './ledger-reader.js';
-import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
+import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
 import { moneyMinorSql } from './money-format.js';
 import { MONEY_KIND_DOUBTS } from './clean-money-evidence.js';
 import { coverageInPeriod } from './clean-money-period.js';
@@ -110,6 +110,7 @@ function moneyInputCtes(environment, instant) {
   FROM fin_transactions t JOIN mq_accounts a
     ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug
   WHERE t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0 AND ${scope('fin_transactions', 't')}
+    AND NOT (${proposedSimpleFinRepeat})
 ), mq_pending AS MATERIALIZED (
   SELECT t.* FROM fin_transactions t JOIN mq_base_accounts a
     ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug

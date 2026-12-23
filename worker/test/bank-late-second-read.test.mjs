@@ -36,6 +36,7 @@ async function bank(t, { accounts = [{ id: 'main', opening: 10000 }], hour = 9 }
   const requests = [];
   const shown = (rows, day, start, end) => rows.filter(r => r.listed <= day && (r.gone ?? Infinity) > day && noon(r.day) >= start && noon(r.day) < end)
     .map(r => ({ id: r.id, posted: noon(r.day), amount: r.amount.toFixed(2), description: r.text ?? 'SYNTHETIC ' + r.id,
+      ...(r.transacted && { transacted_at: noon(r.transacted) }),
       ...(r.pending !== undefined && { pending: r.pending }) }));
   // `longer` answers the extra read of that day instead of the bank.
   const day = async (d, rows, { longer = null, options = {} } = {}) => {
@@ -954,5 +955,20 @@ test('a linked file arriving after equal purchases and a credit keeps each movem
   assert.deepEqual(answer.rows.map(r=>[r.amount_minor,r.direction]), [[12000,'outflow'],[12000,'outflow'],[12001,'inflow']]);
   assert.deepEqual(ledger.map(r=>r.id).sort(), answer.rows.map(r=>r.id).sort());
   assert.match(answer.bank_tie_out.coverage_text,/possible repeat.*file.*statement/i);
+  assert.ok(answer.confidence.percent < 90);
+});
+
+test('an exact replacement proposal retains both source rows but contributes only one payment', async t => {
+  const s = await bank(t);
+  const original = pay('before', 5, -120, 6, 6, { transacted: 4, text: 'CARD PAYMENT' });
+  const rows = [{ ...original, gone: 7 }, { ...original, id: 'after', listed: 7, counted: 99 }];
+  await s.through(3, 7, rows);
+  assert.equal(s.f.first('SELECT COUNT(*) n FROM simplefin_transaction_lineage WHERE revoked_at IS NULL').n, 1);
+  assert.equal(s.saved().length, 2);
+  const query = async () => queryMoney(s.f.env, { sql: 'SELECT SUM(amount_minor) AS cents FROM txn',
+    from:date(1), through:date(8) }, { now: () => Date.parse(at(7)) + 60000 });
+  const answer = await query();
+  assert.equal(answer.rows[0].cents, 12000);
+  assert.match(answer.bank_tie_out.coverage_text, /possible repeat.*USD 120\.00.*statement/i);
   assert.ok(answer.confidence.percent < 90);
 });

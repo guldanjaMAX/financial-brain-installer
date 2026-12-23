@@ -1,6 +1,6 @@
 import { currentMoneyLinksSql } from './feed-replaces-import.js';
 import { openingEvidence, openingReviewGuard } from './simplefin-coverage-review.js';
-import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
+import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
 import { moneyFromDecimal } from './financial-money.js';
 import { moneyMinorText } from './money-format.js';
 import { moneyItemEnvironmentSql, moneyPlaidEnvironment, moneyLedgerScopeSql } from './money-feed-assignment.js';
@@ -95,6 +95,7 @@ async function ledgerSnapshot(read, a, environment, asOf) {
   const rows = await read(`SELECT id,posted_on,amount_minor,direction,currency,pending,basis_state,recorded_at
     FROM fin_transactions t WHERE tenant_id=? AND account_slug=? AND removed_at IS NULL AND superseded_by_id IS NULL
       AND (t.posted_on>=? OR t.posted_on IS NULL OR t.pending=1)
+      AND NOT (${proposedSimpleFinRepeat})
       AND ${moneyLedgerScopeSql('fin_transactions','t',environment)}
     ORDER BY id LIMIT ${MAX_ROWS + 1}`, [a.tenant_id,a.account_slug,fromDay]);
   if (rows.length > MAX_ROWS || rows.some(r => !exact(r.id) || !exact(r.amount_minor) || r.amount_minor < 0 ||
@@ -354,6 +355,11 @@ async function referenceNotice(read, a, environment) {
     SELECT 'Bank' AS origin,txn_date AS day,amount_minor,currency,issue FROM fin_exceptions
     WHERE tenant_id=?1 AND txn_account_slug=?2 AND source_feed=?3 AND resolved_at IS NULL
       AND exception_uid GLOB 'bank-reference:*'
+    UNION ALL
+    SELECT 'Bank',t.posted_on,t.amount_minor,t.currency,
+      CASE t.direction WHEN 'inflow' THEN 'Check repeated deposit' ELSE 'Check repeated payment' END
+    FROM fin_transactions t WHERE t.tenant_id=?1 AND t.account_slug=?2 AND t.source_feed=?3
+      AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0 AND ${proposedSimpleFinRepeat}
     UNION ALL
     SELECT 'File',t.posted_on,t.amount_minor,t.currency,
       CASE t.direction WHEN 'inflow' THEN 'Check repeated deposit' ELSE 'Check repeated payment' END

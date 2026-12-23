@@ -2,6 +2,16 @@
 // separate: MIN/MAX of unrelated pulls would certify gaps in the history.
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from './bank-feed-profiles.js';
 
+// Exact occurrence proposals retain both raw IDs for owner review. Do not
+// count the proposed successor on top of a still-active predecessor.
+export const proposedSimpleFinRepeat = `t.source_provider='simplefin' AND EXISTS (
+  SELECT 1 FROM main.simplefin_transaction_lineage l JOIN main.fin_transactions prior
+    ON prior.tenant_id=l.tenant_id AND prior.id=l.predecessor_id AND prior.account_slug=t.account_slug
+    AND prior.removed_at IS NULL AND prior.superseded_by_id IS NULL AND prior.pending=0
+    AND prior.currency=t.currency AND prior.direction=t.direction AND prior.amount_minor=t.amount_minor
+    AND prior.posted_on=t.posted_on
+  WHERE l.tenant_id=t.tenant_id AND l.successor_id=t.id AND l.revoked_at IS NULL AND l.reviewed_at IS NULL)`;
+
 export const simpleFinReviewTransactionsSql = (from, to) => `SELECT json_group_array(json_array(id,txn_uid,posted_on,amount_minor,direction,
   raw_amount_minor,currency,description,payee,pending,basis_state,removed_at,superseded_by_id))
   FROM (SELECT * FROM fin_transactions t WHERE t.tenant_id=a.tenant_id AND t.account_slug=a.account_slug

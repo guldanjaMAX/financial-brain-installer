@@ -1,5 +1,5 @@
 import { decisionLinkTable, feedImportCtes } from './feed-replaces-import.js';
-import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
+import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
 import { DEFAULT_TENANT } from "./fin-d1.js";
 import { ledgerDay, shiftLedgerDay } from "./ledger-question.js";
 import { accountLinkIdentity } from "./fin-account-links.js";
@@ -334,7 +334,7 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
       json_extract(m.value,'$.feed_mode') AS feed_mode,'owner_link' AS identity_basis
     FROM json_each(?1) m CROSS JOIN fin_transactions t INDEXED BY idx_fin_transactions_account
       ON t.account_slug=json_extract(m.value,'$.slug')
-    WHERE json_extract(m.value,'$.linked')=1 AND t.tenant_id=?2
+    WHERE json_extract(m.value,'$.linked')=1 AND t.tenant_id=?2 AND NOT (${proposedSimpleFinRepeat})
       AND t.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.pending=0
       AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
       AND t.posted_on BETWEEN date(?3,'-6 days') AND date(?4,'+6 days')
@@ -366,6 +366,7 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
     FROM json_each(?1) m CROSS JOIN fin_transactions t INDEXED BY idx_fin_transactions_account ON t.account_slug=json_extract(m.value,'$.slug')
     ${plaidEvidence ? 'LEFT JOIN fin_plaid_transaction_evidence p ON p.transaction_id=t.id' : ''}
     WHERE t.tenant_id=?2 AND t.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.pending=${pendingOnly ? 1 : 0}
+      AND NOT (${proposedSimpleFinRepeat})
       AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}${plaidOnly ? `
       AND t.source_provider='plaid' AND t.source_feed=json_extract(m.value,'$.source_feed')` : ''}
 ${matchPostings ? `      AND NOT EXISTS (SELECT 1 FROM mq_file_holds h WHERE h.id=t.id)
