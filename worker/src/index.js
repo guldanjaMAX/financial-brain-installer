@@ -1665,6 +1665,11 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   ]);
   const sourceStatuses = scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) && !access && !env[CONNECTOR_READ_SCOPE]
     ? bounded(() => answerSourceStatuses(env, coverage, requestedFilters.source, results), null) : undefined;
+  // A broken mailbox may have contributed no hits. Identify its warning for
+  // the desktop without disclosing any names outside the authorized gaps.
+  const mailSources = newestGmail && Array.isArray(coverage.sources) && Array.isArray(coverage.gaps) ? coverage.sources
+    .filter(s => ['gmail', 'imap', 'microsoft', 'outlook'].includes(s.kind) && coverage.gaps.some(g => g.source === s.name))
+    .map(s => s.name) : undefined;
   const sourceCoverageGaps = coverage.unavailable
     ? [{
         type: "coverage_unavailable",
@@ -1714,7 +1719,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       degraded:degraded || undefined, degraded_reason:degradedReason || undefined,
       retrieval_scope:retrievalScope, access:accessSummary, evidence_authority:gmailSetAside ? undefined : evidenceAuthority || undefined,
       retrieval_receipt:retrievalReceipt, retrieval_coverage:retrievalCoverage, meaning_search:meaningSearchStatus,
-      source_statuses:await sourceStatuses,
+      source_statuses:await sourceStatuses, mail_sources:mailSources,
       ...(timeWindow ? {time_window:timeWindow.public} : {}),
       evidence_gate:{supported:false,complete:false,evidence:[],reason:'bounded source reading'},
       map_guidance:financialMapGuidance(await mapState) || undefined });
@@ -2599,7 +2604,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     degraded:degraded || undefined, degraded_reason:degradedReason || undefined,
     retrieval_scope:retrievalScope, access:accessSummary, retrieval_receipt:retrievalReceipt || undefined, retrieval_coverage:retrievalCoverage,
     meaning_search:meaningSearchStatus || undefined, model:model || undefined,
-    source_statuses:await sourceStatuses,
+    source_statuses:await sourceStatuses, mail_sources:mailSources,
     answer_status:answerServiceOwnerStatus({ answer_error: answerError }),
     evidence_gate:evidenceGate || undefined, gaps,
     evidence_authority:strongestEvidenceAuthority(finalized.usedDocs) || undefined,

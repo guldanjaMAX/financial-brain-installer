@@ -224,6 +224,12 @@ const descriptions = {
     'The source\'s covered from-through dates, including the entire requested date, month or period.'],
 };
 
+// A short reading can retain the specific missing evidence and the structured
+// check without repeating the corresponding generic diagnostic.
+export function figureCheckReason(check) {
+  return Object.hasOwn(descriptions, check) ? descriptions[check][0] : null;
+}
+
 /** Closed-world High post-condition for a document figure. This module cannot
  * raise confidence or refuse an answer. Source-title heuristics, copy dates,
  * T1 labels, agreeing copies and verifier booleans prove none of these slots.

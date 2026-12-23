@@ -16,7 +16,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { answerResumeAt } from "../components/brain-mcp-runtime.mjs";
 import { authorityFor } from "../worker/src/lib/evidence-authority.js";
+import { documentEvidenceForAssistant } from "../worker/src/lib/connector-answer.js";
 import worker from "../worker/src/index.js";
+import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
 import { fixture as moneyFixture } from "../worker/test/helpers/clean-money-fixture.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -89,6 +91,130 @@ async function localReplyProbe(bindings) {
     runTool: result.runTool,
   };
 }
+
+// SHORTREPLY-1222. Exercise the real coverage deductions and both JSON layers,
+// including a mailbox whose name is different from its connector kind.
+async function mailReply(t, args, { broken = false, long = false } = {}) {
+  const now = Date.parse("2026-12-21T16:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", () => assert.fail("network forbidden"));
+  const f = await createProductFixture({ env: { BRAIN_TIMEZONE: "UTC" } });
+  t.after(() => f.close());
+  const add = (name, kind, status = "ready") => f.raw(
+    "INSERT INTO sources(name,kind,status,created_at,last_ingest_at,last_complete_sweep_at,expected_refresh_seconds) " +
+    "VALUES (?,?,?,'2026-01-01','2026-11-28','2026-11-28',86400)", name, kind, status);
+  for (let i = 0; i < 16; i++) add("cabinet-" + i, "drive");
+  add("letters", "gmail");
+  if (broken) add("second-box", "gmail", "error");
+  const post = async (path, body) => {
+    const response = await f.post(path, body, { "X-Admin-Key": f.env.ADMIN_KEY });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const docs = Array.from({ length: 5 }, (_, i) => ({
+    source_type: "letters", source_id: "post" + i, title: "Voyage " + i,
+    content: `From: <fern${i}@example.invalid>\nSubject: Voyage ${i}\n\nThe ferry leaves at noon` +
+      (long ? " and continues on to the west pier".repeat(11) : "") + ".",
+    occurred_at: new Date(now - (i + 1) * 60000).toISOString(), date_source: "gmail_internal",
+    date_reliable: true, text_source: "native", text_reliable: true,
+    metadata: { labels: ["INBOX"], extracted_as: "gmail", evidence_lineage: { version: 1, kind: "source_record" } },
+  }));
+  const saved = await post("/api/admin/brain/ingest/batch", { docs });
+  assert.deepEqual(saved.results.map(r => r.status), docs.map(() => "created"));
+  if (broken) f.raw("UPDATE sources SET status='error' WHERE name='letters'");
+  const reading = await post("/api/rag/think", args);
+  if (broken) {
+    const warning = reading.gaps.find(g => g.source === "letters" && g.type === "sync_broken");
+    assert.ok(warning);
+    reading.gaps.push({ detail: warning.detail, ...warning }, { type: "sync_review", source: "gmail", detail: "Check delivery." });
+  }
+  const snapshot = JSON.stringify(reading);
+  const probe = await localReplyProbe({ call: async () => reading });
+  const text = await probe.reply("brain_think", args);
+  assert.ok(JSON.stringify(reading) === snapshot, "the Worker reading was not mutated");
+  return { reading, text, reply: JSON.parse(text), probe };
+}
+
+for (const [q, source, count] of [
+  ["What is my newest email?", undefined, 1],
+  ["What is my newest email in Gmail?", "letters", 1],
+  ["Newest email today", undefined, 1],
+  ["Last five emails", undefined, 5],
+]) test("short mail reply keeps the complete reading and its sources: " + q, async t => {
+  const { reading, text, reply } = await mailReply(t, { q, source });
+  assert.equal(reading.citations.length, count);
+  assert.ok(text.length < 6000, `received ${text.length} characters`);
+  assert.deepEqual(Object.keys(reply).slice(0, 2), ["answer", "citations"]);
+  assert.equal(reply.answer, reading.answer);
+  assert.match(reply.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+  const identity = ({ n, source, source_kind, title, ref, ts, came_in }) => ({ n, source, source_kind, title, ref, ts, came_in });
+  assert.deepEqual(reply.citations.map(identity), reading.citations.map(identity));
+  assert.deepEqual(reply.evidence_gate, reading.evidence_gate);
+  assert.equal(reply.confidence.percent, reading.confidence.percent);
+  assert.deepEqual(reply.source_statuses, reading.source_statuses);
+  assert.ok(reply.gaps.some(g => g.source === "letters" && g.type === "coverage_stale"));
+  assert.doesNotMatch(text, /cabinet-/);
+  if (!source) assert.match(reply.other_source_gaps, /^16 [^\n]+$/);
+});
+
+test("short mail reply keeps broken mailboxes, a kind warning and unscoped limits exactly once", async t => {
+  const { reading, text, reply } = await mailReply(t, { q: "What is my newest email?" }, { broken: true });
+  for (const source of ["letters", "second-box", "gmail"]) {
+    const gap = reading.gaps.find(g => g.source === source && ["sync_broken", "sync_review"].includes(g.type));
+    assert.ok(gap);
+    assert.equal(text.split(JSON.stringify(gap.detail).slice(1, -1)).length - 1, 1, source);
+    assert.ok(reply.gaps.some(g => g.source === source && g.type === gap.type && g.detail === gap.detail));
+  }
+  for (const gap of reading.gaps.filter(g => !g.source)) assert.ok(reply.gaps.some(g => g.detail === gap.detail));
+  assert.ok(text.length < 6000, `received ${text.length} characters`);
+});
+
+test("short mail reply keeps five long excerpts available from the same reading", async t => {
+  const q = "Last five emails";
+  const { reading, text, reply, probe } = await mailReply(t, { q }, { long: true });
+  assert.ok(text.length < 6000, `received ${text.length} characters`);
+  assert.equal(reply.answer, reading.answer);
+  assert.deepEqual(reply.citations.map(c => c.ref), reading.citations.map(c => c.ref));
+  assert.ok(reply.gaps.some(g => g.source === "letters" && g.type === "coverage_stale"));
+  assert.equal(reply.continuation.tool, "brain_fetch");
+  let saved = "";
+  for (let next = reply.continuation; next;) {
+    const page = JSON.parse(await probe.reply(next.tool, next.arguments));
+    saved += page.text;
+    next = page.continuation;
+  }
+  const excerpts = JSON.parse(saved).results;
+  assert.deepEqual(excerpts.map(r => r.n), [1, 2, 3, 4, 5]);
+  const expected = reading.results.map((row, i) => documentEvidenceForAssistant(row, q, i).snippet);
+  assert.ok(expected.every(s => s.length > 400));
+  assert.deepEqual(excerpts.map(row => row.snippet), expected);
+});
+
+test("short mail reply leaves a file's coverage, warnings and missing evidence intact", async () => {
+  const reading = {
+    answer: "The plan lists a noon ferry [1].\nCoverage: One plan.\nMissing or counted twice: Return trip.\nEstimates: None.\nHow to check: Read the schedule.",
+    citations: [{ n: 1, source: "plans", ref: "trip", title: "Ferry schedule", ts: "2026-12-11" }],
+    gaps: [{ type: "sync_broken", source: "archive", detail: "The return trip may be missing." }],
+    confidence: { percent: 64, band: "Low", basis: ["Read one plan."], missing: ["Return trip."] },
+    answer_contract: { version: 1, kind: "document", written: true, rung: 1 },
+  };
+  const probe = await localReplyProbe({ call: async () => reading });
+  const reply = JSON.parse(await probe.reply("brain_think", { q: "What does the ferry schedule say?" }));
+  for (const key of Object.keys(reading)) assert.deepEqual(reply[key], reading[key]);
+});
+
+test("short mail reply leaves a money answer with partial coverage intact", async () => {
+  const money = {
+    rows: [{ expense_minor: 2745, currency: "USD" }],
+    coverage_text: "Card 1234, 2026-10-01 to 2026-10-16. Later charges are unknown.",
+    confidence: { percent: 62, level: "Low", reasons: ["Partial month."], missing: ["October 17-31."] },
+  };
+  const probe = await localReplyProbe({ callMoneyQuery: async () => money });
+  const reply = JSON.parse(await probe.reply("brain_money_query", {
+    sql: "SELECT expense_minor, currency FROM txn WHERE posted_on BETWEEN '2026-10-01' AND '2026-10-31'",
+  }));
+  for (const key of Object.keys(money)) assert.deepEqual(reply[key], money[key]);
+});
 
 function largeDocumentReply(answer) {
   const details = (length) => Array.from({ length: 50 }, (_, index) =>
@@ -1738,4 +1864,46 @@ test("brain_fetch delivers a long record in pages under the read cap that rejoin
     page: { offset: 0, returned_chars: 7000, total_chars: 7000, next_offset: null, complete: true } };
   const shortProbe = await localReplyProbe({ call: async () => short });
   assert.equal(await shortProbe.reply("brain_fetch", { id }), JSON.stringify(short), "a monthly record under the cap is unchanged");
+});
+
+test("saved mail without a mailbox inventory keeps a named mailbox warning", async () => {
+  const gap = { type: "sync_broken", source: "winter-box", detail: "Delivery has stopped.", remedy: "Check the mailbox." };
+  const reading = {
+    answer: "The ferry leaves at noon [1].\nCoverage: One email.\nMissing or counted twice: Delivery has stopped.\nEstimates: None.\nHow to check: Read the schedule.",
+    citations: [{ n: 1, source: "letters", ref: "trip", title: "Ferry schedule", ts: "2026-12-11" }],
+    gaps: [gap],
+    confidence: { percent: 64, band: "Low", basis: ["Read one email."], missing: [gap.detail] },
+    answer_contract: { version: 1, kind: "document", written: true, rung: 1, saved_mail: true },
+  };
+  let reads = 0;
+  const probe = await localReplyProbe({ call: async () => { reads++; return reading; } });
+  const reply = JSON.parse(await probe.reply("brain_think", { q: "What is my newest email?" }));
+  assert.equal(reads, 1);
+  assert.equal(reply.answer, reading.answer);
+  assert.deepEqual(reply.gaps, [gap]);
+  assert.deepEqual(reply.confidence.missing, [gap.detail]);
+});
+
+test("a mail fallback without a finalized contract keeps the complete answer", async () => {
+  const reading = {
+    mail_sources: ["winter-box"],
+    answer: "The boat leaves at noon [1].\nCoverage: One email.\nMissing or counted twice: One mailbox.\nEstimates: None.\nHow to check: Open the schedule.",
+    citations: [{ n: 1, source: "letters", ref: "trip", title: "Boat schedule", ts: "2026-12-11" }],
+    gaps: [{ type: "sync_broken", source: "winter-box", detail: "Delivery has stopped." }],
+    confidence: { percent: 64, band: "Low", basis: ["One message."], missing: ["One mailbox."] },
+  };
+  let reads = 0;
+  const probe = await localReplyProbe({ call: async () => { reads++; return reading; } });
+  const reply = JSON.parse(await probe.reply("brain_think", { q: "What is my newest email?" }));
+  assert.equal(reads, 1);
+  assert.equal(reply.answer, reading.answer);
+  assert.deepEqual(reply.gaps, reading.gaps);
+  // The existing fallback adds further data-derived qualifications. Compare
+  // the complete response with the same input from a Worker without the list.
+  const { mail_sources, ...legacy } = reading;
+  const original = await localReplyProbe({ call: async () => legacy });
+  const control = JSON.parse(await original.reply("brain_think", { q: "What is my newest email?" }));
+  assert.deepEqual(reply, control);
+  assert.ok(reply.confidence.missing.includes("One mailbox."));
+  assert.ok(reply.confidence.missing.some(item => item.includes("Delivery has stopped.")));
 });

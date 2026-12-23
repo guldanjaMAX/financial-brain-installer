@@ -32,6 +32,7 @@ import {OWNER_SAVE_DESCRIPTION} from '../worker/src/lib/save-anything-schema.js'
 import { answerServiceOwnerStatus, connectorDocumentAnswer, documentAnswerUsesExcerpts, documentEvidenceForAssistant, documentExcerptCoverageNote,
   readingExcerpt, documentSetAsideCount, DOCUMENT_EXCERPT_INSTRUCTIONS, writtenDocumentAnswer } from "../worker/src/lib/connector-answer.js";
 import { DOCUMENT_SET_ASIDE_NOTICE } from '../worker/src/lib/think-candidate-policy.js';
+import { figureCheckReason } from "../worker/src/lib/document-answer-provenance.js";
 import { boundMoneyMcpReply, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION, MONEY_MCP_PAGE_HEADER } from "../worker/src/lib/money-query-contract.js";
 import { unavailableMoneySummary } from '../worker/src/lib/money-query-summary.js';
 import { documentConfidence, unansweredDocumentConfidence, ownerConfidence, documentResponseConfidence, ownerConfidenceLine } from "../worker/src/lib/confidence.js";
@@ -39,7 +40,7 @@ import { ownerSourceStatus, ownerStatusSummary } from "../worker/src/lib/owner-s
 import { ownerOutputText } from '../worker/src/lib/owner-evidence.js';
 import { REPORT_TOOLS, REPORT_ROUTE, REPORT_INSTRUCTIONS, reportAction, unavailableSavedReport, boundSavedReportReply } from '../worker/src/lib/saved-report-contract.js';
 import {
-  INSTALL_SMOKE_QUESTION, installSmokeConfidenceCeiling, renderInstallSmokeAnswer,
+  INSTALL_SMOKE_QUESTION, installSmokeConfidenceCeiling, renderInstallSmokeAnswer, isConnectorGap,
 } from '../worker/src/lib/document-answer-reading.js';
 import { renderLegacyInstallSmokeAnswer } from "../operations/install-smoke-reading.mjs";
 import { moneyQuestionHandoff } from '../worker/src/lib/money-handoff.js';
@@ -640,6 +641,86 @@ function compactSearchGaps(gaps, rows, requestedSource) {
   return { gaps: full, other_source_gaps: other };
 }
 
+// Saved mail already has a finalized reading. Keep a warning with that reading
+// once, before the general byte cap can discard a mailbox at the end of the list.
+function mailReply(out, mailSources, requestedSource) {
+  const { answer, citations, results, confidence, confidence_text, answer_contract: contract, ...rest } = out;
+  const touched = new Set([...mailSources, requestedSource, "gmail", "imap", "outlook", "microsoft"]);
+  for (const row of [...citations, ...(results || [])]) {
+    touched.add(row.source);
+    touched.add(row.source_kind);
+  }
+  const other = new Set(), seen = new Set(), gaps = [];
+  const repeated = new Set();
+  for (const gap of out.gaps) {
+    const { source, detail, missing, remedy } = gap;
+    repeated.add(detail);
+    repeated.add(missing);
+    if (source && isConnectorGap(gap) && !touched.has(source)) {
+      other.add(source);
+      continue;
+    }
+    const line = { ...gap };
+    if (missing === detail) delete line.missing;
+    if (remedy && detail?.includes(remedy)) delete line.remedy;
+    const key = JSON.stringify(Object.keys(line).sort().map(key => [key, line[key]]));
+    if (!seen.has(key)) gaps.push(line);
+    seen.add(key);
+  }
+
+  // The Worker mirrors each gap in its deductions, basis, reasons, missing
+  // and rendered score. Keep the score and independent evidence limits.
+  for (const { reason, missing } of confidence.deductions || []) {
+    if (repeated.has(reason) && missing?.includes(reason)) repeated.add(missing);
+  }
+  // The contract already carries the results of each figure check. Match
+  // only the standard wording, never a record-specific qualification.
+  for (const { check, proven } of contract.provenance?.checks || []) {
+    if (!proven) repeated.add(figureCheckReason(check));
+  }
+  const unique = values => [...new Set(values)].filter(value => !repeated.has(value));
+  const compact = {
+    answer,
+    citations: citations.map(({ authority, selection, read_coverage, lineage, ...citation }) =>
+      selection ? { ...citation, selection } : citation),
+    ...rest, gaps,
+    other_source_gaps: other.size ? `${other.size} other ${other.size === 1 ? "source has" : "sources have"} coverage warnings.` : undefined,
+    confidence: { percent: confidence.percent, band: confidence.band,
+      basis: unique([...(confidence.basis || []), ...(confidence.reasons || [])]),
+      missing: unique(confidence.missing) },
+    answer_contract: { ...contract, read_coverage: readingCoverageCounts(contract.read_coverage) },
+    results: results?.map(row => {
+      const citation = citations.find(c => c.n === row.n && c.source === row.source && c.ref === row.ref &&
+        c.ts === row.ts && c.title === row.title);
+      return citation ? { n: row.n, snippet: row.snippet, uri: row.uri || undefined,
+        date: row.date !== citation.ts?.slice(0, 10) ? row.date : undefined,
+        source_id: row.source_id !== row.ref ? row.source_id : undefined } : row;
+    }),
+  };
+  if (compact.note === DOCUMENT_EXCERPT_INSTRUCTIONS) {
+    compact.note = "Keep the complete five-part answer and citations. Excerpts are provisional. Keep scores private.";
+  }
+  // With long excerpts, page only the supplement. Never cut an answer or
+  // a warning to make room for it.
+  if (compact.results?.length && JSON.stringify(compact).length >= 6000) {
+    const id = '@finalized-reading:' + randomUUID();
+    const text = JSON.stringify({ results: compact.results, basis: compact.confidence.basis });
+    cacheFinalizedReading(id, text, compact.citations);
+    delete compact.results;
+    delete compact.confidence.basis;
+    compact.continuation = readingContinuation(id, 0);
+    compact.read_note = "Use the brain_fetch continuation for the exact excerpts and score basis.";
+  }
+  return compact;
+}
+
+function readingCoverageCounts(coverage) {
+  return Array.isArray(coverage) && coverage.length ? {
+    record_count: coverage.length,
+    stored_text_complete_count: coverage.filter(record => record?.stored_text_complete === true).length,
+  } : coverage;
+}
+
 function searchSpecificNotice(notice) {
   return String(notice || "").replace(
     /The search (?:completed and )?found candidate records, but they did not support an answer\./,
@@ -1047,8 +1128,14 @@ async function runTool(name, args = {}, queryTiming = null) {
           } catch { /* Keep the original answer. */ }
         }
       }
-      out.confidence_text = ownerConfidenceLine(out.confidence);
       for (const field of ["answer", "note", "answer_error"]) if (typeof out[field] === "string") out[field] = ownerOutputText(out[field]);
+      // A saved-mail marker alone cannot identify a mailbox with no matches.
+      // Keep the full reading for older Workers and incomplete fallback replies.
+      if (Array.isArray(d.mail_sources) && out.answer_contract && Array.isArray(out.citations) &&
+          Array.isArray(out.confidence?.missing) && out.gaps.every(gap => gap && typeof gap === "object")) {
+        return mailReply(out, d.mail_sources, args.source);
+      }
+      out.confidence_text = ownerConfidenceLine(out.confidence);
       return out;
     }
     case "brain_search": {
@@ -1518,16 +1605,18 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
   // Each snapshot retains the original answer and full source map. The normal
   // citation inventory fits the reserved budget; page oversized inventories too.
   const citationBytes = Buffer.byteLength(JSON.stringify(allCitations), 'utf8');
-  const stored = { text: citationBytes <= 10000 ? text : text + '\n\nSources:\n' + JSON.stringify(allCitations),
-    citations: citationBytes <= 10000 ? allCitations : reply.citations.slice(0, 1) };
-  stored.bytes = Buffer.byteLength(stored.text, 'utf8') + citationBytes;
-  finalizedReadings.set(id, stored);
+  cacheFinalizedReading(id, citationBytes <= 10000 ? text : text + '\n\nSources:\n' + JSON.stringify(allCitations),
+    citationBytes <= 10000 ? allCitations : reply.citations.slice(0, 1), citationBytes);
+  return reply;
+}
+
+function cacheFinalizedReading(id, text, citations, citationBytes = Buffer.byteLength(JSON.stringify(citations))) {
+  finalizedReadings.set(id, { text, citations, bytes: Buffer.byteLength(text) + citationBytes });
   let total = [...finalizedReadings.values()].reduce((sum, item) => sum + item.bytes, 0);
   for (const [key, item] of finalizedReadings) {
     if (total <= FINALIZED_READING_CACHE_BYTES || key === id) break;
     finalizedReadings.delete(key); total -= item.bytes;
   }
-  return reply;
 }
 
 function boundSearchReply(value, measure, max, omitAnswer = false) {
@@ -1624,10 +1713,7 @@ function boundSearchReply(value, measure, max, omitAnswer = false) {
   if (Array.isArray(coverage) && coverage.length) {
     reply.answer_contract = {
       ...reply.answer_contract,
-      read_coverage: {
-        record_count: coverage.length,
-        stored_text_complete_count: coverage.filter(record => record?.stored_text_complete === true).length,
-      },
+      read_coverage: readingCoverageCounts(coverage),
     };
     reply_shortened.push("answer_contract.read_coverage");
   }
