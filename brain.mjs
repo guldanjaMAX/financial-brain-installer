@@ -22408,8 +22408,10 @@ const cmdIngestRemoteRun = async (
       if (gmailRetriesAtStart.has(id)) return null;
       if (!authoritativeSnapshot || !storedBeforeSweep) return null;
       const key = `${sourceName}:${id}`;
-      if (gmail.GMAIL_ATTACHMENT_POLICY_VERSION &&
-          state.gmail_attachment_messages?.[key]?.version !== gmail.GMAIL_ATTACHMENT_POLICY_VERSION) return null;
+      // Mail without files has no file record, so a missing record is no reason
+      // to read the whole mail again. Files of older mail have their own pass.
+      const files = state.gmail_attachment_messages?.[key];
+      if (gmail.GMAIL_ATTACHMENT_POLICY_VERSION && files && files.version !== gmail.GMAIL_ATTACHMENT_POLICY_VERSION) return null;
       const version = state.done?.[key];
       if (typeof version !== "string" || !version || !storedBeforeSweep.has(key)) return null;
       if (scannerPolicyChanged && !hasCredentialScannerProgress(

@@ -447,6 +447,25 @@ test('an item error cannot starve the entries behind a full attachment queue', a
   assert.deepEqual(state.gmail_attachment_next,{id:'first',part:'1.514'});
 });
 
+test('a mailbox walk reads mail without files once, also when it reviews what it stored', async () => fixture(async f => {
+  const all = ids(40);
+  mailbox(f, () => []);
+  f.options.gmail.currentHistoryId = async () => f.marker;
+  f.page = ({pageToken}) => {
+    const start = Number(pageToken || 0);
+    return {ids:all.slice(start,start + 20), nextPageToken:start + 20 < all.length ? String(start + 20) : null};
+  };
+  const state = f.state();
+  delete state.history_id;
+  f.setState(state);
+  let run;
+  for (let turn = 0; turn < 8 && !run?.state.history_id; turn++) { run = await f.once(); assert.ifError(run.error); }
+  assert.equal(run.state.history_id,'next','the walk and its review are finished');
+  assert.deepEqual([...new Set(f.policyReads)].sort(),[...all].sort(),'the review looked at every stored mail');
+  assert.deepEqual([...f.reads].sort(),[...all].sort(),'and read no body a second time');
+  assert.deepEqual(Object.keys(run.state.gmail_attachment_messages || {}),[],'no second list of the mailbox is kept');
+}));
+
 test('a cutoff between file write and proof keeps the exact id without a duplicate write', async () => fixture(async f => {
   let clock = NOW;
   mailbox(f, () => [csv]);
