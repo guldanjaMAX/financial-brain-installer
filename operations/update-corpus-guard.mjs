@@ -28,12 +28,24 @@ function readCorpusWitness({ binding, checkpoint }) {
   return previous;
 }
 
+// The owner may have removed every source. Removing one writes a "forget" record
+// in the same step. Only when each saved import has a later one is empty correct.
+async function emptiedOnPurpose({ accountId, databaseId, queryDatabase }) {
+  try {
+    const { results } = await queryDatabase(accountId, databaseId,
+      `SELECT EXISTS(SELECT 1 FROM source_events AS saved WHERE saved.event = 'ingest' AND saved.documents > 0
+                AND NOT EXISTS(SELECT 1 FROM source_events AS gone WHERE gone.source_name = saved.source_name
+                  AND gone.event = 'forget' AND gone.id > saved.id)) AS unexplained`);
+    return Array.isArray(results) && results.length === 1 && results[0].unexplained === 0;
+  } catch { return false; }
+}
+
 export async function rememberUpdateCorpus(context, options = {}) {
   const { accountId, databaseId, schemaVersion, queryDatabase, pauseInstalled = false } = context;
   const custody = corpusCheckpoint(context, options);
   const { binding, checkpoint } = custody;
   const previous = readCorpusWitness(custody);
-  let hasDocuments = false, hadDocuments = previous?.had_documents === true;
+  let hasDocuments = false, hadDocuments = previous?.had_documents === true, sourceRemoved = false;
   // Corpus and source history were introduced by migrations 0004 and 0003.
   // Earlier installs cannot have a corpus in this database layout.
   if (schemaVersion >= 4) {
@@ -45,7 +57,10 @@ export async function rememberUpdateCorpus(context, options = {}) {
         `SELECT has_documents,
                 CASE WHEN has_documents = 1 THEN 1
                      ELSE EXISTS(SELECT 1 FROM source_events WHERE event = 'ingest' AND documents > 0 LIMIT 1)
-                END AS had_documents
+                END AS had_documents,
+                CASE WHEN has_documents = 1 THEN 0
+                     ELSE EXISTS(SELECT 1 FROM source_events WHERE event = 'forget' LIMIT 1)
+                END AS source_removed
            FROM (SELECT EXISTS(SELECT 1 FROM documents LIMIT 1) AS has_documents)`);
       row = Array.isArray(receipt?.results) && receipt.results.length === 1 ? receipt.results[0] : null;
       if (![0, 1].includes(row?.has_documents) || ![0, 1].includes(row?.had_documents)) throw new Error("invalid corpus receipt");
@@ -56,6 +71,9 @@ export async function rememberUpdateCorpus(context, options = {}) {
     }
     hasDocuments = row.has_documents === 1;
     hadDocuments ||= hasDocuments || row.had_documents === 1;
+    // A local witness alone cannot prove which sources had documents.
+    // If the ingest history went missing, an unrelated removal proves nothing.
+    sourceRemoved = row.had_documents === 1 && row.source_removed === 1;
   }
   if (hadDocuments && !previous) {
     try {
@@ -67,6 +85,7 @@ export async function rememberUpdateCorpus(context, options = {}) {
     }
   }
   if (hadDocuments && !hasDocuments) {
+    if (sourceRemoved && await emptiedOnPurpose(context)) return false;
     throw new Error("This Brain previously had documents but now reports none. Possible data loss; keep the recovery checkpoint and investigate before loading more documents.");
   }
   return hadDocuments;
