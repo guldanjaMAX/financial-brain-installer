@@ -5105,6 +5105,9 @@ and unconfirmed rows, `identity_basis`, declared coverage and assignment
 observations. `rows_outside_account_dates` discloses retained posted rows outside
 opening/closing or confirmed coverage dates, including closed accounts without
 a closing date. Lifecycle metadata never silently removes readable postings. A possible duplicate on an unrelated account remains counted.
+`possible_duplicate_count` counts only rows still in the totals beside an equal
+one: the same day in another account, or within three days in the other half of an
+approved link. A copy that was left out is in `duplicate_rows_removed` only.
 Disclose assumptions and unresolved candidates before saying history was counted
 once. Exact provider sync time is private connection state, so `last_sync` stays
 null with an explicit `sync_basis`. Observation timestamps never prove a sync.

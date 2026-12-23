@@ -1,4 +1,5 @@
-import { currentMoneyLinksSql, feedImportCtes } from './feed-replaces-import.js';
+import { moneyLinksSql, feedImportCtes } from './feed-replaces-import.js';
+import { importedCopyCtes, importedRowsLeftOutCte } from './feed-import-copies.js';
 import { linkedPostingMatchCtes } from './ledger-reader.js';
 import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { moneyMinorSql } from './money-format.js';
@@ -90,7 +91,7 @@ function moneyInputCtes(environment, instant) {
     AND e.entity_slug=a.entity_slug AND e.superseded_by_id IS NULL
   WHERE a.superseded_by_id IS NULL AND ${scope('fin_accounts', 'a')}
 ), mq_links AS MATERIALIZED (
-  ${currentMoneyLinksSql}
+  ${moneyLinksSql(true)}
 ), mq_accounts AS MATERIALIZED (
   -- SQLite expands both link endpoints before materialization. Keep the
   -- sync subqueries out of those copies to bound snapshot cursor use.
@@ -136,7 +137,7 @@ function moneyInputCtes(environment, instant) {
   FROM fin_account_coverage c JOIN mq_base_accounts a
     ON a.tenant_id=c.tenant_id AND a.account_slug=c.account_slug
   WHERE c.superseded_by_id IS NULL AND ${scope('fin_account_coverage', 'c')}
-), ${feedImportCtes('mq_links','mq_posted',environment)}`;
+), ${feedImportCtes('mq_links','mq_posted',environment)}, ${importedCopyCtes('mq_links',environment)}`;
 }
 
 export function cleanMoneyCtes(window = null, frozenMembership = false, environment = 'production', instant, frozenInputs = null) {
@@ -145,26 +146,19 @@ export function cleanMoneyCtes(window = null, frozenMembership = false, environm
   const scope = (table, alias) => moneyLedgerScopeSql(table, alias, environment);
   const inputs = frozenInputs || moneyInputCtes(environment, instant);
   return `${inputs}, mq_ranges AS MATERIALIZED (
-  SELECT a.tenant_id,a.account_slug,a.account_identity,a.feed_mode,
+  -- Only posted rows use these ranges. Every scoped posted row is already
+  -- in the whole-account history, so avoid expanding the account links again.
+  SELECT h.tenant_id,h.account_slug,
     CASE WHEN c.mq_verified THEN c.covered_from ELSE h.first_posted END AS first_posted,
     CASE WHEN c.mq_verified THEN c.covered_to ELSE h.last_posted END AS last_posted,
     COALESCE(c.mq_verified,0) AS verified
-  FROM mq_accounts a LEFT JOIN mq_history h ON h.tenant_id=a.tenant_id AND h.account_slug=a.account_slug
-  LEFT JOIN mq_coverage_proof c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug
-  GROUP BY a.tenant_id,a.account_slug
-), mq_duplicate_rows AS MATERIALIZED (
-  -- Distinct nonempty account groups have different min/max slugs. One scan
-  -- also avoids expanding the posting CTE twice when compiling coverage.
-  SELECT id,tenant_id,account_slug,posted_on,
-    min(account_slug) OVER duplicates <> max(account_slug) OVER duplicates AS possible_duplicate
-  FROM mq_posted
-  WHERE posted_on IS NOT NULL AND amount_minor IS NOT NULL AND direction IS NOT NULL AND currency IS NOT NULL
-  WINDOW duplicates AS (PARTITION BY tenant_id,posted_on,amount_minor,direction,currency)
-), ${linkedPostingMatchCtes('mq_posted')}, mq_decisions AS MATERIALIZED (
+  FROM mq_history h
+  LEFT JOIN mq_coverage_proof c ON c.tenant_id=h.tenant_id AND c.account_slug=h.account_slug
+  GROUP BY h.tenant_id,h.account_slug
+), ${linkedPostingMatchCtes('mq_posted')}, ${importedRowsLeftOutCte}, mq_decisions AS MATERIALIZED (
   SELECT t.*,own.first_posted AS effective_from,own.last_posted AS effective_to,own.verified AS coverage_verified,
     coalesce(f.decided AND f.twin,0) AS owner_replaced,
-    (SELECT json_object('source_duplicate',(f.decided IS NOT 1) AND EXISTS(SELECT 1 FROM mq_source_matches p
-      WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1))
+    (SELECT json_object('source_duplicate',(f.decided IS NOT 1) AND EXISTS(SELECT 1 FROM mq_left_out p WHERE p.id=t.id))
     ) AS precedence
   FROM mq_posted t JOIN mq_ranges own ON own.tenant_id=t.tenant_id AND own.account_slug=t.account_slug
   LEFT JOIN mq_feed_imports f ON f.id=t.id
@@ -249,10 +243,21 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
     count(*) FILTER (WHERE t.kept AND (t.posted_on<t.opened_on OR t.posted_on>t.closed_on OR t.account_status='closed' AND t.closed_on IS NULL
       OR t.coverage_verified AND t.posted_on NOT BETWEEN t.effective_from AND t.effective_to)) AS rows_outside_account_dates,
     count(*) FILTER (WHERE NOT t.kept AND t.reason IN ('duplicate_feed','owner_replaced_by_feed') AND ${within('t')}) AS duplicate_rows_removed,
+    count(*) FILTER (WHERE t.look_alike AND ${within('t')}) AS possible_duplicate_count,
     count(*) FILTER (WHERE NOT t.kept AND t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed')) AS excluded_rows,
     sum(t.amount_minor) FILTER (WHERE NOT t.kept AND t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') AND t.direction='inflow') AS excluded_inflow_minor,
     sum(t.amount_minor) FILTER (WHERE NOT t.kept AND t.reason NOT IN ('duplicate_feed','owner_replaced_by_feed') AND t.direction='outflow') AS excluded_outflow_minor
-  FROM mq_row_status t GROUP BY t.tenant_id,t.account_slug
+  FROM (
+    -- A copy that was left out is settled. Only a payment still counted beside
+    -- an equal one can be counted twice: the same day in any other account, or
+    -- within three days in the other half of an approved pair.
+    SELECT *,kept AND currency IS NOT NULL AND (
+      min(account_slug) FILTER (WHERE kept) OVER same_day<>max(account_slug) FILTER (WHERE kept) OVER same_day OR
+      min(account_slug) FILTER (WHERE kept) OVER linked<>max(account_slug) FILTER (WHERE kept) OVER linked) AS look_alike
+    FROM mq_row_status WINDOW same_day AS (PARTITION BY tenant_id,posted_on,amount_minor,direction,currency),
+      linked AS (PARTITION BY tenant_id,account_identity,amount_minor,direction,currency
+        ORDER BY julianday(posted_on) RANGE BETWEEN 3 PRECEDING AND 3 FOLLOWING)
+  ) t GROUP BY t.tenant_id,t.account_slug
 ), mq_coverage_pending AS MATERIALIZED (
   SELECT tenant_id,account_slug,count(*) AS pending_rows,min(posted_on) AS pending_oldest_on,
     sum(CASE WHEN direction='inflow' THEN amount_minor END) AS pending_in_minor,
@@ -295,10 +300,7 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
     r.first_row,r.last_row,COALESCE(r.row_count,0) AS row_count,
     COALESCE(h.raw_row_count,0) AS raw_row_count,
     COALESCE(r.duplicate_rows_removed,0) AS duplicate_rows_removed,
-    (SELECT count(*) FROM mq_duplicate_rows t WHERE t.tenant_id=a.tenant_id AND t.account_slug=a.account_slug
-      AND (t.possible_duplicate OR EXISTS(SELECT 1 FROM mq_source_matches p WHERE p.id=t.id
-        UNION ALL SELECT 1 FROM mq_source_matches p WHERE p.peer_id=t.id))
-      AND ${within('t')}) AS possible_duplicate_count,
+    COALESCE(r.possible_duplicate_count,0) AS possible_duplicate_count,
     COALESCE(h.unreadable_rows,0) AS unreadable_rows,COALESCE(h.unconfirmed_rows,0) AS unconfirmed_rows,
     COALESCE(r.rows_outside_account_dates,0) AS rows_outside_account_dates,
     COALESCE(pending.pending_rows,0) AS pending_rows,COALESCE(pending.pending_in_minor,0) AS pending_in_minor,
@@ -432,6 +434,7 @@ export function stagedMoneySnapshot(window, environment, instant, plaidEvidence,
     ['mq_coverage_proof', ['tenant_id','account_slug','mq_verified','covered_from','covered_to','computed_at','basis_state','coverage_status','basis_note']],
     ['mq_pending', ['id','tenant_id','account_slug','posted_on','amount_minor','direction','currency']],
     ['mq_feed_imports', ['id','tenant_id','manual_account_slug','live_account_slug','mask','label','direction','currency','posted_on','amount_minor','first_day','last_day','decided','twin']],
+    ['mq_import_copies', ['id','bank_id','short'], '(SELECT * FROM mq_import_copies WHERE id IN (SELECT id FROM fin_transactions))'],
   ];
   const kinds = new Set(inputs.map(([name]) => name));
   const sql = compoundSnapshot([...inputs.map(([name,fields,table]) => snapshotRows(name, table || name, fields)),

@@ -1774,7 +1774,20 @@ atomically guards and verifies link/unlink actions. Saved account identities
 must still match at read time; changed identities require new review.
 Linked manual transactions are excluded inside the complete live coverage
 window, retaining the supplying account on every row. This
-does not rewrite account coverage or stored transactions. `ledger-analysis.js`
+does not rewrite account coverage or stored transactions.
+`feed-import-copies.js` settles the sure part before the owner answers the
+overlap question. A manual row is left out when the bank link has its own posting
+for it: same direction, currency and exact cents, one to one, at most three days
+apart, or five for a lone pair. The dates must differ as they usually do between
+the two lists; a lone pair may differ more only while both lists have other
+payments around both days. The file must visibly repeat the link on the days both
+cover: on two days, for two of every three file rows and for more than a third of
+the bank postings. So it takes nothing from a file that only adds what the link
+lacks. A single look-alike, an extra equal row and every payment only the file
+has stay counted. Both money readers read the whole history of the pair, so the dates of a
+question never change the choice. The answer states how many copies were left out
+and what they add up to; the question stays open, and the owner's Yes keeps its
+own rules. `ledger-analysis.js`
 computes mutually unique transfer pairs using equal cents, opposite directions,
 two owned accounts and a three-day date tolerance. One leg must name the other
 owned account by its unique literal mask or stored label to label a pair as a
@@ -3639,7 +3652,10 @@ Duplicate matching uses the full read history before applying the answer's
 period, account, direction or category selection. Same-party equal postings
 within 31 elapsed days remain candidates across account records, month ends,
 year ends and leap days; same-mask short drift and same-day coincidences retain
-their existing checks. A repeated provider posting identity remains a candidate
+their existing checks. Two entries of one list, the same bank link or the same
+imported file, are two payments and never candidates for each other. The same
+line twice on one day is the exception: a link can list a payment again under a
+second number. A repeated provider posting identity remains a candidate
 even outside that elapsed-day margin. Connected candidate groups price possible
 extra copies once, bounded to the dollars selected for the answer. A partner
 outside the requested period or account still caps the contributing dollars

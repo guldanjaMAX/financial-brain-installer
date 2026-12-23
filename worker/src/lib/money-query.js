@@ -27,6 +27,7 @@ import { moneySqlConfidence, moneySqlUsesClock } from './money-confidence.js';
 import { moneyQueryBankHistory, moneyQueryConfidence, moneyQueryEvidence, readsRepaymentMeasure, repaymentUncertainty } from './money-query-confidence.js';
 import { loanProceedsConfidence } from './money-loan-proceeds-confidence.js';
 import { portableMoneyMedian } from './money-query-median.js';
+import { importedCopyNotes } from './feed-import-copies.js';
 import { transactionInput, needsTenantProof, tenantProofSql, pairingWorkProbe, moneyQuerySelection, moneyQueryWindow, isoDay, shiftDay, POSTING_DATE_FLOOR, POSTING_DATE_CEILING } from './money-query-budget.js';
 import { loopWork, sourceAliases, callerCteNames, loopBounds, loopName, formatWorkMultiplier } from './money-query-plan.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
@@ -738,7 +739,7 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
             ? unknownMoneyConfidence('The tax-payment list uses an incomplete transaction snapshot.', 'Additional dated bank rows and their tax payment records.')
             : limitMoneyConfidence(moneyQueryConfidence({ snapshot, decisions, period, asOf, evidence, truncated }), 'Some tax payments may remain unidentified in the bank records.',
                 'Tax payment receipts showing the type and applied tax period.', 89);
-          const feedNotes=feedReplacementNotes(snapshot.feed_imports,period,null);
+          const feedNotes=[...importedCopyNotes(snapshot,period,null),...feedReplacementNotes(snapshot.feed_imports,period,null)];
           return boundMoneyQueryReply(taxPaymentPage({
             ...(feedNotes.length && {feed_replacement_notes:feedNotes}),
             ...dataLabel, preset: 'tax_payments', year: taxYear, rows, complete: !partial && !truncated, truncated,
@@ -1240,7 +1241,8 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     const noteAccounts = (explicitAccounts ?? snapshot?.coverage ?? []).filter(c =>
       (!askedSlugs || askedSlugs.includes(c.account_slug)) &&
       ['tenant_id','entity','side','account','account_identity'].every(k => !assessedScope?.filters?.[k] || c[k] === assessedScope.filters[k]));
-    const replacementNotes = feedReplacementNotes(snapshot?.feed_imports,assessmentPeriod,noteAccounts,assessedScope?.filters?.currency);
+    const replacementNotes = [...importedCopyNotes(snapshot,assessmentPeriod,noteAccounts,assessedScope?.filters?.currency),
+      ...feedReplacementNotes(snapshot?.feed_imports,assessmentPeriod,noteAccounts,assessedScope?.filters?.currency)];
     for (const why of replacementNotes) confidence.caveats.push({code:'feed_replaces_import',why});
     const result = { ...dataLabel, ...(replacementNotes.length && {feed_replacement_notes:replacementNotes}), bank_tie_out:moneyBankBalanceChecks(bankTieOut), complete:!partial, evidence, rows: kept, row_count: kept.length, truncated, truncated_reason, note, as_of, ms: now() - started,
       confidence: confidenceScope ? confidence : { ...confidence, band: confidence.level }, confidence_text: confidenceText(confidence), window:window?(usesTo || !requestedWindow ? {from:window.from,to:window.through,margin_days:6} : {from:window.from,through:window.through}):null };

@@ -7,6 +7,7 @@ import { compactMoneyAccountMetadata, MONEY_OVERVIEW_NEXT_STEP, overviewConfiden
 import { confidenceText, unknownMoneyConfidence, limitMoneyConfidence, moneyAccountHistorySql, moneyAccountStart, verifiedMoneySyncInstant } from './money-confidence.js';
 import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 import { assignedMoneyFeedSql, assignedMoneyFeedSyncSql, moneyDataLabel, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
+import { importedCopyNotes } from './feed-import-copies.js';
 
 const unavailable = () => Object.assign(new Error('Could not read this part of the money overview.'),
   { code: 'MONEY_OVERVIEW_UNAVAILABLE' });
@@ -68,7 +69,11 @@ function overviewSql(from, today, grossOnly = false) {
     'money_in_minor',SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END),
     'money_out_minor',SUM(CASE WHEN direction='outflow' THEN amount_minor ELSE 0 END),'row_count',count(*))
     FROM mq_kept WHERE posted_on BETWEEN '${from}' AND '${today}'
-    GROUP BY tenant_id,account_slug,substr(posted_on,1,7),currency` : ''}
+    GROUP BY tenant_id,account_slug,substr(posted_on,1,7),currency
+  UNION ALL SELECT 'older_copies',json_object('tenant_id',tenant_id,'account_slug',account_slug,'reason',reason,
+    'direction',direction,'currency',currency,'amount_minor',SUM(amount_minor),'row_count',count(*))
+    FROM mq_row_status WHERE NOT kept AND posted_on BETWEEN '${from}' AND '${today}'
+    GROUP BY tenant_id,account_slug,reason,direction,currency` : ''}
   ORDER BY section,value LIMIT 1001`;
 }
 
@@ -251,7 +256,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
           'Read the supporting accounts and periods with bounded money queries or statements to verify duplicate feeds and classify income/expense, transfers, refunds, repayments and earlier processor activity. Check confirmed date coverage and current bank sync.'), grossOnly: true };
     }
     if(query.truncated)throw unavailable();
-    const accounts = [];
+    const accounts = [], olderCopies = [];
     for (const row of query.rows) {
       const value = JSON.parse(row.value);
       if (row.section === 'account') {
@@ -267,8 +272,11 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
         const month = months.find(m => m.month === value.month);
         if (!month) throw unavailable();
         delete value.month; month.totals.push(value);
-      } else throw unavailable();
+      } else if (row.section === 'older_copies') olderCopies.push(value);
+      else throw unavailable();
     }
+    if (olderCopies.length) query.confidence.caveats = importedCopyNotes({ accounts: accounts.map(a => ({ ...a, mask: a.last4 })), excluded: olderCopies })
+      .map(why => ({ code: 'feed_replaces_import', why }));
     const currencies = new Set(accounts.map(a => a.currency));
     for (const month of months) for (const total of month.totals) currencies.add(total.currency);
     for (const month of months) {
@@ -381,6 +389,10 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
   if (result.bank_tie_out.unavailable) result.confidence = limitMoneyConfidence(result.confidence,
     result.bank_tie_out.coverage_text,'Read the daily bank balance comparison.',69);
   result.next_step = MONEY_OVERVIEW_NEXT_STEP;
+  // Each limit above rebuilds the confidence without its caveats. Put back the
+  // lines about older copies and the owner question; they end the coverage text.
+  const feedLines = (clean.value?.confidence.caveats || []).filter(c => c.code === 'feed_replaces_import');
+  if (feedLines.length) result.confidence = { ...result.confidence, caveats: feedLines };
   // queryMoney's evidence_score gap joins the reasons/missing arrays into a
   // second prose copy. The same projection is already used for money-query
   // MCP replies. Retain all scores, reasons, repairs and measured risk gaps;

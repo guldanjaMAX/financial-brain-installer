@@ -23,12 +23,14 @@ const validDay = d => typeof d==='string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && Nu
 // empty import needs no independent feed when its selected live twin covers
 // the whole period. Keep every posting and unresolved evidence flag; masks or
 // the first observed posting alone never establish identity or account life.
+// A row left out as a copy is settled: its payment counts in the live twin.
+const settledCopy = r => ['duplicate_feed','owner_replaced_by_feed'].includes(r.reason);
 export function requiredMoneyCoverage(coverage = [], period, rows = []) {
   if (!validDay(period?.from) || !validDay(period?.to) || period.from>period.to) return coverage;
   return coverage.filter(c => {
     if (c.identity_basis!=='owner_link' || c.feed_kind!=='import' || !c.account_identity ||
         ['unreadable_rows','unconfirmed_rows','possible_duplicate_count','pending_rows','pending_stale_rows','excluded_rows','rows_outside_account_dates'].some(k=>c[k]>0) ||
-        rows.some(r=>r.tenant_id===c.tenant_id && r.account_slug===c.account_slug &&
+        rows.some(r=>r.tenant_id===c.tenant_id && r.account_slug===c.account_slug && !settledCopy(r) &&
           (!validDay(r.posted_on) || r.posted_on>=period.from && r.posted_on<=period.to))) return true;
     return !coverage.some(peer => peer.account_slug!==c.account_slug && peer.tenant_id===c.tenant_id &&
       peer.account_identity===c.account_identity && peer.identity_basis==='owner_link' &&
