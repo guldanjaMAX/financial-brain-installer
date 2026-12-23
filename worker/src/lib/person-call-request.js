@@ -398,7 +398,9 @@ export function personCallRequest(query, { now = Date.now(), timeZone = null, ow
   if (!people.length) {
     // Without a person it must be about calls that took place: a day that is
     // over, or words about the past. "My meetings today" asks for the calendar.
-    if (found.kind === 'text' || (!found.recent && !(days && (found.linked || found.which) && (days.end < today || CONTENT.test(lower))))) return null;
+    // Texts are never an appointment, so their day is enough: "any texts last night".
+    if (found.kind === 'text' ? !found.recent && !days
+      : !found.recent && !(days && (found.linked || found.which) && (days.end < today || CONTENT.test(lower)))) return null;
   } else if (!found.linked && !found.recent && !days && question && !people.some(person => person.sure)) return null;
   const count = found.count || (/\b(?:second|2nd|next)[ -]to[ -]last\b|\bbefore (?:the )?last\b/.test(lower) ? 2 : found.plural ? (days ? 5 : 3) : 1);
   return { kind: found.kind, people: people.slice(0, 3), about: about?.words || [], count: Math.min(count, 5), days, line: searchLine && !found.plural,

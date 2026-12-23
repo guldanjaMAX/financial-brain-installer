@@ -506,7 +506,8 @@ export function personCallLine(calls, rows = []) {
   const when = entry => {
     const relative = entry.day === today ? ' (today)' : entry.day === addDays(today, -1) ? ' (yesterday)' : '';
     const at = callClock(entry, zone) + relative;
-    return texts ? `started ${at}` : `${entry.filed ? `${at} (the day the file was saved)` : at}, ${plainTitle(entry.title)}`;
+    // Without a name in the question the title says who the texts are with.
+    return texts ? `started ${at}${asked ? '' : `, ${plainTitle(entry.title)}`}` : `${entry.filed ? `${at} (the day the file was saved)` : at}, ${plainTitle(entry.title)}`;
   };
   const asked = listed(request.people.map(item => item.words.map(word => word[0].toUpperCase() + word.slice(1)).join(' ')));
   const leads = calls.leads.filter(seen), newest = calls.newestDay, parts = [];
