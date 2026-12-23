@@ -62,9 +62,12 @@ export async function runLedgerRemove(args, deps) {
   if (receipt?.account_slug !== args.accountSlug || receipt.dry_run !== args.dryRun || typeof receipt.blocked !== 'boolean' ||
       receipt.complete !== !args.dryRun || !/^[a-f0-9]{64}$/.test(receipt.plan_hash || '')) throw new Error('Invalid removal receipt. No completion is claimed.');
   write(JSON.stringify(receipt));
+  // One account can hold several files, and all of them go.
+  const several = receipt.files > 1, files = several ? `all ${receipt.files} bank files` : 'the 1 bank file';
   if (receipt.blocked) write('This account cannot be taken out. Only an imported file account that no closed or reconciled period uses can. Nothing changed.');
-  else if (args.dryRun) write(renderCliCommands(`This takes ${receipt.rows} imported payments out of every total. Live payments stay. Run brain ledger remove-import <manifest> --account ${args.accountSlug} --apply --approve ${receipt.plan_hash}`));
-  else write('The imported payments are out of every total. The file can be imported again.');
+  else if (args.dryRun) write(renderCliCommands(`This takes all ${receipt.rows} imported payments of ${files} in this account out of every total. ${several ? 'If only one of them is wrong, import the others again afterwards. ' : ''}Live payments stay. Run brain ledger remove-import <manifest> --account ${args.accountSlug} --apply --approve ${receipt.plan_hash}`));
+  else write(several ? `The imported payments of ${files} are out of every total. Import the right ones again now: until then their months are empty.`
+    : 'The imported payments are out of every total. The file can be imported again.');
   return receipt;
 }
 

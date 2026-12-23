@@ -43031,7 +43031,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain ledger link-accounts <manifest> --manual <account> --live <account> --unlink --preview
                                            review identity recovery; apply with --apply --approve <hash>
     brain ledger remove-import <manifest> --account <account> --preview
-                                           take one imported bank file back out; apply with --apply --approve <hash>
+                                           take an imported account back out, with every bank file in it; apply with --apply --approve <hash>
     brain financial-picture <manifest>     read-only exact financial evidence inventory;
                                            --json for Optimize, exact entity/year/period filters,
                                            and optional prior as-of provenance baseline

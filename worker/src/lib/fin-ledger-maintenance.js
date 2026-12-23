@@ -133,7 +133,7 @@ export async function rekeyBankExportTransactions(env, {
 
 // What an owner approves before one imported file account is taken out, read again inside the write.
 const IMPORT_SNAPSHOT_SQL = `SELECT json_object('id',a.id,'entity_slug',a.entity_slug,'feed_mode',a.feed_mode,'provenance',a.provenance,
-  'rows',count(t.id),'last_id',max(t.id),'first_row',min(t.posted_on),'last_row',max(t.posted_on),
+  'rows',count(t.id),'files',count(DISTINCT t.source_doc_uid),'last_id',max(t.id),'first_row',min(t.posted_on),'last_row',max(t.posted_on),
   'in_minor',COALESCE(SUM(CASE WHEN t.direction='inflow' THEN t.amount_minor END),0),
   'out_minor',COALESCE(SUM(CASE WHEN t.direction='outflow' THEN t.amount_minor END),0),
   'other_rows',COALESCE(SUM(t.provenance<>'extracted'),0),
@@ -163,7 +163,7 @@ export async function removeImportedAccount(env, { tenantId = "primary", account
   const found = snapshot && JSON.parse(snapshot);
   const blocked = !found || found.feed_mode !== "manual" || found.provenance !== "extracted" || found.other_rows > 0 || found.in_use === 1;
   const planHash = await digest(JSON.stringify(["remove-import-v1", tenantId, accountSlug, snapshot]));
-  const receipt = { dry_run: dryRun, account_slug: accountSlug, blocked, complete: false, rows: found?.rows ?? 0,
+  const receipt = { dry_run: dryRun, account_slug: accountSlug, blocked, complete: false, rows: found?.rows ?? 0, files: found?.files ?? 0,
     in_minor: found?.in_minor ?? 0, out_minor: found?.out_minor ?? 0, first_row: found?.first_row ?? null, last_row: found?.last_row ?? null, plan_hash: planHash };
   if (dryRun) return receipt;
   if (approve !== planHash) throw new Error("import removal approval is stale; preview again");
