@@ -1,5 +1,6 @@
 import { recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
 import { BANK_SYNC_SECONDS, bankAttemptStatement, bankSuccessStatement, bankErrorStatement, bankHealthMap, reconcileBankFeedHealth } from './bank-feed-health.js';
+import { SIMPLEFIN_PAYMENT_LINE } from './cloud-sync-status.js';
 import { accountKindReviewSql, applyAccountKindReview } from "./fin-account-kinds.js";
 import { balanceRoleFor, prepareBankExportImport } from "./fin-import.js";
 import { FINANCIAL_CURRENCY_EXPONENTS } from "./financial-money.js";
@@ -32,11 +33,13 @@ const REQUEST_ID = /^[A-Za-z0-9_-]{16,128}$/;
 const ENTITY_SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export class SimpleFinError extends Error {
-  constructor(code, status = 502) {
+  constructor(code, status = 502, http = undefined) {
     super(code);
     this.name = "SimpleFinError";
     this.code = code;
     this.status = status;
+    // The number of SimpleFIN's own answer, never its text or address.
+    if (http) this.http = http;
     this.provider = PROVIDER;
   }
 }
@@ -1079,9 +1082,10 @@ export async function repairSimpleFinAccess(env, { itemRef, fetchImpl = fetch, n
     // Access verification needs account identities, not another transaction read.
     endpoint.searchParams.set('balances-only', '1');
     const response = await fetchImpl(providerRequest(endpoint.href, 'GET', 'application/json', 'simplefin_pull_request_invalid'));
-    if ([401, 403].includes(response.status)) throw new SimpleFinError('simplefin_login_required', 502);
+    if ([401, 403].includes(response.status)) throw new SimpleFinError('simplefin_login_required', 502, response.status);
+    if (response.status === 402) throw new SimpleFinError('simplefin_payment_required', 502, response.status);
     if (!response.ok || (response.status >= 300 && response.status < 400)) {
-      throw new SimpleFinError('simplefin_pull_refused', 502);
+      throw new SimpleFinError('simplefin_pull_refused', 502, response.status);
     }
     validated = validatePayload(JSON.parse(await boundedText(response, MAX_BODY_BYTES)), { accessUrl });
   } catch (error) {
@@ -1155,10 +1159,11 @@ async function pullWindow(env, connection, item, {
     endpoint.searchParams.set("end-date", String(Math.floor(Date.parse(`${addDays(window.end, 1)}T00:00:00Z`) / 1000)));
     const request = providerRequest(endpoint.href, "GET", "application/json", "simplefin_pull_request_invalid");
     const response = await fetchImpl(request);
-    if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502);
-    if (response.status === 429) throw new SimpleFinError('simplefin_rate_limited',429);
+    if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502,response.status);
+    if (response.status === 402) throw new SimpleFinError('simplefin_payment_required',502,response.status);
+    if (response.status === 429) throw new SimpleFinError('simplefin_rate_limited',429,response.status);
     if ((response.status >= 300 && response.status < 400) || !response.ok) {
-      throw new SimpleFinError("simplefin_pull_refused", 502);
+      throw new SimpleFinError("simplefin_pull_refused", 502, response.status);
     }
     payload = JSON.parse(await boundedText(response, MAX_BODY_BYTES));
   } catch (error) {
@@ -1452,8 +1457,11 @@ export async function runSimpleFinMaintenance(env, options = {}) {
   const stamp = stampOf(options.now);
   let gaps = [];
   if (options.daily) try {
+    // A try that failed earlier today has not done the day's work.
     gaps = rowsOf(await env.DB.prepare(`SELECT * FROM bank_balance_checks
-      WHERE tenant_id=? AND provider=? AND unresolved_gap=1 AND checked_at<?`).bind(tenantId, PROVIDER, dayOf(stamp)).all());
+      WHERE tenant_id=?1 AND provider=?2 AND unresolved_gap=1 AND (checked_at<?3 OR state='provider_unavailable'
+        AND item_ref IN (SELECT item_ref FROM bank_feed_items WHERE tenant_id=?1 AND last_synced_at<?3))`)
+      .bind(tenantId, PROVIDER, dayOf(stamp)).all());
   } catch { /* The comparison is a diagnostic. It must not stop the read. */ }
   const result = await runUsualReads(env, { ...options, now: stamp });
   for (const item of gaps.length ? result.items : []) {
@@ -1466,6 +1474,23 @@ export async function runSimpleFinMaintenance(env, options = {}) {
     } catch { /* The usual read has done its work. The next day asks again. */ }
   }
   return result;
+}
+
+/** SimpleFIN was down or out of reach: ask again 1, 3 and 6 hours after the first
+ * failure. After the last of these tries, and after any other answer, tomorrow at
+ * the hour of that first try: a bad day must not move the daily read. */
+function nextTry(connection, stamp, error = null) {
+  const down = error instanceof SimpleFinError &&
+    (error.code === "simplefin_pull_unavailable" || error.http === 408 || error.http >= 500);
+  const hoursAfter = (time, hours) => new Date(Date.parse(time) + hours * 3_600_000).toISOString();
+  // The hours this link had to wait for this try tell how many had failed before it.
+  const waits = [1, 2, 3];
+  const waited = (Date.parse(connection.next_pull_at) - Date.parse(connection.last_error_at)) / 3_600_000;
+  const failed = waits.indexOf(waited) + 1;
+  if (down && failed < waits.length) return hoursAfter(stamp, waits[failed]);
+  let next = failed ? hoursAfter(connection.last_error_at, -[0, 1, 3][failed - 1]) : stamp;
+  do next = tomorrow(next); while (next <= stamp);
+  return next;
 }
 
 /** Run a bounded history slice, plus at most one current pull on a daily wake. */
@@ -1485,7 +1510,7 @@ async function runUsualReads(env, {
   // not bypass tomorrow's due time every fifteen minutes after a healthy pull.
   // Missing/stale success still gets the bounded retry; errors keep backoff.
   const connections = rowsOf(await env.DB.prepare(
-    `SELECT c.*,i.access_ciphertext,i.access_iv,i.key_version,i.status,i.last_synced_at,h.last_successful_sync_at
+    `SELECT c.*,i.access_ciphertext,i.access_iv,i.key_version,i.status,i.last_synced_at,i.last_error_at,h.last_successful_sync_at
        FROM simplefin_connections c
        JOIN bank_feed_items i ON i.tenant_id=c.tenant_id AND i.item_ref=c.item_ref
       LEFT JOIN bank_feed_health h ON h.tenant_id=i.tenant_id AND h.item_ref=i.item_ref
@@ -1533,17 +1558,18 @@ async function runUsualReads(env, {
       }
       await env.DB.prepare(
         `UPDATE simplefin_connections SET next_pull_at=?,updated_at=? WHERE tenant_id=? AND item_ref=?`,
-      ).bind(tomorrow(stamp), stamp, tenantId, connection.item_ref).run();
+      ).bind(nextTry(connection, stamp), stamp, tenantId, connection.item_ref).run();
       report.push({ item_ref: connection.item_ref, ok: true, partial: pulls.some((row) => row.partial), pulls });
     } catch (error) {
       const code = error instanceof SimpleFinError ? error.code : "simplefin_pull_unavailable";
       await env.DB.batch([
-        bankErrorStatement(env,tenantId,connection.item_ref,stamp,code,scheduled ? PROVIDER : null),
+        bankErrorStatement(env,tenantId,connection.item_ref,stamp,code,scheduled ? PROVIDER : null,error?.http),
         env.DB.prepare(
           `UPDATE bank_feed_items SET status=CASE WHEN ?='simplefin_login_required' THEN 'reauth_required' ELSE 'error' END,status_detail=?,last_error_at=?
             WHERE tenant_id=? AND item_ref=?`,
         ).bind(code, {
           simplefin_login_required: "Your bank needs you to sign in again.",
+          simplefin_payment_required: SIMPLEFIN_PAYMENT_LINE,
           simplefin_rate_limited: "SimpleFIN's request limit was reached. Your history is kept; the next daily sync will retry.",
           simplefin_daily_request_limit: "SimpleFIN's daily request limit was reached. Your history is kept; the next daily sync will retry.",
           simplefin_pending_response_unsupported: "SimpleFIN returned pending items in a posted-only response. This pull was refused; completed history will be retried.",
@@ -1551,7 +1577,7 @@ async function runUsualReads(env, {
         }[code] ?? "SimpleFIN could not be read on the last attempt.", stamp, tenantId, connection.item_ref),
         env.DB.prepare(
           `UPDATE simplefin_connections SET next_pull_at=?,updated_at=? WHERE tenant_id=? AND item_ref=?`,
-        ).bind(tomorrow(stamp), stamp, tenantId, connection.item_ref),
+        ).bind(nextTry(connection, stamp, error), stamp, tenantId, connection.item_ref),
       ]);
       try { await recordBankBalanceCheck(env, { itemRef:connection.item_ref,provider:PROVIDER,now:stamp,complete:false }); } catch {}
       report.push({ item_ref: connection.item_ref, ok: false, code });
@@ -1770,11 +1796,11 @@ export function simpleFinConnectPageHtml(_config, { ownerEntityCount = null } = 
 <p><a href="/app?view=banks">Back to Banks</a></p>
 <script>
 const byId=(id)=>document.getElementById(id);const headers={"Content-Type":"application/json","X-Brain-App":"1"};
-async function request(path,init){const response=await fetch(path,{credentials:"same-origin",...init,headers});const body=await response.json().catch(()=>({}));if(!response.ok){const error=new Error(body.code||"This step did not finish.");error.code=body.code;throw error}return body}
+async function request(path,init){const response=await fetch(path,{credentials:"same-origin",...init,headers});const body=await response.json().catch(()=>({}));if(!response.ok){const error=new Error(body.code||"This step did not finish.");error.code=body.code;error.http=body.http_status;throw error}return body}
 const get=(path)=>request(path,{method:"GET"});const post=(path,body)=>request(path,{method:"POST",body:JSON.stringify(body||{})});
 const repairParams=new URLSearchParams(window.location.search),repairMode=repairParams.get("mode")==="reauthorise",repairItem=repairParams.get("item_ref");
 if(repairMode){byId("claim-panel").hidden=true;byId("repair-panel").hidden=false;byId("repair-button").disabled=!repairItem;document.querySelector("h1").textContent="Repair SimpleFIN connection";if(!repairItem)byId("repair-status").textContent="Choose Repair connection from the saved bank first."}
-byId("repair-button").onclick=async()=>{const button=byId("repair-button"),status=byId("repair-status");button.disabled=true;status.textContent="Checking saved access…";try{await post("/api/bank-feed/simplefin/repair",{item_ref:repairItem});status.textContent="Sign-in checked. The next sync will catch up your saved accounts. Your history stays in place.";status.className="ok";await loadConnections()}catch(error){status.textContent=error.code==="simplefin_login_required"?"Your bank still needs you to sign in. Correct the connection in SimpleFIN Bridge, then check again.":"Saved access could not be verified. Reference code: "+error.code;status.className="err"}finally{button.disabled=false}};
+byId("repair-button").onclick=async()=>{const button=byId("repair-button"),status=byId("repair-status");button.disabled=true;status.textContent="Checking saved access…";try{await post("/api/bank-feed/simplefin/repair",{item_ref:repairItem});status.textContent="Sign-in checked. The next sync will catch up your saved accounts. Your history stays in place.";status.className="ok";await loadConnections()}catch(error){status.textContent=error.code==="simplefin_login_required"?"Your bank still needs you to sign in. Correct the connection in SimpleFIN Bridge, then check again.":error.code==="simplefin_payment_required"?"${SIMPLEFIN_PAYMENT_LINE}":"Saved access could not be verified. Reference code: "+error.code+(error.http?" (HTTP "+error.http+")":"");status.className="err"}finally{button.disabled=false}};
 function node(tag,text,kind){const value=document.createElement(tag);if(text!=null)value.textContent=String(text);if(kind)value.className=kind;return value}
 function providerMessage(value){return typeof value==="string"?value:value&&typeof value.text==="string"?value.text:"SimpleFIN reported an issue without readable details."}
 async function entities(){const data=await post("/api/fin/snapshot",{sections:["entities"]});return Array.isArray(data.entities)?data.entities.filter((entry)=>entry&&entry.status==="active"&&entry.relationship==="owned"):[]}

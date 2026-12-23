@@ -1,14 +1,17 @@
 import {hasMicrosoftCalendarScope} from './microsoft-consent.js';
 import {HELP_CALENDAR_CODES,HELP_CLOUD_FAILURE_CODES} from './help-intake-contract.js';
+import {helpHttpStatus} from './help-bank-codes.js';
 export const OUTLOOK_ATTACHMENT_NOTE = 'Attachment contents are not read; email text and attachment details remain available.';
-const failureCodes = HELP_CLOUD_FAILURE_CODES;
+export const SIMPLEFIN_PAYMENT_LINE = 'SimpleFIN says your plan needs payment. Sign in at SimpleFIN and check your plan.';
+const failureCodes = {...HELP_CLOUD_FAILURE_CODES,
+  simplefin: {...HELP_CLOUD_FAILURE_CODES.simplefin, payment: ['simplefin_payment_required']}};
 
 function isoTime(value) {
   const time = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
   return Number.isFinite(time) && time > 0 && time <= 8.64e15 ? new Date(time).toISOString() : null;
 }
 
-export function cloudSyncStatus(provider, code, attemptedAt, succeededAt) {
+export function cloudSyncStatus(provider, code, attemptedAt, succeededAt, http) {
   if (!Object.hasOwn(failureCodes, provider)) return null;
   const attachmentNote = provider === 'microsoft' && code === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ';
   if (attachmentNote) code = null;
@@ -18,6 +21,7 @@ export function cloudSyncStatus(provider, code, attemptedAt, succeededAt) {
     ...(attachmentNote ? { note: OUTLOOK_ATTACHMENT_NOTE } : {}),
     code: category ? code : code == null ? null : provider === 'microsoft' ? 'refresh_failed' : 'BANK_SYNC_FAILED',
     category: category ?? (code == null ? null : 'unavailable'),
+    ...(code != null && helpHttpStatus(http) ? { http_status: http } : {}),
     last_attempt_at: isoTime(attemptedAt),
     last_success_at: isoTime(succeededAt),
   };
@@ -28,7 +32,8 @@ export function cloudSyncLine(check) {
   const success = check.last_success_at;
   return [success ? `Synced in the cloud: ${success.slice(0, 10)} ${success.slice(11, 16)} UTC` : null,
     failureCodes[check.provider]?.throttled?.includes(check.code) ? 'Cloud sync is rate-limited, retrying later.'
-      : check.code ? `Cloud sync needs attention (${check.code}).` : null, check.note].filter(Boolean).join(' ') || null;
+      : check.code === 'simplefin_payment_required' ? SIMPLEFIN_PAYMENT_LINE
+      : check.code ? `Cloud sync needs attention (${check.code}${check.http_status ? `, HTTP ${check.http_status}` : ''}).` : null, check.note].filter(Boolean).join(' ') || null;
 }
 
 export async function outlookCloudSync(env) {

@@ -3098,6 +3098,7 @@ export async function handleBankFeed(env, request, url, path, ctx) {
       return privateNoStore(jsonResponse({
         error: status === 409 ? "conflict" : status === 400 ? "invalid_request" : "unavailable",
         code: String(error.code).slice(0, 80),
+        ...(error.http ? { http_status: error.http } : {}),
         ...(status >= 500 ? { unavailable: true } : {}),
       }, status));
     }

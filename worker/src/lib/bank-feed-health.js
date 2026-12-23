@@ -2,9 +2,9 @@ import { readBankBalanceChecks } from './bank-balance-tie-out.js';
 import { DISCOVERED_LEDGER_REFERENCE_SQL, MONEY_FEED_ASSIGNMENTS_SQL,
   moneyItemEnvironmentSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { verifiedMoneySyncInstant } from './money-confidence.js';
-import { helpBankCode } from './help-bank-codes.js';
+import { helpBankCode, helpHttpStatus } from './help-bank-codes.js';
 import { providerHelpCode, providerHelpMessage } from './help-provider-diagnostics.js';
-import { cloudSyncLine, cloudSyncStatus } from './cloud-sync-status.js';
+import { SIMPLEFIN_PAYMENT_LINE, cloudSyncLine, cloudSyncStatus } from './cloud-sync-status.js';
 
 // Operational freshness is independent of webhook delivery and document writes.
 // Never copy provider payloads, credentials, or raw error text into this record.
@@ -16,10 +16,19 @@ const LOGIN = new Set(['ITEM_LOGIN_REQUIRED','PENDING_EXPIRATION','USER_PERMISSI
   'ITEM_NOT_FOUND','ACCESS_NOT_GRANTED','INVALID_ACCESS_TOKEN','simplefin_login_required']);
 export const bankOwnerRecoveryRequired = code => LOGIN.has(code);
 const REPLACE_UNREADABLE_ACTION = 'Open Banks to review the connection.';
-export function bankSyncError(code) {
+export function bankSyncError(code, http = null) {
+  const error = bankErrorWords(code);
+  // The number of the answer is saved, shown and cleared together with these words.
+  return !helpHttpStatus(http) || error.code === 'simplefin_payment_required' ? error
+    : {...error, meaning: error.meaning.replace(/\.$/, ` (HTTP ${http}).`)};
+}
+const savedHttpStatus = row => row.last_error_code === 'simplefin_payment_required' ? 402
+  : helpHttpStatus(Number(/\(HTTP (\d{3})\)\.$/.exec(row.last_error_meaning || '')?.[1]));
+function bankErrorWords(code) {
   if(code==='BANK_ACCESS_REFERENCE_UNREADABLE') return {code,meaning:'Needs reconnect. Saved bank access cannot be opened; history is kept.',action:REPLACE_UNREADABLE_ACTION};
   if (bankOwnerRecoveryRequired(code)) return {code, meaning:'Your bank needs you to sign in again.', action:'Sign in again to restore the bank connection.'};
   if (['RATE_LIMIT_EXCEEDED','simplefin_daily_request_limit','simplefin_rate_limited'].includes(code)) return {code, meaning:'Bank sync is rate-limited, retrying later.', action:'Wait for the next sync after the provider limit resets.'};
+  if (code === 'simplefin_payment_required') return {code, meaning:SIMPLEFIN_PAYMENT_LINE, action:'Sign in at SimpleFIN and check your plan.'};
   if (code === 'BANK_SYNC_PARTIAL') return {code, meaning:'The bank returned incomplete activity; current coverage is not yet verified.', action:'Wait for the next sync; review the connection if the issue continues.'};
   return {code:'BANK_SYNC_FAILED', meaning:'The bank could not be read on the last attempt.', action:'Wait for the next sync; review the connection if the issue continues.'};
 }
@@ -47,8 +56,8 @@ export function bankSuccessStatement(env, tenantId, itemRef, stamp, through, pro
       data_through=excluded.data_through,last_error_code=NULL,last_error_meaning=NULL`)
     .bind(tenantId,itemRef,stamp,through,...proof.binds);
 }
-export function bankErrorStatement(env, tenantId, itemRef, stamp, code, cloudProvider = null) {
-  const error=bankSyncError(code);
+export function bankErrorStatement(env, tenantId, itemRef, stamp, code, cloudProvider = null, http = null) {
+  const error=bankSyncError(code,http);
   if (cloudProvider) return env.DB.prepare(`INSERT INTO bank_feed_health
     (tenant_id,item_ref,last_attempt_at,last_error_code,last_error_meaning,last_cloud_attempt_at,last_cloud_error_code) VALUES (?1,?2,?3,?4,?5,?3,?6)
     ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
@@ -111,17 +120,18 @@ export function bankConnectionHealth(row, now) {
   const overdue=successOverdue || pendingOverdue;
   const login = ['reauth_required','permission_revoked'].includes(row.status) || bankOwnerRecoveryRequired(row.last_error_code);
   const unreadable=row.last_error_code==='BANK_ACCESS_REFERENCE_UNREADABLE';
-  const action=unreadable ? `${REPLACE_UNREADABLE_ACTION} Saved history is kept.` : login ? 'Open Banks and choose Sign in again.' : 'Wait for the next sync; review the connection if the issue continues.';
+  const payment=row.last_error_code==='simplefin_payment_required', http=savedHttpStatus(row);
+  const action=unreadable ? `${REPLACE_UNREADABLE_ACTION} Saved history is kept.` : login ? 'Open Banks and choose Sign in again.' : payment ? bankSyncError(row.last_error_code).action : 'Wait for the next sync; review the connection if the issue continues.';
   const state=unreadable ? 'needs_reconnect' : login ? 'login_required' : overdue ? 'overdue' : row.last_error_code ? 'error' : !row.last_successful_sync_at ? 'waiting' : 'healthy';
-  const line=[unreadable ? 'Needs reconnect. Saved bank access cannot be opened; history is kept.' : login ? 'Your bank needs you to sign in again.' : successOverdue ? 'No successful bank sync for more than 48 hours.'
+  const line=[unreadable ? 'Needs reconnect. Saved bank access cannot be opened; history is kept.' : login ? 'Your bank needs you to sign in again.' : payment ? SIMPLEFIN_PAYMENT_LINE : successOverdue ? 'No successful bank sync for more than 48 hours.'
     : pendingOverdue ? `The bank sync due at ${row.next_due_at} is more than 12 hours late.`
     : row.last_error_meaning || (!row.last_successful_sync_at ? 'Waiting for the first complete bank sync.' : 'Bank connection is up to date.'),
     row.last_successful_sync_at ? `Last successful sync: ${row.last_successful_sync_at}.` : 'No successful sync recorded.',
-    ...(state==='healthy' ? [] : [action])].join(' ');
+    ...(state==='healthy' || (payment && !login) ? [] : [action])].join(' ');
   return {state,overdue,pending_overdue:pendingOverdue,needs_sign_in:!unreadable && login,needs_reconnect:unreadable,next_due_at:row.next_due_at||null,
     pending_state:row.pending_state||row.reconciliation_state||null,last_attempt_at:row.last_attempt_at||null,last_successful_sync_at:row.last_successful_sync_at||null,
     data_through:row.data_through||null,last_webhook_at:row.last_webhook_at||null,
-    last_error_code:row.last_error_code||null,last_error_meaning:row.last_error_meaning||null,action,status_line:line};
+    last_error_code:row.last_error_code||null,...(http ? {last_http_status:http} : {}),last_error_meaning:row.last_error_meaning||null,action,status_line:line};
 }
 
 export async function bankHealthMap(env, now) {
@@ -141,7 +151,9 @@ function bankCloudStatus(row) {
   if (!row.last_cloud_attempt_at && !row.last_cloud_success_at) return null;
   if (!row.is_simplefin && row.refresh_owner !== 'cloud') return null;
   return cloudSyncStatus(row.is_simplefin ? 'simplefin' : 'plaid', row.last_cloud_error_code,
-    row.last_cloud_attempt_at, row.last_cloud_success_at);
+    row.last_cloud_attempt_at, row.last_cloud_success_at,
+    // The saved number belongs to the last attempt, whoever made it.
+    row.last_cloud_attempt_at === row.last_attempt_at ? savedHttpStatus(row) : undefined);
 }
 
 export async function ownerBankCloudChecks(env) {
@@ -171,6 +183,7 @@ export async function helpBankConnectionDiagnostics(env, now = Date.now(), { sea
         // Older builds stored the specific code only in reconciliation.
         reason_code: helpBankCode(health.last_error_code === "BANK_SYNC_FAILED"
           ? row.sync_error_code ?? health.last_error_code : health.last_error_code),
+        ...(health.last_http_status ? { http_status: health.last_http_status } : {}),
         ...(sealedHelp ? {
           provider: row.help_provider,
           provider_error_code: providerHelpCode(row.help_provider, row.sync_error_code ?? health.last_error_code),

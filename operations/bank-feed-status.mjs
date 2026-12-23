@@ -14,7 +14,7 @@ export function projectBankStatus(body, now) {
       next_due_at:instant(receipt.next_due_at || bank.next_pull_at || bank.reconciliation?.due_at),
       pending_state:receipt.pending_state || (bank.next_pull_at ? 'pending' : bank.reconciliation?.state),
       last_error_code:receipt.last_error_code,
-      last_error_meaning:receipt.last_error_code ? bankSyncError(receipt.last_error_code).meaning : null},now);
+      last_error_meaning:receipt.last_error_code ? bankSyncError(receipt.last_error_code,receipt.last_http_status).meaning : null},now);
     const waiting=Number.isSafeInteger(bank.accounts_needing_owner) && bank.accounts_needing_owner>=0 ? bank.accounts_needing_owner : 0;
     const status=['connected','error','reauth_required','permission_revoked','removed'].includes(bank.status) ? bank.status : 'unknown';
     return {bank:label(bank.institution_label) || 'A bank',status,

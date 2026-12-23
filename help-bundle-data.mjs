@@ -1,7 +1,7 @@
 import { gmailAttachmentFields, gmailStopFields, projectHelpCloudConnections, helpBankTieOut, projectHelpDaily, projectHelpCalendar } from './help-intake-contract.mjs';
 import { buildHelpDiagnostics, HELP_SOURCE_KINDS, isHelpDiagnosticLine } from "./help-diagnostics.mjs";
 import { buildHelpEvidence, helpEvidenceCode, validHelpEvidence } from "./help-evidence.mjs";
-import { helpBankCode } from "./worker/src/lib/help-bank-codes.js";
+import { helpBankCode, helpHttpStatus } from "./worker/src/lib/help-bank-codes.js";
 import { helpProviderForSource, providerHelpCode, providerHelpMessage } from "./worker/src/lib/help-provider-diagnostics.js";
 import { HELP_SYNC_LOG_LIMIT, HELP_SYNC_WINDOW_MS } from "./worker/src/lib/help-sync-log.js";
 import { normalizeUnreadSummary } from "./worker/src/lib/unread-inputs.js";
@@ -67,6 +67,7 @@ export function projectHelpBundle(input, now = Date.now()) {
   const banks = array(input?.banks, 1000).map((row, index) => ({
     row: index + 1, state: bankStates.has(row?.state) ? row.state : "unknown",
     reason_code: helpBankCode(row?.reason_code),
+    ...(helpHttpStatus(row?.http_status) ? { http_status: row.http_status } : {}),
     ...diagnosticError(row, row?.provider === "simplefin" ? "simplefin" : "plaid"),
     last_attempt_at: instant(row?.last_attempt_at, now), last_good_run_at: instant(row?.last_good_run_at, now),
   }));

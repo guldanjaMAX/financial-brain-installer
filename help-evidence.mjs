@@ -10,6 +10,7 @@ import { safeAcceptanceFailures } from './operations/owner-checklist.mjs';
 import { signInHelpLine, isSignInHelpLine } from './worker/src/lib/provider-signin.js';
 import { helpWireVersion } from './worker/src/lib/version.js';
 import { buildHelpReasonLines, HELP_REASONS_HEADER, validHelpReasonLine } from './help-reasons.mjs';
+import { helpBankCode, helpHttpStatus } from './worker/src/lib/help-bank-codes.js';
 
 import { codes, HELP_CHECKUP_FAILURES, commands, kinds as intakeKinds, states as intakeStates, bankStates, parts, results, steps,
   gmailAttachmentFields, gmailAttachmentLine, gmailStopFields, gmailStopLine, prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
@@ -463,7 +464,14 @@ export function groupHelpReasons(text, extra = []) {
 }
 
 export function helpOwnerReasonLines(checkup, now) {
+  // Shown on this computer only: the exact code and the number of the bank's answer.
+  // The note itself keeps to the lines the website knows.
+  const bankLine = (line, start, row, code, rest) => {
+    const bank = checkup.diagnostics.bank[row - 1], http = helpHttpStatus(bank.http_status);
+    return start + helpBankCode(bank.reason_code) + rest + (http ? ` | HTTP ${http}` : '');
+  };
   const rows = buildHelpEvidence(checkup, now).split('\n').filter(line =>
-    line.startsWith('Reason ') && line !== HELP_REASONS_HEADER);
+    line.startsWith('Reason ') && line !== HELP_REASONS_HEADER)
+    .map(line => line.replace(/^(Reason bank (\d+): )(\S+)(.*)$/u, bankLine));
   return rows.length ? [HELP_REASONS_HEADER, ...rows] : [];
 }

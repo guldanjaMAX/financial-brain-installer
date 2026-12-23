@@ -77,7 +77,7 @@ export function ownerCloudSyncRows(connections) {
   const checks = Array.isArray(connections) ? connections : [];
   const positions = new Map();
   return checks.flatMap(connection => {
-    const check = cloudSyncStatus(connection?.provider, connection?.code, connection?.last_attempt_at, connection?.last_success_at);
+    const check = cloudSyncStatus(connection?.provider, connection?.code, connection?.last_attempt_at, connection?.last_success_at, connection?.http_status);
     const line = cloudSyncLine(check);
     if (!line) return [];
     const position = (positions.get(check.provider) ?? 0) + 1;

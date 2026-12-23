@@ -6,8 +6,14 @@ export const HELP_BANK_CODES = Object.freeze([
   "simplefin_login_required", "simplefin_daily_request_limit", "simplefin_rate_limited", "simplefin_pull_unavailable",
   "BANK_ACCESS_REFERENCE_UNREADABLE", "BANK_SYNC_PARTIAL", "BANK_SYNC_FAILED",
 ]);
-const codes = new Set(HELP_BANK_CODES);
+// The help note keeps to the list above, which the website checks too.
+const codes = new Set([...HELP_BANK_CODES, "simplefin_payment_required"]);
 
 export function helpBankCode(value) {
   return codes.has(value) ? value : "other";
+}
+
+/** The number of a provider's answer. Nothing else of the answer is kept. */
+export function helpHttpStatus(value) {
+  return Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined;
 }

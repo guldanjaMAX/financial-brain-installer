@@ -1,6 +1,6 @@
 import { HELP_CALENDAR_CODES } from "./help-intake-contract.mjs";
 import { CUSTOM_API_CONFIG_REASONS } from "./worker/src/lib/custom-api-visibility.js";
-import { HELP_BANK_CODES, helpBankCode } from "./worker/src/lib/help-bank-codes.js";
+import { HELP_BANK_CODES } from "./worker/src/lib/help-bank-codes.js";
 import { SOURCE_RECEIPT_ISSUE_CODES } from "./worker/src/lib/source-receipt.js";
 import { HELP_SOURCE_KINDS } from "./help-diagnostics.mjs";
 import { helpProviderForSource, providerHelpCode, providerHelpCodes } from "./worker/src/lib/help-provider-diagnostics.js";
@@ -61,7 +61,7 @@ export function buildHelpReasonLines(checkup, now) {
   }
   for (const [index, bank] of (Array.isArray(d.bank) ? d.bank : []).entries()) {
     if (!bank || (bank.state === "connected" && !bank.last_good_run_at)) continue;
-    rows.push(`Reason bank ${index + 1}: ${helpBankCode(bank.reason_code)} | last attempt ${hour(bank.last_attempt_at, now)} | last success ${hour(bank.last_good_run_at, now)}`);
+    rows.push(`Reason bank ${index + 1}: ${HELP_BANK_CODES.includes(bank.reason_code) ? bank.reason_code : "other"} | last attempt ${hour(bank.last_attempt_at, now)} | last success ${hour(bank.last_good_run_at, now)}`);
   }
   for (const [index, source] of (Array.isArray(sources) ? sources : []).entries()) {
     if (!source) continue;
