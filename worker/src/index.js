@@ -4263,7 +4263,7 @@ function pausedDeletionRefusal() {
 // The thrown text can hold SQL, a record or a key, so it reaches neither the
 // caller nor the log. A full database keeps its own answer, also when a route
 // returned its promise without awaiting it.
-function requestFailure(request, error) {
+function requestFailure(request, error, env) {
   if (isWorkerStorageFull(error)) return privateNoStore(jsonResponse({
     code: "storage_full", retryable:false, error:STORAGE_FULL,
   },507));
@@ -4271,8 +4271,19 @@ function requestFailure(request, error) {
   recordFailure("router", fault ? "storage_failed" : "unexpected_failure");
   // Installed command line tools decide from this sentence whether they may
   // ask again. It has no meaning on the owner page or in a connector.
-  const operator = new URL(request.url).pathname.startsWith("/api/admin/");
-  return privateNoStore(jsonResponse({ error: operator && fault ? fault : "Internal request failure" }, 500));
+  const path = new URL(request.url).pathname;
+  const operator = fault && path.startsWith("/api/admin/") && validateAdminKey(request, env);
+  // An installed pre-0.4.82 zone client resumes a checkpoint only after
+  // an HTML 500. Only a fixed, reviewed D1 sentence may reach this page.
+  if (operator && path === "/api/admin/brain/zones" && request.method === "POST") {
+    return privateNoStore(new Response(`<!doctype html><title>Temporary database fault</title><p>${fault}</p>`, {
+      status: 500, headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      },
+    }));
+  }
+  return privateNoStore(jsonResponse({ error: operator ? fault : "Internal request failure" }, 500));
 }
 
 export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRefresh = {}, plaidRefresh = {}, calendarRefresh = {} } = {}) {
@@ -5618,7 +5629,7 @@ return {
     try {
       result = await dispatch(request, env, ctx, timingOptions);
     } catch (error) {
-      result = requestFailure(request, error);
+      result = requestFailure(request, error, env);
     }
     // Redirects and upstream responses can have immutable headers. Preserve
     // the body stream, status, cookies and timing headers without buffering.

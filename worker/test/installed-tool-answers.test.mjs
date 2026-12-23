@@ -130,7 +130,11 @@ test('an operator route names the fault; the owner page and the log never carry 
     const text = await response.text();
     answers.push(text);
     assert.equal(response.status, status);
-    assert.deepEqual(JSON.parse(text), body);
+    if (response.headers.get('Content-Type').startsWith('text/html')) {
+      assert.equal(status, 500);
+      assert.equal(body.error, LOST);
+      assert.equal(text, '<!doctype html><title>Temporary database fault</title><p>' + LOST + '</p>');
+    } else assert.deepEqual(JSON.parse(text), body);
     assert.match(response.headers.get('Cache-Control'), /no-store/);
     assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
   };
@@ -160,4 +164,20 @@ test('an operator route names the fault; the owner page and the log never carry 
   await read(await f.post('/api/app/signout-all', {}, owner), 500, { error: 'Internal request failure' });
   assert.deepEqual(f.log, [event('storage_failed')]);
   assert.doesNotMatch(JSON.stringify([answers, f.log]), new RegExp(PRIVATE));
+});
+
+test('the installed 0.4.81 zone reader recognizes a transient failure without seeing database details', async t => {
+  const f = await brain(t);
+  f.raw("INSERT INTO sources (name, kind, status, created_at) VALUES ('drive','drive','ready','2026-12-01T00:00:00Z')");
+  f.fail(CPU);
+  const reply = await f.admin('/api/admin/brain/zones', { source: 'drive', zone: 'private' });
+  assert.equal(f.fault.refused, 1);
+  assert.equal(reply.status, 500);
+  assert.match(reply.headers.get('Content-Type'), /^text\/html/);
+  assert.match(reply.headers.get('Content-Security-Policy'), /default-src 'none'/);
+  assert.match(reply.headers.get('Cache-Control'), /no-store/);
+  assert.equal(reply.headers.get('X-Content-Type-Options'), 'nosniff');
+  const text = await reply.text();
+  assert.match(text, /^\s*<(?:!doctype|html|head|body)\b/i);
+  assert.equal(text, '<!doctype html><title>Temporary database fault</title><p>' + CPU + '</p>');
 });

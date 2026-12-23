@@ -2721,10 +2721,12 @@ Any other unexpected request failure answers `Internal request failure`. The
 Worker log keeps only the event `crypto_boundary_failure` with a fixed boundary
 and reason.
 
-Administrator routes have one exception. When D1 stops for a short time, they
+Authenticated administrator routes have one exception. When D1 stops for a short time, they
 answer one of the four fixed D1 sentences in `worker/src/lib/d1-busy.js`.
 Installed command line tools decide from those words whether they may repeat a
-request, so the words must stay as they are.
+request, so the words must stay as they are. Only the zone assignment POST
+returns the fixed database sentence inside an inert HTML 500 document. Older
+installed clients resume that checkpoint only after an HTML response.
 
 The connector consent page allows only its own script and styles, through a new
 random value on every page. Every Worker answer carries
