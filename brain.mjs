@@ -39179,6 +39179,17 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       if (switchStableRuntime) checkStableRuntimeLauncher({ home: options.home });
       if (switchCurrentLaunchers) planWindowsCurrentLaunchers(currentLauncherOptions);
     });
+    // Copy the new tools now. A full disk then stops the update before the
+    // online Brain changes, not after it.
+    if (switchStableRuntime) {
+      try { (options.stageStableRuntime ?? activateStableRuntime)({ home: options.home, stageOnly: true }); }
+      catch (error) {
+        // For a failed folder copy on Windows only the number is right: 112 is a full disk.
+        if (error?.code !== "ENOSPC" && error?.errno !== 112) throw error;
+        const message = "This computer's disk is full, so the update did not start. Free at least 1 GB, then run the update again.";
+        throw Object.assign(new Fatal(message, { cause: error }), { ownerChecklist: true, ownerMessage: message, supportCode: "UPGRADE_FAILED" });
+      }
+    }
   }
   const forceQueuedUpdate = options.forceQueuedUpdate === true;
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);

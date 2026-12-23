@@ -134,7 +134,7 @@ export function checkStableRuntimeLauncher({ runtimeRoot = productRoot, ...optio
   return inspectLauncher(join(bin, "brain.mjs")) ? "absent" : "match";
 }
 
-export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnly = false, ...options } = {}) {
+export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnly = false, stageOnly = false, ...options } = {}) {
   const bin = installedLauncherBin(runtimeRoot, options);
   if (!bin) return null;
   for (const dir of [dirname(bin), bin, join(bin, "releases")]) ensureDirectory(dir);
@@ -168,6 +168,8 @@ export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnl
     }
   }
   smokeRuntime(cli, pkg.version, options);
+  // The checked copy waits beside the selected one. Nothing starts it yet.
+  if (stageOnly) return null;
   return withSelectionLock(bin, () => {
     const selected = readStableSelection(bin);
     if (selected?.current === revision) return ensureLauncher(bin);
