@@ -288,3 +288,26 @@ test('a long record whose sentences fit a block splits exactly as the shared spl
     assert.ok(piece.length <= 1600 && !splitsFigure(csv, at), `piece edge at ${at} keeps every figure whole`);
   }
 });
+
+test('a question about paying reads the invoice and its attachment before mails that only say "pay online"', () => {
+  const mail = (n, ref, title, snippet) => record(n, snippet, { title, source: 'gmail', ref });
+  const docs = [
+    mail(1, 'bill1', 'Invoice 3317 panel upgrade', 'The invoice for the panel upgrade is attached. Thanks, Ray'),
+    ...range(10).map(i => mail(i + 1, `permit${i}`, `Permit reminder ${i}`, `Your permit renews. The fee is $${100 + i}.26 and you can pay online.`)),
+    mail(12, 'bill1#mime1.2', 'attachment Delgado-3317.pdf in email from Ray Delgado', 'Delgado Electric Service. Invoice 3317. Total due USD 1,860.00.'),
+  ];
+  const order = question => quotes(prose(read(docs, { question })));
+  const asked = order('what did i pay the electrician and does it match his invoices');
+  assert.deepEqual(asked.slice(0, 2).map(q => q.n), [1, 12], 'the first search hit stays first and brings its attachment along');
+  assert.match(asked[1].text, /1,860\.00/, 'the amount is read beside the mail that announces it');
+  assert.deepEqual(asked.map(q => q.n).sort((a, b) => a - b), range(12), 'no record is dropped');
+  // One mail with many attachments does not fill the top of the reading alone.
+  const crowded = [
+    mail(1, 'big', 'Papers for the job', 'The invoice and the photos are attached.'),
+    mail(2, 'small', 'Invoice 88', 'Invoice 88, total $75.00.'),
+    ...range(6).map(i => mail(i + 2, `big#mime1.${i}`, `attachment ${i}`, `Part ${i} of the invoice.`)),
+  ];
+  assert.deepEqual(quotes(prose(read(crowded, { question: 'how much was the invoice' }))).map(q => q.n), [1, 3, 4, 5, 2, 6, 7, 8]);
+  // A word that names the subject still leads, wherever the search put the record.
+  assert.deepEqual(order('when did we pay for the permit').slice(0, 10).map(q => q.n), range(10).map(i => i + 1));
+});
