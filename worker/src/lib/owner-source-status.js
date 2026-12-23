@@ -413,10 +413,18 @@ export function sourceStatusSummary(counts) {
     : "No overdue source refresh was reported; this does not confirm complete history.";
 }
 
+// Keep historical metrics in inventory. Do not attach a superseded local
+// run's "no changes" or set-aside counts to a newer cloud observation.
+export function currentInventoryRun(row) {
+  const run = row?.receipt?.latest_run;
+  return ["calendar", "microsoft"].includes(row?.kind) &&
+    Date.parse(row.receipt?.last_check_at) > Date.parse(run?.finished_at) ? null : run;
+}
+
 /** Adapt the existing exact inventory without changing any receipt or count. */
 export function inventoryOwnerSourceStatus(row, options = {}) {
   const now = options.now ?? Date.now();
-  const run = row.receipt?.latest_run;
+  const run = currentInventoryRun(row);
   const attention = driveFileAttentionPresentation(row.last_failure,
     { ...run, error: row.receipt?.status === "error" ? "INGEST_FAILED" : null }, now);
   return ownerSourceStatus({ ...row.freshness, ...row.receipt, ...run,

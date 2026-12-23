@@ -6151,6 +6151,10 @@ export async function sourceInventorySlice(env, {
   // referencing tables that do not exist yet.
   const result = await readWithCustomApiVisibility(env, readInventory, { probe: false });
   const rawRows = await attachGoogleContentCounts(env, Array.isArray(result?.results) ? result.results : []);
+  // After a switch to cloud refresh, local runs remain in sync_runs. Use
+  // the exact source/kind success receipt, never a cloud attempt or lease.
+  const handovers = rawRows.filter(row => row.run_id && ["calendar", "microsoft"].includes(row.kind));
+  const cloudChecks = handovers.length ? await successfulSourceObservations(env, handovers, now) : new Map();
   const zoomStatus = rawRows.some(row => row.name === "zoom" && row.kind === "zoom" && Number(row.registered) === 1)
     ? await zoomSourceStatus(env, { now }) : null;
   // Retirement is an append-only event decision by id, not event timestamp.
@@ -6266,8 +6270,14 @@ export async function sourceInventorySlice(env, {
         latestRun.outcome = "partial";
       }
     }
-    const withheldCheckAt = providerWithheldCheckAt(row.kind, latestRun);
-    const quietCheckAt = providerNoChangeCheckAt(row.kind, latestRun);
+    const cloudAt = cloudChecks.get(sourceId);
+    const cloudCheck = timestampMs(cloudAt) > Math.max(timestampMs(row.last_walk_at) || 0,
+      timestampMs(row.last_successful_run_at) || 0) ? cloudAt : null;
+    if (cloudCheck && state === "ok" && registered && !retirement.retired && row.status === "ready") {
+      reason = `ran ${cloudCheck}`;
+    }
+    const withheldCheckAt = cloudCheck ? null : providerWithheldCheckAt(row.kind, latestRun);
+    const quietCheckAt = cloudCheck ? null : providerNoChangeCheckAt(row.kind, latestRun);
     const zoom = !retirement.retired && zoomObservation(row, zoomStatus, state);
     if (zoom) ({ state, reason } = zoom);
     const waitingForMessages = row.kind === "imessage" && row.stale_reason === "IMESSAGE_OPEN_CONVERSATIONS";
@@ -6515,7 +6525,7 @@ export async function sourceInventorySlice(env, {
               ? (timestampMs(row.last_walk_at) <= now ? inventoryTimestamp(row.last_walk_at) : null)
               : zoom ? zoomStatus.last_check_at : sourceCheckpointPending(row.stale_reason)
               ? inventoryTimestamp(row.last_ingest_at)
-              : attention?.checked_at || providerNoChangeCheckAt(kind, latestRun) || withheldCheckAt ||
+              : attention?.checked_at || cloudCheck || quietCheckAt || withheldCheckAt ||
                 localReadProgressAt(kind, latestRun) || registryCheck(row, latestRun, now) || inventoryTimestamp(row.last_successful_run_at),
             ...(sourceId === "zoom" && kind === "zoom" && zoomStatus ? { zoom: zoomStatus } : {}),
             complete_history_through: inventoryTimestamp(row.last_complete_sweep_at),

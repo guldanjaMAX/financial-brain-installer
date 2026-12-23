@@ -448,3 +448,36 @@ for (const [kind, adapter, page, bad] of [
     assert.equal(failed.receipt.last_successful_run_at, null);
   });
 }
+
+for (const kind of ["calendar", "microsoft"]) {
+  test(kind + " uses a later cloud observation without attributing an earlier quiet local run to it", async t => {
+    const f = await scenario(t, { kind, provider_check_complete: true, reportAfterHours: 48 });
+    assert.equal(f.item.freshness.state, "stale");
+    const latest = f.now - 3600000;
+    const stamp = new Date(latest).toISOString();
+    f.fixture.raw("UPDATE sources SET last_ingest_at=? WHERE name=?", stamp, f.source);
+    f.fixture.raw(`INSERT INTO refresh_sources(source,kind,binding,cursor_format,bridge_version,cursor,mode,last_success_at,outcome)
+      VALUES(?,?,'{}','v1','v1','{}','cloud',?,'complete')`, f.source, kind, latest);
+    const [row] = (await sourceInventory(f.fixture.env, { now: f.now })).rows;
+    const [owner] = (await freshnessReport(f.fixture.env, { now: f.now })).sources;
+    assert.equal(row.receipt.latest_run.finished_at, FINISHED);
+    assert.equal(row.receipt.last_successful_run_at, ACCEPTED);
+    assert.equal(owner.last_check_at, stamp);
+    assert.equal(row.receipt.last_check_at, stamp);
+    assert.equal(row.freshness.state, "ok");
+    assert.equal(row.freshness.reason, "ran " + stamp);
+    assert.doesNotMatch(row.freshness.reason, /no changes/);
+    const [daily] = dailyFreshnessRows({ sources: [{ key: f.source }] }, { sources: [row], as_of: new Date(f.now).toISOString() });
+    assert.equal(daily.last_check_at, stamp);
+    assert.equal(daily.current_state, "ok");
+    assert.equal(daily.owner_status.tier, "ok");
+    assert.equal(daily.docs_failed, null, "a cloud check carries no local document counters");
+    for (const [provider, at] of [["other", latest], [kind, f.now + 1]]) {
+      f.fixture.raw("UPDATE refresh_sources SET kind=?,last_success_at=? WHERE source=?", provider, at, f.source);
+      const [unconfirmed] = (await sourceInventory(f.fixture.env, { now: f.now })).rows;
+      assert.equal(unconfirmed.receipt.latest_run.finished_at, FINISHED);
+      assert.equal(unconfirmed.receipt.last_check_at, FINISHED);
+      assert.equal(unconfirmed.freshness.state, "stale");
+    }
+  });
+}

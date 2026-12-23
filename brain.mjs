@@ -3,7 +3,7 @@ import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/l
 import { atStorageLimit, storageLine, storageHold, storageWait, STORAGE_FULL, isStorageFull } from "./worker/src/lib/storage.js";
 import { photoMime, isImageFile, PHOTOS_OFF_LINE } from "./worker/src/lib/folder-photo-format.js";
 import { gmailAttachmentBudget, gmailFileFailures, deferGmailChildren, runWaitingGmailAttachments, gmailAttachmentOwnerLine, gmailAttachmentSummary, runGmailAttachmentBackfill } from './operations/gmail-attachments.mjs';
-import { brainNotReadyMessage, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary, sourceTiming } from "./worker/src/lib/owner-source-status.js";
+import { brainNotReadyMessage, currentInventoryRun, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary, sourceTiming } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { activateMetadataIndexes } from "./operations/vectorize-metadata.mjs";
 import { withSetupTimings, setupTimingStep, isReadinessRetry } from "./operations/setup-timings.mjs";
@@ -12851,7 +12851,7 @@ export async function cmdSources(manifestPath, options = {}) {
         const status = statuses[index];
         const retry = driveRetry(row);
         const manual = row.freshness.state === "manual" && row.freshness.reason;
-        const quiet = providerNoChangeCheckAt(row.kind, row.receipt?.latest_run);
+        const quiet = providerNoChangeCheckAt(row.kind, currentInventoryRun(row));
         const line = manual || (retry ? `${row.freshness.reason} ${retry}` : ownerStatusLine(status));
         const dates = sourceTiming(row.receipt || {}, Date.parse(inventory.as_of), {
           quiet: quiet && row.receipt.status === "ready" && row.freshness.reason_code !== "IMESSAGE_OPEN_CONVERSATIONS",
@@ -12870,8 +12870,8 @@ export async function cmdSources(manifestPath, options = {}) {
       const kindWidth = Math.max(4, ...inventory.sources.map((row) => row.kind.length));
       console.log(`\n  ${"name".padEnd(nameWidth)}  ${"kind".padEnd(kindWidth)}  ${"zone".padEnd(12)}  ${"physical".padStart(9)}  ${"readable".padStart(10)}  freshness`);
       for (const row of inventory.sources) {
-        const noChangeAt = providerNoChangeCheckAt(row.kind, row.receipt?.latest_run);
-        const withheldAt = providerWithheldCheckAt(row.kind, row.receipt?.latest_run);
+        const noChangeAt = providerNoChangeCheckAt(row.kind, currentInventoryRun(row));
+        const withheldAt = providerWithheldCheckAt(row.kind, currentInventoryRun(row));
         const checkedAt = noChangeAt || withheldAt;
         const checkAge = checkedAt ? Date.parse(inventory.as_of) - Date.parse(checkedAt) : NaN;
         const sourceFailed = row.freshness.state !== "manual" &&
@@ -12904,7 +12904,7 @@ export async function cmdSources(manifestPath, options = {}) {
           if (noChangeAt) {
             console.log(`    ${checkedWithoutChanges(row.receipt)}`);
           }
-          const setAsideCopy = providerSetAsideOwnerCopy(row.receipt?.latest_run);
+          const setAsideCopy = providerSetAsideOwnerCopy(currentInventoryRun(row));
           if (!sourceFailed && row.receipt?.status === "ready" && row.receipt.last_check_at) {
             console.log(`    ran ${row.receipt.last_check_at}${setAsideCopy ? `; ${setAsideCopy}` : ""}`);
           }
@@ -33524,10 +33524,10 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
         : row?.freshness?.state && (receiptTimestamps[index] || Number.isFinite(Date.parse(row.receipt?.last_check_at)) ||
           (source.key === 'bank_feed' && ['never_synced','stale'].includes(row.freshness.state)))
           ? row.freshness.state : "unknown");
-    const latestRuns = receiptRows.map((row) => row?.receipt?.latest_run);
-    const noChangeTimestamps = receiptRows.map(row => providerNoChangeCheckAt(row?.kind, row?.receipt?.latest_run));
+    const latestRuns = receiptRows.map(currentInventoryRun);
+    const noChangeTimestamps = receiptRows.map((row, index) => providerNoChangeCheckAt(row?.kind, latestRuns[index]));
     const checkTimestamps = receiptRows.map((row, index) => noChangeTimestamps[index] ||
-      providerWithheldCheckAt(row?.kind, row?.receipt?.latest_run));
+      providerWithheldCheckAt(row?.kind, latestRuns[index]));
     const outcomes = latestRuns.map((run, index) => noChangeTimestamps[index] ? "no_change" : run?.outcome || "missing_history");
     const lastRunOutcome = ["failed", "refused", "empty", "missing_history", "in_progress", "partial", "no_change", "completed"]
       .find((outcome) => outcomes.includes(outcome)) || "missing_history";
