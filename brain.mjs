@@ -2175,6 +2175,25 @@ export function commandPath(value, { platform = process.platform } = {}) {
   return simple.test(text) ? text : quoted;
 }
 
+/**
+ * Is a setup file with answers here? A stop right after its creation leaves it
+ * empty. Nothing is set up at that point, so the empty file is cleared and
+ * setup begins again; asking the owner to repair its text can never work. A
+ * file younger than two seconds may belong to a setup that is still writing it.
+ */
+function setupFileSaved(target) {
+  if (!existsSync(target)) return false;
+  const file = lstatSync(target);
+  if (!file.isFile() || file.nlink !== 1 || file.size !== 0 || Date.now() - file.mtimeMs < 2_000) return true;
+  const parent = lstatSync(dirname(resolve(target)));
+  if (!parent.isDirectory() || parent.isSymbolicLink()) return true;
+  const again = lstatSync(target);
+  if (again.dev !== file.dev || again.ino !== file.ino || again.ctimeMs !== file.ctimeMs ||
+      again.size !== 0 || again.nlink !== 1 || !again.isFile()) return true;
+  unlinkSync(target);
+  return false;
+}
+
 /** Create a new manifest and its private install folder without following a link. */
 function createSetupManifest(path, m) {
   const parent = dirname(resolve(path));
@@ -27313,7 +27332,7 @@ async function cmdInit(manifestPath, options = {}) {
         "  Example: brain init \"$HOME/Financial Brain/brain.manifest.json\"\n" +
         "  Optional: --name \"Acme Inc\"  --slug acme  --account <cloudflare account id>");
   }
-  if (existsSync(target)) {
+  if (setupFileSaved(target)) {
     closePrompts();
     die(`${relative(process.cwd(), target)} already exists, so nothing was written.\n` +
         "  Run `brain setup` with that same path to carry on.");
@@ -27497,7 +27516,7 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
   const shownTarget = commandPath(displayPath(target));
   console.log(`\n  ${c.bold("STEP 2 of 6 · about your Brain")}\n`);
   let m;
-  const resumed = existsSync(target);
+  const resumed = setupFileSaved(target);
   if (resumed) {
     m = loadManifest(target).m;
     const savedProfile = m.infrastructure?.cloudflare?.auth_profile || null;
@@ -35333,7 +35352,7 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}, depen
   // A sidecar is written before any manifest/resource creation. Only that
   // original, digest-bound ceremony can authorize continuing an incomplete run.
   const prior = existsSync(sidecar) ? readFileSync(sidecar, "utf8") : null;
-  const original = existsSync(manifest) ? readFileSync(manifest, "utf8") : null;
+  const original = setupFileSaved(manifest) ? readFileSync(manifest, "utf8") : null;
   let state = prior === null ? null : JSON.parse(prior);
   // Picker handles belong to one window. Bind both sides to the actual saved
   // directory identity and exact arguments below, while comparing the mode.
@@ -35633,7 +35652,7 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
     const selected = folder?.mode === "selected" && Object.keys(folder).length === 2 && /^[a-f0-9]{32}$/.test(folder.selectionId || "") && typeof flags.path === "string" && flags.path.length > 0;
     if (!skip && !selected) throw installerPause("INSTALLER_FOLDER_CHOICE_REQUIRED");
   }
-  const resumed = existsSync(target);
+  const resumed = setupFileSaved(target);
   const manifest = resumed ? loadManifest(target).m : null;
   if (browserSignIn && resumed) {
     die("--browser-sign-in is for a fresh setup. For an older manifest, use --adopt-cloudflare-profile after the owner approves adoption.");
