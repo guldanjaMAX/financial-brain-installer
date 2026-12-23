@@ -53,6 +53,30 @@ to eight seconds. Gmail reconnect verifies the reviewed mailbox, replaces only
 the consent binding, preserves its cursor, and fences older writers. Changed
 mailboxes cannot adopt a saved cursor. This does not prove import completeness.
 
+## Owner status answer (next-update candidate)
+
+"Is anything missing, stuck or behind?" has one reader, `owner-status-report.js`,
+and three doors: the owner's think route, the local `brain_health` tool and the
+remote `ask` tool. `owner-status-question.js` recognises the question with a
+closed word list, never a model; one unknown word leaves the ordinary answer in
+place. The reader uses saved state only and asks no provider. Each source shows
+its own last good load, each bank its own last good check. The newest saved
+document (`last_ingested` in the documents report) is neither and is not shown.
+Each part is read on its own, and a part that fails is named, so a failed read
+can never look like an up-to-date Brain.
+
+Times need the owner's time zone. The local connector sends its own in
+`X-Brain-Owner-Time-Zone`; other callers use `BRAIN_TIMEZONE`. Without either
+the answer says "about 3 hours ago" and never shows a UTC clock. A connection
+without `money:read` gets no bank detail.
+
+A file source's receipt may carry `unread_names`: at most ten names with a
+reason, in the receipt's own transaction. They live in `source_events` as
+`unread_names`, replace the list before them, are cleaned as untrusted text and
+leave with a forgotten source. Counts stay in `unread_inputs`; names never
+enter the public health route, support records or help payloads. No migration
+is needed.
+
 ## Owner saved reports (schema 88, next-update candidate)
 
 `saved-report-contract.js` shares a closed declarative recipe schema with the
@@ -237,7 +261,7 @@ A known type-word identity outside the ownership set cannot widen to that set.
 | Extraction | `ingest/` | File walking, format extraction, quality checks, dates, splitting, batching, resume state |
 | Google and Microsoft sources | `connectors/google-auth.mjs`, `google-drive.mjs`, `gmail.mjs`, `google-calendar.mjs`, `microsoft-graph.mjs` | OAuth storage and source-specific listing, cursor, export, and envelope logic |
 | Local operations | `operations/` | Admin-key persistence, Claude owner-workspace guidance, and macOS unattended scheduling (Drive, iMessage capture, watched folder) |
-| MCP | `components/brain-mcp.mjs`, `brain-mcp-runtime.mjs` | Tool surface and runtime resolution of the current durable admin key |
+| MCP | `components/brain-mcp.mjs`, `brain-mcp-calendar.mjs`, `brain-mcp-runtime.mjs` | Tool surface and runtime resolution of the current durable admin key |
 | Acceptance and eval | `acceptance.mjs`, `eval/`, `report*.mjs` | Install checks, retrieval measurement, regression comparison, owner-facing reports |
 | Migration | `migration/` | One-time Supabase corpus and message-session import |
 | Support evidence | `support-journal.mjs` and CLI failure handling | Privacy-safe local issue classification, retention, preview, and export |
@@ -1552,8 +1576,10 @@ A smaller, measured catch-up slice may also set `query_ready` without setting
 nonempty index, a pending projection and a queue younger than 24 hours. Search
 still reports partial coverage. Update acceptance may warn on that receipt;
 standalone exact acceptance, health and promotion keep their exact-readiness
-requirements. Query-path readiness has a two-second deadline and no retry;
-timeout retains keyword evidence and explicitly incomplete search coverage.
+requirements. Query-path readiness has a two-second deadline and no retry. When
+the word searches of the same question hold the one database lane longer, it
+gets one second after them, because it waits behind them. A timeout retains
+keyword evidence and explicitly incomplete search coverage.
 
 Keyword input is tokenized before FTS, including punctuation and controls, then
 uses the existing stopword removal, OR and BM25 ranking. At most 16 unique
@@ -1750,7 +1776,20 @@ atomically guards and verifies link/unlink actions. Saved account identities
 must still match at read time; changed identities require new review.
 Linked manual transactions are excluded inside the complete live coverage
 window, retaining the supplying account on every row. This
-does not rewrite account coverage or stored transactions. `ledger-analysis.js`
+does not rewrite account coverage or stored transactions.
+`feed-import-copies.js` settles the sure part before the owner answers the
+overlap question. A manual row is left out when the bank link has its own posting
+for it: same direction, currency and exact cents, one to one, at most three days
+apart, or five for a lone pair. The dates must differ as they usually do between
+the two lists; a lone pair may differ more only while both lists have other
+payments around both days. The file must visibly repeat the link on the days both
+cover: on two days, for two of every three file rows and for more than a third of
+the bank postings. So it takes nothing from a file that only adds what the link
+lacks. A single look-alike, an extra equal row and every payment only the file
+has stay counted. Both money readers read the whole history of the pair, so the dates of a
+question never change the choice. The answer states how many copies were left out
+and what they add up to; the question stays open, and the owner's Yes keeps its
+own rules. `ledger-analysis.js`
 computes mutually unique transfer pairs using equal cents, opposite directions,
 two owned accounts and a three-day date tolerance. One leg must name the other
 owned account by its unique literal mask or stored label to label a pair as a
@@ -1773,8 +1812,10 @@ live posted row links its provider identity in the same account and tenant;
 amount/date similarity without linkage never suppresses it.
 
 `brain_money_overview` shares the money tools' authorization and clean-view
-reader. It returns account coverage, twelve monthly currency-separated totals,
-the owner's local calendar date and plain coverage text before a money answer.
+reader. It returns account coverage, each account's latest saved balance, twelve
+monthly currency-separated totals, the owner's local calendar date and plain
+coverage text before a money answer. The reply always fits the chat: detail is
+given up in a fixed order and `not_shown` names every cut.
 A fixed private-state projection returns only a per-account connection boolean;
 it does not widen the public SQL table allowlist. Connection status is not sync
 freshness. Coverage gaps require confirmed coverage evidence, and row dates
@@ -2230,6 +2271,33 @@ Refusals retain retrieval gaps and candidates but clear approved citations.
 This is bounded evidence checking, not a calendar expansion or complete corpus
 search. The existing evidence and dated-status gates still run first.
 
+Questions about the owner's own calendar (a day or a week, the next or last
+event, a free time) do not go through retrieval. `calendar-question.js` takes a
+question only when every word belongs to such a question; any other keeps its
+ordinary reading. `calendar-days.js` reads the saved events between two local
+days from D1: single events by date, repeating events from their saved rule
+(`calendar-repeat.js`), single dates that were moved or called off, and
+Outlook's current status. `calendar-answer.js` and `calendar-words.js` turn them
+into the answer in the owner's zone, with the current time, the time of the last
+load and everything that can be missing. No provider and no model is called. A
+rule that cannot be worked out is named, never guessed. `/api/rag/think` (so also
+remote `ask` and `brain ask`) and the desktop tool `brain_calendar` share this
+one reading. Limited connections, grants, zones and other filters do not get it.
+A next or last question that no saved event can answer stays with retrieval,
+because a saved call or message can know more. So does a loose one ("what is
+happening with my loan this week") when the calendar holds no such event.
+
+The rule is worked out when reading, not by loading a second Google window with
+`singleEvents` on: every Brain already holds rule, start, end and zone, so a
+calendar that an older version loaded answers at once, for any date, without a
+second cursor. A single date that Google called off has no record of its own.
+The load keeps it on the series as `cancelled_dates` (`calendar-single-dates.js`),
+and the first laptop load of this version reads the older ones once, ids only. A
+date with its own record always decides for itself. Until that load has run, and
+for a calendar that only the cloud loads, the answer says that such a date can
+still be listed. The laptop's Outlook load looks up each event that left its
+30-day-past and 90-day-future window by id before it marks it as gone.
+
 For a query, the Worker builds two independent candidate sets: semantic matches
 from Vectorize and keyword matches from D1 FTS5. Metadata filters are applied as
 early as the backend supports. Reciprocal rank fusion combines the rankings.
@@ -2308,6 +2376,35 @@ lists from this vocabulary and rejects oversized lists. Existing administrative
 visibility and model-content boundaries still apply. Timing does not change
 search settlement, retries, readiness, evidence admission or confidence.
 
+One question has one clock: `worker/src/lib/answer-budget.js` holds every limit
+with its field evidence. D1 questions and plain searches carry it. The
+newest-mail comparison keeps its own clock; the monthly report and the
+installer's proof question have none and run as before. The clock only ends
+waiting and approves nothing. A step that ran out of time is a failed step with
+the gap, notice and lower confidence of a provider failure, an unfinished check
+is never a passed check, and a stored page that was not read is never shown.
+Search goes on with one finished half once it has records. Stored pages are read
+in rank order, two at a time, and late ones are set aside; after a late search
+the best twelve are enough, so that an answer can still be written. A plain
+search reads its pages ahead of source coverage. A draft or check starts only
+while it can probably finish. A draft that needs a second one
+gets it only while that one and its check fit too; otherwise the first goes
+through the same check. A last line that only repeats a gap the writer was told
+of is taken out instead of being written again, because that gap is shown with
+every answer.
+When writing or checking ran out of time, `RECORDS_IN_TIME_LINE` leads the quoted
+records beside an `answer_time_limit` gap. When nothing could be read,
+`BUSY_BRAIN_LINE` leads the reading and no absence is claimed. Acceptance admits
+exactly these two lines. D1 does not cancel a running statement, so a read that
+was left is never repeated beside itself. The owner's corrections are read while
+a document answer is written; when they could not be read, the answer says so and
+acceptance asks again. AI cost rows and answer-service checks are written through
+`ctx.waitUntil`. The spending cap still charges the running Worker first, counts
+an abandoned call at its highest price, and falls back to the reduced allowance
+when today's total cannot be read in time. The local connection gives these two
+routes 80 seconds, repeats a failed search only after a quick failure, and names
+a day it had no time to look up separately.
+
 `/api/rag/unified` returns ranked evidence. It has no universal relevance floor,
 so a result list by itself is not proof that the corpus answers the question.
 `/api/rag/think` is the owner-facing answer path: it generates an answer from
@@ -2372,6 +2469,42 @@ with the source registry, so its cost grows with the corpus. It runs only from
 the explicit zones and `brain check` path, not from polled health or owner
 status. A future routine status surface must use transactionally maintained
 aggregate counters rather than moving this scan into its request path.
+
+### Last call, file ownership and record outlines (next-update candidate)
+
+`person-call-request.js` recognizes a question about the last call, meeting or
+texts with somebody. `person-calls.js` then compares saved start times beside
+the ranked search and looks for the person in the title, guests, speaker labels
+and host. One statement examines the 400 newest calls plus up to 40 whose title
+has the name. It applies the zone, grant, filter, deletion and visibility rules
+of a ranked row and has an eight-second limit. It only adds: after a failure the
+ranked results stay and the answer says that a newer call may exist. Copies of
+one call from different apps count once, and the fullest copy is read. A topic
+behind the person ("with Casey about the roof") picks the newest of these calls
+that says the word, and a newer one that does not is named too. The named
+calls come first in the results and in the prompt. The Worker writes the first
+paragraph from the saved times (`saved_call_note`, `saved_calls`). It carries no
+citation and changes no confidence. Acceptance checks its shape, then holds the
+reading below it to the usual closed grammar. D1 allows five terms in one
+compound SELECT, so the name words are rows of one `json_each` list.
+
+Both Drive readers ask Google for `ownedByMe`, `owners`, `sharingUser` and
+`driveId` and save `metadata.file_owner`. Metadata is merged, so all of its keys
+are always written. Each Drive result tells the owner in `whose_file` whose file
+it is and which folder it is in. A reader with a grant or a zone limit does not
+get that field. When the answer to a question about "my" things rests on
+somebody else's file, the Worker puts one checked line before the reading
+(`file_owner_note`). A file saved by an earlier version says that its owner was
+not saved until the file is read again.
+
+The first page of a record above 12,000 characters has an `outline`: the offset
+where each sheet tab, slide, PDF page, attachment, earlier message and heading
+starts, in the same joined text the pages are cut from. It holds at most 40
+entries, or every sheet tab and attachment when there are more of those, within
+2,500 bytes; `outline_more` counts the rest. A mail also lists its saved
+attachment records with their IDs. Titles, names and headings are source data.
+`record-tool-rules.js` tells an assistant on both connections about these three
+things, behind the first sentence of each read tool's description.
 
 ## Local state and privacy boundaries
 
@@ -2879,6 +3012,14 @@ stale holds; a provider that does not collect pending cannot prove zero pending.
 Signed income and per-side bank cash flow consume explicit contribution columns,
 including reversal payer attribution and proved cross-side transfers.
 
+`find-payment.js` answers "did this bill get paid" over the frozen rows and
+decisions the tax list also uses; `find-payment-name.js` compares names. It adds
+no table, SQL surface or tool to approve: `find_payment` is a preset of
+`brain_money_query`. It reads one bounded window around the bill, retries a
+shorter one when the book is too big and says so. Proved own transfers and
+returned payments never count, a likeness never certifies a payee, and a failed
+read returns `rows: null` with "I could not read your bank rows just now".
+
 `money-query-median.js` converts scalar money-column medians to ranked-window SQL
 before validation, independent of SQLite's optional percentile extension. The
 rewritten statement goes through the existing read-target and work/input guards;
@@ -3373,6 +3514,33 @@ accounts' dated observations and labels the result partial. Its missing account
 is listed with an unknown amount; a cash subtotal includes only observed
 depository balances and never treats the missing observation as zero.
 
+### Saved mail in the order it came in (next-update candidate)
+
+`mail-question.js` recognizes a question that the arrival times of saved mail
+answer: the newest mail, the mail of a day or another period, how many came in,
+mail from one person, whether that person wrote back, and what such a mail says.
+It is a closed word list with the usual typing slips, never a model. One other
+word, such as a topic, leaves the question with ordinary search.
+
+`mail-listing.js` answers it with one statement, because D1 runs one statement
+at a time and a second look would wait for the first. It reads Gmail, IMAP and
+Outlook rows by the mailbox's own time. Sent mail, drafts, Trash, spam and mail
+that is gone from the mailbox stay out, and the zone, grant, filter, deletion
+and visibility rules of a ranked row apply. It counts all mail of the period, up
+to 50,000 and then "at least", and returns the twelve newest that can be read.
+The source coverage check starts only after those have been read again and
+screened. On a large Brain it runs on after its time limit, and every read behind
+it would time out.
+
+Mail that is saved but cannot be read and checked yet is never skipped, and an
+older one never takes its place without saying so. `mail-answer.js` names it by
+the time it came in and by nothing else: sender and subject stay out until the
+sensitive-record check has finished, also in a question about one person. Mail
+that the finished check keeps private is counted without a time. Every time is on
+the owner's clock, and the answer says when each mailbox was last loaded. Its
+contract carries `saved_mail`. Acceptance treats such a list like a ledger
+reading: it proves nothing about document synthesis or the answer model.
+
 ## Closed money-kind certificates and bound interest
 
 Money membership and contribution amounts are computed before type assessment.
@@ -3561,7 +3729,10 @@ Duplicate matching uses the full read history before applying the answer's
 period, account, direction or category selection. Same-party equal postings
 within 31 elapsed days remain candidates across account records, month ends,
 year ends and leap days; same-mask short drift and same-day coincidences retain
-their existing checks. A repeated provider posting identity remains a candidate
+their existing checks. Two entries of one list, the same bank link or the same
+imported file, are two payments and never candidates for each other. The same
+line twice on one day is the exception: a link can list a payment again under a
+second number. A repeated provider posting identity remains a candidate
 even outside that elapsed-day margin. Connected candidate groups price possible
 extra copies once, bounded to the dollars selected for the answer. A partner
 outside the requested period or account still caps the contributing dollars
@@ -3928,3 +4099,10 @@ are metadata only. Connected does not certify complete mailbox or calendar histo
 OneDrive, SharePoint, shared calendars and older-source reconciliation remain outside
 this slice. Revocation and
 claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.
+
+### Monthly store questions
+An unfiltered owner question can read the verified custom sales snapshot.
+The reader checks the job and its stored documents before adding integer cents
+and checks the job pointer again after reading. A removed row never counts.
+Missing streams and invalid amounts leave a gap. No daily sales, closing dates
+or labor costs can be inferred from a monthly sales report.

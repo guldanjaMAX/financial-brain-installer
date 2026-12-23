@@ -3,14 +3,26 @@ import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 // This is a tool-routing boundary, not a question reader. Do not resolve bank periods,
 // inspect accounts, or ask a model before handing money work to the assistant.
 import { taxQuestionScopeAssessment } from './tax-evidence-scope.js';
+import { storeQuestion } from './store-question.js';
+import { oneBillPath } from './find-payment.js';
 import { MONEY_CAPABILITY_TRANSITION_ANSWER, MONEY_ANSWER_DETAILS } from './money-query-contract.js';
 
 const MONEY_SUBJECT = /\b(?:money|cash(?:[ -]flow)?|balances|spend|spent|spending|expenses?|income|revenue|profits?|losses|earn(?:ed|ings)?|payments?|pay|paying|paid|subscriptions?|owe|owed|owing|debts?|loans?|mortgages?|deposits?|withdrawals?|transfers|transactions?|charges|charged|refunds?|payouts?|payroll|budgets?|checking|savings|inflows?|outflows?|receivables?|payables?|bills?|rent|salary|wages?|fees?|interest|credits?|debits?|tax(?:es)?|net worth|bank accounts?|came in|went out)\b|\b(?:my|our|current|available|account|card|bank|loan) balance\b/i;
-// Owners can ask for account amounts without using the word balance. Preserve
+// Owners can ask for account amounts without using the word balance, in a
+// hurry and with a letter missing: "whats in my acount ending 1234". Preserve
 // their account qualifiers for the assistant rather than parsing them here.
-const ACCOUNT_AMOUNT = /\b(?:what(?:'s| is)|what do (?:i|we) have)\s+in\s+(?:each|every|my|our|the)\b[^?!.]*\baccounts?\b|\b(?:what(?:'s| is)|show(?: me)?)\s+(?:(?:my|our|the)\s+)?balance\s+(?:in|of|for)\b/i;
+const WHAT_IS = "what(?:'?s| is)", ACCOUNT = '(?:acc?oun?t|acct)s?';
+const OTHER_ACCOUNT = String.raw`(?![^?!.]*\b(?:gmail|google|outlook|icloud|drive|dropbox|onedrive|zoom|slack|calendar)\b)`;
+const ACCOUNT_AMOUNT = new RegExp([
+  String.raw`(?:${WHAT_IS}(?: left)?|what do (?:i|we) have|what have (?:i|we) got)\s+in\s+(?:each|every|my|our|the)\b${OTHER_ACCOUNT}[^?!.]*\b(?:${ACCOUNT}|bank(?!'))`,
+  String.raw`${WHAT_IS}\s+on\s+(?:my|our)\s+(?:[\w'-]+\s+){0,2}cards?`,
+  String.raw`(?:${WHAT_IS}|show(?: me)?)\s+(?:(?:my|our|the)\s+)?balance\s+(?:in|of|for|on)`,
+  String.raw`balance\s+(?:in|of|for|on)\s+(?:(?:my|our|the)\s+)?(?:[\w'-]+\s+)?(?:${ACCOUNT}|cards?)`,
+  String.raw`balance\s+(?:(?:in|of|for|on)\s+)?(?:(?:my|our|the)\s+)?\d{4}(?!-)`,
+  String.raw`${ACCOUNT}\s+(?:(?:ending|ends)\s+(?:(?:in|with)\s+)?)?\d{4}\s+balance`,
+].map(way => String.raw`\b${way}\b`).join('|'), 'i');
 const CURRENCY_AMOUNT = /[$€£]\s*\d|\b\d+(?:\.\d+)?\s*(?:dollars?|euros?|pounds?|USD|EUR|GBP)\b/i;
-const DOCUMENT_SUBJECT = /\b(?:leases?|polic(?:y|ies)|quotes?|texts?|calls?|said|told|notice|documents?|agreements?|contracts?|statements?|ledgers?|memos?|emails?|messages?|meetings?|notes?|handbooks?|reports?|invoices?|receipts?)\b/i;
+const DOCUMENT_SUBJECT = /\b(?:leases?|polic(?:y|ies)|quotes?|texts?|calls?|said|told|notice|documents?|agreements?|contracts?|statements?|ledgers?|memos?|e?mails?|inbox|messages?|meetings?|notes?|handbooks?|reports?|invoices?|receipts?)\b/i;
 const DOCUMENT_TASK = /^(?:summari[sz]e|find|locate|search|read|quote|translate|rewrite|rephrase|proofread|show|list|where\b)/i;
 const DOCUMENT_SAYS = /\b(?:say|says|said|state|states|stated|mention|mentions|contain|contains|require|requires|report|reported)\b/i;
 const REQUEST_PREFIX = /^(?:please\s+)?(?:(?:can|could|would|will) you\s+|i(?:'d| would) like (?:you )?to\s+)?(?:please\s+)?/i;
@@ -62,16 +74,19 @@ const ACTIVE_PAYER = /\b(?:did|has|have|had)\s+(?:[\w'-]+\s+){1,3}?(?:pay|paid|s
 // A conditional clause after the main clause states terms ("What is the late
 // fee if rent is paid after the 5th?", "What happens if I pay late?").
 const CONDITIONAL = /(\S)\s+\b(?:if|when|whenever|once|unless|until|in case)\b[^,;?]*/gi;
+// Owners in a hurry leave the verb out: "plumber invoice paid?", "bill from
+// Acme paid yet". A search request or another payer keeps its own route.
+const SHORT_PAID = new RegExp(String.raw`^(?!(?:find|show|list|search|read|open|get|summari[sz]e|who|what|which|when|how)\b)(?:[\w'#&.-]+\s+){0,6}?${PAYABLE}(?:\s+[\w'#&.-]+){0,5}?(?<!\b(?:he|she|they|who|that))\s+paid(?:\s+(?:yet|already|or\s+not|now|(?:and\s+)?from\s+(?:which|what)\s+account))*\s*[?.!]*$`, 'i');
 function paymentStateQuestion(question) {
   const task = question.replace(CONDITIONAL, '$1');
   const money = PAYABLE_CONTEXT.test(task);
   const ownerPays = (OWNER_PAYS.test(task) || money && OWNER_SETTLES.test(task)) && !MODAL_OWNER.test(task);
-  return ownerPays || OWNER_PAYMENT_EVENT.test(task) || PASSIVE_MONEY.test(task) || PAYABLE_STATE.test(task) ||
+  return ownerPays || SHORT_PAID.test(task) || OWNER_PAYMENT_EVENT.test(task) || PASSIVE_MONEY.test(task) || PAYABLE_STATE.test(task) ||
     ACTIVE_PAYER.test(task) && (money || /\b(?:pay|paid)\b/i.test(task)) ||
     money && (PASSIVE_SETTLED.test(task) || UNPAID_STATE.test(task) || DUE_STATE.test(task));
 }
 
-const MONEY_CAPABLE_HANDOFF = 'For a simple whole-book total of posted receipts, spending or deposits, use one call to brain_money_query with preset summary and include_coverage true when listed. Follow the summary limits in the money rules. Otherwise use brain_money_overview first, brain_money_guide, then brain_money_query. State the accounts and dates covered, missing evidence, and estimates. ' + MONEY_ANSWER_DETAILS + ' Preserve the current access limits. Use document tools for supporting documents and context.';
+const MONEY_CAPABLE_HANDOFF = 'For a simple whole-book total of posted receipts, spending or deposits, use one call to brain_money_query with preset summary and include_coverage true when listed. Follow the summary limits in the money rules. Otherwise use brain_money_overview first, brain_money_guide, then brain_money_query. For what is in an account, cash on hand or what is owed, use {"preset":"balances"}. State the accounts and dates covered, missing evidence, and estimates. ' + MONEY_ANSWER_DETAILS + ' Preserve the current access limits. Use document tools for supporting documents and context.';
 
 function moneyQuestionTask(question) {
   let q = String(question ?? '').normalize('NFKC').replace(/[’]/g, "'").trim();
@@ -92,6 +107,7 @@ function moneyQuestionTask(question) {
 export const moneyHandoffIdentityQuestion = question => moneyQuestionTask(question).q;
 
 export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, requiredAgentProfile = 'owner-assistant' } = {}) {
+  if (storeQuestion(question)) return null;
   const normalizedQuestion = String(question ?? '').normalize('NFKC').replace(/[’]/g, "'").trim();
   // Bank SQL cannot read books balances, receivables or open bills. Preserve
   // the provider's document answer path even when the question says "bank".
@@ -125,16 +141,17 @@ export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, req
       !/\b(?:how much|cost|total|paid|paying)\b/i.test(q)) return null;
   const financial = payablePayment || MONEY_SUBJECT.test(q) || ACCOUNT_AMOUNT.test(q) || CURRENCY_AMOUNT.test(q);
   if (q.search(NON_MONEY_SAVINGS) >= 0 && !MONEY_SUBJECT.test(q.replace(NON_MONEY_SAVINGS, '')) && !CURRENCY_AMOUNT.test(q)) return null;
-  if (/\bhow much\s+(?:time|effort|energy|space|distance)\b/i.test(q) && !financial) return null;
+  if (/\bhow much\s+(?:(?:free|open|spare)\s+)?(?:time|effort|energy|space|distance)\b/i.test(q) && !financial) return null;
   // Amount questions default to money when the outer task is still ambiguous.
   // Do not reuse the retired reader's grammar or require it to parse a period.
   if (!financial && !/\bhow much\b/i.test(q)) return null;
-  const confidence = unknownMoneyConfidence('No bank rows have been read by this routing step.', 'Read the summary with coverage or follow the regular money route before reporting a bank figure.');
+  const bill = payablePayment && moneyToolsAvailable && oneBillPath(q);
+  const confidence = unknownMoneyConfidence('No bank rows have been read by this routing step.', bill ? 'Read the bill and look for the payment in the bank rows.' : 'Read the summary with coverage or follow the regular money route before reporting a bank figure.');
   return {
     confidence:{...confidence,band:confidence.level,basis:confidence.reasons}, confidence_text: confidenceText(confidence),
     mode: 'think', money_handoff: true, money_tools_available: moneyToolsAvailable,
     ...(moneyToolsAvailable ? {} : { required_agent_profile: requiredAgentProfile }),
-    answer: ownerOutputText((moneyToolsAvailable ? MONEY_CAPABLE_HANDOFF : MONEY_CAPABILITY_TRANSITION_ANSWER.replaceAll('owner-assistant', requiredAgentProfile)) + '\n' + ownerEvidenceNote(confidence)),
+    answer: ownerOutputText((moneyToolsAvailable ? (bill || MONEY_CAPABLE_HANDOFF) : MONEY_CAPABILITY_TRANSITION_ANSWER.replaceAll('owner-assistant', requiredAgentProfile)) + '\n' + ownerEvidenceNote(confidence)),
     citations: [], results: [], gaps: [],
   };
 }

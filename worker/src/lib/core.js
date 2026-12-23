@@ -175,7 +175,7 @@ export function spendGuardStatus() {
  * by (isolates x reduced allowance), which is far tighter than "no cap" but is
  * not a single global number.
  */
-async function readSpend(env) {
+async function readSpend(env, limits) {
   const day = utcDay();
   const now = Date.now();
   if (isolateLedger.day !== day) isolateLedger = { day, micros: 0 };
@@ -195,20 +195,41 @@ async function readSpend(env) {
   }
 
   try {
-    const row = await env.DB.prepare(
+    const read = () => withLogTable(env, () => env.DB.prepare(
       "SELECT COALESCE(SUM(est_cost_usd_micros),0) AS m FROM llm_call_log WHERE day = ? AND status != 'blocked'"
     )
       .bind(day)
-      .first();
+      .first());
+    // Without a total in time the guard degrades to the reduced allowance above.
+    // It never opens.
+    const row = await (limits ? limits.spendRead(read) : read());
     capCache = { day, micros: Number(row?.m || 0), checkedAt: now };
     markHealthy();
     // The stored sum can under-report: logCall swallows its own failures. Take
     // whichever ledger is higher so a lost write cannot buy extra budget.
     return { micros: Math.max(capCache.micros, floor), degraded: false };
   } catch (err) {
+    // A total that already reached today's cap cannot have gone down since.
+    if (capCache.day === day && capCache.micros >= capUsdFor(env) * 1_000_000) {
+      return { micros: capCache.micros, degraded: false };
+    }
     markDegraded(`spend ledger query failed: ${err?.message || err}`);
     return { micros: floor, degraded: true };
   }
+}
+
+/** Read today's total while the search runs, so no model call waits for it. */
+export function warmSpend(env, limits) {
+  readSpend(env, limits).catch(() => {});
+}
+
+// Bookkeeping the owner should not wait for. The Worker binds this name to the
+// platform's promise to stay up until the work is done. Without that promise
+// the caller waits for it, as before.
+export const AFTER_ANSWER = "work after the answer";
+export function afterAnswer(env, work) {
+  if (!env[AFTER_ANSWER]) return work;
+  env[AFTER_ANSWER](work);
 }
 
 async function ensureLogTable(env) {
@@ -220,18 +241,27 @@ async function ensureLogTable(env) {
   }
 }
 
+// Migration 0002 creates this table. Asking for it before every model call made
+// each answer wait once more for a busy database, so only a Brain that turns out
+// not to have it pays for that statement.
+async function withLogTable(env, run) {
+  try { return await run(); } catch (error) {
+    if (!/\bno such table\b/i.test(error?.message || "")) throw error;
+    await ensureLogTable(env);
+    return run();
+  }
+}
+
 async function logCall(env, { label, model, status, micros }) {
   if (!env.DB) return;
   const now = new Date().toISOString();
-  try {
-    await env.DB.prepare(
-      "INSERT INTO llm_call_log (ts, day, label, model, status, est_cost_usd_micros) VALUES (?,?,?,?,?,?)"
-    )
-      .bind(now, now.slice(0, 10), label || null, model || null, status, micros || 0)
-      .run();
-  } catch {
-    /* logging must never break the call */
-  }
+  // This isolate charged the call before it came here, so its own cap is exact
+  // while the shared record is still being written.
+  await afterAnswer(env, withLogTable(env, () => env.DB.prepare(
+    "INSERT INTO llm_call_log (ts, day, label, model, status, est_cost_usd_micros) VALUES (?,?,?,?,?,?)"
+  )
+    .bind(now, now.slice(0, 10), label || null, model || null, status, micros || 0)
+    .run()).catch(() => { /* logging must never break the call */ }));
 }
 
 /**
@@ -411,6 +441,9 @@ async function callLLMImpl(env, {
   output_format,
   label,
   timeoutMs,
+  // An owner is waiting: how long each step of this call may take
+  // (modelCallTimes in answer-budget.js).
+  limits = null,
   image,
   imageMediaType,
   timing = null,
@@ -446,8 +479,6 @@ async function callLLMImpl(env, {
     }
   }
 
-  await ensureLogTable(env);
-
   if (missingAnswerKey) {
     await logCall(env, { label, model, status: "blocked", micros: 0 });
     const error = new Error("the configured Anthropic answer or check model has no Anthropic key");
@@ -461,7 +492,8 @@ async function callLLMImpl(env, {
   }
 
   const capUsd = capUsdFor(env);
-  const { micros: spent, degraded } = await readSpend(env);
+  const { micros: spent, degraded } = await readSpend(env, limits);
+  limits?.start();
   const budgetUsd = degraded ? degradedBudgetUsd(capUsd) : capUsd;
   if (spent >= budgetUsd * 1_000_000) {
     await logCall(env, { label, model, status: "blocked", micros: 0 });
@@ -491,13 +523,15 @@ async function callLLMImpl(env, {
       ? model
       : env.WORKERS_AI_ANSWER_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
     try {
-      const data = await measureQueryModel(timing, timingStage, "cloudflare-workers-ai", workersModel, () => env.AI.run(workersModel, {
+      const run = () => env.AI.run(workersModel, {
         messages: image === undefined
           ? [{ role: "system", content: system }, ...(messages || [])]
           : visionMessages(system, messages, image, env, imageMediaType),
         max_tokens: max_tokens || 1000,
         temperature: 0,
-      }));
+      });
+      const data = await measureQueryModel(timing, timingStage, "cloudflare-workers-ai", workersModel,
+        () => limits ? limits.wait(run) : run());
       const rawResponse = data?.response;
       let text = typeof rawResponse === "string" ? rawResponse.trim() : "";
       // Not every Workers AI model replies in the same shape, and reading only
@@ -553,6 +587,14 @@ async function callLLMImpl(env, {
           : {}),
       };
     } catch (error) {
+      if (limits?.ended(error)) {
+        // This call cannot be stopped, only left. Charge the most it can cost.
+        const rate = workersAiRate(workersModel);
+        const micros = Math.ceil(anthropicInputCharacterCount(system, messages) / 3 * rate.in + (max_tokens || 1000) * rate.out);
+        chargeIsolate(micros);
+        await logCall(env, { label, model: workersModel, status: "timeout", micros });
+        throw error;
+      }
       await logCall(env, { label, model: workersModel, status: "error", micros: 0 });
       throw new Error(`Workers AI: ${error?.message || error}`);
     }
@@ -614,7 +656,7 @@ async function callLLMImpl(env, {
             ? { temperature: 0 } : {}),
           ...(Object.keys(outputConfig).length ? { output_config: outputConfig } : {}),
         }),
-        signal: AbortSignal.timeout(timeoutMs || 45_000),
+        signal: AbortSignal.timeout(Math.min(timeoutMs || 45_000, limits?.left() ?? Infinity)),
       });
     } catch (error) {
       await recordTransportFailure(error);

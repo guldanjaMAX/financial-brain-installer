@@ -1348,6 +1348,11 @@ claiming the original enumeration as the removal count.
   Zoom seat is required. A transcript you save by hand as `.vtt` or `.srt` is
   read from any folder that is ingested. Nothing here transcribes audio; there
   is no speech recognition in this product.
+- **On your phone and on claude.ai you can ask and check. Some work still starts
+  on your computer.** Ask "is everything loaded?" there and you hear what is up to
+  date, what is behind and since when. For an update, a new connection, a file or a
+  saved report you get the one sentence to type in Claude Code for desktop on your
+  computer. The phone never starts that work itself.
 
 ---
 

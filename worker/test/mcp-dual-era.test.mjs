@@ -124,7 +124,7 @@ test('current requests need no initialize; discovery and all legacy handshakes r
       assert.equal((await f.send(notify, { version })).status, 202);
     }
     const listed = await f.send(f.envelope('tools/list', {}, version), { version });
-    assert.deepEqual(listed.body.result.tools.map(tool => tool.name).sort(), [...TOOLS, 'conversations', 'send_help_note'].sort());
+    assert.deepEqual(listed.body.result.tools.map(tool => tool.name).sort(), [...TOOLS, 'conversations', 'send_help_note', 'brain_status'].sort());
     const reply = await f.call('fetch', { id: 'fixture:record' }, { version, id: version });
     assert.equal(reply.status, 200);
     assert.match(reply.body.result.content[0].text, /approved amount is 42/);

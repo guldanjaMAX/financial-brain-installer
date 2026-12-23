@@ -46,7 +46,7 @@ export function moneyItemEnvironmentSql(item, environment) {
 
 // Follow the saved Item even after disconnection or replacement. The prefix
 // locates a record. Only that tenant's Item supplies the environment.
-function feedScope(row, environment, ownerInventory = false) {
+export function feedScope(row, environment, ownerInventory = false) {
   const item = `SELECT 1 FROM main.bank_feed_items mq_item
     WHERE mq_item.tenant_id=${row}.tenant_id AND mq_item.item_ref=substr(${row}.source_feed,11)`;
   return `(COALESCE(${row}.source_feed,'') NOT GLOB 'bank-feed:*'

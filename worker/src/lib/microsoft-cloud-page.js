@@ -51,6 +51,6 @@ export function microsoftCloudPage(){return `<!doctype html><html lang="en"><met
 <button id="check" class="btn btn-secondary">Check status</button><button id="disconnect" class="btn btn-secondary" hidden>Disconnect Microsoft</button></div>
 <details><summary>What your Brain reads</summary><div class="stack">
 <p>Your Brain reads Inbox, Sent Items and Archive plus your default Outlook calendar, from 30 days back to 90 days ahead. Other folders, OneDrive, SharePoint and shared calendars are not enabled.</p>
-<p>Only attachment names, types and sizes are read. The contents of attachments are missing. A completed calendar window covers those dates; a connected account does not confirm complete mailbox history.</p>
+<p>Mail attachments are read after the mail itself, newest first, up to 8 MB each. Scans, pictures and some other kinds of attachments are only listed by name. A completed calendar window covers those dates; a connected account does not confirm complete mailbox history.</p>
 <p>Existing records stay in your Brain when you disconnect.</p></div></details>
 <noscript>Enable JavaScript to connect Microsoft.</noscript></main><script type="module" src="/app/assets/microsoft.js"></script></html>`;}

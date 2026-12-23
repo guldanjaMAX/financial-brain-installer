@@ -4432,9 +4432,9 @@ operation.
 durable admin credential with `ignoreEnvironment: true` only after validating
 the saved HTTPS Brain origin. They use the shared redirect-refusing transport,
 do not accept a literal key option, and bypass the Wrangler session wrapper.
-This source-inventory feature does not widen MCP authority. The nine local
+This source-inventory feature does not widen MCP authority. The ten local
 Owner assistant tools are `brain_money_query`, `brain_money_overview`, `brain_money_guide`,
-`brain_think`, `brain_search`, `brain_fetch`, `brain_remember`,
+`brain_think`, `brain_search`, `brain_calendar`, `brain_fetch`, `brain_remember`,
 `brain_health`, and `brain_financial_map`. The last tool can read map state and
 store an expiring preview, but it has no activation operation.
 
@@ -4862,10 +4862,26 @@ and an explicit limit; use a window query for those calculations. Keep currencie
 accounts and dates explicit. Rewritten SQL still passes compilation, read-target,
 input and work guards. Confidence follows the same evidence rules as other SQL.
 
+`{ "preset": "find_payment" }` looks for the bank row of one bill. Send at least
+one of `amount`, `name` and `reference`, plus the bill `date`; `other_names`,
+`currency`, `direction` (`inflow` for money owed to the owner) and a
+`period_from`/`period_to` pair are optional. It reads one clean snapshot of every
+permitted account, ranks exact amounts, card fees, split payments and lookalike
+names, and returns a ready `answer`, `status`, the rows with `how_sure`, and how
+far each account's bank rows reach. A name likeness is always shown with the
+bank's own spelling and never certifies a payee. `rows: null` means the bank was
+not read, never that nothing was paid.
+
 `POST /api/admin/brain/money-query` accepts `{ "sql": "SELECT * FROM coverage", "max_rows": 200 }`.
 Direct API SQL and the tax-payments preset default to 25 rows. Both MCP
-transports default to 20 SQL rows and cap each money query reply at 64,000
-bytes. An explicit `max_rows` can request up to 1,000 rows. Use an exact
+transports default to 20 SQL rows. The remote one caps each money query reply
+at 64,000 bytes for its two copies, the desktop one at 44,000 so that the chat
+shows it inline. A longer list goes on with a next page. Before any row is cut,
+the evidence is said in fewer words and every cut is counted. A reply with
+amounts starts with `in_dollars`: one line for each listed row, the amount
+first, and totals when the whole list of bank movements is there. `rows` keep
+the exact cents. A column that is not surely an amount gets no dollar text.
+An explicit `max_rows` can request up to 1,000 rows. Use an exact
 scoped aggregate for totals. To continue a SQL detail list, keep a unique
 outer `ORDER BY` and pass the returned `page.next_offset` with the same
 arguments. Follow `page.more` and restart the list if the data changes.
@@ -4883,7 +4899,13 @@ through today in `BRAIN_TIMEZONE`. It includes all current accounts with last
 four, kind and verified connection status. Wide responses set
 `coverage_detail` to `summary`, count coverage gaps and carry confidence
 reasons and missing evidence in the structured confidence object. Query the
-`coverage` view for exact account dates and gaps. Missing or invalid zones use an explicitly labeled
+`coverage` view for exact account dates and gaps. Each account carries its latest
+saved `balance` with `balance_as_of`, and `empty: true` when nothing was ever saved
+for it. A reply that would not fit the chat gives up detail in a fixed order
+(repeated text, amounts per account and older month, older months, then accounts,
+those without a balance first); `not_shown` names each cut and how to read the rest.
+`in_dollars` says each month total as text. Both are added at the two chat edges;
+`overviewMoney` without `forChat` returns the whole reading. Missing or invalid zones use an explicitly labeled
 UTC fallback. `coverage_text` supplies evidence for the coverage line, scoped to
 the answer's actual accounts and dates. Account kinds apply current identity-matching
 owner reviews; provider kind and unreviewed/current/revoked/stale state stay visible.
@@ -4894,7 +4916,8 @@ and `money_out_minor` are gross movements from `txn`; `income_minor` and
 amounts remain separate. Known currencies have explicit zero amounts in months with no observed rows,
 not confirmed inactivity. Empty currency lists mean no recorded currency. Pending counts, unreadable and unconfirmed rows,
 identity assumptions and possible duplicates remain visible in detailed coverage.
-Desktop stdio MCP applies a provisional 64,000-byte budget to tool result text.
+Desktop stdio MCP applies a provisional 64,000-byte budget to tool result text;
+money queries stay below 44,000.
 An oversized result returns `MCP_RESULT_TOO_LARGE` and guidance for a narrower call.
 Gaps mean history outside confirmed complete bounds or unverified history;
 transaction-free days are not inferred missing. Account opening/closing dates
@@ -5105,6 +5128,9 @@ and unconfirmed rows, `identity_basis`, declared coverage and assignment
 observations. `rows_outside_account_dates` discloses retained posted rows outside
 opening/closing or confirmed coverage dates, including closed accounts without
 a closing date. Lifecycle metadata never silently removes readable postings. A possible duplicate on an unrelated account remains counted.
+`possible_duplicate_count` counts only rows still in the totals beside an equal
+one: the same day in another account, or within three days in the other half of an
+approved link. A copy that was left out is in `duplicate_rows_removed` only.
 Disclose assumptions and unresolved candidates before saying history was counted
 once. Exact provider sync time is private connection state, so `last_sync` stays
 null with an explicit `sync_basis`. Observation timestamps never prove a sync.
@@ -5606,6 +5632,16 @@ The local MCP additionally offers `brain_fetch`, backed by the owner-key-only
 replays are `worker/test/document-answer-boundary-1112.test.mjs` and
 `worker/test/document-audit-replay-1112.test.mjs`. Integration still requires
 review of the lane report and the separate host gate.
+
+`brain_calendar` reads the owner's calendar by local day through the
+owner-key-only `POST /api/admin/brain/calendar-days` route. Its fields are `from`
+and `to` (local days), `with` (a name or a word), `find` (`next` or `last`),
+`free`, `at` and `until`; without a field it reads today. `brain_think`, remote
+`ask` and `brain ask` give the same answer to the same question, so no connected
+app needs a new permission. A dated `brain_search` that touches the calendar
+points at it. The tests are `worker/test/calendar-days.test.mjs` and its
+neighbours `calendar-question`, `calendar-repeat`, `calendar-single-dates` and
+`calendar-phone`, plus `test/brain-mcp-calendar.test.mjs`.
 
 Calendar retrieval keeps the scheduled day in `ts` and the exact start in
 `occurred_at`. Its separate `record_observation` contains the canonical provider

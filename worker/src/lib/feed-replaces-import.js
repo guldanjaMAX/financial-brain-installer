@@ -11,19 +11,23 @@ const identity = (a, ...bank) => `json_array(${['id','account_slug','entity_slug
 export const decisionLinkTable = `(SELECT *,NULL AS feed_replaces_import_from,
   NULL AS feed_replaces_import_through FROM fin_account_links)`;
 
-export const currentMoneyLinksSql = `SELECT l.id,l.tenant_id,l.manual_account_slug,l.live_account_slug,
+// In the clean snapshot both endpoints already carry the current entity.
+ // Reuse that proof. Rejoining it at every link can exhaust SQLite cursors.
+export const moneyLinksSql = (withEntity = false) => `SELECT l.id,l.tenant_id,l.manual_account_slug,l.live_account_slug,
     v.mask,v.label,l.feed_replaces_import_from,l.feed_replaces_import_through,
     json_array(v.tenant_id,'account',v.account_slug) AS account_identity
   FROM ${decisionLinkTable} l JOIN mq_base_accounts m ON m.tenant_id=l.tenant_id AND m.account_slug=l.manual_account_slug
   JOIN mq_base_accounts v ON v.tenant_id=l.tenant_id AND v.account_slug=l.live_account_slug
-  JOIN fin_entities e ON e.tenant_id=m.tenant_id AND e.entity_slug=m.entity_slug AND e.superseded_by_id IS NULL
+  ${withEntity ? '' : 'JOIN fin_entities e ON e.tenant_id=m.tenant_id AND e.entity_slug=m.entity_slug AND e.superseded_by_id IS NULL'}
   WHERE l.unlinked_at IS NULL AND m.feed_mode='manual' AND v.feed_mode='live'
     AND m.superseded_by_id IS NULL AND v.superseded_by_id IS NULL
     AND m.basis_state='confirmed' AND v.basis_state='confirmed'
-    AND e.relationship='owned' AND e.basis_state='confirmed'
+    AND ${withEntity ? "m.relationship='owned' AND m.entity_basis='confirmed'" : "e.relationship='owned' AND e.basis_state='confirmed'"}
     AND m.currency=v.currency AND m.entity_slug=v.entity_slug
     AND json_remove(l.identity_json,'$[0][7]','$[0][5]','$[0][4]','$[1][7]','$[1][4]')=
       json_array(${identity('m')},${identity('v','institution')})`;
+
+export const currentMoneyLinksSql = moneyLinksSql();
 
 // Money in counts here too: a deposit or refund that both the file and the feed show is one payment.
 const fileEntry = t => `${t}.provenance<>'feed' AND ${t}.source_provider IS NULL AND ${t}.amount_minor>0`;
@@ -107,7 +111,7 @@ export function feedImportCtes(links, imports, environment) {
 
 // Accumulate in integer minor units by posting currency. A bank account's
 // default currency need not be the one carried on a particular debit.
-function amountList(amounts) {
+export function amountList(amounts) {
   return [...amounts].sort(([a],[b])=>a.localeCompare(b)).map(([currency,minor]) =>
     (currency==='USD' ? '$' : currency+' ') + moneyMinorText(minor,currency)).join(', ');
 }

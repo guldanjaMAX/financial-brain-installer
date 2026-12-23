@@ -27,6 +27,8 @@ import { ensureWorkersDevSubdomain, maskedSubdomainMessage } from "./operations/
 import { CLOUD_COMMIT_GATE_SCHEMA, closeCloudCommitGate, resumeCloudCommitGate } from "./operations/cloud-commit-gate.mjs";
 import { commitMissingDomain, saveMissingDomain } from "./operations/brain-domain-save.mjs";
 import { calendarDeliveryDigest, sendCalendarWindows } from "./connectors/calendar-delivery.mjs";
+import { readSingleDatesOnce } from './operations/calendar-single-dates.mjs';
+import { SINGLE_DATES_READ } from './worker/src/lib/calendar-single-dates.js';
 import { providerAuthCode } from './worker/src/lib/provider-signin.js';
 import { markCalendarCancellations, pendingCalendarCancellations } from './operations/calendar-cancellations.mjs';
 import { processGmailEntries, gmailDeadlineError, gmailDeadlineSleep, GMAIL_YIELD_NOTE } from "./operations/gmail-entry.mjs";
@@ -17549,7 +17551,7 @@ async function cmdIngestCalendarRun(
     );
   }
 
-  const { syncAll, ingestEnvelopes } = options.googleCalendar ?? await import("./connectors/google-calendar.mjs");
+  const { syncAll, ingestEnvelopes, listEvents } = options.googleCalendar ?? await import("./connectors/google-calendar.mjs");
   const getToken = options.getAccessToken ?? googleAuth("calendar", {
     storageOptions: options.googleStorageOptions,
     loadStore: dry
@@ -17741,6 +17743,13 @@ async function cmdIngestCalendarRun(
       }
     }
   }
+  const singleDatesRead = !deliveryIncomplete && await readSingleDatesOnce({
+    config, result, list: listEvents, save: () => saveState(statePath, result.state),
+    mark: cancellations => (options.markCalendarCancellations ?? markCalendarCancellations)({ base, adminKey, source: sourceName, cancellations,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}), assertOwned: assertLockOwned }),
+    context: { getAccessToken: getToken, fetchImpl: options.fetchImpl ?? fetch, sleep: ms => new Promise(done => setTimeout(done, ms)),
+      now: Date.now, deadlineAt: options.ingestDeadlineAt ?? Infinity },
+  });
 
   const walkComplete = result.ok;
   const fullTraversal = result.calendars.every((calendar) => calendar.ok && calendar.mode === "full");
@@ -17789,7 +17798,7 @@ async function cmdIngestCalendarRun(
       `${cancelled} cancellation(s) kept and marked, ${removed} removed; ` +
       (completeSweep
         ? "every configured calendar completed a full traversal and returned an authoritative sync token"
-        : "this run did not prove the configured history in full"),
+        : "this run did not prove the configured history in full") + (singleDatesRead ? `; ${SINGLE_DATES_READ}` : ""),
     ...(calendarCause ? {issue_code:calendarCause.issue_code} : cancellationError || sent.errors.length ? { issue_code: "INGEST_FAILED" }
       : sent.refused.length ? { issue_code: "INPUT_REFUSED" } : {}),
     ...(finalStatus === "error" ? { error: incompleteReason || "calendar sync incomplete" } : {}),
@@ -28260,7 +28269,7 @@ export function verifyMcpRuntime(desired, options = {}) {
     const replies = String(result.stdout || "").split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
     const initialized = replies.find((value) => value?.id === 1);
     const listed = replies.find((value) => value?.id === 2);
-    const expectedTools = ["brain_think", "brain_search", "brain_fetch", "brain_send_help_note"];
+    const expectedTools = ["brain_think", "brain_search", "brain_fetch", "brain_calendar", "brain_send_help_note"];
     const profile = normalizeAgentProfile(desired.env.BRAIN_AGENT_PROFILE);
     if (profile === LOCAL_OWNER_AGENT_PROFILE) expectedTools.push("brain_money_query", "brain_money_overview", "brain_money_guide");
     if (profile === LOCAL_OWNER_AGENT_PROFILE) expectedTools.push(...REPORT_TOOLS.map(tool => tool.name));

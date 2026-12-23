@@ -150,6 +150,7 @@ export async function runRefreshSource(env,source,actor,adapter,options={}) {
       if(outcome==='committed') result.committed++;
       if(outcome==='replayed' || outcome==='superseded') result.replayed++;
       cursor=unit.nextCursor;
+      if(unit.loadedAt)checked=true;
       if(unit.complete){result.code='complete';checked=true;break;}
     }
     return result;
@@ -174,7 +175,7 @@ export async function runRefreshSource(env,source,actor,adapter,options={}) {
     // Finalization has reserved D1 capacity and never clears a successor lease.
     if(owned) {
       budget.finish();
-      try {result.progress=await releaseSource(scoped,owned,{failed,authCode,checked,trackProgress:true,retryAt,failureCode,...(sourceBudget?.providerHold??decisionHold)});
+      try {result.progress=await releaseSource(scoped,owned,{failed,authCode,checked:checked&&!failed,trackProgress:true,retryAt,failureCode,...(sourceBudget?.providerHold??decisionHold)});
         if(result.progress?.reason_code==='stalled'){result.code='stalled';result.reason=SOURCE_PROGRESS_ACTION;}} finally {if(ownBudget) budget.close();else budget.resume();}
     } else if(ownBudget) budget.close();
   }

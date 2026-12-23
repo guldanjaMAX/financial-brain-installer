@@ -1,11 +1,12 @@
 /** Outlook's covered cursor and canonical document/outbox writes share the existing source lease. */
 import {prepare,preparedPayloadDigest} from './commit-boundary.js';
-import {prepareD1RefreshDocument} from './store.js';
+import {chunkGeometry,prepareD1RefreshDocument} from './store.js';
 import {sanitizeEnvelope,scanEnvelope} from './secret-scan.js';
 import {restampFirstPartySourceProvenance,withFirstPartySourceProvenance} from './provenance-receipt.js';
-import {createOutlookReader,deltaUrl,OUTLOOK_FOLDERS,GRAPH_ORIGIN,graphId} from './cloud-outlook-reader.js';
+import {createOutlookReader,deltaUrl,OUTLOOK_FOLDERS,GRAPH_ORIGIN,graphId,outlookMailNotKept,shortenOutlookMail} from './cloud-outlook-reader.js';
 import {microsoftStatusNotice} from './microsoft-retained-status.js';
 import {OUTLOOK_CURSOR_FORMAT,initialOutlookCursor} from './outlook-refresh-protocol.js';
+import {createOutlookFiles,markOutlookFiles,startOutlookFiles,validOutlookFiles} from './outlook-attachments.js';
 export {OUTLOOK_CURSOR_FORMAT,initialOutlookCursor};
 const fail=code=>{throw Object.assign(new Error('Outlook refresh deferred.'),{code});};
 function parseCursor(serialized){
@@ -17,6 +18,7 @@ function parseCursor(serialized){
  if(c.pending){const p=c.pending;if(!Array.isArray(p.items)||p.items.length>100||!Number.isInteger(p.index)||p.index<0||p.index>p.items.length||
   !Number.isSafeInteger(p.observedAt)||Boolean(p.next)===Boolean(p.delta)||p.items.some(m=>!graphId(m?.id)||typeof m.removed!=='boolean'))fail('cursor');
   if(p.next)deltaUrl(OUTLOOK_FOLDERS[c.folder],p.next,c.folderIds[c.folder]);if(p.delta)deltaUrl(OUTLOOK_FOLDERS[c.folder],p.delta,c.folderIds[c.folder]);}
+ if(c.files!==undefined&&!validOutlookFiles(c.files))fail('cursor');
  return c;
 }
 const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),x=>x.toString(16).padStart(2,'0')).join('');
@@ -36,13 +38,14 @@ function authorizationGuard(bound,consent){
   THEN 'outlook' ELSE json_extract('{}','microsoft-authorization') END,'microsoft','pending','1970-01-01') ON CONFLICT(name) DO NOTHING`)
  .bind(consent,bound.account,bound.client,...bound.installation);
 }
-function receipt(complete=false,attachmentsOmitted=false){
+/** `files`: the mail was in before; this step was about its files, and it knows whether one is still unread. */
+function receipt(complete=false,attachmentsOmitted=false,files=false){
  return prepare(`UPDATE sources SET
  status=?,
- stale_reason=CASE WHEN ? OR stale_reason='OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' THEN 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' ELSE ? END,
+ stale_reason=CASE WHEN ? OR stale_reason=? THEN 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' ELSE ? END,
  last_ingest_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE last_ingest_at END
  WHERE name='outlook' AND kind='microsoft'`).bind(complete?'ready':'pending',
- Number(attachmentsOmitted),complete?null:'OUTLOOK_REFRESH_PENDING',Number(complete));
+ Number(attachmentsOmitted),files?null:'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ',complete?null:'OUTLOOK_REFRESH_PENDING',Number(complete&&!files));
 }
 async function statusEnvelope(id,state){
  return withFirstPartySourceProvenance({source_type:'outlook',source_id:'status:outlook:message:'+id,
@@ -53,11 +56,14 @@ async function statusEnvelope(id,state){
 export function createOutlookRefreshAdapter({env,row,accessToken,transport}){
  let bound;try{bound=JSON.parse(row.binding);}catch{fail('binding');}
  if(row.source!=='outlook'||row.kind!=='microsoft'||row.mode!=='cloud'||bound?.v!==1||!Array.isArray(bound.installation)||bound.installation.length!==2)fail('binding');
+ const readFiles=createOutlookFiles({env,row,encode,receipt});let steps=0;
  return {binding:row.binding,cursorFormat:OUTLOOK_CURSOR_FORMAT,bridgeVersion:OUTLOOK_CURSOR_FORMAT,
  origins:[GRAPH_ORIGIN,'https://login.microsoftonline.com'],async next({cursor,budget}){
   const c=parseCursor(cursor),next=structuredClone(c),current=await authority(env,bound);
   const guard=authorizationGuard(bound,current.state_hash),reader=createOutlookReader({env,expectedConsent:current.state_hash,accessToken,transport});
   next.sequence++;let complete=false;const guards=[guard];
+  const first=steps++===0,files=c.files&&!c.pending&&c.folder===0?await readFiles({next,reader,budget,guards,first}):null;
+  if(files)return files;
   if(c.folderIds[c.folder]===null){
    next.folderIds[c.folder]=await reader.folder(OUTLOOK_FOLDERS[c.folder],budget);
    return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[guard,receipt(false,next.attachmentsOmitted)]};
@@ -78,7 +84,9 @@ export function createOutlookRefreshAdapter({env,row,accessToken,transport}){
   if(c.pending.index===c.pending.items.length){
    next.links[c.folder]=c.pending.next??c.pending.delta;next.pending=null;
    if(c.pending.delta){next.folder=(c.folder+1)%3;complete=next.folder===0;}
-   return {checkpoint:true,complete,nextCursor:encode(next),guards:[guard,receipt(complete,next.attachmentsOmitted)]};
+   // All mail is in. Its files are read next, and only then is this turn over.
+   if(complete)next.files=startOutlookFiles(Date.now());
+   return {checkpoint:true,complete:false,loadedAt:complete?next.files.since:null,nextCursor:encode(next),guards:[guard,receipt(complete,next.attachmentsOmitted)]};
   }
   const change=c.pending.items[c.pending.index],id='outlook:message:'+change.id;
   next.pending.index++;
@@ -86,16 +94,20 @@ export function createOutlookRefreshAdapter({env,row,accessToken,transport}){
   if(change.removed){
    const prior=await env.DB.prepare("SELECT 1 AS present FROM documents WHERE source='outlook' AND source_id=? AND deleted_at IS NULL").bind(id).first();
    if(prior)envelope=await statusEnvelope(change.id,'removed_from_view');
-  }else envelope=await reader.message(change.id,budget);
+  }else{envelope=await reader.message(change.id,budget);
+   // A copy from the sent folder must not pass for mail that came in.
+   if(envelope?.metadata)envelope.metadata.folder_id=OUTLOOK_FOLDERS[c.folder];}
   if(!envelope)return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[...guards,receipt(false,next.attachmentsOmitted)]};
   const removed=await env.DB.prepare('SELECT 1 AS removed FROM owner_removals WHERE family_uid=? AND restored_at IS NULL').bind('outlook:'+id).first();
   guards.push(prepare(`INSERT INTO sources(name,kind,status,created_at) VALUES(CASE WHEN ${removed?'EXISTS':'NOT EXISTS'}
    (SELECT 1 FROM owner_removals WHERE family_uid=? AND restored_at IS NULL) THEN 'outlook' ELSE json_extract('{}','outlook-owner-removal') END,
    'microsoft','pending','1970-01-01') ON CONFLICT(name) DO NOTHING`).bind('outlook:'+id));
   if(removed)return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[...guards,receipt(false,next.attachmentsOmitted)]};
+  await markOutlookFiles(env,envelope);
   next.attachmentsOmitted ||= envelope.metadata?.attachments_omitted===true;
   envelope=restampFirstPartySourceProvenance(sanitizeEnvelope(envelope),{textSource:'native',textReliable:true});
-  if(scanEnvelope(envelope).shouldRefuse)fail('content_safety');
+  if(scanEnvelope(envelope).shouldRefuse)envelope=outlookMailNotKept(change.id,'something in it looks like a password or a key',envelope);
+  envelope=restampFirstPartySourceProvenance(shortenOutlookMail(envelope,chunkGeometry(env)),{textSource:'native',textReliable:true});
   const digest=await hash(JSON.stringify(envelope));
   const prepared=await prepareD1RefreshDocument(env,envelope,{digest,observedAt:c.pending.observedAt});
   const statements=[...(prepared.atomic_statements??[])];let chunks=prepared.chunks??0,textBytes=new TextEncoder().encode(envelope.content).length;

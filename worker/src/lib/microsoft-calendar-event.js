@@ -3,6 +3,10 @@ import { buildEnvelope as buildGoogleCalendarEnvelope, normalizeConfig as normal
 import { restampFirstPartySourceProvenance } from './provenance-receipt.js';
 import { microsoftLocalTimeZone, microsoftEventTime } from './microsoft-time.js';
 
+/** Stands in the note of a laptop load that asked what became of every event
+ * that left the calendar's window. Older versions did not ask. */
+export const OUTLOOK_GONE_READ = 'events that left the Outlook calendar were looked up';
+
 function graphCalendarPerson(value) {
   const address = value?.emailAddress;
   if (!address?.address && !address?.name) return null;
@@ -99,6 +103,7 @@ export function outlookCalendarInstruction(event, ownerTimeZone, { addOnly = tru
         ...envelope.metadata,
         workload: "outlook_calendar",
         status: event?.isCancelled ? "cancelled" : "confirmed",
+        owner_declined: event?.responseStatus?.response === "declined" || null,
         microsoft_event_id: eventId,
         microsoft_original_start_time_zone: event?.originalStartTimeZone || null,
         microsoft_original_end_time_zone: event?.originalEndTimeZone || null,

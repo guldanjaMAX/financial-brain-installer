@@ -34,6 +34,31 @@ export function moneyDraftRepair({ question, answer, docs = [] }) {
   return missing || premise ? `${MONEY_RECALL_INSTRUCTION}\nThe first draft ${missing ? 'omitted a sentence citation' : 'claimed a whole-window absence'}. Regenerate once from the same documents. If unsupported, refuse.` : '';
 }
 
+// The figures and the telling words of a line. A date counts as its year and
+// day, so its month cannot pass for a count.
+const figuresAndWords = text => new Set((String(text || '').toLowerCase().replaceAll(',', '')
+  .replace(/\b(\d{4})-\d{2}-(\d{2})\b/g, '$1 $2')
+  .replace(/\b(?:this|that|these|those|they|from|have|with|only|also|which|than)\b/g, ' ')
+  .match(/\p{L}{4,}|\d+/gu) || []).map(word => /^\d/.test(word) ? Number(word) : word));
+
+/** The writer may add one last line about a gap it was told of, and the
+ * citations on that line are taken off. The gap itself is shown with every
+ * answer. When that line is all that is wrong with a draft, the draft without
+ * it is what a second draft would have given. The line may not speak of money,
+ * and all its figures and one more word must be those of a single gap. A line
+ * that says something else keeps the second draft.
+ */
+export function onlyGapLineUncited({ question, body, answer, docs = [], gapLines = [] }) {
+  const ask = text => moneyDraftRepair({ question, answer: text, docs });
+  if (!body || !ask(answer) || ask(body)) return false;
+  const line = answer.slice(body.length), said = [...figuresAndWords(line)];
+  return !isMoneyAnswer('', line) && gapLines.some(gap => {
+    const told = figuresAndWords(gap);
+    return said.every(word => typeof word === 'string' || told.has(word)) &&
+      said.some(word => typeof word === 'string' && told.has(word));
+  });
+}
+
 /** Recognition is not approval. Require the entire displayed excerpt so a
  * substring cannot remove a payer, a negation, a rate, or an adjacent clause.
  * Offsets describe the exact model-visible snippet, not the original file.

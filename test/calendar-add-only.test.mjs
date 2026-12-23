@@ -248,7 +248,11 @@ test('cancelled stored event reaches real answer path marked and cannot be promo
     return { response: 'Your Owner planning meeting is tomorrow, April 8, 2031 [1].' };
   };
   x.fixture.env.VECTORIZE.query = async () => ({ matches: x.fixture.rows('SELECT chunk_uid AS id FROM chunks') });
-  const response = await x.fixture.post('/api/rag/think', { q: 'What is on tomorrow?', limit: 10 }, x.auth);
+  // The calendar itself is read without a model, and names the event as called off.
+  const day = await (await x.fixture.post('/api/rag/think', { q: 'What is on tomorrow?', limit: 10 }, x.auth)).json();
+  assert.match(day.answer, /^You have nothing on your calendar tomorrow, Tuesday, April 8\.\n\nCalled off: "Owner planning meeting" at 3:00 PM\./);
+  assert.equal(drafts + verifiers, 0);
+  const response = await x.fixture.post('/api/rag/think', { q: 'What do my notes say about the owner planning meeting tomorrow?', limit: 10 }, x.auth);
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.results.length, 1, 'retained event actually retrieved');

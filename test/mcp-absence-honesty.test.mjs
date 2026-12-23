@@ -602,10 +602,10 @@ await test("local MCP routes non-money answers through search and preserves expl
   const readOnly = await initializeResponse("librarian");
   assert.deepEqual(tools.map(tool => tool.name), [
     "brain_send_help_note",
-    "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+    "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_calendar", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
     "brain_conversations", "brain_save_conversation",
   ], "the owner-assistant catalog includes the help note action, five report tools, and both summary tools");
-  assert.deepEqual(readOnly.tools.map(tool => tool.name), ["brain_send_help_note", "brain_think", "brain_search", "brain_fetch", "brain_conversations"],
+  assert.deepEqual(readOnly.tools.map(tool => tool.name), ["brain_send_help_note", "brain_think", "brain_search", "brain_calendar", "brain_fetch", "brain_conversations"],
     "the librarian catalog includes the approved help note action and summary recall");
 
   const think = tools.find(tool => tool.name === "brain_think").description;
@@ -639,7 +639,7 @@ await test("broad search-first prompts use the guarded route while one-document 
   const { instructions, tools } = await initializeResponse("owner-assistant");
   assert.deepEqual(tools.map(tool => tool.name), [
     "brain_send_help_note",
-    "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+    "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_calendar", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
     "brain_conversations", "brain_save_conversation",
   ], "the real MCP initialize and tool-list decision points were reached");
   const renderedOwnerContract = readFileSync(

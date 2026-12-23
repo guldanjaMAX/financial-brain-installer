@@ -43,6 +43,11 @@ export function ownerMoneyDay(value, timeZone) {
   const day = localParts(value, timeZone);
   return day ? { day: `${String(day.year).padStart(4, '0')}-${String(day.month).padStart(2, '0')}-${String(day.day).padStart(2, '0')}`, timeZone } : null;
 }
+// A saved moment on the owner's clock, always with its day: "June 3 at 6:05 AM".
+export function localMomentText(value, { now, timeZone }) {
+  const at = calendarDay(value) ? null : localParts(value, timeZone);
+  return at ? `${months[at.month - 1]} ${at.day}${at.year === localParts(now, timeZone)?.year ? '' : `, ${at.year}`} at ${at.time}` : null;
+}
 export function moneyPresentation({ now, timeZone }) {
   const today = localParts(now, timeZone);
   const yearSuffix = day => day.year === today?.year ? '' : ` ${day.year}`;
@@ -104,6 +109,12 @@ export function moneyMinorText(minor, currency, { grouped = true } = {}) {
   const digits = moneyMinorDigits(currency), n = BigInt(minor), a = n < 0n ? -n : n;
   const scale = 10n ** BigInt(digits), whole = String(a / scale);
   return `${n < 0n ? '-' : ''}${grouped ? whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : whole}${digits ? '.' + String(a % scale).padStart(digits, '0') : ''}`;
+}
+// Exact minor units as an owner reads them: "$1,234.56", "-$5.00", "EUR 12.00".
+// Null when the amount or its currency is not known, never a guess.
+export function moneyText(minor, currency) {
+  if (!Number.isSafeInteger(minor) || typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) return null;
+  return `${minor < 0 ? '-' : ''}${currency === 'USD' ? '$' : currency + ' '}${moneyMinorText(Math.abs(minor), currency)}`;
 }
 // Trusted expressions only. A REAL divisor preserves SQL averages and ratios
 // even for currencies whose amounts have no fractional minor units.

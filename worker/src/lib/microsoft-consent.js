@@ -282,7 +282,7 @@ export async function handleMicrosoftConsent(env, request, url, path, { fetchImp
     return reply({ connected, state, cloud_sync:cloudSync, cloud_sync_line:mailSyncLine ? 'Outlook mail: ' + mailSyncLine : null, message: state === 'renew_credential'
       ? 'The Microsoft app credential needs renewal. Ask your installer to renew the client secret.'
       : connected && !hasMicrosoftCalendarScope(token.scope) ? 'Reconnect Microsoft to add calendar access. Existing records remain available.'
-      : connected ? 'Microsoft is connected for Outlook mail and calendar. Check Sources for progress. Calendar coverage is 30 days back and 90 days ahead; complete mailbox history and attachment contents are missing.'
+      : connected ? 'Microsoft is connected for Outlook mail and calendar. Check Sources for progress. Calendar coverage is 30 days back and 90 days ahead; complete mailbox history is missing. Mail attachments are read after the mail itself; scans and pictures are only listed by name.'
       : 'Reconnect Microsoft to resume Outlook refresh. Existing records remain available.',
       enrollment: connected ? await microsoftCloudEnrollmentStatus(env) : {enrolled:false,state:'needs_reconnect',sources:[]} });
   } catch {

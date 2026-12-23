@@ -49,7 +49,7 @@ test('redirect and hostile cursor cannot silently advance a folder',async t=>{
  if(kind!=='expired')assert.equal(f.first("SELECT cursor FROM refresh_sources WHERE source='outlook'").cursor,before);
  }
 });
-test('attachments are metadata only; cursor holds provider removals as retained evidence',async t=>{
+test('an attachment of an unknown kind is only named, never fetched; cursor holds provider removals as retained evidence',async t=>{
  const f=await fixture(t);const m={...message(),hasAttachments:true};let attachmentCalls=0;
  f.graph=async(url)=>{
  if(url.includes('/attachments')){attachmentCalls++;assert.match(url,/\$select=/);assert.ok(!url.includes('$value'));return Response.json({value:[{id:'fixture-attachment',name:'Synthetic attachment',contentType:'application/pdf',size:123,isInline:false}]});}
@@ -59,7 +59,7 @@ test('attachments are metadata only; cursor holds provider removals as retained 
  const doc=f.first("SELECT * FROM documents WHERE source='outlook'");assert.ok(doc);assert.match(doc.meta,/attachments_omitted|attachments/);
  await f.run();f.raw("UPDATE refresh_sources SET next_attempt_at=0,next_cloud_at=0");
  f.graph=async()=>Response.json({value:[{id:'fixture-message','@removed':{reason:'changed'}}], '@odata.deltaLink':'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=next'});
- await f.run({items:1});assert.equal(f.rows("SELECT * FROM documents WHERE source='outlook' AND deleted_at IS NULL").length,2);
+ await f.run({items:1});assert.equal(f.rows("SELECT * FROM documents WHERE source='outlook' AND deleted_at IS NULL").length,3,'the mail, the note about its file and the provider status');
  assert.match(f.first("SELECT meta FROM documents WHERE source_id='status:outlook:message:fixture-message'").meta,/removed_from_view/);
 });
 
@@ -130,7 +130,7 @@ test('an old failing reader cannot alter a newly resumed source generation',asyn
 });
 test('completed folder passes keep attachment limits as notes without a source error',async t=>{
  const f=await fixture(t);const graph=f.graph;
- f.graph=async(url,opts)=>url.includes('/attachments')?Response.json({value:[{id:'inline',name:'Synthetic inline',contentType:'image/png',size:1,isInline:true}]}):graph(url,opts);
+ f.graph=async(url,opts)=>url.includes('/attachments')?Response.json({value:[{id:'drawing',name:'drawing.dwg',contentType:'application/acad',size:1,isInline:false}]}):graph(url,opts);
  const first=await f.run();assert.equal(first.committed,1);await f.run();
  const source=f.first("SELECT * FROM sources WHERE name='outlook'");assert.equal(source.status,'ready');assert.equal(source.stale_reason,'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ');
  assert.ok(f.calls()>0);assert.ok(f.cursor().links.every(Boolean),'all selected folder passes finished');
@@ -143,7 +143,7 @@ test('completed folder passes keep attachment limits as notes without a source e
  const gaps=await coverageGapReport(f.env,{now:epoch});assert.ok(!gaps.gaps.some(g=>g.source==='outlook'&&g.type==='sync_broken'));
  f.raw("UPDATE refresh_sources SET last_failure_code='throttled' WHERE source='outlook'");
  assert.equal((await outlookCloudSync(f.env)).code,'throttled','a real failure is not hidden by the attachment note');
- const meta=JSON.parse(f.first("SELECT meta FROM documents WHERE source='outlook'").meta);assert.equal(meta.attachments_omitted,true);assert.equal(meta.attachment_contents_read,false);
+ const meta=JSON.parse(f.first("SELECT meta FROM documents WHERE source_id LIKE 'outlook:message:%'").meta);assert.equal(meta.attachments_omitted,true);assert.equal(meta.attachment_contents_read,false);
 });
 
 test('cloud Outlook native text remains answerable through real keyword and document reading paths',async t=>{
@@ -153,6 +153,20 @@ test('cloud Outlook native text remains answerable through real keyword and docu
  const found=result.results.find(row=>row.source==='outlook'&&row.source_id==='outlook:message:fixture-message');
  assert.ok(found,'canonical FTS evidence is present');assert.equal(found.source_kind,'microsoft');assert.match(found.text,/amount 100/);
  const [read]=await readDocumentEvidence(f.env,[found]);assert.match(read.snippet,/amount 100/);
+});
+test('a message keeps the folder it came from, so a sent copy is never the newest mail that came in',async t=>{
+ const f=await fixture(t);const at={'fixture-inbox':'12','fixture-sentitems':'14','fixture-archive':'11'};
+ f.graph=async(url)=>{const path=new URL(url).pathname.split('/');
+  if(path.at(-1)==='attachments')return Response.json({value:[]});
+  if(path.includes('messages')&&!path.includes('mailFolders'))return Response.json({...message(path.at(-1)),subject:'Note '+path.at(-1),receivedDateTime:`2026-12-03T${at[path.at(-1)]}:00:00Z`});
+  return Response.json({value:[message('fixture-'+path[4])],'@odata.deltaLink':`https://graph.microsoft.com/v1.0/me/mailFolders/${path[4]}/messages/delta?$deltatoken=fixture`});};
+ for(let i=0;i<9&&!(f.cursor().folder===0&&f.cursor().links.every(Boolean));i++){f.raw("UPDATE refresh_sources SET next_attempt_at=0,next_cloud_at=0");await f.run();}
+ assert.deepEqual(f.rows("SELECT source_id,json_extract(meta,'$.folder_id') AS folder FROM documents WHERE source='outlook' ORDER BY source_id").map(row=>[row.source_id,row.folder]),
+  [['outlook:message:fixture-archive','archive'],['outlook:message:fixture-inbox','inbox'],['outlook:message:fixture-sentitems','sentitems']]);
+ const {search}=await import('../src/lib/store-d1.js');
+ const read=async query=>{const {results,newestGmail}=await search(f.env,{query,boundThinkText:true});return [newestGmail.total,results.map(row=>row.source_id)];};
+ assert.deepEqual((await read('what is my newest email'))[1],['outlook:message:fixture-inbox']);
+ assert.deepEqual(await read('how many emails did i get yesterday'),[2,['outlook:message:fixture-inbox','outlook:message:fixture-archive']]);
 });
 test('opaque Graph folder links accept canonical OData syntax only for the resolved folder',async()=>{
  const {deltaUrl}=await import('../src/lib/cloud-outlook-reader.js');

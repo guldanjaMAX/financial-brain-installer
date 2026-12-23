@@ -3,6 +3,7 @@ import { gmailAuthority, installationAuthority } from './gmail-refresh.js';
 import { gmailDigest } from './gmail-refresh-protocol.js';
 import { CALENDAR_READONLY_SCOPE, googleCloudAccessToken } from './google-consent.js';
 import { buildEnvelope } from './google-calendar-event.js';
+import { keepSingleDates, singleDateOf } from './calendar-single-dates.js';
 import { restampFirstPartySourceProvenance } from './provenance-receipt.js';
 import { sanitizeEnvelope, scanEnvelope } from './secret-scan.js';
 import { prepareD1RefreshDocument } from './store.js';
@@ -75,6 +76,14 @@ export function calendarRefreshRegistration({ now = Date.now } = {}) {
       if (result.kind === 'delete') {
         if (prior) guards.push(prepare(`/* calendar-cancellation */ UPDATE documents SET meta=json_set(meta,'$.status','cancelled')
           WHERE doc_uid=? AND source='calendar' AND source_id=? AND deleted_at IS NULL`).bind(uid, result.source_id));
+        // One date of a repeating event: kept on the series. In a first pass the
+        // series can still be on its way, so only the laptop load, which saves
+        // every event first, says that all such dates are known.
+        const single = prior ? null : singleDateOf(result.source_id);
+        if (single) {
+          const { sql, binds } = keepSingleDates('calendar', single).write;
+          guards.push(prepare(sql).bind(...binds));
+        }
         return { ...unit, guards };
       }
       if (result.kind === 'skip') {

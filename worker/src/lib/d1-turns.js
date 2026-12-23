@@ -88,6 +88,38 @@ export function resilientDB(db) {
   return proxy;
 }
 
+// Give the reads of one step an end. `run` starts a read and stops waiting for
+// it when the time is up; the statement itself keeps its lane.
+export function limitedEnv(env, run) {
+  if (!run) return env;
+  const db = env.DB, index = env.VECTORIZE;
+  const originals = new WeakMap();
+  const wrap = statement => {
+    const proxy = new Proxy(statement, { get(target, key) {
+      const value = target[key];
+      if (typeof value !== 'function') return value;
+      if (key === 'bind') return (...args) => wrap(target.bind(...args));
+      return ['all', 'first', 'raw', 'run'].includes(key)
+        ? (...args) => run(() => value.apply(target, args)) : value.bind(target);
+    } });
+    originals.set(proxy, statement);
+    return proxy;
+  };
+  const limited = (target, calls) => new Proxy(target, { get(object, key) {
+    const value = object[key];
+    if (typeof value !== 'function') return value;
+    return Object.hasOwn(calls, key) ? calls[key] : value.bind(object);
+  } });
+  const DB = db?.prepare ? limited(db, {
+    prepare: sql => wrap(db.prepare(sql)),
+    batch: list => run(() => db.batch(list.map(statement => originals.get(statement) ?? statement))),
+  }) : db;
+  if (DB !== db) unwrapped.set(DB, d1SessionIdentity(db));
+  return withBindings(env, { DB, ...(index ? { VECTORIZE: limited(index, {
+    query: (...args) => run(() => index.query(...args)),
+  }) } : {}) });
+}
+
 // A single primary statement orders admissions across isolates. A finish
 // probe and a background start cannot both win the same database minute.
 // Stale reservations need no cleanup. Never log SQL, identity or content.

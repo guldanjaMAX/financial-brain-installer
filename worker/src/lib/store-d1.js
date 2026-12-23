@@ -17,6 +17,8 @@ import { discoverDocumentSuccessors, discoverCorrectionSearchSeeds } from './doc
 import { sourceFamilyIndexReady } from "./source-family-index.js";
 import { collapseTitleFamilies, titleFamily, domainExpansion, queryNames, containsName, metadataNameVariant } from './retrieval-expansion.js';
 import { measureQueryStage, startQueryStage, searchFailureCategory } from "./query-timing.js";
+import { limitedEnv } from './d1-turns.js';
+import { searchClock } from './answer-budget.js';
 export { searchFailureCategory } from "./query-timing.js";
 /**
  * store-d1 — retrieval over Cloudflare alone: D1 for text and keywords,
@@ -52,8 +54,10 @@ export { searchFailureCategory } from "./query-timing.js";
  */
 
 import {
-  currentEvidenceCandidates, hasExplicitCurrentIntent, isNewestGmailQuestion, newestMailRequest, parseCanonicalEvidenceDate, recordObservation,
+  currentEvidenceCandidates, hasExplicitCurrentIntent, parseCanonicalEvidenceDate, recordObservation,
 } from "./query-intent.js";
+import { MAIL_KINDS, storedMail } from "./mail-listing.js";
+import { NEWEST_MAIL_WINDOW, mailQuestion } from "./mail-question.js";
 import {
   UNREADABLE_SOURCE_CHUNK, authorityFor, hasUnreadableMark,
 } from "./evidence-authority.js";
@@ -107,6 +111,8 @@ import {
 } from "./custom-api-visibility.js";
 import { customApiConfigFromEnv, customApiSourceNameClashes } from "./custom-api.js";
 import { RETRIEVAL_HINT_MAX } from "./retrieval-routing.js";
+import { startPersonCalls, placePersonCalls } from "./person-calls.js";
+import { whoseFile } from "./file-owner.js";
 
 const RRF_K = 60;
 const LEXICAL_CHAMPION_RATIO = 4;
@@ -284,18 +290,26 @@ function projectionDegradation(projection, now) {
 }
 
 export const SEARCH_READINESS_TIMEOUT_MS = 2_000;
-async function searchProjectionReadiness(env, now) {
-  const controller = new AbortController();
-  let timer;
+// D1 has one lane. In a big Brain the word search of the same question holds it
+// for longer than that, and these small reads are next in line.
+const READINESS_AFTER_WORDS_MS = 1_000;
+async function searchProjectionReadiness(env, now, words = null) {
+  const controller = new AbortController(), began = Date.now();
+  let timer, done = false;
   try {
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        reject(new Error("Vectorize readiness timed out"));
-      }, SEARCH_READINESS_TIMEOUT_MS);
+      const giveUpAfter = (ms) => {
+        if (!done) timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error("Vectorize readiness timed out"));
+        }, ms);
+      };
+      const afterWords = () => giveUpAfter(Math.max(READINESS_AFTER_WORDS_MS,
+        began + SEARCH_READINESS_TIMEOUT_MS - Date.now()));
+      if (words) words.then(afterWords, afterWords); else giveUpAfter(SEARCH_READINESS_TIMEOUT_MS);
     });
     return await Promise.race([vectorReadiness(env, { now, signal: controller.signal }), deadline]);
-  } finally { clearTimeout(timer); }
+  } finally { done = true; clearTimeout(timer); }
 }
 
 /**
@@ -475,18 +489,18 @@ function validatedFilterDates(filters = {}) {
 }
 
 // Private to a verified receipt request. Never accept this as a caller filter.
-const GMAIL_CHANNEL = Symbol('gmail channel');
-function narrowingFilterSql(filters, alias, nextParam) {
+export const MAIL_CHANNEL = Symbol('mail channel');
+export function narrowingFilterSql(filters, alias, nextParam) {
   const dates = validatedFilterDates(filters);
   const parts = [];
   const params = [];
   const add = (frag, val) => { parts.push(frag.replace("?N", "?" + nextParam++)); params.push(val); };
-  if (filters.source && filters[GMAIL_CHANNEL]) {
+  if (filters.source && filters[MAIL_CHANNEL]) {
     // A registered source name still narrows the read. Otherwise the channel
-    // means Gmail bodies only. Repeat this test during authorized screening.
+    // means mail bodies only. Repeat this test during authorized screening.
     const key = '?' + nextParam++;
     parts.push(`(${alias}.source=${key} OR (NOT EXISTS (SELECT 1 FROM sources WHERE name=${key})
-      AND ${alias}.source IN (SELECT name FROM sources WHERE kind='gmail')))`);
+      AND ${alias}.source IN (SELECT name FROM sources WHERE kind IN (${filters[MAIL_CHANNEL].map(kind => `'${kind}'`).join(',')}))))`);
     params.push(filters.source);
   } else if (filters.source) add(`${alias}.source = ?N`, filters.source);
   // Business scope lives on documents. Both retrieval paths hydrate chunks
@@ -749,133 +763,14 @@ export function retrievalCandidateProjection(bounded, documentFields = false, ex
   });
 }
 
-// An internalDate can belong to a draft or outgoing copy. Check the labels
-// before limiting and again on the authorized read, even if the hash is stable.
-const inGmailInbox = "EXISTS (SELECT 1 FROM json_each(d.meta,'$.labels') WHERE value='INBOX')";
-export function gmailReceiptBodySql(question) {
-  return `d.content_hash NOT LIKE 'pending:%' AND CASE WHEN json_valid(d.meta)
-    THEN json_extract(d.meta,'$.extracted_as')='gmail' AND (
-      json_type(d.meta,'$.labels') IS NULL OR
-      (json_type(d.meta,'$.labels')='array' AND NOT EXISTS (
-        SELECT 1 FROM json_each(d.meta,'$.labels') WHERE value IN ('SENT','DRAFT','SPAM','TRASH'))
-        ${/\binbox\b/i.test(question) ? 'AND '+inGmailInbox : ''})
-    ) END`;
-}
-
-// Match only a From line in the first header block. A quoted reply, body or
-// forwarded message cannot supply a sender. Recheck after screening as well.
-const gmailHeader = `CASE WHEN instr(c.text,'['||d.title||']'||char(10,10))=1
-  THEN substr(c.text,length(d.title)+5,4096) ELSE substr(c.text,1,4096) END`;
-const gmailSender = [...'"<>@.,-_()+'].reduce((sql,mark)=>`replace(${sql},'${mark}',' ')`, `(
-  SELECT lower(substr(line,1,instr(line||char(10),char(10))-1)) FROM (
-    SELECT substr(headers,at+6,512) AS line FROM (
-      SELECT headers,instr(char(10)||headers,char(10)||'From: ') AS at FROM (
-        SELECT substr(head,1,instr(head||char(10,10),char(10,10))-1) AS headers FROM (
-          SELECT replace(${gmailHeader},char(13),'') AS head))) WHERE at>0))`);
-
-// Drive both mailbox comparisons from registered sources. A chunks-first
-// plan visits unrelated sources before checking the first chunk of a message.
-// Rank narrow identities before projecting text. A split envelope has several
-// document IDs but only one receipt. Keep a runner-up even when its subject
-// matches, and check for undated bodies across the entire authorized set.
-// Twelve rereads fit the shared 2 MB text and 24 MB screening budgets even
-// if every candidate consumes its full 160 KB and 1 MB respectively.
-const NEWEST_GMAIL_WINDOW = 12;
-async function newestStoredGmail(env, { query, filters, access, scope, request }) {
-  const f = narrowingFilterSql(filters, 'c', 1);
-  const s = scopeSql(scope, 'd', f.nextParam);
-  const a = documentAccessSql(access, 'c', 'd', s.nextParam);
-  const sender = request.sender?.split(/[\s@.,_+\-]+/).filter(Boolean) || [];
-  const params = [...f.params, ...s.params, ...a.params];
-  const bind = value => '?' + params.push(value);
-  const dateClause = request.range
-    ? `AND receipt>=${bind(request.range.start)} AND receipt<${bind(request.range.end)}` : '';
-  const senderClause = sender.map(word=>`AND instr(' '||${gmailSender}||' ',${bind(' '+word+' ')})>0`).join(' ');
-  const page = await readWithCustomApiVisibility(env, pointer => env.DB.prepare(`
-    /* newest stored gmail */
-    WITH bodies AS MATERIALIZED (
-      SELECT d.doc_uid, d.source, ${inGmailInbox} AS inbox,
-        CASE WHEN d.source_id = json_extract(d.meta,'$.part_of') || '#part' ||
-            json_extract(d.meta,'$.part') || 'of' || json_extract(d.meta,'$.part_count')
-          THEN json_extract(d.meta,'$.part_of') ELSE d.source_id END AS message_id,
-        CASE WHEN d.date_reliable=1 AND d.date_source='gmail_internal'
-          AND typeof(d.document_date)='integer' AND d.document_date BETWEEN 1 AND 8640000000000000
-          THEN d.document_date END AS receipt
-      FROM sources src CROSS JOIN documents d ON d.source=src.name AND src.kind='gmail'
-      CROSS JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
-      WHERE d.deleted_at IS NULL AND ${gmailReceiptBodySql(query)}
-        ${activeChunkSql('c','d')}${f.clause}${s.clause}${a.clause}${currentMemorySql('d')}${customApiVisibilitySql('d',pointer)}
-        ${senderClause}
-    ), parts AS (
-      SELECT doc_uid, receipt, inbox, row_number() OVER (
-        PARTITION BY source, message_id ORDER BY receipt DESC, doc_uid ASC
-      ) AS part_rank FROM bodies
-    ), eligible AS MATERIALIZED (
-      SELECT doc_uid,receipt,inbox FROM parts WHERE part_rank=1 ${dateClause}
-    ), newest AS (
-      SELECT *,row_number() OVER (ORDER BY receipt DESC,doc_uid) AS arrival FROM eligible
-      ORDER BY arrival=1 DESC, inbox DESC, receipt DESC, doc_uid LIMIT ${NEWEST_GMAIL_WINDOW}
-    )
-    SELECT ${retrievalCandidateProjection(true, true, {uri:'d.uri'})},
-      json_extract(d.meta,'$.gmail_attachment_body_pending')=1 AS body_pending,
-      json_type(d.meta,'$.labels') IS NULL AS missing_labels,
-      newest.receipt, newest.inbox, EXISTS (SELECT 1 FROM bodies WHERE receipt IS NULL) AS missing_date
-    FROM newest JOIN documents d ON d.doc_uid=newest.doc_uid
-    JOIN sources src ON src.name=d.source JOIN chunks c ON c.doc_uid=d.doc_uid AND c.chunk_ix=0
-    ORDER BY newest.receipt DESC, d.doc_uid ASC`).bind(...params).all());
-  if (!page.results.length && (request.range || request.sender)) {
-    const fallback = await newestStoredGmail(env,{query,filters,access,scope,request:{count:1}});
-    fallback.status.missed = [request.sender && 'from that sender',request.range?.label].filter(Boolean).join(' ');
-    return fallback;
-  }
-  const inbox = page.results.filter(row=>row.inbox && row.receipt);
-  const preferred = inbox.length ? inbox : page.results;
-  const receipt = preferred[0]?.receipt ?? null;
-  const tied = receipt !== null && receipt === preferred[1]?.receipt;
-  const extra = inbox.length && page.results[0].receipt > receipt ? page.results[0] : null;
-  const count = Math.min(preferred.length,Math.max(request.count,tied ? 2 : 1),NEWEST_GMAIL_WINDOW-(extra ? 1 : 0));
-  const ordered = [...preferred];
-  if (extra) ordered.splice(count,0,extra);
-  const rows = ordered.map(({receipt, inbox:_inbox, missing_date: _missingDate, missing_labels: _missingLabels, body_pending, ...row}) => assessStoredProvenance({
-    ...row, document_date:receipt, date_reliable:receipt !== null,
-    // A placeholder can have a valid receipt and a readable status line.
-    // Keep its place in the comparison without admitting it as mail.
-    ...(body_pending ? { retrieval_projection_incomplete:1 } : {}),
-  }));
-  return {
-    rows,
-    status: { dated:receipt !== null, missingDate:Boolean(page.results[0]?.missing_date), tied,
-      count:count+(extra ? 1 : 0), outsideId:extra?.doc_uid, sender,
-      missingLabels:ordered.some(row => row.missing_labels),
-      moreTies:tied && receipt === preferred[2]?.receipt },
-  };
-}
-
-// Receipt times are compared for Gmail alone. A question that names no
-// provider may use that comparison only when no other authorized mailbox
-// (Outlook messages or an IMAP account) holds saved mail that could be newer.
-async function otherStoredMail(env, { filters, access, scope }) {
-  const f = narrowingFilterSql(filters, 'c', 1);
-  const s = scopeSql(scope, 'd', f.nextParam);
-  const a = documentAccessSql(access, 'c', 'd', s.nextParam);
-  const page = await env.DB.prepare(`
-    /* other stored mail */
-    SELECT 1 AS found FROM sources src
-    CROSS JOIN documents d ON d.source=src.name AND src.kind IN ('imap','microsoft')
-    CROSS JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
-    WHERE d.deleted_at IS NULL AND (src.kind='imap' OR d.source_id LIKE 'outlook:message:%')
-      ${activeChunkSql('c','d')}${f.clause}${s.clause}${a.clause}
-    LIMIT 1`).bind(...f.params, ...s.params, ...a.params).all();
-  return page.results.length > 0;
-}
-
 // A failed mailbox comparison leaves only ordinary ranked matches. Neither
 // attachments nor uncommitted bodies may stand in for a received message.
-function rankedGmailBody(row) {
-  if (row.source_kind !== 'gmail' || !row.content_hash || row.content_hash.startsWith('pending:')) return false;
+function rankedMailBody(row) {
+  if (!MAIL_KINDS.includes(row.source_kind) || !row.content_hash || row.content_hash.startsWith('pending:')) return false;
+  if (row.source_kind === 'microsoft') return /^outlook:message:/.test(row.source_id || '');
   try {
     const meta = JSON.parse(row.authority_meta);
-    return meta?.extracted_as === 'gmail' && !meta.gmail_attachment_body_pending;
+    return meta?.extracted_as === row.source_kind && !meta.gmail_attachment_body_pending;
   } catch { return false; }
 }
 
@@ -1242,48 +1137,42 @@ export async function search(env, {
   // Search owns the two keyword plans. Hydration and readiness also have
   // single-read budgets and must not replay independently under pressure.
   env = singleAttemptEnv(env);
-  // An exact receipt comparison is independent of relevance. Do it before
-  // FTS, embedding, vector queries and successor discovery. Only the small
-  // readiness check still contributes indexing diagnostics to this reading.
+  // Reading mail by the time it came in is independent of relevance. Do it
+  // before FTS, embedding, vector queries and successor discovery. Only the
+  // small readiness check still contributes indexing diagnostics.
   let newestGmail;
   const request = boundThinkText && !requireKeywordRead && readPlan === "standard" &&
-    newestMailRequest(query,{now,timeZone:env.BRAIN_TIMEZONE,source:filters.source});
-  const namedGmail = request?.gmail || filters.source === 'gmail';
+    mailQuestion(query, { now, timeZone:env.BRAIN_TIMEZONE, source:filters.source, from:filters.from, to:filters.to });
   if (request) {
-    const channel = /^(?:email|gmail|mail)$/i.test(filters.source);
-    const mailFilters = channel ? {...filters,[GMAIL_CHANNEL]:true} : filters;
-    let latest, compareGmail = namedGmail;
-    // Retry only a rejected read. A still-running statement remains subject
-    // to the route deadline and must not start another comparison.
-    const compare = async read => {
-      try { return await read(); }
-      catch (error) {
-        if (memorySupersessionIntegrityFailure(error)) throw error;
-        return read();
-      }
-    };
+    let latest;
+    const list = () => storedMail(env, { filters, access, scope, request });
     try {
-      compareGmail ||= !(await compare(()=>otherStoredMail(env, {filters:mailFilters,access,scope})));
-      if (compareGmail) {
-        latest = await compare(()=>newestStoredGmail(env, {query,filters:mailFilters,access,scope,request}));
-        if (channel) latest.status.mailFilters = mailFilters;
-      }
+      // Retry only a rejected read. A still-running statement remains subject
+      // to the route deadline and must not start another comparison.
+      latest = await list().catch(error => {
+        if (memorySupersessionIntegrityFailure(error)) throw error;
+        return list();
+      });
     } catch (error) {
       if (memorySupersessionIntegrityFailure(error)) throw error;
-      if (compareGmail) newestGmail = { failed:true };
+      newestGmail = { failed:true };
     }
-    // An empty comparison is conclusive about eligible stored rows. Ranking
-    // again could fill the answer with a sent copy or a file about email.
-    if (latest) {
+    // With no mailbox and no mail, a search by sender and period can
+    // still find an uploaded record. Keep it a document, never a mailbox
+    // result. An empty connected mailbox or a scoped read stays conclusive.
+    const searchUploads = latest?.status.mine && latest.status.mailboxes?.length === 0 &&
+      latest.status.total === 0 && !latest.status.waitingTotal && !latest.rows.length &&
+      request.sender && request.all && !request.provider && !request.inbox && !request.unread &&
+      !request.reply && !Object.keys(filters).length;
+    if (latest && !searchUploads) {
       const scoped = access?.kind === "grant" || !scopeIsUnrestricted(scope);
       const projection = scoped ? null : await (projectionReadiness ??
         measureQueryStage(timing, "projection_readiness", () => searchProjectionReadiness(env, now))
           .catch(() => ({ ready:false })));
       const pending = projection && projection.ready !== true &&
         (projection.query_ready !== true || projectionQueryCatchupEligible(projection, { now }));
-      const rows = await attachGoogleContentDebt(env, latest.rows);
-      return projectSearchPage(env, rows, { query, filters, limit, now, projection,
-        newestGmail:namedGmail || rows.length ? latest.status : undefined,
+      const rows = await attachGoogleContentDebt(env, latest.rows.map(assessStoredProvenance));
+      return projectSearchPage(env, rows, { query, filters, limit, now, projection, newestGmail:latest.status,
         finishAuthority:startQueryStage(timing, "authority_lineage"),
         degraded:scoped ? "scoped-vector" : pending ? "vector" : null,
         degradedReason:scoped ? (access?.kind === "grant" ? "document-scope-keyword-only" : "zone-scope-keyword-only")
@@ -1292,12 +1181,21 @@ export async function search(env, {
       });
     }
   }
+  // "My last call with Casey" is about time. Compare start times beside the
+  // ranked search, which can lose this morning's call below older notes.
+  const personCalls = readPlan === "standard" && !requireKeywordRead ? startPersonCalls(env, {
+    query, filters, access, scope, now, bounded:boundThinkText, deps:{
+      filterSql:narrowingFilterSql, scopeSql, accessSql:documentAccessSql, projection:retrievalCandidateProjection,
+      prepare:rows => attachGoogleContentDebt(env, rows.map(assessStoredProvenance)) } }) : null;
   if (loadEmbedding) embedding = loadEmbedding();
   const pool = RETRIEVAL_CANDIDATE_DEPTH;
   let retrievalProjectionIncomplete = keywordQueryPlan(query).truncated;
   const onIncompleteProjection = () => { retrievalProjectionIncomplete = true; };
   const fusionK = Math.min(Math.max(Number(rrfK) || RRF_K, 1), 1e3);
 
+  // From here on every read of this search shares one end (answer-budget.js).
+  const clock = searchClock(env);
+  env = limitedEnv(env, clock.run);
   const failedStages = new Set();
   const warnStage = (stage, error) => {
     if (failedStages.has(stage)) return;
@@ -1305,7 +1203,7 @@ export async function search(env, {
     warnSearchStageFailure(stage, error);
   };
   const settleModality = (stage, promise) => promise.then(
-    (results) => ({ attempted: true, results, error: null }),
+    (results) => { clock.found(results); return { attempted: true, results, error: null }; },
     (error) => {
       warnStage(stage, error);
       return { attempted: true, results: [], error };
@@ -1338,7 +1236,7 @@ export async function search(env, {
     return attempt;
   })();
   const resolvedEmbedding = access?.kind !== "grant" && scopeIsUnrestricted(scope)
-    ? await Promise.resolve(embedding).catch(() => null)
+    ? await (clock.run?.(() => embedding) ?? Promise.resolve(embedding)).catch(() => null)
     : null;
   const vectorEligible = Boolean(resolvedEmbedding) && access?.kind !== "grant" && scopeIsUnrestricted(scope);
   // Wait for the base decision before launching optional lanes. Once recovery
@@ -1366,7 +1264,7 @@ export async function search(env, {
     // advertises partial projection instead of looking fully healthy.
     vectorEligible
       ? projectionReadiness === null
-        ? measureQueryStage(timing, "projection_readiness", () => searchProjectionReadiness(env, now)).catch((error) => {
+        ? measureQueryStage(timing, "projection_readiness", () => searchProjectionReadiness(env, now, hintAttemptsPromise)).catch((error) => {
           warnStage("projection_readiness", error);
           return { ready: false };
         })
@@ -1374,6 +1272,7 @@ export async function search(env, {
       : Promise.resolve(null),
     hintAttemptsPromise,
   ]);
+  clock.halvesDone();
   // Ordinary FTS or Vectorize failures remain independent degraded modalities.
   // The correction ledger is shared authority for both, so losing it on schema
   // 37 must stop the whole read instead of becoming a clean empty result.
@@ -1676,12 +1575,9 @@ export async function search(env, {
         operative_record:null,checked_scope:'authorized_keyword_candidates',complete:false}}))
     : (await discoverDocumentSuccessors(env, fused, { filters, access, scope, question:query,
       assess:assessStoredProvenance, boundThinkText, onIncompleteProjection }));
-  if (newestGmail?.failed) {
-    // With no evidence of Gmail, a provider-neutral request retains its
-    // ordinary matches. A ranked Gmail fallback never establishes order.
-    if (namedGmail || fused.some(row => row.source_kind === 'gmail')) fused = fused.filter(rankedGmailBody).slice(0, NEWEST_GMAIL_WINDOW);
-    else newestGmail = undefined;
-  }
+  // Saved mail may stand in while the list is unavailable, but a ranked
+  // fallback never establishes order and a file about email is no mail.
+  if (newestGmail?.failed) fused = fused.filter(rankedMailBody).slice(0, NEWEST_MAIL_WINDOW);
   // Gmail receipts are already grouped by message. For other questions,
   // title collapse sees every row (unchanged membership): the newest
   // same-title file takes its family's best slot. Linked rows are never
@@ -1701,7 +1597,8 @@ export async function search(env, {
     fused = fused.filter(row => row.source !== OWNER_NOTES_SOURCE || !row.content_hash?.startsWith("pending:"));
     fused.sort((a, b) => Number(exactNote(b)) - Number(exactNote(a)));
   }
-  return projectSearchPage(env, fused, { query, filters, limit, now, projection, newestGmail, finishAuthority,
+  const placed = placePersonCalls(fused, await personCalls, { bounded:boundThinkText });
+  const page = await projectSearchPage(env, placed.rows, { query, filters, access, scope, limit, now, projection, newestGmail, finishAuthority,
     degraded, degradedReason, retrievalCoverage, retrievalProjectionIncomplete,
     counts: {
       keyword: kw.length,
@@ -1710,10 +1607,13 @@ export async function search(env, {
       hinted_vector: hintedVectorDocuments.reduce((sum, rows) => sum + rows.length, 0),
     },
   });
+  return placed.calls ? { ...page, personCalls:placed.calls } : page;
 }
 
-async function projectSearchPage(env, fused, { query, filters, limit, now, projection, newestGmail, finishAuthority,
+async function projectSearchPage(env, fused, { query, filters, access, scope, limit, now, projection, newestGmail, finishAuthority,
   degraded, degradedReason, retrievalCoverage, retrievalProjectionIncomplete, counts }) {
+  // Only the owner is told whose file it is. A call that names no reader gets nothing.
+  const forOwner = access === null && scopeIsUnrestricted(scope);
   const documents = [];
   for (const row of fused) {
     // content_hash is an internal dedupe key, not part of the authenticated
@@ -1740,6 +1640,7 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
       row.authority_meta ?? row._authority_meta,
       publicRow.source_id,
     );
+    const whose = forOwner ? whoseFile(row, { owner: env.BRAIN_OWNER }) : null;
     documents.push(attachEvidenceLineage({
       ...publicRow,
       ...calendarCancellationPresentation(row),
@@ -1749,6 +1650,7 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
       source_id: publicSourceId,
       evidence_revision: await documentEvidenceRevision(row.doc_uid, row.content_hash),
       ...(authority.scanned === true ? { scanned: true } : {}),
+      ...(whose ? { whose_file: whose } : {}),
       authority,
       lineage: lineage.lineage,
       ...(writeProvenance ? { write_provenance: writeProvenance } : {}),
@@ -1762,12 +1664,7 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
     results: documents.slice(0, Math.min(limit, primaryCount)),
     // Backups are only for the authorized reread if all leading bodies are
     // set aside. They never enter the ordinary ranking or answer prompt.
-    // A failed provider-neutral comparison cannot claim a Gmail result.
-    // Pass the failure separately so think still screens the ranked backups.
-    ...(newestGmail ? {
-      ...(newestGmail.failed && !isNewestGmailQuestion(query) ? { rankedGmailFallback:true } : { newestGmail }),
-      gmailBackups:documents.slice(primaryCount),
-    } : {}),
+    ...(newestGmail ? { newestGmail, gmailBackups:documents.slice(primaryCount) } : {}),
     ...(retrievalProjectionIncomplete ? { retrieval_projection_incomplete:true } : {}),
     degraded,
     degraded_reason: degradedReason,

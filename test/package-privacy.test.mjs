@@ -501,6 +501,17 @@ const expected = [
   "worker/src/lib/calendar-cancellation.js",
   "worker/src/lib/calendar-refresh.js",
   "worker/src/lib/calendar-refresh-protocol.js",
+  // The calendar by local day: the repeat rule, the question, the reading and
+  // its words. They read saved events and hold product text, never owner data.
+  "worker/src/lib/calendar-repeat.js",
+  "worker/src/lib/calendar-question.js",
+  "worker/src/lib/calendar-days.js",
+  "worker/src/lib/calendar-words.js",
+  "worker/src/lib/calendar-answer.js",
+  "components/brain-mcp-calendar.mjs",
+  // Single dates of a repeating event that were called off: ids and dates only.
+  "worker/src/lib/calendar-single-dates.js",
+  "operations/calendar-single-dates.mjs",
   "connectors/google-drive.mjs",
   "connectors/keychain-write.exp",
   "connectors/zoom.mjs",
@@ -1275,6 +1286,7 @@ const expected = [
   "worker/src/lib/microsoft-time.js",
   "worker/src/lib/cloud-sync-status.js",
   "worker/src/lib/outlook-refresh.js",
+  "worker/src/lib/outlook-attachments.js",
   "worker/src/lib/outlook-refresh-protocol.js",
   "worker/src/lib/google-consent.js",
   "worker/src/lib/drive-account-identity.js",
@@ -1304,6 +1316,7 @@ const expected = [
   "worker/src/lib/d1-busy.js",
   "worker/src/lib/d1-turns.js",
   "worker/src/lib/worker-env.js",
+  "worker/src/lib/answer-budget.js",
   "worker/src/lib/bank-feed-health.js",
   "worker/src/lib/bank-balance-tie-out.js",
   // Existing owner-build helper: tenant-bound, one-way connection references.
@@ -1362,6 +1375,7 @@ const expected = [
   "worker/src/lib/financial-picture.js",
   "worker/src/lib/fin-account-links.js",
   "worker/src/lib/feed-replaces-import.js",
+  "worker/src/lib/feed-import-copies.js",
   "worker/src/lib/fin-account-kinds.js",
   "worker/src/lib/fin-d1.js",
   "worker/src/lib/ledger-question.js",
@@ -1403,12 +1417,21 @@ const expected = [
   "worker/src/lib/money-handoff.js",
   // Public ordered columns and pure SQLite work estimates; no instance state.
   "worker/src/lib/money-query-columns.js",
+  // Latest balances read with the request's own connection; pure texts for the
+  // chat: dollars next to the cents, shorter replies, the owner's clock. No instance state.
+  "worker/src/lib/money-balances.js",
+  "worker/src/lib/money-in-dollars.js",
+  "worker/src/lib/money-reply-fit.js",
+  "worker/src/lib/local-date-time.js",
   "worker/src/lib/money-query-contract.js",
   "worker/src/lib/money-query-summary.js",
   "worker/src/lib/money-query-plan.js",
   "worker/src/lib/money-query.js",
   // Pure tax-payment projection and displayed-row subtotals; no I/O or instance defaults.
   "worker/src/lib/money-tax-payments.js",
+  // Pure matching of one bill to bank rows already read; public name words only, no I/O.
+  "worker/src/lib/find-payment.js",
+  "worker/src/lib/find-payment-name.js",
   "worker/src/lib/answer-selfcheck.js",
   // Reviewed closed diagnostic codes and fixed copy only; no private data or I/O.
   "worker/src/lib/answer-selfcheck-reasons.mjs",
@@ -1450,6 +1473,10 @@ const expected = [
   "worker/src/lib/fin-upload.js",
   "worker/src/lib/grants.js",
   "worker/src/lib/mcp-endpoint.js",
+  // What the phone can check about the Brain, and the owner's own words for it.
+  // They only read saved status and hold product text, never instance data.
+  "worker/src/lib/phone-guide.js",
+  "worker/src/lib/phone-request.js",
   "worker/src/lib/connector-read-boundary.js",
   "worker/src/lib/connector-query-policy.js",
   "worker/src/lib/connector-minimize.js",
@@ -1476,6 +1503,13 @@ const expected = [
   "migrations/d1/0077_connector_renewal.sql",
   "migrations/d1/0076_connector_consent.sql",
   "worker/src/lib/connector-answer.js",
+  // By-time read of calls, whose file a result is, and the map of a long record.
+  "worker/src/lib/person-calls.js",
+  "worker/src/lib/person-call-request.js",
+  "worker/src/lib/saved-call-note.js",
+  "worker/src/lib/file-owner.js",
+  "worker/src/lib/document-outline.js",
+  "worker/src/lib/record-tool-rules.js",
   "worker/src/lib/memory-supersession.js",
   "worker/src/lib/oauth.js",
   "worker/src/lib/owner-note-contract.js",
@@ -1533,6 +1567,11 @@ const expected = [
   "worker/src/lib/google-history-load.js",
   "worker/src/lib/gmail-history.js",
   "worker/src/lib/gmail-history-protocol.js",
+  // Saved mail by the time it came in: a word list that reads the question, one
+  // scoped query, and the words of the answer. No network, secrets or owner data.
+  "worker/src/lib/mail-question.js",
+  "worker/src/lib/mail-listing.js",
+  "worker/src/lib/mail-answer.js",
   "worker/src/lib/gmail-refresh-protocol.js",
   // Closed cloud Gmail failure-code mapping; pure and dependency-free.
   "worker/src/lib/gmail-refresh-failure.js",
@@ -1564,6 +1603,16 @@ const expected = [
   "worker/src/lib/system-status.js",
   "worker/src/lib/owner-source-status.js",
   "worker/src/lib/owner-status-answer.js",
+  "worker/src/lib/store-answer.js",
+  "worker/src/lib/store-question.js",
+  // Anything missing, stuck or behind: the question, the words, the parts and
+  // the names of what could not be read.
+  "worker/src/lib/owner-status-question.js",
+  "worker/src/lib/owner-status-words.js",
+  "worker/src/lib/owner-status-banks.js",
+  "worker/src/lib/owner-status-sources.js",
+  "worker/src/lib/owner-status-report.js",
+  "worker/src/lib/unread-names.js",
   "worker/src/lib/supabase.js",
   "worker/src/lib/vtt.js",
   "worker/src/lib/zoom.js",

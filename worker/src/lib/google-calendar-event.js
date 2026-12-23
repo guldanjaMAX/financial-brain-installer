@@ -938,6 +938,8 @@ export function buildEnvelope(event, { calendar, config, changed } = {}) {
         attendee_emails: emails,
         attendee_domains: domains,
         declined_count: declined.length,
+        // Google marks the calendar's own person as `self`, also in a guest list too long to save whole.
+        owner_declined: (event.attendees || []).some((a) => a.self === true && a.responseStatus === "declined") || null,
         room_count: rooms.length,
         start: start.raw,
         start_date: start.date,

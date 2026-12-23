@@ -371,7 +371,9 @@ test("C4: a movable clock crossing UTC midnight never reconciles window exits as
     fetchImpl: async () => { fetches++; return terminal(fetches === 1 ? [event("aged")] : [event("control")]); } });
   const first = await sync(null); clock += 10 * 60 * 1000;
   const second = await sync(first.proposed_cursor);
-  assert.equal(fetches, 2); assert.notEqual(first.proposed_cursor.calendar.window_start, second.proposed_cursor.calendar.window_start);
+  assert.equal(fetches, 3, "the event that left the window is looked up once; this answer does not say what became of it");
+  assert.equal(second.documents.some(doc => /aged/.test(doc.source_id)), false); assert.ok(second.proposed_cursor.calendar.event_ids.includes("aged"));
+  assert.notEqual(first.proposed_cursor.calendar.window_start, second.proposed_cursor.calendar.window_start);
   assert.deepEqual(second.deletions, []); assert.equal(second.authoritative_snapshot, false);
   await deliver(second, { stored: new Set(["microsoft:outlook:event:aged"]) });
 });

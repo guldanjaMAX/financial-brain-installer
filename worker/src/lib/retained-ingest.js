@@ -27,15 +27,18 @@ export function retainedIngestFailureReceipt(error) {
       error:'The document write failed; retry the same file identity. Accepted text is retained.' };
 }
 
+/** The first inactive chunk of a record, from its metadata column. */
+export const activeChunkLimitSql = meta => `COALESCE(CASE WHEN json_valid(${meta}) AND json_extract(${meta},'$.brain_retained_ingest')=1
+    AND json_type(${meta},'$.brain_active_chunk_count')='integer'
+    THEN json_extract(${meta},'$.brain_active_chunk_count') END,9223372036854775807)`;
+
 /** Shortened revisions retain their tail in D1, outside the active reading. */
 export function activeChunkSql(chunk = 'c', document = null) {
   for (const alias of [chunk, document].filter(Boolean)) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new TypeError('invalid SQL alias');
   }
   const meta = document ? `${document}.meta` : `(SELECT retained_owner.meta FROM documents retained_owner WHERE retained_owner.doc_uid=${chunk}.doc_uid)`;
-  return ` AND ${chunk}.chunk_ix < COALESCE(CASE WHEN json_valid(${meta}) AND json_extract(${meta},'$.brain_retained_ingest')=1
-    AND json_type(${meta},'$.brain_active_chunk_count')='integer'
-    THEN json_extract(${meta},'$.brain_active_chunk_count') END,9223372036854775807)`;
+  return ` AND ${chunk}.chunk_ix < ${activeChunkLimitSql(meta)}`;
 }
 
 export function retainedIngestRequested(input, prior) {

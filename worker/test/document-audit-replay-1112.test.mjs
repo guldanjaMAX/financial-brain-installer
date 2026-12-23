@@ -25,6 +25,12 @@ function contract(body, label) {
   const p=body.confidence.percent;
   assert.equal(body.confidence.band,p>=90?'High':p>=70?'Medium':'Low',label);
   assert.ok(body.confidence.basis.length,label);
+  // Read from the saved events themselves: the exact day and time, and when the calendar was loaded in place of the document lines.
+  if (body.answer_contract?.kind === 'calendar') {
+    assert.match(body.answer,/^Your next one with "(?:The accountant|Accountant|Client)" is "[^"]+" on (?:Tuesday, November 17|Monday, November 16) \(in \d days\), from \d+:\d\d [AP]M to /i,label);
+    assert.match(body.answer,/Your Google calendar[^\n]* was last loaded /,label);
+    return;
+  }
   assert.ok(body.confidence.missing.length,label);
   if(!body.money_handoff) assert.match(body.answer,/Coverage:.*[\s\S]*Missing or counted twice:.*[\s\S]*Estimates:.*[\s\S]*How to check:/,label);
 }

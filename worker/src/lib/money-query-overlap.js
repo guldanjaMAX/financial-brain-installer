@@ -23,7 +23,7 @@ function monthlyCadence(rows) {
 // monthly beat. The feed's categories are never owner-confirmed, so the rule
 // above cannot see them. A copy follows its original by days and breaks the
 // beat; three postings with their own bank ids are needed to show one.
-const beats=[[5,9],[12,19],[26,36]];
+const beats=[[1,1],[5,9],[12,19],[26,36]];
 function steadyPairs(history) {
   const series=new Map(),steady=new Set();
   for(const r of history)if(r.provenance==='feed' && r.external_id && norm(r.payee)) {
@@ -38,14 +38,40 @@ function steadyPairs(history) {
   return steady;
 }
 
+// Distinct lines of one file or different purchases on one feed are separate.
+// A second bank id and date alone do not settle a possible copy: require
+// evidence of a regular series before clearing identical bank descriptions.
+const listEntry=r=>{
+  const link=['plaid','simplefin'].includes(r.source_provider) && r.external_id;
+  if(!link && !(r.provenance==='extracted' && r.source_doc_uid))return null;
+  return {list:key(r.tenant_id,r.account_slug,link?r.source_provider:'file',link?r.source_feed:r.source_doc_uid),
+    evidence:link?key(norm(r.description),norm(r.payee)):null,
+    id:r.external_id||r.id,line:key(r.posted_on,norm(r.description),norm(r.payee))};
+};
+const twoPayments=(a,b)=>a.id!==b.id && a.line!==b.line && (a.evidence===null || a.evidence!==b.evidence);
+
 // Match the full read history BEFORE selecting affected answer rows. Source
-// formats, transaction IDs, account records and a calendar boundary do not
-// establish separate cash movements. This nominates risk; it never drops rows.
+// formats, account records, a calendar boundary and transaction IDs from
+// different lists do not establish separate cash movements. This nominates
+// risk; it never drops rows.
 export function moneyOverlapGroups(rows, selectedIds=null, history=rows) {
   const parents=rows.map((_,i)=>i),buckets=new Map(),cadences=new Map();
+  const entries=rows.map(listEntry),held=entries.map(e=>new Map(e?[[e.list,e]]:[]));
   const find=i=>{while(parents[i]!==i){parents[i]=parents[parents[i]];i=parents[i];}return i;};
-  const join=(a,b)=>{parents[find(b)]=find(a);};
+  // A row of no list, or of another list, must not chain two payments of one.
+  const separate=(a,b)=>{
+    const x=held[find(a)],y=held[find(b)];
+    // Once a file line has its match, it cannot join a second posting of that feed.
+    return x!==y && [...x].some(([list,e])=>y.has(list) && (twoPayments(e,y.get(list)) ||
+      (x.size>1 || y.size>1) && e.id!==y.get(list).id && e.line!==y.get(list).line));
+  };
+  const join=(a,b)=>{const x=find(a),y=find(b);if(x===y)return;parents[y]=x;for(const [list,e] of held[y])if(!held[x].has(list))held[x].set(list,e);};
   const add=(k,i)=>{const values=buckets.get(k)||[];values.push(i);buckets.set(k,values);};
+  // A reused number and a repeated line come first: they join rows of one list.
+  for(const [i,r] of rows.entries()) {
+    if(r.external_id)add(key('source',r.tenant_id,account(r),r.currency,r.direction,r.external_id),i);
+    if(entries[i])add(key('line',entries[i].list,entries[i].line,r.currency,r.direction,r.amount_minor),i);
+  }
   for(const [i,r] of rows.entries()) {
     add(key('date',r.tenant_id,r.posted_on,r.currency,r.direction,r.amount_minor),i);
     if(/^\d{4}$/.test(r.account||''))add(key('mask',r.tenant_id,r.account,r.currency,r.direction,r.amount_minor),i);
@@ -54,19 +80,33 @@ export function moneyOverlapGroups(rows, selectedIds=null, history=rows) {
       const k=key(r.tenant_id,account(r),r.currency,r.direction,norm(r.payee)),group=cadences.get(k)||[];
       group.push(r);cadences.set(k,group);
     }
-    if(r.external_id)add(key('source',r.tenant_id,account(r),r.currency,r.direction,r.external_id),i);
   }
   const recurring=new Set([...cadences.values()].filter(monthlyCadence).flat()),steady=steadyPairs(history);
   for(const [k,indices] of buckets) {
     const kind=JSON.parse(k)[0],ordered=indices.sort((a,b)=>day(rows[a])-day(rows[b]) || a-b);
+    const passedBy=new Map();
     for(let i=1;i<ordered.length;i++) {
-      const a=ordered[i-1],b=ordered[i],gap=day(rows[b])-day(rows[a]);
-      if(kind==='mask' && gap>3 || kind==='party' && gap>31)continue;
-      // Recurrence evidence never exempts same-day observations, same-mask
-      // mirrors or reused provider IDs. It applies to its own recorded account.
-      if(kind==='party' && gap>3 && (steady.has(key(rows[a].id,rows[b].id)) ||
-        account(rows[a])===account(rows[b]) && recurring.has(rows[a]) && recurring.has(rows[b])))continue;
-      join(a,b);
+      const b=ordered[i],list=entries[b]?.list;
+      if(list && !passedBy.has(list))passedBy.set(list,Array(ordered.length));
+      const passed=passedBy.get(list) || [];
+      for(let j=i-1;;j--) {
+        while(passed[j]!==undefined)j=passed[j]=passed[passed[j]] ?? passed[j];
+        if(j<0)break;
+        const a=ordered[j],gap=day(rows[b])-day(rows[a]);
+        if(kind==='mask' && gap>3 || kind==='party' && gap>31)break;
+        // A daily series can also be adjacent in the mask bucket. Require the same
+        // feed and two different ids, never exempt a mirror on another account.
+        if(gap===1 && (kind==='party'||kind==='mask') && entries[a] && entries[a].list===entries[b]?.list &&
+          entries[a].id!==entries[b].id && steady.has(key(rows[a].id,rows[b].id)))break;
+        // Recurrence evidence never exempts same-day observations, same-mask
+        // mirrors or reused provider IDs. It applies to its own recorded account.
+        if(kind==='party' && gap>3 && (steady.has(key(rows[a].id,rows[b].id)) ||
+          account(rows[a])===account(rows[b]) && recurring.has(rows[a]) && recurring.has(rows[b])))break;
+        if(!separate(a,b)){join(a,b);break;}
+        // The row before may still be a copy. A row whose group already holds a
+        // payment of this list is passed over by every later row of the list.
+        if(held[find(a)].has(list))passed[j]=j-1;
+      }
     }
   }
   const components=new Map();

@@ -1,4 +1,5 @@
 import { queryMoney } from './money-query.js';
+import { cleanMoneyCtes } from './clean-money.js';
 import { normalizeLedgerText } from './money-analysis.js';
 import { PLATFORM_NAMES } from './money-platform.js';
 import { localDateFor } from './money-query-contract.js';
@@ -54,6 +55,19 @@ const worded = words => words.map(word => `p.wording LIKE '%${word}%'`).join(' O
 // current, identity-bound owner review. Keep conflicting deposits visible.
 const reviewedKind = `CASE WHEN a.balance_role='liability' AND ${effectiveAccountKindSql('a')} IN (${cash})
   THEN a.account_kind ELSE ${effectiveAccountKindSql('a')} END`;
+// The rows the answers set aside, such as an old file's copy of a payment the
+// bank link has too. Read only after the first reading disagrees. The check
+// keeps its own sums and sets a row aside only when the approved bank link
+// really holds an equal posting within five days.
+const setAsideSql = (environment, instant) => `WITH fin_transactions AS MATERIALIZED (
+  SELECT * FROM main.fin_transactions WHERE tenant_id=? AND posted_on BETWEEN date(?,'-6 days') AND date(?,'+6 days')
+), ${cleanMoneyCtes(null, false, environment, instant)} SELECT json_group_array(id) AS ids FROM mq_row_status WHERE NOT kept`;
+const setAside = `t.id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM fin_account_links l
+    JOIN fin_transactions p ON p.tenant_id=l.tenant_id AND p.account_slug=l.live_account_slug
+    WHERE l.tenant_id=t.tenant_id AND l.manual_account_slug=t.account_slug AND l.unlinked_at IS NULL
+      AND p.pending=0 AND p.removed_at IS NULL AND p.superseded_by_id IS NULL
+      AND p.amount_minor=t.amount_minor AND p.direction=t.direction AND p.currency=t.currency
+      AND p.posted_on BETWEEN date(t.posted_on,'-5 days') AND date(t.posted_on,'+5 days'))`;
 const raw = (environment, open, payerDetails, kind) => `WITH posted AS MATERIALIZED (
   SELECT t.id,t.account_slug,t.posted_on,t.amount_minor,t.direction,t.currency,t.description,${payerDetails ? 't.payee,' : ''}${open ? `
     lower(replace(coalesce(t.category,'') || ' ' || coalesce(t.description,''),'_',' ')) AS wording,` : ''}
@@ -65,6 +79,7 @@ const raw = (environment, open, payerDetails, kind) => `WITH posted AS MATERIALI
     AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
     AND a.superseded_by_id IS NULL AND t.amount_minor >= 0
     AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}
+    AND NOT (${setAside})
   LIMIT 10001
 ), candidates AS (
   SELECT o.id AS debit, i.id AS credit, i.account_kind AS destination,
@@ -219,7 +234,7 @@ function balances(kind, through, tenant, engine, environment, accountKind, trace
     FROM (${accounts}) GROUP BY currency ORDER BY currency`;
 }
 
-function questions(today, tenant, environment, trace = false, accountKind = reviewedKind) {
+function questions(today, tenant, environment, trace = false, accountKind = reviewedKind, copies = '[]') {
   const [from, to] = month(today, -1);
   const [history, earlierEnd] = month(today, -3);
   const filter = (start, end) => `tenant_id=${tenant} AND posted_on BETWEEN '${start}' AND '${end}'`;
@@ -229,7 +244,7 @@ function questions(today, tenant, environment, trace = false, accountKind = revi
     // That distinguishes a genuinely empty period from a capped scan.
     return [`${raw(environment, open, payerDetails, accountKind)}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
       SELECT report.*,cap.overflow FROM cap LEFT JOIN report ON NOT cap.overflow`,
-    [start, end, start, end]];
+    [start, end, copies, start, end]];
   };
   const sums = (engine, oracle, start = from, end = to) => [
     grouped(`SUM(${engine})`, 'txn', `WHERE ${filter(start, end)}`,traceColumn(trace && engine,true)),
@@ -440,8 +455,9 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
     cooldown: { get: async () => 0, set: async () => {} } };
   const tenantLiteral = "'" + tenant.replaceAll("'", "''") + "'";
   const environment = moneyPlaidEnvironment(env);
-  for (const [index, [sql, first, window, second]] of questions(today, tenantLiteral, environment).entries()) {
+  for (let [index, [sql, first, window, second]] of questions(today, tenantLiteral, environment).entries()) {
     const question = index + 1;
+    let copies = '[]';
     if (selected !== undefined && selected !== question) continue;
     const oracle = async ([statement, binds = []]) => {
       const rows = await boundedRead(() => read(env, statement, tenant, ...binds));
@@ -460,7 +476,18 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
       // below its overflow threshold. Use the supported explicit period too.
       const result = await query(env, { sql, max_rows: 100, ...window }, queryOptions);
       let decided = verdict(result, truth, question);
-      const disputed = ['FIGURE_MISMATCH', 'RESULT_KEYS_MISMATCH'].includes(decided.reason_code);
+      const differs = () => ['FIGURE_MISMATCH', 'RESULT_KEYS_MISMATCH'].includes(decided.reason_code);
+      if (window && differs()) {
+        try {
+          copies = (await boundedRead(() => read(env, setAsideSql(environment, started), tenant, window.from, window.through)))[0].ids;
+          if (copies !== '[]') {
+            [, first, , second] = questions(today, tenantLiteral, environment, false, reviewedKind, copies)[index];
+            truth = await oracle(first);
+            decided = verdict(result, truth, question);
+          }
+        } catch { /* The first reading's disagreement stands. */ }
+      }
+      const disputed = differs();
       if (second && disputed) {
         try {
           const open = await oracle(second);
@@ -477,7 +504,7 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
           const stored = !disputed;
           if (stored && !(await boundedRead(()=>read(env,`SELECT 1 FROM fin_accounts a
             WHERE a.tenant_id=? AND a.superseded_by_id IS NULL AND ${reviewedKind}<>a.account_kind LIMIT 1`,tenant))).length) continue;
-          const [detailSql, detailRaw] = questions(today,tenantLiteral,environment,true,stored?'a.account_kind':reviewedKind)[index];
+          const [detailSql, detailRaw] = questions(today,tenantLiteral,environment,true,stored?'a.account_kind':reviewedKind,copies)[index];
           const baseline = stored ? await oracle(detailRaw) : truth;
           if (stored && !['FIGURE_MISMATCH','RESULT_KEYS_MISMATCH'].includes(verdict(result,baseline,question).reason_code)) continue;
           const period = window ? window.from+' to '+window.through : 'through '+(question===4?month(today,-1)[1]:today);

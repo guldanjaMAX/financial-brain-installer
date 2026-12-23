@@ -40,9 +40,12 @@ import { safeAnswerErrorText } from "./worker/src/lib/answer-render.js";
 import { ownerConfidenceLine } from "./worker/src/lib/confidence.js";
 import { verifiedStoreLead, DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentGapSummary, documentRecordTitle, documentResultTitle, driveLoadingNote, isConnectorGap, markerSafe, mixedOutlookCoverageNote } from "./worker/src/lib/document-answer.js";
 import { DOCUMENT_SET_ASIDE_EMPTY } from "./worker/src/lib/think-candidate-policy.js";
+import { withoutSavedCallNote } from "./worker/src/lib/saved-call-note.js";
+import { withoutFileOwnerNote } from "./worker/src/lib/file-owner.js";
 import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
 import { projectionQueryCatchupEligible } from "./worker/src/lib/store-d1.js";
 import { identityClarificationAnswer } from './worker/src/lib/answer-identity.js';
+import { ANSWER_TIME_GAP, BUSY_BRAIN_LINE, RECORDS_IN_TIME_LINE } from "./worker/src/lib/answer-budget.js";
 import { projectQueryTiming } from './worker/src/lib/query-timing.js';
 import { PUBLIC_INSTALL_SMOKE_TITLE } from "./worker/src/lib/install-smoke.js";
 
@@ -132,7 +135,8 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
   // "event" prefix agree with the Worker by construction.
   const dateLabel = row => documentDateLabel({ ts: row.ts || null, question_time_zone: payload.time_window?.time_zone,
     ...(row.record_observation ? { record_observation: row.record_observation } : {}),
-    date_reliable: row.date_reliable === true, date_source: row.date_source || null, question_time: row.question_time });
+    date_reliable: row.date_reliable === true, date_source: row.date_source || null, question_time: row.question_time,
+    local_day: row.local_day });
   const docs = cited.map(n => payload.results[n - 1]);
   const coverage = `Read ${read} of ${retrieved} retrieved records from ${[...new Set(docs.map(d => d.source || "?"))].join(", ") || "sources unverified"}, dated ${[...new Set(docs.map(dateLabel))].join(", ") || "dates unverified"}.`;
   const estimates = rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.'
@@ -179,6 +183,9 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
     if (moneyFigure.test(answer) || moneyFigure.test(payload.confidence_text)) {
       return "the Worker's bounded reading contained a money figure without evidence";
     }
+    // A search that ran out of time says so first. Only that exact line counts,
+    // and only in front of a reading that claims nothing.
+    if (c.percent <= 10 && prose.startsWith(BUSY_BRAIN_LINE + " ")) prose = prose.slice(BUSY_BRAIN_LINE.length + 1);
     const legacyCount = Number(prose.match(/^(\d+) retrieved record\(s\) reached the sensitive-record screen\./)?.[1] || 0);
     const screened = payload.documents_set_aside ?? legacyCount;
     const screenedText = payload.documents_set_aside == null
@@ -253,6 +260,16 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
     remaining = remaining.slice(next.length + 1);
   }
   return null;
+}
+
+// An answer that ran out of time leads with one fixed line. Admit exactly that
+// line, only in front of quoted records and only with its own gap.
+function withoutTimeLine(payload) {
+  const lead = RECORDS_IN_TIME_LINE + "\n\n", contract = payload.answer_contract;
+  return contract?.kind === "document" && [2, 3].includes(contract.rung) && contract.written !== true &&
+    payload.citations.length > 0 && typeof payload.answer === "string" && payload.answer.startsWith(lead) &&
+    payload.gaps.some(gap => gap?.type === ANSWER_TIME_GAP && gap.detail === RECORDS_IN_TIME_LINE)
+    ? { ...payload, answer: payload.answer.slice(lead.length) } : payload;
 }
 
 // Check the moved quotations against the same closed grammar and citations as
@@ -366,9 +383,18 @@ export function answerResponseContractDiagnostic(payload) {
       !nonemptyResponseText(evidenceGate.error)) {
     return "the Worker returned an incomplete or incompatible evidence gate";
   }
+  // This line stands above everything else in the answer.
+  payload = withoutTimeLine(payload);
   const evidenceGateHasError = Boolean(evidenceGate) &&
     Object.prototype.hasOwnProperty.call(evidenceGate, "error");
 
+  // The paragraph about saved start times stands above the reading. Check its
+  // own shape, then hold the reading below it to the same closed grammar.
+  payload = withoutSavedCallNote(payload);
+  if (!payload) return "the Worker returned an incompatible saved call note";
+  // The line about somebody else's file stands between that and the reading.
+  payload = withoutFileOwnerNote(payload);
+  if (!payload) return "the Worker returned an incompatible file owner note";
   const normalized = normalizeCoverageReading(payload);
   if (normalized.error) return normalized.error;
   payload = normalized.payload;
@@ -555,11 +581,25 @@ function cleanConfiguredWithhold(payload, expectedModel) {
     !isRetrievalFailureDegradation(payload.degraded, payload.degraded_reason);
 }
 
+// A list of saved mail in the order it came in is not a document/model probe:
+// the Worker writes every line of it from the saved times. The sources it
+// names must still be its own.
+function mailListProbe(payload) {
+  const contract = payload?.answer_contract, { answer, results, citations, gaps } = payload ?? {};
+  if (contract?.kind !== 'document' || contract.saved_mail !== true || payload.mode !== 'think' ||
+      payload.model || payload.answer_error || payload.error || payload.status ||
+      !Array.isArray(results) || !Array.isArray(citations) || !Array.isArray(gaps) ||
+      typeof answer !== 'string' || !/^\S.*Coverage: .*Missing or counted twice: .*Estimates: .*How to check: /s.test(answer)) return false;
+  const named = new Set([...answer.matchAll(/\[(\d+)\]/g)].map(match => Number(match[1])));
+  return named.size === citations.length && citations.every(citation => named.has(citation?.n) &&
+    citation.title === documentResultTitle(results[citation.n - 1]?.title));
+}
+
 // A deterministic bank reading is not a document/model probe. Continue to a
 // saved document question; if all probes are bank readings, retain a warning
 // rather than claiming the configured answer model or document gate ran.
 function ledgerAnswerProbe(payload) {
-  return responseObject(payload) && payload.mode === 'think' &&
+  return mailListProbe(payload) || responseObject(payload) && payload.mode === 'think' &&
     !documentBoundaryTextDiagnostic(payload) &&
     nonemptyResponseText(payload.answer) && responseObject(payload.ledger) &&
     nonemptyResponseText(payload.ledger.kind) && !payload.model && !payload.answer_error && !payload.error &&
@@ -1471,7 +1511,8 @@ export class Acceptance {
         const bounded = r.status === 200 && !failure && n === 0 && Number.isSafeInteger(setAside) && setAside > 0 &&
           r.json.answer_contract?.rung === 4 && r.json.answer_contract.retrieved_count === setAside &&
           Array.isArray(r.json.gaps) && r.json.gaps.some(gap => gap?.type === 'sensitive_documents_withheld') &&
-          answerResponseContractDiagnostic({ ...r.json, mode: 'think', citations: [] }) === null;
+          (mailListProbe({ ...r.json, mode: 'think', citations: [] }) ||
+            answerResponseContractDiagnostic({ ...r.json, mode: 'think', citations: [] }) === null);
         return {
           failing: transientProbeHttp(r.status) || (n === 0 && !bounded) || failure,
           value: {
@@ -1568,8 +1609,10 @@ export class Acceptance {
       const attempt = await this.retryTransientProbe(budget, async () => {
         const r = await this.post("/api/rag/think", { q, limit: 5 });
         // Preserve the existing transient-retrieval retry classification and
-        // the shared tier budget for every saved answer probe.
-        return { failing: transientProbeHttp(r.status) || isRetrievalFailureDegradation(r.json?.degraded, r.json?.degraded_reason), value: r };
+        // the shared tier budget for every saved answer probe. A busy database
+        // can also leave the owner's own corrections unread (none, with a notice).
+        const correctionsUnread = Boolean(r.json?.owner_correction_notice) && r.json.owner_corrections?.length === 0;
+        return { failing: transientProbeHttp(r.status) || correctionsUnread || isRetrievalFailureDegradation(r.json?.degraded, r.json?.degraded_reason), value: r };
       });
       const response = attempt.value;
       const diagnostic = response.ok ? answerUnavailableDiagnostic(response.json) : null;
@@ -1634,7 +1677,7 @@ export class Acceptance {
       this.record(t, "think endpoint", FAIL, `HTTP ${think.status}`);
     } else if (ledgerAnswerProbe(think.json)) {
       this.record(t, "document answer probe", WARN,
-        "saved answer probes returned deterministic bank readings; document synthesis and the configured answer model remain unverified");
+        "saved answer probes returned deterministic bank readings or lists of saved mail; document synthesis and the configured answer model remain unverified");
     } else {
       // Validate the complete public response envelope before trusting answer
       // text. A malformed 200 containing plausible prose is not proof that the

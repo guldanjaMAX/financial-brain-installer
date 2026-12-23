@@ -4,12 +4,16 @@ import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefi
 import { moneyFromDecimal } from './financial-money.js';
 import { moneyMinorText } from './money-format.js';
 import { moneyItemEnvironmentSql, moneyPlaidEnvironment, moneyLedgerScopeSql } from './money-feed-assignment.js';
+import { CONNECTOR_READ_SCOPE } from './connector-read-boundary.js';
 
 const MAX_ACCOUNTS = 1000, MAX_ROWS = 10000;
 const exact = Number.isSafeInteger;
 const instant = value => typeof value === 'string' && /Z$/.test(value) && Number.isFinite(Date.parse(value));
 const tenant = env => String(env.BANK_FEED_TENANT || 'primary');
 const gapState = state => state === 'gap' || state === 'pending_gap';
+// An account with nothing saved has no comparison to finish. It never counts
+// as a match, and it does not weaken an answer about the other accounts.
+export const bankComparisonOpen = check => !['match','empty'].includes(check.state);
 const identity = a => JSON.stringify([a.id,a.tenant_id,a.account_slug,a.entity_slug,a.external_ref,
   a.source_feed,a.currency,a.account_kind,a.balance_role]);
 const inventorySql = environment => `SELECT p.tenant_id,p.item_ref,p.account_ref,p.provider_account_id,p.provider_source_id,p.connection_id,p.provider,
@@ -117,6 +121,9 @@ async function ledgerSnapshot(read, a, environment, asOf) {
     fingerprint:[...new Uint8Array(digest)].map(n => n.toString(16).padStart(2,'0')).join('') };
 }
 const dbReader = env => async (sql, binds = []) => (await env.DB.prepare(sql).bind(...binds).all()).results;
+const hasPostings = async (read, a, environment) => (await read(`SELECT 1 AS saved FROM fin_transactions t
+  WHERE tenant_id=? AND account_slug=? AND removed_at IS NULL AND superseded_by_id IS NULL
+    AND ${moneyLedgerScopeSql('fin_transactions','t',environment)} LIMIT 1`, [a.tenant_id,a.account_slug])).length > 0;
 
 // Installed owner only. A balance assertion alone cannot prove the history.
 // Bind the answer to the exact question, listing and independent comparison.
@@ -198,7 +205,7 @@ export async function reserveBankBalanceCheck(env,itemRef,now,retry=null) {
 // Net agreement settles the balance question only. The money readers
 // assess transaction history independently from this arithmetic check.
 export const bankComparisonUnresolved = check =>
-  check.unresolved_gap || check.review_required || !['match','net_only'].includes(check.state);
+  check.unresolved_gap || check.review_required || (check.state !== 'net_only' && bankComparisonOpen(check));
 
 // Coverage retains each dated amount and missing check once; repeated per-account
 // prose in internal confidence must not crowd a readable figure out of MCP.
@@ -404,6 +411,8 @@ function describe(row, owner) {
   const date = instant(row.as_of) ? row.as_of.slice(0,10) : 'an unavailable date';
   const money = n => `${row.currency} ${moneyMinorText(Math.abs(n),row.currency)}`;
   const label = accountLabel(row);
+  if (row.state === 'empty') return `${label}: ${row.limited ? 'This connection shows no transactions for this account'
+    : 'No transactions have come in through this bank link yet'}, so there is nothing to compare with the bank.`;
   let text = row.state === 'match' ? `Matches the bank as of ${date}.`
     : row.state === 'net_only' ? `The totals add up. The difference is ${money(0)} as of ${date}. I haven’t checked every entry against a statement yet.`
     : gapState(row.state) ? `Off by ${money(row.gap_minor)} as of ${date}.`
@@ -469,6 +478,12 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
           !await reviewedHistory(read,a,anchor.asOf.slice(0,10),anchor.reviewedOpening.through,anchor.reviewedOpening.proof)) state = 'ledger_unverified';
         else if (['match','opening_required'].includes(state) && (!instant(a.checked_at) || Date.parse(a.checked_at)>now || now-Date.parse(a.checked_at)>86400000 ||
           !instant(a.as_of) || now-Date.parse(a.as_of)>86400000)) state = gapState(a.state) ? a.state : 'stale';
+        // Two equal bank balances around nothing saved prove nothing. Decided
+        // while reading: the stored opening stays ready for the first posting.
+        else if (state === 'match' && !snapshot.rows.length && !await hasPostings(read,a,moneyPlaidEnvironment(env))) {
+          state = 'empty';
+          a.limited = Boolean(env[CONNECTOR_READ_SCOPE]);
+        }
       }
       const notice = a.provider === 'simplefin' && a.id && a.identity_json === identity(a)
         ? await referenceNotice(read,a,moneyPlaidEnvironment(env)) : '';
@@ -530,6 +545,6 @@ export async function helpBankTieOutStatus(env, {now = Date.now()} = {}) {
   if (await bankBalanceCheckReason(env) === 'tie_out_gap') return 'gap';
   const observed = await readBankBalanceChecks(env, {now});
   if (observed.reason === 'tie_out_gap') return 'gap';
-  return !observed.unavailable && observed.checks.length > 0 &&
-    observed.checks.every(row => row.state === 'match' && !row.unresolved_gap) ? 'verified' : 'unavailable';
+  return !observed.unavailable &&
+    observed.checks.some(row => row.state === 'match') && !observed.checks.some(row => bankComparisonOpen(row) || row.unresolved_gap) ? 'verified' : 'unavailable';
 }

@@ -202,7 +202,7 @@ test("the full connector journey, register through revocation", async () => {
   const tools = await (await worker.fetch(jsonPost("/mcp", {
     jsonrpc: "2.0", id: 2, method: "tools/list",
   }, bearer), testEnv)).json();
-  assert.deepEqual(tools.result.tools.map((t) => t.name), ["send_help_note", "brain_money_query", "brain_money_overview", "brain_money_guide", "ask", "search", "fetch", "conversations"]);
+  assert.deepEqual(tools.result.tools.map((t) => t.name), ["send_help_note", "brain_money_query", "brain_money_overview", "brain_money_guide", "ask", "search", "fetch", "conversations", "brain_status"]);
   const fetchTool = tools.result.tools.find((tool) => tool.name === "fetch");
   assert.deepEqual(fetchTool.inputSchema.properties.offset, {
     type: "integer",

@@ -39,6 +39,7 @@ test("every desktop tool redirects oversized UTF-8 replies without exposing part
     brain_money_guide: /brain_money_query/,
     brain_think: /brain_search.*limit/,
     brain_search: /brain_search.*limit/,
+    brain_calendar: /brain_calendar for fewer days/,
     brain_fetch: /brain_search.*limit/,
     brain_health: /brain_health --|brain doctor/,
     brain_remember: /brain_search.*limit/,
@@ -1660,7 +1661,7 @@ test("brain_think is optional, always returns candidates, and initialize teaches
     assert.equal(tools.some((tool) => tool.name === "brain_fetch"), true, "the full record reader is listed");
     assert.deepEqual(ownerTools.map((tool) => tool.name), [
       "brain_send_help_note",
-      "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+      "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_calendar", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
       "brain_conversations", "brain_save_conversation",
     ], "the owner-assistant catalog includes the help note action, five report tools, and both summary tools");
     assert.deepEqual(Object.keys(searchDefinition.inputSchema.properties).sort(), [

@@ -357,7 +357,7 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
     // Rebuild the released-reader metadata from its checked proof before the
     // canonical writer applies provenance and the retained-document boundary.
     const metadata={};
-    for(const key of ['platform','drive_id','mime','extracted_as','extraction_note']) {
+    for(const key of ['platform','drive_id','mime','extracted_as','extraction_note','file_owner']) {
       if(Object.hasOwn(e.metadata??{},key))metadata[key]=e.metadata[key];
     }
     const {rootFolderId,path}=plan.read.folderProof;

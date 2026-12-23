@@ -1049,7 +1049,8 @@ test('clean views prefer live history, retain earlier imports, and drop lifecycl
   assert.deepEqual({ ...result.rows[0] }, { side: 'business', total: 30, n: 2 });
   const coverage = await queryMoney(f.env, { sql: 'SELECT * FROM coverage ORDER BY account_slug' });
   assert.equal(coverage.row_count, 2);
-  assert.equal(coverage.rows.find(r => r.account_slug === 'old-import').possible_duplicate_count, 1);
+  const old = coverage.rows.find(r => r.account_slug === 'old-import');
+  assert.deepEqual([old.row_count, old.duplicate_rows_removed, old.possible_duplicate_count], [1, 1, 0], 'a copy that was left out is settled');
   assert.equal(coverage.rows.find(r => r.account_slug === 'live-feed').feed_kind, 'plaid');
   assert.equal(coverage.rows.find(r => r.account_slug === 'live-feed').row_count, 1);
   assert.equal(coverage.rows[0].last_sync, null, 'never substitute an observation time for successful sync');

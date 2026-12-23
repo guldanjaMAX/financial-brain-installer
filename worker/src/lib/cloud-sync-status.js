@@ -1,7 +1,7 @@
 import {hasMicrosoftCalendarScope} from './microsoft-consent.js';
 import {HELP_CALENDAR_CODES,HELP_CLOUD_FAILURE_CODES} from './help-intake-contract.js';
 import {helpHttpFields} from './help-bank-codes.js';
-export const OUTLOOK_ATTACHMENT_NOTE = 'Attachment contents are not read; email text and attachment details remain available.';
+export const OUTLOOK_ATTACHMENT_NOTE = 'Some attachment contents are not read. The emails themselves and the names of those files are in your Brain.';
 export const SIMPLEFIN_PAYMENT_LINE = 'SimpleFIN says your plan needs payment. Sign in at SimpleFIN and check your plan.';
 const failureCodes = {...HELP_CLOUD_FAILURE_CODES,
   simplefin: {...HELP_CLOUD_FAILURE_CODES.simplefin, payment: ['simplefin_payment_required']}};

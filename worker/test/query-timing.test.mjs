@@ -184,7 +184,8 @@ test('unified records concurrent retrieval and stored screening without answer-m
   assert.equal(f.counts.keyword, 1);
   assert.equal(f.counts.vector, 1);
   assert.equal(f.counts.answer, 0);
-  assert.deepEqual(f.clock.events.filter(event => event.stage === 'screening'), [{ stage: 'screening', start: 2000 }]);
+  // The matching pages are read before the list of sources, not after it.
+  assert.deepEqual(f.clock.events.filter(event => event.stage === 'screening'), [{ stage: 'screening', start: 1500 }]);
   assert.equal(body.timing.total_ms, 2100);
   assert.equal(body.timing.stages.answer_llm.calls, 0);
   assert.equal(body.timing.route, 'unified');
@@ -295,7 +296,7 @@ test('remote MCP search and answer errors retain the actual backend spans', asyn
   assert.equal(search.counts.keyword, 1);
   assert.equal(search.counts.answer, 0);
   assert.equal(found.body.result._meta.timing.route, 'mcp.search');
-  assert.deepEqual(search.clock.events.filter(event => event.stage === 'screening'), [{ stage: 'screening', start: 2000 }]);
+  assert.deepEqual(search.clock.events.filter(event => event.stage === 'screening'), [{ stage: 'screening', start: 1500 }]);
   assert.equal(found.body.result._meta.timing.total_ms, 2100);
   assert.equal(found.body.result._meta.timing.stages.mcp_wrapping.calls, 2);
   assert.equal(JSON.parse(found.body.result.content[0].text).results.length, 1);

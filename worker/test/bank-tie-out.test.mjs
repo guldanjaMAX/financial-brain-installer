@@ -918,13 +918,14 @@ test('freshness question uses one owner status per source and keeps the stale ba
       name, kind, stamp('01'), stamp(day), stamp(day));
   }
   f.raw("UPDATE sources SET stale_reason='AUTH_EXPIRED' WHERE name='files'");
+  f.env.BRAIN_TIMEZONE = 'America/Phoenix';
   const result = await askOwner(f, 'What data is missing or out of date in my Brain?');
-  const lead = result.answer.split('\n\nCoverage:')[0];
-  assert.equal(result.citations.length, 4);
-  assert.match(lead, /Gmail.*2026-12-19/);
-  assert.match(lead, /Drive.*2026-12-04/);
-  assert.match(lead, /Orders.*2026-12-18/i);
-  assert.match(lead, /1234.*out of date.*2026-12-14/);
+  assert.equal(result.answer_contract.kind, 'status');
+  assert.match(result.answer, /^- Gmail: last good load today at 5:00 AM\.$/m);
+  assert.match(result.answer, /^- Google Drive: last good load Friday, December 4 at 5:00 AM \(15 days ago\)\. It needs you to sign in again\.$/m);
+  assert.match(result.answer, /^- Business data \(orders\): last good load yesterday at 5:00 AM\.$/m);
+  assert.match(result.answer, /^- Your bank: last balance from the bank Monday, December 14 at 5:00 AM \(5 days ago\)\..*ending 1234/m);
+  assert.match(result.answer, /^2 things need you\. Start with this one: Your bank had no good check for more than 2 days\..*After that: sign in to Google again\./m);
   assert.doesNotMatch(result.answer, /AUTH_EXPIRED|CHECK_OK|Confidence:|\d+%/);
   assert.equal(result.evidence_gate.complete, false);
 });
