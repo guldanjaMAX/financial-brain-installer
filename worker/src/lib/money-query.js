@@ -338,15 +338,24 @@ FROM feed_accounts p WHERE p.connected AND NOT EXISTS (
 ORDER BY tenant_id,account_slug,account_ref LIMIT 1001`;
 
 // The owner approved both halves as one account: add their months up under the live half.
-function linkedAsOne(data) {
+function linkedAsOne(data, today) {
   const halves = new Map(), rows = [];
   for (const { linked_identity, feed_mode, counts, ...account } of data) {
     const row = { ...account, counts: JSON.parse(counts ?? '{}') }, other = linked_identity && halves.get(linked_identity);
     if (!other) { rows.push(row); if (linked_identity) halves.set(linked_identity, row); continue; }
     const months = { ...other.counts }, days = [other, row];
     for (const [month, n] of Object.entries(row.counts)) months[month] = (months[month] ?? 0) + n;
+    // A link has at most two halves. Preserve either proof and never span a hole.
+    const ranges = days.filter(r => r.coverage_verified === 1 && r.covered_from <= today)
+      .map(r => ({ covered_from: r.covered_from, covered_to: r.covered_to > today ? today : r.covered_to }))
+      .sort((a, b) => a.covered_from.localeCompare(b.covered_from));
     Object.assign(other, feed_mode === 'live' ? row : {}, { counts: months, last4: other.last4 ?? row.last4,
       first_row: days.map(r => r.first_row).filter(Boolean).sort()[0] ?? null, last_row: days.map(r => r.last_row).filter(Boolean).sort().at(-1) ?? null });
+    const [first, second] = ranges;
+    if (!first) continue;
+    if (second && shiftDay(first.covered_to, 1) < second.covered_from) other.verified_ranges = ranges;
+    else Object.assign(other, { coverage_verified: 1, covered_from: first.covered_from,
+      covered_to: second && second.covered_to > first.covered_to ? second.covered_to : first.covered_to });
   }
   return rows;
 }
@@ -362,7 +371,7 @@ async function readYearCoverage(body, read, as_of, started, environment) {
   const through = today < to ? today : to;
   const data = await read(yearCoverageSql(environment, started), [from, through]);
   if (data.length > 1000) throw error('MONEY_QUERY_UNAVAILABLE', 'coverage_inventory_limit');
-  const rows = linkedAsOne(data).map(({ counts: byMonth, ...account }) => {
+  const rows = linkedAsOne(data, today).map(({ counts: byMonth, ...account }) => {
     const months = YEAR_MONTHS.map((month, i) => ({ month, row_count: byMonth[String(i + 1).padStart(2, '0')] ?? 0 }));
     const holes = months.filter(month => month.row_count === 0).map(month => month.month);
     const coverageVerified = account.coverage_verified === 1 && account.covered_from <= today;
