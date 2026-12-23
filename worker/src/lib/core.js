@@ -546,6 +546,7 @@ async function callLLMImpl(env, {
         content: [{ type: "text", text }],
         model: workersModel,
         usage: data?.usage || {},
+        ...(data?.choices?.[0]?.finish_reason === "length" ? { cut_off: true } : {}),
         provider: "cloudflare-workers-ai",
         ...(!apiKey && !modelIsCloudflare
           ? { provider_fallback: "anthropic_key_missing" }

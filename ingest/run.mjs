@@ -2074,11 +2074,19 @@ export async function prepare(file, { sourceName, ocr = null, photos = true, hol
     }
   }
 
+  // These bytes may be stored from before scanned pages beside typed ones were
+  // accounted for. The fuller reading has its own mark, so it is sent once,
+  // and a later, poorer reading of the same bytes never replaces it.
+  const scansRead = got.provenance?.keeps_typed_text === true;
+  const typedReliable = got.observation?.text_reliable === true;
+  const readHash = scansRead || (got.incomplete && typedReliable) ? sha(`${hash}:scanned pages read`) : null;
+
   return {
     ...(got.unread ? { unread: got.unread } : {}),
     ...(got.incomplete ? { incomplete: true } : {}),
     observation,
-    hash,
+    hash: scansRead ? readHash : readHash ? sha(`${hash}:scanned pages named`) : hash,
+    ...(readHash ? { readHash } : {}),
     observation,
     ...(got.reportCompany ? { reportCompany: got.reportCompany } : {}),
     ...(Array.isArray(got.ocr_page_request_ids)
@@ -2102,7 +2110,8 @@ export async function prepare(file, { sourceName, ocr = null, photos = true, hol
       // flag that never reaches the reader is not a flag.
       ...(got.provenance
         ? { text_source: got.provenance.text_source, text_reliable: got.provenance.text_reliable }
-        : { text_source: "native", text_reliable: got.incomplete !== true }),
+        // Typed text stays reliable when what is missing is a named scanned page.
+        : { text_source: "native", text_reliable: got.incomplete !== true || typedReliable }),
       metadata: {
         category: sourceName, extracted_as: got.how, bytes: actualBytes,
         ...(note ? { extraction_note: note } : {}),

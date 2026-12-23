@@ -42,6 +42,7 @@ export const OCR_BANNER =
   "text layer in the file. It can be wrong, and figures especially can be wrong.";
 
 export const pageMarker = (n) => `[[page ${n} | OCR]]`;
+export const typedPageMarker = (n) => `[[page ${n} | typed]]`;
 export const unreadablePageMarker = (n, why) => `[[page ${n}: could not be read — ${why}]]`;
 
 /**
@@ -201,7 +202,9 @@ export function judgePage(raw) {
  *
  * `pages` is `[{ page, text, error }]` in page order; `error` marks a page that
  * never reached the model at all (no image on it, a request that failed), and
- * is counted as unreadable rather than quietly dropped.
+ * is counted as unreadable rather than quietly dropped. In a PDF that mixes
+ * typed and scanned pages, `typed_only` marks a page that needed no reading,
+ * and `typed` is the typed text (a title, a stamp) found on any page.
  *
  * Returns either `{ ok: false, refusal }` or
  * `{ ok: true, text, provenance, note }`.
@@ -209,11 +212,13 @@ export function judgePage(raw) {
 export function assembleOcr(pages, { totalPages, model } = {}) {
   const total = totalPages || pages.length;
   const judged = pages.map((p) => {
+    if (p?.typed_only) return { page: p.page, status: "typed", typed: p.typed, metrics: { chars: p.typed.length } };
     if (p?.error) {
-      return { page: p.page, status: "unreadable", text: "", reason: p.error, metrics: { chars: 0 } };
+      return { page: p.page, typed: p.typed, omitted: p.omitted, status: "unreadable", text: "", reason: p.error, metrics: { chars: 0 } };
     }
-    return { page: p.page, ...judgePage(p?.text) };
+    return { page: p.page, typed: p.typed, ...judgePage(p?.text) };
   });
+  const typed = judged.filter((p) => p.status === "typed");
 
   const read = judged.filter((p) => p.status === "read");
   const blank = judged.filter((p) => p.status === "blank");
@@ -221,19 +226,23 @@ export function assembleOcr(pages, { totalPages, model } = {}) {
 
   // Blank pages are not failures, so they leave the denominator: a bundle with
   // ten scanned sheets and four genuinely empty backs is not half-failed.
-  const attempted = read.length + unreadable.length;
-  const unreadableShare = attempted ? unreadable.length / attempted : 1;
+  // Nor is a page past the configured limit evidence about this scan.
+  const failed = unreadable.filter((p) => !p.omitted).length;
+  const attempted = read.length + failed;
+  const unreadableShare = attempted ? failed / attempted : 1;
 
   const body = judged
     .map((p) => {
-      if (p.status === "read") return `${pageMarker(p.page)}\n${p.text}`;
-      if (p.status === "blank") return `${pageMarker(p.page)}\n${BLANK_SENTINEL}`;
-      return unreadablePageMarker(p.page, p.reason || "unreadable");
+      const own = p.typed ? `\n${p.typed}` : "";
+      if (p.status === "typed") return `${typedPageMarker(p.page)}${own}`;
+      if (p.status === "read") return `${pageMarker(p.page)}${own}\n${p.text}`;
+      if (p.status === "blank") return `${pageMarker(p.page)}${own}\n${BLANK_SENTINEL}`;
+      return `${unreadablePageMarker(p.page, p.reason || "unreadable")}${own}`;
     })
     .join("\n\n");
 
   const legible = read.reduce((n, p) => n + (p.metrics.legible_chars || 0), 0);
-  const perPage = total ? legible / total : 0;
+  const perPage = total > typed.length ? legible / (total - typed.length) : 0;
 
   if (!read.length) {
     return {
@@ -246,7 +255,7 @@ export function assembleOcr(pages, { totalPages, model } = {}) {
     return {
       ok: false,
       refusal:
-        `OCR was attempted and ${unreadable.length} of ${attempted} page${attempted === 1 ? "" : "s"} came back unreadable ` +
+        `OCR was attempted and ${failed} of ${attempted} page${attempted === 1 ? "" : "s"} came back unreadable ` +
         `(${unreadable[0].reason})`,
       diagnostics: { pages: judged, per_page_chars: Math.round(perPage) },
     };
@@ -265,6 +274,7 @@ export function assembleOcr(pages, { totalPages, model } = {}) {
   }
 
   const partial = unreadable.length > 0;
+  const gaps = read.filter((p) => p.metrics.unreadable_marks).map((p) => p.page);
   const digits = read.map((p) => p.metrics.digit_ratio ?? 0);
 
   return {
@@ -276,22 +286,24 @@ export function assembleOcr(pages, { totalPages, model } = {}) {
       confidence: ocrConfidence({ read: read.length, blank: blank.length, unreadable: unreadable.length, judged }),
       model: model || null,
       pages_total: total,
-      pages_read: read.length,
+      pages_read: read.length + typed.length,
+      ...(judged.some((p) => p.typed) ? { keeps_typed_text: true } : {}),
       pages_blank: blank.length,
       pages_unreadable: unreadable.length,
       chars_per_page: Math.round(perPage),
       mean_digit_ratio: digits.length ? +(digits.reduce((a, b) => a + b, 0) / digits.length).toFixed(3) : 0,
       per_page: judged.map((p) => ({
         page: p.page,
-        status: p.status,
+        ...(p.status === "typed" ? { status: "read", typed: true } : { status: p.status }),
         chars: p.metrics.legible_chars ?? p.metrics.chars ?? 0,
         unreadable_marks: p.metrics.unreadable_marks || 0,
         ...(p.reason ? { reason: p.reason.slice(0, 160) } : {}),
       })),
     },
-    note: partial
+    note: (partial
       ? `read by OCR from a scanned image; ${unreadable.length} of ${total} page${total === 1 ? "" : "s"} could not be read and ${unreadable.length === 1 ? "is" : "are"} marked in the text`
-      : `read by OCR from a scanned image, so the text is a machine's reading of a picture and can be wrong`,
+      : `read by OCR from a scanned image, so the text is a machine's reading of a picture and can be wrong`) +
+      (gaps.length ? `; page${gaps.length === 1 ? "" : "s"} ${gaps.slice(0, 20).join(", ")}${gaps.length > 20 ? ` and ${gaps.length - 20} more` : ""} could only be read in part and the gaps are marked in the text` : ""),
   };
 }
 

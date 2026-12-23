@@ -70,7 +70,7 @@ test('Google refresh receipts override a ready registry and route the exact leg 
     assert.equal(status.sources.find(s=>s.kind===kind).repair_action, action);
     assert.equal(status.sources.find(s=>s.kind===kind).coverage.live_updates.state, 'stale');
   }
-  assert.match(ownerSourceRows(freshness.sources).join('\n'), /Reconnect your Google account, then refresh Calendar/);
+  assert.match(ownerSourceRows(freshness.sources).join('\n'), /Calendar: Open Connections in your Brain and choose Reconnect/);
   const checkup = {...freshness,completed:true,checks:[{name:'Google connection',status:'ok'}]};
   const note = buildHelpEvidence(checkup,NOW);
   assert.equal(validHelpEvidence(note), true);
@@ -120,7 +120,7 @@ test('staged cloud refresh reports revoked consent before a provider page commit
   assert.deepEqual(report.sources.map(s=>[s.kind,s.state,s.repair_action,s.refresh_mode]),[
     ['drive','broken','reconnect_google','cloud'], ['gmail','broken','reconnect_google','cloud'],
   ]);
-  assert.ok(ownerSourceRows(report.sources).every(line=>line.includes('Reconnect Google in Access')));
+  assert.ok(ownerSourceRows(report.sources).every(line=>line.includes('Open Connections in your Brain and choose Reconnect')));
   const coverage = await coverageGapReport(f.env,{allowedSources:['gmail']});
   assert.deepEqual(coverage.gaps.filter(gap=>gap.type==='sync_broken').map(gap=>gap.source), ['gmail']);
 });

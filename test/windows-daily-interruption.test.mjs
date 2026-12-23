@@ -32,6 +32,13 @@ test("daily recognizes the old PowerShell action for replacement and rollback, a
   const options = {platform:"win32", nodePath:definition.node_path, runnerPath:definition.runner_path,
     brainPath:definition.brain_path, nodeRealpath:p=>p, nodePathExists:()=>true, nodePathStat:()=>({isFile:()=>true}),
     nodePathAccess:()=>{}, runnerPathUsable:()=>true, includeOwnerLogon:true};
+  const prior = buildDailyRefreshDefinition(plan, {...options, windowsImplicitEngine:true});
+  assert.match(prior.native_contract.arguments, /^\/\/B \/\/NOLOGO "/);
+  const priorStatus = statusDailyRefreshSchedule(plan, {...options,
+    adapter:{read:()=>({exists:true,owned:true,enabled:true,definition:prior})}});
+  assert.equal(priorStatus.plan_matches_registered_definition,true);
+  assert.equal(priorStatus.needs_refresh,true);
+  assert.equal(priorStatus.verified,false);
   for (const windowsLegacyPowerShell of [true,false]) {
     const task=buildDailyRefreshDefinition(plan,{...options,windowsLegacyPowerShell});
     const adapter={read:()=>({exists:true,owned:true,enabled:true,definition:task})};
@@ -57,7 +64,7 @@ test("daily waits for a console-free Windows runner and preserves argv and exit 
   const task = buildDailyRefreshDefinition({...plan,manifest_path}, {platform:"win32",nodePath:process.execPath,runnerPath,home});
   const {command,arguments:args}=task.native_contract;
   assert.match(command,/wscript\.exe$/i);
-  assert.match(args,/^\/\/B \/\/NOLOGO ".+daily-refresh-host\.js" /);
+  assert.match(args,/^\/\/B \/\/NOLOGO \/\/E:JScript ".+daily-refresh-host\.js" /);
   assert.match(args,/-WindowStyle Hidden/i);
   assert.match(args,/CreateNoWindow\s*=\s*\$true/i);
   const invoke = () => {

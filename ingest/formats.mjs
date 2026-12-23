@@ -209,6 +209,8 @@ export async function pdfPassIsolated(buf, {
             ? labelPdfPages(message.page_text) : {}),
           pageImages: Array.isArray(message.pageImages) ? message.pageImages : null,
           imageError: typeof message.imageError === "string" ? message.imageError : null,
+          ...(Array.isArray(message.scans) && Array.isArray(message.typed_pages)
+            ? { scans: message.scans, typedPages: message.typed_pages } : {}),
         });
       } else failSystem("invalid result protocol");
     });
@@ -244,7 +246,7 @@ export async function pdfPassIsolated(buf, {
 async function ocrPdf(ocr, r, scanned, ocrDocument) {
   const { assembleOcr } = await import("./ocr.mjs");
   const images = Array.isArray(r.pageImages) ? r.pageImages : [];
-  const usable = images.filter(Boolean);
+  const usable = images.filter((image) => image && !image.typed_only && !image.error);
   if (!usable.length) {
     const why = r.imageError
       ? `its pages could not be rendered (${r.imageError})`
@@ -259,6 +261,10 @@ async function ocrPdf(ocr, r, scanned, ocrDocument) {
       pages.push({ page: pages.length + 1, error: "this page holds no image, so there was nothing to read" });
       continue;
     }
+    if (image.typed_only || image.error) {
+      pages.push(image);
+      continue;
+    }
     let got;
     try {
       got = await ocr(image, { page: image.page, totalPages: r.totalPages, ...ocrDocument });
@@ -269,6 +275,7 @@ async function ocrPdf(ocr, r, scanned, ocrDocument) {
     if (got?.retry_document === true) retryablePageFailures++;
     pages.push({
       page: image.page,
+      ...(image.typed ? { typed: image.typed } : {}),
       text: got?.text,
       error: got?.error,
       reason_code: got?.reason_code,
@@ -287,7 +294,8 @@ async function ocrPdf(ocr, r, scanned, ocrDocument) {
       retryable: true,
     };
   }
-  if (!verdict.ok) return { text: null, error: `${scanned} ${verdict.refusal}.` };
+  if (!verdict.ok) return { text: null, error: `${scanned} ${verdict.refusal}.`,
+    ...(r.scans ? { scans: r.scans.filter((s) => verdict.diagnostics.pages.some((p) => p.page === s.page && p.status === "unreadable")) } : {}) };
   // A configured OCR page ceiling is a cost boundary, not evidence that the
   // unrendered tail was blank. Keep the usable prefix, but name it as partial
   // in both the structured result and OCR provenance.
@@ -305,6 +313,42 @@ async function ocrPdf(ocr, r, scanned, ocrDocument) {
       ? { ...verdict.provenance, text_source: "ocr_partial", pages_omitted: omittedPages }
       : verdict.provenance,
     ...(incomplete ? { incomplete: true } : {}),
+  };
+}
+
+/** Every page of a mixed PDF, in order, for the reading loop above. */
+function mixedPages(r) {
+  const scans = new Map(r.scans.map((scan) => [scan.page, scan]));
+  return r.typedPages.map((text, i) => {
+    const scan = scans.get(i + 1), typed = text.trim();
+    if (!scan) return { page: i + 1, typed, typed_only: true };
+    if (scan.png_base64) return { ...scan, typed };
+    return { page: i + 1, typed, omitted: scan.omitted === true, error: scan.omitted
+      ? "this document exceeds the configured OCR page limit"
+      : "this page holds no image this can read, so there was nothing to send to OCR" };
+  });
+}
+
+const scannedPageNames = (r) => {
+  const pages = r.scans.map((scan) => scan.page), more = pages.length - 20;
+  return `page${pages.length === 1 ? "" : "s"} ${pages.slice(0, 20).join(", ")}${more > 0 ? ` and ${more} more` : ""} of ${r.totalPages} ${pages.length === 1 ? "is a scanned picture" : "are scanned pictures"}`;
+};
+
+/**
+ * The typed text of a mixed PDF, with every scanned page named where it stands.
+ * The typed text is as reliable as it ever was; what is new is saying what is
+ * not in it.
+ */
+async function nameScannedPages(r, refusal) {
+  const { unreadablePageMarker } = await import("./ocr.mjs");
+  const scans = new Set(r.scans.map((scan) => scan.page));
+  return {
+    ...nativePdfReading(r),
+    text: r.typedPages.map((text, i) => scans.has(i + 1)
+      ? `${unreadablePageMarker(i + 1, "it is a scanned picture")}\n${text}`.trim() : text).join("\n").trim(),
+    note: refusal ? `${refusal} Only the typed text is stored`
+      : `${scannedPageNames(r)} and ${r.scans.length === 1 ? "was" : "were"} not read; only the typed text is stored. To have a scanned page read, save it as its own PDF`,
+    incomplete: true,
   };
 }
 
@@ -378,15 +422,28 @@ export async function extractPdf(
     }
   }
 
-  if (!r.body.length) {
+  // Scanned pages beside typed ones. When they make up at least half of the
+  // file they are read like any other scan. In a mostly typed file they are
+  // named instead: one bad signature page must not turn a whole typed contract
+  // into a machine's reading of a picture.
+  let mixed = r.body.length > 0 && !pageLabels && r.scans?.length > 0;
+  const readScans = mixed && typeof ocr === "function" && r.scans.length * 2 >= r.totalPages;
+  let refusal = null;
+  if (!r.body.length || readScans) {
     // The refusal below is what this product said for its whole life, and it
     // stays the last word. OCR is an attempt to earn a better answer, never a
     // licence to invent one: if it produces nothing trustworthy, the document
     // is still reported rather than indexed with a guessed reading.
-    const scanned = `no text layer: this is a scanned PDF (${r.totalPages} page${r.totalPages === 1 ? "" : "s"} of images).`;
+    const scanned = readScans ? `${scannedPageNames(r)}.`
+      : `no text layer: this is a scanned PDF (${r.totalPages} page${r.totalPages === 1 ? "" : "s"} of images).`;
     if (typeof ocr === "function") {
-      const got = await ocrPdf(ocr, r, scanned, ocrDocument);
-      if (got) {
+      const got = await ocrPdf(ocr, readScans ? { ...r, pageImages: mixedPages(r) } : r, scanned, ocrDocument);
+      if (readScans && !got.text && !got.retryable) {
+        // Scanned sides that turned out to be empty paper are not missing.
+        r = { ...r, scans: got.scans || r.scans };
+        mixed = r.scans.length > 0;
+        refusal = got.error;
+      } else if (got) {
         const hasOcrText = typeof got.text === "string" && got.text.trim().length > 0;
         // OCR is reliable only when the OCR result says that explicitly. Text
         // without that positive assertion is still useful evidence, but it is
@@ -412,7 +469,7 @@ export async function extractPdf(
         };
       }
     }
-    return {
+    if (!readScans) return {
       text: null,
       error: `${scanned} It needs OCR before it can be indexed.`,
       observation: pdfOriginalObservation("scan_only_ocr_needed", {
@@ -423,7 +480,7 @@ export async function extractPdf(
       }),
     };
   }
-  return nativePdfReading(r, { pageLabels });
+  return mixed ? nameScannedPages(r, refusal) : nativePdfReading(r, { pageLabels });
 }
 
 register(".pdf", extractPdf, "pdf", { binary: true });

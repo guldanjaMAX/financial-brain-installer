@@ -11,6 +11,7 @@ import { ocrSpendHoldError } from "./ocr-spend.mjs";
  */
 
 import { folderPhotoReader } from "./folder-photo.mjs";
+import { missesMostPrint } from "./page-print.mjs";
 import {
   ocrPageReplayKey,
   ocrPageRequestId,
@@ -300,6 +301,11 @@ export function createOcrCallback({
         }
         if (typeof responseBody?.text !== "string") {
           throw systemUnavailableError(page, null, "the OCR reply did not contain transcription text");
+        }
+        // "Blank", or a few words, for a page full of print: the reader failed,
+        // and the page must not count as empty or as read to the end.
+        if (missesMostPrint(image.png_base64, responseBody.text)) {
+          responseBody.text = `${responseBody.text.replace("[[BLANK]]", "")}\n[[UNREADABLE]]`.trim();
         }
         if (responseBody.ocr_reread_after_expiry === true && responseBody.idempotent_replay !== true) {
           stats.rereadAfterExpiry++;

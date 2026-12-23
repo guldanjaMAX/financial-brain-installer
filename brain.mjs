@@ -6666,7 +6666,7 @@ export async function cmdStatus(manifestPath, options = {}) {
   const reportWarning = options.warn ?? warn;
   if (m.corpora?.bank_feed?.enabled === true) {
     try { await cmdBankStatus(['status',manifestPath],{...options,loadManifest:()=>({m}),write}); }
-    catch { reportWarning('Bank connection health could not be verified. Review Access > Banks and restore the saved connection settings.'); }
+    catch { reportWarning('Your banks could not be checked. Open Connections in your Brain.'); }
   }
   const acct = await (options.resolveAccount ?? resolveAccount)(m);
   const queryDatabase = options.d1Query ?? d1Query;
@@ -11256,6 +11256,16 @@ export function localReceiptCoverage(tally = {}, skips = []) {
   };
 }
 
+/**
+ * A file that is stored although part of it could not be read: a scan with an
+ * unreadable page, a mail with an unread attachment. The owner must hear of it,
+ * and it is no reason to fail a load or to read the same file again every day.
+ */
+function storedPartly(state, key) {
+  const entry = unreadEntry(state, key), stored = state.done[key];
+  return ["partial", "attachment"].includes(entry?.reason) && Boolean(stored) && (entry.stored_hash ?? stored) === stored;
+}
+
 // Only a whole, useful folder walk can certify omissions. Every unread
 // identity must match a decision about this revision, with no older copy.
 function localOmissions(skips, state, stored, sourceName, revisions) {
@@ -11280,7 +11290,7 @@ function localOmissions(skips, state, stored, sourceName, revisions) {
     files.set(key, reason);
     reasons[reason] = (reasons[reason] || 0) + 1;
   }
-  if (Object.keys(state.unread_inputs?.items || {}).some(key => !files.has(key))) return null;
+  if (Object.keys(state.unread_inputs?.items || {}).some(key => !files.has(key) && !storedPartly(state, key))) return null;
   if (files.size - (reasons.local_file_unsupported || 0) > LOCAL_OMISSION_LIMIT) return null;
   return {files:Object.fromEntries(files), reasons};
 }
@@ -16003,12 +16013,17 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     const storageSkip = () => ({skip:{path:f.rel,code:"storage_wait",reason:storageLine(folderStorage),waiting:true,coverage_gap:true}});
     if (holdPhoto && (!state.done[inputKey] || scannerPolicyChanged || flags.reset)) return storageSkip();
     const revision = unreadRevision(f, unreadPolicy);
-    if ((unreadEntry(state,inputKey) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, inputKey, revision, unreadNow())) {
+    const partly = storedPartly(state, inputKey);
+    if (partly && !scannerPolicyChanged && !flags.reset && !canAttemptUnread(state, inputKey, revision, unreadNow())) {
+      unchanged++;
+      return { unchanged: true };
+    }
+    if (!partly && ((unreadEntry(state,inputKey) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, inputKey, revision, unreadNow()))) {
       skippedRevisions.set(inputKey, revision);
       return { skip: { path: f.rel, code: "unread_input_held", coverage_gap: true,
         reason: unreadInputHoldReason(unreadEntry(state,inputKey)) } };
     }
-    if (unreadEntry(state,inputKey)) unreadRecoveryAttempts++;
+    if (unreadEntry(state,inputKey) && !partly) unreadRecoveryAttempts++;
     const isReportFile = [".csv", ".xlsx"].includes(extname(f.name).toLowerCase());
     const r = reportFolder && !capture && !isReportFile ? {} : await prepare(f, {
       sourceName, ocr: ocrCallback, photos, holdPhoto,
@@ -16016,7 +16031,9 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       ...(reportFolder && !capture ? { readReportCompany: true } : {}),
     });
     if (r.photoHeld) return storageSkip();
-    if (recordUnreadInput(state, inputKey, revision, r, unreadNow())) {
+    const unread = recordUnreadInput(state, inputKey, revision, r, unreadNow());
+    if (unread) {
+      unreadEntry(state, inputKey).stored_hash = r.skip ? "" : r.hash;
       if (r.skip) skippedRevisions.set(inputKey, revision);
       if (!dry) saveState(statePath, state);
     }
@@ -16043,7 +16060,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       folderKinds.set(inputKey,r.unchangedPhoto || r.envelope?.photo_original ? "photo" :
         r.envelope?.text_source?.startsWith("ocr") ? "ocr" : "native");
     }
-    if (!r.skip && !r.unread) readableForDelivery.add(inputKey);
+    if (!r.skip && !unread) readableForDelivery.add(inputKey);
     if (!r.skip && !r.unread && !r.incomplete && !r.envelope?.metadata?.extraction_incomplete) completelyReadOriginals.add(inputKey);
     if (r.note) notes.push({ path: f.rel, note: r.note });
     if (r.messageExport) messageExportsSeen.add(r.messageExport);
@@ -16113,15 +16130,16 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     }
 
     const key = r.envelope ? r.envelope.source_id : String(f.rel).split(sep).join("/");
-    if (!scannerPolicyChanged && r.hash && state.done[key] === r.hash) {
+    const stored = state.done[key];
+    if (!scannerPolicyChanged && stored && (stored === r.hash || stored === r.readHash)) {
       recordAcceptedDocumentState(state, {
         stateKey: key,
-        hash: r.hash,
+        hash: stored,
         skipKeys: [r.envelope?.source_id, f.rel],
         legacyPartRoot: [r.envelope?.source_id, f.rel],
         protectedSkipKeys: protectedLocalSkipKeys,
       });
-      if (readableForDelivery.has(key)) resolveUnreadInput(state, key);
+      if (readableForDelivery.has(key) || stored === r.readHash) resolveUnreadInput(state, key);
       unchanged++;
       if (completelyReadOriginals.has(inputKey)) acceptedOriginals.add(inputKey);
       return { unchanged: true };
@@ -16413,7 +16431,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // that revision as unchanged, so it would never meet the current scanner. The
   // remote lanes already commit their fingerprint only on a failure-free run.
   if (tally.failed === 0 && !deferredScanner && !(scannerPolicyChanged && (cloudWaitingReason || storageWaiting)) &&
-      !(scannerPolicyChanged && Object.keys(state.unread_inputs?.items || {}).some(key => previouslyKnownKeys.has(key))) &&
+      !(scannerPolicyChanged && Object.keys(state.unread_inputs?.items || {}).some(key => previouslyKnownKeys.has(key) && !storedPartly(state, key))) &&
       !(appendOnlySource && scannerPolicyChanged && missingScannerKeys.length)) {
     state.credential_scanner_fingerprint = scannerFingerprint;
   }
@@ -16575,7 +16593,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     waiting_for_cloud: cloudWaiting.files,
     cloud_waiting: cloudWaiting,
     unread_inputs: unreadSummary,
-    complete: !cloudWaitingReason && !storageWaiting && !flags.limit && unreadSummary.count === 0 && !chosenFamilyFailed,
+    complete: !cloudWaitingReason && !storageWaiting && !flags.limit && !chosenFamilyFailed &&
+      Object.keys(state.unread_inputs?.items || {}).every(key => storedPartly(state, key)),
     ...(options.installerFirstFiles === true ? { installerFilesRemaining: eligible.length - limited.length } : {}),
     bounded: walkResult.bounded === true,
     ...(feedMode ? { placeholders: placeholderCount, excluded: exclusionCount } : {}),
@@ -26632,7 +26651,7 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
       const attention = Array.isArray(links) ? links.filter(link =>
         ["attention", "reconnect-required", "sign-in-required"].includes(link?.state)).length : 0;
       if (attention) checklist.push((attention === 1 ? "1 bank connection needs" : attention + " bank connections need") +
-        " attention. Open Banks to check the last update and any sign-in request.");
+        " attention. Open Connections in your Brain.");
       if (options.helpCheckup) {
         options.helpCheckup.bankConnection = evidence.bankConnection;
         options.helpCheckup.diagnostics = { ...options.helpCheckup.diagnostics, ...evidence.diagnostics };
@@ -26667,11 +26686,11 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
     }
     const dailyEvidence = daily.value;
     let sourceSummary;
-    if (daily.status === "rejected") checklist.push("Daily update could not be checked. Ask your installer to check it.");
+    if (daily.status === "rejected") checklist.push('Daily update could not be checked. Say "Help with my Brain" in Claude.');
     const dailyRow = ownerDailyRefreshRow(dailyEvidence);
     if (dailyRow) checklist.push(dailyRow);
     if (sources.status === "rejected") {
-      checklist.push("Source updates could not be checked. Ask your installer to check the Brain connection.");
+      checklist.push('Source updates could not be checked. Say "Help with my Brain" in Claude.');
     } else if (sources.value) {
       const now = (options.helpCheckupOptions?.now ?? Date.now)();
       const rows = sources.value.map(source => doctorGmailProgress(source, gmailInventory, dailyEvidence, now));
@@ -40018,8 +40037,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       } catch (error) {
         const cause = error.entry_failures?.find(entry => entry.manifestKey === "gmail" || entry.key === "gmail")?.cause ?? error.sourceCause;
         updateAttention.push(cause?.issue_code === "AUTH_EXPIRED"
-          ? "Needs you: Gmail: Reconnect your Google account, then refresh Gmail again."
-          : "Needs you: Gmail: Ask your installer to check the refresh; newer records have not been confirmed.");
+          ? "Needs you: Gmail: Open Connections in your Brain and choose Reconnect."
+          : "Needs you: Gmail: Newer records may be missing. Say \"Help with my Brain\" in Claude.");
       }
       if (gmail) {
         gmail = { ...gmail, state: "ok" };

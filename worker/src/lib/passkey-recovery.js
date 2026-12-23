@@ -1,7 +1,7 @@
 import { passkeyFailure } from './crypto-boundary.js';
 import { sha256Hex } from './auth-store.js';
 import { verifyRegistration } from './webauthn.js';
-import { recoverySecurityBatch } from './security-audit.js';
+import { auditEnabled, recoverySecurityBatch } from './security-audit.js';
 import { recoveryMailProjection, recoveryMailIntent } from './owner-mail-outbox.js';
 import { jsonResponse } from './core.js';
 import { recoveryPage, RECOVERY_JS } from './passkey-recovery-page.js';
@@ -32,8 +32,15 @@ export async function handlePasskeyRecovery(env, request, url, path) {
   let ceremony;
   try { ceremony = await ceremonyFor(env, payload?.ceremony, url.origin); } catch { return unavailable(); }
   if (!ceremony) return path.endsWith('/complete') ? invalidProof() : invalid();
-  if (path.endsWith('/options')) return jsonResponse({ challenge: ceremony.challenge,
-    rp: { id: url.hostname, name: env.BRAIN_NAME || 'brain' }, user_name: 'owner' });
+  if (path.endsWith('/options')) {
+    // Check the prerequisites for the atomic write before creating a device key.
+    const notReady = () => jsonResponse({ code: 'recovery_not_ready' }, 503);
+    if (!auditEnabled(env)) return notReady();
+    try { await recoveryMailIntent(env.DB, {}); }
+    catch (error) { return error?.message === 'owner_mail_verified_address_required' ? notReady() : unavailable(); }
+    return jsonResponse({ challenge: ceremony.challenge,
+      rp: { id: url.hostname, name: env.BRAIN_NAME || 'brain' }, user_name: 'owner' });
+  }
   let verified;
   try {
     verified = await verifyRegistration({ attestationObject: payload.attestationObject, clientDataJSON: payload.clientDataJSON,

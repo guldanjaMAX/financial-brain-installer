@@ -84,7 +84,7 @@ test('a first-slice error preserves the existing partial result', async () => {
     ran: 0,
     complete: false,
     overdue_detected: 0,
-    message: 'The scheduled bank sync could not complete. Review Access > Banks; the overdue warning remains open.',
+    message: 'Your bank update did not finish. Open Connections in your Brain to see which bank needs you.',
     bank_status: { worker_status: 'ok', configured: true, connections: [] },
   });
 });

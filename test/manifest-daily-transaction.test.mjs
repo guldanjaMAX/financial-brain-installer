@@ -8,7 +8,7 @@ import test from 'node:test';
 import { cmdConnectImap, cmdDisconnectImap, cmdFolder, saveManifest, writeManifestAtomically } from '../brain.mjs';
 import { planDailyRefresh } from '../operations/daily-refresh-plan.mjs';
 import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, installDailyRefreshSchedule, reconcileDailyRefreshSchedule, statusDailyRefreshSchedule } from '../operations/daily-refresh-scheduler.mjs';
-import { recoverManifestDailyTransaction, manifestDailyTransactionPath } from '../operations/manifest-daily-transaction.mjs';
+import { recoverManifestDailyTransaction, manifestDailyTransactionPath, rebindDailyAfterSourceToggle } from '../operations/manifest-daily-transaction.mjs';
 import { runDailyRefreshCli } from '../operations/daily-refresh-run.mjs';
 
 const at = () => new Date('2026-12-05T16:00:00.000Z');
@@ -136,6 +136,7 @@ for (const platform of ['darwin', 'win32']) test(`${platform}: IMAP connect and 
 });
 
 for (const [form, registered] of [
+  ['the earlier implicit Windows script engine', { windowsImplicitEngine: true }],
   ['the visible PowerShell host of an older release', { windowsLegacyPowerShell: true }],
   ['the host file of another release', { windowsHostPath: 'C:\\Other\\operations\\daily-refresh-host.js' }],
 ]) test(`win32: a source change keeps a daily that uses ${form}`, async t => {
@@ -156,6 +157,19 @@ for (const [form, registered] of [
   assert.ok(status.enabled && status.verified && status.definition_matches_plan);
   await f.runRegistered();
   assert.equal(f.calls.sources, 2, 'Gmail and the new mailbox both load');
+});
+
+test('win32: the PowerShell task of an earlier version still counts as approved when a source is connected', async t => {
+  const f = await fixture(t, 'win32');
+  const earlier = buildDailyRefreshDefinition(f.first, { ...f.schedulerOptions, includeOwnerLogon: true, windowsLegacyPowerShell: true });
+  f.adapter.install(earlier, { replaceOwned: true, expected: f.adapter.read(f.first.identity) });
+  assert.match(f.adapter.read(f.first.identity).definition.native_contract.command, /powershell\.exe$/iu);
+  const intended = { ...f.manifest, corpora: { ...f.manifest.corpora, imap: { enabled: true } } };
+  writeFileSync(f.path, JSON.stringify(intended));
+  await rebindDailyAfterSourceToggle(f.path, intended, 'imap', true, { ...f.options, log() {},
+    withBrainLifecycleLock: (_, run) => run({ assertOwned() {} }) });
+  const status = statusDailyRefreshSchedule(await f.currentPlan(), f.schedulerOptions);
+  assert.ok(status.enabled && status.verified && status.definition_matches_plan && status.plan_matches_registered_definition);
 });
 
 test('folder commands rebind their exact edit and keep unrelated daily imports', async t => {

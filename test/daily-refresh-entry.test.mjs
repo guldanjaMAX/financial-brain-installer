@@ -87,7 +87,7 @@ test("scheduled entry exits zero for a partial refresh", async () => {
   assert.equal(child.status, 0, child.stderr);
   assert.match(child.stdout, /Daily update: Needs you\./u);
   assert.match(child.stdout, /OK: Saved files is up to date/u);
-  assert.match(child.stdout, /newer records have not been confirmed/u);
+  assert.match(child.stdout, /Needs you: This source: Newer records may be missing\. Say "Help with my Brain" in Claude\./u);
   const logRoot = join(f.home, ".brain", "logs");
   const rows = readdirSync(logRoot).flatMap(identity => readFileSync(join(logRoot, identity, "daily.log"), "utf8")
     .trim().split("\n").map(JSON.parse)).filter(row => Object.hasOwn(row, "result"));

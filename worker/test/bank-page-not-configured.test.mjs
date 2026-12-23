@@ -7,7 +7,7 @@ import { renderCliCommands } from "../../operations/cli-guidance.mjs";
 
 const NOW = Date.parse("2026-11-17T12:00:00.000Z");
 const PAGE = "/app/connect/bank";
-const READY_TEXT = "STEP 1 of 3 · Getting your bank page ready ○ Almost ready. Your Brain is getting its bank keys. This page refreshes by itself; it usually takes under a minute. If it isn't ready in 10 minutes, tell your installer. Code: BANK_KEYS_NOT_SET";
+const READY_TEXT = "STEP 1 of 3 · Getting your bank page ready ○ Almost ready. Your Brain is getting its bank keys. This page refreshes by itself; it usually takes under a minute. If it isn't ready in 10 minutes, say \"Help with my Brain\" in Claude. Code: BANK_KEYS_NOT_SET";
 const ambientFetch = globalThis.fetch;
 let unexpectedFetches = 0;
 

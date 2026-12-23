@@ -195,6 +195,7 @@ test(`a paired unavailable file ${kept ? 'completes after KEEP' : 'shows its ope
   if (!kept) {
     assert.match(owner.sentence, /removal review/i);
     assert.doesNotMatch(owner.sentence, /ask your installer to check the refresh/i);
+    assert.doesNotMatch(owner.sentence, /Newer records may be missing. Say|The last update did not finish/i);
   }
 });
 

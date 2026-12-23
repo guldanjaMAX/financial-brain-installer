@@ -351,7 +351,7 @@ export async function handleAuthorizePage(env, url, request) {
 
     <button id="approve" class="go">Approve with passkey</button>
     <button id="deny" class="cancel">Cancel</button>
-    <p class="note">Disconnect any time in Access › Connected AI.</p>
+    <p class="note">Disconnect any time in Settings › Sign-in &amp; Claude.</p>
     <p id="err" role="alert" hidden></p>
 
     <details>
@@ -411,7 +411,7 @@ export async function handleAuthorizePage(env, url, request) {
     const code = String(error && (error.code || error.message) || "");
     const status = Number(error && error.status || 0);
     if (code === "consent_already_decided" || code === "consent_confirmation_raced") {
-      return "This request has already been decided. Check Access > Connected AI before trying again.";
+      return "This request has already been decided. Check Settings › Sign-in & Claude before trying again.";
     }
     if (code === "consent_expired" || code === "consent_challenge_invalid") {
       return "This approval has expired or was already used. Start the connection again from your assistant.";

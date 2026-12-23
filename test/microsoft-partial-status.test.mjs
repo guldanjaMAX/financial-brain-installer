@@ -248,7 +248,7 @@ for (const labels of [["env_assignment"], ["private_key_header"], ["env_assignme
         assert.equal(f.row.receipt.last_check_at, NOW);
         assert.equal(f.row.storage.readable_documents, 0, "this synthetic writer has no readable stored control record");
         assert.equal(f.owner.owner_status.tier, "needs_you");
-        assert.match(dailyText, /Needs you: Microsoft 365.*missing readable records/);
+        assert.match(dailyText, /Needs you: Microsoft 365.*No readable records are saved here/);
       }
     });
   }

@@ -280,8 +280,8 @@ test("failed progress reads cannot report Done; the healthy readback is the gree
 test("CSP remains byte-identical and the disconnect location and saved-history promise stay in a small footer (controls)", () => {
   const { html, csp } = page();
   assert.equal(csp, "default-src 'none'; script-src 'unsafe-inline' https://cdn.plaid.com; style-src 'unsafe-inline'; img-src data:; connect-src 'self' https://sandbox.plaid.com https://cdn.plaid.com; frame-src https://cdn.plaid.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-  assert.ok(html.includes("To disconnect a bank later, open your Brain and go to Access &gt; Banks &gt; Disconnect."));
-  assert.ok(html.includes("Disconnecting is not done on this page, and your saved history stays."));
+  assert.ok(html.includes("To disconnect a bank later, open your Brain and go to Settings &gt; More &gt; Banks."));
+  assert.ok(html.includes("Your saved history stays."));
 });
 
 test("the environment and disconnect notes live in a small footer", () => {
@@ -290,7 +290,7 @@ test("the environment and disconnect notes live in a small footer", () => {
   assert.ok(footer, "the footer exists");
   assert.ok(footer.className.includes("note"));
   assert.ok(footer.textContent.includes("Test mode: practice banks, no real money."));
-  assert.ok(footer.textContent.includes("Access &gt; Banks &gt; Disconnect."));
+  assert.ok(footer.textContent.includes("Settings &gt; More &gt; Banks."));
 });
 
 

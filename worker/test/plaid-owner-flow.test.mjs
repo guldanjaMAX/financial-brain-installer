@@ -78,8 +78,8 @@ test("keys from the wrong Plaid environment are explained with the --replace-key
     assert.equal(body.reason, "invalid_api_keys");
     assert.equal(body.environment, "sandbox");
     const message = bankFeedOwnerErrorMessage(body, status);
-    assert.match(message, /do not match|did not accept the keys saved on this Brain for its sandbox environment/);
-    assert.match(message, /brain connect bank <your manifest file> --replace-keys/);
+    assert.match(message, /did not accept the two keys saved in your Brain/);
+    assert.match(message, /Say "Help with my Brain" in Claude to enter the keys again/);
     assert.match(message, /Reference code: INVALID_API_KEYS\.$/);
   } finally { fixture.close(); }
 });
@@ -717,7 +717,7 @@ test("the connect page says where disconnecting actually happens", async () => {
   try {
     const html = await pageHtml(fixture);
     assert.doesNotMatch(html, /You can disconnect at any time/);
-    assert.match(html, /To disconnect a bank later, open your Brain and go to Access &gt; Banks &gt; Disconnect\./);
+    assert.match(html, /To disconnect a bank later, open your Brain and go to Settings &gt; More &gt; Banks\./);
   } finally { fixture.close(); }
 });
 

@@ -125,7 +125,7 @@ try {
   }
 
   const dailyAttention = commandArms.find((arm) => arm.mode === "update-daily-attention");
-  const pausedDailyGuidance = "Automatic refresh is not running on this computer. Your saved records are still available; I will check the refresh setup.";
+  const pausedDailyGuidance = "Automatic refresh is not running on this computer. Your saved records are still available. Say \"Help with my Brain\" in Claude.";
   assert.equal(dailyAttention.code, 0, "verified daily-off state with an owner action is a successful update");
   assert.doesNotMatch(dailyAttention.stdout, /Daily update is off\./);
   assert.equal(dailyAttention.stdout.split("\n").filter(line => line.includes(pausedDailyGuidance)).length, 1);
@@ -179,8 +179,8 @@ try {
   await test("source action lines use the calm tiers and precede Done", () => {
     const lines = commandArms[1].stdout.split(/\r?\n/u);
     const sources = [
-      "Needs you: Google Drive: Ask your installer to check the refresh; newer records have not been confirmed.",
-      "Needs you: Gmail: Ask your installer to check the refresh; newer records have not been confirmed.",
+      "Needs you: Google Drive: Newer records may be missing. Say \"Help with my Brain\" in Claude.",
+      "Needs you: Gmail: Newer records may be missing. Say \"Help with my Brain\" in Claude.",
     ];
     assert.deepEqual(lines.filter(line => sources.includes(line)), sources);
     assert.ok(assertCompleted(lines, true) > lines.indexOf(sources[1]));

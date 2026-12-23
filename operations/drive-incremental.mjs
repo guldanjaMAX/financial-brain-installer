@@ -894,11 +894,16 @@ export async function runDriveIncremental({
     // window, including backoff. No reply means the saved token stays put.
     const listPage = async (pageSize, bounded = daily) => {
       try {
-        return await drive.listChangePage(getToken, state.sync_token,
+        const listed = await drive.listChangePage(getToken, state.sync_token,
           { pageSize, ...(bounded ? { deadlineAt: windowDeadline, now } : {}) });
+        delete state.drive_list_unanswered;
+        return listed;
       } catch (error) {
-        if (daily && error.reason === "requestDeadline" && now() >= windowDeadline &&
+        // One slow minute is no outage. A second one in a row without an answer
+        // is: otherwise Drive would be "still loading" for as long as it lasts.
+        if (daily && error.reason === "requestDeadline" && now() >= windowDeadline && !state.drive_list_unanswered &&
             !error.checkpointFailure && error.code !== "source_ingest_lock_lost") {
+          state.drive_list_unanswered = true;
           throw Object.assign(new Error("Drive change listing reached the window deadline."), { driveTimeEnded: true, cause: error });
         }
         throw error;
@@ -928,7 +933,9 @@ export async function runDriveIncremental({
       const page = state.drive_change_page;
       // The scheduled newest-first pass may span multiple minutes. A
       // partially consumed page still takes precedence over old retries.
-      feedFirst = (daily && newestFirst && page.offset < page.changes.length) ||
+      // A long list takes three turns of four. Without the fourth, a Drive that
+      // changes all day never loads its older files and never tries a retry.
+      feedFirst = (daily && newestFirst && page.offset < page.changes.length && !(page.newest_first && state.drive_history_turn)) ||
         !state.drive_history_turn && Boolean(page.changes.length ||
         prior && (page.nextToken !== page.token || page.root_verification || driveRepairPending(state) || budget.maxFiles === 1));
     }
@@ -1180,6 +1187,17 @@ export async function runDriveIncremental({
       // Even if every queued identity is in the unfinished page and hence
       // excluded from retryCandidates, it still awaits its feed admission.
       retriesDeferred = (daily && !result.feed_caught_up) || retryCandidates().length > 0;
+    } else if (daily && !feedFirst && !result.cause && state.drive_change_page?.newest_first) {
+      // The list goes on after this turn, whatever became of the old files.
+      retriesDeferred = true;
+    }
+    // Nothing else needs this minute: go on with the check of loaded files. Any write restarts it, and at 100 files
+    // a minute it never reached the end on a Drive that gets a new file every day.
+    if (result.feed_caught_up && !progressChecked && !retriesDeferred && !Object.keys(state.drive_restore_pending).length &&
+        !firstLoadPending(state) && !driveRepairPending(state) && !photosWaiting(state) && withinFeedBudget()) {
+      progressChecked = await validateProgress({deadlineAt:windowDeadline, maxEntries:Infinity});
+      // Files it found missing in the Brain are loaded again from the next window on.
+      retriesDeferred = Object.keys(state.drive_restore_pending).length > 0;
     }
     if (result.feed_caught_up) result.complete = canComplete();
     return result;
@@ -1570,10 +1588,12 @@ export async function driveIncrementalCommand({
           for (const key of Object.keys(totals)) totals[key] += window[key] ?? 0;
           write(`Drive window ${++windowNumber}: ${window.pages} ${window.pages === 1 ? "page" : "pages"}, ${changesScanned} changes scanned, ${window.created} added, ${window.updated} updated`);
         },
-        validateProgress: ({ deadlineAt, maxEntries }) => revalidateIngestProgress({
+        validateProgress: ({ deadlineAt: end, maxEntries }) => revalidateIngestProgress({
           state, source: sourceName, proofs: state.drive_accepted_parts, checkpointKey: 'drive_progress_recheck', policyFingerprint,
-          maxEntries, expired: () => now() >= deadlineAt, together: concurrency > 1,
-          read: args => readCurrentParts({ base, adminKey, source: sourceName, request, assertOwned, deadlineAt, now, ...args }),
+          maxEntries, expired: () => now() >= end, together: concurrency > 1,
+          // A request that starts in time may finish after its slice. Cut off at the end of the slice it looked
+          // like a Brain that does not answer, and that ends Drive for the day.
+          read: args => readCurrentParts({ base, adminKey, source: sourceName, request, assertOwned, deadlineAt:Math.min(deadlineAt, end + 10_000), now, ...args }),
           invalidate: uid => {
             delete state.done[uid];
             state.drive_restore_pending[uid] = { id: uid.slice(sourceName.length + 1), reason: 'current_database_unconfirmed' };
@@ -1664,12 +1684,20 @@ export async function driveIncrementalCommand({
     write(renderDriveIncrementalStatus(state, display));
     // A failed restore is also a retry. Count its identity once and keep
     // removal decisions separate. Only return this after the closing receipt.
-    const waiting = result.recovery_pending + result.retryable_failures -
+    // A file whose tries are used up waits for a change in Drive. No later run
+    // tries it again, so it must not be counted as waiting for a retry.
+    const held = Object.keys(state.drive_failures).filter(uid => state.drive_failures[uid].retryable === true &&
+      !state.drive_restore_pending[uid] && ![undefined, "retrying"].includes(unreadEntry(state,uid)?.status) && !retryUnread(uid)).length;
+    const waiting = result.recovery_pending + result.retryable_failures - held -
       Object.keys(state.drive_restore_pending).filter(uid => state.drive_failures[uid]?.retryable === true).length;
-    if (daily && waiting && !result.first_load_error && !state.drive_removal_recheck_error &&
+    if (daily && (waiting || held) && !result.first_load_error && !state.drive_removal_recheck_error &&
         !result.refused && !result.storage_wait &&
         (!result.cause || ["recovery_blocked", "file_failed"].includes(result.cause.stage))) {
-      result.drive_backlog = { waiting, retries: result.retryable_failures, read: result.created + result.updated,
+      // An open folder walk, a saved list, a repair or photos are more than this queue.
+      const more = firstLoadPending(state) || driveRepairPending(state) || photosWaiting(state) > 0 || Boolean(state.drive_change_page);
+      result.drive_backlog = { waiting, held, more, retries: result.retryable_failures, read: result.created + result.updated,
+        open_list: state.drive_change_page?.offset < state.drive_change_page?.changes.length,
+        reviews: driveFailureDetail(state).reason_counts.removal_hold || 0,
         feed_caught_up: result.feed_caught_up === true, file_errors: result.failed > (result.failed_retries || 0) };
     }
     return { ...result, unread_inputs: unreadInputSummary(state) };

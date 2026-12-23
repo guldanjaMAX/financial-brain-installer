@@ -9,6 +9,8 @@ import { DRIVE_CHECKPOINT_PENDING, normalizeGmailSetAside, normalizeProviderWith
 export const SMALL_SET_ASIDE_LIMIT = 25;
 export const CLOUD_OWNED_REFRESH_REASON = "Cloud refresh owns this source; laptop work was deferred.";
 const MAX_IDLE_MS = 48 * 60 * 60 * 1000;
+// The one next step every owner has, with or without an installer.
+const HELP = 'Say "Help with my Brain" in Claude.';
 const LABELS = { gmail: "Gmail", drive: "Google Drive", calendar: "Calendar", imap: "Email",
   imessage: "Messages", whatsapp: "Messages", upload: "Saved files", bank_activity: "Bank activity",
   microsoft: "Microsoft 365", dropbox: "Dropbox", notion: "Notion", slack: "Slack", zoom: "Meeting recordings",
@@ -127,10 +129,14 @@ function catchingUp(label, source, count) {
   return `${label} is catching up with ${number(count)} ${unit}${count === 1 ? "" : "s"} left${batch} for the next scheduled update.`;
 }
 
-export function driveBacklogMessage(read, waiting, fileErrors = false, label = LABELS.drive) {
-  const progress = read ? `${number(read)} ${read === 1 ? "file" : "files"} came in.` : "No new files came in.";
-  return `${label} is partly loaded. ${progress} ${number(waiting)} more ${waiting === 1 ? "is" : "are"} still waiting and will be tried again at the next update.` +
-    (fileErrors ? " Some files could not be read this time." : "");
+export function driveBacklogMessage(read, waiting, fileErrors = false, label = LABELS.drive, { more = false, reviews = 0, held = 0 } = {}) {
+  const progress = (read ? `${number(read)} ${read === 1 ? "file" : "files"} came in` : "No new files came in") +
+    (more ? ", and more are still to load." : ".");
+  return `${label} is partly loaded. ${progress}` +
+    (waiting ? ` ${number(waiting)} more ${waiting === 1 ? "is" : "are"} still waiting and will be tried again at the next update.` : "") +
+    (held ? ` ${number(held)} ${held === 1 ? "file" : "files"} could not be read and ${held === 1 ? "is" : "are"} tried again only after a change in Drive.` : "") +
+    (fileErrors ? " Some files could not be read this time." : "") +
+    (reviews ? ` ${number(reviews)} ${reviews === 1 ? "file is" : "files are"} awaiting removal review. They stay in your Brain until you decide. ${HELP}` : "");
 }
 
 // A folder check can finish while a few files stay unreadable. Saving a file
@@ -174,9 +180,7 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   const providerUnauthorized = source.last_failure?.http_status === 401 &&
     !["gmail_unknown", "gmail_ingest_batch", "gmail_saved_mail_check", "gmail_coverage_check"].includes(source.last_failure?.operation_class);
   if (source.repair_action === "reconnect_google" && ["gmail", "drive", "calendar"].includes(source.kind)) {
-    return needs(source.refresh_mode === "cloud"
-      ? "Reconnect Google in Access, then ask your installer to check the next refresh."
-      : `Reconnect your Google account, then refresh ${label} again.`);
+    return needs("Open Connections in your Brain and choose Reconnect.");
   }
   if (["AUTH_EXPIRED", "AUTH_REQUIRED", "AUTH_DENIED"].includes(code) || providerUnauthorized) {
     return needs(["gmail", "drive", "calendar"].includes(source.kind)
@@ -185,25 +189,36 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   }
   if (code === "REMOTE_PERMISSION_DENIED") return needs(source.kind === "drive" &&
     (source.last_failure?.operation_class === "drive_approved_root" || source.cause?.stage === "approved_root")
-    ? "Restore access to the connected Google Drive folder." : "Ask your installer to check this connection's access.");
-  if (source.last_failure?.error_class === "auth") return needs("Ask your installer to check this connection's access.");
-  if (source.gmail_review_count > 0 || source.status === "waiting_for_owner" || source.state === "unregistered" ||
-      ["SAFETY_REVIEW_REQUIRED", "removal_review", "drive_owner_review"].includes(code)) {
-    return needs("Review the saved connection request with your installer.");
+    ? "Restore access to the connected Google Drive folder." : `This connection was refused. ${HELP}`);
+  if (source.last_failure?.error_class === "auth") return needs(`This connection was refused. ${HELP}`);
+  if (source.gmail_review_count > 0) {
+    const n = source.gmail_review_count;
+    return needs(`${number(n)} ${n === 1 ? "email" : "emails"} could not be read after several tries. ${HELP}`);
   }
+  if (source.status === "waiting_for_owner" || ["removal_review", "drive_owner_review"].includes(code) ||
+      (code === "SAFETY_REVIEW_REQUIRED" && source.kind === "drive")) {
+    return needs(`Some items are waiting for your decision. They stay in your Brain until then. ${HELP}`);
+  }
+  if (code === "SAFETY_REVIEW_REQUIRED") {
+    return needs(`Updates are paused until something is checked. Your saved records are still available. ${HELP}`);
+  }
+  if (source.state === "unregistered") return needs(`Your Brain has records from here, but this connection is not set up. ${HELP}`);
   if (source.kind === "gmail" && (["SOURCE_PROGRESS_STALLED", "source_progress_stalled", "source_progress_checkpoint_unavailable"].includes(code) ||
       (validSourceProgress(source.progress) && source.progress.reason_code === "stalled"))) {
-    return needs("Ask your installer to check the saved Gmail checkpoint.");
+    return needs(`Loading has stopped. Your saved mail is safe. ${HELP}`);
   }
   if (source.reason_code === "brain_getting_ready" && source.status === "deferred" && !source.issue_code) {
     return make("catching_up", brainNotReadyMessage(label));
   }
   const driveErrors = source.reason_code === "drive_file_errors" && source.cause?.stage === "file_failed";
-  if (source.kind === "drive" && positive(source.drive_waiting) &&
-      (source.status === "partial" && (code === "drive_backlog" || driveErrors) ||
+  const heldFiles = positive(source.drive_held);
+  if (source.kind === "drive" && (positive(source.drive_waiting) || heldFiles) &&
+      (source.status === "partial" && code === "drive_backlog" || ["partial", "failed"].includes(source.status) && driveErrors ||
        source.status === "deferred" && code === "drive_continuation_budget")) {
-    return make(driveErrors ? "needs_you" : "catching_up",
-      driveBacklogMessage(positive(source.drive_files_read), source.drive_waiting, driveErrors, label));
+    const reviews = positive(source.drive_removal_reviews);
+    const waiting = positive(source.drive_waiting), more = source.drive_more === true;
+    return make(driveErrors || reviews || (heldFiles && !waiting && !more) ? "needs_you" : "catching_up",
+      driveBacklogMessage(positive(source.drive_files_read), waiting, driveErrors, label, { more, reviews, held: heldFiles }));
   }
   const drivePending = source.kind === "drive" && !source.issue_code && (
     driveFirstLoadContinuing(source) ||
@@ -241,7 +256,7 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
       return { ...make("needs_you", `${label} saved some files; ${n} ${n === 1 ? "file still needs" : "files still need"} attention.`),
         delayed: true, pending_files: n };
     }
-    return needs(`saved some files; ${n} ${n === 1 ? "file still needs" : "files still need"} attention. Ask your installer to retry those files.`);
+    return needs(`saved some files; ${n} ${n === 1 ? "file still needs" : "files still need"} attention. ${HELP}`);
   }
   const checked = time(source.checked_at, now) ??
     (source.check_verified === true ? time(source.last_check_at_after, now) : null) ?? time(source.last_good_run_at, now);
@@ -297,11 +312,11 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   }
 
   if (code === "NETWORK_UNREACHABLE") return needs("The network is unavailable; check the connection, then retry this source.");
-  if (aside.count > 0 && (source.documents === 0 || source.documents_with_searchable_text === 0)) return needs(`${aside.text}. Ask your installer to check the missing readable records.`);
-  if (!currentCheck) return needs("Ask your installer to check the refresh; newer records have not been confirmed.");
+  if (aside.count > 0 && (source.documents === 0 || source.documents_with_searchable_text === 0)) return needs(`No readable records are saved here. ${aside.text}. ${HELP}`);
+  if (!currentCheck) return needs(`Newer records may be missing. ${HELP}`);
   const reasons = aside.fileCount ? source.last_failure.reason_counts : {};
   const kept = positive(reasons.removal_kept);
-  if (aside.attentionCount - kept > SMALL_SET_ASIDE_LIMIT) return needs(`${aside.text}. Ask your installer to review these items.`);
+  if (aside.attentionCount - kept > SMALL_SET_ASIDE_LIMIT) return needs(`${aside.text}. ${HELP}`);
   // The durable validator counts credential holds as refused, while oversize
   // files can contribute to both failed and refused. Do not count either twice.
   const fileFailed = aside.fileCount - kept - positive(reasons.credential_hold);
@@ -310,7 +325,7 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   const openRemovals = positive(reasons.removal_hold);
   if (checkedFileHold && openRemovals && fileFailed - openRemovals === source.failed_documents &&
       source.status !== "failed" && !backlog && source.source_status !== "ready_with_warnings") {
-    return needs(`${aside.text}. Review the pending removal${openRemovals === 1 ? "" : "s"} with your installer.`);
+    return needs(`${aside.text}. ${HELP}`);
   }
   const routineFileHold = checkedFileHold && !openRemovals && !reasons.item_retry &&
     fileFailed === source.failed_documents;
@@ -330,9 +345,9 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
     source.source_status === "ready_with_warnings" || backlog ||
     (source.coverage?.history?.state === "needs_attention" && aside.count === 0 && !attachments) ||
     (code && !["CHECK_OK", "NOT_RECORDED"].includes(code) && !routineFileHold && !informationalReason);
-  if (failed) return needs("Ask your installer to check the refresh; your saved records are still available.");
+  if (failed) return needs(`The last update did not finish. Your saved records are still available. ${HELP}`);
   if (source.state !== "ok" && source.check_verified !== true && !routineFileHold) {
-    return needs("Ask your installer to check this connection.");
+    return needs(`This connection could not be checked. ${HELP}`);
   }
   const olderScheduledCheck = checked !== null && now - checked > MAX_IDLE_MS
     ? `${label} was last checked on ${new Date(checked).toISOString().slice(0, 10)}; updates are planned every ${cadenceDays} days, and newer records have not been checked yet.`
@@ -372,12 +387,12 @@ export function ownerStatusLine(status) {
 
 // Count source rows, never add overlapping file, refusal or attachment counts.
 export function ownerStatusSummary(statuses) {
-  const groups = { current: 0, "catching up": 0, behind: 0, "waiting for a check": 0 };
+  const groups = { current: 0, "catching up": 0, behind: 0, "waiting for you": 0 };
   for (const status of statuses) {
     if (status?.tier === "ok") groups.current++;
     else if (status?.delayed) groups.behind++;
     else if (status?.tier === "catching_up") groups["catching up"]++;
-    else if (status?.tier === "needs_you") groups["waiting for a check"]++;
+    else if (status?.tier === "needs_you") groups["waiting for you"]++;
   }
   const parts = Object.entries(groups).filter(([, n]) => n).map(([state, n], i) =>
     `${number(n)}${i === 0 ? (n === 1 ? " source" : " sources") : ""} ${n === 1 ? "is" : "are"} ${state}`);

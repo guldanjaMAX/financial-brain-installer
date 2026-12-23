@@ -405,6 +405,7 @@ test("daily small Drive holds are OK only for a new check from this invocation",
       assert.equal(result.sources[0].status, "partial");
       assert.match(lines.join("\n"), /Needs you: Google Drive: .*removal review/);
       assert.doesNotMatch(lines.join("\n"), /Ask your installer to check the refresh/);
+      assert.doesNotMatch(lines.join("\n"), /Newer records may be missing. Say|The last update did not finish/);
       continue;
     }
     assert.equal(result.sources[0].status, "failed", "the original conservative finish record is retained");
@@ -419,7 +420,7 @@ test("inventory with no readable records does not reassure about its omissions",
     freshness: { state: "ok" }, receipt: { status: "ready", last_successful_run_at: "2026-12-05T14:00:00.000Z",
       gmail_set_aside_count: 1, gmail_set_aside_reasons: { malformed_mime: 1 } } }, { now: NOW });
   assert.equal(status.tier, "needs_you", "the inventory presentation decision is reached");
-  assert.match(status.sentence, /missing readable records/);
+  assert.match(status.sentence, /No readable records are saved here/);
 });
 
 test("retained oversize Drive files are not counted twice across the same receipt", () => {

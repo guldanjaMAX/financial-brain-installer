@@ -121,7 +121,7 @@ test("a scheduled source stays delayed for at most seven days after its last suc
         assert.match(status.sentence, /until the next scheduled update/);
       } else {
         assert.equal(status.tier, "needs_you");
-        assert.match(status.sentence, /Ask your installer to check the refresh/);
+        assert.match(status.sentence, /Newer records may be missing/);
         assert.equal(status.delayed, undefined);
       }
     }
@@ -138,7 +138,7 @@ test("a real sign-in loss wins over a pending checkpoint and a file count", () =
   const status = ownerSourceStatus({ ...drive, state: "stale", reason_code: "DRIVE_CHECKPOINT_PENDING",
     repair_action: "reconnect_google", failed_documents: 10 }, options);
   assert.equal(status.tier, "needs_you");
-  assert.match(status.sentence, /Reconnect your Google account/);
+  assert.match(status.sentence, /Open Connections in your Brain and choose Reconnect/);
   assert.doesNotMatch(status.sentence, /up to date|next scheduled/);
 });
 
@@ -303,7 +303,7 @@ test("a stopped Gmail checkpoint stays actionable even with queued work and a re
   const status = ownerSourceStatus({ ...fresh, kind: "gmail", progress, status: "deferred",
     reason_code: "gmail_continuation_budget", gmail_run_id: "synthetic" }, options);
   assert.equal(status.tier, "needs_you");
-  assert.match(status.sentence, /check the saved Gmail checkpoint/);
+  assert.match(status.sentence, /Loading has stopped/);
   assert.doesNotMatch(status.sentence, /next scheduled|up to date|catching up/);
 });
 

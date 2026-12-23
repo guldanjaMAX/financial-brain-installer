@@ -90,8 +90,8 @@ for (const scenario of windowsTaskCases()) {
       });
       assert.deepEqual(reads, expectedReads);
       assert.deepEqual(rows.filter(row => /^(?:Daily |Automatic refresh )/u.test(row)), [control
-        ? "Automatic refresh is not running on this computer. Your saved records are still available; I will check the refresh setup."
-        : "Daily update could not be checked. Ask your installer to check it."]);
+        ? "Automatic refresh is not running on this computer. Your saved records are still available. Say \"Help with my Brain\" in Claude."
+        : "Daily update could not be checked. Say \"Help with my Brain\" in Claude."]);
     }
   });
 
@@ -287,7 +287,7 @@ test("clean update checklist shows only proven checks, with quality detail retai
   ];
   assert.deepEqual(ownerAcceptanceRows({ results, sources: [{ kind: "gmail", state: "unscheduled" }] }), [
     "✔ Brain is online",
-    "Needs you: Gmail: Ask your installer to check the refresh; newer records have not been confirmed.",
+    "Needs you: Gmail: Newer records may be missing. Say \"Help with my Brain\" in Claude.",
   ]);
   assert.deepEqual(acceptanceDiagnostics({ results }), [results[3]]);
 });
@@ -316,19 +316,19 @@ test("real failures keep one line with an action and no private diagnostics", ()
     { name: "unauthenticated request is refused", status: "fail", detail: "private diagnostic" },
   ];
   assert.deepEqual(ownerAcceptanceRows({ results }), [
-    "Brain access protection needs attention. Ask your installer to check it.",
+    "Brain access protection needs attention. Say \"Help with my Brain\" in Claude.",
   ]);
   assert.deepEqual(ownerSourceRows([
     { name: "gmail", kind: "gmail", state: "broken", continuation: "rate_limited" },
-  ]), ["Needs you: Gmail: Ask your installer to check the refresh; newer records have not been confirmed."]);
+  ]), ["Needs you: Gmail: Newer records may be missing. Say \"Help with my Brain\" in Claude."]);
   assert.equal(ownerDoctorRow({ name: "Bank feed", status: "fail", detail: "private diagnostic" }),
-    "Bank feed needs attention. Ask your installer to check it.");
+    "Bank feed needs attention. Say \"Help with my Brain\" in Claude.");
 });
 
 test("a saved bank sign-in problem stays visible when the update itself passed", () => {
   assert.deepEqual(ownerUpdateRows({ version: "0.4.33", bank: [
     { state: "reauth_required", ok: true }, { state: "connected", ok: true },
-  ] }), ["✔ Version 0.4.33", "Bank access needs attention. Ask your installer to check it."]);
+  ] }), ["✔ Version 0.4.33", "Bank access needs attention. Say \"Help with my Brain\" in Claude."]);
   assert.deepEqual(ownerUpdateRows({ version: "0.4.33", bank: [
     { state: "removed", ok: false }, { state: "connected", ok: true },
   ] }), ["✔ Version 0.4.33", "✔ Bank connected"]);
@@ -447,7 +447,7 @@ test("Check my Brain prints passes first and keeps a broken check to one calm li
     readOwnerFreshness: async () => [{ name: "gmail", kind: "gmail", state: "ok", ...recentRead }],
     readOwnerDaily: async () => ({ present: true, enabled: true, runnable: true, schedule: ["09:00", 1, true] }),
     reportChecklist: line => rows.push(line),
-  }), { ownerMessage: "Bank feed needs attention. Ask your installer to check it." });
+  }), { ownerMessage: "Bank feed needs attention. Say \"Help with my Brain\" in Claude." });
   assert.deepEqual(rows, [
     "✔ Local runtime checked", "✔ Version 0.4.33", "✔ Brain database checked",
     "✔ Daily update on, scheduled for 9:00 AM", "✔ OK: Gmail is up to date.",
@@ -510,7 +510,7 @@ test("doctor completes for a Windows Brain without a daily task", async t => {
   assert.ok(rows.some(row => row.startsWith("A money check needs an installer review.")));
   assert.equal(rows.filter(row => row.startsWith("Document citation check")).length, 0);
   assert.equal(rows.filter(row => row.startsWith("Automatic refresh is not running")).length, 1);
-  assert.ok(rows.includes("Needs you: Calendar: Ask your installer to check the refresh; your saved records are still available."));
+  assert.ok(rows.includes("Needs you: Calendar: The last update did not finish. Your saved records are still available. Say \"Help with my Brain\" in Claude."));
   assert.ok(rows.every(row => typeof row === "string"));
   assert.doesNotMatch(rows.join("\n"), /Bank feed checked|is up to date|Daily update is on|finish on its own/);
 });
@@ -552,8 +552,8 @@ for (const state of ["ok", "indexing", "broken"]) {
       "✔ Brain is online",
       {
         ok: "✔ OK: Gmail is up to date.",
-        indexing: "Needs you: Gmail: Ask your installer to check the refresh; your saved records are still available.",
-        broken: "Needs you: Gmail: Ask your installer to check the refresh; your saved records are still available.",
+        indexing: "Needs you: Gmail: The last update did not finish. Your saved records are still available. Say \"Help with my Brain\" in Claude.",
+        broken: "Needs you: Gmail: The last update did not finish. Your saved records are still available. Say \"Help with my Brain\" in Claude.",
       }[state],
     ].join("\n")]);
   });
@@ -656,13 +656,13 @@ test("pending Gmail proof and expired authorization have actionable owner rows",
   assert.equal(continuation, "checking_saved_mail");
   assert.equal(sourceRefreshContinuation(row, { ...run, run_id: "new-run" }, null, now), null);
   assert.deepEqual(ownerSourceRows([{ ...row, continuation }], { daily: { runnable: false } }), [
-    "Needs you: Gmail: Ask your installer to check the refresh; your saved records are still available.",
+    "Needs you: Gmail: The last update did not finish. Your saved records are still available. Say \"Help with my Brain\" in Claude.",
   ]);
   assert.deepEqual(ownerSourceRows([{ ...row, state: "broken", last_failure: { http_status: 401 } }]), [
     "Needs you: Gmail: Reconnect your Google account.",
   ]);
   assert.deepEqual(ownerSourceRows([{ ...row, state: "broken", last_failure: { http_status: 401, operation_class: "gmail_unknown" } }]), [
-    "Needs you: Gmail: Ask your installer to check the refresh; your saved records are still available.",
+    "Needs you: Gmail: The last update did not finish. Your saved records are still available. Say \"Help with my Brain\" in Claude.",
   ]);
 });
 
