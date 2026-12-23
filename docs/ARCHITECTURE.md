@@ -2712,6 +2712,26 @@ source names, categories, and ordinary metadata can narrow retrieval but never
 create permission. If D1 grant or entity authority is unavailable, retrieval
 fails closed rather than reporting an empty corpus.
 
+### Fixed answers for failed checks
+
+A failed encryption, signing or passkey step never shows its own text. Every
+refused passkey check gives the same 403 answer, `Passkey verification failed.`
+A failed step in bank, inventory or search work is saved as a fixed sentence.
+Any other unexpected request failure answers `Internal request failure`. The
+Worker log keeps only the event `crypto_boundary_failure` with a fixed boundary
+and reason.
+
+Administrator routes have one exception. When D1 stops for a short time, they
+answer one of the four fixed D1 sentences in `worker/src/lib/d1-busy.js`.
+Installed command line tools decide from those words whether they may repeat a
+request, so the words must stay as they are.
+
+The connector consent page allows only its own script and styles, through a new
+random value on every page. Every Worker answer carries
+`X-Content-Type-Options: nosniff`. Owner uploads and the cloud Drive reader
+refuse a PDF that needs a password or whose lock cannot be checked. A PDF that
+opens without a password stays readable, also when it is locked against changes.
+
 ## Support journal
 
 Recognized CLI failures attempt to write one immutable event under
