@@ -205,7 +205,7 @@ export function retrievalTimeWindow(query, { now = Date.now(), timeZone = "UTC" 
 // Render known mail instants in the question's calendar. Keep the stored
 // instant for ordering, and never shift a civil date or an unverified date.
 export function questionMailDay(row, timeZone) {
-  if (!timeZone || row?.date_reliable !== true || !["gmail_internal", "email_header"].includes(row.date_source) ||
+  if (!timeZone || row?.date_reliable !== true || !["gmail_internal", "email_header", "imap_internaldate", "message_date_header", "mbox:date_header"].includes(row.date_source) ||
       typeof row.ts !== "string" || !RFC3339_INSTANT.test(row.ts)) return null;
   const instant = parseCanonicalEvidenceDate(row.ts);
   if (instant === null) return null;

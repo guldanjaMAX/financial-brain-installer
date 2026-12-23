@@ -954,8 +954,10 @@ function questionRetrievalWindow(env, url, question) {
   };
 }
 
-function applyQuestionRetrievalWindow(rows, window) {
-  if (!window) return { rows, dropped: 0 };
+function applyQuestionRetrievalWindow(rows, window, ownerZone) {
+  // Even a question without a time filter needs the local day on its mail citations.
+  if (!window) return { rows: rows.map(row => questionMailDay(row, ownerZone)
+    ? { ...row, question_time_zone: ownerZone } : row), dropped: 0 };
   const labeled = rows.map(row => {
     const time = reliableDocumentTime(row, window.timeZone);
     return { ...row, question_time_zone: window.timeZone, question_time: time === null ? 'date unverified'
@@ -1032,7 +1034,7 @@ async function handleUnified(
     ? mailRead(readCoverage, mailStepEnd(deadline), {gaps:[], unavailable:true}) : readCoverage());
   const screen = async ({ matches, degraded, retrievalCoverage, newestGmail }) => {
     const doRerank = !newestGmail && rerankRequested && degraded !== "fts" && !retrievalCoverage;
-    const windowed = applyQuestionRetrievalWindow(Array.isArray(matches) ? matches : [], timeWindow);
+    const windowed = applyQuestionRetrievalWindow(Array.isArray(matches) ? matches : [], timeWindow, env.BRAIN_TIMEZONE);
     const rows = windowed.rows.slice(0, doRerank ? Math.max(30, limit) : limit);
     // A hit can come from the middle of a filing. Use the bounded stored
     // screening before any ranked excerpt goes to a model or a caller.
@@ -1651,7 +1653,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   });
   const screeningIncomplete = candidatePolicy.incomplete || retrievalProjectionIncomplete;
   const setAside = (candidatePolicy.withheld?.count || 0) + candidatePolicy.incomplete;
-  const windowed = applyQuestionRetrievalWindow(candidatePolicy.rows, timeWindow);
+  const windowed = applyQuestionRetrievalWindow(candidatePolicy.rows, timeWindow, env.BRAIN_TIMEZONE);
   const identity = documentIdentityDecision(windowed.rows, q);
   if (identity?.state === 'ambiguous') return finalizedThink(identityClarificationAnswer(identity));
   const results = identity?.rows || windowed.rows;
