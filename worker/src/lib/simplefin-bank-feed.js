@@ -720,12 +720,29 @@ async function checkReferences(env, inventory, account, window, listed, stamp, l
     const ref = open.size ? await reviewId() : null;
     const same = r => r.amount_minor === t.amountMinor && r.direction === t.direction && r.currency === t.currency;
     const near = r => r.posted_on >= addDays(t.postedOn,-3) && r.posted_on <= addDays(t.postedOn,3);
+    // Keep a one-to-one replacement available to the existing review
+    // path. Its exact staging evidence must agree, including missing
+    // timestamps. A posting time alone needs a previously reviewed row.
+    const shape = r => r.posted_on === t.postedOn && r.description === t.description && r.payee === t.payee;
+    const candidates = late ? [] : absent.filter(r => same(r) && shape(r));
+    const prior = candidates.length === 1 && candidates[0];
+    let proposal = false;
+    if (prior && !prior.protected && prior.basis_state === 'confirmed' && !open.has(ref) &&
+        prior.posted_on >= window.window_start && prior.posted_on <= window.window_end &&
+        listed.filter(row => row.postedOn === t.postedOn && row.rawAmountMinor === t.rawAmountMinor &&
+          row.description === t.description && row.payee === t.payee).length === 1) {
+      const previous = await env.DB.prepare(`SELECT posted_epoch,transacted_epoch,description,payee,memo,
+        EXISTS(SELECT 1 FROM simplefin_coverage_reviews r WHERE r.tenant_id=?1 AND r.account_ref=?5
+          AND r.revoked_at IS NULL AND ?6 BETWEEN r.covered_from AND r.covered_to
+          AND EXISTS(SELECT 1 FROM json_each(r.transactions_json) e WHERE json_extract(e.value,'$[0]')=?7)) AS reviewed
+        FROM simplefin_stage_transactions WHERE tenant_id=?1 AND item_ref=?2 AND provider_account_id=?3
+          AND provider_transaction_id=?4 ORDER BY window_end DESC LIMIT 1`)
+        .bind(tenantId,window.item_ref,account.provider_account_id,prior.external_id,account.account_ref,t.postedOn,prior.id).first();
+      proposal = previous && (previous.transacted_epoch != null || previous.reviewed === 1) &&
+        ['posted_epoch','transacted_epoch','description','payee','memo'].every(k => previous[k] === t.source[k]);
+    }
     const conflict = absent.some(r => {
-      if (!same(r)) return false;
-      // Preserve the existing owner review of exact occurrence replacements.
-      // A posting date alone is not a transaction timestamp.
-      if (!late && t.source.transacted_epoch && r.posted_on === t.postedOn && r.description === t.description &&
-          r.payee === t.payee && r.locator === `simplefin/transaction/${t.source.transacted_epoch}/${r.external_id}`) return false;
+      if (!same(r) || (proposal && r === prior)) return false;
       if (open.has(ref)) return true;
       if (r.posted_on < window.window_start || r.posted_on > window.window_end) return late && near(r);
       return !late || r.posted_on >= oldest || r.posted_on > addDays(t.postedOn,-7);
