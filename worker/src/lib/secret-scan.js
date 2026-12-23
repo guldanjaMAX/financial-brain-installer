@@ -218,13 +218,13 @@ const STRUCTURAL = [
     // secret-ish name. The previous version was wrong in both directions at
     // once, which a real client found by quoting our own source at us:
     //
-    //   `const adminKey = resolveAdminKey(manifestPath);`  was REFUSED
-    //   `ADMIN_KEY=8f3a2b1c9d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a`  was ACCEPTED
+    //   The call to resolveAdminKey(manifestPath) was refused.
+    //   A literal 40-digit hexadecimal admin key was accepted.
     //
-    // The first is a variable reference and the second is an actual key, so the
-    // gate was rejecting documentation while passing the thing it exists to
-    // catch. Requiring the value to be secret-SHAPED fixes both: at least 16
-    // characters of key-like alphabet, and not an identifier or a call.
+    // Only the literal contains a credential. Require at least 16 characters
+    // from the key alphabet and exclude identifiers and function calls.
+    // Keep the example descriptive so that this source file can itself be
+    // scanned without supplying a credential-shaped value.
     pattern:
       /(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_\-]){0,4}(?:password|passwd|pwd|secret|api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?secret|webhook[_-]?secret|admin[_-]?key|brain[_-]?key|service[_-]?role)\s*[:=]\s*["'`]?([A-Za-z0-9+/_\-]{16,})["'`]?(?![\w(.])/gi,
     severity: CONFIRMED,
@@ -328,7 +328,7 @@ const ALL_RULES = [...PROVIDER, ...STRUCTURAL, ...GENERIC];
 
 // Mail often carries short-lived codes. Require an authentication cue, not
 // just a number or the word "code". Keep payment, order and postal codes.
-const mailCode = String.raw`(?:one[ -]?time (?:code|password|passcode)|(?:verification|authentication|security|login|log[ -]in|sign[ -]?in|access|2fa|mfa) code|OTP|passcode)`;
+const mailCode = String.raw`(?:one[ -]?time (?:code|password|passcode)|(?:verification|authentication|security|login|log[ -]in|sign[ -]?in|access|temporary|reset|account|2fa|mfa) code|OTP|passcode)`;
 const codeValue = String.raw`(?:\d{3}[ -]\d{3}|(?=[A-Z\d]{0,7}\d)[A-Z\d]{4,8})\b`;
 const MAIL_RULES = [
   new RegExp(String.raw`\b${mailCode}\b\s*(?:is\b\s*)?[:=]?\s*${codeValue}`, 'i'),
@@ -337,7 +337,33 @@ const MAIL_RULES = [
   new RegExp(String.raw`^Subject:[^\n]{0,180}\b${mailCode}\b[^\n]*\n(?:[^\n]+\n){0,8}\s*\n\s*${codeValue}`, 'im'),
   new RegExp(String.raw`\byour code (?:is|:)\s*${codeValue}[.\s-]{1,8}(?:do not share|don't share|(?:it )?expires in)\b`, 'i'),
   /\bpassword\s*(?:is\b\s*[:=]?|[:=])\s*(?=\S{4,})(?=\S{0,63}\d)\S+/i,
+  /\bpassword\s*[:=]\s*\S{4,}\s*$/im,
+  /\b(?:one[ -]?time|temporary|verification|authentication|log[ -]?in|sign[ -]?in|reset|account|2fa|mfa)\s+(?:passcode|password|(?:access )?code)\s*[:=]\s*\S{4,}/i,
 ];
+// Ignore only the ambiguous label in an invitation or arrival instruction.
+// Keep the value and all surrounding text available to the other rules. Never
+// carry a meeting exception over a second label or a nearby sign-in cue.
+const place = /\b(?:gate|door|garage|building|lobby|unit|lock[ -]?box|key[ -]?box|wi[ -]?fi|wlan|meeting|webinar|conference|bridge|google meet)[\s:-]+(?:(?:access|entry|security)\s+)?$/i;
+const invitation = /\b(?:(?:meeting|webinar|conference|event|besprechung)[ -](?:id|number|link|bridge|call)|join (?:the |your |a )?(?:(?:zoom|microsoft teams|teams|webex|google meet) )?(?:meeting|webinar|call)|(?:microsoft teams|zoom|webex)[ -]meeting|google meet|dial[ -]?in|einwahl|reunión de (?:zoom|teams|webex)|id de (?:la )?reunión)\b/i;
+const signIn = /\b(?:one[ -]?time|temporary|verification|authentication|log[ -]?in|sign[ -]?in|reset|account|2fa|mfa|otp)\b/i;
+const ambiguous = /\b(?:passcode|password|access code|security code)\b/gi;
+function hasMailCode(value) {
+  if (!/\b(?:code|passcode|password|otp|use|enter)\b/i.test(value)) return false;
+  const text = value.replace(/[\u2010-\u2014]/g, '-').replace(/^[ \t]*>+[ \t]?/gm, '').replace(/[^\S\r\n]+/g, ' ');
+  const screened = text.replace(ambiguous, (label, offset) => {
+    const before = text.slice(Math.max(0, offset - 400), offset);
+    const clause = before.slice(-80).split(/[.!?]\s/).at(-1);
+    if (signIn.test(clause)) return label;
+    if (place.test(before)) return ' ';
+    // A bare line belongs to the preceding invitation. Prose such as
+    // "your bank passcode" needs its own proof, even on a forwarded invite.
+    const context = before.split(invitation);
+    if (context.length > 1 && !/^security/i.test(label) && /(?:^|\n|[:#\d])\s*$/.test(before) &&
+        !/\b(?:passcode|password|access code)\b/i.test(context.at(-1))) return ' ';
+    return label;
+  });
+  return MAIL_RULES.some(rule => rule.test(screened));
+}
 const MAIL_LABEL = 'mail_authentication_value';
 const REFUSAL_RULES = [...ALL_RULES, {label: MAIL_LABEL, severity: CONFIRMED}];
 
@@ -481,7 +507,7 @@ export function scanEnvelope(envelope) {
   const mail = isMail(envelope) || isMail(envelope.candidate);
   const visit = (value) => {
     if (typeof value === "string") {
-      if (mail && MAIL_RULES.some(rule => rule.test(value))) {
+      if (mail && hasMailCode(value)) {
         labels.add(MAIL_LABEL);
         findings.push({label: MAIL_LABEL, severity: CONFIRMED, preview: '[withheld]'});
         shouldFlag = shouldRefuse = true;

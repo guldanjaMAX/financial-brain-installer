@@ -11,6 +11,8 @@ const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const RELEASE_REGRESSION_COMMANDS = [
+  "node --test test/mail-code-recheck.test.mjs",
+  "node --test worker/test/mail-place-codes.test.mjs",
   "node --test test/drive-partly-read-again.test.mjs",
   "node --test test/fill82-bank-layouts.test.mjs",
   "node --test test/fill82-half-done-message.test.mjs",

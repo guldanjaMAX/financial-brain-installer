@@ -310,11 +310,11 @@ if (process.platform !== "win32") {
     sinceSchema?.type === "string" && sinceSchema?.format === "date" &&
     sinceSchema?.pattern === "^\\d{4}-\\d{2}-\\d{2}$",
     JSON.stringify(sinceSchema));
-  // Extraction policy 3 also rechecks saved mail for unsupported image attachments.
+  // Extraction policy 3 and authentication policy 2 recheck saved mail after the update.
   check("an absent Gmail floor preserves the query and current extraction-policy fingerprint",
     gmailQuery() === DEFAULT_QUERY &&
     gmailPolicyFingerprint({ credentialScannerFingerprint: "fixture-scanner" }) ===
-      "a68f7cba1c59b4b9ec019a61fc8cfcd803c3e7f289138a69a27d84d01aed0a73",
+      "46983a07f1d9013bbab2707c5d704616cfa738433011b535477919ea7a7fbcf2",
     gmailQuery());
   check("a Gmail floor changes both the full-list query and policy fingerprint",
     gmailQuery({ since: "2022-03-01" }) === `${DEFAULT_QUERY} after:2022/03/01` &&
