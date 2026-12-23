@@ -1415,7 +1415,10 @@ async function missingPayments(account, { inventory, saved, gap, first, settled,
   // One that the owner has confirmed stays.
   const back = gone.filter(row => row.posted_on > from && row.posted_on > settled && !row.protected && !staged.has(`${row.external_id} ${row.posted_on}`) && total(sure) - signedMinor(row) === gap &&
     !fresh.some(txn => txn.rawAmountMinor === signedMinor(row)));
-  if (back.length) return back.length === 1 ? { add: sure, back: back[0] } : null;
+  // A list that also lacks another newer saved payment is not whole, and one that ends before ours may only be cut off
+  // there. Neither proves anything about ours.
+  if (back.length) return back.length === 1 && listed.some(txn => txn.postedOn > back[0].posted_on) && gone.every(row => row === back[0] ||
+    row.posted_on <= from || fresh.some(txn => txn.rawAmountMinor === signedMinor(row))) ? { add: sure, back: back[0] } : null;
   if (sure.length > 6) return null;
   let only = null;
   for (let pick = 1; pick < 2 ** sure.length; pick++) {

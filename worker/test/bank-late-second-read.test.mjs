@@ -542,6 +542,44 @@ test('F2: a payment of the usual read is never taken back', async t => {
   assert.deepEqual([state(s.check()), names(s)], [['gap', 12000, 1], ['coffee', 'usual', 'shop']]);
 });
 
+// A longer reply that shows only these payments, as if the bank had cut the list off.
+const onlyThese = (...ids) => reply => Response.json({ accounts: reply.accounts.map(a => ({ ...a, transactions: a.transactions.filter(r => ids.includes(r.id)) })) });
+for (const [name, ...left] of [['ends early', 'coffee'], ['has a hole in the middle', 'coffee', 'fuel']])
+  test(`K1: a longer list that ${name} takes no saved payment back`, async t => {
+    // The refund is in the balance of day 14 and is listed on day 17. On day 15 its difference has the size of the payment
+    // this step added on day 12. Other saved payments are missing from that list too, so the list is not whole.
+    const s = await bank(t), rows = [pay('coffee', 4, -4.75), pay('late', 6, -120, 12, 7), pay('shop', 9, -31.5), pay('fuel', 13, -40), pay('refund', 14, 120, 17, 14)];
+    await s.through(3, 14, rows);
+    assert.deepEqual([state(s.check()), names(s)], [['gap', 12000, 1], ['coffee', 'late', 'shop', 'fuel']]);
+    await s.day(15, rows, { longer: onlyThese(...left) });
+    assert.deepEqual([state(s.check()), names(s)], [['gap', 12000, 1], ['coffee', 'late', 'shop', 'fuel']]);
+    await s.through(16, 18, rows);
+    assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['coffee', 'late', 'shop', 'fuel', 'refund']]);
+  });
+
+test('K1: a longer list that ends before our payment takes it back only once it shows a newer one', async t => {
+  // Nothing newer is saved, so no other missing payment shows that the list was cut off.
+  const s = await bank(t), rows = [pay('coffee', 4, -4.75), pay('late', 6, -120, 12, 7), pay('refund', 14, 120, 17, 14)];
+  await s.through(3, 14, rows);
+  for (const d of [15, 16]) await s.day(d, rows, { longer: onlyThese('coffee') });
+  assert.deepEqual([state(s.check()), names(s)], [['gap', 12000, 1], ['coffee', 'late']]);
+  await s.through(17, 18, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['coffee', 'late', 'refund']]);
+  // This one the bank has really dropped.
+  const r = await bank(t), dropped = [pay('coffee', 4, -4.75), pay('late', 6, -120, 12, 7, { gone: 13 }), pay('undone', 13, 120, 99, 13), pay('shop', 16, -31.5)];
+  await r.through(3, 16, dropped);
+  assert.deepEqual([state(r.check()), names(r)], [['gap', 12000, 1], ['coffee', 'late']]);
+  await r.through(17, 18, dropped);
+  assert.deepEqual([state(r.check()), names(r)], [['match', 0, 0], ['coffee', 'shop']]);
+});
+
+test('K1: a payment the bank has dropped is taken back even when another one has only got a new reference', async t => {
+  const s = await bank(t), rows = [pay('coffee', 4, -4.75), pay('late', 6, -120, 12, 7, { gone: 13 }), pay('shop', 9, -31.5, 10, 10, { gone: 13 }),
+    pay('shop-new', 9, -31.5, 13, 99), pay('undone', 13, 120, 99, 13)];
+  await s.through(3, 14, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['coffee', 'shop']]);
+});
+
 const reviewDays = async (s, from, to, now) => {
   const scope = { accountRef: s.ref('main'), from: date(from), to: date(to), now: at(now) }, preview = await maintainSimpleFinCoverage(s.f.env, scope);
   await maintainSimpleFinCoverage(s.f.env, { ...scope, dryRun: false, approve: preview.plan_hash, confirmSourceComparison: true });
@@ -684,7 +722,7 @@ test('one ordinary account beside a late payment does not change at all', async 
 
 for (const [name, stop, rows, ...either] of [
   ['adds', 10, [pay('coffee', 4, -4.75), pay('late', 5, -20, 10, 6), pay('late-2', 6, -7.5, 10, 7)], ['coffee'], ['coffee', 'late', 'late-2']],
-  ['takes back', 14, [pay('coffee', 4, -4.75), pay('late', 6, -120, 12, 7, { gone: 13 }), pay('undone', 13, 120, 99, 13)], ['coffee', 'late'], ['coffee']],
+  ['takes back', 14, [pay('coffee', 4, -4.75), pay('late', 6, -120, 12, 7, { gone: 13 }), pay('undone', 13, 120, 99, 13), pay('shop', 9, -31.5)], ['coffee', 'late', 'shop'], ['coffee', 'shop']],
 ]) test(`a run that is stopped at any point while it ${name} saves nothing twice and loses nothing`, async t => {
   for (let k = 0, total = Infinity; k <= total; k++) {
     const s = await bank(t), live = s.f.env.DB;
