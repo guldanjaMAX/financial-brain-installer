@@ -77,7 +77,7 @@ import { sourceCoverageFromEvidence } from "./source-coverage.js";
 import { zoomSourceStatus } from "./zoom-deliveries.js";
 import { scopeIsUnrestricted } from "./grants.js";
 import { probeStalledVectorFence, isUnconfirmedVectorProbe } from "./vector-fence-probe.js";
-import { OWNER_NOTES_SOURCE, publicOwnerNoteProvenance } from "./owner-note-contract.js";
+import { OWNER_NOTES_SOURCE, ownerNoteObservation, publicOwnerNoteProvenance } from "./owner-note-contract.js";
 import { REMEMBER_LIMITS } from "./remember-contract.js";
 import {
   legacyNativeStoredAssessment,
@@ -736,6 +736,7 @@ function retrievalRecordFields(metadata) {
     platform:metadata + '.platform', source_id:'d.source_id', entity_slug:'d.entity_slug',
     date_source:'d.date_source', text_source:'d.text_source',
     document_date:metadata + '.document_date', date_reliable:'d.date_reliable', text_reliable:'d.text_reliable',
+    note_saved_at:`CASE WHEN d.source='${OWNER_NOTES_SOURCE}' THEN d.ingested_at END`,
   };
 }
 
@@ -1727,12 +1728,14 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
       _authority_document_head: _internalLegacyAuthorityDocumentHead,
       [UNREADABLE_SOURCE_CHUNK]: _internalUnreadableSourceChunk,
       scanned: _unverifiedScanned,
+      note_saved_at: noteSavedAt,
       ...publicRow
     } = row;
     const writeProvenance = publicOwnerNoteProvenance(
       row.source,
       row.authority_meta ?? row._authority_meta,
     );
+    const noteSaved = ownerNoteObservation(row.source, noteSavedAt, env.BRAIN_TIMEZONE);
     const publicSourceId = customApiLogicalSourceId(
       row.authority_meta ?? row._authority_meta,
       publicRow.source_id,
@@ -1742,6 +1745,7 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
       ...calendarCancellationPresentation(row),
       ...(/^calendar:(?:event_start|all_day_start)$/.test(row.date_source || '')
         ? { record_observation:recordObservation(row) } : {}),
+      ...(noteSaved ? { record_observation:noteSaved } : {}),
       source_id: publicSourceId,
       evidence_revision: await documentEvidenceRevision(row.doc_uid, row.content_hash),
       ...(authority.scanned === true ? { scanned: true } : {}),

@@ -207,7 +207,7 @@ import { localDriveScopeStatements, readLocalDriveScope } from "./lib/drive-sour
 import {
   beginOwnerNoteWrite, completeOwnerNoteWrite, failOwnerNoteWrite, OwnerNoteLifecycleError,
 } from "./lib/owner-notes.js";
-import { OWNER_NOTES_ROUTE, OWNER_NOTES_SOURCE } from "./lib/owner-note-contract.js";
+import { OWNER_NOTES_ROUTE, OWNER_NOTES_SOURCE, ownerNoteSavedLabel } from "./lib/owner-note-contract.js";
 import {
   handleSourceInventoryApi, SOURCE_INVENTORY_PATH,
 } from "./lib/source-inventory-api.js";
@@ -1819,11 +1819,12 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   };
   const renderDocs = (items) => items
     .map((d) => {
-      const observed=recordObservation(d);
+      const observed=recordObservation(d), saved=ownerNoteSavedLabel(d);
+      const modified=d.record_observation && !saved;
       const date = observed.ts
-        ? `${questionMailDay(d, d.question_time_zone) || String(observed.ts).slice(0, 10)}${observed.date_reliable ? " reliable date" : " unverified date"}${d.record_observation ? ' record last modified' : ''}`
-        : d.record_observation ? 'record modification date unverified' : null;
-      const scheduled=d.record_observation && d.ts ? `event scheduled ${d.occurred_at || String(d.ts).slice(0,10)}` : null;
+        ? `${questionMailDay(d, d.question_time_zone) || String(observed.ts).slice(0, 10)}${observed.date_reliable ? " reliable date" : " unverified date"}${modified ? ' record last modified' : ''}`
+        : saved || (modified ? 'record modification date unverified' : null);
+      const scheduled=modified && d.ts ? `event scheduled ${d.occurred_at || String(d.ts).slice(0,10)}` : null;
       // The answering model is told when a passage was read off a picture, so
       // it can hedge a figure it was handed rather than repeat it as printed.
       const read = d.scanned === true

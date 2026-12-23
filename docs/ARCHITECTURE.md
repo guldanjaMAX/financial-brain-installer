@@ -3347,6 +3347,12 @@ evidence stays undated; retrieval time does not invent a revision timestamp.
 An explicit latest-scheduled-event request retains occurrence ordering; that
 ordering never supplies its record attribution or freshness date.
 
+An owner note has no date of its own unless its words give one. The owner's
+calendar day on which it was saved travels in the same field, with
+`date_source: owner_note:saved`, so that a reader can tell two live notes about
+one fact apart. It never becomes the document date, and it changes no ranking,
+filter or freshness rule.
+
 Search presentation and source text also remain separate. Composed retrieval
 keeps pure `source_excerpts` beside its labelled snippet. A complete authorized
 read replaces the snippet with source chunks alone. An incomplete read retains

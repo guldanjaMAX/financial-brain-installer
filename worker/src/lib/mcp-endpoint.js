@@ -79,7 +79,7 @@ import {
 import { profileDescription, profileHas } from "./agent-authority.js";
 import { evidenceLineageFor } from "./evidence-lineage.js";
 import {
-  OWNER_NOTES_KIND, OWNER_NOTES_SOURCE, publicOwnerNoteProvenance,
+  OWNER_NOTES_KIND, OWNER_NOTES_SOURCE, ownerNoteObservation, ownerNoteSavedLabel, publicOwnerNoteProvenance,
 } from "./owner-note-contract.js";
 import {
   storedProvenanceAssessment, withFirstPartySourceProvenance,
@@ -255,7 +255,9 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     if (fits(intact)) return intact;
   }
   // Try dropping only duplicate snippets before touching the reading.
-  const rows = (reading.results || []).map(({id,title,date,ts}) => ({id,title,date,ts}));
+  // An owner note has no other date: without its saved day two notes about one fact look equal.
+  const rows = (reading.results || []).map(row => ({id:row.id, title:row.title, date:row.date, ts:row.ts,
+    ...(ownerNoteSavedLabel(row) ? { record_observation:row.record_observation } : {})}));
   const brief = render({...reading, results:rows, retrieval_coverage:undefined, snippets_omitted:true});
   if (fits(brief)) return brief;
 
@@ -305,7 +307,7 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     const projected = render({...base, results:search ? rows : [], answer:rendered, citations});
     if (fits(projected)) return projected;
     // Long titles are optional. Never substitute a shortened record identity.
-    const compact = render({...base,results:search ? rows.map(({id,date,ts})=>({id,date,ts})) : [],
+    const compact = render({...base,results:search ? rows.map(({id,date,ts,record_observation})=>({id,date,ts,record_observation})) : [],
       answer:shown,citations:citations.map(({n,source,ref,ts})=>({n,source,ref,ts}))});
     if (fits(compact)) return compact;
   }
@@ -329,6 +331,7 @@ function citationProvenance(citation, timeZone) {
   if (citation?.write_provenance?.label) {
     parts.push(String(citation.write_provenance.label));
   }
+  if (ownerNoteSavedLabel(citation)) parts.push(ownerNoteSavedLabel(citation));
   if (citation?.ts) {
     const day = questionMailDay(citation, timeZone) || String(citation.ts).slice(0, 10);
     parts.push(citation.date_reliable === true ? day : `possible date ${day}`);
@@ -647,7 +650,7 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
   let doc;
   let chunks;
   const projection = `SELECT doc_uid, source_id, title, uri, source, content_hash, document_date, date_source, date_reliable,
-                              text_source, text_reliable, meta, meta AS authority_meta,
+                              text_source, text_reliable, meta, meta AS authority_meta, ingested_at,
                               COALESCE((SELECT kind FROM sources WHERE name = documents.source), 'unregistered') AS source_kind
                          FROM documents`;
   const fetchDocument = async (withCurrentPointer) => {
@@ -741,6 +744,7 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
     ? new Date(timestamp).toISOString()
     : null;
   const writeProvenance = publicOwnerNoteProvenance(doc?.source, doc?.meta);
+  const noteSaved = ownerNoteObservation(doc?.source, doc?.ingested_at, env.BRAIN_TIMEZONE);
   const storedProvenance = storedProvenanceAssessment(doc || {});
   const memoryHistory = await memoryHistoryForDocument(env, docUid, {
     source: doc?.source,
@@ -773,6 +777,7 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
       source_kind: doc?.source_kind || "unregistered",
       ...(doc.google_content_obligation?{google_content_obligation:doc.google_content_obligation}:{}),
       ...(writeProvenance ? { write_provenance: writeProvenance } : {}),
+      ...(noteSaved ? { record_observation: noteSaved } : {}),
       ...(memoryHistory ? { memory_history: memoryHistory } : {}),
       date,
       date_source: doc?.date_source || null,

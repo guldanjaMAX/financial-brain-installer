@@ -94,4 +94,10 @@ test('a cut search reply still names every record, so each one can be opened', a
   // Titles are optional when they are what does not fit. The identity is not.
   const long = await search(rows.map(row => ({...row, title:row.title + ' ' + '漢'.repeat(400)})));
   assert.deepEqual(long.results.map(row => row.id), rows.map(row => row.doc_uid));
+  const saved = { ts:'2026-11-28', date_reliable:true, date_source:'owner_note:saved' };
+  const notes = rows.map(row => ({ ...row, source:'owner-notes', doc_uid:'owner-notes:'+row.source_id,
+    ts:null, record_observation:saved, title:row.title + ' ' + '漢'.repeat(900) }));
+  const compact = await search(notes);
+  assert.deepEqual(compact.results.map(row => row.id), notes.map(row => row.doc_uid));
+  assert.deepEqual(compact.results.map(row => row.record_observation), notes.map(() => saved));
 });

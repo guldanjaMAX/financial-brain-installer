@@ -76,7 +76,7 @@ import {
   rememberInputSchema, renderLesson, validateRememberReceipt, validateRememberRequest,
 } from "../worker/src/lib/remember-contract.js";
 import {
-  OWNER_NOTES_KIND, OWNER_NOTES_ROUTE, OWNER_NOTES_SOURCE,
+  OWNER_NOTES_KIND, OWNER_NOTES_ROUTE, OWNER_NOTES_SOURCE, ownerNoteSavedLabel,
 } from "../worker/src/lib/owner-note-contract.js";
 import { withFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
 import {
@@ -1685,6 +1685,8 @@ function boundSearchReply(value, measure, max, omitAnswer = false) {
       // The local tool exposes the Worker's record key as ref.
       return {
         n, date, title, source, source_kind, ref, ref_key, source_id, ts, date_reliable, uri,
+        // An owner note has no other date: without its saved day two notes about one fact look equal.
+        record_observation: ownerNoteSavedLabel(result) ? result.record_observation : undefined,
         snippet: shorten ? readingExcerpt(snippet, 1500, false) : snippet,
         snippet_shortened: shorten ? true : snippet_shortened,
       };
@@ -1782,6 +1784,7 @@ function capReadResults(reply, rows, measure, max) {
   let records = rows.map(row => ({
     id: row?.id ?? (row?.source && (row.source_id ?? row.ref) ? `${row.source}:${row.source_id ?? row.ref}` : null),
     title: typeof row?.title === "string" ? readingExcerpt(row.title, 120, false) : row?.title, ts: row?.ts ?? row?.date,
+    ...(ownerNoteSavedLabel(row) ? { record_observation: row.record_observation } : {}),
   })).filter(record => record.id);
   const shortened = new Set(reply.reply_shortened || []);
   let base = reply;
