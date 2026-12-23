@@ -1056,6 +1056,12 @@ export async function runDailyRefresh({
           missing_freshness_sources: freshness.missing,
           unadvanced_freshness_sources: freshness.notAdvanced,
           reason,
+          // The change list was read to its end and only new files failed. The
+          // day stays failed, but say what is missing, not that nothing was checked.
+          ...(outcome === "failed" && driveBacklog && driveCaughtUp && driveFileErrors && executionComplete && !freshnessUnknown && !loaderRefused ? {
+            drive_files_read: driveRead, drive_waiting: driveBacklog.waiting, reason_code: "drive_file_errors",
+            issue_code: "INGEST_FAILED", cause: { issue_code: "INGEST_FAILED", stage: "file_failed" },
+            reason: driveBacklogMessage(driveRead, driveBacklog.waiting, true) } : {}),
           ...(runResult?.auto_applied_removals?.length ? { auto_applied_removals: runResult.auto_applied_removals } : {}),
         });
         sourceResults.push(receipt);

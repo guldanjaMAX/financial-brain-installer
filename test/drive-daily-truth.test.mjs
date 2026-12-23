@@ -242,3 +242,11 @@ test('a file whose three tries are used up is not called waiting for a retry', a
   assert.ok(h.w.stored.has('pdf0'));
   assert.equal(repaired.row.drive_held, 1);
 });
+
+test('a quiet day on which the only new file cannot be read says so', async t => {
+  const h = owner(t, { unreadable: ['new0'], prepare(w) { files(w, 'new', 1); } });
+  const { row, told } = await h.day();
+  assert.equal(row.status, 'failed');
+  assert.equal(told.tier, 'needs_you');
+  assert.match(told.sentence, /No new files came in\. 1 more is still waiting.*Some files could not be read this time/);
+});

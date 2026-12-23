@@ -205,7 +205,7 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   const driveErrors = source.reason_code === "drive_file_errors" && source.cause?.stage === "file_failed";
   const heldFiles = positive(source.drive_held);
   if (source.kind === "drive" && (positive(source.drive_waiting) || heldFiles) &&
-      (source.status === "partial" && (code === "drive_backlog" || driveErrors) ||
+      (source.status === "partial" && code === "drive_backlog" || ["partial", "failed"].includes(source.status) && driveErrors ||
        source.status === "deferred" && code === "drive_continuation_budget")) {
     const reviews = positive(source.drive_removal_reviews);
     const waiting = positive(source.drive_waiting), more = source.drive_more === true;
