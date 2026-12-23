@@ -118,6 +118,7 @@ import {
 import { restampFirstPartySourceProvenance, TEXT_RELIABILITY_DOWNGRADE } from "./worker/src/lib/provenance-receipt.js";
 import {
   canonicalGoogleProviderReason,
+  sourceReceiptIssueCode,
   GMAIL_FAILURE_OPERATION_CLASSES,
   LOCAL_OMISSION_LIMIT,
   normalizeSourceFailureEvidence,
@@ -19887,16 +19888,24 @@ export async function cmdLoad(manifestPath, options = {}) {
         legResults.push(described);
         if (entry.legs.length > 1) legLines.push(`${label}: ${described.text}`);
       } catch (error) {
-        if (isStorageFull(error)) throw storageFullError();
+        if (isStorageFull(error)) throw Object.assign(storageFullError(), { failedSource: leg.source });
         if (error instanceof DriveRemovalReviewRequired) review = true;
         entry.auto_applied_removals.push(...(error.auto_applied_removals || []));
         const facts = error instanceof DriveRemovalReviewRequired ? removalReviewFacts(error.removal_review, leg.source) : null;
         if (facts) entry.removal_reviews.push(facts);
         if (error.auto_apply_error) entry.auto_apply_error = error.auto_apply_error;
+        const daily = options.allowPartialRefresh === true && !(error instanceof DriveRemovalReviewRequired);
+        const localCode = ["ENOSPC", "EDQUOT"].includes(error.code) ? "INSTALL_DRIVE_SPACE_LOW"
+          : ["EPERM", "EACCES"].includes(error.code) ? "INPUT_REFUSED" : error.code === "EIO" ? "EXTRACTION_FAILED" : null;
+        const dailyCode = daily ? localCode || sourceReceiptIssueCode(error) : null;
+        const cause = error.driveCause || error.sourceCause || (daily ? {
+          issue_code: dailyCode, http_status: error.status,
+        } : null);
         const reason = String(error.auto_apply_error
           ? "Automatic removal stopped before verified completion. The source is waiting for owner review."
-          : error?.message || error).replace(/\s+/g, " ").trim();
-        legFailures.push({ label, reason, ...((error.driveCause || error.sourceCause) ? { cause: error.driveCause || error.sourceCause } : {}) });
+          : dailyCode || error?.message || error).replace(/\s+/g, " ").trim();
+        legFailures.push({ label, reason, ...(cause ? { cause } : {}),
+          ...(daily ? { source: leg.source, observed_at: (options.dailyNow?.() ?? new Date()).toISOString() } : {}) });
         if (entry.legs.length > 1) legLines.push(`${label}: NOT loaded — ${reason}`);
         log(`${review ? c.yellow("review") : c.red("fail")}  ${label}: ${reason.split("\n")[0]}`);
         if (facts) log(removalOwnerSentence(facts));
@@ -20069,8 +20078,9 @@ export async function cmdLoad(manifestPath, options = {}) {
     auto_applied_removals: entries.flatMap(entry => entry.auto_applied_removals || []),
   };
   const entryFailures = entries.flatMap(entry => (entry.legFailures || []).flatMap(failure =>
-    failure.cause ? [{ key: entry.key, manifestKey: entry.manifestKey, cause: failure.cause }] : []).concat(
-    entry.cause ? [{ key: entry.key, manifestKey: entry.manifestKey, cause: entry.cause }] : []));
+    failure.cause ? [{ key: entry.key, manifestKey: entry.manifestKey, cause: failure.cause,
+      ...(failure.source ? { source: failure.source, observed_at: failure.observed_at } : {}) }] : []).concat(
+    entry.cause && !entry.legFailures?.some(failure => failure.cause === entry.cause) ? [{ key: entry.key, manifestKey: entry.manifestKey, cause: entry.cause }] : []));
   if (failedCount) {
     if (summary.removal_reviews.length) {
       const error = new DriveRemovalReviewRequired(summary.removal_reviews.map(removalOwnerSentence).join("\n"));

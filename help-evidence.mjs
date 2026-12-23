@@ -278,6 +278,19 @@ export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},da
     daily.sourceNames.every(name=>sources.some(s=>s.name===name))
     ? sources.flatMap((s,i)=>daily.sourceNames.includes(s.name)?[{source:i+1,kind:s.kind}]:[]):undefined;
   if(sources)for(const s of sources){
+    // A laptop failure can precede any Worker request. Project the newer
+    // attempt into both forms of Help, preserving the last proven success.
+    for(const issue of d.daily_proof?.issues??[]){
+      const at=Date.parse(issue?.observed_at);
+      if(!s.name || issue?.source!==s.name || !(at<=now) || at<=Date.parse(s.last_attempt_at) ||
+        at<=Date.parse(s.last_good_run_at) || helpEvidenceCode(issue.issue_code)==='unknown')continue;
+      s.last_attempt_at=issue.observed_at;
+      s.last_attempt_code=s.reason_code=issue.issue_code;
+      delete s.provider_error_code;
+      delete s.provider_error_message;
+      delete s.last_attempt_refused;
+      delete s.failed_documents;
+    }
     // Use the same exact identifier on both sides; no one-sided normalisation.
     if(daily?.replacementSources?.includes(s.name))s.schedule_present=true;
     else if(daily?.boundSources?.includes(s.name)){

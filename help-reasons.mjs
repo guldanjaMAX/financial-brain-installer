@@ -66,9 +66,9 @@ export function buildHelpReasonLines(checkup, now) {
   for (const [index, source] of (Array.isArray(sources) ? sources : []).entries()) {
     if (!source) continue;
     const match = typeof source.name === "string" ? dailyIssues.find(item => item?.source === source.name) : undefined;
-    const dailyTime = match ? Date.parse(daily.last_attempt_at) : NaN;
+    const dailyTime = match ? Date.parse(match.observed_at ?? daily.last_attempt_at) : NaN;
     const sourceTime = Date.parse(source.last_attempt_at);
-    const useDaily = Number.isFinite(dailyTime) && dailyTime <= now && (!Number.isFinite(sourceTime) || dailyTime > sourceTime);
+    const useDaily = Number.isFinite(dailyTime) && dailyTime <= now && !(dailyTime <= Date.parse(source.last_good_run_at)) && (!Number.isFinite(sourceTime) || dailyTime > sourceTime);
     const provider = helpProviderForSource(source.kind);
     const providerCode = providerHelpCode(provider, source.provider_error_code ?? source.reason_code);
     const recorded = useDaily ? match.issue_code : providerCode ??
@@ -78,8 +78,8 @@ export function buildHelpReasonLines(checkup, now) {
       : source.state === "unscheduled" && source.schedule_present === false ? "SCHEDULE_OFF" : recorded;
     const present = source.schedule_present;
     const fired = source.schedule_fired;
-    rows.push([`Reason source ${index + 1}: ${providerHelpCode(provider, code) ?? pick(sourceCodes, code)}`,
-      `last attempt ${hour(useDaily ? daily.last_attempt_at : source.last_attempt_at, now)}`,
+    rows.push([`Reason source ${index + 1}: ${code === "INSTALL_DRIVE_SPACE_LOW" ? "INDEX_WRITE_FAILED" : providerHelpCode(provider, code) ?? pick(sourceCodes, code)}`,
+      `last attempt ${hour(useDaily ? match.observed_at ?? daily.last_attempt_at : source.last_attempt_at, now)}`,
       `last success ${hour(source.last_good_run_at, now)}`, `schedule present ${yesNo(present)}`,
       `task fired ${yesNo(fired)}`, `refused ${count(useDaily ? undefined : source.last_attempt_refused)}`,
       `failed ${count(useDaily ? undefined : source.failed_documents)}`, `kind ${pick(sourceKinds, source.kind)}`].join(" | "));

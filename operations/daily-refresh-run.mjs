@@ -177,6 +177,13 @@ function transformDiagnostic(value, transform) {
   return redactAndScanDiagnostic(transform(value));
 }
 
+function failureSummary(error) {
+  // The scanner cannot tell an ordinary sentence from a private subject.
+  const scrubbed = safeDiagnosticText(error.auto_apply_error?.message || error?.message || error);
+  const markers = new Set(scrubbed.match(/\[REDACTED:(?:path|openai_legacy_key|private_value)\]/gu));
+  return ["The source refresh failed.", ...markers].join(" ");
+}
+
 function safeDiagnosticText(value, maxLength = 200) {
   let detail = redactAndScanDiagnostic(String(value || "the source refresh failed"));
   const failClosed = () => FIXED_SENSITIVE_DIAGNOSTIC.slice(0, maxLength);
@@ -1045,11 +1052,19 @@ export async function runDailyRefresh({
         sourceResults.push(receipt);
         await recordSourceReceipt(receipt);
       } catch (error) {
-        if (isStorageFull(error)) throw error;
-        const sourceName = source.source_names?.[0] || source.key;
+        const failures = error.entry_failures?.filter(entry =>
+          entry.key === source.run_key || entry.manifestKey === source.key) || [];
+        const failedName = failures[0]?.source ?? error.failedSource;
+        const sourceName = source.source_names?.includes(failedName) ? failedName : source.source_names?.[0] || source.key;
         const safeSource = safeDiagnosticText(sourceName, 128);
-        const entryCause = error.entry_failures?.find(entry =>
-          entry.key === source.run_key || entry.manifestKey === source.key)?.cause;
+        if (isStorageFull(error)) {
+          try {
+            await writeFailureLog({ observed_at: timestamp(now), source: safeSource,
+              issue_code: "INDEX_WRITE_FAILED", detail: "Brain storage is full." });
+          } catch { /* A full disk may also prevent writing the local journal. */ }
+          throw error;
+        }
+        const entryCause = failures[0]?.cause;
         const driveStop = source.run_key === "google_drive" ? driveStopFields(entryCause?.stage) : {};
         const cause = (error.driveCause?.stage === "approved_root" ? error.driveCause : null) || closedDailySourceCause(entryCause ?? (source.key === "gmail" ? error.sourceCause : null));
         const httpStatus = cause?.http_status;
@@ -1060,8 +1075,8 @@ export async function runDailyRefresh({
         const attention = dailySourceAttention({ source: safeSource, issue_code: issueCode,
           attention: removalReview?.attention, cause });
         const detail = removalReview?.reviews[0]?.apply_command ??
-          (cause ? attention + (httpStatus ? ` (HTTP ${httpStatus})` : "") :
-            safeDiagnosticText(error.auto_apply_error?.message || error?.message || error));
+          (cause ? (attention + (httpStatus ? ` (HTTP ${httpStatus})` : "")).slice(0, 200) :
+            failureSummary(error));
         attentionEntries.push(attention);
         const receipt = Object.freeze({
           schema_version: 1,
@@ -1085,9 +1100,8 @@ export async function runDailyRefresh({
           ...(error.auto_applied_removals?.length ? { auto_applied_removals: error.auto_applied_removals } : {}),
         });
         sourceResults.push(receipt);
-        await recordSourceReceipt(receipt);
         await writeFailureLog({
-          observed_at: timestamp(now),
+          observed_at: validTimestamp(failures[0]?.observed_at) || receipt.completed_at,
           ...(source.key === "gmail" ? gmailStopFields(cause?.gmail_stop) : {}),
           source: safeSource,
           issue_code: issueCode,
@@ -1097,6 +1111,14 @@ export async function runDailyRefresh({
           ...(cause ? { attention } : {}),
           ...(removalReview ? { attention: removalReview.attention, removal_reviews: removalReview.reviews } : {}),
         });
+        for (const failure of failures.slice(1)) {
+          const fields = closedDailySourceCause(failure.cause);
+          if (!fields || !source.source_names?.includes(failure.source)) continue;
+          const issue = { ...fields, source: safeDiagnosticText(failure.source, 128) };
+          await writeFailureLog({ ...issue, observed_at: validTimestamp(failure.observed_at) || receipt.completed_at,
+            detail: dailySourceAttention(issue).slice(0, 200) });
+        }
+        await recordSourceReceipt(receipt);
       }
     }
     // Journal source gaps that produced a receipt without throwing. Use bounded
@@ -1405,7 +1427,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       const loaded = await brain.cmdLoad(path, {
         flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, deferGmailRemovals: true,
         ...(source.run_key === "upload" && !options.silent ? { dailyOwnerSummary: true } : {}),
-        ingestDeadlineAt: lease.deadlineAt, dailyRecent: lease.dailyRecent, gmailReadAttempts: lease.gmailReadAttempts, gmailAttachmentTurn: lease.gmailAttachmentTurn, gmailQuota, assertOwned: lease.assertOwned,
+        dailyNow: options.now, ingestDeadlineAt: lease.deadlineAt, dailyRecent: lease.dailyRecent, gmailReadAttempts: lease.gmailReadAttempts, gmailAttachmentTurn: lease.gmailAttachmentTurn, gmailQuota, assertOwned: lease.assertOwned,
         ...(source.run_key === 'chosen_folders' && options.chosenFolderPreviews
           ? { chosenFolderPreviews: options.chosenFolderPreviews } : {}),
         ...(quickBooksCaptureResults ? { quickBooksCaptureResults, quickBooksCaptureManifest: JSON.stringify(m) } : {}),

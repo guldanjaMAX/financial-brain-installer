@@ -44,6 +44,7 @@ export function dailySourceAttention({ source, issue_code, attention, cause }) {
     DAILY_SOURCE_PARTIAL: "finished checking with some items left to review.",
     DAILY_SOURCE_UNAVAILABLE: "could not be checked. Review its connection and try again.",
     BANK_SYNC_NEEDS_ATTENTION: "needs a sync check. Open Access > Banks to review.",
+    INSTALL_DRIVE_SPACE_LOW: "needs more free disk space to continue.",
     RATE_LIMITED: "the provider asked us to slow down. The next scheduled update will try again.",
     NETWORK_UNREACHABLE: "could not connect. Check the network and try again.",
     SAFETY_REVIEW_REQUIRED: "is waiting for an owner review.",
@@ -393,6 +394,7 @@ export function readDailyObservation(identity, options = {}) {
             throw new Error("invalid source failure record");
           }
           sourceFailures.push({
+            ...(record.removal_reviews ? {} : { observed_at: record.observed_at }),
             source: record.source,
             issue_code: record.issue_code,
             ...(Number.isInteger(record.http_status) && record.http_status >= 400 && record.http_status <= 599 ? { http_status: record.http_status } : {}),
