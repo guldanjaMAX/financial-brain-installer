@@ -1,3 +1,4 @@
+import { readWithPostingChecks } from './ledger-reader.js';
 import {withOwnerCorrections} from './save-anything.js';
 import { readBankBalanceChecks, moneyBankBalanceChecks, bankComparisonUnresolved } from './bank-balance-tie-out.js';
 import { queryMeasureRisks, queryContextRisks, moneyRiskMateriality, questionMoneyEvidence, requestedMoneyRanking, inferredPostedMeasure } from './money-query-risk.js';
@@ -515,7 +516,7 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
       try {
         // D1 all() cannot cancel in flight. Retry only a rejected operation,
         // never a still-running read, under this query's original deadline.
-        activeRead = Promise.resolve().then(() => {
+        activeRead = readWithPostingChecks(sql, sql => Promise.resolve().then(() => {
           controller.signal.throwIfAborted();
           // D1 batch is one transaction: confidence and its comparison snapshot
           // must stay atomic, without concatenating both into >100 KB of SQL.
@@ -530,7 +531,7 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
           if (execute) return execute(query, { signal: controller.signal, binds });
           const statement = env.DB.prepare(query);
           return (binds.length ? statement.bind(...binds) : statement).all();
-        }).finally(() => { activeRead = undefined; });
+        })).finally(() => { activeRead = undefined; });
         const result = await Promise.race([activeRead, deadline]);
         controller.signal.throwIfAborted();
         const parts = Array.isArray(sql) && Array.isArray(result) ? result : [result];

@@ -1,3 +1,4 @@
+import { readWithPostingChecks } from './ledger-reader.js';
 import { queryMoney } from './money-query.js';
 import { cleanMoneyCtes } from './clean-money.js';
 import { normalizeLedgerText } from './money-analysis.js';
@@ -24,8 +25,10 @@ function month(today, offset) {
 }
 
 async function read(env, sql, ...binds) {
-  const statement = env.DB.prepare(sql);
-  const response = await (binds.length ? statement.bind(...binds) : statement).all();
+  const response = await readWithPostingChecks(sql, query => {
+    const statement = env.DB.prepare(query);
+    return (binds.length ? statement.bind(...binds) : statement).all();
+  });
   if (response?.success === false || !Array.isArray(response?.results)) throw new Error();
   return response.results;
 }

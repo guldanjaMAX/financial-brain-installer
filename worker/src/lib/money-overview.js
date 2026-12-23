@@ -1,3 +1,4 @@
+import { readWithPostingChecks } from './ledger-reader.js';
 import {withOwnerCorrections} from './save-anything.js';
 import { readBankBalanceChecks, moneyBankBalanceChecks, bankComparisonUnresolved } from './bank-balance-tie-out.js';
 import { bankAnswer, bankAnswerSql } from './bank-link-answers.js';
@@ -230,7 +231,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     Promise.resolve().then(() => { remainingBudget(); return operation(); }), deadline,
   ]);
   const fixedRead = async sql => {
-    const read = await withinBudget(() => env.DB.prepare(sql).all());
+    const read = await readWithPostingChecks(sql, query => withinBudget(() => env.DB.prepare(query).all()));
     if (read?.success === false || !Array.isArray(read?.results) || read.results.length > 1000) throw unavailable();
     return read.results;
   };

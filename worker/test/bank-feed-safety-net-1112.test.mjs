@@ -1204,6 +1204,46 @@ test('schema 63 schedules unseeded SimpleFIN immediately and replay preserves ob
   } finally {f.close();}
 });
 
+test('legacy posting evidence retries an entire rejected batch once and leaves unrelated reads alone',async()=>{
+  const {readWithPostingChecks,reviewableBankPosting}=await import('../src/lib/ledger-reader.js');
+  const current=[`SELECT (${reviewableBankPosting}) AS reviewable`, 'SELECT 1'];
+  const missing={success:false,error:'D1_ERROR: no such table: main.bank_balance_checks: SQLITE_ERROR'};
+  const calls=[];
+  const result=await readWithPostingChecks(current,async batch=>{
+    calls.push(batch);
+    return calls.length===1 ? [missing,{results:[1]}] : [{results:[0]},{results:[2]}];
+  });
+  assert.deepEqual(calls,[current,['SELECT (0) AS reviewable','SELECT 1']]);
+  assert.deepEqual(result,[{results:[0]},{results:[2]}]);
+  const other=[];
+  assert.equal(await readWithPostingChecks('SELECT * FROM main.bank_balance_checks',async sql=>{
+    other.push(sql);
+    return missing;
+  }),missing);
+  assert.deepEqual(other,['SELECT * FROM main.bank_balance_checks']);
+});
+
+test('a missing comparison table keeps recorded money readable, but an unrelated posting error does not drop the comparison',async()=>{
+  const {f,money}=await simpleFinHealthUpgrade();
+  try {
+    assert.equal(f.first("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='bank_balance_checks'").n,0);
+    const posting=/FROM main\.bank_balance_checks b JOIN main\.bank_feed_items/;
+    f.control.failOn=posting;
+    await assert.rejects(money(),{code:'MONEY_QUERY_UNAVAILABLE'});
+    assert.ok(f.seen.sql.some(sql=>posting.test(sql)),'posting read reached before the injected failure');
+    assert.ok(!f.seen.sql.some(sql=>sql.includes('(0) AS reviewable')),'unrelated failure cannot bypass posting checks');
+    f.control.failOn=null;
+    const before=f.seen.sql.length;
+    const answer=await money();
+    const reads=f.seen.sql.slice(before);
+    assert.ok(reads.some(sql=>posting.test(sql)),'normal comparison attempted on the legacy schema');
+    assert.ok(reads.some(sql=>sql.includes('(0) AS reviewable')),'no unproven comparisons used to hold back a row');
+    assert.equal(answer.rows[0].total,1000);
+    assert.equal(answer.confidence.percent,60);
+    assert.ok(answer.confidence.reasons.some(reason=>reason.includes('daily bank balance comparison could not be read')));
+  } finally {f.close();}
+});
+
 test('schema 63 upgrade verifies a current SimpleFIN pull and removes the false Low confidence cap',async t=>{
   const {f,calls,fetchImpl,money}=await simpleFinHealthUpgrade();
   try {

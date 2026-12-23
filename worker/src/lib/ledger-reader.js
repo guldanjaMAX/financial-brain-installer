@@ -26,6 +26,25 @@ export const reviewableBankPosting = `t.source_provider='simplefin' AND
         ON i.tenant_id=b.tenant_id AND i.item_ref=b.item_ref AND i.removed_at IS NULL
       WHERE b.provider='simplefin' AND b.identity_json IS NOT NULL)`;
 
+// Before migration 93 there is no attached comparison. Retry the complete
+// read (including both sides of a batch) with no reviewable bank postings.
+// The independent balance-check read must still report the missing evidence.
+export async function readWithPostingChecks(sql, run) {
+  const missing = message => /no such table:\s*(?:main\.)?bank_balance_checks\b/i.test(message || '');
+  const projection = `(${reviewableBankPosting}) AS reviewable`;
+  const statements = Array.isArray(sql) ? sql : [sql];
+  if (!statements.some(query => query.includes(projection))) return run(sql);
+  try {
+    const result = await run(sql);
+    const failed = (Array.isArray(result) ? result : [result]).filter(part => part?.success === false);
+    if (!failed.length || !failed.every(part => missing(part.error))) return result;
+  } catch (error) {
+    if (!missing(error?.message) && !missing(error?.cause?.message)) throw error;
+  }
+  const legacy = statements.map(query => query.replace(projection, '(0) AS reviewable'));
+  return run(Array.isArray(sql) ? legacy : legacy[0]);
+}
+
 // The signed same-day group on an approved link may have different
 // references in the file. Keep the larger group (live on ties). Compute
 // counts on the existing reader input, without expanding another copy of
@@ -306,10 +325,10 @@ async function snapshotRows(env, accounts, sql, binds, { tenantId, mask, account
   // D1 batches run transactionally. Re-read the account mapping beside the
   // rows in that same snapshot, so a sync/assignment after account selection
   // cannot combine old coverage exclusions with new transactions or balances.
-  const [inventory, facts] = await env.DB.batch([
+  const [inventory, facts] = await readWithPostingChecks(sql, query => env.DB.batch([
     env.DB.prepare(accountsSql(moneyPlaidEnvironment(env))).bind(tenantId, MAX_ACCOUNTS + 1),
-    env.DB.prepare(sql).bind(...binds),
-  ]);
+    env.DB.prepare(query).bind(...binds),
+  ]));
   if (!Array.isArray(inventory?.results) || !Array.isArray(facts?.results)) throw new Error("ledger snapshot unavailable");
   const currentInventory = groupAccounts(inventory.results);
   const current = selectedSnapshotAccounts(currentInventory, { mask, accountKind, effectiveAccountSlugs });
