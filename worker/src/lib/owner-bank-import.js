@@ -194,6 +194,7 @@ function summaryOf(envelope) {
       period_end: account.periodEnd || null,
       transactions: readable.length,
       unread_lines: missing,
+      ...(account.pendingLeftOut ? { pending_left_out: account.pendingLeftOut } : {}),
       inflows: count("inflow"),
       outflows: count("outflow"),
       direction_basis: account.directionBasis || "trusted",

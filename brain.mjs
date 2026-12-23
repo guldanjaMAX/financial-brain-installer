@@ -42469,6 +42469,9 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
         ? `        ${unread} line(s) could not be read and ${dry ? "would land" : "landed"} as unread, each with its reason`
         : `        0 line(s) could not be read`,
     );
+    if (account.pendingLeftOut) {
+      console.log(`        ${account.pendingLeftOut} line(s) are still pending at the bank and were left out; load a newer file once they have posted`);
+    }
     if (account.ledgerBalanceMinor !== null && account.balanceAsOf) {
       console.log(`        statement balance ${formatMinor(account.ledgerBalanceMinor, account.currency)} as of ${account.balanceAsOf}`);
     }

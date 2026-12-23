@@ -1065,7 +1065,12 @@ function verifyAgainstBalance(body, { amountIndex, balanceIndex, exponent }) {
 export function parseBankCsv(text, { currency = "USD", accountHint = null } = {}) {
   const lines = parseDelimitedRows(String(text || ""));
   const lineOf = new Map(lines.map((row, index) => [row, index + 1]));
-  const rows = fromColumnNames(lines);
+  const listed = fromColumnNames(lines);
+  // A pending row is not money that has moved yet. Once it has, the bank lists it again with another day or text.
+  const status = (listed[0] || []).findIndex((name) => /^status$/i.test(String(name ?? "").trim()));
+  const rows = listed.filter((row, index) => !index || !/^pending$/i.test(String(row[status] ?? "").trim()));
+  const pendingLeftOut = listed.length - rows.length;
+  if (pendingLeftOut && rows.length === 1) return refuse("every row in it is still pending at the bank, so no money has moved yet");
   const shape = detectCsvShape(rows, { currency });
   if (!shape.ok) return shape;
   const { mapping } = shape;
@@ -1191,6 +1196,7 @@ export function parseBankCsv(text, { currency = "USD", accountHint = null } = {}
       balanceOrderUnproved: latest.length > 1 && endpoints.length !== 1,
       availableBalanceMinor: null,
       balanceAsOf: closing.error ? null : (dated[dated.length - 1] || null),
+      pendingLeftOut,
       transactions,
     }],
   };
