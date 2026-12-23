@@ -2,7 +2,7 @@ import { answerSentences } from './answer-sentences.js';
 import { computeAnswerConfidence, ownerConfidence, ownerConfidenceLine } from './confidence.js';
 import { quickBooksLabel } from './quickbooks-label.js';
 import { documentFigureProvenance } from './document-answer-provenance.js';
-import { recordObservation } from './query-intent.js';
+import { questionMailDay, recordObservation } from './query-intent.js';
 import { DOCUMENT_SET_ASIDE_EMPTY } from './think-candidate-policy.js';
 import { DRIVE_CHECKPOINT_PENDING } from './source-receipt.js';
 
@@ -14,7 +14,7 @@ const currencyCell = new RegExp(`^(?:${LEAD_CURRENCY}\\s+|[$€£]\\s*)[+−-]?\
 const dateLabel = doc => {
   const observed=recordObservation(doc);
   const calendar=/^calendar:(?:event_start|all_day_start)$/.test(doc.date_source || '');
-  return (observed.ts ? `${String(observed.ts).slice(0, 10)}${observed.date_reliable ? '' : ' (date unverified)'}` : 'date unverified') + (doc.question_time ? `; ${calendar ? 'event ' : ''}${doc.question_time}` : '');
+  return (observed.ts ? `${questionMailDay(doc, doc.question_time_zone) || String(observed.ts).slice(0, 10)}${observed.date_reliable ? '' : ' (date unverified)'}` : 'date unverified') + (doc.question_time ? `; ${calendar ? 'event ' : ''}${doc.question_time}` : '');
 };
 const citationNumbers = value => [...String(value).matchAll(/\[(\d+)\]/g)].map(m => Number(m[1]));
 const SIGNATURE_QUESTION = /\b(?:signed|signatories|signature|executed|execution)\b/i;

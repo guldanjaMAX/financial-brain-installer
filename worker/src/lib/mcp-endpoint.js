@@ -17,7 +17,7 @@ import { isMonthlyReportQuestion, MONTHLY_REPORT_ANSWER, monthlyReportUnavailabl
 import { moneyQuestionHandoff, moneyHandoffIdentityQuestion } from './money-handoff.js';
 import { readEffectiveAccounts } from './ledger-reader.js';
 import { moneyQuestionIdentityDecision, identityClarificationAnswer } from './answer-identity.js';
-import { recordObservation } from './query-intent.js';
+import { questionMailDay, recordObservation } from './query-intent.js';
 import { boundMoneyMcpReply, moneyReplyBytes, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, MONEY_QUERY_PAGE_ROWS } from './money-query-contract.js';
 import { queryMoney } from './money-query.js';
 import { overviewMoney, validateOverviewArguments } from './money-overview.js';
@@ -312,7 +312,7 @@ function toolError(message) {
 }
 
 /** Keep evidence quality in the same text as the citation it qualifies. */
-function citationProvenance(citation) {
+function citationProvenance(citation, timeZone) {
   const parts = [];
   if (citation?.source) parts.push(String(citation.source));
   const sourceKind = String(citation?.source_kind || "").trim();
@@ -321,7 +321,7 @@ function citationProvenance(citation) {
     parts.push(String(citation.write_provenance.label));
   }
   if (citation?.ts) {
-    const day = String(citation.ts).slice(0, 10);
+    const day = questionMailDay(citation, timeZone) || String(citation.ts).slice(0, 10);
     parts.push(citation.date_reliable === true ? day : `possible date ${day}`);
   }
   if (citation?.text_source === "ocr_partial") {
@@ -431,7 +431,7 @@ async function runAsk(env, deps, args, profile, id) {
     const gaps = (thought.gaps || []).filter(gap => gap.type !== 'no_results');
     const citations = thought.citations || [];
     const sources = citations.length ? ['', 'Sources:', ...citations.map(citation => {
-      const provenance = citationProvenance(citation);
+      const provenance = citationProvenance(citation, thought.time_window?.time_zone);
       const mark = citationIsScanned(citation) ? ` ${SCANNED_CITATION_MARK}` : '';
       return `[${citation.n}] ${citation.title}${mark}${provenance.length ? ` · ${provenance.join(' · ')}` : ''}`;
     })] : [];
@@ -519,7 +519,7 @@ async function runAsk(env, deps, args, profile, id) {
   if (citations.length) {
     lines.push("", "Sources:");
     for (const citation of citations) {
-      const provenance = citationProvenance(citation);
+      const provenance = citationProvenance(citation, thought.time_window?.time_zone);
       const mark = citationIsScanned(citation) ? ` ${SCANNED_CITATION_MARK}` : "";
       lines.push(`[${citation.n}] ${citation.title}${mark}${provenance.length ? ` · ${provenance.join(" · ")}` : ""}`);
     }

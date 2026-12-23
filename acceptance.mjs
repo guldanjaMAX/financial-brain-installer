@@ -130,7 +130,7 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
   // The Worker's own label over the same date fields its citation candidate
   // projects, so calendar observation dates, numeric timestamps and the
   // "event" prefix agree with the Worker by construction.
-  const dateLabel = row => documentDateLabel({ ts: row.ts || null,
+  const dateLabel = row => documentDateLabel({ ts: row.ts || null, question_time_zone: payload.time_window?.time_zone,
     ...(row.record_observation ? { record_observation: row.record_observation } : {}),
     date_reliable: row.date_reliable === true, date_source: row.date_source || null, question_time: row.question_time });
   const docs = cited.map(n => payload.results[n - 1]);

@@ -127,7 +127,7 @@ import { installedSchemaVersion, acceleratedVectorBootstrap, drainOutbox, outbox
 import { embedText, embedTexts } from "./lib/supabase.js";
 import {
   currentEvidenceCandidates, hasExplicitCurrentIntent, newestMailRequest, newestCurrentEvidence,
-  recordObservation, reliableRecordObservationTime,
+  questionMailDay, recordObservation, reliableRecordObservationTime,
   parseCanonicalEvidenceDate, reliableDocumentTime, retrievalTimeWindow,
 } from "./lib/query-intent.js";
 import { googleContentNotice } from "./lib/google-content-debt.js";
@@ -447,6 +447,7 @@ function citationCandidateForResult(result, index) {
     read_coverage: result.read_coverage || null,
     selection: result.selection || null,
     question_time: result.question_time,
+    question_time_zone: result.question_time_zone,
   };
 }
 
@@ -947,7 +948,7 @@ function applyQuestionRetrievalWindow(rows, window) {
   if (!window) return { rows, dropped: 0 };
   const labeled = rows.map(row => {
     const time = reliableDocumentTime(row, window.timeZone);
-    return { ...row, question_time: time === null ? 'date unverified'
+    return { ...row, question_time_zone: window.timeZone, question_time: time === null ? 'date unverified'
       : time >= window.start && time < window.end ? 'inside requested period'
       : `outside requested period by ${Math.max(1, Math.ceil((time < window.start ? window.start-time : time-window.end)/86400000))} days` };
   });
@@ -1811,7 +1812,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     .map((d) => {
       const observed=recordObservation(d);
       const date = observed.ts
-        ? `${String(observed.ts).slice(0, 10)}${observed.date_reliable ? " reliable date" : " unverified date"}${d.record_observation ? ' record last modified' : ''}`
+        ? `${questionMailDay(d, d.question_time_zone) || String(observed.ts).slice(0, 10)}${observed.date_reliable ? " reliable date" : " unverified date"}${d.record_observation ? ' record last modified' : ''}`
         : d.record_observation ? 'record modification date unverified' : null;
       const scheduled=d.record_observation && d.ts ? `event scheduled ${d.occurred_at || String(d.ts).slice(0,10)}` : null;
       // The answering model is told when a passage was read off a picture, so

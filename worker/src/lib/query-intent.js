@@ -185,6 +185,12 @@ export function retrievalTimeWindow(query, { now = Date.now(), timeZone = "UTC" 
     startDay = shiftCalendarMonths({ ...today, day: 1 }, last ? -1 : 0);
     const both = /\b(?:this\s+month\s+(?:vs\.?|versus|with|and|to)\s+last\s+month|last\s+month\s+(?:vs\.?|versus|with|and|to)\s+this\s+month)\b/i.test(text);
     endDay = shiftCalendarMonths(startDay, both ? 2 : 1);
+  } else if (/\b(?:today|yesterday)\b/i.test(text)) {
+    // A comparison or open-ended range is not a single calendar day.
+    if (/\b(?:after|before|since|through|until|tomorrow|prior to)\b/i.test(text) ||
+        /\btoday\b/i.test(text) && /\byesterday\b/i.test(text)) return null;
+    startDay = calendarDay(today.year, today.month, today.day - Number(/\byesterday\b/i.test(text)));
+    endDay = calendarDay(startDay.year, startDay.month, startDay.day + 1);
   } else {
     return null;
   }
@@ -194,6 +200,17 @@ export function retrievalTimeWindow(query, { now = Date.now(), timeZone = "UTC" 
   return Number.isFinite(start) && Number.isFinite(end) && start < end
     ? { start, end, timeZone: zone }
     : null;
+}
+
+// Render known mail instants in the question's calendar. Keep the stored
+// instant for ordering, and never shift a civil date or an unverified date.
+export function questionMailDay(row, timeZone) {
+  if (!timeZone || row?.date_reliable !== true || !["gmail_internal", "email_header"].includes(row.date_source) ||
+      typeof row.ts !== "string" || !RFC3339_INSTANT.test(row.ts)) return null;
+  const instant = parseCanonicalEvidenceDate(row.ts);
+  if (instant === null) return null;
+  const { year, month, day } = zonedParts(instant, retrievalTimeZone(timeZone));
+  return new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
 }
 
 const validCalendarDay = (year, month, day) => {
