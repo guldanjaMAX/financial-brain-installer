@@ -1673,8 +1673,11 @@ async function runUsualReads(env, {
 }
 
 // The dates on the Banks page. The part that the balances prove starts again after almost every payment.
+// Older months from a bank file that the owner has linked to the account are part of it, as in every total.
 const savedDaySql = pick => `(SELECT ${pick}(t.posted_on) FROM fin_transactions t WHERE t.tenant_id=f.tenant_id
-              AND t.account_slug=f.account_slug AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0)`;
+              AND t.account_slug IN (f.account_slug,(SELECT l.manual_account_slug FROM fin_account_links l
+                WHERE l.tenant_id=f.tenant_id AND l.live_account_slug=f.account_slug AND l.unlinked_at IS NULL))
+              AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0)`;
 
 export async function simpleFinOwnerAccountStatus(env) {
   const { tenantId } = tenantReference(env);

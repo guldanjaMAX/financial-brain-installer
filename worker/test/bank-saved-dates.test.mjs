@@ -4,6 +4,9 @@ import { randomBytes } from 'node:crypto';
 import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
 import { assignSimpleFinAccountEntity, claimSimpleFinAccess, runSimpleFinMaintenance, simpleFinOwnerAccountStatus } from '../src/lib/simplefin-bank-feed.js';
 import { maintainSimpleFinCoverage } from '../src/lib/simplefin-coverage-review.js';
+import { readBankExport } from '../../ingest/bank-export.mjs';
+import { importBankExport } from '../src/lib/fin-import.js';
+import { maintainAccountLink } from '../src/lib/fin-account-links.js';
 
 // The Banks page said "Saved records Dec 12 – Dec 14" when payments were saved
 // from Dec 2 to Dec 10: it showed the part that the balances prove, and that part
@@ -75,4 +78,20 @@ test('dates that the owner reviewed stay the reviewed dates on the setup page', 
   const account = await s.account('main');
   assert.deepEqual([account.coverage.status, account.coverage.from, account.coverage.to], ['complete', date(2), date(7)]);
   assert.deepEqual(shown(account), [date(3), date(5)]);
+});
+
+test('K8: older months the owner filled from a bank file and linked are saved payments of this account', async t => {
+  const s = await link(t, { main: [{ day: 4, amount: -900 }, { day: 9, amount: 40 }] });
+  for (let day = 2; day <= 10; day++) await s.read(day);
+  const envelope = readBankExport(['Date,Description,Debit,Credit', '2026-01-03,SYNTHETIC GROCER,50.00,', '2026-07-14,SYNTHETIC PAY,,900.00', ''].join('\n'),
+    { name: 'older.csv', format: 'csv', accountHint: { accountKey: 'house-older', institution: 'Example Bank', accountKind: 'checking' } });
+  assert.equal((await importBankExport(s.f.env, envelope, { entitySlug: 'owner-business', now: at(10) })).imported, true);
+  assert.deepEqual(shown(await s.account('main')), [date(4), date(9)]);
+  const pair = { manualSlug: 'house-older', liveSlug: 'simplefin-' + s.ref('main').slice(4), now: at(10) };
+  const change = async more => { const plan = await maintainAccountLink(s.f.env, { ...pair, ...more });
+    assert.equal((await maintainAccountLink(s.f.env, { ...pair, ...more, dryRun: false, approve: plan.plan_hash })).complete, true); };
+  await change();
+  assert.deepEqual(shown(await s.account('main')), ['2026-01-03', date(9)]);
+  await change({ unlink: true });
+  assert.deepEqual(shown(await s.account('main')), [date(4), date(9)]);
 });
