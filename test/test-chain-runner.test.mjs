@@ -55,6 +55,16 @@ try {
   ]) {
     assert.ok(TEST_COMMANDS.includes(added), `npm test omits the Plaid regression ${added}`);
   }
+  for (const daily of [
+    "node --test test/drive-daily-backlog.test.mjs",
+    "node --test test/drive-daily-truth.test.mjs",
+    "node --test test/windows-daily-host-copy.test.mjs",
+    "node --test test/windows-daily-host-start.test.mjs",
+    "node --test test/windows-recovery-host.test.mjs",
+    "node --test test/daily-receipt-lock.test.mjs",
+  ]) {
+    assert.equal(TEST_COMMANDS.filter(item => item === daily).length, 1, "run once: " + daily);
+  }
   const checkedFigure = "node --test worker/test/document-checked-figure-1207.test.mjs";
   assert.equal(TEST_COMMANDS.filter(item => item === checkedFigure).length, 1,
     "npm test must run the checked-figure suite exactly once");
