@@ -42,7 +42,7 @@ function scheduledDatabase() {
     );
     CREATE TABLE documents (
       doc_uid TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT,
-      meta TEXT, deleted_at TEXT
+      meta TEXT, deleted_at TEXT, document_date INTEGER, date_reliable INTEGER DEFAULT 0
     );
     CREATE TABLE chunks (doc_uid TEXT NOT NULL, text TEXT NOT NULL);
     CREATE TABLE document_source_inventory (source TEXT PRIMARY KEY);
@@ -289,6 +289,7 @@ test("source freshness names a refused permanent redirect destination", async (t
   const { sources: [source] } = await freshnessReport(env);
   assert.equal(source.state, "broken");
   assert.equal(source.issue_code, "CONFIG_ENDPOINT_REDIRECT");
+  assert.equal(source.documents, 0, "redirect before any stored documents, inventory read completed");
   assert.equal(source.reason, "The custom API moved to https://redirect.invalid/private. Review the new address before changing the setting. No records are stored for this source.");
   assert.equal(JSON.stringify(database.prepare("SELECT detail FROM source_events").all()).includes(TOKEN), false);
 });
