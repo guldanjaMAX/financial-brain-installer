@@ -135,6 +135,29 @@ function windowsHostPath(launcher) {
   return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? path : null;
 }
 
+// Company policy or a hardening tool can switch Windows Script Host off. Under
+// //B it then ends without a word and no daily load ever starts. The older
+// PowerShell host does not need it. A value that cannot be read counts as on.
+let scriptHostOff;
+export function windowsScriptHostDisabled({ platform = process.platform, spawn = spawnSync } = {}) {
+  if (platform !== "win32") return false;
+  const reg = win32Path.join(win32Path.dirname(windowlessHost), "reg.exe");
+  const systemRoot = win32Path.dirname(win32Path.dirname(reg));
+  return ["HKLM", "HKCU"].some(hive => {
+    let read;
+    try {
+      read = spawn(reg, ["query", hive + "\\SOFTWARE\\Microsoft\\Windows Script Host\\Settings", "/v", "Enabled"],
+        { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+          env: { SystemRoot: systemRoot, WINDIR: systemRoot } });
+    } catch {
+      // Treat an unavailable command like a failed read and check the other hive.
+      return false;
+    }
+    return read?.status === 0 && /\bEnabled\s+REG_(?:DWORD|SZ)\s+(?:0x)?0+\s*$/imu.test(String(read.stdout || ""));
+  });
+}
+const scriptHostIsOff = () => scriptHostOff ??= windowsScriptHostDisabled();
+
 // Every version and every installed copy has its own folder. A task written by
 // another copy is still this Brain's daily task, so read the host it names.
 function registeredHostPath(native) {
@@ -383,7 +406,8 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   const args = [runnerPath, "run", plan.manifest_path, "--definition-hash", definitionHash];
   const legacy = options.windowsLegacyDirectRunner || options.windowsLegacyGuardedRunner;
   const hostPath = platform !== "win32" || legacy || options.windowsLegacyPowerShell ? null
-    : options.windowsHostPath === undefined ? windowsHostPath(launcher) : options.windowsHostPath;
+    : options.windowsHostPath === undefined
+      ? ((options.windowsScriptHostDisabled ?? scriptHostIsOff)() ? null : windowsHostPath(launcher)) : options.windowsHostPath;
   const windowsCommand = legacy ? nodePath : hostPath ? windowlessHost : dailyHost;
   const tail = platform === "win32" ? args.map(quoteWindowsTaskArgument).join(" ") : null;
   const windowsArguments = platform !== "win32" ? null : legacy
