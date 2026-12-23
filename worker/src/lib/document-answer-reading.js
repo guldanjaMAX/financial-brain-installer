@@ -1299,6 +1299,16 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     add(explanation, missing, 12,
       unavailable ? 'check_unavailable' : 'check_incomplete');
   }
+  // A direct link in email is evidence for the message only. Do not fetch
+  // it or imply that a separate copy is absent elsewhere in the corpus.
+  if (!gmailReceipt && /\b(?:links?|linked|pdf|spreadsheet|attachments?|document)\b/i.test(question) &&
+      !gaps.some(gap => gap.type === 'mail_link_unread') &&
+      used.some(doc => (doc.source === 'gmail' || doc.source_kind === 'gmail' || doc.metadata?.extracted_as === 'gmail') &&
+        !doc.metadata?.attachment && !String(doc.source_id || '').includes('#mime') &&
+        /https?:\/\/[^\s/?#]+\/[^\s?#]*\.(?:pdf|xlsx?|docx?|csv|pptx?|zip|heic)(?=[?#]|[),.;]*(?:\s|$))/i.test(sourceText(doc)))) {
+    gaps = [...gaps, { type: 'mail_link_unread', detail: 'The email points to a separate file.',
+      missing: 'I read the email but did not open the linked file. Its contents need a separate check.' }];
+  }
   for (const gap of gaps) {
     const reason = gap.detail || `Coverage gap: ${gap.type}.`;
     const presentation = isConnectorGap(gap) ? { connector: true }
