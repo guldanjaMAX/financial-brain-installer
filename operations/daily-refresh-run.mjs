@@ -496,7 +496,9 @@ export async function runDailyRefresh({
         reason_code:needsSlotProof ? "bank_slot_unverified" : bankComplete ? "bank_safety_net_checked" : "bank_sync_needs_attention",
         reason:needsSlotProof ? "A successful bank sync for this daily slot has not been verified."
           : bankResult.message || 'Bank sync needs attention. Review Access > Banks.',
-        overdue_detected:bankResult.overdue_detected || 0});
+        overdue_detected:bankResult.overdue_detected || 0,
+        // SimpleFIN did not answer, and the Worker asks again by itself.
+        ...(bankResult.try_again ? { reason_code:"bank_sync_retrying" } : {})});
       sourceResults.push(receipt);
       await writeReceipt(receipt);
     }
@@ -1098,7 +1100,7 @@ export async function runDailyRefresh({
         ...(entry.gmail_run_id ? { gmail_run_id: entry.gmail_run_id } : {}),
         issue_code: entry.issue_code || ((entry.source === "gmail" || entry.gmail_run_id) && ["source_progress_stalled", "source_progress_checkpoint_unavailable"].includes(entry.reason_code)
           ? "SOURCE_PROGRESS_STALLED" : entry.reason_code === "gmail_continuation_budget" ? "GMAIL_CONTINUATION"
-          : ["bank_sync_needs_attention", "bank_slot_unverified"].includes(entry.reason_code) ? "BANK_SYNC_NEEDS_ATTENTION" : {
+          : ["bank_sync_needs_attention", "bank_sync_retrying", "bank_slot_unverified"].includes(entry.reason_code) ? "BANK_SYNC_NEEDS_ATTENTION" : {
           deferred: "DAILY_SOURCE_DEFERRED", partial: "DAILY_SOURCE_PARTIAL",
           skipped: "DAILY_SOURCE_UNAVAILABLE", unavailable: "DAILY_SOURCE_UNAVAILABLE",
         }[entry.status] || "DAILY_SOURCE_INCOMPLETE"),
@@ -1548,6 +1550,10 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
         }
         if (source.reason && ["source_held", "removal_review", "drive_owner_review"].includes(source.reason_code)) {
           return { tier: "needs_you", label: "Needs you", sentence: `${source.source}: ${source.reason}` };
+        }
+        // A delay with an automatic retry is no instruction to the owner.
+        if (source.reason_code === "bank_sync_retrying") {
+          return { tier: "needs_you", label: "Needs you", delayed: true, sentence: source.reason };
         }
         if (expectedDefinitionHash && source.reason_code === "daily_runtime_budget" && dailyScheduled) {
           return { tier: "catching_up", label: "Catching up",

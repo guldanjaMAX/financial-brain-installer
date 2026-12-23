@@ -1,4 +1,5 @@
 import { readBankStatus } from './bank-feed-status.mjs';
+import { simpleFinNoAnswerLine } from '../worker/src/lib/cloud-sync-status.js';
 
 const BANK_SLICE_TIMEOUT_MS = 120_000;
 const DAILY_BANK_TOTAL_BUDGET_MS = 20 * 60_000;
@@ -16,14 +17,22 @@ export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,n
   let ran=0;
   let complete=true;
   let wakeFailed=false;
+  let paused=false;
   let initial;
   try {initial=await readStatus();}
   catch {complete=false;}
   const overdue_detected=initial?.connections.filter(bank=>bank.overdue).length || 0;
-  const finish=(status,finished,budgetSpent=false)=>({ran,complete:complete && finished && status?.configured===true && status?.worker_status==='ok' &&
+  // The day of the next try when SimpleFIN did not answer and nothing else is wrong. Then the owner has nothing to do.
+  const nextTry=(status,finished)=>{
+    const open=status?.connections.filter(bank=>bank.needs_attention) || [];
+    if(!finished || paused || status?.configured!==true || status.worker_status!=='ok' || !open.length || !open.every(bank=>bank.try_again)) return null;
+    return open.every(bank=>bank.try_again==='today') ? 'today' : 'tomorrow';
+  };
+  const finish=(status,finished,budgetSpent=false,again=nextTry(status,finished))=>({ran,complete:complete && finished && status?.configured===true && status?.worker_status==='ok' &&
     !status.connections.some(bank=>bank.needs_attention),overdue_detected,
     ...(budgetSpent ? {reason_code:'bank_time_budget_exhausted'} : {}),
-    message:[overdue_detected ? `${overdue_detected} overdue bank connection(s) detected by daily refresh.` : '',
+    ...(again ? {try_again:again} : {}),
+    message:again ? simpleFinNoAnswerLine(again) : [overdue_detected ? `${overdue_detected} overdue bank connection(s) detected by daily refresh.` : '',
       budgetSpent ? 'The bank check used its time budget.' : '',
       status?.worker_status==='paused-for-upgrade' ? 'Worker /health is paused-for-upgrade; bank sync is paused until the upgrade finishes.' : '',
       status && !['ok','paused-for-upgrade'].includes(status.worker_status) ? 'Worker /health could not confirm a healthy Worker. Review the upgrade and connection status.' : '',
@@ -54,7 +63,7 @@ export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,n
       return finish(initial,false);
     }
     ran+=result.ran;
-    if(result.paused) complete=false;
+    if(result.paused) {complete=false;paused=true;}
     if(result.health_attention>0 || result.items.some(item=>item.ok===false || item.partial)) complete=false;
     if(result.ran===0 || result.paused) {
       if(remaining()<=0) return finish(initial,false,true);

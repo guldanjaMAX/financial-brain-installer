@@ -4209,7 +4209,9 @@ is saved with the link until a read works again. An answer that points to
 another address is recorded and never followed. The owner's sentences carry no
 number: it has its own line under Connection status and in `brain bank status`,
 and support finds `http_status` and `http_redirect` in the sealed Help file.
-Neither the address nor the text of the answer is kept.
+Neither the address nor the text of the answer is kept. The daily job on the
+owner's computer prints the same sentence and asks the owner for nothing, unless
+something else is wrong with a bank.
 The native scheduled-path gate is
 `node --test worker/test/simplefin-cloud-runtime.test.mjs`; it requires the
 lockfile's Miniflare/workerd installation and uses only a fake outbound provider.

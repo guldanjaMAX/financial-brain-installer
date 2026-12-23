@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { at, bank, iso, refused } from './helpers/simplefin-morning-fixture.mjs';
 import { runSimpleFinMaintenance, simpleFinConnectPageHtml } from '../src/lib/simplefin-bank-feed.js';
 import { bankConnectionHealth, bankSyncError, helpBankConnectionDiagnostics, ownerBankCloudChecks } from '../src/lib/bank-feed-health.js';
 import { cloudSyncLine, cloudSyncStatus } from '../src/lib/cloud-sync-status.js';
+import { refreshDailyBankFeed } from '../../operations/bank-feed-daily.mjs';
 import { projectBankStatus, renderBankStatus } from '../../operations/bank-feed-status.mjs';
+import { dailyRefreshIdentity } from '../../operations/daily-refresh-plan.mjs';
+import { runDailyRefreshCli } from '../../operations/daily-refresh-run.mjs';
 import { ownerCloudSyncRows } from '../../operations/owner-checklist.mjs';
 import { buildHelpEvidence, helpOwnerReasonLines } from '../../help-evidence.mjs';
 import { collectHelpBundle } from '../../help-bundle-data.mjs';
@@ -44,6 +50,46 @@ async function connectionCard(status) {
   for (const end = Date.now() + 5000; Date.now() < end && !nodes.get('connections').children.length;) await new Promise(done => setTimeout(done, 5));
   return nodes.get('connections').children[0].children.map(line => line.textContent);
 }
+
+/** What the daily job on the owner's computer prints about the bank. The bank answers it over the real Worker code. */
+async function printed(t, s, time, answer, change = status => status) {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'daily-bank-'))), path = join(home, 'brain.manifest.json');
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const manifest = { brain: { domain: 'brain.invalid' } }, principal = 'uid:501', lines = [], failures = [];
+  writeFileSync(path, JSON.stringify(manifest));
+  const json = value => ({ ok: true, json: async () => structuredClone(value) });
+  const request = async url => url.endsWith('/health') ? json({ status: 'ok' }) : url.endsWith('/status') ? json(change({ ...await s.status(time), configured: true }))
+    : json(await runSimpleFinMaintenance(s.f.env, { now: iso(time), daily: true, fetchImpl: answer }));
+  const plan = { identity: dailyRefreshIdentity(manifest, principal), manifest_path: path, enabled: true, ready: true, cron: '1 9 * * *', timezone: 'America/Phoenix',
+    max_runtime_minutes: 45, sources: [{ key: 'bank_feed', enabled: true, class: 'server-managed' }] };
+  const { sources: [source] } = await runDailyRefreshCli(path, { home, principal, platform: 'darwin', brainModule: {}, buildPlan: async () => plan, now: () => new Date(time),
+    acquireLock: () => ({ assertOwned() {}, release() {} }), readUpdateTransaction: () => null, readFreshness: async () => ({}), writeReceipt() {}, writeFailureLog: record => failures.push(record),
+    imessageRepair: { repair: async () => null }, runBankFeed: () => refreshDailyBankFeed({ base: 'https://brain.invalid', adminKey: 'fixture', request, now: () => time }), log: line => lines.push(String(line)) });
+  assert.equal(source.source, 'bank_activity');
+  // Support reads the same note as before, whatever the owner reads.
+  assert.deepEqual(failures.map(({ issue_code, detail }) => [issue_code, detail]),
+    source.status === 'complete' ? [] : [['BANK_SYNC_NEEDS_ATTENTION', 'bank_activity: needs a sync check. Open Access > Banks to review.']]);
+  return lines;
+}
+
+test('the daily job on the computer says the same, and asks the owner for nothing when nothing is to be done', async t => {
+  const s = await bank(t), calm = day => ['Daily update: Catching up.', words(day)];
+  for (const [clock, day] of [['09:01:17', 'today'], ['10:01:17', 'today'], ['12:01:17', 'today'], ['15:01:17', 'tomorrow']])
+    assert.deepEqual(await printed(t, s, at(clock), refused(503)), calm(day));
+  const needed = lines => assert.deepEqual([lines[0], lines.length, lines[1].startsWith('Needs you: Bank activity: '), /answer/.test(lines[1])], ['Daily update: Needs you.', 2, true, false], lines.join('\n'));
+  // An account that waits for the owner, a second bank with other trouble, and two days without an answer are for the owner.
+  const later = at('09:01:17', '2026-12-23');
+  needed(await printed(t, s, later, refused(503), status => ({ ...status, connections: status.connections.map(row => ({ ...row, accounts_needing_owner: 1 })) })));
+  needed(await printed(t, s, later + 3_600_000, refused(503), status => ({ ...status, connections: [...status.connections, { institution_label: 'Second bank', status: 'reauth_required', health: { last_error_code: 'ITEM_LOGIN_REQUIRED' } }] })));
+  needed(await printed(t, s, at('09:01:17', '2026-12-24'), refused(503)));
+  assert.match((await printed(t, s, at('10:01:17', '2026-12-24'), s.good(at('10:01:17', '2026-12-24'))))[0], /^Daily update: /);
+});
+
+for (const status of [401, 402, 403, 429]) test(`after HTTP ${status} the daily job does not promise another try today`, async t => {
+  const s = await bank(t), lines = await printed(t, s, at('09:01:17'), refused(status));
+  assert.equal(lines[0], 'Daily update: Needs you.');
+  assert.doesNotMatch(lines[1], /answer|try again today/);
+});
 
 // The Worker's own timer asks, or the daily job on the owner's computer wakes it. The words are the same.
 for (const [who, scheduled] of [['the timer', true], ["the owner's computer", false]]) test(`${who}: the owner reads that SimpleFIN did not answer, that the next try is today, and after the last one tomorrow`, async t => {
