@@ -72,6 +72,23 @@ async function rows(env, sql, binds) {
 // owner's saved link. Neither reference nor credential is exposed in citations.
 const accountsSql = environment => `SELECT a.id,a.account_slug,a.entity_slug,e.kind AS entity_kind,e.display_label AS entity_label,a.mask,a.account_kind,a.institution,a.label,a.external_ref,a.source_feed,
       a.status,a.currency,a.feed_mode,a.balance_role,a.basis_state,c.coverage_status,c.covered_from,c.covered_to,
+      CASE WHEN a.feed_mode='manual' AND a.basis_state='confirmed' AND c.basis_state='confirmed'
+        AND c.coverage_status='partial' THEN (
+        SELECT json_group_array(json_array(s.period_start,s.period_end))
+        FROM fin_statements s
+        WHERE s.tenant_id=a.tenant_id AND s.account_slug=a.account_slug
+          AND s.superseded_by_id IS NULL AND s.basis_state='confirmed'
+          AND s.provenance='extracted' AND s.source_feed IS NULL AND s.currency=a.currency
+          AND s.line_count_stated>0 AND s.line_count_stated=(
+            SELECT COUNT(*) FROM fin_transactions f
+            WHERE f.tenant_id=s.tenant_id AND f.statement_uid=s.statement_uid
+              AND f.account_slug=s.account_slug AND f.source_doc_uid=s.source_doc_uid
+              AND f.provenance='extracted' AND f.source_feed IS NULL AND f.currency=s.currency
+              AND f.raw_sign_convention='ofx_trnamt_negative_is_outflow'
+              AND f.posted_on BETWEEN s.period_start AND s.period_end
+              AND f.pending=0 AND f.basis_state='confirmed' AND f.unparsed_reason IS NULL
+              AND f.superseded_by_id IS NULL AND f.removed_at IS NULL)
+      ) END AS statement_periods,
       c.basis_state AS coverage_basis,${assignedMoneyFeedSyncSql(environment)} AS last_synced_at,i.status AS institution_status,
       b.state AS backfill_state,
       CASE WHEN NOT ${simpleFinHistoryCoverageSql()} THEN 1 ELSE 0 END AS gross_history_review_required,
@@ -264,6 +281,16 @@ const unknownTwinCoverage = account => account.members.length > 1 && account.liv
       !(account.live.coverage_status === "partial" && account.live.gross_history_review_required === 1)) ||
     account.live.coverage_basis !== "confirmed");
 
+// Only OFX/QFX declares its own interval. CSV bounds are observed dates.
+// Keep individual statements separate, even when the stored envelope spans a gap.
+export function coveredWindows(member) {
+  if (member.coverage_basis !== "confirmed" || !validWindow(member)) return [];
+  if (member.coverage_status === "complete") return [[member.covered_from, member.covered_to]];
+  if (!member.statement_periods || member.feed_mode !== "manual") return [];
+  return JSON.parse(member.statement_periods).filter(([covered_from, covered_to]) =>
+    validWindow({ covered_from, covered_to }) && covered_from >= member.covered_from && covered_to <= member.covered_to);
+}
+
 export function effectivePeriodCovered(account, from, to) {
   // The legacy upsert preserved "complete" while replacing the basis with a
   // partial-export note and widening MIN/MAX bounds. That fingerprint cannot
@@ -284,8 +311,7 @@ export function effectivePeriodCovered(account, from, to) {
   // window: those manual rows are excluded there by the same precedence rule.
   const intervals = [];
   for (const member of account.members) {
-    if (member.coverage_status !== "complete" || member.coverage_basis !== "confirmed" || !validWindow(member)) continue;
-    let pieces = [[member.covered_from, member.covered_to]];
+    let pieces = coveredWindows(member);
     const live = account.live;
     if (member.feed_mode === "manual" && live && validWindow(live)) {
       pieces = pieces.flatMap(([start, end]) => {

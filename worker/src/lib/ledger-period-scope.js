@@ -1,4 +1,4 @@
-import { effectivePeriodCovered } from './ledger-reader.js';
+import { coveredWindows, effectivePeriodCovered } from './ledger-reader.js';
 import { moneyAccount, moneyBankAccount } from './money-format.js';
 import { ledgerDay, shiftLedgerDay } from './ledger-question.js';
 
@@ -73,7 +73,8 @@ function ledgerCoveragePeriods(accounts, { from: start, to: end }) {
   for (const account of accounts) {
     const after = shiftLedgerDay(end, 1);
     const boundaries = [...new Set([start, after, account.empty_provider_from,
-      ...account.members.flatMap(member => [member.covered_from,
+      ...account.members.flatMap(member => [...coveredWindows(member).flatMap(([from, to]) => [from, shiftLedgerDay(to, 1)]),
+        member.covered_from,
         validDay(member.covered_to) ? shiftLedgerDay(member.covered_to, 1) : null])]
       .filter(day => validDay(day) && day >= start && day <= after))].sort();
     for (let i = 0; i < boundaries.length - 1; i++) {
