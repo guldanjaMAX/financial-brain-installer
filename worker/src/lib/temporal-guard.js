@@ -22,8 +22,13 @@ const DATE = new RegExp(`\\b(?:\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\
 const WORDS_TO_IGNORE = new Set(("a an and are as at be been by care current currently days discontinued dr doctor ended for from has have her him i in is it its last medication medications medicine medicines my next no not now of on or our owner patient record recorded records right see she still stopped takes take taking the their these they this to today upcoming use uses using was we were when which who will with you your appointment appointments meeting meetings call calls visit visits session sessions event events date dates restarted resumed back them again").split(" "));
 const tokens = value => String(value || "").toLowerCase().match(/[a-z][a-z0-9-]*/g) || [];
 const words = value => tokens(value).filter(word => word.length > 2 && !WORDS_TO_IGNORE.has(word) && !MONTH_NAMES.includes(word));
-const eligible = doc => doc.authority?.eligible !== false && doc.authority?.tier !== "T4" &&
+const usable = doc => doc.authority?.eligible !== false &&
   doc.lineage?.kind !== "agent_derived" && doc.text_reliable === true;
+const eligible = doc => usable(doc) && doc.authority?.tier !== "T4";
+const calendarEntry = doc => /^calendar:(?:event_start|all_day_start)$/.test(doc.date_source || "");
+// A title such as "Intro call" or "1:1" files an entry as somebody's memory
+// (T4). About when the event itself starts, the calendar entry is the schedule.
+const tellsStart = doc => eligible(doc) || usable(doc) && calendarEntry(doc);
 const citedNumbers = text => [...text.matchAll(/\[(\d+)\]/g)].map(match => Number(match[1]));
 
 // Protect honorifics locally. Changing the shared sentence splitter would
@@ -64,9 +69,9 @@ function literalDay(raw, { today, timeZone, referenceDays = [] } = {}) {
 }
 
 function eventOccurrences(doc, context, anchors = []) {
-  if (!eligible(doc)) return [];
+  if (!tellsStart(doc)) return [];
   const text = `${doc.title || ""}\n${doc.snippet || ""}`;
-  const calendar = /^calendar:(?:event_start|all_day_start)$/.test(doc.date_source || "");
+  const calendar = calendarEntry(doc);
   // Cancellation remains authoritative even when the occurrence date is not.
   // Do not let the source-text date fallback resurrect the retained invite.
   if (calendar && (doc.calendar_status === "cancelled" || CANCELED.test(text))) return [];
