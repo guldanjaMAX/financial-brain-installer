@@ -10,7 +10,8 @@ import { SAVE_IMAGE_BASE64_CHARS } from "./lib/save-anything-schema.js";
 import { validateFolderPhoto, retainFolderPhoto, reclaimPhotoCopies, PHOTO_CLEANUP_ENABLED } from "./lib/folder-photo-original.js";
 import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
-import { isD1Busy, isD1Pressure, d1BusyResponse } from "./lib/d1-busy.js";
+import { isD1Busy, isD1Pressure, d1BusyResponse, d1FaultLine } from "./lib/d1-busy.js";
+import { recordFailure } from "./lib/crypto-boundary.js";
 import { admitD1, resilientEnv } from "./lib/d1-turns.js";
 import { sourceStatusSummary } from "./lib/owner-source-status.js";
 import { ownerStatusAnswer } from "./lib/owner-status-answer.js";
@@ -4258,6 +4259,22 @@ function pausedDeletionRefusal() {
   return { ok: false, body: pausedCorpusRefusal() };
 }
 
+// The one answer for a request that failed outside its route's own recovery.
+// The thrown text can hold SQL, a record or a key, so it reaches neither the
+// caller nor the log. A full database keeps its own answer, also when a route
+// returned its promise without awaiting it.
+function requestFailure(request, error) {
+  if (isWorkerStorageFull(error)) return privateNoStore(jsonResponse({
+    code: "storage_full", retryable:false, error:STORAGE_FULL,
+  },507));
+  const fault = d1FaultLine(error);
+  recordFailure("router", fault ? "storage_failed" : "unexpected_failure");
+  // Installed command line tools decide from this sentence whether they may
+  // ask again. It has no meaning on the owner page or in a connector.
+  const operator = new URL(request.url).pathname.startsWith("/api/admin/");
+  return privateNoStore(jsonResponse({ error: operator && fault ? fault : "Internal request failure" }, 500));
+}
+
 export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRefresh = {}, plaidRefresh = {}, calendarRefresh = {} } = {}) {
   const sourceRefreshAdapters = {plaid:plaidRefreshRegistration(plaidRefresh),microsoft:options=>options.row.source==='outlook-calendar'?createOutlookCalendarRefreshAdapter(options):createOutlookRefreshAdapter(options),drive:driveRefreshRegistration(driveRefresh),calendar:calendarRefreshRegistration(calendarRefresh),...refreshAdapters};
   async function dispatch(request, env, ctx, timingOptions) {
@@ -5583,9 +5600,6 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
       }
       return jsonResponse({ error: "not found" }, 404);
     } catch (e) {
-      if (isWorkerStorageFull(e)) return privateNoStore(jsonResponse({
-        code: "storage_full", retryable:false, error:STORAGE_FULL,
-      },507));
       const updateRead = (request.method === "GET" &&
         ["/api/admin/brain/freshness", "/api/admin/brain/documents", "/api/admin/brain/diagnose"].includes(path)) ||
         (request.method === "POST" && path === "/api/admin/brain/documents/report");
@@ -5603,8 +5617,8 @@ return {
     let result;
     try {
       result = await dispatch(request, env, ctx, timingOptions);
-    } catch {
-      result = privateNoStore(jsonResponse({ error: "Internal request failure" }, 500));
+    } catch (error) {
+      result = requestFailure(request, error);
     }
     // Redirects and upstream responses can have immutable headers. Preserve
     // the body stream, status, cookies and timing headers without buffering.

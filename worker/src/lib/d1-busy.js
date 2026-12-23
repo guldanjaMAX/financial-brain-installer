@@ -27,6 +27,26 @@ export function isD1Pressure(error, elapsedMs = 0) {
   return pressure;
 }
 
+// Tools that are already installed repeat a failed request only when its
+// answer carries one of these D1 sentences. A failed request therefore names
+// the matching sentence, in these exact words, and never the thrown text,
+// which can also hold SQL, a record or a name. A fault that a repeat cannot
+// clear (a missing table, a daily limit) has no sentence here.
+const D1_FAULT_LINES = [
+  [/\bexceeded (?:its )?CPU time limit\b/i, 'D1_ERROR: D1 DB exceeded its CPU time limit and was reset.'],
+  [/\bD1 DB is overloaded\b/i, 'D1_ERROR: D1 DB is overloaded. Requests queued for too long.'],
+  [/\bnetwork connection lost\b/i, 'D1_ERROR: Network connection lost.'],
+  [/\bDatabase reset because\b/i, 'D1_ERROR: Database reset because of a temporary fault.'],
+];
+
+export function d1FaultLine(error) {
+  // A D1 message ends at its line break. A reason on another line belongs to
+  // something else and must not make a permanent fault look temporary.
+  const message = typeof error?.message === 'string' ? error.message.slice(0, 4096) : '';
+  const lines = message.split(/[\r\n]/).filter(line => /\bD1_ERROR\b/.test(line));
+  return D1_FAULT_LINES.find(([reason]) => lines.some(line => reason.test(line)))?.[1] ?? null;
+}
+
 export function d1BusyResponse() {
   const response = privateNoStore(jsonResponse({
     error: 'Your Brain database is busy. Try again shortly.', code: 'D1_BUSY',

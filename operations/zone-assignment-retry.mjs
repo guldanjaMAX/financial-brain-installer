@@ -1,11 +1,15 @@
+import { isD1TransientFaultBody } from "./d1-transient-fault.mjs";
+
 /**
- * The one response shape that field evidence has proved safe to retry for a
- * zone assignment. A Cloudflare edge or upstream proxy can return an HTML 500
- * after the Worker has already committed one bounded repair pass. Repeating
- * the same source-to-zone assignment is idempotent and resumes from D1.
+ * The two response shapes that are safe to retry for a zone assignment. A
+ * Cloudflare edge or upstream proxy can return an HTML 500 after the Worker
+ * has already committed one bounded repair pass. The Brain itself can answer
+ * a JSON 500 that names a D1 fault which clears by itself. An older Brain
+ * showed that same fault as Cloudflare's HTML page. Repeating the same
+ * source-to-zone assignment is idempotent and resumes from D1.
  *
  * Keep this classifier deliberately narrower than the generic HTTP retry
- * rules. A JSON 500 came from the Brain and needs its real error surfaced. A
+ * rules. Any other JSON 500 came from the Brain and is shown at once. A
  * transport failure or any other status does not prove what answered, so the
  * CLI must stop instead of replaying a mutation by guesswork.
  */
@@ -21,7 +25,7 @@ function checkpointLabel(source, zone) {
 
 export function zoneAssignmentRetryNotice({ source, zone, retry, maxRetries, delayMs }) {
   return (
-    `Cloudflare returned a web page after the ${checkpointLabel(source, zone)} repair pass. ` +
+    `No clear answer came back for the ${checkpointLabel(source, zone)} repair pass. ` +
     "That pass may already be saved. " +
     `Retrying the same checkpoint in ${delayMs / 1_000} second(s) ` +
     `(retry ${retry} of ${maxRetries}).`
@@ -46,10 +50,10 @@ export function zoneAssignmentExhaustedMessage({ source, zone, status, detail })
 }
 
 /**
- * Run one exact zone assignment with at most three retries of the verified
- * HTML/proxy 500 case. Non-success response bodies are consumed here so the
- * caller can classify and render the same bytes without attempting a second
- * read from the response stream.
+ * Run one exact zone assignment with at most three retries of the two 500
+ * shapes above. Non-success response bodies are consumed here so the caller
+ * can classify and render the same bytes without attempting a second read
+ * from the response stream.
  */
 export async function requestZoneAssignmentWithRetry(request, {
   source = "",
@@ -71,8 +75,8 @@ export async function requestZoneAssignmentWithRetry(request, {
     }
 
     const raw = await response.text();
-    const retryable = Boolean(exactAssignment) &&
-      Number(response.status) === 500 && isHtmlDocumentBody(raw);
+    const retryable = Boolean(exactAssignment) && Number(response.status) === 500 &&
+      (isHtmlDocumentBody(raw) || isD1TransientFaultBody(raw));
     if (!retryable || retries >= ZONE_HTML_RETRY_DELAYS_MS.length) {
       return Object.freeze({
         response,

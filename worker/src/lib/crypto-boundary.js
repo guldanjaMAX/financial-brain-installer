@@ -1,11 +1,15 @@
 import { jsonResponse, privateNoStore } from './core.js';
 
-// Only fixed ceremony identifiers and reason codes belong in this event.
+// Only fixed boundary identifiers and reason codes belong in this event.
 // Never pass the underlying exception, even when it came from a verifier.
-export function passkeyFailure(boundary, { code, status = 403, reason = 'verification_failed' } = {}) {
+export function recordFailure(boundary, reason) {
   try {
     console.warn('crypto_boundary_failure', JSON.stringify({ boundary, reason }));
-  } catch { /* Logging must not change the denial. */ }
+  } catch { /* Logging must not change the answer. */ }
+}
+
+export function passkeyFailure(boundary, { code, status = 403, reason = 'verification_failed' } = {}) {
+  recordFailure(boundary, reason);
   return privateNoStore(jsonResponse({ error: 'Passkey verification failed.', code }, status));
 }
 

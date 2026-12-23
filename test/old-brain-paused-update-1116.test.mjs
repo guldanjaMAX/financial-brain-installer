@@ -181,13 +181,14 @@ function d1Binding(db, preparedSql = []) {
 }
 
 /** The Worker before this fix: its pre-0034 fallback is not there, so the 0034 error reaches the router. */
-function withoutPreInventoryFallback(binding) {
+function withoutPreInventoryFallback(binding, refusals) {
   return {
     ...binding,
     prepare(sql) {
       if (sql === documentsSummarySqlForTest.preInventoryHot) {
         const refused = async () => {
-          throw new Error("D1_ERROR: no such table: document_source_inventory: SQLITE_ERROR");
+          refusals.push("D1_ERROR: no such table: document_source_inventory: SQLITE_ERROR");
+          throw new Error(refusals.at(-1));
         };
         return { bind: () => ({ all: refused, first: refused, run: refused }), all: refused, first: refused, run: refused };
       }
@@ -202,7 +203,7 @@ const BUILDS = Object.freeze({ fixed: "fixed", beforeFix: "before-fix" });
 function brainHost(db) {
   const preparedSql = [];
   const deployment = { build: null, mode: "active", uploads: [] };
-  const env = () => {
+  const env = (refusals = []) => {
     const binding = d1Binding(db, preparedSql);
     return {
       STORAGE: "d1",
@@ -210,7 +211,7 @@ function brainHost(db) {
       BRAIN_OWNER: "Fixture Owner",
       ANSWER_MODEL: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       ...(deployment.mode === "paused-for-upgrade" ? { VECTOR_DRAIN_MODE: "paused-for-upgrade" } : {}),
-      DB: deployment.build === BUILDS.beforeFix ? withoutPreInventoryFallback(binding) : binding,
+      DB: deployment.build === BUILDS.beforeFix ? withoutPreInventoryFallback(binding, refusals) : binding,
       VECTORIZE: {
         describe: async () => ({ vectorCount: db.prepare("SELECT COUNT(*) AS n FROM chunks").get().n }),
         query: async () => ({ matches: [] }),
@@ -224,11 +225,17 @@ function brainHost(db) {
     if (target.hostname !== DOMAIN) throw new Error(`unexpected host ${target.hostname}`);
     if (deployment.build === null) throw new Error("the 0.3.5 Worker is not simulated; inject that read");
     requests.push(`${init.method || "GET"} ${target.pathname} (${deployment.build}/${deployment.mode})`);
-    return worker.fetch(new Request(target.href, {
+    const refusals = [];
+    const response = await worker.fetch(new Request(target.href, {
       method: init.method || "GET",
       headers: init.headers,
       ...(init.body ? { body: init.body } : {}),
-    }), env(), { waitUntil() {} });
+    }), env(refusals), { waitUntil() {} });
+    // A build from before this fix also put the database's own text into its
+    // answer. Today's Worker does not, but the CLI still meets those builds.
+    return response.status === 500 && refusals.length
+      ? Response.json({ error: refusals[0] }, { status: 500 })
+      : response;
   };
   return { db, deployment, env, transport, requests, preparedSql };
 }

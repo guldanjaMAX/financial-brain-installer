@@ -10,6 +10,7 @@ import {
 } from "../operations/zone-assignment-retry.mjs";
 
 const HTML_500 = "<!DOCTYPE html><html><body>temporary edge error</body></html>";
+const D1_RESET_500 = '{"error":"D1_ERROR: D1 DB exceeded its CPU time limit and was reset."}';
 
 function reply(status, body = "") {
   let reads = 0;
@@ -102,6 +103,21 @@ assert.match(exhaustedCopy, /safe to rerun the same brain zone command/i);
 }
 
 {
+  // The Brain answers the same short database fault itself, in JSON.
+  const success = reply(200);
+  const responses = [reply(500, D1_RESET_500), success];
+  const delays = [];
+  const result = await requestZoneAssignmentWithRetry(async () => responses.shift(), {
+    source: "drive",
+    zone: "private",
+    sleep: async (delayMs) => delays.push(delayMs),
+  });
+  assert.deepEqual(delays, [1_000]);
+  assert.equal(result.response, success);
+  assert.equal(result.recovered, true);
+}
+
+{
   const responses = [
     reply(500, HTML_500),
     reply(500, "<html>second</html>"),
@@ -131,6 +147,8 @@ assert.match(exhaustedCopy, /safe to rerun the same brain zone command/i);
 
 for (const scenario of [
   { name: "JSON 500", response: reply(500, '{"error":"real worker failure"}'), source: "drive", zone: "private" },
+  { name: "JSON 500 lasting D1 fault", response: reply(500, '{"error":"D1_ERROR: no such table: sources"}'), source: "drive", zone: "private" },
+  { name: "JSON 500 D1 reset list", response: reply(500, D1_RESET_500), source: "", zone: "" },
   { name: "HTML 502", response: reply(502, HTML_500), source: "drive", zone: "private" },
   { name: "HTML 500 list", response: reply(500, HTML_500), source: "", zone: "" },
   { name: "HTML 500 missing zone", response: reply(500, HTML_500), source: "drive", zone: "" },
