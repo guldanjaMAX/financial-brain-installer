@@ -55,8 +55,13 @@ test('C5e: two equal bank balances around an account with nothing saved are not 
   const by = Object.fromEntries(checks.map(check => [check.account_slug, check]));
   assert.equal(by.new.state, 'empty');
   assert.match(by.new.text, /^Account ending 5555: No transactions have come in through this bank link yet, so there is nothing to compare with the bank\.$/);
-  // Postings from before the opening are postings. Those accounts do match.
-  for (const slug of ['ops', 'quiet']) assert.match(by[slug].text, /Matches the bank as of 2026-11-14/, slug);
+  // Prior postings rule out an empty account. Equal balances do not
+  // establish that every entry agrees with an independent statement.
+  for (const slug of ['ops', 'quiet']) {
+    assert.equal(by[slug].state, 'net_only', slug);
+    assert.match(by[slug].text, /The difference is USD 0\.00 as of 2026-11-14.*statement/, slug);
+    assert.doesNotMatch(by[slug].text, /Matches the bank|nothing to compare/, slug);
+  }
   for (const result of [await overview(f), await queryMoney(f.env, { sql: "SELECT SUM(amount_minor) AS cents FROM txn WHERE posted_on BETWEEN '2026-10-01' AND '2026-10-31'", period_from: '2026-10-01', period_to: '2026-10-31' }, { now: () => NOW })]) {
     assert.match(result.bank_tie_out.coverage_text, /5555: No transactions have come in/);
     assert.doesNotMatch(result.bank_tie_out.coverage_text, /5555[^\n]*Matches/);
@@ -69,7 +74,7 @@ test('C5e: two equal bank balances around an account with nothing saved are not 
   assert.match(JSON.stringify(ledger), /5555: No transactions have come in/, 'and is still named');
 });
 
-test('C5e: the help check calls the bank verified only when an account with postings matched', async t => {
+test('C5e: the help check cannot verify an empty account or a net-only comparison', async t => {
   const f = book(t);
   f.account('new', { mask: '5555' }); f.connection('new');
   await f.sameBalanceTwice('new');
@@ -77,7 +82,9 @@ test('C5e: the help check calls the bank verified only when an account with post
   f.account('ops', { mask: '1234' }); f.connection('ops');
   f.row('ops', 5000, { day: '2026-10-10' });
   await f.sameBalanceTwice('ops');
-  assert.equal(await helpBankTieOutStatus(f.env, { now: NOW }), 'verified');
+  const { checks } = await readBankBalanceChecks(f.env, { now: NOW });
+  assert.deepEqual(checks.map(row => row.state).sort(), ['empty', 'net_only']);
+  assert.equal(await helpBankTieOutStatus(f.env, { now: NOW }), 'unavailable');
 });
 
 test('C5e: a bank balance that moved without any posting stays a difference, never empty', async t => {
