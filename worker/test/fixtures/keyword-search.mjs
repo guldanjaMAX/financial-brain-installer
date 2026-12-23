@@ -31,6 +31,7 @@ export function oldKeyword(db, terms, { limit = 5, filters = {}, scope = null, a
              WHERE head.doc_uid = d.doc_uid AND head.chunk_ix = 0 LIMIT 1) AS authority_document_head,
            CASE WHEN d.date_source = 'calendar:event_start' AND json_valid(d.meta)
                 THEN json_extract(d.meta, '$.start') END AS occurred_at,
+           CASE WHEN d.source = 'owner-notes' THEN d.ingested_at END AS note_saved_at,
            bm25(chunks_fts) AS score
     FROM chunks_fts
     JOIN chunks c ON c.id = chunks_fts.rowid
@@ -50,7 +51,7 @@ export function keywordFixture(count = 36_000, { maxBindings = Infinity } = {}) 
     CREATE TABLE documents(doc_uid TEXT PRIMARY KEY, source TEXT, source_id TEXT,
       uri TEXT, entity_slug TEXT, content_hash TEXT, date_source TEXT,
       date_reliable INTEGER, text_source TEXT, text_reliable INTEGER, meta TEXT,
-      category TEXT, deleted_at INTEGER);
+      category TEXT, deleted_at INTEGER, ingested_at INTEGER NOT NULL);
     CREATE TABLE chunks(id INTEGER PRIMARY KEY, chunk_uid TEXT UNIQUE, doc_uid TEXT,
       chunk_ix INTEGER, text TEXT, source TEXT, title TEXT, document_date INTEGER,
       client TEXT, category TEXT, top_folder TEXT, platform TEXT);
@@ -73,13 +74,13 @@ export function keywordFixture(count = 36_000, { maxBindings = Infinity } = {}) 
   const source = db.prepare('INSERT INTO sources VALUES(?,?,?)');
   for (const [name, zone] of [['bulk', 'private'], ['narrow', 'books'], ['sparse', 'books'],
     ['owner-notes', 'books'], ['api', 'books']]) source.run(name, 'upload', zone);
-  const document = db.prepare('INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  const document = db.prepare('INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
   const chunk = db.prepare('INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
   let nextId = 1;
   const add = (id, source, text, { meta = '{}', entity = 'entity-a', category = 'record' } = {}) => {
     const uid = `${source}:${id}`;
     document.run(uid, source, id, 'https://example.invalid/record', entity, `hash-${id}`,
-      'calendar:event_start', 1, 'native', 1, meta, category, null);
+      'calendar:event_start', 1, 'native', 1, meta, category, null, Date.parse('2026-01-02T00:00:00Z'));
     chunk.run(nextId++, `${uid}#0`, uid, 0, text, source, 'Synthetic record',
       Date.parse('2026-01-01T00:00:00Z'), 'group-a', category, 'folder-a', 'upload');
     return uid;
