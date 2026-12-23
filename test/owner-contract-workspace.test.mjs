@@ -49,9 +49,9 @@ const ACCOUNTS = ["- ****0001 = business checking", "- ****0002 = personal card"
 const ACCOUNT_HEADING = "## My accounts (fill in once, after the owner confirms)";
 const SAVE_HEADING = "## Financial Brain: at the end of a working session";
 const hashes = {
-  "answer-contract-v1.md": "cb68374f2e66b546b7c1530468f6c88af28399f32d5e333e6a8408e85bd8dae7",
-  "money-rules-v3.md": "9a6275e3986b868f5ecc3dd907bde01d9df60e3c7d3120eec2bb01791bfa3a18",
-  "money-rules-v3-windows.md": "9a6275e3986b868f5ecc3dd907bde01d9df60e3c7d3120eec2bb01791bfa3a18",
+  "answer-contract-v1.md": "cd2421477b8dc7c290a29760ae673c2a1d0031a5276a46cc700e8796148e5fe3",
+  "money-rules-v3.md": "868a71b11f0042ecae50596f96acfe4628682d8200e171f1882c4e65728801ab",
+  "money-rules-v3-windows.md": "868a71b11f0042ecae50596f96acfe4628682d8200e171f1882c4e65728801ab",
 };
 // Repeated writer/race tests exercise real filesystem checks. Native reparse
 // detection has separate refusal/control and one bounded Windows smoke test;
@@ -944,7 +944,7 @@ test("i: skill insertion is exact, bounded and renders answer-setup commands on 
   const skill = readFileSync(skillPath, "utf8");
   assert.equal(count(skill, "## Answer from the Brain\n"), 1);
   const section = skill.slice(skill.indexOf("## Answer from the Brain\n"), skill.indexOf("## Credential boundary\n"));
-  assert.equal(sha(section), "3ffc96818d24c0591f20eb86ba6534f0123ec02593554cc389ca9316cf8fd1d4");
+  assert.equal(sha(section), "5289b29daf4bd8dfe477c7f7f90c47611b6c79fa7bf650e4a06ceb46bc7f5505");
   assert.ok(Buffer.byteLength(skill) <= 72 * 1024);
   for (const platform of ["darwin", "win32"]) {
     const rendering = { platform, nodePath: "C:\\Runtime\\node.exe", scriptPath: "C:\\Brain\\brain.mjs", env: {}, existsSync: () => false };

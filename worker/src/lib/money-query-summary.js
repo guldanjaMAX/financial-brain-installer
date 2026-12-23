@@ -1,7 +1,7 @@
 import { unknownMoneyConfidence } from './money-confidence.js';
 import { isoDay, shiftDay } from './money-query-budget.js';
 
-const fields = new Set(['preset', 'measure', 'period', 'period_from', 'period_to', 'account_slugs', 'time_zone']);
+const fields = new Set(['preset', 'measure', 'period', 'period_from', 'period_to', 'account_slugs', 'time_zone', 'include_coverage']);
 const columns = { received: 'income_minor', spent: 'expense_minor', deposits: 'amount_minor' };
 const detail = 'Ask to see the transactions behind this total.';
 
@@ -29,6 +29,7 @@ export function prepareMoneySummary(body, asOf) {
   const period = summaryPeriod(body, asOf.date);
   const { measure, account_slugs, time_zone } = body;
   if (!period || !Object.keys(body).every(key => fields.has(key)) || typeof measure !== 'string' || !Object.hasOwn(columns, measure) ||
+      (body.include_coverage !== undefined && typeof body.include_coverage !== 'boolean') ||
       (time_zone !== undefined && typeof time_zone !== 'string') ||
       (account_slugs !== undefined && (!Array.isArray(account_slugs) || !account_slugs.length ||
         account_slugs.length > 50 || account_slugs.some(slug => typeof slug !== 'string' || !slug.trim() || slug.length > 200)))) return null;
@@ -41,7 +42,7 @@ export function prepareMoneySummary(body, asOf) {
   const predicate = `posted_on BETWEEN '${from}' AND '${to}' AND ${filter}`;
   const count = deposits ? 'COUNT(*) AS deposit_count,' : '';
   const sql = `SELECT tenant_id,side,currency,${count}SUM(${column}) AS cents FROM txn WHERE ${predicate} GROUP BY tenant_id,side,currency ORDER BY tenant_id,side,currency`;
-  return { measure, period, asOf, column, predicate,
+  return { measure, period, asOf, column, predicate, includeCoverage: body.include_coverage === true,
     query: { sql, period_from: from, period_to: to,
       account_slugs, time_zone, max_rows: 1000,
       ...(!deposits && { measure: measure === 'received' ? 'net_receipts' : 'posted_spending' }) } };
@@ -82,7 +83,13 @@ export function moneySummaryReply(summary, result, example) {
   return { preset: 'summary',
     ...(confidence.caveats?.some(c=>c.code==='feed_replaces_import') && {feed_replacement_notes:confidence.caveats.filter(c=>c.code==='feed_replaces_import').map(c=>c.why)}),
     measure: summary.measure, period: summary.period,
-    as_of: { local_date: as_of.local_date, time_zone: as_of.time_zone },
+    as_of: { local_date: as_of.local_date, time_zone: as_of.time_zone, ...(summary.includeCoverage && { basis: as_of.basis }) },
+    // Use only the same scoped evidence as the headline. No second ledger read.
+    ...(summary.includeCoverage && {
+      bank_tie_out: result.bank_tie_out,
+      bank_history_gaps: result.bank_history_gaps ?? [],
+      ...(evidence.excluded_movements && { excluded_movements: evidence.excluded_movements }),
+    }),
     ...(data_label && { data_label }),
     rows, row_count: rows.length, complete, truncated,
     evidence: { covered: { count: names.length, names }, accounts: flagged,

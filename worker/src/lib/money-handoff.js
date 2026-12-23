@@ -71,7 +71,7 @@ function paymentStateQuestion(question) {
     money && (PASSIVE_SETTLED.test(task) || UNPAID_STATE.test(task) || DUE_STATE.test(task));
 }
 
-const MONEY_CAPABLE_HANDOFF = 'Answer this money question with brain_money_overview first, brain_money_guide, then brain_money_query. State the accounts and dates covered, missing evidence, and estimates. ' + MONEY_ANSWER_DETAILS + ' Preserve the current access limits. Use document tools for supporting documents and context.';
+const MONEY_CAPABLE_HANDOFF = 'For a simple whole-book total of posted receipts, spending or deposits, use one call to brain_money_query with preset summary and include_coverage true when listed. Follow the summary limits in the money rules. Otherwise use brain_money_overview first, brain_money_guide, then brain_money_query. State the accounts and dates covered, missing evidence, and estimates. ' + MONEY_ANSWER_DETAILS + ' Preserve the current access limits. Use document tools for supporting documents and context.';
 
 function moneyQuestionTask(question) {
   let q = String(question ?? '').normalize('NFKC').replace(/[’]/g, "'").trim();
@@ -129,7 +129,7 @@ export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, req
   // Amount questions default to money when the outer task is still ambiguous.
   // Do not reuse the retired reader's grammar or require it to parse a period.
   if (!financial && !/\bhow much\b/i.test(q)) return null;
-  const confidence = unknownMoneyConfidence('No bank rows have been read by this routing step.', 'Read the owner money overview and the requested account/date rows before reporting a bank figure.');
+  const confidence = unknownMoneyConfidence('No bank rows have been read by this routing step.', 'Read the summary with coverage or follow the regular money route before reporting a bank figure.');
   return {
     confidence:{...confidence,band:confidence.level,basis:confidence.reasons}, confidence_text: confidenceText(confidence),
     mode: 'think', money_handoff: true, money_tools_available: moneyToolsAvailable,

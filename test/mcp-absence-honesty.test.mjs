@@ -85,7 +85,7 @@ function broadQuestionGuard(text, label) {
     `${label}: broad output stays record by record`);
   if (label.startsWith("owner answer contract")) {
     assert.match(guard, /Never calculate or state a total from excerpts, reconcile the records, conclude how an entity was funded, or call the result all current or complete\./);
-    assert.match(guard, /For money calculations call brain_money_overview first, then read brain_money_guide and use brain_money_query\. Use overview coverage_text for every money answer\. Quote a document figure verbatim from one cited record without combining it with another record\. Never add up search snippets\./);
+    assert.match(guard, /For money calculations call brain_money_overview first, then read brain_money_guide and use brain_money_query\. Use overview coverage_text for these broad questions\. Quote a document figure verbatim from one cited record without combining it with another record\. Never add up search snippets\./);
   } else {
     assert.match(guard, /For calculations and reconciliation use brain_money_query, then explain the records, assumptions and coverage; label any extrapolation as an estimate\./);
     assert.match(guard, /Use brain_money_query for money calculations and label any document-based forecast as an estimate with its sources\./);

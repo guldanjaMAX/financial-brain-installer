@@ -880,6 +880,7 @@ async function runTool(name, args = {}, queryTiming = null) {
     case "brain_money_query":
       try { return withMoneyConfidence(await callMoneyQuery({ sql: args.sql, preset: args.preset, year: args.year,
         max_rows: args.max_rows, offset: args.offset, period: args.period,
+        ...(args.preset === 'summary' && args.include_coverage !== undefined && { include_coverage: args.include_coverage }),
         from: args.from, through: args.through, to: args.to, period_end: args.period_end, period_from: args.period_from, period_to: args.period_to, account_slugs: args.account_slugs, measure: args.measure, rank_limit: args.rank_limit, supports: args.supports,
         time_zone: args.time_zone || (['year_coverage', 'summary'].includes(args.preset) ? undefined : localAsOf().time_zone),
         ...(args.payment_evidence === undefined ? {} : { payment_evidence: args.payment_evidence }) })); }

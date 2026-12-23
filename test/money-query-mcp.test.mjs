@@ -922,7 +922,7 @@ test('tax prep reaches the bounded skill, the money guide and both MCP connectio
   const skill = readFileSync(new URL('../skills/financial-brain-technician/SKILL.md', import.meta.url), 'utf8');
   const frozen = skill.match(/^## Answer from the Brain\n[\s\S]*?(?=^## Credential boundary\n)/m)?.[0];
   assert.ok(frozen, 'the frozen skill section is present');
-  assert.equal(createHash('sha256').update(frozen).digest('hex'), '3ffc96818d24c0591f20eb86ba6534f0123ec02593554cc389ca9316cf8fd1d4');
+  assert.equal(createHash('sha256').update(frozen).digest('hex'), '5289b29daf4bd8dfe477c7f7f90c47611b6c79fa7bf650e4a06ceb46bc7f5505');
   assert.ok(Buffer.byteLength(skill) <= 72 * 1024, 'the whole skill fits the existing budget');
   assert.ok(Buffer.byteLength(skill.replace(/\r?\n/g, '\r\n')) <= 70_000, 'the CRLF checkout retains its existing headroom');
   const skillPlaybook = skill.match(/^## Tax prep with the Brain\n[\s\S]*?(?=^## Answer from the Brain\n)/m)?.[0];

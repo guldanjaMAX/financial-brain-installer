@@ -1231,7 +1231,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     for (const why of replacementNotes) confidence.caveats.push({code:'feed_replaces_import',why});
     const result = { ...dataLabel, ...(replacementNotes.length && {feed_replacement_notes:replacementNotes}), bank_tie_out:moneyBankBalanceChecks(bankTieOut), complete:!partial, evidence, rows: kept, row_count: kept.length, truncated, truncated_reason, note, as_of, ms: now() - started,
       confidence: confidenceScope ? confidence : { ...confidence, band: confidence.level }, confidence_text: confidenceText(confidence), window:window?(usesTo || !requestedWindow ? {from:window.from,to:window.through,margin_days:6} : {from:window.from,through:window.through}):null };
-    if (!confidenceScope && !summary) {
+    if (!confidenceScope && (!summary || summary.includeCoverage)) {
       const bankHistory = moneyQueryBankHistory({ evidence, snapshot:assessmentSnapshot, from:freshnessScope?.from || assessmentPeriod?.from,
         to:periodEnd, freshness:freshnessGaps.flatMap(gap => gap.histories || []) });
       if (bankHistory.length) result.bank_history_gaps = bankHistory;

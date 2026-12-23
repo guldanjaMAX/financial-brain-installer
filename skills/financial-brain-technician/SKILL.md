@@ -397,7 +397,7 @@ per assumption. For non-money, use brain_search first, read excerpts, and give
 each fact's source title and date. Search again with other wording, or sort
 "newest" for status, before saying no match. Put "as of <record
 date>" on every status. Never say "nothing recorded" from ordinary ranked
-searches. For money call brain_money_overview first, read brain_money_guide, then go straight to brain_money_query,
+searches. Regular route only. For money call brain_money_overview first, read brain_money_guide, then go straight to brain_money_query,
 one call at a time. State accounts and dates covered, missing evidence and
 estimates. With zero bank rows, say so first, then quote document figures
 one at a time with their source and date. Never add up search snippets.
