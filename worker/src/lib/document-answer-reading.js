@@ -7,6 +7,7 @@ import { documentFigureProvenance } from './document-answer-provenance.js';
 import { questionMailDay, recordObservation } from './query-intent.js';
 import { DOCUMENT_SET_ASIDE_EMPTY } from './think-candidate-policy.js';
 import { DRIVE_CHECKPOINT_PENDING } from './source-receipt.js';
+import { fileOwnerNote } from './file-owner.js';
 
 const text = value => String(value || '').replace(/\s+/g, ' ').trim();
 // Conservative presentation admission, not a currency conversion table.
@@ -16,7 +17,7 @@ const currencyCell = new RegExp(`^(?:${LEAD_CURRENCY}\\s+|[$€£]\\s*)[+−-]?\
 const dateLabel = doc => {
   const observed=recordObservation(doc);
   const calendar=/^calendar:(?:event_start|all_day_start)$/.test(doc.date_source || '');
-  return (observed.ts ? `${questionMailDay(doc, doc.question_time_zone) || String(observed.ts).slice(0, 10)}${observed.date_reliable ? '' : ' (date unverified)'}` : 'date unverified') + (doc.question_time ? `; ${calendar ? 'event ' : ''}${doc.question_time}` : '');
+  return (observed.ts ? `${doc.local_day || questionMailDay(doc, doc.question_time_zone) || String(observed.ts).slice(0, 10)}${observed.date_reliable ? '' : ' (date unverified)'}` : 'date unverified') + (doc.question_time ? `; ${calendar ? 'event ' : ''}${doc.question_time}` : '');
 };
 const citationNumbers = value => [...String(value).matchAll(/\[(\d+)\]/g)].map(m => Number(m[1]));
 const SIGNATURE_QUESTION = /\b(?:signed|signatories|signature|executed|execution)\b/i;
@@ -571,16 +572,22 @@ export function documentEvidenceExcerpt(doc, question) {
 // when none does). The finalizer still grounds every claim against the whole
 // stored record, so text outside the window still keeps an answer below High.
 export const DOCUMENT_PROMPT_CHARS = 8000;
-export function documentPromptWindow(doc, question) {
+export function documentPromptWindow(doc, question, limit = DOCUMENT_PROMPT_CHARS) {
   const body = text(doc.snippet || doc.text);
-  if (body.length <= DOCUMENT_PROMPT_CHARS) return null;
+  if (body.length <= limit) return null;
   const sentences = recordSentences(body);
   const words = terms(question);
   const candidates = sentences.map((sentence, index) => index).filter(index => {
     const lower = sentences[index].split(`[${doc.title}]`).join(' ').toLowerCase();
     return words.some(word => lower.includes(word));
   });
-  const [start, end] = boundedWindow(doc, body, sentences, sentenceOffsets(body, sentences), candidates, question, DOCUMENT_PROMPT_CHARS);
+  const offsets = sentenceOffsets(body, sentences);
+  let [start, end] = boundedWindow(doc, body, sentences, offsets, candidates, question, limit);
+  // The asked call has its own limit. Its best match often stands at the end,
+  // so the room that is left goes to what was said before it.
+  if (limit > DOCUMENT_PROMPT_CHARS) {
+    for (let i = offsets.findLastIndex(at => at && at[0] < start); i >= 0 && offsets[i] && end - offsets[i][0] <= limit; i--) start = offsets[i][0];
+  }
   return { text:body.slice(start, end), start, end, total:body.length };
 }
 
@@ -1489,6 +1496,10 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     answer = mail.footer ? mail.lead : `${mail.lead}\n${answer}`;
     if (mail.footer) reading = undefined;
   }
+  // Google said whose file it is. That is a fact about the record, beside the
+  // reading: it approves no draft and moves no confidence.
+  const ownerNote = smokeFacts ? null : fileOwnerNote(question, used);
+  if (ownerNote) answer = `${ownerNote}\n\n${answer}`;
   if (connectorNote) answer += `\n\n${connectorNote}`;
   const ownerMissing = missingFrom(deductions.filter(deduction => !deduction.connector));
   const details = /\b(?:full|all|detailed|show|list) (?:the )?(?:gap details|gaps|missing evidence|coverage details|reading details|details)\b/i.test(question);
@@ -1500,6 +1511,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     documents_set_aside: screenedCount || undefined,
     fallback_reason: documentFallbackReason({ rung, written, connectorNote, gaps, degraded, searchComplete, screenedCount, failures, cleaned }),
     source_coverage_note: connectorNote || undefined,
+    ...(ownerNote ? { file_owner_note: ownerNote } : {}),
     answer_contract: {version:1, kind:'document', rung, read_count:used.length, retrieved_count:retrievedCount,
       ...(summary || mail?.footer ? { gap_summary: true } : {}),
       ...(mail ? { saved_mail: true } : {}),

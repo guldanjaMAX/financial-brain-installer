@@ -2470,6 +2470,42 @@ the explicit zones and `brain check` path, not from polled health or owner
 status. A future routine status surface must use transactionally maintained
 aggregate counters rather than moving this scan into its request path.
 
+### Last call, file ownership and record outlines (next-update candidate)
+
+`person-call-request.js` recognizes a question about the last call, meeting or
+texts with somebody. `person-calls.js` then compares saved start times beside
+the ranked search and looks for the person in the title, guests, speaker labels
+and host. One statement examines the 400 newest calls plus up to 40 whose title
+has the name. It applies the zone, grant, filter, deletion and visibility rules
+of a ranked row and has an eight-second limit. It only adds: after a failure the
+ranked results stay and the answer says that a newer call may exist. Copies of
+one call from different apps count once, and the fullest copy is read. A topic
+behind the person ("with Casey about the roof") picks the newest of these calls
+that says the word, and a newer one that does not is named too. The named
+calls come first in the results and in the prompt. The Worker writes the first
+paragraph from the saved times (`saved_call_note`, `saved_calls`). It carries no
+citation and changes no confidence. Acceptance checks its shape, then holds the
+reading below it to the usual closed grammar. D1 allows five terms in one
+compound SELECT, so the name words are rows of one `json_each` list.
+
+Both Drive readers ask Google for `ownedByMe`, `owners`, `sharingUser` and
+`driveId` and save `metadata.file_owner`. Metadata is merged, so all of its keys
+are always written. Each Drive result tells the owner in `whose_file` whose file
+it is and which folder it is in. A reader with a grant or a zone limit does not
+get that field. When the answer to a question about "my" things rests on
+somebody else's file, the Worker puts one checked line before the reading
+(`file_owner_note`). A file saved by an earlier version says that its owner was
+not saved until the file is read again.
+
+The first page of a record above 12,000 characters has an `outline`: the offset
+where each sheet tab, slide, PDF page, attachment, earlier message and heading
+starts, in the same joined text the pages are cut from. It holds at most 40
+entries, or every sheet tab and attachment when there are more of those, within
+2,500 bytes; `outline_more` counts the rest. A mail also lists its saved
+attachment records with their IDs. Titles, names and headings are source data.
+`record-tool-rules.js` tells an assistant on both connections about these three
+things, behind the first sentence of each read tool's description.
+
 ## Local state and privacy boundaries
 
 Durable secrets never belong in the manifest or MCP registration. The manifest

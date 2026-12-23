@@ -40,6 +40,8 @@ import { safeAnswerErrorText } from "./worker/src/lib/answer-render.js";
 import { ownerConfidenceLine } from "./worker/src/lib/confidence.js";
 import { verifiedStoreLead, DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentGapSummary, documentRecordTitle, documentResultTitle, driveLoadingNote, isConnectorGap, markerSafe, mixedOutlookCoverageNote } from "./worker/src/lib/document-answer.js";
 import { DOCUMENT_SET_ASIDE_EMPTY } from "./worker/src/lib/think-candidate-policy.js";
+import { withoutSavedCallNote } from "./worker/src/lib/saved-call-note.js";
+import { withoutFileOwnerNote } from "./worker/src/lib/file-owner.js";
 import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
 import { projectionQueryCatchupEligible } from "./worker/src/lib/store-d1.js";
 import { identityClarificationAnswer } from './worker/src/lib/answer-identity.js';
@@ -133,7 +135,8 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
   // "event" prefix agree with the Worker by construction.
   const dateLabel = row => documentDateLabel({ ts: row.ts || null, question_time_zone: payload.time_window?.time_zone,
     ...(row.record_observation ? { record_observation: row.record_observation } : {}),
-    date_reliable: row.date_reliable === true, date_source: row.date_source || null, question_time: row.question_time });
+    date_reliable: row.date_reliable === true, date_source: row.date_source || null, question_time: row.question_time,
+    local_day: row.local_day });
   const docs = cited.map(n => payload.results[n - 1]);
   const coverage = `Read ${read} of ${retrieved} retrieved records from ${[...new Set(docs.map(d => d.source || "?"))].join(", ") || "sources unverified"}, dated ${[...new Set(docs.map(dateLabel))].join(", ") || "dates unverified"}.`;
   const estimates = rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.'
@@ -385,6 +388,13 @@ export function answerResponseContractDiagnostic(payload) {
   const evidenceGateHasError = Boolean(evidenceGate) &&
     Object.prototype.hasOwnProperty.call(evidenceGate, "error");
 
+  // The paragraph about saved start times stands above the reading. Check its
+  // own shape, then hold the reading below it to the same closed grammar.
+  payload = withoutSavedCallNote(payload);
+  if (!payload) return "the Worker returned an incompatible saved call note";
+  // The line about somebody else's file stands between that and the reading.
+  payload = withoutFileOwnerNote(payload);
+  if (!payload) return "the Worker returned an incompatible file owner note";
   const normalized = normalizeCoverageReading(payload);
   if (normalized.error) return normalized.error;
   payload = normalized.payload;

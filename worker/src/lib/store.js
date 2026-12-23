@@ -840,6 +840,8 @@ const d1Backend = {
           category: x.category ?? null,
           top_folder: x.top_folder ?? null,
           platform: x.platform ?? null,
+          ...(x.local_time ? { local_time:x.local_time, local_day:x.local_day } : {}),
+          ...(x.whose_file ? { whose_file:x.whose_file } : {}),
           ts: x.document_date ? new Date(Number(x.document_date)).toISOString() : null,
           // Some sources keep a precise event instant in metadata while the
           // citation date intentionally stays on its local calendar day.
@@ -881,6 +883,7 @@ const d1Backend = {
     return {
       results: mailPlan ? projected.slice(0, r.results.length) : projected,
       ...(mailPlan ? { newestGmail:{...mailPlan, backups:projected.slice(r.results.length)} } : {}),
+      ...(r.personCalls ? { personCalls:r.personCalls } : {}),
       degraded: r.degraded,
       degraded_reason: r.degraded_reason ?? null,
       retrieval_receipt: r.retrieval_receipt,

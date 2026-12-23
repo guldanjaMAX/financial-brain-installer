@@ -1494,6 +1494,13 @@ const expected = [
   "migrations/d1/0077_connector_renewal.sql",
   "migrations/d1/0076_connector_consent.sql",
   "worker/src/lib/connector-answer.js",
+  // By-time read of calls, whose file a result is, and the map of a long record.
+  "worker/src/lib/person-calls.js",
+  "worker/src/lib/person-call-request.js",
+  "worker/src/lib/saved-call-note.js",
+  "worker/src/lib/file-owner.js",
+  "worker/src/lib/document-outline.js",
+  "worker/src/lib/record-tool-rules.js",
   "worker/src/lib/memory-supersession.js",
   "worker/src/lib/oauth.js",
   "worker/src/lib/owner-note-contract.js",

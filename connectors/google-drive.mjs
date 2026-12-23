@@ -31,6 +31,7 @@ import { textQuality, isLikelyBinary } from "../ingest/quality.mjs";
 import { documentDate } from "../ingest/doc-date.mjs";
 import { isBinaryFormat } from "../ingest/extract.mjs";
 import { withFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
+import { DRIVE_OWNER_FIELDS, driveFileOwner } from "../worker/src/lib/file-owner.js";
 
 export const API = "https://www.googleapis.com/drive/v3";
 export const SOURCE_TYPE = "drive";
@@ -58,7 +59,7 @@ export const FOLDER_MIME = "application/vnd.google-apps.folder";
 export const SHORTCUT_MIME = "application/vnd.google-apps.shortcut";
 
 const FILE_FIELDS =
-  "id, name, mimeType, size, createdTime, modifiedTime, trashed, parents, webViewLink, md5Checksum, driveId, shortcutDetails(targetId,targetMimeType)";
+  "id, name, mimeType, size, createdTime, modifiedTime, trashed, parents, webViewLink, md5Checksum, shortcutDetails(targetId,targetMimeType), " + DRIVE_OWNER_FIELDS;
 const FIELDS = `nextPageToken, incompleteSearch, files(${FILE_FIELDS})`;
 
 /** Never worth fetching: they carry no text and cost a request each. */
@@ -1221,6 +1222,7 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
         // filter when a file is moved out of a subfolder.
         top_folder: pathSegments(folder)[0] || null,
         folder: folder || null,
+        ...driveFileOwner(file),
         ...(got.note ? { extraction_note: got.note } : {}),
         ...(got.incomplete === true ? { extraction_incomplete: true } : {}),
         ...(got.provenance ? { ocr: got.provenance } : {}),

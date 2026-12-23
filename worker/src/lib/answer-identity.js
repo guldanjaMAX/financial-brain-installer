@@ -22,6 +22,9 @@ const genericSelector = value => {
 };
 
 export function documentIdentityDecision(rows, question) {
+  // A person on a call is not a client label, and most calls carry none. Only
+  // a call that was found by its start time has a local_time.
+  if (rows.some(row => row.local_time)) return null;
   const questionKey = key(question);
   const identities = new Map();
   for (const row of rows) {

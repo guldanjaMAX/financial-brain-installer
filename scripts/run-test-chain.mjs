@@ -120,6 +120,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/keyword-natural-rank-1205.test.mjs",
   "node --test worker/test/keyword-readiness-1205.test.mjs",
   "node --test worker/test/keyword-acceptance-1205.test.mjs",
+  "node --test worker/test/person-calls.test.mjs worker/test/file-owner.test.mjs worker/test/document-outline.test.mjs",
   "node --test test/health-causes-1205.test.mjs",
   "node --test test/drive-feed-fairness-1130.test.mjs",
   "node --test test/drive-file-failure-continuation-1212.test.mjs",

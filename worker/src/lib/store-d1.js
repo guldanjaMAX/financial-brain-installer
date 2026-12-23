@@ -111,6 +111,8 @@ import {
 } from "./custom-api-visibility.js";
 import { customApiConfigFromEnv, customApiSourceNameClashes } from "./custom-api.js";
 import { RETRIEVAL_HINT_MAX } from "./retrieval-routing.js";
+import { startPersonCalls, placePersonCalls } from "./person-calls.js";
+import { whoseFile } from "./file-owner.js";
 
 const RRF_K = 60;
 const LEXICAL_CHAMPION_RATIO = 4;
@@ -1179,6 +1181,12 @@ export async function search(env, {
       });
     }
   }
+  // "My last call with Casey" is about time. Compare start times beside the
+  // ranked search, which can lose this morning's call below older notes.
+  const personCalls = readPlan === "standard" && !requireKeywordRead ? startPersonCalls(env, {
+    query, filters, access, scope, now, bounded:boundThinkText, deps:{
+      filterSql:narrowingFilterSql, scopeSql, accessSql:documentAccessSql, projection:retrievalCandidateProjection,
+      prepare:rows => attachGoogleContentDebt(env, rows.map(assessStoredProvenance)) } }) : null;
   if (loadEmbedding) embedding = loadEmbedding();
   const pool = RETRIEVAL_CANDIDATE_DEPTH;
   let retrievalProjectionIncomplete = keywordQueryPlan(query).truncated;
@@ -1589,7 +1597,8 @@ export async function search(env, {
     fused = fused.filter(row => row.source !== OWNER_NOTES_SOURCE || !row.content_hash?.startsWith("pending:"));
     fused.sort((a, b) => Number(exactNote(b)) - Number(exactNote(a)));
   }
-  return projectSearchPage(env, fused, { query, filters, limit, now, projection, newestGmail, finishAuthority,
+  const placed = placePersonCalls(fused, await personCalls, { bounded:boundThinkText });
+  const page = await projectSearchPage(env, placed.rows, { query, filters, access, scope, limit, now, projection, newestGmail, finishAuthority,
     degraded, degradedReason, retrievalCoverage, retrievalProjectionIncomplete,
     counts: {
       keyword: kw.length,
@@ -1598,10 +1607,13 @@ export async function search(env, {
       hinted_vector: hintedVectorDocuments.reduce((sum, rows) => sum + rows.length, 0),
     },
   });
+  return placed.calls ? { ...page, personCalls:placed.calls } : page;
 }
 
-async function projectSearchPage(env, fused, { query, filters, limit, now, projection, newestGmail, finishAuthority,
+async function projectSearchPage(env, fused, { query, filters, access, scope, limit, now, projection, newestGmail, finishAuthority,
   degraded, degradedReason, retrievalCoverage, retrievalProjectionIncomplete, counts }) {
+  // Only the owner is told whose file it is. A call that names no reader gets nothing.
+  const forOwner = access === null && scopeIsUnrestricted(scope);
   const documents = [];
   for (const row of fused) {
     // content_hash is an internal dedupe key, not part of the authenticated
@@ -1628,6 +1640,7 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
       row.authority_meta ?? row._authority_meta,
       publicRow.source_id,
     );
+    const whose = forOwner ? whoseFile(row, { owner: env.BRAIN_OWNER }) : null;
     documents.push(attachEvidenceLineage({
       ...publicRow,
       ...calendarCancellationPresentation(row),
@@ -1637,6 +1650,7 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
       source_id: publicSourceId,
       evidence_revision: await documentEvidenceRevision(row.doc_uid, row.content_hash),
       ...(authority.scanned === true ? { scanned: true } : {}),
+      ...(whose ? { whose_file: whose } : {}),
       authority,
       lineage: lineage.lineage,
       ...(writeProvenance ? { write_provenance: writeProvenance } : {}),

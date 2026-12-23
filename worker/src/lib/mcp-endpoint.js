@@ -14,6 +14,10 @@ import { activeChunkSql } from "./retained-ingest.js";
 import { documentEvidenceRevision, storedReadCoverage } from './document-read-coverage.js';
 import { finalizeDocumentAnswer, isConnectorGap, isPrivateDocumentGap, markerSafe } from "./document-answer.js";
 import { DOCUMENT_SET_ASIDE_NOTICE, filterThinkCandidates } from "./think-candidate-policy.js";
+import { savedCallLine, savedCallsFor } from './saved-call-note.js';
+import { ownersInTitles, whoseFile, whoseFileRule } from './file-owner.js';
+import { documentOutline, outlineNote, savedAttachments, OUTLINE_FROM_CHARS } from './document-outline.js';
+import { withRecordRules } from './record-tool-rules.js';
 import { isMonthlyReportQuestion, MONTHLY_REPORT_ANSWER, monthlyReportUnavailable } from './monthly-report-contract.js';
 import { moneyQuestionHandoff, moneyHandoffIdentityQuestion } from './money-handoff.js';
 import { readEffectiveAccounts } from './ledger-reader.js';
@@ -233,11 +237,14 @@ const utf8 = new TextEncoder();
 function boundedDocumentReply(id, result, search = false, original = null) {
   const fits = candidate => utf8.encode(JSON.stringify({jsonrpc:'2.0', id, result:candidate})).length <= documentReplyLimit;
   if (result.isError || fits(result)) return result;
-  const reading = search ? JSON.parse(result.content[0].text) : result.structuredContent;
+  const reading = ownersInTitles(search ? JSON.parse(result.content[0].text) : result.structuredContent);
   const contract = reading?.answer_contract;
   if (contract?.kind !== 'document' || typeof reading.answer !== 'string') return result;
   const render = value => search ? text(JSON.stringify(value)) :
     { ...result, ...text(value.answer), structuredContent:value };
+  const { saved_calls, whose_file_rule } = reading;
+  // What the reading assistant has to know about the records it is given.
+  const callLine = search ? null : [savedCallLine(saved_calls), whose_file_rule].filter(Boolean).join('\n');
   // When the reading fits but its supplementary material does not, keep
   // the full answer, assessment, every citation identity and a useful
   // excerpt. A short answer should not become a partial answer simply
@@ -249,19 +256,19 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     const primary = reading.citations?.[0];
     const source = primary ? '\n\nSources:\n['+primary.n+'] '+primary.title+(primary.ts ? ' · '+(primary.came_in || primary.ts) : '') : '';
     const compact = {
-      answer: original, answer_kind: reading.answer_kind, confidence: reading.confidence,
+      answer: original, saved_calls, whose_file_rule, answer_kind: reading.answer_kind, confidence: reading.confidence,
       evidence_gate: reading.evidence_gate, documents_set_aside: reading.documents_set_aside,
       answer_contract: {version: contract.version, kind: contract.kind, rung: contract.rung},
       citations, results: first ? [{n:first.n, snippet:first.snippet}] : [], snippets_omitted: true,
     };
     const complete = render({...compact, answer:reading.answer});
     if (fits(complete)) return complete;
-    const intact = {...result, ...text(ownerOutputText(original+source)), structuredContent:compact};
+    const intact = {...result, ...text(ownerOutputText(original+(callLine ? '\n\n'+callLine : '')+source)), structuredContent:compact};
     if (fits(intact)) return intact;
   }
   // Try dropping only duplicate snippets before touching the reading.
   // An owner note has no other date: without its saved day two notes about one fact look equal.
-  const rows = (reading.results || []).map(row => ({id:row.id, title:row.title, date:row.date, ts:row.ts,
+  const rows = (reading.results || []).map(row => ({id:row.id, title:row.title, date:row.date, ts:row.ts, whose_file:row.whose_file,
     ...(ownerNoteSavedLabel(row) ? { record_observation:row.record_observation } : {})}));
   const brief = render({...reading, results:rows, retrieval_coverage:undefined, snippets_omitted:true});
   if (fits(brief)) return brief;
@@ -291,13 +298,14 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     : [excerpt(section,max)].concat(corrected).filter((line,at,all) => !at || !all[0].includes(line)).join('\n');
   const base = {
     owner_corrections:reading.owner_corrections, owner_correction_notice:reading.owner_correction_notice,
-    answer_kind:reading.answer_kind, documents_set_aside:reading.documents_set_aside,
+    saved_calls, whose_file_rule, answer_kind:reading.answer_kind, documents_set_aside:reading.documents_set_aside,
     answer_contract:{version:contract.version,kind:'document',rung:contract.rung,
       read_count:contract.read_count,retrieved_count:contract.retrieved_count,bounded_reading:true},
     confidence, results:[], snippets_omitted:true,
   };
   for (const scale of [1, 0.5, 0.25, 0.125, 0.0625]) {
     const parts = sections.map((part,i) => shorten(part,i,[3200,3200,1800,1000,1000][i]*scale));
+    if (callLine && !parts.some(part => part.includes(callLine))) parts[0] += '\n\n'+callLine;
     parts[2] += ' '+gap;
     const shown = parts.join('\n\n');
     const refs = new Set([...shown.matchAll(/\[(\d+)\]/g)].map(m => Number(m[1])));
@@ -320,7 +328,7 @@ function boundedDocumentReply(id, result, search = false, original = null) {
   // reading with the original marker numbers and state the mapping gap.
   const parts = sections.map((part,i) => shorten(part,i,i===0?240:120));
   parts[2] += ' '+gap+' The source list did not fit. Search by the quoted words to check each original.';
-  return render({...base, answer:parts.join('\n\n'), citations:[], source_list_omitted:true});
+  return render({...base, saved_calls:undefined, answer:parts.join('\n\n'), citations:[], source_list_omitted:true});
 }
 
 function toolError(message) {
@@ -330,6 +338,8 @@ function toolError(message) {
 /** Keep evidence quality in the same text as the citation it qualifies. */
 function citationProvenance(citation, timeZone) {
   const parts = [];
+  // A call in the evening already has the next day's date in world time.
+  if (citation?.local_day) citation = { ...citation, ts: citation.local_day };
   if (citation?.source) parts.push(String(citation.source));
   const sourceKind = String(citation?.source_kind || "").trim();
   if (sourceKind) parts.push(`connector ${sourceKind}`);
@@ -337,6 +347,7 @@ function citationProvenance(citation, timeZone) {
     parts.push(String(citation.write_provenance.label));
   }
   if (ownerNoteSavedLabel(citation)) parts.push(ownerNoteSavedLabel(citation));
+  if (citation?.whose_file) parts.push(citation.whose_file);
   if (citation?.ts) {
     // Evening mail already has the next day's date in world time.
     const day = citation.came_in || questionMailDay(citation, timeZone) || String(citation.ts).slice(0, 10);
@@ -447,6 +458,7 @@ async function runAsk(env, deps, args, profile, id) {
   if (thought.answer_contract?.kind === 'document' && typeof thought.answer === 'string') {
     const results = (thought.results || []).map((row, index) => ({
       ...documentEvidenceForAssistant(row, question, index), id: resultId(row),
+      ...(row.local_time ? { local_time: row.local_time } : {}), ...(row.whose_file ? { whose_file: row.whose_file } : {}),
       ...(row.scanned === true ? { scanned: true } : {}), selection: row.selection || null,
     }));
     const evidence_gate = thought.evidence_gate;
@@ -464,7 +476,8 @@ async function runAsk(env, deps, args, profile, id) {
     const finalInvitation = finalLine === selectedOffer || separateOffers(finalLine).offers.length > 0;
     const coverageNote = thought.answer_contract.written ? null : documentExcerptCoverageNote(thought);
     const trust = summarized ? "" : ownerEvidenceNote(documentResponseConfidence(thought), thought.answer);
-    const addenda = [...[coverageNote, trust].filter(Boolean), ...sources];
+    const named = savedCallsFor(thought, 'fetch'), whose_file_rule = whoseFileRule(thought.results);
+    const addenda = [...[savedCallLine(named), whose_file_rule, coverageNote, trust].filter(Boolean), ...sources];
     const reading = finalInvitation ? thought.answer.slice(0, -(finalLine.length + 1)) : thought.answer;
     const lines = finalInvitation
       ? [reading, ...guidance, ...statusLines, ...addenda, finalLine]
@@ -473,7 +486,7 @@ async function runAsk(env, deps, args, profile, id) {
     const rendered = ownerOutputText(lines.join('\n'));
     return boundedDocumentReply(id, { ...answerResult(rendered), structuredContent: { answer: rendered, answer_kind: 'document_reading',
       answer_fallback_reason: thought.answer_contract?.fallback_reason,
-      citations, results, evidence_gate, gaps, ...aside,
+      citations, results, evidence_gate, gaps, ...aside, saved_calls: named, whose_file_rule,
       answer_contract: thought.answer_contract,
       confidence: documentResponseConfidence(thought),
       retrieval_coverage: thought.retrieval_coverage } }, false,
@@ -586,6 +599,8 @@ async function runSearch(deps, args, origin) {
       source_kind: r.source_kind ?? null,
       ...(r.write_provenance ? { write_provenance: r.write_provenance } : {}),
       date: r.ts || null,
+      ...(r.local_time ? { local_time: r.local_time } : {}),
+      ...(r.whose_file ? { whose_file: r.whose_file } : {}),
       date_source: r.date_source || null,
       ...(r.calendar_status ? { calendar_status: r.calendar_status } : {}),
       ...(r.record_observation ? { record_observation:r.record_observation } : {}),
@@ -623,7 +638,7 @@ async function runSearch(deps, args, origin) {
         : answerText(found),
       gaps: found.gaps || [],
       retrieval_coverage: found.retrieval_coverage,
-      answer, answer_contract: found.answer_contract, confidence_text:ownerConfidenceLine(confidence),
+      answer, saved_calls: savedCallsFor(found, 'fetch'), whose_file_rule: whoseFileRule(results), answer_contract: found.answer_contract, confidence_text:ownerConfidenceLine(confidence),
       ...(answer && found.answer_contract?.kind === 'document' ? { citations: found.citations || [] } : {}),
     }));
   }
@@ -634,7 +649,7 @@ async function runSearch(deps, args, origin) {
     results,
     ...newestSearchRecord(results),
     retrieval_coverage: found.retrieval_coverage,
-    answer, answer_contract: found.answer_contract, confidence_text:ownerConfidenceLine(confidence),
+    answer, saved_calls: savedCallsFor(found, 'fetch'), whose_file_rule: whoseFileRule(results), answer_contract: found.answer_contract, confidence_text:ownerConfidenceLine(confidence),
     ...(answer && found.answer_contract?.kind === 'document' ? { citations: found.citations || [] } : {}),
     gaps: found.gaps || [],
     ...(results.length ? {} : setAside ? (answer ? {} : { note: DOCUMENT_SET_ASIDE_NOTICE }) : {
@@ -762,6 +777,10 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
     contentHash: doc?.content_hash,
   });
   const lineage = evidenceLineageFor(doc || {}).lineage;
+  const whose_file = whoseFile(doc, { owner: env.BRAIN_OWNER });
+  // The first page says what stands where, so a reader does not take it for the whole.
+  const map = offset === 0 && body.length > OUTLINE_FROM_CHARS ? documentOutline(rows.map(row => row.text)) : null;
+  const attachments = offset || env[CONNECTOR_READ_SCOPE] ? undefined : await savedAttachments(env, doc.doc_uid || docUid, body);
   const readCoverage = storedReadCoverage({id:doc.doc_uid || docUid,revision,chunks:rows,
     total:Number(rows[0]?.total_chunks ?? rows.length),bounded:chunkPage.length>500,
     servedFrom:offset,servedThrough:pageEnd,totalChars:body.length});
@@ -771,6 +790,8 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
     confidence: documentConfidence({rows:[{ts:date,date_reliable:doc.date_reliable,text_source:storedProvenance.text_source,text_reliable:storedProvenance.text_reliable}],partial:!readCoverage.stored_text_complete || Boolean(doc.google_content_obligation)}),
     title: doc?.title || "untitled",
     ...(doc.calendar_status ? { calendar_status: doc.calendar_status } : {}),
+    whose_file_rule: offset ? undefined : whoseFileRule([{ whose_file }]),
+    ...(map ? { ...map, outline_note: outlineNote(map.outline) } : {}), attachments,
     text: withGoogleContentNotice(renderedText,doc.google_content_obligation),
     url: citationUrl(doc?.uri, origin),
     read_coverage: { ...readCoverage, ...(env[CONNECTOR_READ_SCOPE] ? { fields_minimized:true, original_text_complete:false } : {}) },
@@ -789,6 +810,7 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
       ...(writeProvenance ? { write_provenance: writeProvenance } : {}),
       ...(noteSaved ? { record_observation: noteSaved } : {}),
       ...(memoryHistory ? { memory_history: memoryHistory } : {}),
+      ...(whose_file ? { whose_file } : {}),
       date,
       date_source: doc?.date_source || null,
       date_reliable: doc?.date_reliable === true || doc?.date_reliable === 1,
@@ -1005,7 +1027,7 @@ async function runDeletePreview(deps, args) {
 }
 
 function toolsFor(profile, env) {
-  const tools = readToolsFor(env,profile).filter(tool=>!MONEY_TOOLS.some(m=>m.name===tool.name) || profileHas(profile,'money:read'));
+  const tools = readToolsFor(env,profile).map(withRecordRules).filter(tool=>!MONEY_TOOLS.some(m=>m.name===tool.name) || profileHas(profile,'money:read'));
   if (profileHas(profile, "curated:write")) tools.push(...CONTRIBUTOR_TOOLS);
   if (profileHas(profile, "diagnostics:read")) tools.push(...TECHNICIAN_TOOLS);
   if (profileHas(profile, "corpus:delete:preview")) tools.push(...BREAK_GLASS_TOOLS);

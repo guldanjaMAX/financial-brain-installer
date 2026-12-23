@@ -2,6 +2,8 @@ import { documentDateLabel, documentEvidenceExcerpt, documentRecordTitle, finali
 import { ownerConfidence } from './confidence.js';
 import { ANSWER_ERROR_MESSAGES, answerReasonText, nextActionText, separateOffers, answerText, safeAnswerErrorText } from './answer-render.js';
 import { DOCUMENT_SET_ASIDE_NOTICE, filterThinkCandidates, SENSITIVE_DOCUMENTS_WITHHELD } from './think-candidate-policy.js';
+import { withoutSavedCallNote } from './saved-call-note.js';
+import { withoutFileOwnerNote } from './file-owner.js';
 
 // max is a UTF-16 offset, after any byte budgeting. Look across the
 // boundary: the period at the edge could still be a decimal point.
@@ -73,7 +75,7 @@ export function documentAnswerUsesExcerpts(body) {
   const contract = body.answer_contract;
   return contract?.kind === 'document' && contract.written !== true &&
     ([2, 3].includes(contract.rung) || contract.rung === 1 &&
-      (contract.reading_in_coverage === true || /^(?:Likely relevant: )?As of [^\n]*, the record "/.test(body.answer)));
+      (contract.reading_in_coverage === true || /^(?:Likely relevant: )?As of [^\n]*, the record "/.test((withoutFileOwnerNote(withoutSavedCallNote(body)) || body).answer)));
 }
 
 export function documentEvidenceForAssistant(row, question, index) {

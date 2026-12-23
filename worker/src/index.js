@@ -248,6 +248,8 @@ import { handleSavedReports } from './lib/saved-reports.js';
 import { HELP_NOTE_ROUTE, handleHelpNote } from './lib/help-note.js';
 import { entityFactAnswer } from "./lib/entity-fact-answer.js";
 import { documentIdentityDecision, identityClarificationAnswer } from './lib/answer-identity.js';
+import { PERSON_CALL_INSTRUCTION, leadWithPersonCalls, personCallChars, personCallDepth, personCallOrder } from './lib/person-calls.js';
+import { WHOSE_FILE_INSTRUCTION, whoseFileRule } from './lib/file-owner.js';
 
 const ANTHROPIC_ANSWER_MAX_TOKENS = 4000;
 const ANTHROPIC_EVIDENCE_GATE_MAX_TOKENS = 4000;
@@ -427,6 +429,9 @@ function strongestEvidenceAuthority(results) {
 function citationCandidateForResult(result, index) {
   return {
     n: index + 1,
+    doc_uid: result.doc_uid || null,
+    ...(result.local_time ? { local_time: result.local_time, local_day: result.local_day } : {}),
+    ...(result.whose_file ? { whose_file: result.whose_file } : {}),
     // The whole stored title; acceptance rebuilds it with the same helper.
     title: documentResultTitle(result.title),
     // Storage labels can qualify a record's status. Preserve them for the
@@ -469,6 +474,8 @@ function citationForDocument(document) {
   return {
     n: document.n, title: document.title, source: document.source,
     source_kind: document.source_kind,
+    ...(document.local_time ? { local_time: document.local_time, local_day: document.local_day } : {}),
+    ...(document.whose_file ? { whose_file: document.whose_file } : {}),
     ...(document.write_provenance ? { write_provenance: document.write_provenance } : {}),
     ref: document.ref, ts: document.ts,
     ...(document.came_in ? { came_in: document.came_in } : {}),
@@ -580,6 +587,7 @@ async function unifiedRetrieve(env, url, {
   return {
     matches,
     newestGmail: r.newestGmail,
+    personCalls: r.personCalls,
     retrievalReceipt: r.retrieval_receipt,
     retrievalProjectionIncomplete: r.retrieval_projection_incomplete,
     retrievalCoverage: r.retrieval_coverage,
@@ -1133,12 +1141,15 @@ async function handleUnified(
   const prepared = finalizeDocumentAnswer({question:q,docs,...timeWindow?.reportDays,mail:receipt ? mailReading(env, receipt, docs, results) : null,
     gaps:truth.gaps || [],coverage,degraded,retrievedCount:rows.length + permitted.waiting,screenedCount:setAside,
     searchComplete:!degraded && !truth.status});
+  leadWithPersonCalls(prepared, retrieval.personCalls, results);
 
   // In front, where the finalizer itself puts a notice.
   if (busy) prepared.answer = `${BUSY_BRAIN_LINE} ${prepared.answer}`;
   return jsonResponse({
     mode: "unified", entity_scope: entityScope, ...(timeWindow ? { time_window: timeWindow.public } : {}),
     ...corrections,
+    ...(prepared.saved_call_note ? { saved_call_note: prepared.saved_call_note, saved_calls: prepared.saved_calls } : {}),
+    ...(prepared.file_owner_note ? { file_owner_note: prepared.file_owner_note } : {}),
     ...(degraded === "fts" ? {} : { reranked: doRerank }),
     degraded: degraded || undefined, ...truth, answer:prepared.answer, confidence:prepared.confidence,
     confidence_text:prepared.confidence_text, answer_contract:prepared.answer_contract, results,
@@ -1654,7 +1665,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   // Leave room for the walk even if the comparison or ranked fallback stalls.
   const retrieval = () => unifiedRetrieve(env, url, { limit, access, scope: grantScope, scopePrincipalKind, timing, boundThinkText:true });
   const {
-    newestGmail, retrievalReceipt, retrievalCoverage, meaningSearch, retrievalProjectionIncomplete,
+    newestGmail, personCalls, retrievalReceipt, retrievalCoverage, meaningSearch, retrievalProjectionIncomplete,
     matches, evidenceAuthority, degraded, degradedReason, retrievalScope, access: accessSummary, ignoredFilters,
   } = await (deadline ? mailRead(retrieval, Math.min(deadline, Date.now() + 34_000)) : retrieval());
   // The mail list already kept to the days in the question.
@@ -1758,6 +1769,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       searchComplete:!disclosure.unavailable && !disclosure.incomplete && !screeningIncomplete,
       notice:busy ? BUSY_BRAIN_LINE : null,
       checks:taxQuestion.applicable && !taxQuestion.resolved ? [{supported:false,complete:false,reason:'tax scope is assumed; entity, year or form is missing'}] : [] });
+    leadWithPersonCalls(finalized, personCalls);
     return finalizedThink({mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
       status:undefined, gaps, results:[], citations:[], withheld_documents:candidatePolicy.withheld,
       degraded:degraded || undefined, degraded_reason:degradedReason || undefined,
@@ -1830,6 +1842,8 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     doc.authority?.tax_scope?.applicable === true &&
     (doc.authority.tax_scope.matched === true ||
       doc.authority.tax_scope.title_candidate_matched === true);
+  // A question about one call is answered from that call.
+  docs.splice(personCallDepth(personCalls, docs));
   const unreadableRequestedTaxEvidence = taxDocumentCoverage.unreadable || docs.some((doc) =>
     requestedTaxFiling(doc) && evidenceTextBasis(doc) === null
   );
@@ -1843,7 +1857,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   // bounded reading, including any separately retained retrieval excerpts.
   const promptWindows = new Map();
   const promptText = (d) => {
-    if (!promptWindows.has(d)) promptWindows.set(d, documentPromptWindow(d, q));
+    if (!promptWindows.has(d)) promptWindows.set(d, documentPromptWindow(d, q, personCallChars(personCalls, d)));
     const window = promptWindows.get(d);
     return window ? [microsoftStatusNotice(d.microsoft_provider_status),
       `(This is a window of a longer record; the rest of the record is not shown.)\n${window.text}`].filter(Boolean).join("\n") : d.snippet;
@@ -1874,7 +1888,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       const operative = d.authority?.operative_section
         ? `OPERATIVE FOR THIS QUESTION: ${d.authority.operative_section.name} = ${d.authority.operative_section.value} as of ${d.authority.operative_section.as_of}. Values listed under Supersedes are historical, not current.`
         : null;
-      const meta = [d.source, d.question_time, d.client ? `client: ${d.client}` : null, date, scheduled, read, authority, lineage, operative]
+      const meta = [d.source, d.question_time, d.client ? `client: ${d.client}` : null, date, d.local_time ? `started ${d.local_time}` : null, d.whose_file ? `whose file: ${d.whose_file}` : null, scheduled, read, authority, lineage, operative]
         .filter(Boolean)
         .join(", ");
       return `[${d.n}] (${meta}) ${d.title}\n${promptText(d)}` + (d.retrieval_excerpts || []).map(span=>`\n\nAdditional retrieved source excerpt:\n${span}`).join('');
@@ -1914,7 +1928,8 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       ? newestOperativeCandidates
       : newestCurrentEvidence(q, docs, currentOptions);
   const operativeCurrentEvidence = selectedOperativeEvidence ? [selectedOperativeEvidence] : newestOperativeCandidates;
-  const explicitCurrentIntent = hasExplicitCurrentIntent(q);
+  // "The most recent call" names a record that was found, not a present status.
+  const explicitCurrentIntent = !personCalls?.prompt && hasExplicitCurrentIntent(q);
   let newerAuthoritativeEvidence = [];
   let newerSoftEvidence = [];
   if (operativeConflict) {
@@ -1956,6 +1971,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   });
 
   const datedInstruction = datedStatusPrompt(q, docs);
+  const callOrder = personCallOrder(personCalls, docs);
 
   // Owner name is templated per install. A hardcoded source-instance name here
   // would otherwise ship to every client.
@@ -1981,6 +1997,8 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     "16. A QuickBooks balance snapshot observes the displayed balance at its exact as-of date, even if the transaction or provider last-change date is older. State that as-of date with each account balance and cite that account's own record. For a negative Credit Card balance, say the owner owes the positive amount; retain the minus sign if also quoting the provider balance. Individual retrieved records do not establish a complete list or company-wide total.",
     synthesisIntent(q) ? SYNTHESIS_INSTRUCTION : "",
     datedInstruction,
+    callOrder ? PERSON_CALL_INSTRUCTION : "",
+    whoseFileRule(docs) ? WHOSE_FILE_INSTRUCTION : "",
     isMoneyQuestion(q) ? MONEY_RECALL_INSTRUCTION : "",
     docs.some(doc => doc.query_variant) ? "A spelling variant rescued some candidates. Use and cite the record's spelling. A similar spelling alone does not establish identity; verify the surrounding subject and context." : "",
     env.BRAIN_STYLE_RULE || "",
@@ -1999,7 +2017,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   const moneyPolicy = (isMoneyQuestion(q) || /\b(?:quick[\s-]*books|qbo)\b/i.test(q))
     ? quickBooksMoneyPolicy({ question: q, docs, candidates: results.map(citationCandidateForResult) })
     : null;
-  const userMsg = `Question: ${q}\n\nDOCUMENTS:\n${docBlock}${currentBlock}${moneyPolicy ? `\n\n${moneyPolicy.instruction}` : ""}\n\nKNOWN GAPS (computed from the data, not inferred, do not contradict these):\n${gapBlock}\n\n${moneyPolicy ? "Write the answer using only the relevant exact contract lines. Do not write a Heads up line; the application appends the computed gaps after verification." : 'Write the answer. Then, only if one of the gaps above materially affects how much the reader should trust that answer, add a final line starting with "Heads up:" naming that one gap in a single sentence. If none do, omit the Heads up line entirely.'}`;
+  const userMsg = `Question: ${q}\n\nDOCUMENTS:\n${docBlock}${callOrder}${currentBlock}${moneyPolicy ? `\n\n${moneyPolicy.instruction}` : ""}\n\nKNOWN GAPS (computed from the data, not inferred, do not contradict these):\n${gapBlock}\n\n${moneyPolicy ? "Write the answer using only the relevant exact contract lines. Do not write a Heads up line; the application appends the computed gaps after verification." : 'Write the answer. Then, only if one of the gaps above materially affects how much the reader should trust that answer, add a final line starting with "Heads up:" naming that one gap in a single sentence. If none do, omit the Heads up line entirely.'}`;
 
   // Direct observed amounts need no generated prose. This replaces only the
   // model calls and free-text temporal inference. Citation and authority
@@ -2657,6 +2675,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     retrievedCount:documentCandidates.length + candidatePolicy.waiting, screenedCount:setAside,
     searchComplete:!searchDisclosure.unavailable && !searchDisclosure.incomplete && !screeningIncomplete });
   evidenceGate = gmailReceiptGate(newestGmail, finalized.usedDocs) || evidenceGate;
+  leadWithPersonCalls(finalized, personCalls, results);
   if (documentAnswerNotes.length && finalized.answer_contract.written === true) {
     finalized.answer = finalized.answer.replace('\n\nCoverage:', `\n\n${documentAnswerNotes.join('\n\n')}\n\nCoverage:`);
   }

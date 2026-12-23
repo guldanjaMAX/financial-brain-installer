@@ -6,6 +6,7 @@ import { withFirstPartySourceProvenance } from './provenance-receipt.js';
 import { documentDate } from './doc-date.js';
 import { isLikelyBinary, textQuality } from './quality.js';
 import { googleScopesAreReadonly } from './google-consent.js';
+import { DRIVE_OWNER_FIELDS, driveFileOwner } from './file-owner.js';
 
 const ORIGIN = 'https://www.googleapis.com';
 const BASE = '/drive/v3';
@@ -26,6 +27,8 @@ const BINARY = new Set(['application/pdf', XLSX, 'application/vnd.ms-excel',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'message/rfc822']);
 const TEXT = new Set(['text/plain', 'text/csv', 'text/markdown', 'application/json']);
 const FIELDS = 'id,name,mimeType,size,createdTime,modifiedTime,trashed,parents,version';
+// Only the file that is read needs its owner. Folder proofs and lists do not.
+const FILE_FIELDS = FIELDS + ',' + DRIVE_OWNER_FIELDS;
 const idOK = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(value);
 const tokenOK = value => typeof value === 'string' && value.length > 0 && value.length <= 8192 && !/[\s\u0000-\u001f\u007f]/.test(value);
 const retry = reason => ({ code: 'Retryable', reason });
@@ -134,8 +137,8 @@ function validMetadata(file, id) {
       file.mimeType === FOLDER && file.parents === undefined) &&
     typeof file.version === 'string' && /^\d{1,30}$/.test(file.version);
 }
-async function metadata(id, ctx) {
-  const result = await request('/files/' + id, { fields: FIELDS, supportsAllDrives: 'true' }, ctx);
+async function metadata(id, ctx, fields = FIELDS) {
+  const result = await request('/files/' + id, { fields, supportsAllDrives: 'true' }, ctx);
   if (result.code) return result;
   return validMetadata(result.data, id) ? { data: { ...result.data, parents: result.data.parents ?? [] } } : invalid();
 }
@@ -232,7 +235,7 @@ export async function readFile(id, { approvedFolderIds, excludedFileIds = [], so
   }
   const roots = [...approvedFolderIds];
   const ctx = await context(deps); if (ctx.code) return ctx;
-  const result = await metadata(id, ctx);
+  const result = await metadata(id, ctx, FILE_FIELDS);
   if (result.code) return result.code === 'FileUnavailable' ? notRead(id, 'file_unavailable')
     : result.code==='PermissionDenied'?notRead(id,'permission_denied'):result;
   const file = result.data;
@@ -290,7 +293,7 @@ export async function readFile(id, { approvedFolderIds, excludedFileIds = [], so
     date_source: dd.value ? dd.source : occurred === null ? 'none' : 'drive_created', date_reliable: dd.value ? dd.reliable : false,
     uri: ORIGIN + '/drive/v3/files/' + id,
     ...(pdfCoverageUnverified ? { partial_flags: { pdf_page_coverage_unverified: true } } : {}),
-    metadata: { platform: 'drive', drive_id: id, mime: file.mimeType, extracted_as: type,
+    metadata: { platform: 'drive', drive_id: id, mime: file.mimeType, extracted_as: type, ...driveFileOwner(file),
       ...(pdfCoverageUnverified ? { extraction_note: 'Text was extracted, but a text layer on every page was not verified; page coverage is missing.' } : {}),
       root_folder_ids: [folderProof.rootFolderId], parent_folder_id: file.parents[0] ?? null, folder_proof: folderProof },
   }, { textSource: 'native', textReliable: !pdfCoverageUnverified });

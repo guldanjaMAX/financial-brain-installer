@@ -33,6 +33,9 @@ import { answerServiceOwnerStatus, connectorDocumentAnswer, documentAnswerUsesEx
   readingExcerpt, documentSetAsideCount, DOCUMENT_EXCERPT_INSTRUCTIONS, writtenDocumentAnswer } from "../worker/src/lib/connector-answer.js";
 import { DOCUMENT_SET_ASIDE_NOTICE } from '../worker/src/lib/think-candidate-policy.js';
 import { figureCheckReason } from "../worker/src/lib/document-answer-provenance.js";
+import { savedCallsFor, savedCallSettlesDay } from '../worker/src/lib/saved-call-note.js';
+import { whoseFileRule } from '../worker/src/lib/file-owner.js';
+import { withRecordRules } from '../worker/src/lib/record-tool-rules.js';
 import { boundMoneyMcpReply, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION, MONEY_MCP_PAGE_HEADER } from "../worker/src/lib/money-query-contract.js";
 import { unavailableMoneySummary } from '../worker/src/lib/money-query-summary.js';
 import { documentConfidence, unansweredDocumentConfidence, ownerConfidence, documentResponseConfidence, ownerConfidenceLine } from "../worker/src/lib/confidence.js";
@@ -460,7 +463,7 @@ const ALL_TOOLS = [
   },
 ];
 
-const TOOLS = ALL_TOOLS.filter((tool) => {
+const TOOLS = ALL_TOOLS.map(withRecordRules).filter((tool) => {
   if (reportAction(tool.name)) return PROFILE === LOCAL_OWNER_AGENT_PROFILE;
   if (MONEY_TOOLS.some(({ name }) => name === tool.name)) return PROFILE === LOCAL_OWNER_AGENT_PROFILE;
 
@@ -1037,6 +1040,8 @@ async function runTool(name, args = {}, queryTiming = null) {
       const setAside = documentSetAsideCount(d);
       const out = {
         answer: ownerOutputText(answer) ?? null,
+        saved_calls: savedCallsFor(d, 'brain_fetch'),
+        whose_file_rule: whoseFileRule(d.results),
         ...(excerptsOnly ? { answer_kind: "document_reading", answer_fallback_reason: d.answer_contract?.fallback_reason } : {}),
         fallback_reason: d.fallback_reason,
         transport_code: d.transport_code,
@@ -1109,6 +1114,8 @@ async function runTool(name, args = {}, queryTiming = null) {
             uri: r.uri ?? null,
             title: r.title,
             ts: r.ts,
+            ...(r.local_time ? { local_time: r.local_time } : {}),
+            ...(r.whose_file ? { whose_file: r.whose_file } : {}),
             date_source: r.date_source ?? null,
             date_reliable: r.date_reliable === true,
             text_source: r.text_source || "unknown",
@@ -1181,7 +1188,7 @@ async function runTool(name, args = {}, queryTiming = null) {
           coverageNote && !d.answer.includes(coverageNote) ? coverageNote : null, scanned].filter(Boolean).join(" ");
       }
       // Only supplement a missed day. Keep the finalized reading intact if the extra search fails.
-      const requested = smoke || out.ledger || d.money_handoff ? null : questionDateWindow(args.q);
+      const requested = smoke || out.ledger || d.money_handoff || savedCallSettlesDay(d) ? null : questionDateWindow(args.q);
       if (requested) {
         const exact = questionDayBounds(args.q, d.time_window);
         const asked = exact ? { from: exact.date, to: exact.date } : requested;
@@ -1269,7 +1276,7 @@ async function runTool(name, args = {}, queryTiming = null) {
         confidence,
         confidence_text:ownerConfidenceLine(confidence),
         ...ownerCorrectionFields(d),
-        answer, answer_contract:d.answer_contract,
+        answer, saved_calls: answer ? savedCallsFor(d, 'brain_fetch') : undefined, whose_file_rule: whoseFileRule(rows), answer_contract:d.answer_contract,
         ...(answer && d.answer_contract?.kind === 'document' ? { citations: d.citations || [] } : {}),
         retrieval_coverage:d.retrieval_coverage,
         ...newest,
@@ -1297,6 +1304,8 @@ async function runTool(name, args = {}, queryTiming = null) {
             title: r.title,
             category: r.category,
             ts: r.ts,
+            ...(r.local_time ? { local_time: r.local_time } : {}),
+            ...(r.whose_file ? { whose_file: r.whose_file } : {}),
             date_source: r.date_source ?? null,
             ...(r.record_observation ? { record_observation:r.record_observation } : {}),
             date_reliable: r.date_reliable === true,
@@ -1622,7 +1631,7 @@ function readingPrefix(text, bytes, preferSentence = false) {
 function readingCitation(citation, maxBytes = 2000) {
   // Keep the reference exact when it fits; a shortened title is visibly marked.
   const out = { n: citation.n };
-  for (const field of ['title', 'source', 'ref', 'source_kind', 'ts', 'date', 'uri']) {
+  for (const field of ['title', 'source', 'ref', 'source_kind', 'ts', 'date', 'whose_file', 'uri']) {
     if (typeof citation[field] !== 'string') continue;
     const candidate = { ...out, [field]: citation[field] };
     if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') <= maxBytes - 80) out[field] = citation[field];
@@ -1693,7 +1702,7 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
   const notShown = omitted + allCitations.filter(c => !mentioned.has(c.n)).length +
     citations.filter(c => c.title_shortened || c.metadata_omitted).length;
   const note = `Some sources and details are not shown. ${notShown} more sources/sections not shown. Further qualifications may change applicability; completeness remains unverified. Continue the same finalized reading with brain_fetch using the returned continuation (available only in this connection).`;
-  const reply = { ...ownerCorrectionFields(value), answer: kept.join('\n\n') + '\n\n' + note, citations,
+  const reply = { ...ownerCorrectionFields(value), answer: kept.join('\n\n') + '\n\n' + note, saved_calls: value.saved_calls, whose_file_rule: value.whose_file_rule, citations,
     // The base supplied usable evidence even when it could not supply an answer.
     // Keep that evidence beside this bounded five-part reading as well.
     results: (value.results || []).slice(0, 1).map(row => ({ ...readingCitation(row),
@@ -1769,14 +1778,14 @@ function boundSearchReply(value, measure, max, omitAnswer = false) {
     let shortenedSnippet = false;
     reply.results = reply.results.map(result => {
       if (!result || typeof result !== "object") return result;
-      const { n, date, title, source, source_kind, ref, ref_key, source_id, ts, date_reliable,
+      const { n, date, title, source, source_kind, ref, ref_key, source_id, ts, local_time, whose_file, date_reliable,
         uri, snippet, snippet_shortened, ...extra } = result;
       const shorten = typeof snippet === "string" && snippet.length > 1500;
       droppedFields ||= Object.keys(extra).length > 0;
       shortenedSnippet ||= shorten;
       // The local tool exposes the Worker's record key as ref.
       return {
-        n, date, title, source, source_kind, ref, ref_key, source_id, ts, date_reliable, uri,
+        n, date, title, source, source_kind, ref, ref_key, source_id, ts, local_time, whose_file, date_reliable, uri,
         // An owner note has no other date: without its saved day two notes about one fact look equal.
         record_observation: ownerNoteSavedLabel(result) ? result.record_observation : undefined,
         snippet: shorten ? readingExcerpt(snippet, 1500, false) : snippet,
@@ -1916,13 +1925,16 @@ function boundFetchPage(doc, measure, max) {
   const end = doc.page.next_offset === null ? text.length : text.lastIndexOf('\n\nCall fetch again with id "');
   const start = end - all;
   if (start < 0) return doc;
+  // The outline is for a record that does not fit. Without it this one may.
+  const whole = { ...doc, outline: undefined, outline_more: undefined, outline_note: undefined };
+  if (measure(whole) <= max) return whole;
   for (let length = Math.min(all - 1, 12000); length >= 500; length = Math.floor(length / 2)) {
     const record = text.slice(start, end);
     const part = readingExcerpt(record, length, false) || replyTextPrefix(record, length);
     const next = doc.page.offset + part.length;
     const page = { ...doc,
       text: text.slice(0, start) + part + `\n\nThis page was shortened to fit. Call brain_fetch again with id ${JSON.stringify(doc.id)}, offset=${next}` +
-        `${doc.revision ? `, and revision=${JSON.stringify(doc.revision)}` : ""} to read the rest.`,
+        `${doc.revision ? `, and revision=${JSON.stringify(doc.revision)}` : ""} to read the rest. Until then, do not say that something is not in this record.`,
       ...(doc.read_coverage && typeof doc.read_coverage === "object"
         ? { read_coverage: { ...doc.read_coverage, kind: "excerpt", stored_text_complete: false, served_through: next } } : {}),
       page: { ...doc.page, returned_chars: part.length, next_offset: next, complete: false } };

@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { answerSentences } from '../../src/lib/answer-sentences.js';
 import { documentRecordReference, documentRecordReferences, markerSafe } from '../../src/lib/document-answer-reading.js';
 import { DOCUMENT_SET_ASIDE_EMPTY } from '../../src/lib/think-candidate-policy.js';
+import { withoutSavedCallNote } from '../../src/lib/saved-call-note.js';
+import { withoutFileOwnerNote } from '../../src/lib/file-owner.js';
 const flat = value => String(value).replace(/\s+/g, ' ').trim();
 const clause = value => flat(String(value).replace(/\[\d+\]/g,'')).replace(/[.\s]+$/,'');
 const recordDate = row => {
   const calendar=['calendar:event_start','calendar:all_day_start'].includes(row.date_source);
   const observation=calendar ? row.record_observation || {} : row;
-  return (observation.ts ? `${String(observation.ts).slice(0,10)}${observation.date_reliable ? '' : ' (date unverified)'}` : 'date unverified') +
+  return (observation.ts ? `${row.local_day || String(observation.ts).slice(0,10)}${observation.date_reliable ? '' : ' (date unverified)'}` : 'date unverified') +
     (row.question_time ? `; ${calendar ? 'event ' : ''}${row.question_time}` : '');
 };
 function statements(value) {
@@ -138,6 +140,12 @@ function assertContract(body, suffix) {
 // exact, an admitted answer must equal the expected answer byte for byte and
 // an attributed answer may contain nothing but its validated source quotes.
 export function assertDocumentAnswer(body, { expected, provisional = false, empty = false, exact = false } = {}) {
+  // Two checked lines about the records themselves stand above the reading and
+  // cite nothing. The update check takes them off with the same strict rules.
+  body = withoutSavedCallNote(body);
+  assert.ok(body, 'the saved call note is one plain line about saved calls');
+  body = withoutFileOwnerNote(body);
+  assert.ok(body, 'the file owner note is one plain line about whose file it is');
   assert.equal(typeof body.answer, 'string');
   assert.ok(body.answer.trim());
   assert.equal(body.answer_error, undefined);
