@@ -1225,7 +1225,9 @@ export async function syncItemSlice(env, itemRef, {
       ).bind(cursor || null, stamp, stamp, tenantId, itemRef).run();
     }
   } catch (error) {
-    const status = error instanceof BankAccessKeyError
+    // A passing crypto fault clears by itself. Signing in again would not help,
+    // and a bank marked for sign-in is never read again on its own.
+    const status = error instanceof BankAccessKeyError && error.code !== "BANK_ACCESS_CRYPTO_UNAVAILABLE"
       ? { state: "reauth_required", detail: BANK_ACCESS_REAUTH_DETAIL }
       : classifyItemError(error?.code);
     await env.DB.prepare(

@@ -753,6 +753,31 @@ const refuses = (db, sql, params = []) => {
     accounts.accounts.length === 1 && accounts.accounts[0].coverage_status === "partial", JSON.stringify(accounts).slice(0, 250));
 }
 
+/* ============ a passing crypto fault is not a sign-in problem ============ */
+{
+  const db = freshDb();
+  const env = d1(db);
+  const sealed = await encryptAccessReference(env, "fixture-reference");
+  db.prepare(`INSERT INTO bank_feed_items
+    (tenant_id, item_ref, institution_label, access_ciphertext, access_iv, key_version, environment, connected_at)
+    VALUES ('primary','item-broken','Fixture Mutual Bank',?,?,?,'sandbox',?)`)
+    .run(sealed.ciphertext, sealed.iv, sealed.keyVersion, NOW);
+  const provider = async (url) => new Response(JSON.stringify(String(url).endsWith("/accounts/get")
+    ? { accounts: [] } : { added: [], modified: [], removed: [], next_cursor: "c1", has_more: false }),
+  { status: 200, headers: { "content-type": "application/json" } });
+  const stored = () => db.prepare("SELECT status FROM bank_feed_items").get().status;
+  const derive = Object.getOwnPropertyDescriptor(crypto.subtle, "deriveKey");
+  crypto.subtle.deriveKey = async () => { throw new DOMException("fixture", "OperationError"); };
+  let first;
+  try { first = await runFeedSlice(env, { fetchImpl: provider, now: NOW }); }
+  finally { delete crypto.subtle.deriveKey; if (derive) Object.defineProperty(crypto.subtle, "deriveKey", derive); }
+  check("a passing crypto fault does not ask the account holder to sign in",
+    first.items.length === 1 && first.items[0].ok === false && stored() === "error", JSON.stringify(first) + stored());
+  const second = await runFeedSlice(env, { fetchImpl: provider, now: NOW });
+  check("and the next run reads the bank again by itself",
+    second.items.length === 1 && second.items[0].ok === true && stored() === "connected", JSON.stringify(second) + stored());
+}
+
 /* ============ a broken connection says so ============ */
 {
   const db = freshDb();
