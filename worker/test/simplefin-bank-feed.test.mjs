@@ -365,7 +365,7 @@ async function reviewPull(t) {
       request_id: "simplefin-review-assign-0001", account_ref, entity_slug: "owner-business",
     }, { now: now() });
   };
-  return { fixture, state, pull, assign, now, status: () => simpleFinFeedStatus(fixture.env, { now: now() }) };
+  return { fixture, state, pull, assign, now, fetchImpl:fake.fetchImpl, status: () => simpleFinFeedStatus(fixture.env, { now: now() }) };
 }
 
 test("promoted SimpleFIN account has verified connection evidence in both money tools", async t => {
@@ -784,4 +784,65 @@ test("historical SimpleFIN three-decimal amounts require a provider re-read", as
   await pull();
   assert.equal(fixture.first("SELECT amount_minor FROM fin_transactions WHERE direction='outflow'").amount_minor, 12347);
   assert.match((await ask(transactions)).confidence_text, /SimpleFIN KWD transactions.*unconfirmed/);
+});
+
+test("a partial SimpleFIN pull cannot move the successful sync date on a money answer", async t => {
+  const {fixture, state, fetchImpl, assign, now} = await reviewPull(t);
+  const {runSimpleFinMaintenance}=await import("../src/lib/simplefin-bank-feed.js");
+  const pull=async()=>{
+    const result=await runSimpleFinMaintenance(fixture.env,{fetchImpl,now:now(),daily:true,maxRequestsPerItem:1});
+    assert.equal(result.ran,1);
+    assert.ok(result.items[0].pulls.length>0);
+    return result.items[0];
+  };
+  const {overviewMoney} = await import("../src/lib/money-overview.js");
+  const {queryMoney} = await import("../src/lib/money-query.js");
+  const options = {now:()=>Date.parse(now())};
+  const total = () => queryMoney(fixture.env, {
+    sql:"SELECT SUM(amount_minor) AS figure FROM txn WHERE posted_on BETWEEN '2026-09-20' AND '2026-09-20'",
+    from:"2026-09-20",through:"2026-09-20",
+  }, options);
+  assert.equal((await pull()).partial,false);
+  await assign();
+  state.date="2026-09-29";
+  assert.equal((await pull()).partial,false);
+  state.date="2026-09-30";
+  assert.equal((await pull()).partial,false);
+  const good = fixture.first("SELECT last_successful_sync_at FROM bank_feed_health").last_successful_sync_at;
+  assert.ok(good);
+  assert.equal((await overviewMoney(fixture.env,options)).accounts[0].last_sync,good);
+  const before = await total();
+  assert.equal(before.rows[0].figure,12376);
+  state.date="2026-10-01";
+  state.issues={errors:["The response was capped."]};
+  assert.equal((await pull()).partial,true);
+  const after=fixture.first("SELECT last_successful_sync_at,last_attempt_at,last_error_code FROM bank_feed_health");
+  assert.equal(after.last_attempt_at,now());
+  assert.equal(after.last_successful_sync_at,good);
+  assert.equal(after.last_error_code,"BANK_SYNC_PARTIAL");
+  assert.equal((await overviewMoney(fixture.env,options)).accounts[0].last_sync,good);
+  const during = await total();
+  assert.equal(during.rows[0].figure,before.rows[0].figure);
+  assert.ok(during.confidence.percent<=before.confidence.percent);
+  state.issues={};
+  state.date="2026-10-02";
+  assert.equal((await pull()).partial,false);
+  for(const day of ["2026-10-03","2026-10-04"]){
+    state.date=day;
+    assert.equal((await pull()).partial,false);
+    assert.equal((await overviewMoney(fixture.env,options)).accounts[0].last_sync,now());
+  }
+});
+
+test("an incomplete first SimpleFIN pull does not invent a successful sync date", async t => {
+  const {fixture,state,pull,assign,now}=await reviewPull(t);
+  state.issues={errors:["The response was capped."]};
+  assert.equal((await pull()).partial,true);
+  assert.equal(fixture.first("SELECT last_pull_partial FROM simplefin_connections").last_pull_partial,1);
+  assert.equal(fixture.first("SELECT last_synced_at FROM bank_feed_items").last_synced_at,null);
+  state.issues={};
+  state.date="2026-09-29";
+  assert.equal((await pull()).partial,false);
+  await assign();
+  assert.equal(fixture.first("SELECT last_synced_at FROM bank_feed_items").last_synced_at,now());
 });

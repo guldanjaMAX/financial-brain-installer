@@ -1244,10 +1244,13 @@ async function pullWindow(env, connection, item, {
         WHERE tenant_id=? AND item_ref=?`,
     ).bind(JSON.stringify(providerIssues), partial ? 1 : 0, stamp, tenantId, item.item_ref),
     env.DB.prepare(
-      `UPDATE bank_feed_items SET last_synced_at=?,status='connected',status_detail=?,last_error_at=NULL
+      // Attempts have their own health receipt. The money tools use this
+      // date as a successful sync, including for a first connection.
+      `UPDATE bank_feed_items SET last_synced_at=CASE WHEN ?=1 THEN last_synced_at ELSE ? END,
+        status='connected',status_detail=?,last_error_at=NULL
         WHERE tenant_id=? AND item_ref=?`,
     ).bind(
-      stamp,
+      partial ? 1 : 0, stamp,
       partial ? `SimpleFIN reported ${blockingIssueCount} issue(s); the history cursor was not advanced.` : null,
       tenantId,
       item.item_ref,
