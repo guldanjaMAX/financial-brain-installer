@@ -47,7 +47,7 @@ import { moneyQuestionHandoff } from '../worker/src/lib/money-handoff.js';
 import { isMonthlyReportQuestion, MONTHLY_REPORT_ANSWER, monthlyReportUnavailable } from '../worker/src/lib/monthly-report-contract.js';
 import { recordObservation } from '../worker/src/lib/query-intent.js';
 import { createMcpQueryTiming, partBRouteReceiptFromTiming } from "./brain-mcp-timing.mjs";
-import { questionDateWindow, inDateWindow, leadWithDated } from "./brain-think-date.mjs";
+import { questionDateWindow, questionDayBounds, inDateWindow, leadWithDated } from "./brain-think-date.mjs";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -1114,17 +1114,20 @@ async function runTool(name, args = {}, queryTiming = null) {
           coverageNote && !d.answer.includes(coverageNote) ? coverageNote : null, scanned].filter(Boolean).join(" ");
       }
       // Only supplement a missed day. Keep the finalized reading intact if the extra search fails.
-      const asked = smoke || out.ledger || d.money_handoff ? null : questionDateWindow(args.q);
-      if (asked) {
-        const from = Date.parse(dateOnlyInstant(asked.from, "from"));
-        const to = Date.parse(dateOnlyInstant(asked.to, "to"));
+      const requested = smoke || out.ledger || d.money_handoff ? null : questionDateWindow(args.q);
+      if (requested) {
+        const exact = questionDayBounds(args.q, d.time_window);
+        const asked = exact ? { from: exact.date, to: exact.date } : requested;
+        const bounds = exact ? { from: exact.from, to: exact.to } : asked;
+        const from = Date.parse(dateOnlyInstant(bounds.from, "from"));
+        const to = Date.parse(dateOnlyInstant(bounds.to, "to"));
         const matches = row => {
           const date = row?.ts ?? row?.date;
           return DATE_ONLY.test(date) ? asked.from <= date && date <= asked.to : inDateWindow(row, from, to);
         };
         if (!(Array.isArray(citations) && citations.some(matches)) && !d.results?.some(matches)) {
           try {
-            const { response } = await searchWorker({ q: args.q, source: args.source, ...asked }, queryTiming);
+            const { response } = await searchWorker({ q: args.q, source: args.source, ...bounds }, queryTiming);
             const rows = response.results.filter(matches).slice(0, boundedInteger(args.limit, 8, 1, 25));
             if (rows.length) {
               const day = asked.from === asked.to ? asked.from : `${asked.from} through ${asked.to}`;

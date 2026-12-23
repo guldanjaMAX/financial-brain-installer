@@ -27,6 +27,27 @@ export function questionDateWindow(question, now = new Date()) {
   return days.length ? { from: days[0], to: days.at(-1) } : null;
 }
 
+// Only a complete one-day Worker window can replace a relative day. Verify
+// both adjacent instants so 23- and 25-hour days work without a fixed offset.
+export function questionDayBounds(question, window) {
+  if (window?.basis !== 'question' || typeof window.time_zone !== 'string' ||
+      !/\b(?:today|yesterday)\b/i.test(question)) return null;
+  try {
+    const from = Date.parse(window.from), to = Date.parse(window.to);
+    if (!(from < to) || new Date(from).toISOString() !== window.from || new Date(to).toISOString() !== window.to) return null;
+    const format = new Intl.DateTimeFormat('en-CA', {
+      timeZone: window.time_zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    });
+    const day = instant => {
+      const p = Object.fromEntries(format.formatToParts(instant).map(part => [part.type, part.value]));
+      return p.year + '-' + p.month + '-' + p.day;
+    };
+    const date = day(from);
+    if (day(to) !== date || day(from - 1) === date || day(to + 1) === date) return null;
+    return { date, from: window.from, to: window.to };
+  } catch { return null; }
+}
+
 const rowTime = row => Date.parse(row?.ts ?? row?.date ?? '');
 export function inDateWindow(row, fromMs, toMs) {
   const time = rowTime(row);
