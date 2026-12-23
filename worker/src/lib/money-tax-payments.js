@@ -2,6 +2,7 @@ import { hasTaxPaymentParty } from './clean-money-evidence.js';
 import { hasTaxPaymentWording } from './clean-money-risk.js';
 import { normalizeLedgerText } from './money-analysis.js';
 import { moneyMinorNumber } from './money-format.js';
+import { plaidOriginalText } from './transfer-group-label.js';
 
 const taxTypes = new Map([
   ['estimated federal', 'estimated_federal'], ['estimated federal tax', 'estimated_federal'], ['federal estimated tax', 'estimated_federal'],
@@ -18,6 +19,17 @@ const namesTaxBill = row => {
   const text = normalizeLedgerText([row.description, row.payee].filter(Boolean).join(' '));
   return taxBill.test(text) && !notTaxBill.test(text);
 };
+
+// A payroll company collects tax in a debit of its own, next to net pay and its
+// fee. Only the bank's text says which one it is: the payee is the same.
+const payrollTaxDebit = /\b(?:gusto|adp|paychex|paycom|paylocity|rippling|onpay|surepayroll|justworks|trinet|patriot software|(?:intuit|quickbooks|square|toast|7shifts|wave) payroll)(?:(?! (?:net|fees?|rem|wages?|pay|invoice|401k|hsa|garnish\w*)\b).){0,80}? (?:payroll ?)?tax(?:es)?\b/;
+
+// Evidence beside the payee's name: the bank's own tax category, or the tax
+// debit of a payroll company. Neither one proves the type of tax.
+function taxEvidence(row) {
+  if (row.provenance === 'feed' && normalizeLedgerText(row.category) === 'government and non profit tax payment') return 'bank_tax_category';
+  return payrollTaxDebit.test(normalizeLedgerText([plaidOriginalText(row), row.description].filter(Boolean).join(' '))) ? 'payroll_company_tax_debit' : null;
+}
 
 // Read posted debits from the scoped snapshot. A memo year can nominate a
 // candidate in a separate period but cannot establish its tax treatment.
@@ -36,12 +48,13 @@ export function taxPaymentRows(snapshot, decisions, { from, to }, possibleTaxYea
     const typedTax = type && !['other', 'payroll', 'not tax'].includes(category);
     const flagged = decision?.kind_unproved === 'tax_payment_type_unproved' || decision?.estimate_reason === 'tax_payment_type_unproved';
     // Transfer proof, duplicate precedence and confirmed categories can mask the risk flag.
-    if (!flagged && !typedTax && !hasTaxPaymentParty(row) && !hasTaxPaymentWording(row) && !namesTaxBill(row)) continue;
+    const evidence = taxEvidence(row);
+    if (!flagged && !typedTax && !evidence && !hasTaxPaymentParty(row) && !hasTaxPaymentWording(row) && !namesTaxBill(row)) continue;
     const item = {
       id: row.id, tenant_id: row.tenant_id, txn_uid: row.txn_uid, posted_on: row.posted_on,
       payee: row.payee ?? null, amount_minor: row.amount_minor, amount: moneyMinorNumber(row.amount_minor, row.currency), currency: row.currency,
       account_last4: /^\d{4}$/.test(row.account) ? row.account : null,
-      type_status: type ? 'confirmed' : 'type_unproved', tax_type: type ?? null,
+      type_status: type ? 'confirmed' : 'type_unproved', tax_type: type ?? null, ...(evidence && { found_by: evidence }),
     };
     if (!item.payee && row.description) item.description = row.description;
     if (memoYear) {

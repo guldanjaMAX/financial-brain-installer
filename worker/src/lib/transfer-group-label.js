@@ -39,6 +39,8 @@ function plaidDetails(row) {
   return row.plaid_details_json ? JSON.parse(row.plaid_details_json) || {} : {};
 }
 
+export const plaidOriginalText = row => plaidDetails(row).original_description || null;
+
 export function bankTransferMemo(row) {
   const original = plaidDetails(row).original_description;
   return transferLead.test(normalizeTransferMemo(original)) ? original : row.description;
