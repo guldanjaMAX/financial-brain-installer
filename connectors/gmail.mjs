@@ -9,9 +9,11 @@ export { DEFAULT_QUERY, DEFAULT_EXCLUDED_LABEL_IDS, normalizeGmailSince, gmailQu
  *
  * TWO DESIGN CHOICES WORTH KNOWING
  *
- * The Mac sync uses Gmail's structured body and MIME descriptors. Fetch
- * external bytes only for admissible attachments, after the body commits.
- * The raw RFC 822 adapter remains available for local callers.
+ * The local sync asks for Gmail's list of parts, so that a mail can be stored
+ * before its files are fetched. What the mail says is still decided by the RFC
+ * 822 reader that also reads .eml files: a second reader for the same mail is
+ * how two parts of the product start to disagree. If the parts do not add up,
+ * and for local callers without a file budget, the whole mail is read raw.
  *
  * Marketing mail is excluded by default, and this is not tidiness. A real
  * mailbox is mostly newsletters, and in a previous corpus newsletter HTML took
@@ -19,7 +21,7 @@ export { DEFAULT_QUERY, DEFAULT_EXCLUDED_LABEL_IDS, normalizeGmailSince, gmailQu
  * mail dominate retrieval, so it is filtered at the query rather than after.
  */
 
-import { decodeWords } from "postal-mime";
+import { isUtf8 } from "node:buffer";
 import { gmailPayloadParts, gmailHeader } from "../worker/src/lib/cloud-gmail-reader.js";
 import { attachmentPreflightStatus } from "../worker/src/lib/email-attachments.js";
 import { createHash } from "node:crypto";
@@ -471,13 +473,16 @@ function payloadPart(payload, path) {
 
 // Gmail can move even the plain or HTML message body behind a part
 // handle. Fetch only unnamed body text here. Named and attachment-disposition
-// parts always stay on the independent, size-limited attachment path.
-async function resolveBodyText(getToken, id, payload, opts) {
+// parts always stay on the independent, size-limited attachment path. Returns
+// the mail's files, or null when the parts do not add up.
+async function resolvePayload(getToken, id, payload, opts) {
   const pending = [payload];
   let remaining = MAX_RAW_MESSAGE_BYTES;
   while (pending.length) {
     const part = pending.pop();
-    if (!part || part.filename || /^attachment\b/i.test(gmailHeader(part,'Content-Disposition'))) continue;
+    if (!part || typeof part !== 'object' || Array.isArray(part) ||
+        (!part.mimeType && (part.body?.size || part.body?.data))) return null;
+    if (part.filename || /^attachment\b/i.test(gmailHeader(part,'Content-Disposition'))) continue;
     const handle = part.body?.attachmentId;
     if (!handle && Array.isArray(part.parts)) {
       for (const child of part.parts) pending.push(child);
@@ -486,35 +491,84 @@ async function resolveBodyText(getToken, id, payload, opts) {
     if (handle) {
       const size = part.body.size;
       if (!Number.isSafeInteger(size) || size < 0 || size > remaining ||
-          typeof handle !== 'string' || !/^[A-Za-z0-9_-]{1,4096}$/.test(handle)) return false;
+          typeof handle !== 'string' || !/^[A-Za-z0-9_-]{1,4096}$/.test(handle)) return null;
       const {content} = await loadGmailPart(getToken,id,payload,{attachmentId:handle,
-        mimePartPath:'1',size},opts,size);
-      if (!content) return false;
+        mimePartPath:'1',size},opts,size).catch(error => { if (error?.mismatch) return {}; throw error; });
+      if (!content) return null;
       part.body = {size, data:content.toString('base64url')};
     }
     if (part.body?.size != null) {
       const {size, data = ''} = part.body;
       if (!Number.isSafeInteger(size) || size < 0 || size > remaining ||
-          typeof data !== 'string' || Buffer.byteLength(data,'base64url') !== size) return false;
+          typeof data !== 'string' || Buffer.byteLength(data,'base64url') !== size) return null;
       remaining -= size;
     }
   }
-  return true;
+  const files = gmailPayloadParts(payload).manifest;
+  // Google can open an attached mail itself and give no address for its bytes,
+  // and a group of parts that is marked as one file hides the file inside.
+  return files.some(file => file.mimeType.startsWith('multipart/') ||
+    (!attachmentPreflightStatus(file) && !file.attachmentId && !file.inlineData &&
+      (file.size || payloadPart(payload, file.mimePartPath).parts?.length))) ? null : files;
 }
 
-function structuredEmail(payload) {
-  const { body, manifest, unreadable } = gmailPayloadParts(payload);
-  if (!body && !manifest.length) return { error:true, code:'email_unreadable' };
-  const headers = ['From','To','Cc','Date','Subject'].map(name => [name, decodeWords(gmailHeader(payload,name))]);
-  const head = headers.filter(([,value]) => value).map(([name,value]) => name + ': ' + value);
-  const { From:from, Date:sent } = Object.fromEntries(headers);
-  // The complete original names still pass through the parent's credential
-  // gate. Descriptors, provider handles and bytes never enter the checkpoint.
-  const names = manifest.map(part => payloadPart(payload,part.mimePartPath)?.filename).filter(Boolean);
-  if (names.length) head.push('Attachments: ' + names.join(', '));
-  return { text:[...head, '', body].join('\n'), incomplete:unreadable,
-    ...(unreadable ? { note:'Some body text could not be decoded.' } : {}),
-    email:{from, occurredAt:Number.isFinite(Date.parse(sent)) ? new Date(sent).toISOString() : null, attachments:manifest} };
+/** Gmail's list of parts as a small RFC 822 mail for the reader of all mail: the
+ * headers it shows, every text part, and each file as an empty part with its
+ * complete name, which passes through the mail's own credential gate. As in a
+ * raw mail, a part that is neither text nor named is a file without a name. */
+function mailFromParts(payload, files) {
+  const lines = [], attachments = [], known = new Map(files.map(file => [file.mimePartPath, file]));
+  const header = (name, value) => lines.push(`${name}: ${value.replace(/[\r\n]+[ \t]*/g, ' ')}`);
+  const nameOf = file => encodeURIComponent(file.toWellFormed()).replace(/['()*!]/g, x => '%' + x.charCodeAt(0).toString(16));
+  for (const row of Array.isArray(payload.headers) ? payload.headers : []) {
+    if (typeof row?.value !== 'string' || !/^(?:from|to|cc|date|subject)$/i.test(row.name)) continue;
+    // An unquoted colon in a sender's name would read as the name of a group.
+    const [, name] = /^from$/i.test(row.name) && row.value.match(/^([^"<>]*)<[^<>]+>\s*$/) || [];
+    header(row.name, /[:;]/.test(name) ? `"${name.trim()}" ${row.value.slice(name.length)}` : row.value);
+  }
+  let edges = 0;
+  const next = [{ part: payload, path: '1' }];
+  while (next.length) {
+    const { part, path, edge, last } = next.pop();
+    if (edge) lines.push(`--${edge}${last ? '--' : ''}`);
+    if (last) continue;
+    const type = String(part.mimeType ?? '').toLowerCase();
+    const file = known.get(path);
+    if (!file && /^text\/(?:plain|html)$/.test(type)) {
+      const bytes = fromB64Url(part.body?.data ?? '');
+      const sent = gmailHeader(part, 'Content-Type');
+      // The text can arrive as it was sent or as UTF-8, whatever its label says.
+      // Text in another character set does not pass as UTF-8 by chance; the few
+      // sets that look like plain ASCII use escape or zero bytes. The first of
+      // two labels counts.
+      const utf8 = isUtf8(bytes) && !bytes.includes(0) && !bytes.includes(27);
+      header('Content-Type', type + (utf8 ? '; charset=utf-8' : '') + (sent.includes(';') ? sent.slice(sent.indexOf(';')) : ''));
+      header('Content-Transfer-Encoding', 'base64');
+      lines.push('', bytes.toString('base64').replace(/.{76}/g, '$&\r\n'));
+      continue;
+    }
+    const inside = !file && !type.startsWith('message/') && (Array.isArray(part.parts) ? part.parts : type.startsWith('multipart/') && []);
+    if (inside) {
+      const inner = 'edge-' + ++edges;
+      header('Content-Type', `${/^multipart\/[\w.+-]+$/.test(type) ? type : 'multipart/mixed'}; boundary="${inner}"`);
+      next.push({ edge: inner, last: true });
+      for (let i = inside.length - 1; i >= 0; i--) next.push({ part: inside[i], path: `${path}.${i + 1}`, edge: inner });
+    } else {
+      attachments.push(file ?? { mimePartPath: path, filename: '', mimeType: type || 'application/octet-stream', size: part.body?.size ?? null,
+        disposition: /^inline\b/i.test(gmailHeader(part, 'Content-Disposition')) ? 'inline' : 'attachment',
+        ...(gmailHeader(part, 'Content-ID') ? { contentId: true } : {}) });
+      header('Content-Disposition', 'attachment' + (part.filename ? "; filename*=UTF-8''" + nameOf(part.filename) : ''));
+    }
+    lines.push('', '');
+  }
+  return { mail: Buffer.from(lines.join('\r\n')), attachments };
+}
+
+async function structuredEmail(payload, files) {
+  const { mail, attachments } = mailFromParts(payload, files);
+  const got = await extract(mail, 'message.eml', { checkAttachments: true, includeAttachments: true });
+  // Descriptors, provider handles and bytes never enter the checkpoint.
+  return got.email ? { ...got, email: { ...got.email, attachments } } : got;
 }
 
 async function loadGmailPart(getToken, id, payload, part, opts, limit = EMAIL_ATTACHMENT_LIMITS.fileBytes) {
@@ -533,10 +587,10 @@ async function loadGmailPart(getToken, id, payload, part, opts, limit = EMAIL_AT
   if (typeof data?.data !== 'string') return { ...part, missingStatus:'fetch_missing' };
   if (data.size > limit || data.data.length > Math.ceil(limit / 3) * 4) return { ...part, missingStatus:'file_limit' };
   if (!/^[A-Za-z0-9_-]*={0,2}$/.test(data.data) || data.data.replace(/=+$/, '').length % 4 === 1)
-    throw new Error('Invalid Gmail attachment encoding');
+    throw Object.assign(new Error('Invalid Gmail attachment encoding'), { mismatch: true });
   const content = fromB64Url(data.data);
   if (content.length !== data.size || (part.size !== null && content.length !== part.size))
-    throw new Error('Gmail attachment length changed');
+    throw Object.assign(new Error('Gmail attachment length changed'), { mismatch: true });
   return { ...part, content };
 }
 
@@ -545,7 +599,7 @@ let mimeParserTail = Promise.resolve();
 export async function toEnvelope(
   getAccessToken,
   id,
-  { sourceName = SOURCE_TYPE, trustedEligible = false, attachmentBudget, attachmentPrefix } = {},
+  { sourceName = SOURCE_TYPE, trustedEligible = false, attachmentBudget, attachmentPrefix, whole = false } = {},
   opts = {},
 ) {
   const unreadable = (failureClass, reason) => ({
@@ -556,7 +610,7 @@ export async function toEnvelope(
   let msg;
   try {
     msg = await api(getAccessToken, `/users/me/messages/${id}`, {
-      search: attachmentBudget ? { format:"full", fields:"id,threadId,historyId,labelIds,internalDate,payload" }
+      search: attachmentBudget && !whole ? { format:"full", fields:"id,threadId,historyId,labelIds,internalDate,payload" }
         : { format:"raw" }, maxResponseBytes: MAX_RAW_RESPONSE_BYTES, ...opts,
     });
   } catch (e) {
@@ -609,6 +663,12 @@ export async function toEnvelope(
       msg.raw.replace(/=+$/, "").length % 4 === 1)) {
     return unreadable("malformed_mime", "the message could not be parsed");
   }
+  // A list of parts that does not add up must not cost the owner the mail.
+  const files = msg.payload && await resolvePayload(getAccessToken, id, msg.payload, opts);
+  if (msg.payload && !files) {
+    if (whole) return unreadable("malformed_mime", "the message body was incomplete");
+    return toEnvelope(getAccessToken, id, { sourceName, trustedEligible, attachmentBudget, attachmentPrefix, whole: true }, opts);
+  }
   // Transport can overlap; decoded MIME, archive expansion and PDF children
   // share one parser permit across callers. The real refresh also bounds raw
   // acquisition to one message when this attachment policy is present.
@@ -617,10 +677,7 @@ export async function toEnvelope(
   mimeParserTail = new Promise(resolve => { release = resolve; });
   await previous;
   try {
-  if (msg.payload && !await resolveBodyText(getAccessToken,id,msg.payload,opts)) {
-    return unreadable("malformed_mime", "the message body was incomplete");
-  }
-  const got = msg.payload ? structuredEmail(msg.payload) : await extract(fromB64Url(msg.raw), "message.eml", { checkAttachments: true, includeAttachments: true });
+  const got = msg.payload ? await structuredEmail(msg.payload, files) : await extract(fromB64Url(msg.raw), "message.eml", { checkAttachments: true, includeAttachments: true });
   if (got.error || got.text == null) {
     if (got.code === "email_attachment_unreadable") return unreadable("attachment_unreadable", "the message had an unreadable attachment");
     if (got.code === "email_oversize") return oversize();

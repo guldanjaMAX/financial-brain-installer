@@ -390,6 +390,106 @@ test('a separate body handle still saves text without downloading a sibling file
   assert.deepEqual(result.attachments,[{mime_part_path:'1.2',status:'unsupported'}]);
 });
 
+test('a mail says the same in every form that Gmail can send', async t => {
+  const {toEnvelope} = await import('../connectors/gmail.mjs');
+  const {mailForms, mailHeaders, textPart, filePart, mailPart, multipart} = await import('./helpers/gmail-mail-forms.mjs');
+  const codes = {'’':0x92, '–':0x96, '€':0x80};
+  const windows = text => Buffer.from([...text].map(x => codes[x] ?? x.charCodeAt(0)));
+  const plain = 'The orchard report is ready. The harvest was 40 crates and the invoice is $1,250.00.';
+  const accents = 'The café’s invoice for the harvest is €1,250.00 – please pay it before Friday.';
+  const html = (text, ...rest) => textPart(text, 'utf-8', {type:'text/html', ...Object.assign({}, ...rest)});
+  const japanese = 'これは果樹園の収穫に関する架空のメールです。';
+  const mails = {
+    'UTF-8': textPart(accents, 'utf-8'),
+    'no character set, UTF-8 text': textPart(accents),
+    'no character set, Windows text': textPart(accents, null, {bytes:windows(accents)}),
+    'Windows text': textPart(accents, 'windows-1252', {bytes:windows(accents)}),
+    'Windows text called ISO': textPart(accents, 'iso-8859-1', {bytes:windows(accents)}),
+    'Windows text called ASCII': textPart(accents, 'us-ascii', {bytes:windows(accents)}),
+    'a character set nobody knows': textPart(accents, 'unknown-8bit', {bytes:windows(accents)}),
+    'a misspelled character set': textPart(plain, 'utf8mb4'),
+    'Japanese': textPart(japanese, 'iso-2022-jp', {bytes:Buffer.from('GyRCJDMkbCRPMkw8eTFgJE48fTNPJEs0WCQ5JGsyTTZ1JE4lYSE8JWskRyQ5ISMbKEI=', 'base64')}),
+    'UTF-16': textPart(plain, 'utf-16le', {bytes:Buffer.from(plain, 'utf16le')}),
+    'folded lines': textPart('The orchard report \r\nis ready and the harvest \r\nwas 40 crates.\r\nRegards', 'utf-8', {params:'; format=flowed'}),
+    'HTML only': html('<p>The orchard&#39;s harvest was 40 crates.</p><table><tr><td>Total</td><td>&#36;1,250.00</td></tr></table>'),
+    'plain and HTML': multipart('alternative', textPart(accents, 'utf-8'), html('<p>' + accents + '</p>')),
+    'HTML with a plain footer': multipart('mixed', html('<p>' + plain + '</p>'), textPart('This mail was checked by a synthetic scanner.', 'utf-8')),
+    'text around a file': multipart('mixed', textPart(plain, 'utf-8'), filePart('report “Q4”; it is 50% café.pdf'),
+      html('<p>One more line about the second orchard.</p>')),
+    // What nobody named is counted as a file that is not read; the mail itself is whole.
+    'an invitation': multipart('alternative', textPart(plain, 'utf-8'), html('<p>' + plain + '</p>'),
+      {type:'text/calendar', params:'; method=REQUEST', bytes:Buffer.from('BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n')}),
+    'a mail that came back': multipart('report', textPart(plain, 'utf-8'), {type:'message/delivery-status', bytes:Buffer.from('Action: failed\r\n')},
+      mailPart(null, textPart('The older mail about the orchard.', 'utf-8'))),
+  };
+  for (const [name, mail] of Object.entries(mails)) await t.test(name, async () => {
+    const forms = mailForms(mail);
+    const see = async (answer, budget) => {
+      const result = await toEnvelope(async () => 'synthetic', 'mail', {sourceName:'gmail', ...budget},
+        {fetchImpl:async () => Response.json({id:'mail', historyId:'7', labelIds:['INBOX'], internalDate:String(NOW), ...answer})});
+      assert.ok(result.envelope, result.skip?.reason);
+      return [result.envelope.title, result.envelope.content, result.envelope.text_reliable, result.envelope.metadata, result.attachments];
+    };
+    const defer = {attachmentBudget:{defer:true}};
+    const whole = await see({raw:forms.raw}, defer);
+    assert.match(whole[1], /orchard|café|果樹園/);
+    assert.equal(whole[2], true);
+    assert.deepEqual(await see({payload:forms.sent}, defer), whole, 'the parts as they were sent');
+    assert.deepEqual(await see({payload:forms.utf8}, defer), whole, 'the parts turned into UTF-8');
+  });
+  // What a comparison cannot show: a damaged byte costs one letter, and a mail
+  // may have only a subject.
+  const see = async (mail, headers) => (await toEnvelope(async () => 'synthetic', 'mail', {sourceName:'gmail', attachmentBudget:{defer:true}},
+    {fetchImpl:async () => Response.json({id:'mail', labelIds:['INBOX'], payload:mailForms(mail, headers).sent})})).envelope ?? {};
+  const damaged = Buffer.concat([Buffer.from(plain), Buffer.from([0x20, 0x92, 0x20]), Buffer.from('Regards')]);
+  assert.match((await see(textPart(plain, 'utf-8', {bytes:damaged}))).content, /invoice is \$1,250\.00\. � Regards/);
+  const subject = 'Please call me about the second orchard before Friday';
+  assert.match((await see(textPart('', 'utf-8'), mailHeaders(subject))).content, new RegExp(subject));
+  const sender = mailHeaders().map(([name, value]) => [name, name === 'From' ? 'Orchard: Billing <billing@example.invalid>' : value]);
+  assert.match((await see(textPart(plain, 'utf-8'), sender)).content, /^From: Orchard: Billing <billing@example\.invalid>$/m);
+});
+
+test('a mail whose parts do not add up is read whole instead of being left out', async () => {
+  const {toEnvelope} = await import('../connectors/gmail.mjs');
+  const {mailForms, textPart, filePart, mailPart, multipart} = await import('./helpers/gmail-mail-forms.mjs');
+  const words = textPart('The orchard report is ready and the harvest was 40 crates.', 'utf-8');
+  const ordinary = mailForms(multipart('mixed', words, filePart('report.pdf')));
+  // A long text has an address of its own, and what comes from there may not fit either.
+  const apart = body => { delete body.data; body.attachmentId = 'text'; };
+  // An attached mail can come without an address, and a Mac can mark the pair
+  // of a file and its icon as one file: both would hide a file that can be read.
+  const attached = mailForms(multipart('mixed', words, mailPart('report.eml', textPart('An older mail about the orchard.', 'utf-8'))));
+  const pair = mailForms(multipart('mixed', words, {...multipart('appledouble', filePart('report.pdf', 'application/applefile'), filePart('report.pdf')), disposition:'attachment'}));
+  for (const [change, text, forms = ordinary, files = [['1.2', 'waiting']]] of [[body => { body.size += 3; }], [body => { delete body.data; }], [body => { body.size = -1; }],
+    [apart, {size:9, data:'c3ludGhldGlj'}], [apart, {size:9, data:'?'}], [apart, {}], [(body, payload) => { payload.parts.push(null); }],
+    [(body, payload) => { payload.parts[0].mimeType = ''; }], [() => {}, null, attached], [() => {}, null, pair, [['1.2.1', 'type_mismatch'], ['1.2.2', 'waiting']]]]) {
+    const payload = structuredClone(forms.sent), asked = [];
+    change(payload.parts[0].body, payload);
+    const fetchImpl = async url => {
+      const form = new URL(url).searchParams.get('format');
+      asked.push(form ?? 'text');
+      if (!form) return Response.json(text);
+      return Response.json({id:'mail', historyId:'7', labelIds:['INBOX'], ...(form === 'full' ? {payload} : {raw:forms.raw})});
+    };
+    const result = await toEnvelope(async () => 'synthetic', 'mail', {sourceName:'gmail', attachmentBudget:{defer:true}}, {fetchImpl});
+    assert.deepEqual(asked, ['full', ...(text ? ['text'] : []), 'raw']);
+    assert.match(result.envelope?.content ?? '', /Attachments: report\.(?:pdf|eml|pdf, report\.pdf)\n\nThe orchard report is ready/);
+    assert.deepEqual(result.attachments, files.map(([mime_part_path, status]) => ({mime_part_path, status})));
+    // A server that sends such parts whatever it is asked for ends the attempt.
+    const stuck = await toEnvelope(async () => 'synthetic', 'mail', {sourceName:'gmail', attachmentBudget:{defer:true}},
+      {fetchImpl:async url => Response.json(url.pathname.endsWith('/text') ? text : {id:'mail', labelIds:['INBOX'], payload})});
+    assert.equal(stuck.unreadable_content, 'parse');
+  }
+  // A lost connection says nothing about the mail: the run hears of it.
+  const payload = structuredClone(ordinary.sent);
+  apart(payload.parts[0].body);
+  await assert.rejects(toEnvelope(async () => 'synthetic', 'mail', {sourceName:'gmail', attachmentBudget:{defer:true}}, {attempts:1,
+    fetchImpl:async url => {
+      if (url.pathname.endsWith('/text')) throw new TypeError('synthetic connection lost');
+      return Response.json({id:'mail', labelIds:['INBOX'], ...(url.searchParams.get('format') === 'full' ? {payload} : {raw:ordinary.raw})});
+    }}), {reason:'networkError'});
+});
+
 test('attachment work cannot consume the time needed to preview owner removals', async () => fixture(async f => {
   f.ids = ['arrival'];
   f.deleted = ['gone'];

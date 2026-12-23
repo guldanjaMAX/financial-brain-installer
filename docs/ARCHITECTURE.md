@@ -589,6 +589,13 @@ prevents reattached copies from adding independent corroboration, while physical
 message families remain separately removable. This does not establish
 cross-source dedupe or extend the path-only original-receipt signing contract.
 
+One RFC 822 reader decides what a mail says, for `.eml` files and for every
+local Gmail message. Gmail's list of parts is written as a small RFC 822 mail
+for it, with every file as an empty part under its name. The same mail therefore
+reads the same in the raw and the structured form, whether Google sends the text
+as it was written or as UTF-8. When the parts do not add up, or a readable file
+comes with neither bytes nor an address, the whole mail is read raw.
+
 The historical file pass covers the configured Gmail period with an independent
 page token, frozen upper bound and time allowance. The local queue stores up to
 512 message and part pairs, ordered by receipt time, with a refill pointer.

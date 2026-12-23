@@ -29,7 +29,9 @@ follow-up. Raw attachment bytes are not persisted.
 The Mac reader keeps the 8 MiB per-file limit, shared 5,000-row table cap
 and ZIP safety preflight. It reads one structured message at a time (up to four
 in the pass for older files), checks MIME descriptors before any separate file
-request and serializes file downloads and MIME, Office and PDF parsing. Gmail can embed small files in the body response. Signatures, inline images and
+request and serializes file downloads and MIME, Office and PDF parsing. The text
+goes through the same reader as an `.eml` file; a message whose parts do not add
+up is read raw instead. Gmail can embed small files in the body response. Signatures, inline images and
 unsupported files have explicit outcomes. Attached messages are read without
 recursively following their attachments. VBA is never loaded or executed.
 Encrypted, scan-only, mismatched, omitted and partial readings remain missing
