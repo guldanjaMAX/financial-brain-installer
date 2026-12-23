@@ -292,6 +292,7 @@ export function mailAnswer(status, docs, { now = Date.now(), timeZone } = {}) {
   if (ask.read && !missed && docs.length) lines.push(...saysLines(docs));
   if (ask.asked > NEWEST_MAIL_WINDOW) lines.push(`I can show ${NEWEST_MAIL_WINDOW} emails at a time.`);
   if (ask.reply) lines.push(`I looked at email only, not at texts or calls${docs.length && person ? ", and I can't tell if this answers your last email" : ''}.`);
+  if (ask.unsaid) lines.push('This is only your mail. Texts, calls, files and your bank are not in it.');
   if (ask.unread) lines.push("I can't see which emails you have already opened.");
   if (status.missingDate) lines.push('Some saved emails have no time I can trust, so one of them could be newer.');
   if (unfiled) lines.push(`${docs.length === 1 && !wholePeriod(status) ? "I can't tell if this email" : "For some of this mail I can't tell if it"} ${inbox ? 'is in your inbox' : 'was sent to you or by you'}.`);

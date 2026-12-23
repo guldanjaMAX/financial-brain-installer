@@ -248,6 +248,11 @@ const WORDS_OF = [
   new RegExp(`^(?:(?:can|could|would|will) you )?tell (?:me|us) (?:more |all )?about (.*\\b(?:newest|latest|last|most recent) ${NOUN}\\b.*)$`),
 ];
 
+// "What came in today?" says no mail word and no money word. Over a day or two
+// it asks what arrived. A sum, a sender or a longer time stays open. The day
+// is already read here, and it takes the "in" before it along.
+const ARRIVED = /^(?:(?:show|tell|give) (?:me )?)?(?:(?:did|has) )?(?:what|whats|anything|everything|something)(?: (?:all|new|has|have|just|that))* (?:came|come|arrived?)(?: in)?(?: for (?:me|us))?$/;
+
 /** What one sentence asks about saved mail, or null when it asks for something else. */
 function readSentence(sentence, now, zone) {
   let { text, read } = withoutListing(sentence);
@@ -318,12 +323,13 @@ function readSentence(sentence, now, zone) {
   if (numbers.length > 1 || rest.some(word => !KNOWN.has(word) && !['unread', ...numbers].includes(word))) return null;
   const plural = /\b(?:emails|mails|messages)\b/.test(text), unread = rest.includes('unread');
   const cameIn = /\b(?:did (?:i|we) (?:get|receive)|have (?:i|we) (?:got|gotten|received)|came|come|arrived?|received)\b/.test(text);
+  const arrived = !sender && !asksCount && Boolean(range) && range.end - range.start <= 3 * 86400000 && ARRIVED.test(text.trim());
   // "What is my email" asks for an address. "Check my email" asks for mail.
   const looks = cameIn || /\b(?:check|show|list|see|read|open|pull|look|any|anything|got|have)\b.*\b(?:mails?|emails?|inbox|gmail|mailbox)\b/.test(text) || /\bgive\b.*\b(?:mails|emails)\b/.test(text) || inbox && !/^(?:what|whats) (?:is )?my inbox$/.test(text) ||
     /\b(?:who|anyone|anybody|someone|somebody|miss|missed)\b.*\b(?:emailed|mailed|emails?|mail)\b|\b(?:emails?|mail)\b.*\b(?:miss|missed)\b/.test(text) ||
     /^(?:(?:what|whats) (?:are|were) )?(?:my |the )?(?:emails|mails|(?:gmail|outlook) (?:emails?|mails?|messages))$/.test(text.trim());
   return {
-    provider, sender, inbox, range, asksCount, mailWord:mailWord || wroteBack, plural, unread, looks, cameIn, reply, read,
+    provider, sender, inbox, range, asksCount, mailWord:mailWord || wroteBack, plural, unread, looks, cameIn, arrived, reply, read,
     fresh:unread || mostRecently || /\b(?:newest|latest|last|recent|recently|new|just)\b/.test(text),
     one:(mostRecently || /\b(?:newest|latest|last|most recent)\b/.test(text)) && !plural && !asksCount,
     asked:numbers.length ? NUMBERS[numbers[0]] ?? Number(numbers[0]) : null,
@@ -340,14 +346,15 @@ function together(all, now) {
   // The newest mail of all is in today's list, and never in yesterday's.
   if (range && range.end <= now && all.some(one => one.one && !one.range)) return null;
   return { provider:first('provider'), sender:first('sender'), range, asked:first('asked'), one:all.every(one => one.one),
-    ...Object.fromEntries(['inbox', 'asksCount', 'mailWord', 'plural', 'unread', 'looks', 'cameIn', 'reply', 'read', 'fresh'].map(key => [key, any(key)])) };
+    ...Object.fromEntries(['inbox', 'asksCount', 'mailWord', 'plural', 'unread', 'looks', 'cameIn', 'arrived', 'reply', 'read', 'fresh'].map(key => [key, any(key)])) };
 }
 
 /**
  * null for any other question. Otherwise which saved mail to read by its
  * arrival time: { provider, sender, inbox, range, count, all, limit, asked,
  * unread, reply, read }. `all` asks for a whole period, `count` for a number
- * and `read` for the words of the mail.
+ * and `read` for the words of the mail. `unsaid` marks "what came in today":
+ * nobody said mail, so the answer says that it is only the mail.
  */
 export function mailQuestion(query, { now = Date.now(), timeZone = 'UTC', source, from, to } = {}) {
   const question = String(query ?? '');
@@ -358,7 +365,7 @@ export function mailQuestion(query, { now = Date.now(), timeZone = 'UTC', source
   const instructions = sentences.filter((sentence, i) => i && listing(sentence));
   const facts = sentences.filter(sentence => !instructions.includes(sentence)).map(sentence => readSentence(sentence, now, zone));
   const ask = facts.every(Boolean) ? together(facts, now) : null;
-  if (!ask || !ask.mailWord && !channel) return null;
+  if (!ask || !ask.mailWord && !channel && !ask.arrived) return null;
   const { inbox, asksCount, unread, fresh, one, asked, reply } = ask;
   const provider = ask.provider ?? { gmail:'gmail', outlook:'microsoft' }[channel] ?? null;
   // Say the name back the way it was typed, "O'Brien" and not "o brien". A
@@ -386,5 +393,5 @@ export function mailQuestion(query, { now = Date.now(), timeZone = 'UTC', source
   const limit = asksCount ? 3 : asked ? Math.min(asked, NEWEST_MAIL_WINDOW) : all ? NEWEST_MAIL_WINDOW
     : ask.plural || !fresh && !sender || channel && !ask.mailWord && !one ? 5 : 1;
   return { provider, sender, inbox, range, count:asksCount, all, limit, asked, unread, reply,
-    read:ask.read || instructions.some(sentence => CONTENT.test(sentence)) };
+    read:ask.read || instructions.some(sentence => CONTENT.test(sentence)), ...(ask.mailWord || channel ? {} : { unsaid:true }) };
 }

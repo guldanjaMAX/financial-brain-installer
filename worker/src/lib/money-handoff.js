@@ -5,6 +5,7 @@ import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 import { taxQuestionScopeAssessment } from './tax-evidence-scope.js';
 import { storeQuestion } from './store-question.js';
 import { oneBillPath } from './find-payment.js';
+import { mailQuestion } from './mail-question.js';
 import { MONEY_CAPABILITY_TRANSITION_ANSWER, MONEY_ANSWER_DETAILS } from './money-query-contract.js';
 
 const MONEY_SUBJECT = /\b(?:money|cash(?:[ -]flow)?|balances|spend|spent|spending|expenses?|income|revenue|profits?|losses|earn(?:ed|ings)?|payments?|pay|paying|paid|subscriptions?|owe|owed|owing|debts?|loans?|mortgages?|deposits?|withdrawals?|transfers|transactions?|charges|charged|refunds?|payouts?|payroll|budgets?|checking|savings|inflows?|outflows?|receivables?|payables?|bills?|rent|salary|wages?|fees?|interest|credits?|debits?|tax(?:es)?|net worth|bank accounts?|came in|went out)\b|\b(?:my|our|current|available|account|card|bank|loan) balance\b/i;
@@ -108,6 +109,9 @@ export const moneyHandoffIdentityQuestion = question => moneyQuestionTask(questi
 
 export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, requiredAgentProfile = 'owner-assistant' } = {}) {
   if (storeQuestion(question)) return null;
+  // "What came in today?" asks for the mail of the day. Its closed word list
+  // never fits a question that names money, an account or a sum.
+  if (mailQuestion(question)) return null;
   const normalizedQuestion = String(question ?? '').normalize('NFKC').replace(/[’]/g, "'").trim();
   // Bank SQL cannot read books balances, receivables or open bills. Preserve
   // the provider's document answer path even when the question says "bank".

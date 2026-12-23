@@ -1563,7 +1563,8 @@ async function handleThinkRoute(
       for (const account of accounts) for (const member of account.members)
         if (member.feed_mode === 'live') bankSlugs.add(member.account_slug);
     },
-    filters: filtersFrom(url), entityScope, ledgerEligible: !taxQuestion.applicable }, async (ledgerGap) => {
+    // "What came in today?" asks for the mail of the day, not for bank rows.
+    filters: filtersFrom(url), entityScope, ledgerEligible: !taxQuestion.applicable && !mailRequest(env, q, filtersFrom(url)) }, async (ledgerGap) => {
       documentResponse = await handleDocumentThink(
         env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion,
         (results, setAside, receipt, window) => {
