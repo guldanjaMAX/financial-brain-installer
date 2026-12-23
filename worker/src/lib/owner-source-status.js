@@ -449,6 +449,23 @@ export function sourceTiming({ last_check_at, newest_item_at, last_successful_ru
   return check + (item === null ? " Newest item date unknown." : ` Newest dated item ${format(item)}.`);
 }
 
+// Hours do not matter here: a daily source can be a little late without anything missing.
+const STOPPED_MS = 24 * 60 * 60 * 1000;
+/** One plain line for each source that stopped loading, with the last time it did. An old email
+ * looks like the newest one, and an empty search looks like proof, unless the reader is told. */
+export function stoppedSourceLines({ sources, gaps } = {}, { timeZone, now = Date.now() } = {}) {
+  try { if (timeZone) new Intl.DateTimeFormat('en-US', { timeZone }); }
+  catch { timeZone = undefined; }
+  const late = new Set((gaps || []).filter(gap => gap.type === "sync_broken" || gap.type === "coverage_stale" && gap.expected_every_days).map(gap => gap.source));
+  return (sources || []).filter(source => late.has(source.name) && source.kind !== "bank_activity").flatMap(source => {
+    const loaded = time(source.last_ingest_at, now), label = LABELS[source.kind] || source.name;
+    if (loaded === null || now - loaded < STOPPED_MS) return [];
+    const at = new Intl.DateTimeFormat("en-US", { timeZone: timeZone || "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric",
+      hour: "numeric", minute: "2-digit", ...(timeZone ? {} : { timeZoneName: "short" }) }).format(loaded).replace(/\s/g, " ");
+    return [`${label} stopped loading. Nothing that came in after ${at} is here.`];
+  });
+}
+
 export function ownerStatusLine(status) {
   return status.delayed || status.label === "Skipped" ? status.sentence : `${status.label}: ${status.sentence}`;
 }

@@ -1,0 +1,46 @@
+// Gmail had stopped two days before. Search showed an old email as the newest one, and only a
+// long list of internal checks said so. The owner was never told. All names are made up.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ownerApp } from './helpers/owner-app.mjs';
+
+const NOW = Date.parse('2026-12-23T17:30:00Z');
+const LINE = 'Gmail stopped loading. Nothing that came in after Mon, Dec 21, 2026, 8:10 PM is here.';
+const mail = { source_type: 'gmail', source_id: 'kick', title: 'Kickoff', occurred_at: '2026-12-21T16:15:00.000Z', date_source: 'gmail_internal',
+  content: 'From: Owen Park <owen@foods.invalid>\nDate: 2026-12-21T16:15:00.000Z\nSubject: Kickoff\n\nCan we move the kickoff to January 12? Please send the new scope too.', metadata: { extracted_as: 'gmail' } };
+
+async function brain(t, gmail) {
+  const f = await ownerApp(t, { now: NOW });
+  f.source('gmail', 'gmail', gmail); f.source('files', 'drive');
+  await f.save([mail]);
+  // Saving counts as a load. Put the last load back to where this test needs it.
+  f.raw('UPDATE sources SET last_ingest_at=?, last_complete_sweep_at=? WHERE name=?', new Date(NOW - gmail.hours * 3_600_000).toISOString(), new Date(NOW - gmail.hours * 3_600_000).toISOString(), 'gmail');
+  return f;
+}
+
+test('search and ask say first that a source stopped, and since when', async t => {
+  const f = await brain(t, { hours: 38 + 1 / 3 });
+  for (const query of ['email from Owen Park', 'kickoff scope']) {
+    const reply = await f.tool('search', { query });
+    assert.equal(JSON.parse(reply).stopped_sources, LINE + ' Tell the owner this with your answer.', query);
+    assert.ok(reply.indexOf('stopped_sources') < 5, 'it stands in front of the results');
+  }
+  assert.ok((await f.tool('ask', { question: 'what scope does owen park want' })).startsWith(LINE));
+});
+
+test('a source that is a few hours old says nothing', async t => {
+  const f = await brain(t, { hours: 5 });
+  assert.equal(JSON.parse(await f.tool('search', { query: 'kickoff scope' })).stopped_sources, undefined);
+  assert.doesNotMatch(await f.tool('ask', { question: 'what scope does owen park want' }), /stopped loading/);
+});
+
+test('a missing or invalid owner clock cannot suppress the stopped-source warning', async () => {
+  const { stoppedSourceLines } = await import('../src/lib/owner-source-status.js');
+  const coverage = { sources: [{ name: 'mail', kind: 'gmail', last_ingest_at: '2026-09-20T01:00:00Z' }],
+    gaps: [{ type: 'sync_broken', source: 'mail' }] };
+  for (const timeZone of [undefined, 'invalid/zone']) {
+    const lines = stoppedSourceLines(coverage, { timeZone, now: NOW });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /Sep 20, 2026.*UTC/);
+  }
+});

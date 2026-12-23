@@ -16,7 +16,7 @@ import { admitD1, resilientEnv } from "./lib/d1-turns.js";
 import { ANSWER_TIME_GAP, BUSY_BRAIN_LINE, RECORDS_IN_TIME_LINE, couldNotLook, earlySpendRead, hasAnswerBudget, modelCallTimes, pageReads, readDuringWriting, readMeanwhile, sideRead,
   startDocumentClock, stopWriting, timeForAnotherDraft, waitForAdmission, wholeRoute, withAnswerBudget, writingStopped } from "./lib/answer-budget.js";
 import { withBindings } from "./lib/worker-env.js";
-import { sourceStatusSummary } from "./lib/owner-source-status.js";
+import { sourceStatusSummary, stoppedSourceLines } from "./lib/owner-source-status.js";
 import { storeAnswer } from './lib/store-answer.js';
 import { brainUpdateAnswer } from "./lib/brain-update-guidance.js";
 import { ownerStatusAnswer } from "./lib/owner-status-answer.js";
@@ -1165,6 +1165,7 @@ async function handleUnified(
     ...corrections,
     ...(prepared.saved_call_note ? { saved_call_note: prepared.saved_call_note, saved_calls: prepared.saved_calls } : {}),
     ...(prepared.file_owner_note ? { file_owner_note: prepared.file_owner_note } : {}),
+    ...stoppedSources(env, coverage, { access, scope: grantScope, scopePrincipalKind }),
     ...(degraded === "fts" ? {} : { reranked: doRerank }),
     degraded: degraded || undefined, ...truth, answer:prepared.answer, confidence:prepared.confidence,
     confidence_text:prepared.confidence_text, answer_contract:prepared.answer_contract, results,
@@ -1195,6 +1196,12 @@ async function coverageForRead(env, { access, scope, requestedSource = null }) {
   }
   return coverageGapReport(env, { allowedSources, includeSources:true });
 }
+
+// Only the owner with nothing narrowed hears about a whole source, as for the source lines below.
+const stoppedSources = (env, coverage, { access, scope, scopePrincipalKind }) => {
+  const lines = access || scopePrincipalKind !== 'owner' || !scopeIsUnrestricted(scope) || env[CONNECTOR_READ_SCOPE] ? [] : stoppedSourceLines(coverage, { timeZone: env.BRAIN_TIMEZONE });
+  return lines.length ? { stopped_sources: lines } : {};
+};
 
 async function answerSourceStatuses(env, coverage, requestedSource, results) {
   if (coverage.unavailable || !coverage.sources?.length) return undefined;
@@ -1795,7 +1802,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       degraded:degraded || undefined, degraded_reason:degradedReason || undefined,
       retrieval_scope:retrievalScope, access:accessSummary, evidence_authority:gmailSetAside ? undefined : evidenceAuthority || undefined,
       retrieval_receipt:retrievalReceipt, retrieval_coverage:retrievalCoverage, meaning_search:meaningSearchStatus,
-      source_statuses:await sourceStatuses, mail_sources:mailSources,
+      source_statuses:await sourceStatuses, mail_sources:mailSources, ...stoppedSources(env, coverage, { access, scope: grantScope, scopePrincipalKind }),
       ...(timeWindow ? {time_window:timeWindow.public} : {}),
       evidence_gate:{supported:false,complete:false,evidence:[],reason:'bounded source reading'},
       map_guidance:financialMapGuidance(await mapState) || undefined });
@@ -2707,7 +2714,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     degraded:degraded || undefined, degraded_reason:degradedReason || undefined,
     retrieval_scope:retrievalScope, access:accessSummary, retrieval_receipt:retrievalReceipt || undefined, retrieval_coverage:retrievalCoverage,
     meaning_search:meaningSearchStatus || undefined, model:model || undefined,
-    source_statuses:await sourceStatuses, mail_sources:mailSources,
+    source_statuses:await sourceStatuses, mail_sources:mailSources, ...stoppedSources(env, coverage, { access, scope: grantScope, scopePrincipalKind }),
     answer_status:answerServiceOwnerStatus({ answer_error: answerError }),
     evidence_gate:evidenceGate || undefined, gaps,
     evidence_authority:strongestEvidenceAuthority(finalized.usedDocs) || undefined,

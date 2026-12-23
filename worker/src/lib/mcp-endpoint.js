@@ -251,7 +251,7 @@ function boundedDocumentReply(id, result, search = false, original = null) {
   if (contract?.kind !== 'document' || typeof reading.answer !== 'string') return result;
   const render = value => search ? text(JSON.stringify(value)) :
     { ...result, ...text(value.answer), structuredContent:value };
-  const { saved_calls, whose_file_rule } = reading;
+  const { saved_calls, whose_file_rule, stopped_sources } = reading;
   // What the reading assistant has to know about the records it is given.
   const callLine = search ? null : [savedCallLine(saved_calls), whose_file_rule].filter(Boolean).join('\n');
   // When the reading fits but its supplementary material does not, keep
@@ -306,7 +306,7 @@ function boundedDocumentReply(id, result, search = false, original = null) {
   const shorten = (section,i,max) => i ? excerpt(section,max)
     : [excerpt(section,max)].concat(corrected).filter((line,at,all) => !at || !all[0].includes(line)).join('\n');
   const base = {
-    owner_corrections:reading.owner_corrections, owner_correction_notice:reading.owner_correction_notice,
+    stopped_sources, owner_corrections:reading.owner_corrections, owner_correction_notice:reading.owner_correction_notice,
     saved_calls, whose_file_rule, answer_kind:reading.answer_kind, documents_set_aside:reading.documents_set_aside,
     answer_contract:{version:contract.version,kind:'document',rung:contract.rung,
       read_count:contract.read_count,retrieved_count:contract.retrieved_count,bounded_reading:true},
@@ -445,7 +445,8 @@ async function runAsk(env, deps, args, profile, id) {
     ? undefined : answerServiceOwnerStatus(body);
   const sourceStatuses = thought.source_statuses;
   const summarized = thought.answer_contract?.kind === "document" && thought.answer_contract.gap_summary === true;
-  const statusLines = [answerStatus, ...(summarized ? [] : sourceStatuses || [])].filter(Boolean).map(row => row.delayed ? row.sentence : `${row.label}: ${row.sentence}`);
+  const statusLines = [...(summarized ? [] : thought.stopped_sources || []),
+    ...[answerStatus, ...(summarized ? [] : sourceStatuses || [])].filter(Boolean).map(row => row.delayed ? row.sentence : `${row.label}: ${row.sentence}`)];
   const aside = {
     ...(setAside ? { documents_set_aside: setAside } : {}),
     ...(answerStatus ? { answer_status: answerStatus } : {}),
@@ -595,6 +596,9 @@ function newestSearchRecord(results) {
   };
 }
 
+// First in a search reply, where a long list of results cannot hide it.
+const stoppedForReader = found => found.stopped_sources?.length ? { stopped_sources: [...found.stopped_sources, 'Tell the owner this with your answer.'].join(' ') } : {};
+
 async function runSearch(env, deps, args, origin) {
   const query = String(args?.query || "").trim();
   if (!query) return toolError("a query is required");
@@ -629,6 +633,7 @@ async function runSearch(env, deps, args, origin) {
   // Only a finalized owner answer may carry its assessment through search.
   // Older Workers can send confidence in rejecting a draft; raw references
   // must retain the retrieval rubric instead of importing that old score.
+  const stopped = stoppedForReader(found);
   const confidence = found.answer_contract?.kind==='document'
     ? documentResponseConfidence(found)
     : documentConfidence({rows:results,gaps:found.gaps,degraded:found.degraded,
@@ -640,6 +645,7 @@ async function runSearch(env, deps, args, origin) {
     const provisional = found.notice || coverageIncompleteNotice(
       found.gaps?.some(gap => gap.type === 'coverage_unavailable'), results.length > 0);
     return text(JSON.stringify({
+      ...stopped,
       confidence,
       documents_set_aside: setAside,
       ...corrections,
@@ -656,6 +662,7 @@ async function runSearch(env, deps, args, origin) {
     }));
   }
   return text(JSON.stringify({
+    ...stopped,
     confidence,
     documents_set_aside: setAside,
     ...corrections,
