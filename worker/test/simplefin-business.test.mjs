@@ -881,7 +881,7 @@ test('SF replacement review: ambiguity, same-day repeats and reappearance preser
   value.accounts[0].transactions=[{...value.accounts[0].transactions[0],id:'replacement-posted'}];
   await f.pull(value);
   assert.equal(f.calls.length,f.backfillCallCount+1, 'replacement follows real history decisions');
-  assert.equal(f.first('SELECT COUNT(*) n FROM fin_transactions WHERE superseded_by_id IS NULL').n,3);
+  assert.equal(f.first('SELECT COUNT(*) n FROM fin_transactions WHERE superseded_by_id IS NULL').n,2,'the replacement alone does not prove a third purchase');
   assert.equal(f.first('SELECT COUNT(*) n FROM simplefin_transaction_lineage').n,0,'ambiguous two-to-one never proposes a merge');
   const g=await connected(t),one=smallFeed();await g.pull(one);await g.assign();
   await g.finishBackfill(one);
