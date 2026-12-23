@@ -143,7 +143,8 @@ export function matchPayments(rows, decisions, search, period) {
     const paid = exact.filter(p => !undone.has(p.id) && p.amount_minor === row.amount_minor && p.currency === row.currency && p.posted_on <= row.posted_on &&
       days(p.posted_on, row.posted_on) <= 60 && (named(row) || p.account_slug === row.account_slug)).sort((a, b) => a.posted_on < b.posted_on ? 1 : -1)[0];
     if (paid) undone.set(paid.id, row);
-    else if (named(row)) smallerBack.push(row);
+    // Money in from a seller is undone only by a row that says so. The next ordinary bill to the same seller is not money that came back.
+    else if (named(row) && (direction === 'outflow' || RETURNED.test(row[CARRIED]))) smallerBack.push(row);
   }
 
   const round = row => row.amount_minor % (50 * 10 ** moneyMinorDigits(row.currency)) === 0;
