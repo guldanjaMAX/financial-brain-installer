@@ -95,8 +95,7 @@ export function readSource(source, saved, siblings, { now, clock, origin }) {
     say.push('It cannot load until it is repaired.');
     entry.needs = { rank: 3, text: `${label} needs a repair; ${HELP}` };
   } else if (stopped) {
-    if (accepted && good > accepted) say.push(`last accepted records ${clock.when(accepted)}.`);
-  else say.push(good === null ? `It was connected ${clock.when(since)}.` : `That is too long ago: it should load ${daily}.`);
+    say.push(good === null ? `It was connected ${clock.when(since)}.` : `That is too long ago: it should load ${daily}.`);
     entry.stopped = true;
   } else if (source.continuation === 'rate_limited' || code === 'RATE_LIMITED') {
     say.push('The service asked the Brain to wait. It goes on by itself.');

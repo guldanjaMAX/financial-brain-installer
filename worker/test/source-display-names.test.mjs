@@ -56,3 +56,13 @@ test('a label collision after spacing or an unsuitable name never yields identic
   assert.equal(new Set(page.map(row => row.owner_status.sentence)).size,3);
   assert.doesNotMatch(JSON.stringify(page.map(row => [row.label,row.owner_status.sentence])),/12345678|job_reports|job-reports/);
 });
+
+test('a stopped daily check says when it stopped without repeating the older ingest date', async () => {
+  const { readSource } = await import('../src/lib/owner-status-sources.js');
+  const { ownerClock } = await import('../src/lib/owner-status-words.js');
+  const row = { kind: 'gmail', name: 'inbox', expected_every_days: 1, last_check_at: '2031-04-01T15:30:00Z' };
+  const entry = readSource(row, { last_ingest_at: old }, [row], { now, clock: ownerClock(now, 'UTC') });
+  assert.equal(entry.stopped, true);
+  assert.equal((entry.line.match(/last accepted records/g) ?? []).length, 1);
+  assert.match(entry.line, /it should load every day/);
+});
