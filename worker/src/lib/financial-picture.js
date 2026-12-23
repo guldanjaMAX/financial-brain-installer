@@ -1207,15 +1207,16 @@ const REFERENCE_INTEGRITY_SQL = `
             AND replacement.id > old.id
             AND replacement.tenant_id = old.tenant_id
             AND replacement.entity_slug = old.entity_slug)) AS entity_supersession_target,
+    -- An imported bank file that the owner took back out points to itself: nothing replaced its rows.
     (SELECT COUNT(*) FROM fin_accounts old
-      WHERE old.tenant_id = '${DEFAULT_TENANT}' AND old.superseded_by_id IS NOT NULL
+      WHERE old.tenant_id = '${DEFAULT_TENANT}' AND old.superseded_by_id <> old.id
         AND NOT EXISTS (SELECT 1 FROM fin_accounts replacement
           WHERE replacement.id = old.superseded_by_id
             AND replacement.id > old.id
             AND replacement.tenant_id = old.tenant_id
             AND replacement.account_slug = old.account_slug)) AS account_supersession_target,
     (SELECT COUNT(*) FROM fin_account_coverage old
-      WHERE old.tenant_id = '${DEFAULT_TENANT}' AND old.superseded_by_id IS NOT NULL
+      WHERE old.tenant_id = '${DEFAULT_TENANT}' AND old.superseded_by_id <> old.id
         AND NOT EXISTS (SELECT 1 FROM fin_account_coverage replacement
           WHERE replacement.id = old.superseded_by_id
             AND replacement.id > old.id
@@ -1229,7 +1230,7 @@ const REFERENCE_INTEGRITY_SQL = `
             AND replacement.tenant_id = old.tenant_id
             AND replacement.fin_doc_uid = old.fin_doc_uid)) AS document_supersession_target,
     (SELECT COUNT(*) FROM fin_statements old
-      WHERE old.tenant_id = '${DEFAULT_TENANT}' AND old.superseded_by_id IS NOT NULL
+      WHERE old.tenant_id = '${DEFAULT_TENANT}' AND old.superseded_by_id <> old.id
         AND NOT EXISTS (SELECT 1 FROM fin_statements replacement
           WHERE replacement.id = old.superseded_by_id
             AND replacement.id > old.id
