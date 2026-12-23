@@ -196,6 +196,9 @@ syncBuiltinESMExports(); globalThis.fetch=()=>{throw new Error('network forbidde
     const replies = child.stdout.trim().split('\n').map(line => JSON.parse(line)).sort((a, b) => a.id - b.id);
     assert.equal(replies.length, messages.length, 'initialize, list and call decisions reached');
     if (profile === 'owner-assistant') answerRules(replies[0].result.instructions, true);
+    const early = replies[0].result.instructions.slice(0, 4096);
+    const rule = 'Every total must come from a tool. For a total of rows you picked, ask once more with SUM for exactly those rows before you answer.';
+    assert.equal(early.includes(rule), profile === 'owner-assistant', 'the local instruction limit preserves the ledger rule only for money users');
     assert.doesNotMatch(JSON.stringify(replies.slice(0, 2)), retired);
     for (const name of ['brain_money_query', 'brain_money_overview', 'brain_money_guide']) {
       assert.equal(replies[1].result.tools.some(tool => tool.name === name), profile === 'owner-assistant');

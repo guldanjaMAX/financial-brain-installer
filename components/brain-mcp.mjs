@@ -36,7 +36,7 @@ import { figureCheckReason } from "../worker/src/lib/document-answer-provenance.
 import { savedCallsFor, savedCallSettlesDay } from '../worker/src/lib/saved-call-note.js';
 import { whoseFileRule } from '../worker/src/lib/file-owner.js';
 import { withRecordRules } from '../worker/src/lib/record-tool-rules.js';
-import { boundMoneyMcpReply, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION, MONEY_MCP_PAGE_HEADER } from "../worker/src/lib/money-query-contract.js";
+import { boundMoneyMcpReply, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, MONEY_TOTAL_RULE, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION, MONEY_MCP_PAGE_HEADER } from "../worker/src/lib/money-query-contract.js";
 import { unavailableMoneySummary } from '../worker/src/lib/money-query-summary.js';
 import { documentConfidence, unansweredDocumentConfidence, ownerConfidence, documentResponseConfidence, ownerConfidenceLine } from "../worker/src/lib/confidence.js";
 import { ownerSourceStatus, ownerStatusSummary } from "../worker/src/lib/owner-source-status.js";
@@ -1541,7 +1541,8 @@ const ANSWER_ROUTE_INSTRUCTIONS = CLAUDE_ANSWER_SETUP
   : "To answer, search, read, then write. For every non-money question, use brain_search first, read the returned excerpts, and write the answer yourself with each fact's source title and date. Search again with other wording, or sort \"newest\" for status, before saying a matching record was not found. When the owner explicitly asks for the Brain's own answer, or a brain_financial_map flow calls for it, use brain_think instead. Turn relative dates into from/to using `as_of` (\"this week\", \"Sunday\", \"Sept 30\", \"next\"). Search with names and distinctive words, not the whole question. When the question asks about present state, retain words such as `still`, `current`, or `latest` in the search query. Narrow by source when the question names a channel (calendar, Zoom call, email, text). If the first page does not hold the answer, refine: try another source, a tighter window, or the next offset. Read the strongest one or two excerpts closely before summarizing them. Excerpts are partial. If the answer may lie outside one, search again using its title or distinctive words, and say when you saw only an excerpt.";
 
 
-const INSTRUCTIONS = `${PROFILE === LOCAL_OWNER_AGENT_PROFILE ? REPORT_INSTRUCTIONS : ''}
+// The full contract below starts after the local client's instruction limit.
+const INSTRUCTIONS = `${PROFILE === LOCAL_OWNER_AGENT_PROFILE ? REPORT_INSTRUCTIONS + '\nFor money questions only. ' + MONEY_TOTAL_RULE : ''}
 This server is ${OWNER}'s private knowledge record: their documents, meetings, correspondence and decisions.
 
 ${CALENDAR_INSTRUCTIONS}
