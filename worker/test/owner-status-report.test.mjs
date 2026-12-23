@@ -369,3 +369,14 @@ test('the real D1 engine gives the same answer as the test database', async t =>
     } };`, { STORAGE: 'd1', BANK_FEED_PROVIDER: 'simplefin', BANK_FEED_ENV: 'production' });
   assert.equal(run.status, 0, run.output);
 });
+
+test('a live account without a connection rules out an all-current answer even with rows every month', async t => {
+  const f = await emptyBrain(t);
+  f.account('unlinked','Checking','4321','Fixture Bank',null);
+  f.rowsIn('unlinked',range(1,12));
+  f.raw("UPDATE fin_accounts SET feed_mode='live' WHERE account_slug='unlinked'");
+  const text = await status(f,'is my bank up to date');
+  assert.match(text,/Not connected to a bank now: .*4321/);
+  assert.doesNotMatch(text,/Everything here is up to date/);
+  assert.match(text,/1 bank account is not connected to a bank now/);
+});

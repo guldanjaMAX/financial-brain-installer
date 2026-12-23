@@ -198,6 +198,8 @@ export async function readBankStatus(env, { now, clock, origin, year, named = nu
   if (reconnect.size) needs.push({ rank: 1, text: `connect ${list([...reconnect])} again. Open ${page}; everything saved is kept` });
   if (late.size) needs.push({ rank: 2, text: `${list([...late])} had no good check for more than 2 days. Open ${page} to see why` });
   const loose = open.filter(account => !account.connection);
+  const disconnected = loose.filter(account => account.live).length;
+  if (disconnected) gaps.push(`${count(disconnected, 'bank account is', 'bank accounts are')} not connected to a bank now`);
   if (loose.length) lines.push(`Not connected to a bank now: ${list(loose.map(account => `${account.title} (${account.last ? `newest row ${clock.day(account.last)}` : 'no rows'})`))}.`);
   const today = [clock.year, String(clock.month).padStart(2, '0'), String(clock.date).padStart(2, '0')].join('-');
   // A month-by-month report already dates the file beside its empty months.
