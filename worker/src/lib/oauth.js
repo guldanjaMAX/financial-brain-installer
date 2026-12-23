@@ -264,13 +264,13 @@ export async function handleAuthorizePage(env, url, request) {
   }).toString();
   // The app stylesheet only contains utilities used by the frontend build.
   // Bind this page's own stylesheet to this response, without allowing style attributes.
-  const styleNonce = randomToken(18);
+  const nonce = randomToken(18);
   const page = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connect ${name} to ${brain}</title>
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="${FAVICON}">
-<style nonce="${styleNonce}">
+<style nonce="${nonce}">
   :root{--ink:#17213b;--soft:#667085;--line:#dbe4f0;--accent:#2256d8;--tint:#f4f8ff}
   *{box-sizing:border-box}
   body{margin:0;background:#fff;color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
@@ -388,7 +388,7 @@ export async function handleAuthorizePage(env, url, request) {
     </details>
   </div>
 </main>
-<script>
+<script nonce="${nonce}">
 (() => {
   "use strict";
   const q = ${jsLiteral(query)};
@@ -542,8 +542,10 @@ export async function handleAuthorizePage(env, url, request) {
   return new Response(page, {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'nonce-${styleNonce}'; ` +
+      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
         "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+      "Cross-Origin-Resource-Policy": "same-origin",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, no-store, max-age=0",

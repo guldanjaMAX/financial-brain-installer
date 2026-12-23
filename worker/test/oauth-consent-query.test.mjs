@@ -77,7 +77,7 @@ async function consentPage(fixture, { clientName = "Claude", state = "xyz", scop
 
   const response = await fixture.worker.fetch(new Request(`${ORIGIN}/oauth/authorize?${query}`), fixture.env, ctx);
   assert.equal(response.status, 200, "a validly registered client must reach the consent screen");
-  return { registered, verifier, challenge, html: await response.text() };
+  return { registered, verifier, challenge, headers: response.headers, html: await response.text() };
 }
 
 /**
@@ -86,7 +86,7 @@ async function consentPage(fixture, { clientName = "Claude", state = "xyz", scop
  * runtime value rather than a guess at what the template produced.
  */
 function consentQuery(html) {
-  const script = html.match(/<script>([\s\S]*?)<\/script>/);
+  const script = html.match(/<script nonce="[\w-]{24}">([\s\S]*?)<\/script>/);
   assert.ok(script, "the consent page must still carry its inline ceremony script");
   assert.match(script[1], /const q = /, "the ceremony script must still bind the authorize query to q");
   const literal = script[1].match(/const q = ((?:"(?:[^"\\]|\\.)*")|(?:'(?:[^'\\]|\\.)*'));/);
@@ -113,7 +113,7 @@ function jsonResponse(status, body) {
 }
 
 async function runConsentApproval(html, responses, { click = 'approve', credentialResult } = {}) {
-  const script = html.match(/<script>([\s\S]*?)<\/script>/);
+  const script = html.match(/<script nonce="[\w-]{24}">([\s\S]*?)<\/script>/);
   assert.ok(script, "the real consent page must provide the script under test");
   const elements = new Map([
     ["approve", { disabled: false, onclick: null }],
@@ -433,4 +433,38 @@ test("jsLiteral emits a JS string that is inert to the HTML tokenizer", async ()
   }
   assert.equal(jsLiteral("a&b"), '"a\\u0026b"',
     "an ampersand must survive as an ampersand at runtime, never as &amp;");
+});
+
+test('the consent page authorizes only its own script and style for that response', async () => {
+  const f = await createProductFixture();
+  try {
+    const nonces = new Set();
+    for (const pilot of ['0', '1']) {
+      f.env.BRAIN_CONNECTOR_CONSENT_PILOT = pilot;
+      const { headers, html } = await consentPage(f);
+      const csp = headers.get('Content-Security-Policy');
+      const nonce = csp.match(/script-src 'nonce-([\w-]{24})';/)?.[1];
+      assert.ok(nonce);
+      assert.ok(csp.includes("style-src 'nonce-" + nonce + "'"));
+      assert.doesNotMatch(csp, /unsafe-inline/);
+      assert.deepEqual(html.match(/<script\b[^>]*>/g), [`<script nonce="${nonce}">`]);
+      assert.ok(html.includes(`<style nonce="${nonce}">`));
+      assert.equal(headers.get('Permissions-Policy'), 'camera=(), microphone=(), geolocation=(), payment=()');
+      assert.equal(headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+      nonces.add(nonce);
+    }
+    assert.equal(nonces.size, 2);
+  } finally { f.close(); }
+});
+
+test('Worker responses include nosniff across public, redirect and failure routes', async () => {
+  const f = await createProductFixture();
+  try {
+    for (const [path, status] of [['/health', 200], ['/', 302], ['/absent', 401], ['/oauth/authorize', 400]]) {
+      const response = await f.worker.fetch(new Request(ORIGIN + path, { headers: { Accept: 'text/html' } }), f.env, ctx);
+      assert.equal(response.status, status);
+      if (status === 302) assert.equal(response.headers.get('Location'), '/app');
+      assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
+    }
+  } finally { f.close(); }
 });
