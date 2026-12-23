@@ -14,6 +14,7 @@ import { refineTransferPairs, processorSweepEstimates, ownedEntityTransferReadin
 import { refineLoanDrawPairs, loanDrawReading } from './clean-money-loan-proceeds.js';
 import { PLAID_LEDGER_REFERENCE_SQL, SIMPLEFIN_LEDGER_REFERENCE_SQL, assignedMoneyFeedSyncSql, moneyLedgerScopeSql } from './money-feed-assignment.js';
 import { transferGroupMemo } from './transfer-group-label.js';
+import { hasExplicitExpenseCategory, cleanFee, hasIndependentOutsidePayee } from './money-analysis.js';
 
 // Request-local definitions shared by the money route and available to other
 // SQL readers. Nothing creates a stored view or changes owner truth.
@@ -491,6 +492,33 @@ function snapshotCte(name, fields, rows, binds, overrides = {}) {
 }
 
 
+// SimpleFIN puts the last four digits in the account's name, "Joint Savings (7002)", and nowhere else.
+// They are read here only: stored digits are part of what the owner approved for links and account kinds.
+const namedDigits = label => /(?:\(|\.{2,}|…|[xX*•#]|- ?|\bending in )(\d{4})\)?\s*$/.exec(String(label ?? ''))?.[1] ?? null;
+// The only equal amount on both sides within three days, and each text names the other account by its digits.
+// Keep inferred digits local to this test. A conflicting direction or an outside payee vetoes the pair.
+const nameEachOther = (pair, accounts) => {
+  const out=accounts.get(pair.out.effective_account_slug),into=accounts.get(pair.in.effective_account_slug);
+  if (![pair.out, pair.in].every(row => row.source_provider === 'simplefin' && row.provenance === 'feed')) return false;
+  const locator = member => member.mask || namedDigits(member.label);
+  const names = (row, account) => {
+    const mask = locator(account);
+    if (!/^\d{4}$/.test(mask || '') || hasIndependentOutsidePayee(row, accounts)) return false;
+    const digits = /(?<![0-9])(\d{4})(?![0-9])/g;
+    const refs = [...String(row.description || '').matchAll(digits)];
+    if (!refs.some(ref => ref[1] === mask)) return false;
+    for (const ref of refs) {
+      const word = [...ref.input.slice(0, ref.index).matchAll(/\b(to|into|from)\b/gi)].at(-1)?.[1];
+      if (word && ref[1] === mask && /^from$/i.test(word) !== (row.direction === 'inflow')) return false;
+    }
+    return [...accounts.values()].filter(a => a.members.some(m => locator(m) === mask)).length === 1;
+  };
+  return [out,into].every(a=>['checking','savings'].includes(a?.account_kind) && !a.account_kind_balance_conflict) &&
+    names(pair.out,into) && names(pair.in,out) &&
+    [pair.out,pair.in].every(r=>r.basis_state==='confirmed' && !hasExplicitExpenseCategory(r) && !cleanFee(r) &&
+      !/\b(?:customer|client|invoice|refund|refunded|returned|reversal|reversed|chargeback|charge|fee|interest)\b/.test(normalizeLedgerText(r.description)));
+};
+
 export function moneyMembershipDecisions(snapshot) {
   const decisions = [], readingRows=[], depositOriginal=new Map(),transferOriginal=new Map();
   const endpoints = new Map();
@@ -559,6 +587,9 @@ export function moneyMembershipDecisions(snapshot) {
       if(!p.proved && p.unique_match && [pair.out,pair.in].every(r=>/\btransfer (?:to|from)\b/i.test(r.description || '')) &&
         ![pair.out,pair.in].some(r=>r.payee && r.payee!==r.description)){
         conflictingPairIds.add(p.out_id);conflictingPairIds.add(p.in_id);
+      }
+      if(!snapshot.partial && !p.proved && p.unique_match && nameEachOther(pair,accounts)) {
+        p.proved=1;p.evidence='reciprocal_bank_locators';conflictingPairIds.delete(p.out_id);conflictingPairIds.delete(p.in_id);
       }
       if(p.proved)pairs.push(pair);
     }
