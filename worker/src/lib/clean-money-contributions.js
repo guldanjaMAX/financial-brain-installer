@@ -33,7 +33,9 @@ export function cleanMoneyContributions(rows,decisions,pairs,accounts=[],{deposi
     if(d.money_kind==='own_transfer' && ['business','personal'].includes(r.side) &&
       ['business','personal'].includes(d.counterpart_side) && r.side!==d.counterpart_side)d.cross_side_minor=r.amount_minor;
     if(d.money_kind==='refund'){
-      if(r.direction==='inflow' && /(?<!sales )\btax (?:refund|ref|rfd)\b/.test(normalizeLedgerText(r.description))) { /* Government tax money is not merchant money back. */ }
+      // Government tax money is not merchant money back. Plaid can store the
+      // tax office's name as the description, so its own type counts as well.
+      if(r.direction==='inflow' && [r.description,r.category].some(value=>/(?<!sales )\btax (?:refund|ref|rfd)\b/.test(normalizeLedgerText(value)))) { /* left out of refunds */ }
       // Buyer-side liability recoveries offset purchases. A seller recovery
       // on an asset/processor account instead restores the returned sale.
       else if(r.direction==='inflow' && !['card','loan','line_of_credit'].includes(r.account_kind) && /\b(?:chargeback|dispute)\b.*\b(?:reversal|reversed|won)\b/.test(normalizeLedgerText(r.description)))d.sales_adjust_minor=r.amount_minor;
