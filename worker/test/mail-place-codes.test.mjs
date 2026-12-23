@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { scanEnvelope } from '../src/lib/secret-scan.js';
 import { filterThinkCandidates } from '../src/lib/think-candidate-policy.js';
 
+import { readFileSync } from 'node:fs';
+import { APP_JS } from '../src/lib/app-assets.js';
+test('the shipped app includes the current mail code pattern', () => {
+  const source = readFileSync(new URL('../src/lib/secret-scan.js', import.meta.url), 'utf8');
+  const pattern = source.match(/const mailCode = String\.raw`([^`]+)`/);
+  assert.ok(pattern && APP_JS.includes(pattern[1]), 'rebuild the app after changing the shared mail code pattern');
+});
 const mail = (title, content) => ({ source_type: 'gmail', source_id: 'gmail:m1', title, content,
   metadata: { extracted_as: 'gmail' }, date_source: 'gmail_internal' });
 const kept = {
