@@ -23,10 +23,23 @@ test('the initialized client can recover every byte of basics with a smaller que
   assert.ok(!short.value.isError,'sql section available');
   const content=short.value.content[0].text;
   assert.equal(short.value.structuredContent.guide,content);
-  assert.ok(full.value.structuredContent.guide.endsWith(content));
-  const rules=full.value.structuredContent.guide.slice(0,-content.length-1);
+  // Basics substitutes one pointer for the worked totals. Verify every
+  // omitted query is both in the short guide and in the promised examples.
+  const totals=content.slice(content.indexOf('\nTotals: ')+1,content.indexOf('\nOwn transfers:'));
+  const queries=totals.split('\n').filter(line=>line.startsWith('SELECT '));
+  assert.equal(queries.length,7);
+  const examples=(await call('tools/call',guide('examples'))).value.structuredContent.guide;
+  assert.ok(examples.includes(totals));
+  const compact=content.replace(totals,totals.split('\n').filter(line=>!line.startsWith('SELECT ')).join('\n')+
+    '\nSee section "examples" for the SQL for these totals.');
+  assert.ok(full.value.structuredContent.guide.endsWith(compact));
+  const rules=full.value.structuredContent.guide.slice(0,-compact.length-1);
   assert.ok(rules.includes('ANSWER CONTRACT:')&&rules.includes('Tax prep playbook.'));
-  assert.ok(init.replace('\nTax prep playbook.', ' Tax prep playbook.').includes(rules));
+  // The payment lookup instructions now separate these two complete blocks.
+  const split=rules.indexOf(' Tax prep playbook.');
+  const contract=rules.slice(0,split), playbook=rules.slice(split+1);
+  assert.ok(split>0 && init.includes(contract) && init.includes(playbook));
+  assert.ok(init.indexOf(playbook)>init.indexOf(contract));
   assert.match(init,/section "sql"/);
   assert.match(content,/Today is 2025-12-31 in America\/Phoenix/);
   assert.ok(short.bytes < full.bytes*0.6);
