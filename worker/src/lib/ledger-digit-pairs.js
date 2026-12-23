@@ -50,3 +50,27 @@ export function digitPairs(rows, accounts, rules) {
   const outs = uses('out'), ins = uses('in');
   return found.filter(pair => outs.get(pair.out.id) === 1 && ins.get(pair.in.id) === 1);
 }
+
+// A bare number after PAYMENT isn't a general account locator. Only use it
+// for a spending estimate when the caller found a unique reciprocal pair.
+export function acknowledgedRepayment(pair, accounts, normalize) {
+  const { out, in: credit } = pair;
+  const source = accounts.get(out.effective_account_slug), target = accounts.get(credit.effective_account_slug);
+  if (!['checking', 'savings'].includes(source?.account_kind) || !['card', 'loan'].includes(target?.account_kind) ||
+      source.account_kind_balance_conflict || target.account_kind_balance_conflict ||
+      ![out, credit].every(r => fromFeed(r) && r.basis_state === 'confirmed' && !r.category) ||
+      out.direction !== 'outflow' || credit.direction !== 'inflow' || out.currency !== credit.currency ||
+      !(out.amount_minor > 0) || out.amount_minor !== credit.amount_minor ||
+      !(Math.abs(Date.parse(out.posted_on) - Date.parse(credit.posted_on)) <= 3 * 86400000)) return null;
+  const paid = normalize(out.description), receipt = normalize(credit.description);
+  const match = /^(?:(.+?) )?(credit card|card|visa|mastercard|home loan|loan) payment (\d{4})$/.exec(paid);
+  if (!match || NOT_A_MOVEMENT.test(paid) || holders(match[3], accounts).length !== 1 || match[3] !== target.mask) return null;
+  const loan = match[2].endsWith('loan');
+  if (loan !== (target.account_kind === 'loan') ||
+      !(loan ? /^(?:loan )?payment received$/ : /^payment (?:thank you|received)$/).test(receipt)) return null;
+  const issuer = new Set(normalize(target.institution).split(' '));
+  if (match[1] && match[1].split(' ').some(word => !issuer.has(word))) return null;
+  const words = new Set((paid + ' ' + receipt + (loan ? '' : ' card')).split(' '));
+  if ([out, credit].some(r => normalize(r.payee).split(' ').some(word => word && !words.has(word)))) return null;
+  return target.account_kind;
+}

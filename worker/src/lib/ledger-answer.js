@@ -137,6 +137,7 @@ import { isBoundedVendorAbsence, labelObservedSpendingAnswer, labelPartialPeriod
 import { accountLinkPairsInWindow, accountLinkRequiredInWindow, effectivePeriodCovered, readEffectiveAccounts, readEffectiveBalances, readEffectiveTransactions, readUncertainScopeAccounts } from "./ledger-reader.js";
 import { accountKindReviewRequired, hasIndependentOutsidePayee, possibleUnconnectedPayment, isOwnedMovementChannel, uncertainOwnedMovementEndpoint, categoryFor, possibleOwnedMovement, recurringReading, classifyOwnedMovement, detectRecurring, isDirectedOwnedTransfer, isOwnedMovement, isLoanAdvance, isTransferCandidate, isUncategorizedBucket, matchesCategory, matchesMerchant, matchesSender, merchantFor, merchantGroupFor, merchantMatchBasis, normalizeLedgerText, normalizeMerchantText, loanCardPaymentKind, loanCardPaymentAccount, ownedLiabilityPaymentKind, ordinaryMoneyMembership, payerAttributionBasis, pairOwnTransfers, selectVendorFamily, sumMinor, transferEndpoints } from "./ledger-analysis.js";
 
+import { platformTransaction } from './money-platform.js';
 import { REFUND_MATCH_DAYS, refundCreditMembership, refundCandidateIds, ownMovementRole } from "./ledger-analysis.js";
 
 import { recurringSetAsideText, accountEndings, balanceSuggestion, documentMoneyNotice, originalRecordSuggestion, paymentExclusionLines, pendingNotice, plainBankGap, plainRouterLimitation } from "./ledger-wording.js";
@@ -728,6 +729,8 @@ function expenseSummary({ intent, accounts, requestedAccounts, omittedAccounts, 
   }
   if (ledger.omitted_category_group_count) answer += `\nOther (${ledger.other_categories.count} categories): ${money(ledger.other_categories.total_minor)} ${ledger.other_categories.citations.map(n => `[${n}]`).join(" ")}.`;
   if (intent.showExcludedTransfers || (intent.interpretation && ledger.excluded_own_transfer_minor > 0)) answer += `\nExcluded detected own-account transfers: ${money(ledger.excluded_own_transfer_minor)}.`;
+  else if (!moneyOut && ledger.excluded_own_transfer_minor > 0)
+    answer += `\nTransfers between your accounts, not counted as spending: ${money(ledger.excluded_own_transfer_minor)}.`;
   answer += `\nEvidence: ${citations.length} of ${ordinary.length} expense rows cited${omittedRowCount ? `, and ${omittedRowCount} more rows` : ""}.`;
   answer += coverageComplete
     ? `\nBank history: all ${accounts.length} accounts include ${intent.presentation.period(intent.from, intent.to)}.`
@@ -1459,7 +1462,8 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
   const spendingReader = paymentReader && (intent.kind === 'totals' ? !intent.inflowOnly : intent.kind !== 'deposits' && intent.direction !== 'inflow');
   const moneyOut = intent.outflowMeasure === true && intent.kind === 'expense_summary';
   const expenseSummaryReader = spendingReader && intent.kind === 'expense_summary' && !moneyOut;
-  const movementPairs = pairOwnTransfers(allRows, bySlug, { directedEvidence: true }).pairs.filter(pair =>
+  const repaymentCandidates = expenseSummaryReader ? new Map() : null;
+  const movementPairs = pairOwnTransfers(allRows, bySlug, { directedEvidence: true, repaymentCandidates }).pairs.filter(pair =>
     [pair.out, pair.in].every(row => readableRow(row) && usableAccount(bySlug.get(row.effective_account_slug)) &&
       effectivePeriodCovered(bySlug.get(row.effective_account_slug), row.posted_on, row.posted_on)));
   const movementMembership = ordinaryMoneyMembership(rows, movementPairs, bySlug);
@@ -1468,6 +1472,13 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
       const candidate = possibleUnconnectedPayment(row, bySlug);
       if (candidate || !expenseSummaryReader || row.direction !== 'outflow' || row.amount_minor <= 0 ||
           loanCardPaymentKind(row, bySlug) || accountKindReviewRequired(row, bySlug)) return { row, candidate };
+      // A matched payment is evidence for spending only. Preserve raw debits
+      // for money-out questions and disclose the estimate with its posting.
+      const kind = repaymentCandidates.get(row.id);
+      if (kind) return { row, candidate: { kind, summaryOnly: true, mixed: false } };
+      if (row.source_provider === 'simplefin' && !row.category && /\bchargeback$/i.test(row.description || '') &&
+          platformTransaction(row, bySlug)?.type === 'return')
+        return { row, candidate: { kind: 'chargeback', summaryOnly: true, mixed: false } };
       // Closed payment text describes the posting even when the feed names an
       // issuer separately. It does not prove ownership or how charges split.
       const card = !categoryFor(row) && isOwnedMovementChannel(row.description, { cardOnly: true });
@@ -1687,7 +1698,9 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
       result.ledger.complete = false;
       result.ledger.payment_ambiguity = true;
       result.ledger.observed_reading = true;
-      const detail = 'Possible repayments or transfers were left out of the spending subtotal.';
+      const detail = possiblePayments.some(({ candidate }) => candidate.kind === 'chargeback')
+        ? 'Possible chargebacks, repayments and transfers are shown separately from purchases.'
+        : 'Possible repayments or transfers were left out of the spending subtotal.';
       const missing = 'The original statement identifying the destination and any spending components.';
       result.ledger.qualification ??= detail;
       result.answer = result.answer.replace(/^You spent /, 'Spending I could check: ');
@@ -1716,6 +1729,7 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
       const bankText = safeDescription(row.description);
       const retained = retainedUncertainIds.has(row.id);
       const excludedLabel = candidate.kind === 'transfer' ? 'possible transfer, not counted as spending'
+        : candidate.kind === 'chargeback' ? 'possible processor chargeback, not counted as spending'
         : `possible ${candidate.kind} payment, not counted as spending`;
       result.answer += retained ? `\nCounted in the observed amount, possible ${candidate.kind === 'own_account' ? 'transfer to your own account' : candidate.kind + ' payment'}: ${money(row.amount_minor)} in ${masked(bySlug.get(row.effective_account_slug))}, bank text quoted: \"${bankText}\" [${ref.n}].` : candidate.destination
         ? `\npossible transfer to your own ${candidate.destination}, not counted as spending: ${money(row.amount_minor)} on ${intent.presentation.date(row.posted_on)}, bank text quoted: "${bankText}" [${ref.n}].`

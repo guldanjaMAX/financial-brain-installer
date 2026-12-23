@@ -1,5 +1,5 @@
 import { vendorAliasesFor } from "./vendor-aliases.js";
-import { digitPairKind, digitPairs } from './ledger-digit-pairs.js';
+import { acknowledgedRepayment, digitPairKind, digitPairs } from './ledger-digit-pairs.js';
 import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, normalizeTransferMemo, plaidTransferPairEvidence,
   possiblePlaidOwnCredit, transferCounterparty, transferGroupMemo } from './transfer-group-label.js';
 
@@ -695,7 +695,7 @@ export function classifyOwnedMovement(pair, accounts) {
   }
   return null;
 }
-export function pairOwnTransfers(rows, accounts = new Map(), { directedEvidence = false } = {}) {
+export function pairOwnTransfers(rows, accounts = new Map(), { directedEvidence = false, repaymentCandidates = null } = {}) {
   // Settle the pairs that name each other's digits first. Money moved on through
   // three own accounts puts one amount on each, and would otherwise pair with none.
   const settled = digitPairs(rows, accounts, digitPairRules);
@@ -731,6 +731,10 @@ export function pairOwnTransfers(rows, accounts = new Map(), { directedEvidence 
     // A deterministic tie-break would invent an ownership match in the
     // three-account case. Require mutual uniqueness, even for equal dates.
     if (!incoming || peers.get(incoming.id)?.id !== out.id || [out, incoming].some(hasPlaidOutsideParty)) continue;
+    if (repaymentCandidates) {
+      const kind = acknowledgedRepayment({ out, in: incoming }, accounts, normalizeLedgerText);
+      if (kind) repaymentCandidates.set(out.id, kind);
+    }
     const outAccount = accounts.get(out.effective_account_slug), inAccount = accounts.get(incoming.effective_account_slug);
     if (conflictsWithAccountKind(out, inAccount) || conflictsWithAccountKind(incoming, outAccount)) continue;
     const outsidePayee = (row, other) => normalizeLedgerText(row.payee) &&

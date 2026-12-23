@@ -1,3 +1,4 @@
+import { acknowledgedRepayment } from './ledger-digit-pairs.js';
 import { moneyLinksSql, feedImportCtes } from './feed-replaces-import.js';
 import { importedCopyCtes, importedRowsLeftOutCte } from './feed-import-copies.js';
 import { linkedPostingMatchCtes, linkedFileCounts, linkedFileWindow, linkedFileHold, linkedCopy, reviewableBankPosting } from './ledger-reader.js';
@@ -618,7 +619,7 @@ export function moneyMembershipDecisions(snapshot) {
     const {likelyPairs}=refineTransferPairs(snapshot,rows,accounts);
     const loanDrawConflicts=refineLoanDrawPairs(snapshot,rows,accounts);
     const processorSweeps=processorSweepEstimates(rows,accounts);
-    const acknowledgedCardBills = new Set();
+    const acknowledgedCardBills = new Set(), acknowledgedLoans = new Set();
     const candidateIds=new Set(),conflictingPairIds=new Set(),possiblePayments=new Map(),pairs=[];
     for(const p of snapshot.pairs.filter(p=>p.tenant_id===tenant && byId.has(p.out_id) && byId.has(p.in_id))){
       candidateIds.add(p.out_id);candidateIds.add(p.in_id);
@@ -627,6 +628,12 @@ export function moneyMembershipDecisions(snapshot) {
       if(snapshot.partial){p.proved=0;p.evidence=null;}
       // A later generic proof must not restore a rejected borrowing endpoint.
       if(!snapshot.partial && !p.proved && p.unique_match && !loanDrawConflicts.has(p)){const evidence=cleanPairEvidence(pair,accounts);if(evidence){p.proved=1;p.evidence=evidence;}}
+      if (!snapshot.partial && !p.proved && p.unique_match && !loanDrawConflicts.has(p) &&
+          acknowledgedRepayment(pair, accounts, normalizeLedgerText) === 'loan') {
+        p.proved = 1;
+        p.evidence = pair.evidence = 'loan_payment_acknowledged';
+        acknowledgedLoans.add(p.out_id);
+      }
       if (!snapshot.partial && !p.proved && p.unique_match && !loanDrawConflicts.has(p) && cardBillPaid(pair,accounts)) {
         p.proved = 1;
         p.evidence = pair.evidence = 'card_payment_acknowledged';
@@ -664,6 +671,8 @@ export function moneyMembershipDecisions(snapshot) {
       const transferGroup = money_kind === 'own_transfer' ? null : transferGroupMemo(row);
       decisions.push({id:row.id,classification,money_kind,estimated:Number(estimated),estimate_reason,uncertain_kind,processor_name:moneyProcessor(row),
         ...(transferGroup && { transfer_group: transferGroup.toLowerCase() })});
+      if (acknowledgedLoans.has(row.id) && money_kind === 'loan_payment')
+        Object.assign(decisions.at(-1), { estimated: 1, estimate_reason: 'loan_payment_matched_credit_excluded' });
       if (acknowledgedCardBills.has(row.id) && money_kind === 'card_payment')
         Object.assign(decisions.at(-1), { estimated: 1, estimate_reason: 'card_payment_matched_credit_excluded' });
       if(processorSweeps.has(row.id))decisions.at(-1).sweep_covered_minor=processorSweeps.get(row.id).covered_minor;
