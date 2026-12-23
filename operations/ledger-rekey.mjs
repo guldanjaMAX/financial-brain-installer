@@ -51,6 +51,23 @@ export async function runLedgerRekey(args, deps) {
   return receipt;
 }
 
+const REMOVE_USAGE = 'brain ledger remove-import <manifest> --account <account> --preview | --apply --approve <hash>';
+export function parseLedgerRemoveArgs(argv) {
+  try { return parseLedgerRekeyArgs(['rekey', ...argv.slice(1)]); } catch { throw new Error(REMOVE_USAGE); }
+}
+
+export async function runLedgerRemove(args, deps) {
+  const { write = console.log } = deps;
+  const receipt = await requestMaintenance({ action: 'remove-import', account_slug: args.accountSlug, dry_run: args.dryRun, approve: args.approve }, deps);
+  if (receipt?.account_slug !== args.accountSlug || receipt.dry_run !== args.dryRun || typeof receipt.blocked !== 'boolean' ||
+      receipt.complete !== !args.dryRun || !/^[a-f0-9]{64}$/.test(receipt.plan_hash || '')) throw new Error('Invalid removal receipt. No completion is claimed.');
+  write(JSON.stringify(receipt));
+  if (receipt.blocked) write('This account cannot be taken out. Only an imported file account that no closed or reconciled period uses can. Nothing changed.');
+  else if (args.dryRun) write(renderCliCommands(`This takes ${receipt.rows} imported payments out of every total. Live payments stay. Run brain ledger remove-import <manifest> --account ${args.accountSlug} --apply --approve ${receipt.plan_hash}`));
+  else write('The imported payments are out of every total. The file can be imported again.');
+  return receipt;
+}
+
 const LINK_USAGE = 'brain ledger link-accounts <manifest> --manual <account> --live <account> [--unlink] --preview | --apply --approve <hash>';
 export function parseLedgerLinkArgs(argv) {
   const [action, manifestPath, ...rest] = argv, flags = {};

@@ -1,4 +1,5 @@
 import { LEGACY_EXPORT_IDENTITY_WHERE, transactionShape, transactionUid } from "./fin-import.js";
+import { bankActivityInvalidationStatements } from "./fin-account-links.js";
 
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_ROWS = 2000;
@@ -128,6 +129,57 @@ export async function rekeyBankExportTransactions(env, {
   const remaining = committed.at(-1)?.results?.[0]?.remaining;
   if (remaining !== 0 && remaining !== 1) throw new Error("maintenance completion readback unavailable");
   return { ...receipt, mutation_count: rekeys.length, complete: remaining === 0, has_more: remaining === 1 };
+}
+
+// What an owner approves before one imported file account is taken out, read again inside the write.
+const IMPORT_SNAPSHOT_SQL = `SELECT json_object('id',a.id,'entity_slug',a.entity_slug,'feed_mode',a.feed_mode,'provenance',a.provenance,
+  'rows',count(t.id),'last_id',max(t.id),'first_row',min(t.posted_on),'last_row',max(t.posted_on),
+  'in_minor',COALESCE(SUM(CASE WHEN t.direction='inflow' THEN t.amount_minor END),0),
+  'out_minor',COALESCE(SUM(CASE WHEN t.direction='outflow' THEN t.amount_minor END),0),
+  'other_rows',COALESCE(SUM(t.provenance<>'extracted'),0),
+  'link',(SELECT l.id FROM fin_account_links l WHERE l.tenant_id=a.tenant_id AND l.manual_account_slug=a.account_slug AND l.unlinked_at IS NULL),
+  'in_use',EXISTS (SELECT 1 FROM fin_reconciliations r WHERE r.tenant_id=a.tenant_id AND r.account_slug=a.account_slug)
+    OR EXISTS (SELECT 1 FROM fin_period_closes p WHERE p.tenant_id=a.tenant_id AND p.entity_slug=a.entity_slug)
+    OR EXISTS (SELECT 1 FROM fin_reconciliation_claims c JOIN fin_transactions x ON x.tenant_id=c.tenant_id AND x.txn_uid=c.claim_ref_uid
+      WHERE c.tenant_id=a.tenant_id AND c.claim_ref_table='fin_transactions' AND x.account_slug=a.account_slug)
+    OR EXISTS (SELECT 1 FROM fin_reconciliation_claims c JOIN fin_statements s ON s.tenant_id=c.tenant_id AND s.statement_uid=c.claim_ref_uid
+      WHERE c.tenant_id=a.tenant_id AND c.claim_ref_table='fin_statements' AND s.account_slug=a.account_slug)
+    OR EXISTS (SELECT 1 FROM fin_reconciliation_claims c WHERE c.tenant_id=a.tenant_id AND c.claim_ref_table='fin_balance_snapshots'))
+  FROM fin_accounts a LEFT JOIN fin_transactions t ON t.tenant_id=a.tenant_id AND t.account_slug=a.account_slug AND t.superseded_by_id IS NULL
+  WHERE a.tenant_id=?1 AND a.account_slug=?2 AND a.superseded_by_id IS NULL GROUP BY a.id`;
+
+/**
+ * Take one imported file account back out, after the owner approved the exact preview.
+ * Its rows stay stored but superseded by themselves, which every reader already leaves out,
+ * and the name is free again, also for another company. Only the balances read from the file
+ * are deleted: that table has no such mark, and the file still has them. A note about a
+ * balance does not say whose it is, so any such note keeps the account. Live accounts and
+ * closed books are refused.
+ */
+export async function removeImportedAccount(env, { tenantId = "primary", accountSlug, dryRun = true, approve = null,
+  now = new Date(Date.now()).toISOString() } = {}) {
+  scope(tenantId, accountSlug);
+  const snapshot = (await env.DB.prepare(`SELECT (${IMPORT_SNAPSHOT_SQL}) AS snapshot`).bind(tenantId, accountSlug).first())?.snapshot ?? null;
+  const found = snapshot && JSON.parse(snapshot);
+  const blocked = !found || found.feed_mode !== "manual" || found.provenance !== "extracted" || found.other_rows > 0 || found.in_use === 1;
+  const planHash = await digest(JSON.stringify(["remove-import-v1", tenantId, accountSlug, snapshot]));
+  const receipt = { dry_run: dryRun, account_slug: accountSlug, blocked, complete: false, rows: found?.rows ?? 0,
+    in_minor: found?.in_minor ?? 0, out_minor: found?.out_minor ?? 0, first_row: found?.first_row ?? null, last_row: found?.last_row ?? null, plan_hash: planHash };
+  if (dryRun) return receipt;
+  if (approve !== planHash) throw new Error("import removal approval is stale; preview again");
+  if (blocked) throw new Error("this account cannot be taken out; only an imported file account that no closed or reconciled period uses can");
+  const own = "tenant_id=?1 AND account_slug=?2", write = (sql, ...more) => env.DB.prepare(sql).bind(tenantId, accountSlug, ...more);
+  await env.DB.batch([
+    write(`SELECT CASE WHEN (${IMPORT_SNAPSHOT_SQL})=?3 THEN 1 ELSE json_extract('import removal snapshot changed','$') END AS verified`, snapshot),
+    write(`UPDATE fin_transactions SET removed_at=?3,removal_reason='the owner took this bank file out',superseded_by_id=id WHERE ${own} AND superseded_by_id IS NULL`, now),
+    write(`UPDATE fin_statements SET superseded_by_id=id WHERE ${own} AND superseded_by_id IS NULL`),
+    write(`UPDATE fin_account_coverage SET superseded_by_id=id WHERE ${own} AND superseded_by_id IS NULL`),
+    write(`DELETE FROM fin_balance_snapshots WHERE ${own} AND provenance='extracted'`),
+    write("UPDATE fin_account_links SET unlinked_at=?3,unlink_plan_hash=?4 WHERE tenant_id=?1 AND manual_account_slug=?2 AND unlinked_at IS NULL", now, planHash),
+    write(`UPDATE fin_accounts SET superseded_by_id=id WHERE ${own} AND superseded_by_id IS NULL`),
+    ...bankActivityInvalidationStatements(env, { at: now }),
+  ]);
+  return { ...receipt, complete: true };
 }
 
 /** Counts only. A separate owner-approved action must authorize any backfill. */

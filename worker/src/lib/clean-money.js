@@ -381,12 +381,14 @@ const liveSnapshotSelections = environment => [
       AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
       AND ${moneyLedgerScopeSql('fin_transactions', 'p', environment)})`,
     ['tenant_id','account_slug','account','pending_on','posted_on','amount_minor','direction','currency','side','entity','account_identity']),
+  // A row that supersedes itself came from a bank file that the owner took back out. It says nothing about
+  // the file that now has the same account name.
   `SELECT 'excluded' AS snapshot_kind,json_object('tenant_id',t.tenant_id,'account_slug',t.account_slug,
     'posted_on',t.posted_on,'currency',t.currency,'direction',t.direction,
     'reason',CASE WHEN t.removed_at IS NOT NULL THEN 'removed' ELSE 'superseded' END,
     'row_count',count(*),'amount_minor',sum(t.amount_minor)) AS value,NULL AS value2
     FROM main.fin_transactions t JOIN mq_accounts a ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug
-    WHERE t.pending=0 AND (t.removed_at IS NOT NULL OR t.superseded_by_id IS NOT NULL)
+    WHERE t.pending=0 AND (t.removed_at IS NOT NULL OR t.superseded_by_id IS NOT NULL) AND t.superseded_by_id IS NOT t.id
       AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
     GROUP BY t.tenant_id,t.account_slug,t.posted_on,t.currency,t.direction,
       CASE WHEN t.removed_at IS NOT NULL THEN 'removed' ELSE 'superseded' END`];

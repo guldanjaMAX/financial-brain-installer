@@ -4074,6 +4074,16 @@ are idempotent; old approvals cannot undo a later unlink/relink. Changed account
 identities invalidate the saved approval. Unknown live coverage still refuses
 and never admits both sources as a complete answer.
 
+One imported bank file can be taken back out with
+`brain ledger remove-import <manifest> --account <account> --preview`, then
+`--apply --approve <hash>` for that exact plan. Only an imported file account is
+eligible, and not while a closed period, a reconciliation or a recorded claim
+uses it. Its payments, statements and coverage stay stored but superseded by
+themselves, so every reader leaves them out; the balances read from the file have
+no such mark and are deleted. An active link ends, live rows never change, and
+the account name is free for a new import. A new row, link or claim makes the
+saved approval stale.
+
 Content-date repair uses `brain content refresh-dates <manifest> --preview
 [--limit N] [--cursor C]`, then `brain content refresh-dates <manifest> --apply
 --approve <hash> [--cursor C] [--queue-budget N]`. Use the same input cursor

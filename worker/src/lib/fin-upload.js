@@ -40,7 +40,7 @@ import { decideFeedReplacement } from './feed-replaces-import.js';
 
 import { jsonResponse } from "./core.js";
 import { importBankExport, balanceRoleFor, DEFAULT_TENANT } from "./fin-import.js";
-import { rekeyBankExportTransactions } from "./fin-ledger-maintenance.js";
+import { rekeyBankExportTransactions, removeImportedAccount } from "./fin-ledger-maintenance.js";
 import { maintainAccountLink } from "./fin-account-links.js";
 import { maintainAccountKind } from './fin-account-kinds.js';
 import { ledgerInstalled } from "./fin-d1.js";
@@ -269,6 +269,18 @@ export async function handleBankExportImport(env, request) {
         'Account link is blocked. Review ownership and any existing link; unlink an outdated approval first.'];
       return jsonResponse({ code: 'ledger_account_link_required', reason: known.includes(error.message)
         ? error.message : 'Account link could not be verified. Preview again before applying.' }, 409);
+    }
+  }
+  if (body?.action === "remove-import") {
+    if (!SLUG.test(body.account_slug || "") || typeof body.dry_run !== "boolean" ||
+        (!body.dry_run && !/^[a-f0-9]{64}$/.test(body.approve || ""))) {
+      return jsonResponse({ reason: "Preview the imported account, then apply with its exact approval hash." }, 400);
+    }
+    try {
+      return jsonResponse(await removeImportedAccount(env, { tenantId: DEFAULT_TENANT, accountSlug: body.account_slug, dryRun: body.dry_run, approve: body.approve }));
+    } catch (error) {
+      return jsonResponse({ code: "ledger_import_removal_refused", reason: /approval is stale|cannot be taken out/.test(error.message)
+        ? error.message : "The removal could not be verified. Preview again before applying." }, 409);
     }
   }
   if (body?.action === "rekey") {

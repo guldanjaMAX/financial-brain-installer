@@ -42666,13 +42666,14 @@ export async function cmdLedger(argv, options = {}) {
     return;
   }
   assertNotInRepair("cmdLedger");
-  const { parseLedgerRekeyArgs, runLedgerRekey, parseLedgerLinkArgs, runLedgerLink } = await import("./operations/ledger-rekey.mjs");
+  const { parseLedgerRekeyArgs, runLedgerRekey, parseLedgerLinkArgs, runLedgerLink, parseLedgerRemoveArgs, runLedgerRemove } = await import("./operations/ledger-rekey.mjs");
   const { parseLedgerAccountKindArgs, runLedgerAccountKind } = await import("./operations/ledger-account-kind.mjs");
   const linking = argv[0] === 'link-accounts';
   const reviewing = argv[0] === 'account-kind';
-  const args = (reviewing ? parseLedgerAccountKindArgs : linking ? parseLedgerLinkArgs : parseLedgerRekeyArgs)(argv);
+  const removing = argv[0] === 'remove-import';
+  const args = (removing ? parseLedgerRemoveArgs : reviewing ? parseLedgerAccountKindArgs : linking ? parseLedgerLinkArgs : parseLedgerRekeyArgs)(argv);
   const { m } = (options.loadManifest ?? loadManifest)(args.manifestPath);
-  return (reviewing ? runLedgerAccountKind : linking ? runLedgerLink : runLedgerRekey)(args, { manifest: m,
+  return (removing ? runLedgerRemove : reviewing ? runLedgerAccountKind : linking ? runLedgerLink : runLedgerRekey)(args, { manifest: m,
     credential: () => (options.resolveAdminKey ?? resolveAdminKey)(args.manifestPath),
     fetchImpl: options.fetchImpl ?? fetch, write: options.write ?? console.log });
 }
@@ -43029,6 +43030,8 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain ledger link-accounts <manifest> --manual <account> --live <account> --preview
     brain ledger link-accounts <manifest> --manual <account> --live <account> --unlink --preview
                                            review identity recovery; apply with --apply --approve <hash>
+    brain ledger remove-import <manifest> --account <account> --preview
+                                           take one imported bank file back out; apply with --apply --approve <hash>
     brain financial-picture <manifest>     read-only exact financial evidence inventory;
                                            --json for Optimize, exact entity/year/period filters,
                                            and optional prior as-of provenance baseline
