@@ -448,6 +448,34 @@ async function attachmentPage({ state, sourceName, policyFingerprint, query, sin
     if (!Number.isFinite(received)) throw new Error('Gmail attachment backfill needs a verified received date');
     return received < checkpoint.lower_ms || received >= checkpoint.upper_ms;
   };
+  // New mail can have delivered a whole page before the historical walk
+  // reaches it. Share the removal check and exact proof for a bounded prefix.
+  // On any discrepancy let the ordinary single-message path repair the gap.
+  const verifySaved = async ids => {
+    if (!ownersRemoved || ids.length < 2) return 0;
+    const group = [];
+    let geometry, count = 0;
+    for (const id of ids) {
+      const key = sourceName + ':' + id;
+      const proof = state.gmail_attachment_accepted_parts?.[key];
+      if (!proof?.parts?.length || !proof.geometry || !settledBefore(state, key, policyFingerprint) ||
+          count + proof.parts.length > 50 || (geometry &&
+          (proof.geometry.size !== geometry.size || proof.geometry.overlap !== geometry.overlap))) break;
+      geometry = proof.geometry;
+      count += proof.parts.length;
+      group.push({ id, parts: proof.parts });
+    }
+    if (group.length < 2) return 0;
+    const gone = await ownersRemoved(group.map(item => item.id));
+    const parts = group.flatMap(item => gone.has(item.id) ? [] : item.parts);
+    if (parts.length) {
+      if (new Set(parts.map(part => part.source_id)).size !== parts.length) return 0;
+      const current = await readCurrentParts({ proof: { geometry, parts } });
+      if (current?.parts.length !== parts.length) return 0;
+    }
+    checkpoint.excluded += group.filter(item => gone.has(item.id)).length;
+    return group.length;
+  };
   const readFiles = async (id, key) => {
     const inventory = state.gmail_attachment_messages?.[key];
     const proof = state.gmail_attachment_accepted_parts?.[key];
@@ -496,7 +524,22 @@ async function attachmentPage({ state, sourceName, policyFingerprint, query, sin
     try {
       if (alone) alone--;
       else {
-        const group = await settleTogether(checkpoint.remaining_ids.slice(0, Math.min(GROUP_MAILS, maxMessages - processed)), {
+        const candidates = checkpoint.remaining_ids.slice(0, Math.min(GROUP_MAILS, maxMessages - processed));
+        let verified = 0;
+        try { verified = await verifySaved(candidates); }
+        catch (error) {
+          if (stops(error) || !itemFailure(error)) throw error;
+          // A failed group query is not evidence against the first message.
+        }
+        if (verified) {
+          assertOwned();
+          checkpoint.remaining_ids.splice(0, verified);
+          processed += verified;
+          save();
+          continue;
+        }
+        if (budget.expired?.()) break;
+        const group = await settleTogether(candidates, {
           state, sourceName, policyFingerprint, now, deadlineAt, budget, read, readCurrentParts, deliver,
           ownersRemoved, save, assertOwned, itemFailure, failures, outside, drop: () => { checkpoint.excluded++; } });
         if (group.settled) {
