@@ -302,13 +302,17 @@ const YEAR_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
 // Coverage starts with current fin_accounts, the same ledger inventory used by
 // the Financial Map. Count its kept posted rows before money classification.
 const yearCoverageSql = (environment, instant) => `WITH fin_transactions AS MATERIALIZED (
-  SELECT t.* FROM main.fin_transactions t WHERE posted_on BETWEEN ? AND ?
+  -- Match across New Year before counting. A competing match can sit
+  -- another three days beyond the first match.
+  SELECT t.* FROM main.fin_transactions t
+  WHERE posted_on BETWEEN date(?,'-6 days') AND coalesce(date(?,'+6 days'),'9999-12-31')
     AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
 ), ${cleanMoneyCtes(null, false, environment, instant)}, year_months AS (
-  SELECT tenant_id,account_slug,substr(posted_on,6,2) AS month,count(*) AS n
-  FROM mq_kept GROUP BY tenant_id,account_slug,month
+  SELECT tenant_id,account_slug,substr(posted_on,6,2) AS month,count(*) AS n,
+    min(posted_on) AS first_row,max(posted_on) AS last_row
+  FROM mq_kept WHERE posted_on BETWEEN ? AND ? GROUP BY tenant_id,account_slug,month
 ), year_counts AS (
-  SELECT tenant_id,account_slug,json_group_object(month,n) AS counts
+  SELECT tenant_id,account_slug,json_group_object(month,n) AS counts,min(first_row) AS first_row,max(last_row) AS last_row
   FROM year_months GROUP BY tenant_id,account_slug
 ), feed_accounts AS MATERIALIZED (
   SELECT p.*,b.institution_label,s.account_label,s.currency,h.last_successful_sync_at,
@@ -321,7 +325,7 @@ const yearCoverageSql = (environment, instant) => `WITH fin_transactions AS MATE
 )
 SELECT CASE WHEN c.identity_basis='owner_link' THEN c.account_identity END AS linked_identity,a.feed_mode,
   c.tenant_id AS tenant_id,c.account_slug AS account_slug,NULL AS account_ref,c.account_label AS label,c.account AS last4,c.currency,
-  c.first_row,c.last_row,c.identity_basis,c.coverage_verified,c.covered_from,c.covered_to,m.counts,
+  m.first_row,m.last_row,c.identity_basis,c.coverage_verified,c.covered_from,c.covered_to,m.counts,
   (SELECT max(p.connected) FROM feed_accounts p WHERE a.feed_mode='live' AND p.tenant_id=a.tenant_id
     AND ${DISCOVERED_LEDGER_REFERENCE_SQL}) AS connected,
   c.last_sync
@@ -369,7 +373,7 @@ async function readYearCoverage(body, read, as_of, started, environment) {
   const yearText = String(year).padStart(4, '0');
   const from = `${yearText}-01-01`, to = `${yearText}-12-31`;
   const through = today < to ? today : to;
-  const data = await read(yearCoverageSql(environment, started), [from, through]);
+  const data = await read(yearCoverageSql(environment, started), [from, through, from, through]);
   if (data.length > 1000) throw error('MONEY_QUERY_UNAVAILABLE', 'coverage_inventory_limit');
   const rows = linkedAsOne(data, today).map(({ counts: byMonth, ...account }) => {
     const months = YEAR_MONTHS.map((month, i) => ({ month, row_count: byMonth[String(i + 1).padStart(2, '0')] ?? 0 }));
