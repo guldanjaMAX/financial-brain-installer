@@ -53,6 +53,16 @@ function documentResult() {
     results: [doc], citations: [], gaps: [] };
 }
 
+function checkBankTools(text, question, route) {
+  if (question === 'Did the invoice payment clear?') {
+    assert.match(text, /brain_money_query .*"preset":"find_payment"/, route);
+    assert.match(text, /Never say paid without a bank row from this read/, route);
+    assert.doesNotMatch(text, /brain_money_overview|brain_money_guide/, route);
+    return;
+  }
+  for (const tool of TOOL_NAMES) assert.ok(text.includes(tool), `${route} handoff includes ${tool}`);
+}
+
 function exerciseDirect(question, expected) {
   const directCalls = [];
   const decide = input => { directCalls.push(input); return moneyQuestionHandoff(input); };
@@ -62,7 +72,7 @@ function exerciseDirect(question, expected) {
     assert.equal(direct?.money_handoff, true, 'independent bank clause selects direct handoff');
     assert.equal(direct.money_tools_available, true);
     assert.ok(direct.answer.trim(), 'direct handoff instructions are nonempty');
-    for (const tool of TOOL_NAMES) assert.ok(direct.answer.includes(tool), `direct handoff includes ${tool}`);
+    checkBankTools(direct.answer, question, 'direct');
     assert.match(direct.confidence_text, /Confidence: Low \(0%\)/, 'routing invents no bank evidence');
   } else {
     assert.equal(direct, null, 'record request selects direct document path');
@@ -90,7 +100,7 @@ async function exerciseRemote(question, expected) {
   assert.ok(text.trim(), 'remote answer or handoff is nonempty');
   assert.equal(bankReads, 0, 'routing probe reads no bank rows');
   if (expected === 'bank') {
-    for (const tool of TOOL_NAMES) assert.ok(text.includes(tool), `remote handoff includes ${tool}`);
+    checkBankTools(text, question, 'remote');
     assert.equal(thinkCalls.length, 0, 'bank handoff bypasses injected Think');
     assertOwnerEvidence(text, moneyQuestionHandoff(question).confidence);
   } else {

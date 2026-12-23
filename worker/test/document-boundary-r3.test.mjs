@@ -361,7 +361,14 @@ test('M3: invoice payment, debt and outstanding questions take the bank handoff;
     if (bank.includes(q)) {
       assert.equal(moneyQuestionHandoff(q)?.money_handoff,true,q);
       assert.equal(reads,0,`${q}: bank-first, no document think`);
-      assert.match(answer,/brain_money_overview/,q);
+      if (q === 'How much do I owe on this invoice?') {
+        assert.match(answer,/brain_money_overview/,q);
+        assert.match(answer,/brain_money_guide/,q);
+      } else {
+        assert.match(answer,/brain_money_query .*"preset":"find_payment"/,q);
+        assert.match(answer,/Never say paid without a bank row from this read/,q);
+        assert.doesNotMatch(answer,/brain_money_overview|brain_money_guide/,q);
+      }
       const handoff = moneyQuestionHandoff(q);
       assert.match(handoff.confidence_text,/Confidence: Low \(0%\)[\s\S]*Missing:/,'the handoff still carries its score');
       assert.equal(handoff.confidence.percent,0);assert.ok(handoff.confidence.basis.length && handoff.confidence.missing.length);
