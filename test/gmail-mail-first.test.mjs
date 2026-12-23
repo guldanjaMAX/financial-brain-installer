@@ -304,7 +304,7 @@ test('historical share is available even when bodies cannot finish a window', as
 }));
 
 test('attachments-only validation runs before any source opens',async () => fixture(async f => {
-  for (const invalid of [{'max-minutes':'121'},{'max-minutes':'0'},{from:'drive'},{reset:true},{'apply-removals':'x'},{'dry-run':true}]) {
+  for (const invalid of [{'max-minutes':'721'},{'max-minutes':'0'},{'max-minutes':'1.5'},{from:'drive'},{reset:true},{'apply-removals':'x'},{'dry-run':true}]) {
     const run = await f.once({'attachments-only':true,...invalid});
     assert.match(run.error?.message,/--attachments-only/);
     assert.equal(f.receipts.length,0);

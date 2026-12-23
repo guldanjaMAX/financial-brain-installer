@@ -1433,7 +1433,7 @@ Gmail reads provider-supported files including Excel, Word, CSV, plain text
 and text-layer PDFs. The Mac reader retains the 8 MiB limit and saves mail
 before reading files. New files and the full configured history have separate
 time allowances, queues and exact child readback. For a resumable file-only run
-use `brain ingest <manifest> --from gmail --attachments-only --max-minutes 120`.
+use `brain ingest <manifest> --from gmail --attachments-only --max-minutes 720`.
 See `docs/gmail-bounded-rollout.md` for limits,
 privacy boundaries, dedupe scope and the still-required real-mailbox gates.
 

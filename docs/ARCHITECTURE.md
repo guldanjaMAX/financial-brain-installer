@@ -580,7 +580,7 @@ and does not print confidence labels or percentages.
 
 ## Ingest lifecycle
 
-The Mac Gmail reader verifies MIME children independently of their parent body. MIME tree paths supply child identities;
+The local Gmail reader (Mac and Windows) verifies MIME children independently of their parent body. MIME tree paths supply child identities;
 the registered mailbox source remains the zone and removal boundary. The child
 title is the citation origin (attachment filename, sender, email date), with
 sheet/page labels in extracted text. Scanned provenance retains MIME, byte size,
@@ -1326,6 +1326,16 @@ native-definition, cadence, and last-verified-state hashes. It derives every
 source from `planLoad`; older connector-specific LaunchAgents remain registered
 higher-frequency owners rather than duplicate daily pulls. Linux still has no
 native product scheduler.
+
+On a Mac the scheduled daily also keeps one small task for new Gmail in place
+(`operations/mail-refresh.mjs`). It runs every half hour for at most five
+minutes, reads only the newest-first mail pass and then older attachments, and
+gives way to a daily, an update or any other run of that Brain. Windows has no
+such task. On both platforms a scheduled daily that ends before its runner
+budget gives the rest of it to older attachments, after its result is recorded
+and its lease is released. When an owner has given the daily several hours, that
+pass looks for new mail every half hour. Neither pass can fail or replace a
+daily.
 
 The opt-in macOS `chosen_folders` corpus binds each selected physical root and
 all its ancestors by versioned path/dev/inode identity. It contributes one

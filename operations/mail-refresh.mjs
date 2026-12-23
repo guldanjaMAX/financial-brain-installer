@@ -1,8 +1,12 @@
 /** New Gmail between daily runs: one small Mac task per Brain, every half hour.
  *
- * It runs only the newest-first Gmail pass that the daily already runs first.
- * The daily keeps the history position, deletions and every check. This run
- * gives way to anything else that wants the Brain, and it never fails loudly. */
+ * It runs only the newest-first Gmail pass that the daily already runs first,
+ * then reads older attachments in what is left of its five minutes. The daily
+ * keeps the history position, deletions and every check. This run gives way to
+ * anything else that wants the Brain, and it never fails loudly.
+ *
+ * On every computer the scheduled daily gives its own left-over minutes to
+ * older attachments too (readFilesAfterDaily). */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -11,12 +15,14 @@ import { dirname, join, resolve } from "node:path";
 import { withBrainLifecycleLock } from "./brain-lifecycle-lock.mjs";
 import { dailyRefreshIdentity, dailyRefreshPrincipal } from "./daily-refresh-plan.mjs";
 import { buildDailyRefreshDefinition, escapeTaskXml, readDailyRefreshUpdateTransaction } from "./daily-refresh-scheduler.mjs";
+import { readGmailCounts } from "../help-evidence.mjs";
 
 /** Set to false to turn this off for every owner: each next daily removes its task. */
 export const MAIL_REFRESH_ON = true;
 const OWNER_MARKER = "financial-brain-mail-refresh-v1";
 const MINUTE = 60_000;
 const RUN_LIMIT_MS = 5 * MINUTE;
+const NEW_MAIL_MS = 30 * MINUTE;
 const LOG_LIMIT_BYTES = 128 * 1024; // and one older file of the same size
 // The fixed sentence brain.mjs gives when the Gmail or shared Google lease is held (operations/source-ingest-lock.mjs).
 const GOOGLE_BUSY = "Gmail ingest is already running on this computer. Wait for it to finish, then re-run the same command.";
@@ -175,9 +181,63 @@ export async function runMailRefresh(manifestPath, options = {}) {
   try {
     if (["failed", "slow_down"].includes(outcome.result)) waitLonger(identity, startedAt, options);
     if (["idle", "saved"].includes(outcome.result)) clearMailRefreshWait(identity, options);
-    writeLog(identity, `${outcome.result} saved=${outcome.saved ?? 0} seconds=${Math.round((now() - startedAt) / 1000)}`, options);
+    writeLog(identity, `${outcome.result} saved=${outcome.saved ?? 0}${outcome.older_files ? ` older_files=${outcome.older_files}` : ""} ` +
+      `seconds=${Math.round((now() - startedAt) / 1000)}`, options);
   } catch { /* No readable settings, or no room for a note: nothing else to do. */ }
   return { status: "mail_refresh", ...outcome };
+}
+
+/** What every Gmail run here gets: its end, and the same step-aside signal a typed Gmail import reads. */
+const gmailTurn = (lease, ingestDeadlineAt) => ({ ingestDeadlineAt,
+  lifecycleYieldRequested: () => lease.lock?.yieldRequested?.() === true,
+  assertOwned: () => lease.assertOwned() });
+
+/** The newest-first pass: it saves new mail and its files, and nothing else. */
+const readNewMail = (brain, m, manifestPath, turn) => brain.cmdIngestRemote(m, manifestPath, { from: "gmail" }, {
+  recentOnly: true, dailyRecent: true, deferGmailRemovals: true, allowPartialRefresh: true, ...turn });
+
+/** Older attachments, as long as the list that a daily began is unfinished.
+ * What stops this pass says nothing about new mail, so it never counts as a
+ * failed run: the next turn goes on where this one saved its place. */
+async function readOlderFiles(brain, m, manifestPath, turn, now) {
+  try {
+    if (turn.ingestDeadlineAt - now() < MINUTE || turn.lifecycleYieldRequested()) return 0;
+    const counts = readGmailCounts(join(dirname(manifestPath), ".brain-ingest-gmail.json"));
+    if (!counts?.older && !counts?.gmail_attachments.waiting) return 0;
+    const run = await brain.cmdIngestRemote(m, manifestPath, { from: "gmail", "attachments-only": true }, turn);
+    return run.created + run.updated;
+  } catch { return 0; }
+}
+
+/** The minutes a scheduled daily has left over go to older attachments. The
+ * daily is finished and reported by now, and has let go of the Brain: this pass
+ * takes its own turn, ends when the daily's time is over, and never throws. An
+ * owner can give the daily hours: new mail still comes in every half hour. */
+export async function readFilesAfterDaily(manifestPath, daily, options = {}) {
+  const now = options.now ?? Date.now;
+  try {
+    if (daily?.kind !== "daily_refresh" || daily.duplicate ||
+        ["brain_lifecycle_busy", "daily_lock_pid_reused", "update_recovery_required"].includes(daily.reason_code)) return 0;
+    // A mailbox that needs a new sign-in, or that wants a pause, is left alone.
+    if (daily.sources.some(source => source.source === "gmail" && (source.issue_code || source.cause || source.status === "failed" ||
+        ["source_progress_provider_cooldown", "source_progress_authorization"].includes(source.reason_code)))) return 0;
+    const m = JSON.parse(readFileSync(manifestPath, "utf8"));
+    if (switchedOff(m, manifestPath, options.on)) return 0;
+    const path = resolve(manifestPath);
+    const until = Date.parse(daily.started_at) + (m.operations?.daily_refresh?.max_runtime_minutes ?? 45) * MINUTE;
+    if (!(until - now() >= 2 * MINUTE)) return 0;
+    const brain = options.brainModule ?? await import("../brain.mjs");
+    return await withBrainLifecycleLock({ ...options.lockOptions, manifestPath: path, operation: "ingest" }, async lease => {
+      let files = 0, end;
+      do {
+        // Trouble with this one check waits for the next one, or for the next daily.
+        if (end) await readNewMail(brain, m, path, gmailTurn(lease, Math.min(until, now() + RUN_LIMIT_MS))).catch(() => {});
+        end = Math.min(until, now() + NEW_MAIL_MS);
+        files += await readOlderFiles(brain, m, path, gmailTurn(lease, end), now);
+      } while (now() >= end - MINUTE && until - now() >= 2 * MINUTE && lease.lock?.yieldRequested?.() !== true);
+      return files;
+    });
+  } catch { return 0; }
 }
 
 async function refreshMail(m, manifestPath, identity, startedAt, options) {
@@ -204,17 +264,14 @@ async function refreshMail(m, manifestPath, identity, startedAt, options) {
     const brain = options.brainModule ?? await import("../brain.mjs");
     return await withBrainLifecycleLock({ ...options.lockOptions, manifestPath, operation: "ingest" }, async lease => {
       entered = true;
-      const run = await brain.cmdIngestRemote(m, manifestPath, { from: "gmail" }, {
-        recentOnly: true, dailyRecent: true, ingestDeadlineAt: now() + RUN_LIMIT_MS, deferGmailRemovals: true, allowPartialRefresh: true,
-        // The same step-aside signal a typed Gmail import reads.
-        lifecycleYieldRequested: () => lease.lock?.yieldRequested?.() === true,
-        assertOwned: () => lease.assertOwned(),
-      });
-      if (run.recent_only) return { result: run.recent_only };
-      return { saved: run.gmail_bodies_saved ?? (run.created + run.updated),
+      const turn = gmailTurn(lease, now() + RUN_LIMIT_MS);
+      const run = await readNewMail(brain, m, manifestPath, turn);
+      const outcome = run.recent_only ? { result: run.recent_only } : { saved: run.gmail_bodies_saved ?? (run.created + run.updated),
         result: run.gmail_quota_paused || run.cause ? "slow_down" : run.gmail_yielded_to_daily ? "stepped_aside"
           // A message that could not be saved waits for the daily. The log must not call that run "saved".
           : run.held_for_retry || run.gmail_review_count ? "held" : "saved" };
+      if (["idle", "saved"].includes(outcome.result)) outcome.older_files = await readOlderFiles(brain, m, manifestPath, turn, now);
+      return outcome;
     });
   } catch (error) {
     if (!entered) return { result: error?.code === "brain_lifecycle_busy" ? "busy" : /^brain_lifecycle_/u.test(error?.code || "") ? "update" : "failed" };

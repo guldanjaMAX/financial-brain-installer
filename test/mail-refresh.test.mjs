@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { csv, read } from "./helpers/gmail-attachment-fixtures.mjs";
 import { fixture, storeReadableGmail } from "./helpers/gmail-batch-fixture.mjs";
 import { isolatedLifecycleOptions } from "./fixtures/isolated-update-schedulers.mjs";
 import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
@@ -51,11 +52,13 @@ const atRest = (run) => fixture(async f => {
   x.bytes = () => readFileSync(statePath, "utf8");
   x.lock = operation => acquireBrainLifecycleLock({ manifestPath: f.manifestPath, operation, ...lifecycle });
   x.free = () => { x.lock("load").release(); return true; };
+  x.fileRuns = [];
   x.brainModule = { cmdIngestRemote: async (_m, path, flags, options) => {
     assert.equal(path, f.manifestPath);
-    assert.deepEqual(flags, { from: "gmail" });
+    if (flags["attachments-only"] && x.older) x.fileRuns.push(options);
+    else assert.deepEqual(flags, { from: "gmail" });
     f.options = { ...x.extra, ...options };
-    const outcome = await f.once();
+    const outcome = await f.once(flags);
     x.output = outcome.output;
     if (outcome.error) throw outcome.error;
     return outcome.result;
@@ -143,6 +146,204 @@ test("T2 new mail is saved, and history, the saved-mail check and old attachment
   // The next start finds nothing new.
   x.clock += 30 * MINUTE;
   assert.equal((await x.mail()).result, "idle");
+}));
+
+/** The same mailbox with `count` older mails that hold one file each. This
+ *  morning's daily stored their mail and began to read their files. */
+async function withOlderFiles(x, count, begun = 2) {
+  x.older = Array.from({ length: count }, (_, i) => `old-${String(i).padStart(2, "0")}`);
+  x.files = () => x.f.calls.flat().filter(id => id.includes("#mime"));
+  x.pass = () => x.f.state().gmail_attachment_backfill;
+  x.extra.gmail = {
+    GMAIL_ATTACHMENT_POLICY_VERSION: 1,
+    listHistory: async () => { x.f.historyReads++; return quietHistory; },
+    listMessagePage: async (_token, options) => {
+      if (options.query.includes("has:attachment")) return { ids: x.older, nextPageToken: null };
+      x.lists.push(options);
+      x.onList?.();
+      return { ids: x.newest, nextPageToken: null };
+    },
+    messagePolicy: async () => ({ allowed: true }),
+    toEnvelope: async (_token, id, options) => {
+      x.onMail?.(id);
+      // Several mails may be asked for at once. Their files are read one after
+      // the other, and that is where a run spends its time.
+      const budget = options.attachmentBudget;
+      return read(id.startsWith("old-") ? [csv] : [], { id, ...options, attachmentBudget: budget &&
+        { ...budget, expired: () => budget.expired?.() || (x.onFile?.(id), false) } });
+    },
+  };
+  x.f.options = { ...x.extra, ingestDeadlineAt: x.clock + 45 * MINUTE, deferGmailRemovals: true, gmailAttachmentBackfillMaxMessages: begun };
+  const daily = await x.f.once();
+  assert.equal(daily.error, null, daily.error?.stack);
+  assert.equal(x.files().length, begun);
+  assert.equal(x.pass().complete, begun === count);
+  for (const list of [x.f.receipts, x.f.calls, x.lists]) list.length = 0;
+  x.f.historyReads = 0;
+}
+
+test("T2 the rest of a half hour reads the older files that a daily began, after the new mail", async () => atRest(async x => {
+  await withOlderFiles(x, 12);
+  // A quiet half hour: one mailbox list, then the files.
+  let result = await x.mail();
+  assert.deepEqual([result.result, result.older_files], ["idle", 10]);
+  assert.equal(x.pass().complete, true);
+  assert.deepEqual(x.files().sort(), x.older.slice(2).map(id => id + "#mime1.2"), "each once");
+  assert.equal(x.f.historyReads, 0, "the history position is the daily's work");
+  assert.deepEqual(x.f.receipts, [], "older files cannot supersede a daily proof");
+  assert.match(x.log(), /^\S+ idle saved=0 older_files=10 seconds=\d+\n$/u);
+  assert.equal(x.fileRuns.length, 1);
+  assert.equal(x.fileRuns[0].ingestDeadlineAt, SLOT + 5 * MINUTE, "both parts share the same five minutes");
+  // Nothing waits any more: the next half hour is one mailbox list again.
+  x.clock += 30 * MINUTE;
+  result = await x.mail();
+  assert.deepEqual([result.result, result.older_files, x.fileRuns.length], ["idle", 0, 1]);
+}));
+
+test("T2 a half hour with new mail saves it first and then goes on with older files", async () => atRest(async x => {
+  await withOlderFiles(x, 5);
+  x.newest = ["new-1", "known-1", "known-2"];
+  const result = await x.mail();
+  assert.deepEqual([result.result, result.saved, result.older_files], ["saved", 1, 3]);
+  assert.deepEqual(x.f.calls[0], ["new-1"]);
+  assert.equal(x.f.state().history_id, "prior");
+}));
+
+test("T2 older files end with the five minutes and give way to a waiting daily", async () => atRest(async x => {
+  await withOlderFiles(x, 40);
+  x.onFile = () => { x.clock += 20_000; };
+  const started = x.clock;
+  let result = await x.mail();
+  assert.equal(result.result, "idle");
+  assert.ok(result.older_files >= 12 && result.older_files < 38, `${result.older_files} files`);
+  assert.ok(x.clock - started <= 5 * MINUTE + 20_000, `ran ${(x.clock - started) / 1000} s`);
+  assert.ok(x.free());
+  // A daily that comes in the middle waits for a moment only.
+  let asked = 0;
+  x.onFile = null;
+  x.onMail = id => { if (id.startsWith("old-") && !asked++) assert.throws(() => x.lock("daily-refresh"), { code: "brain_lifecycle_busy" }); };
+  x.clock += 30 * MINUTE;
+  result = await x.mail();
+  assert.equal(result.result, "idle");
+  assert.equal(asked, 1, "only the request that was under way was finished");
+  assert.equal(x.pass().complete, false);
+  x.lock("daily-refresh").release();
+  // Later half hours finish the list. No file was sent twice.
+  x.onMail = null;
+  x.clock += 30 * MINUTE;
+  await x.mail();
+  assert.equal(x.pass().complete, true);
+  assert.equal(new Set(x.files()).size, 38);
+  assert.equal(x.files().length, 38);
+}));
+
+test("T2 trouble with older files never turns a good half hour into a failed one", async () => atRest(async x => {
+  await withOlderFiles(x, 5);
+  const whole = x.brainModule.cmdIngestRemote;
+  let tries = 0;
+  const brainModule = { cmdIngestRemote: async (m, path, flags, options) => {
+    if (!flags["attachments-only"]) return whole(m, path, flags, options);
+    tries++;
+    throw Object.assign(new Error("private provider words"), { needsReauth: true });
+  } };
+  for (let slot = 1; slot <= 2; slot++) {
+    const result = await x.mail({ brainModule });
+    assert.deepEqual([result.result, result.older_files, tries], ["idle", 0, slot], "and the next half hour does not wait longer");
+    x.clock += 30 * MINUTE;
+  }
+  assert.doesNotMatch(x.log(), /private provider words/u);
+  assert.ok(x.free());
+}));
+
+/** What a finished scheduled daily reports, begun 20 minutes ago. */
+const finished = (x, over = {}, gmail = {}) => ({ kind: "daily_refresh", status: "complete", started_at: new Date(x.clock - 20 * MINUTE).toISOString(),
+  sources: [{ source: "drive", status: "failed", issue_code: "GOOGLE_ACCESS" }, { source: "gmail", status: "complete", reason_code: null, ...gmail }], ...over });
+
+test("T2 the minutes a scheduled daily leaves over go to older files, on every computer", async () => atRest(async x => {
+  await withOlderFiles(x, 30);
+  assert.equal(await refresh.readFilesAfterDaily(x.f.manifestPath, finished(x), x.options), 28);
+  assert.equal(x.pass().complete, true);
+  assert.equal(x.fileRuns[0].ingestDeadlineAt, SLOT + 25 * MINUTE, "it ends when the daily's own 45 minutes are over");
+  assert.deepEqual(x.f.receipts, []);
+  assert.ok(x.free());
+  assert.equal(await refresh.readFilesAfterDaily(x.f.manifestPath, finished(x), x.options), 0);
+  assert.equal(x.fileRuns.length, 1, "nothing waits any more");
+}));
+
+test("T2 a daily of several hours reads older files to its end, and new mail comes in every half hour", async () => atRest(async x => {
+  await withOlderFiles(x, 100);
+  const manifest = JSON.parse(readFileSync(x.f.manifestPath, "utf8"));
+  writeFileSync(x.f.manifestPath, JSON.stringify({ ...manifest, operations: { daily_refresh: { max_runtime_minutes: 180 } } }));
+  const begun = x.clock, saved = new Map();
+  let fileReads = 0, arrived = 0;
+  x.onFile = () => {
+    x.clock += 2 * MINUTE;
+    fileReads++;
+    // One new mail arrives with every tenth older file.
+    if (fileReads % 10 === 0) x.newest = [`new-${++arrived}@${x.clock}`, ...x.newest];
+  };
+  x.onMail = id => { if (id.startsWith("new-")) saved.set(id, x.clock); };
+  const files = await refresh.readFilesAfterDaily(x.f.manifestPath, finished(x), x.options);
+  assert.ok(files > 60 && files < 98, `${files} files`);
+  assert.ok(x.clock <= begun + 162 * MINUTE, `ended ${(x.clock - begun) / MINUTE} minutes later`);
+  assert.ok(x.fileRuns.length >= 5, `${x.fileRuns.length} turns`);
+  assert.ok(x.fileRuns.every(run => run.ingestDeadlineAt <= SLOT + 160 * MINUTE), "none of them outlives the daily");
+  assert.ok(saved.size >= arrived - 2 && saved.size >= 5, `${saved.size} of ${arrived} new mails`);
+  for (const [id, at] of saved) assert.ok(at - Number(id.split("@")[1]) <= 32 * MINUTE, `${id} waited ${(at - Number(id.split("@")[1])) / MINUTE} minutes`);
+  assert.equal(new Set(x.files()).size, x.files().length, "no file was stored twice");
+  assert.ok(x.free());
+}));
+
+test("T2 a new-mail check that fails does not end the older files of a longer daily", async () => atRest(async x => {
+  await withOlderFiles(x, 60);
+  const manifest = JSON.parse(readFileSync(x.f.manifestPath, "utf8"));
+  writeFileSync(x.f.manifestPath, JSON.stringify({ ...manifest, operations: { daily_refresh: { max_runtime_minutes: 180 } } }));
+  x.onFile = () => { x.clock += 2 * MINUTE; };
+  x.onList = () => { throw new Error("synthetic trouble"); };
+  assert.equal(await refresh.readFilesAfterDaily(x.f.manifestPath, finished(x), x.options), 58);
+  assert.ok(x.lists.length >= 3, "new mail was asked for every half hour");
+  assert.equal(x.pass().complete, true);
+}));
+
+test("T2 a longer daily stops for a waiting run, and when Gmail wants a pause", async () => atRest(async x => {
+  await withOlderFiles(x, 60);
+  const manifest = JSON.parse(readFileSync(x.f.manifestPath, "utf8"));
+  writeFileSync(x.f.manifestPath, JSON.stringify({ ...manifest, operations: { daily_refresh: { max_runtime_minutes: 300 } } }));
+  let asked = 0;
+  x.onMail = () => { if (!asked++) assert.throws(() => x.lock("daily-refresh"), { code: "brain_lifecycle_busy" }); };
+  await refresh.readFilesAfterDaily(x.f.manifestPath, finished(x), x.options);
+  assert.deepEqual([asked, x.fileRuns.length], [1, 1], "only the request that was under way was finished");
+  x.lock("daily-refresh").release();
+  x.onMail = () => { throw Object.assign(new Error("synthetic pause"), { reason: "gmailQuotaWaitExhausted" }); };
+  await refresh.readFilesAfterDaily(x.f.manifestPath, finished(x), x.options);
+  assert.equal(x.fileRuns.length, 2, "it is not asked again and again");
+}));
+
+test("T2 a daily that did not reach the Brain, or a mailbox that wants a pause, gets no more work", async () => atRest(async x => {
+  await withOlderFiles(x, 5);
+  const none = async (what, daily, over = {}) => {
+    assert.equal(await refresh.readFilesAfterDaily(x.f.manifestPath, daily, { ...x.options, ...over }), 0, what);
+    assert.equal(x.fileRuns.length, 0, what);
+  };
+  await none("no result", undefined);
+  await none("an update came first", { status: "deferred", reason_code: "daily_update_finishing", sources: [] });
+  await none("a second daily", finished(x, { duplicate: true }));
+  for (const reason_code of ["brain_lifecycle_busy", "daily_lock_pid_reused", "update_recovery_required"]) await none(reason_code, finished(x, { reason_code }));
+  for (const gmail of [{ issue_code: "GOOGLE_ACCESS" }, { cause: "INGEST_FAILED" }, { status: "failed" },
+    { status: "deferred", reason_code: "source_progress_provider_cooldown" }, { status: "deferred", reason_code: "source_progress_authorization" }]) {
+    await none(JSON.stringify(gmail), finished(x, {}, gmail));
+  }
+  await none("no time is left", finished(x, { started_at: new Date(x.clock - 44 * MINUTE).toISOString() }));
+  await none("switched off for everyone", finished(x), { on: false });
+  const load = x.lock("load");
+  await none("the Brain is busy", finished(x));
+  load.release();
+  const text = readFileSync(x.f.manifestPath, "utf8");
+  writeFileSync(x.f.manifestPath, "{");
+  await none("unreadable settings", finished(x));
+  writeFileSync(x.f.manifestPath, text);
+  // The control: with none of that, it reads.
+  assert.equal(await refresh.readFilesAfterDaily(x.f.manifestPath, finished(x), x.options), 3);
 }));
 
 test("T3 the owner's Gmail line after an hour with new mail", async t => {
@@ -593,9 +794,11 @@ test("T10 only a scheduled daily puts the mail task in place", async t => {
   assert.equal(existsSync(file), false, "a daily run by hand does not add a task");
   await daily({ mailRefresh: undefined });
   assert.equal(existsSync(file), false);
-  await daily();
+  const result = await daily();
   assert.equal(existsSync(file), true);
   assert.ok(mac.loaded.has(`com.financialbrain.mail.${identity.id}`));
+  // The pass over older files afterwards goes by exactly these words.
+  assert.deepEqual([result.kind, result.sources.map(row => row.source), Number.isFinite(Date.parse(result.started_at))], ["daily_refresh", ["gmail"], true]);
 });
 
 test("T11 mail from 40 minutes ago is the newest email, with no daily run", async t => {

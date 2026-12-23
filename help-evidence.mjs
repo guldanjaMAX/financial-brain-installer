@@ -251,7 +251,7 @@ export function readGmailCounts(path, readJson = readHelpLocalJson) {
     if (!file.isFile() || file.nlink !== 1 || snapshot.size !== file.size ||
         snapshot.mtime !== file.mtimeMs || snapshot.ino !== file.ino) return null;
     const fields = gmailAttachmentFields(snapshot.gmail_attachments);
-    return fields.gmail_attachments ? { ...fields, unread:snapshot.unread } : null;
+    return fields.gmail_attachments ? { ...fields, older:snapshot.older === true, unread:snapshot.unread } : null;
   } catch { return null; }
 }
 

@@ -1632,7 +1632,9 @@ async function main(argv = process.argv.slice(2)) {
   if (command !== "run" || !manifestPath || (flag !== undefined && flag !== "--definition-hash")) {
     throw new Error("usage: node operations/daily-refresh-run.mjs run <manifest> [--definition-hash <sha256>]");
   }
-  return runDailyRefreshCli(manifestPath, { expectedDefinitionHash, checkHelpIntake: true, mailRefresh: true });
+  const result = await runDailyRefreshCli(manifestPath, { expectedDefinitionHash, checkHelpIntake: true, mailRefresh: true });
+  if (expectedDefinitionHash) await (await import("./mail-refresh.mjs")).readFilesAfterDaily(manifestPath, result);
+  return result;
 }
 
 const IS_MAIN = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));

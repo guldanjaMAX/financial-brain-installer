@@ -64,9 +64,15 @@ with more files than one run can read still gets on. The saved state is written
 after each step while that is quick. A large mailbox has a large state file, so
 its saves are spaced to about a tenth of the time; a stop repeats the reads
 since the last save and stores nothing twice.
-For a longer pass run `brain ingest <manifest> --from gmail --attachments-only --max-minutes 120`.
-Run the same command again to resume. This leaves the body window, approvals
-and history cursor in place. Exact child readback prevents duplicate writes.
+On a Mac each half-hourly run uses what is left of its five minutes for older
+files. On every computer a scheduled daily that ends early does the same until
+its time limit (`operations.daily_refresh.max_runtime_minutes`), and looks for
+new mail every half hour while it does. Both give way to a waiting daily or
+update. Windows has no half-hourly task.
+For a longer pass run `brain ingest <manifest> --from gmail --attachments-only --max-minutes 720`
+(1 through 720 minutes). Run the same command again to resume. This leaves the
+body window, approvals and history cursor in place. Exact child readback
+prevents duplicate writes.
 
 A message whose file cannot be read or stored steps aside, and the files behind
 it go on. It is tried again by later runs, at least an hour apart. A run counts

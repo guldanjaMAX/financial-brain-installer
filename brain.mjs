@@ -15089,8 +15089,8 @@ function gmailAttachmentsOnly(flags) {
   if (!Object.hasOwn(flags, "attachments-only")) return false;
   if (flags["attachments-only"] !== true || String(flags.from).toLowerCase() !== "gmail" ||
       Object.keys(flags).some(key => !["from","source","attachments-only","max-minutes"].includes(key)) ||
-      (flags["max-minutes"] !== undefined && !/^(?:[1-9]|[1-9]\d|1[01]\d|120)$/.test(flags["max-minutes"]))) {
-    die("--attachments-only requires Gmail and accepts --source and --max-minutes from 1 through 120.");
+      (flags["max-minutes"] !== undefined && !(/^[1-9]\d{0,2}$/.test(flags["max-minutes"]) && Number(flags["max-minutes"]) <= 720))) {
+    die("--attachments-only requires Gmail and accepts --source and --max-minutes from 1 through 720.");
   }
   return true;
 }
@@ -20413,6 +20413,7 @@ const cmdIngestRemoteRun = async (
     try {
       const file = lstatSync(statePath);
       persistState(statePath + ".gmail-counts", { ...gmailAttachmentFields(summary),
+        older:state.gmail_attachment_backfill?.complete === false,
         size:file.size, mtime:file.mtimeMs, ino:file.ino, unread:unreadInputSummary(state) });
     } catch (error) {
       assertLockOwned?.();
@@ -43138,7 +43139,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            --dry-run for read-only provider review
                                            --verify-drive-history checks a quiet sync
                                            against every approved folder and stored copy
-    brain ingest     <manifest> --from gmail --attachments-only [--max-minutes 120]
+    brain ingest     <manifest> --from gmail --attachments-only [--max-minutes 720]
                                            resume Gmail files, leaving mail history in place
     brain ingest     <manifest> --from gmail  sync connected Gmail (--dry-run to preview;
                                            --pace-vectors-per-minute N bounds new vector work)

@@ -100,6 +100,10 @@ export async function load(url, context, nextLoad) {
         appendFileSync(fixture.events, 'source-run\\n');
         return { status: 'complete' };
       }
+      export async function cmdIngestRemote(_manifest, _path, flags) {
+        appendFileSync(fixture.events, JSON.stringify(flags) + '\\n');
+        return { created: 1, updated: 0 };
+      }
     ` };
   }
   if (url === new URL("../../operations/daily-refresh-scheduler.mjs", import.meta.url).href) {

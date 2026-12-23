@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,6 +92,19 @@ test("scheduled entry exits zero for a partial refresh", async () => {
   const rows = readdirSync(logRoot).flatMap(identity => readFileSync(join(logRoot, identity, "daily.log"), "utf8")
     .trim().split("\n").map(JSON.parse)).filter(row => Object.hasOwn(row, "result"));
   assert.deepEqual(rows.map(row => row.result), ["running", "partial"], "owner words do not change the saved finish result");
+});
+
+test("scheduled entry gives the minutes it has left to older Gmail attachments", async () => {
+  const f = await fixture();
+  const manifest = JSON.parse(readFileSync(f.path, "utf8"));
+  writeFileSync(f.path, `${JSON.stringify({ ...manifest, corpora: { ...manifest.corpora, gmail: { enabled: true } } })}\n`, { mode: 0o600 });
+  const state = join(f.root, ".brain-ingest-gmail.json");
+  writeFileSync(state, "{}\n");
+  const { size, mtimeMs: mtime, ino } = lstatSync(state);
+  writeFileSync(`${state}.gmail-counts`, JSON.stringify({ size, mtime, ino, older: true, gmail_attachments: { read: 2, waiting: 0, cannot_read: 0, reasons: {} } }));
+  const { child, events } = subprocess(f, "current");
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(events, ["schedule-read", "schedule-read", "help-probe", "source-run", JSON.stringify({ from: "gmail", "attachments-only": true })]);
 });
 
 test("scheduled entry prints the concrete recovery command for an obsolete definition", async () => {

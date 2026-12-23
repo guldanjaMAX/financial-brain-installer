@@ -49,6 +49,8 @@ eval/eval.config.local.json
 .brain-ingest-*.json
 .brain-ingest-*.json.tmp-*
 .brain-ingest-*.json.journal
+.brain-ingest-*.json.gmail-counts
+.brain-ingest-*.json.gmail-counts.tmp-*
 ._brain-ingest/
 
 # Exact curated inventories, target locators and coverage receipts are private
