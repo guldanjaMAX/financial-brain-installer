@@ -132,3 +132,11 @@ test('one unreadable file at the end does not turn a day that loaded 36 files in
   assert.equal(row.drive_files_read, 36);
   assert.match(told.sentence, /36 files came in\. 1 more is still waiting.*Some files could not be read this time/);
 });
+
+for (const unreadable of [[], ['again']]) test(`a manual update that Drive filled is not failed${unreadable.length ? ' because one file waits' : ''}`, async t => {
+  const h = owner(t, { unreadable, peers: ['quickbooks'], state: { drive_failures: waiting(...unreadable) }, prepare(w) { files(w, 'new', 1500); } });
+  const { daily } = await h.day({ scheduled: false, minutes: 10 });
+  const peer = daily.sources.find(entry => entry.source === 'quickbooks');
+  assert.equal(peer.reason_code, 'daily_runtime_budget', 'the next source got no turn');
+  assert.equal(daily.status, 'partial');
+});
