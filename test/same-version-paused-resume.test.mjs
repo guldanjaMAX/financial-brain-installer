@@ -565,6 +565,56 @@ test("a paused same-version queue without bootstrap-v2 proof reaches custody and
   }
 });
 
+test("the first update of a new Brain finishes a document that arrives while the pause is being uploaded", async () => {
+  const brain = installation();
+  try {
+    const mark = () => ({ ...brain.db.prepare(`SELECT vector_projection_bootstrap_protocol AS protocol,
+      vector_projection_bootstrap_base_count AS base FROM install_state WHERE id = 1`).get() });
+    // Setup leaves this empty; only a finished update used to fill it.
+    assert.equal(mark().protocol, null);
+    const deploy = brain.upgradeOptions.cmdDeploy;
+    const rebuild = brain.upgradeOptions.cmdBootstrap;
+    brain.upgradeOptions.cmdDeploy = async (path, options = {}) => {
+      if (options.pauseVectorDrainForUpgrade) {
+        assert.deepEqual(mark(), { protocol: "bootstrap-v2", base: 1 }, "the proven base is recorded before the pause");
+        queueVectorWork(brain.db, 1);
+      }
+      return deploy(path, options);
+    };
+    brain.upgradeOptions.cmdBootstrap = async () => {
+      brain.db.prepare("DELETE FROM vector_outbox").run();
+      return rebuild();
+    };
+    const run = await update(brain);
+    assert.equal(run.error, null, run.error?.message);
+    assert.deepEqual(upgradeStages(brain), ["deploy:paused-for-upgrade", "bootstrap", "migrate", "bootstrap", "deploy:active"]);
+    assert.equal(brain.live.mode, "active");
+  } finally {
+    brain.close();
+  }
+});
+
+test("an unproven index or a queue that is not empty gets no base before the pause", async () => {
+  for (const spoil of [
+    brain => brain.db.prepare("UPDATE install_state SET vector_projection_status = 'pending'").run(),
+    brain => { brain.live.mode = "paused-for-upgrade"; queueVectorWork(brain.db, 3); },
+  ]) {
+    const brain = installation();
+    try {
+      spoil(brain);
+      let seen;
+      brain.upgradeOptions.cmdDeploy = async () => {
+        seen = brain.db.prepare("SELECT vector_projection_bootstrap_protocol AS protocol FROM install_state WHERE id = 1").get().protocol;
+        throw new Error("synthetic: the pause upload stopped");
+      };
+      await update(brain);
+      assert.equal(seen, null);
+    } finally {
+      brain.close();
+    }
+  }
+});
+
 test("a paused Worker newer than this CLI is not resumed, even when the manifest records it", async () => {
   const newer = "9.9.9";
   const brain = installation({ manifestVersion: newer });

@@ -8309,6 +8309,21 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       if (usesD1VectorOutbox && !resumeRuntime) {
         const readPrePauseBacklog = options.readUpdateBacklog ?? readUpdateBacklog;
         await runStage("paused vector-drain deployment", async ({ manifest }) => {
+          // A Brain that was never updated has no proven base yet for finishing a
+          // queue under the pause. Record it while its index is proven and its
+          // queue is empty. Otherwise a document that arrives after the check
+          // below stops every retry, and going back as well.
+          if (Number(before?.schema_version || 0) >= 13) {
+            try {
+              await queryDatabase(accountId, dbId,
+                `UPDATE install_state
+                    SET vector_projection_bootstrap_protocol = 'bootstrap-v2',
+                        vector_projection_bootstrap_base_count = (SELECT COUNT(*) FROM chunks)
+                  WHERE id = 1 AND vector_projection_status = 'verified'
+                    AND vector_projection_bootstrap_protocol IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM vector_outbox)`);
+            } catch { /* The update is no worse off than before without it. */ }
+          }
           if (readPrePauseBacklog) {
             let immediateBacklog;
             try {
