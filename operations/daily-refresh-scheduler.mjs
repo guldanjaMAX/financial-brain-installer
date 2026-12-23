@@ -1,6 +1,6 @@
 import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { withManifestSettingsLock } from "./manifest-settings-lock.mjs";
-import { dailyManifestContentHash } from "./daily-refresh-plan.mjs";
+import { dailyManifestContentHash, registeredDailyPlan } from "./daily-refresh-plan.mjs";
 import { quotePowerShellArgument } from "./command-display.mjs";
 /** Cross-platform owned scheduler definitions and update pause/restore rules. */
 import { findStableLauncher, stableLauncherTarget } from "./stable-runtime.mjs";
@@ -611,6 +611,7 @@ export function installDailyRefreshSchedule(plan, options = {}) {
 }
 
 export function statusDailyRefreshSchedule(plan, options = {}) {
+  plan = registeredDailyPlan(plan);
   const platform = options.platform ?? process.platform;
   const adapter = adapterFor(plan, options);
   const state = adapter.read(plan.identity);

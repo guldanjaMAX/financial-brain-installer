@@ -259,6 +259,7 @@ export async function planDailyRefresh({
   const unavailableDaily = sources.filter((source) =>
     source.class === "machine-pull" && source.owner === "daily-task" && source.status !== "ready" && !source.local_connection_required
   );
+  const sourcesReady = unsupported.length === 0 && unavailableDaily.length === 0 && !daily.error && !selected.error;
   const sourcePlanHash = digest(sources.filter((source) => source.class !== "connect-required").map(({ key, run_key, enabled, class: sourceClass, owner, status, source_names, selection, hold_reason, local_connection_required }) => ({
     // Local grant loss is an execution observation, not a change of approved
     // sources. Keep the registered task usable for its other selected work.
@@ -290,7 +291,8 @@ export async function planDailyRefresh({
     local_timezone: localTimezone,
     timezone_matches_machine: timezoneMatches,
     max_runtime_minutes: daily.maxRuntime || 45,
-    ready: unsupported.length === 0 && unavailableDaily.length === 0 && timezoneMatches && !daily.error && !selected.error,
+    ready: sourcesReady && timezoneMatches,
+    ...(!timezoneMatches && sourcesReady ? { timezone_only_mismatch: true } : {}),
     unsupported_sources: unsupported.length,
     configuration_error: daily.error || selected.error || (unsupported.length
       ? null
@@ -301,4 +303,13 @@ export async function planDailyRefresh({
           : `manifest timezone ${timezone} does not match this machine's ${localTimezone}`),
     sources: Object.freeze(sources),
   });
+}
+
+// Installation still requires a matching clock. A native task follows the
+// computer's wall clock, but its approved zone still controls catch-up slots.
+// Only use this view when comparing against an existing registered definition.
+export function registeredDailyPlan(plan) {
+  return plan.timezone_only_mismatch === true
+    ? Object.freeze({ ...plan, ready: true, configuration_error: null })
+    : plan;
 }

@@ -33689,7 +33689,11 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
   const intendedEnabled = action === "install" ? true : action === "remove" ? false : null;
   const priorManifest = m;
   let intentChanged = false;
-  if (intendedEnabled !== null && m?.operations?.daily_refresh?.enabled !== intendedEnabled) {
+  // Without a saved zone, recomputing the definition after travel changes
+  // its identity. Save the install clock in the existing reversible write.
+  const saveZone = action === "install" && priorPlan.ready && priorPlan.local_timezone &&
+    m.operations?.daily_refresh?.timezone == null && m.client?.timezone == null;
+  if (intendedEnabled !== null && (m?.operations?.daily_refresh?.enabled !== intendedEnabled || saveZone)) {
     m = {
       ...m,
       operations: {
@@ -33697,6 +33701,7 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
         daily_refresh: {
           ...(m.operations?.daily_refresh || {}),
           enabled: intendedEnabled,
+          ...(saveZone ? { timezone: priorPlan.timezone } : {}),
         },
       },
     };

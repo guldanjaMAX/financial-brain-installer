@@ -9,7 +9,8 @@ export function dailyTaskReadiness(plan, schedule) {
   if (schedule.registered_runner_usable === false) {
     return { reason_code: "task_runner_unavailable", reason: "The daily task needs its installed tools restored." };
   }
-  if (plan.ready === false) return { reason_code: "daily_plan_not_ready", reason: "The daily source plan needs review before imports can run." };
+  const traveling = plan.timezone_only_mismatch === true && schedule.plan_matches_registered_definition === true;
+  if (plan.ready === false && !traveling) return { reason_code: "daily_plan_not_ready", reason: "The daily source plan needs review before imports can run." };
   if (schedule.verified !== true && schedule.plan_matches_registered_definition !== true) {
     return { reason_code: "task_definition_changed", reason: "The daily task needs to be updated to match this manifest." };
   }

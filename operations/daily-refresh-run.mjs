@@ -21,7 +21,7 @@ import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { dailyRefreshIdentity, dailyRefreshPrincipal } from "./daily-refresh-plan.mjs";
+import { dailyRefreshIdentity, dailyRefreshPrincipal, registeredDailyPlan } from "./daily-refresh-plan.mjs";
 import { dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
 import { runDailyHelpIntake } from "./daily-help-intake.mjs";
 import { dailySlotCovered, decideDailyCatchup } from "./daily-catchup.mjs";
@@ -1358,6 +1358,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       }
       return Boolean(definition.logon_trigger);
     };
+    if (expectedDefinitionHash) plan = registeredDailyPlan(plan);
     const supportsCatchup = await validateDefinition(plan);
     if (!plan.ready) throw new Error(plan.configuration_error || "the daily refresh plan is not ready");
     // Finish an approved update before loading more records. The updater owns
@@ -1430,7 +1431,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
         try { currentManifest = JSON.parse(readFileSync(path, "utf8")); } catch (error) {
           throw new Error(`the daily refresh manifest could not be read: ${error.message}`);
         }
-        const currentPlan = await buildPlan(currentManifest, path, planOptions);
+        const currentPlan = registeredDailyPlan(await buildPlan(currentManifest, path, planOptions));
         await validateDefinition(currentPlan);
         if (!currentPlan.ready) throw new Error(currentPlan.configuration_error || "the daily refresh plan is not ready");
         plan = currentPlan;
