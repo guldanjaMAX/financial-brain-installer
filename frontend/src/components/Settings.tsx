@@ -647,7 +647,7 @@ export function Settings({ devices, connections, onChange, onBanks, workspace = 
           blurb="This separate installation capability is for your installer, not normal owner sign-in."
         >
           <Note>
-            Your installer also holds a recovery key. At handoff, ask them to replace it and tell you where the new one is kept.
+            If someone else set up your Brain, ask them to replace the recovery key at handoff and tell you where the new one is kept.
           </Note>
         </Section>
         </div>

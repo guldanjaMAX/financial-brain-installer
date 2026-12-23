@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { View } from "../App";
 import { api, ownerError, type BankAccount, type BankStatus, type Me } from "../lib/api";
-import { overview, readAccounts, readBanks, readLedgerAccounts, readSystem, unassignedCount, useOwnerRead } from "../lib/owner-screens";
+import { claudeGrant, overview, readAccounts, readBanks, readLedgerAccounts, readSystem, unassignedCount, useOwnerRead } from "../lib/owner-screens";
 import { entityLabel } from "../lib/finance";
 import { BrainSettings } from "./BrainSettings";
 import { BrandLogo } from "./BrandLogo";
@@ -182,8 +182,8 @@ export function OwnerScreens({ view, me, refresh, ask }: { view: View; me: Me; r
   }
   return <>
     {!["home", "settings", "connections"].includes(view) && <a className="slice-back" href="?view=settings">← Settings</a>}
-    {statuses && !noticeDismissed && summary === "Claude is waiting to connect." && <aside className="slice-notice" aria-label="Claude connection">
-      <p>No Claude web connection is listed for this Brain.</p><a href="?view=signin#connector">Connect Claude</a><button onClick={() => setNoticeDismissed(true)}>Later</button>
+    {statuses && !noticeDismissed && me.connections && !claudeGrant(me.connections) && summary !== "A connection needs your attention." && <aside className="slice-notice" aria-label="Claude connection">
+      <p>No Claude web connection is listed for this Brain. If you use Claude on your computer, you can skip this.</p><a href="?view=signin#connector">Connect Claude</a><button onClick={() => setNoticeDismissed(true)}>Later</button>
     </aside>}
     {body}{receipt && <p role="status" className="slice-page">{receipt}</p>}
     {selection?.kind === "account" ? <AccountDialog account={selection.row} banks={banks.data} close={() => setSelection(null)} changed={() => { check(); setReceipt("Account assignment saved."); }} /> :

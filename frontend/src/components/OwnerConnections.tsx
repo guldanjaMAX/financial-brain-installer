@@ -11,7 +11,7 @@ import { ago } from "./ui";
 export function ClaudeLine({ connections, link = true }: { connections?: Connection[]; link?: boolean }) {
   const grant = claudeGrant(connections);
   return <p className="slice-claude">{!connections ? "Claude status could not be checked." : grant ?
-    <>Claude is connected{grant.last_used_at ? ` · Last used ${ago(grant.last_used_at)}` : ""}</> : "No Claude web connection listed."}
+    <>Claude is connected{grant.last_used_at ? ` · Last used ${ago(grant.last_used_at)}` : ""}</> : "No Claude web connection listed. This list does not check Claude on your computer."}
     {link && connections && !grant && <> <a href="?view=signin#connector">Connect Claude</a></>}</p>;
 }
 

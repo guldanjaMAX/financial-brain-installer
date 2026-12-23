@@ -562,7 +562,7 @@ describe("passkey ceremony context", () => {
     expect(settings).toContain("Reads only");
     expect(settings).toContain("Claude Code and Codex on your computer use a separate connection.");
     expect(settings).not.toContain("brain_remember");
-    expect(settings).toContain("Your installer also holds a recovery key. At handoff, ask them to replace it and tell you where the new one is kept.");
+    expect(settings).toContain("If someone else set up your Brain, ask them to replace the recovery key at handoff and tell you where the new one is kept.");
     expect(settings).not.toContain("Display-currency conversion and fiscal-year grouping");
     expect(settings).not.toContain("Your move, and it is a real one");
   });
