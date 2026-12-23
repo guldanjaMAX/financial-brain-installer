@@ -894,11 +894,16 @@ export async function runDriveIncremental({
     // window, including backoff. No reply means the saved token stays put.
     const listPage = async (pageSize, bounded = daily) => {
       try {
-        return await drive.listChangePage(getToken, state.sync_token,
+        const listed = await drive.listChangePage(getToken, state.sync_token,
           { pageSize, ...(bounded ? { deadlineAt: windowDeadline, now } : {}) });
+        delete state.drive_list_unanswered;
+        return listed;
       } catch (error) {
-        if (daily && error.reason === "requestDeadline" && now() >= windowDeadline &&
+        // One slow minute is no outage. A second one in a row without an answer
+        // is: otherwise Drive would be "still loading" for as long as it lasts.
+        if (daily && error.reason === "requestDeadline" && now() >= windowDeadline && !state.drive_list_unanswered &&
             !error.checkpointFailure && error.code !== "source_ingest_lock_lost") {
+          state.drive_list_unanswered = true;
           throw Object.assign(new Error("Drive change listing reached the window deadline."), { driveTimeEnded: true, cause: error });
         }
         throw error;

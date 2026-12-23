@@ -176,3 +176,26 @@ test('a waiting file does not hide that deleted files wait for a removal review'
   assert.equal(told.tier, 'needs_you');
   assert.match(told.sentence, /1 more is still waiting.*5 files are awaiting removal review\. Review the pending removals with your installer\./);
 });
+
+test('Google that never answers the change list is a failed check, not a Drive that is still loading', async t => {
+  let silent = Infinity;
+  const h = owner(t, { prepare(w) { files(w, 'new', 3); }, google: (drive, w) => ({ ...drive, async listChangePage(get, token, opts) {
+    if (silent-- <= 0) return drive.listChangePage(get, token, opts);
+    await w.clock.wait(Math.max(0, opts.deadlineAt - w.clock.now()));
+    throw Object.assign(new Error('Google read deadline reached; resume the saved window'), { reason: 'requestDeadline' });
+  } }) });
+  const outage = await h.day();
+  assert.equal(outage.row.status, 'failed');
+  assert.equal(h.w.receipts.at(-1).status, 'error');
+  assert.equal(outage.state.sync_token, 'c0');
+  silent = 0;
+  await h.day({ hours: 24 });
+  assert.equal(h.w.stored.size, 3);
+  assert.equal(h.w.receipts.at(-1).status, 'ready');
+  // One slow minute, then an answer: the day goes on.
+  silent = 1;
+  const slow = await h.day({ hours: 24, before(w, at) { w.add('late', 'text', { at }); w.change('late', at); } });
+  assert.ok(h.w.stored.has('late'));
+  assert.ok(slow.windows.length > 1);
+  assert.equal(slow.state.drive_list_unanswered, undefined);
+});
