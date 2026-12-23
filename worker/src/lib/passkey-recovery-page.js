@@ -19,7 +19,9 @@ const encode = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+
 async function post(path, body) {
   const response = await fetch(path, { method:'POST', cache:'no-store', credentials:'omit',
     headers:{'Content-Type':'application/json','X-Brain-App':'1'}, body:JSON.stringify(body) });
-  if (!response.ok) throw new Error(response.status === 403 ? 'expired' : 'retry');
+  // The last step gives one refusal for a used link and for a passkey that
+  // could not be checked, so only the first step can call the link expired.
+  if (!response.ok) throw new Error(response.status === 403 && path === '/auth/recovery/options' ? 'expired' : 'retry');
   return response.json();
 }
 if (!ceremony) { button.disabled = true; status.textContent = 'Start recovery again from your Brain installer.'; }

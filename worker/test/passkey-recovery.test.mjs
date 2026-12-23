@@ -328,6 +328,35 @@ for (const absent of ['audit','mailbox']) test(`missing ${absent} cannot lose ow
   } finally { f.close(); }
 });
 
+test('the recovery page calls a link expired only when opening it was refused', async () => {
+  const { RECOVERY_JS } = await import('../src/lib/passkey-recovery-page.js');
+  const { runInNewContext } = await import('node:vm');
+  const press = async refused => {
+    const button = { disabled: false, addEventListener: (_type, run) => { button.run = run; } };
+    const status = { textContent: '' }, asked = [], bytes = new Uint8Array([1, 2, 3]).buffer;
+    runInNewContext(RECOVERY_JS, { URLSearchParams, Uint8Array, atob, btoa, crypto,
+      history: { replaceState() {} }, location: { hash: '#ceremony=fixture', pathname: '/auth/recovery' },
+      document: { getElementById: id => id === 'recover' ? button : status },
+      navigator: { credentials: { create: async () => ({ response: { clientDataJSON: bytes, attestationObject: bytes } }) } },
+      fetch: async path => { asked.push(path);
+        return path === refused ? Response.json({ error: 'Passkey verification failed.' }, { status: 403 })
+          : Response.json({ challenge: 'AAAA', rp: { id: 'brain.invalid', name: 'Fixture' } }); } });
+    await button.run();
+    assert.equal(button.disabled, refused === undefined, 'a refused step can be tried again');
+    return { asked, text: status.textContent };
+  };
+  const steps = ['/auth/recovery/options', '/auth/recovery/complete'];
+  const expired = await press(steps[0]);
+  assert.deepEqual(expired.asked, [steps[0]]);
+  assert.match(expired.text, /^This recovery has expired or was already completed\./);
+  const refusedProof = await press(steps[1]);
+  assert.deepEqual(refusedProof.asked, steps);
+  assert.match(refusedProof.text, /^Recovery could not be confirmed\. Try signing in with the replacement passkey first\./);
+  const done = await press();
+  assert.deepEqual(done.asked, steps);
+  assert.match(done.text, /^Recovery completed\./);
+});
+
 test('native delivery interface authenticates and renders both slots with an injected offline adapter', async () => {
   const f = await setup(); try {
     const a = await f.issue(); assert.equal((await f.complete(await f.payload(a))).status, 200);
