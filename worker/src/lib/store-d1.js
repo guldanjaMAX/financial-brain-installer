@@ -4494,6 +4494,7 @@ const completeHistorySql = `COALESCE(s.last_complete_sweep_at, CASE WHEN s.name=
 
 export const sourceFreshnessSql = ({
   ordered = false,
+  includeUploadHistory = true,
   includeDetails = false,
   includeStorageCounts = false,
   includeCustomApiJobs = false,
@@ -4516,7 +4517,7 @@ export const sourceFreshnessSql = ({
          storage.newest_item_at,
          COALESCE(storage.text_documents,0) AS text_documents` : ''}
     FROM (
-      SELECT s.name, s.kind, s.zone, s.status, s.last_ingest_at, ${completeHistorySql} AS last_complete_sweep_at,
+      SELECT s.name, s.kind, s.zone, s.status, s.last_ingest_at, ${includeUploadHistory ? completeHistorySql : "s.last_complete_sweep_at"} AS last_complete_sweep_at,
              s.expected_refresh_seconds, s.stale_reason, s.document_count,
              ${includeDetails
                ? `${gmailIngestDetailSql}, ${includeGmailOmissions ? gmailPreviousGoodSql : "NULL AS gmail_previous_good"},
@@ -4784,12 +4785,24 @@ function gmailFileProgress(source, run) {
 async function coverageGapAssessment(env, { now = Date.now(), allowedSources = null } = {}) {
   let rows;
   try {
-    const r = await env.DB.prepare(sourceFreshnessSql()).all();
+    const r = await env.DB.prepare(sourceFreshnessSql({ includeUploadHistory: false })).all();
     const cloudFailures = await cloudGoogleRefreshFailures(env);
     rows = (r?.results || []).map(row => cloudFailures.has(row.name)
       ? { ...row, stale_reason: cloudFailures.get(row.name) } : row);
   } catch {
     return { gaps: [], unavailable: true, counts: null };
+  }
+  // The answer inventory must stay independent of document volume. Only
+  // inspect a selected upload with no sweep, against the same ingest receipt.
+  const upload = rows.find(s => s.name === "upload" && s.kind === "upload" && s.status === "ready" &&
+    s.last_complete_sweep_at == null && s.last_ingest_at && (allowedSources === null || allowedSources.includes(s.name)));
+  if (upload) {
+    try {
+      const history = await env.DB.prepare(`SELECT ${completeHistorySql} AS completed FROM sources s
+        WHERE s.name=? AND s.last_ingest_at=? AND s.last_complete_sweep_at IS NULL`)
+        .bind(upload.name, upload.last_ingest_at).first();
+      if (history?.completed === upload.last_ingest_at) upload.last_complete_sweep_at = history.completed;
+    } catch { /* Without proof the history stays unverified. */ }
   }
   const activeCustomJobs = await activeCustomApiJobStarts(env, rows);
   const customApiReceipts = await currentCustomApiReceipts(env, rows);

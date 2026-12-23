@@ -470,6 +470,20 @@ test("files dropped into the app are complete history; an unread photo or a load
 
     await drop("planning-note");
     assert.equal(await unproven(), false, "the dropped file is all this source ever held");
+    const gated = async allowedSources => {
+      const start = fixture.seen.sql.length;
+      const result = await coverageGapReport(fixture.env, { now: NOW, allowedSources });
+      assert.equal(result.unavailable, false);
+      const calls = fixture.seen.sql.slice(start);
+      const inventory = calls.find(sql => sql.includes("document_source_inventory"));
+      assert.ok(inventory, "reached materialized source inventory");
+      assert.doesNotMatch(inventory, /FROM documents\b/i);
+      return calls.filter(sql => sql.includes("FROM documents own_doc"));
+    };
+    assert.equal((await gated(["drive"])).length, 0, "another source cannot trigger upload inspection");
+    const checks = await gated(["upload"]);
+    assert.equal(checks.length, 1, "only the eligible upload is checked");
+    assert.match(checks[0], /own_doc.source=s.name/);
     const asked = await json(await fixture.post("/api/rag/unified", { q: "an unrelated question" }, ADMIN));
     assert.equal(asked.status, 200);
     assert.equal((asked.body.gaps || []).some((gap) => gap.source === "upload"), false, "a later search is not marked incomplete");
