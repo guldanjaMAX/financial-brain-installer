@@ -73,7 +73,7 @@ import {
   LOCAL_OWNER_AGENT_PROFILE, normalizeAgentProfile, profileDescription, profileHas,
 } from "../worker/src/lib/agent-authority.js";
 import {
-  rememberInputSchema, renderLesson, validateRememberReceipt, validateRememberRequest,
+  ownerNoteRefusal, rememberInputSchema, renderLesson, validateRememberReceipt, validateRememberRequest,
 } from "../worker/src/lib/remember-contract.js";
 import {
   OWNER_NOTES_KIND, OWNER_NOTES_ROUTE, OWNER_NOTES_SOURCE, ownerNoteSavedLabel,
@@ -270,6 +270,26 @@ async function call(path, { method = "GET", body, moneyErrors = false, timeoutMs
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The JSON of a failed save, at most 4 KB of it. Callers compare it with reviewed values and never repeat its text. */
+async function failedSaveReply(res) {
+  const reader = res.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length <= 4096) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(text + decoder.decode());
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch { /* No reviewed code: the outcome stays unknown. */ }
+  finally {
+    try { await reader.cancel(); } catch { /* The status is still available. */ }
+    reader.releaseLock();
+  }
+  return null;
 }
 
 async function callMoneyQuery(body) {
@@ -1305,12 +1325,15 @@ case "brain_remember": {
             ...(L.tags.length ? { tags: L.tags } : {}),
           },
         }, { textSource: "native", textReliable: true });
-        let res;
+        let res, refused = null;
         try {
-          res = await call(OWNER_NOTES_ROUTE, { method: "POST", body: envelope });
+          res = await call(OWNER_NOTES_ROUTE, { method: "POST", body: envelope }, null, async (failed) => {
+            refused = ownerNoteRefusal(await failedSaveReply(failed));
+          });
         } catch (error) {
           return {
             written: confirmed.length > 0,
+            ...(refused ? { refused: true } : {}),
             confirmed: false,
             complete: false,
             batch: checked.batch,
@@ -1319,7 +1342,9 @@ case "brain_remember": {
             records: confirmed,
             failed_record: record.index + 1,
             source_id: L.source_id,
-            note: `The Brain did not return a receipt for record ${record.index + 1}. Stop here. Earlier records listed above are confirmed; this record may or may not have reached storage. An exact retry is idempotent. ${renderCliCommands(safeMcpError(error))}`,
+            note: refused
+              ? `Record ${record.index + 1} was refused. ${refused}${confirmed.length ? ' Earlier records listed above are confirmed.' : ''} Fix this record, then ask the owner to approve the changed write.`
+              : `The Brain did not return a receipt for record ${record.index + 1}. Stop here. Earlier records listed above are confirmed; this record may or may not have reached storage. An exact retry is idempotent. ${renderCliCommands(safeMcpError(error))}`,
           };
         }
         const receipt = validateRememberReceipt(res, envelope);

@@ -74,7 +74,7 @@ import { financialMapGuidanceLines } from "./financial-map-question.js";
 // The same contract the local MCP server enforces. Two surfaces writing to one
 // brain under two standards is how a record quietly becomes untrustworthy.
 import {
-  rememberInputSchema, renderLesson, validateRememberReceipt, validateRememberRequest,
+  ownerNoteRefusal, rememberInputSchema, renderLesson, validateRememberReceipt, validateRememberRequest,
 } from "./remember-contract.js";
 import { profileDescription, profileHas } from "./agent-authority.js";
 import { evidenceLineageFor } from "./evidence-lineage.js";
@@ -888,7 +888,7 @@ async function runRemember(deps, args, profile) {
           ? "The record was refused because it contains a credential. (Support code: MCP_WRITE_CREDENTIAL_REFUSED)"
           : result.code === "corpus_writes_paused"
             ? "Writes are paused for an upgrade. (Support code: MCP_CORPUS_WRITES_PAUSED)"
-            : "The record was refused. (Support code: MCP_WRITE_REFUSED)";
+            : `${ownerNoteRefusal(result) || "The record was refused."} (Support code: MCP_WRITE_REFUSED)`;
         return toolError(`Saved: no. ${reason}\nRecord id: ${id}\nTitle: ${title}`);
       }
       return toolError(JSON.stringify({
@@ -901,7 +901,9 @@ async function runRemember(deps, args, profile) {
         status: "refused",
         note: result.error === "refused: content carries live credential(s)"
           ? "The record was refused because it contains a credential. Stop here; earlier records listed above are confirmed. (Support code: MCP_WRITE_CREDENTIAL_REFUSED)"
-          : "The record was refused. Stop here; earlier records listed above are confirmed. Ask your installer to check the refusal. (Support code: MCP_WRITE_REFUSED)",
+          : ownerNoteRefusal(result)
+            ? `The record was refused. ${ownerNoteRefusal(result)} Stop here; earlier records listed above are confirmed. (Support code: MCP_WRITE_REFUSED)`
+            : "The record was refused. Stop here; earlier records listed above are confirmed. Ask your installer to check the refusal. (Support code: MCP_WRITE_REFUSED)",
       }));
     }
     const receipt = validateRememberReceipt(result, envelope);

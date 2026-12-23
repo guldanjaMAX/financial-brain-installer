@@ -17,7 +17,7 @@ export function ownerSaveSchema() {
       target_id: { type: 'string', minLength: 1, maxLength: 512 },
       account_slug: { type: 'string', minLength: 1, maxLength: 64 },
       entity_slug: { type: 'string', minLength: 1, maxLength: 64 },
-      supersedes: { type: 'string', minLength: 1, maxLength: 240 },
+      supersedes: { type: 'string', minLength: 1, maxLength: 240, description: 'Exact id of the earlier saved note or correction this one replaces. An email, file or bank row goes in target_id instead.' },
     },
     required: ['kind', 'figure', 'corrected_value', 'as_of', 'statement'],
     additionalProperties: false,

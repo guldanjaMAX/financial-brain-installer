@@ -1,5 +1,6 @@
 /** Structured owner statements and photos share the existing curated-save authority. */
 import {withFirstPartySourceProvenance} from './provenance-receipt.js';
+import {ownerNoteRefusal} from './remember-contract.js';
 import {ownerNoteWriteProvenance,OWNER_NOTES_SOURCE} from './owner-note-contract.js';
 import {decodePhoto,retainFolderPhoto} from './folder-photo-original.js';
 import {photoMatchesType} from './folder-photo-format.js';
@@ -47,6 +48,9 @@ export async function saveOwnerInput(env,args,{channel,write,ingestEnvelope,now=
   const envelope=withFirstPartySourceProvenance({source_type:OWNER_NOTES_SOURCE,source_id:'lesson/owner-correction-'+identity,title:'Owner correction: '+args.figure,content,occurred_at:args.as_of+'T00:00:00Z',date_source:'owner_statement',date_reliable:true,metadata:{category:'lesson',...provenance,confidence:'unverified',...(args.supersedes?{supersedes:args.supersedes}:{}),owner_correction:correction,evidence_lineage:{version:1,kind:'agent_derived',root_ids:[]}}},{textSource:'native',textReliable:true});
   const receipt=await write(envelope);
   const doc_uid=OWNER_NOTES_SOURCE+':'+envelope.source_id;
+  // "Retry the same save" can never repair a refusal.
+  const refused=ownerNoteRefusal(receipt);
+  if(refused)return {saved:false,refused:true,code:'OWNER_CORRECTION_REFUSED',note:refused};
   if(receipt?.confirmed!==true||receipt.doc_uid!==doc_uid)return fail('OWNER_CORRECTION_UNCONFIRMED');
   return {saved:true,kind:'correction',doc_uid,as_of:args.as_of,previous_value:args.previous_value||null,corrected_value:args.corrected_value,note:'Saved your dated correction. The original record remains available; later readings must cite both figures until reconciled.'};
  }

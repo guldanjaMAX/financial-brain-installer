@@ -395,6 +395,29 @@ export async function validateRememberRequest(input, identityContext = {}) {
   };
 }
 
+// All of these are decided before anything is stored. One sentence covers every
+// problem with supersedes, so a refusal never tells whether some record exists.
+const SUPERSEDES_REFUSED = "supersedes must be the exact id of a current note that was saved from a chat. Search for that note again, or leave supersedes out. For a wrong figure in an email, file or bank row use kind=correction and put that record's id in target_id.";
+const OWNER_NOTE_REFUSALS = Object.freeze({
+  ...Object.fromEntries(["target_required", "target_not_found", "target_not_live", "target_ambiguous", "target_stale", "target_unsafe", "cross_category", "self_reference"]
+    .map(reason => ["memory_supersession_" + reason, SUPERSEDES_REFUSED])),
+  owner_note_lineage_reference_unavailable: "A record named in derived_from could not be found or read here. Use exact ids from search, or leave derived_from out.",
+  owner_note_lineage_too_large: "The records named in derived_from lead to too many others. Name fewer of them.",
+});
+
+/**
+ * Why the Brain refused a note, or null when the outcome is unknown. Only the
+ * code of the failed reply is used. The sentence is written here, so a refusal
+ * says what to change and never carries stored or hostile text into the chat.
+ */
+export function ownerNoteRefusal(reply) {
+  if (!reply || typeof reply !== "object" || reply.may_have_written === true) return null;
+  const reason = reply.error === "refused: content carries live credential(s)"
+    ? "The note contains a password, key or token. Take it out first."
+    : Object.hasOwn(OWNER_NOTE_REFUSALS, reply.code) ? OWNER_NOTE_REFUSALS[reply.code] : null;
+  return reason && reason + " Nothing was written.";
+}
+
 /**
  * A 2xx response only proves that the server answered. Do not tell the owner a
  * record was saved unless storage names the exact document and a known action.
