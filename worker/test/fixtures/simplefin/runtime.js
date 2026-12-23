@@ -65,7 +65,14 @@ export default {
     const staged = await env.DB.prepare("SELECT COUNT(*) n FROM simplefin_stage_transactions").first();
     check(staged.n === 1, "native product pull did not stage transaction");
     const calls = await (await fetch("https://provider.invalid/counts", { redirect: "manual" })).json();
-    check(calls.claims === 1 && calls.pulls === 1, "native provider decision counts differ");
+    // The initial 90 days now require two separate requests. Check both
+    // half-open ranges and the single staged transaction across their replies.
+    check(calls.claims === 1 && calls.pulls === 2, "native provider decision counts differ");
+    const until = Date.parse("2026-10-08T00:00:00Z") / 1000;
+    const middle = until - 45 * 86400;
+    check(JSON.stringify(calls.ranges) === JSON.stringify([
+      [String(middle - 45 * 86400), String(middle)], [String(middle), String(until)],
+    ]), "native first pull did not cover both 45-day intervals exactly");
     const redirectUrl = new URL(claimUrl); redirectUrl.pathname = "/redirect";
     let refused = false;
     try { await claimSimpleFinAccess(env, { now, requestId: "native-runtime-redirect-0001",
