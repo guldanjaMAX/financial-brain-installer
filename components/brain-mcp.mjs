@@ -122,11 +122,13 @@ const BASE = (process.env.BRAIN_URL || CFG.url || "").replace(/\/+$/, "");
 const NAME = process.env.BRAIN_NAME || CFG.name || "brain";
 const OWNER = CFG.owner || CFG.display_name || "the owner";
 const PROFILE = normalizeAgentProfile(process.env.BRAIN_AGENT_PROFILE || CFG.agent_profile);
-const ANSWER_SETUP = (() => {
+const { setup: ANSWER_SETUP, timeZone: OWNER_TIME_ZONE } = (() => {
   const manifestPath = process.env.BRAIN_MANIFEST;
-  if (!manifestPath) return "built-in";
-  try { return answerSetupOf(JSON.parse(readFileSync(manifestPath, "utf8"))); }
-  catch { return "built-in"; }
+  if (!manifestPath) return { setup: "built-in" };
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    return { setup: answerSetupOf(manifest), timeZone: manifest?.client?.timezone };
+  } catch { return { setup: "built-in" }; }
 })();
 const CLAUDE_ANSWER_SETUP = ANSWER_SETUP === "opus-sonnet";
 
@@ -299,8 +301,11 @@ async function callMoneyQuery(body) {
       reader.releaseLock();
     }
   });
+  // Compact summaries carry local_date alone. Keep the Worker's day and zone together.
+  const day = result.as_of?.local_date || result.as_of?.local_today;
+  if (day && result.as_of.time_zone) return { ...result, as_of: { ...result.as_of, local_date: day } };
   const local = localAsOf();
-  return {...result,as_of:{...result.as_of,local_date:result.as_of?.local_today || local.local_time.slice(0,10),time_zone:result.as_of?.time_zone || local.time_zone}};
+  return { ...result, as_of: { ...result.as_of, local_date: local.local_time.slice(0, 10), time_zone: local.time_zone } };
 }
 
 /* tools                                                               */
@@ -861,7 +866,7 @@ async function runTool(name, args = {}, queryTiming = null) {
     }
     case "brain_money_guide": {
       const { section = "basics" } = args;
-      const guide = moneyGuideFor({ section, timeZone: localAsOf().time_zone });
+      const guide = moneyGuideFor({ section, timeZone: process.env.BRAIN_MANIFEST ? OWNER_TIME_ZONE : localAsOf().time_zone });
       if (guide === null) throw new McpToolError("MCP_INVALID_ARGUMENTS", "Choose a listed money guide section.");
       return guide +
         "\nWhen transport_code is MCP_ACCESS_REJECTED or MCP_CREDENTIAL_UNAVAILABLE, tell the owner how to reconnect using the error guidance, skip retries, and complete the answer from available evidence.";
@@ -882,7 +887,10 @@ async function runTool(name, args = {}, queryTiming = null) {
         max_rows: args.max_rows, offset: args.offset, period: args.period,
         ...(args.preset === 'summary' && args.include_coverage !== undefined && { include_coverage: args.include_coverage }),
         from: args.from, through: args.through, to: args.to, period_end: args.period_end, period_from: args.period_from, period_to: args.period_to, account_slugs: args.account_slugs, measure: args.measure, rank_limit: args.rank_limit, supports: args.supports,
-        time_zone: args.time_zone || (['year_coverage', 'summary'].includes(args.preset) ? undefined : localAsOf().time_zone),
+        // Let the Worker apply its posting calendar unless the caller chooses a zone.
+        // Keep the fixed-year tax preset's legacy wire format on manifestless installs.
+        time_zone: args.time_zone || (args.preset === 'tax_payments' && args.year !== undefined &&
+          !process.env.BRAIN_MANIFEST ? localAsOf().time_zone : undefined),
         ...(args.payment_evidence === undefined ? {} : { payment_evidence: args.payment_evidence }) })); }
       // A reviewed Worker money error keeps its own code and repair text;
       // unavailableMoneyQuery admits only MONEY_QUERY_* codes, so transport
