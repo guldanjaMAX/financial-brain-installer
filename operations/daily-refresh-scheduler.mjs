@@ -1107,24 +1107,16 @@ function loadedMacProgramMatches(serialized, output) {
     observedArguments.every((argument, index) => argument === expected.contract.arguments[index]);
 }
 
+/** Same lock as on Windows: it recovers from a dead owner. launchd kills the daily
+ * job when an update inside it pauses that job. Up to 0.4.81 this left an EMPTY
+ * folder behind for ever; no launchctl change takes ten minutes, so clear it. */
 function withScheduleMutationLock(home, identity, task) {
-  const root = join(resolve(home), ".brain", "schedule-mutations");
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  chmodSync(root, 0o700);
-  const path = join(root, `${identity.id}.lock`);
-  try {
-    mkdirSync(path, { mode: 0o700 });
-  } catch (error) {
-    if (error?.code === "EEXIST") {
-      throw new Error("this owned daily schedule is already being changed; no concurrent mutation was attempted");
-    }
-    throw error;
+  const path = join(resolve(home), ".brain", "schedule-mutations", `${identity.id}.lock`);
+  const left = lstatSync(path, { throwIfNoEntry: false });
+  if (left?.isDirectory() && Date.now() - left.mtimeMs > 10 * 60_000) {
+    try { rmdirSync(path); } catch { /* not empty: a named owner decides below */ }
   }
-  try {
-    return task();
-  } finally {
-    try { rmdirSync(path); } catch {}
-  }
+  return withWindowsTaskMutationLock(home, identity, task, { platform: "darwin" });
 }
 
 function macAdapter({ home, uid, spawn }) {
