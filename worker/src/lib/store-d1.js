@@ -1,3 +1,4 @@
+import { cryptoStep } from "./crypto-boundary.js";
 import { promoteCopies, readableCopy, pointer } from './dedupe.js';
 import { singleAttemptEnv, waitForD1 } from './d1-turns.js';
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
@@ -180,7 +181,7 @@ export const VECTOR_METADATA_MAX_BYTES = 64;
 export async function vectorIdFor(chunkUid) {
   const bytes = new TextEncoder().encode(chunkUid);
   if (bytes.length <= VECTOR_ID_MAX_BYTES) return chunkUid;
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const digest = await cryptoStep(() => crypto.subtle.digest("SHA-256", bytes));
   const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
   // Prefixed so a stray id in a log is recognisable as ours rather than opaque.
   return `h:${hex.slice(0, 60)}`;
@@ -197,7 +198,7 @@ export async function metadataTokenFor(value) {
   const text = String(value);
   const bytes = new TextEncoder().encode(text);
   if (bytes.length <= VECTOR_METADATA_MAX_BYTES) return text;
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const digest = await cryptoStep(() => crypto.subtle.digest("SHA-256", bytes));
   const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
   return `h:${hex.slice(0, 60)}`;
 }
@@ -6707,16 +6708,16 @@ async function sourceRecoveryPrivacyKey(env) {
   const secret = String(env?.SESSION_SIGNING_KEY || "");
   if (!secret) throw new Error("source recovery privacy key is unavailable");
   const encoder = new TextEncoder();
-  return crypto.subtle.importKey(
+  return cryptoStep(() => crypto.subtle.importKey(
     "raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
-  );
+  ));
 }
 
 async function opaqueInventoryRecordId(key, docUid) {
   const encoder = new TextEncoder();
-  const digest = await crypto.subtle.sign(
+  const digest = await cryptoStep(() => crypto.subtle.sign(
     "HMAC", key, encoder.encode(`financial-brain-source-record-v1\u0000${String(docUid)}`),
-  );
+  ));
   return `hmac-sha256:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 

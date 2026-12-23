@@ -1,3 +1,4 @@
+import { privateException } from "./crypto-boundary.js";
 import { bankGapRetry, markBankGapChecking, recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
 import { BANK_SYNC_SECONDS, bankAttemptStatement, bankErrorStatement, bankHealthMap, bankOwnerRecoveryRequired, reconcileBankFeedHealth } from './bank-feed-health.js';
 import { providerJson, ProviderSyncError } from "./provider-sync.js";
@@ -105,6 +106,7 @@ async function sha256Hex(value) {
 }
 
 function boundedCode(error) {
+  if (privateException(error)) return "provider_error";
   return String(error?.code || error?.error_code || error?.details?.error_code || "provider_error")
     .replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 100);
 }

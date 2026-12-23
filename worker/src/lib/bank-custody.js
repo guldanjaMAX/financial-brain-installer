@@ -1,7 +1,11 @@
 import { bankAccessWrappingKeyProof, decryptAccessReference } from './bank-feed.js';
 
-export const custodyDigest = async value => Array.from(new Uint8Array(await crypto.subtle.digest(
-  'SHA-256',new TextEncoder().encode(JSON.stringify(value))))).map(n=>n.toString(16).padStart(2,'0')).join('');
+export async function custodyDigest(value) {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
+    return Array.from(new Uint8Array(digest)).map(n=>n.toString(16).padStart(2,'0')).join('');
+  } catch { throw new Error('Bank custody proof unavailable'); }
+}
 const CODES = new Set(['BANK_ACCESS_REFERENCE_UNREADABLE','BANK_ACCESS_LEGACY_KEY_UNAVAILABLE',
   'BANK_ACCESS_WRAPPING_KEY_UNAVAILABLE','BANK_ACCESS_WRAPPING_KEY_INVALID','BANK_ACCESS_WRAPPING_KEY_VERSION_UNSUPPORTED']);
 

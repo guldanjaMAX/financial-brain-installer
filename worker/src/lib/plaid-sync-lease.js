@@ -53,7 +53,12 @@ export async function claimPlaidSyncLease(env, { tenantId, itemRef, hardDeadline
   if (hardDeadlineAt !== null && (!Number.isSafeInteger(hardDeadlineAt) || hardDeadlineAt < 1)) {
     throw new PlaidSyncLeaseError("PLAID_SYNC_LEASE_UNAVAILABLE");
   }
-  const lease = Object.freeze({ tenantId, itemRef, ownerToken: crypto.randomUUID() });
+  // Catch-up can run under waitUntil. A missing lease ID must follow the
+  // ordinary custody retry path before any provider or database mutation.
+  let ownerToken;
+  try { ownerToken = crypto.randomUUID(); }
+  catch { throw new PlaidSyncLeaseError("PLAID_SYNC_LEASE_UNAVAILABLE"); }
+  const lease = Object.freeze({ tenantId, itemRef, ownerToken });
   identity(lease);
   // The predicate and readback share one transaction. A busy Item creates no
   // second window and consumes no provider credential or call.

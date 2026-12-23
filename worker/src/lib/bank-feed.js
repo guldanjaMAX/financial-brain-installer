@@ -1,3 +1,4 @@
+import { privateException } from "./crypto-boundary.js";
 /**
  * bank-feed — a hosted, read-only bank connection, running inside the CLIENT's
  * own worker and writing into the client's own ledger.
@@ -297,11 +298,14 @@ export function redactFeedText(text) {
 
 /** A message safe to show a person, derived from any thrown thing. */
 export function safeFeedError(error) {
+  if (privateException(error)) return "the bank feed could not be reached: the step did not finish";
   if (error instanceof FeedConfigError) return error.message;
   if (bankFeedRefusalReason(error) === "invalid_api_keys") {
     return "Plaid did not accept the keys saved on this Brain for its Plaid environment (INVALID_API_KEYS). " +
       "Re-enter both keys with brain connect bank <manifest> --replace-keys";
   }
+  // Unclassified errors can also come from signing or fingerprinting.
+  if (!error?.code && !(error instanceof FeedError)) return "the bank feed could not be reached: the step did not finish";
   const code = error?.code ? ` (${String(error.code).slice(0, 60)})` : "";
   return `the bank feed could not be reached${code}: ${redactFeedText(error?.message)}`;
 }
@@ -314,6 +318,7 @@ export function safeFeedError(error) {
  * Only the reason leaves this function, never provider text.
  */
 export function bankFeedRefusalReason(error) {
+  if (privateException(error)) return null;
   const code = String(error?.code || "");
   if (code === "INVALID_API_KEYS") return "invalid_api_keys";
   if (code === "INVALID_FIELD" && /redirect/i.test(String(error?.message || ""))) return "redirect_uri_not_allowed";
@@ -394,7 +399,8 @@ async function callFeed(env, path, body, { fetchImpl = fetch, timeoutMs = CALL_T
     });
   } catch (error) {
     throw new FeedError(
-      error?.name === "AbortError" ? "the request timed out" : redactFeedText(error?.message),
+      error?.name === "AbortError" ? "the request timed out" :
+        privateException(error) ? "the step did not finish" : redactFeedText(error?.message),
       "TRANSPORT",
     );
   } finally {
@@ -522,9 +528,17 @@ async function dedicatedAccessKey(env) {
   );
 }
 
+// Keep operator configuration outcomes distinct from raw Web Crypto exceptions.
+function bankProtectionFailure(error) {
+  if (error instanceof BankAccessKeyError) return error;
+  return new BankAccessKeyError("Bank access protection unavailable", "BANK_ACCESS_CRYPTO_UNAVAILABLE");
+}
+
 async function accessKey(env, keyVersion) {
-  if (Number(keyVersion) === LEGACY_BANK_ACCESS_KEY_VERSION) return legacyAccessKey(env);
-  if (Number(keyVersion) === BANK_ACCESS_WRAPPING_KEY_VERSION) return dedicatedAccessKey(env);
+  try {
+    if (Number(keyVersion) === LEGACY_BANK_ACCESS_KEY_VERSION) return await legacyAccessKey(env);
+    if (Number(keyVersion) === BANK_ACCESS_WRAPPING_KEY_VERSION) return await dedicatedAccessKey(env);
+  } catch (error) { throw bankProtectionFailure(error); }
   throw new BankAccessKeyError(
     "the bank access reference uses an unsupported wrapping-key version",
     "BANK_ACCESS_WRAPPING_KEY_VERSION_UNSUPPORTED",
@@ -562,7 +576,7 @@ export async function bankAccessWrappingKeyProof(env) {
     return {
       configured: true,
       key_version: BANK_ACCESS_WRAPPING_KEY_VERSION,
-      key_fingerprint: hex(await crypto.subtle.digest("SHA-256", material)),
+      key_fingerprint: await recoveryDigest(material),
     };
   } finally {
     material.fill(0);
@@ -575,9 +589,11 @@ export async function encryptAccessReference(
   { keyVersion = BANK_ACCESS_WRAPPING_KEY_VERSION } = {},
 ) {
   const key = await accessKey(env, keyVersion);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes(reference));
-  return { ciphertext: toBase64(sealed), iv: toBase64(iv), keyVersion };
+  try {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes(reference));
+    return { ciphertext: toBase64(sealed), iv: toBase64(iv), keyVersion };
+  } catch (error) { throw bankProtectionFailure(error); }
 }
 
 export async function decryptAccessReference(env, { ciphertext, iv, keyVersion = null }) {
@@ -746,9 +762,11 @@ function bankRecoveryCanonical(value) {
   return JSON.stringify(value);
 }
 
-const bankRecoveryHash = async (value) => hex(await crypto.subtle.digest(
-  "SHA-256", new TextEncoder().encode(bankRecoveryCanonical(value)),
-));
+async function recoveryDigest(input) {
+  try { return hex(await crypto.subtle.digest("SHA-256", input)); }
+  catch { throw new BankAccessKeyError("the protected bank reference cannot be proven", "BANK_RECOVERY_PROOF_INVALID"); }
+}
+const bankRecoveryHash = value => recoveryDigest(new TextEncoder().encode(bankRecoveryCanonical(value)));
 
 /**
  * A bounded, read-only semantic proof of the one allowed recovery transform.
@@ -3130,7 +3148,7 @@ export async function handleBankFeed(env, request, url, path, ctx) {
       error: safeFeedError(error),
       ...(error instanceof FeedConfigError
         ? { code: "BANK_KEYS_NOT_SET" }
-        : error?.code ? { code: String(error.code).slice(0, 80) } : {}),
+        : !privateException(error) && error?.code ? { code: String(error.code).slice(0, 80) } : {}),
       // The page names the exact fix. The redirect URI is the one this Brain
       // sends with every Link request, never text copied from the provider.
       ...(reason ? { reason } : {}),

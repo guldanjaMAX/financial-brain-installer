@@ -1732,3 +1732,58 @@ test("R2 forgotten-source history cannot grow the retirement accumulator", async
     "discarded source history is irrelevant to the current registry");
   db.close();
 });
+
+test("inventory crypto failures do not identify the operation in either response or log", async t => {
+  const db = migratedDb();
+  t.after(() => db.close());
+  await addInventoryFixture(db);
+  const { env } = d1Env(db);
+  for (const [method, failure] of [
+    ["importKey", new DOMException("private import detail", "DataError")],
+    ["sign", new Error("private signing detail")],
+  ]) {
+    const broken = t.mock.method(crypto.subtle, method, async () => { throw failure; });
+    const { value, warnings } = await withCapturedWarnings(() => call(env,
+      post({ mode: "recovery", limit: 1 }, { "X-Admin-Key": env.ADMIN_KEY })));
+    assert.ok(broken.mock.callCount() > 0);
+    broken.mock.restore();
+    assert.equal(value.status, 503);
+    assert.deepEqual((await value.json()).detail,
+      { error_class: "Error", failure_code: null, reason: null, redacted: true });
+    assert.deepEqual(warnings, ["[source-inventory] recovery refused: Error"]);
+  }
+});
+
+test("inventory suppresses raw exception names even across the store boundary", async () => {
+  const db = migratedDb();
+  try {
+    await addInventoryFixture(db);
+    for (const name of ["OperationError", "InvalidAccessError", "NotSupportedError", "DataError",
+      "TypeError", "QuotaExceededError", "TypeMismatchError", "SyntaxError"]) {
+      const failure = Object.assign(new Error("Decryption failed"), { name, code: "private_code" });
+      const { value, warnings } = await withCapturedWarnings(() =>
+        call(refusingEnv(db, failure), post({}, { "X-Admin-Key": "test-admin-key" })));
+      assert.equal(value.status, 503);
+      assert.deepEqual(warnings, ["[source-inventory] inventory refused: Error"]);
+      assert.deepEqual((await value.json()).detail,
+        { error_class: "Error", failure_code: null, reason: null, redacted: true });
+    }
+  } finally { db.close(); }
+});
+
+test("legacy inventory keeps a rejected scan marker out of the response and warning", async t => {
+  const db = migratedDb();
+  t.after(() => db.close());
+  await addInventoryFixture(db);
+  const { env } = d1Env(db);
+  const digest = t.mock.method(crypto.subtle, "digest", async () => {
+    throw new Error("private scan marker detail");
+  });
+  const { value, warnings } = await withCapturedWarnings(() =>
+    call(env, post({}, { "X-Admin-Key": env.ADMIN_KEY })));
+  assert.equal(digest.mock.callCount(), 1);
+  assert.equal(value.status, 503);
+  assert.deepEqual((await value.json()).detail,
+    { error_class: "Error", failure_code: null, reason: null, redacted: true });
+  assert.deepEqual(warnings, ["[source-inventory] inventory refused: Error"]);
+});

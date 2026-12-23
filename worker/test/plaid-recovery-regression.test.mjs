@@ -105,7 +105,15 @@ for (const arm of ["duplicate", "review-error", "restored-stale"]) test(`same-ta
     const first = page.requests[0].body.request_id;
     assert.equal(page.opened.length, 1);
     const before = p.calls.length;
-    if (arm === "review-error") f.control.failOn = /SELECT item_ref,institution_ref\b[^;]*FROM bank_feed_items/;
+    if (arm === "review-error") {
+      f.control.failOn = /SELECT item_ref,institution_ref\b[^;]*FROM bank_feed_items/;
+      // Check the injected error at its source, then exercise the same
+      // failure through the public route without disclosing its text.
+      await assert.rejects(completePlaidLink(f.env, { sessionRef: first,
+        publicToken: "synthetic-public-next", institutionRef: "synthetic-bank", now: NOW,
+        fetchImpl: p.fetchImpl }), /fixture database unavailable/);
+    }
+    const beforeFinish = f.seen.sql.length;
     await page.finish();
     f.control.failOn = null;
     assert.equal(page.requests.at(-1).path, "/api/bank-feed/exchange", "the failing completion reached the real route");
@@ -117,8 +125,9 @@ for (const arm of ["duplicate", "review-error", "restored-stale"]) test(`same-ta
       assert.equal(page.responses.at(-1).code, "plaid_duplicate_connection_review");
       assert.match(page.nodes.get("status").textContent, /already be connected/);
     } else {
-      assert.ok(f.seen.sql.some(sql => /SELECT item_ref,institution_ref/.test(sql)), "database review failure was reached");
-      assert.match(page.responses.at(-1).error, /fixture database unavailable/, "the injected read failure must cause the refusal");
+      assert.ok(f.seen.sql.slice(beforeFinish).some(sql => /SELECT item_ref,institution_ref/.test(sql)), "database review failure was reached");
+      assert.equal(page.responses.at(-1).error, "the bank feed could not be reached: the step did not finish");
+      assert.doesNotMatch(JSON.stringify(page.responses.at(-1)), /fixture database unavailable/);
       assert.match(page.nodes.get("status").className, /err/);
     }
     assert.equal(storage.has("bank_link_request_id:connect:"), false);

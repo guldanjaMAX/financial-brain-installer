@@ -1,3 +1,4 @@
+import { privateException } from "./crypto-boundary.js";
 /**
  * Owner-only, read-only source inventory for Optimize and local tooling.
  *
@@ -183,6 +184,7 @@ function sourceRecoveryLimitations() {
  * document metadata, path, or identifier can ride out on it.
  */
 function inventoryFailureDetail(error) {
+  if (privateException(error)) return { error_class: "Error", failure_code: null, reason: null, redacted: true };
   const errorClass = /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(String(error?.name || ""))
     ? String(error.name)
     : "Error";

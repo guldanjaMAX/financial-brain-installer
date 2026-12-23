@@ -1,4 +1,5 @@
 /** Read-only keyset inventory. No schema/index build or corpus-sized SQL. */
+import { cryptoStep } from "./crypto-boundary.js";
 import { sourceInventorySlice, inventoryLatestRunsSql } from "./store-d1.js";
 import { customApiPointerTablesPresent } from "./custom-api-visibility.js";
 
@@ -18,9 +19,9 @@ const boundedTable = async (env, table, columns, limit, order) => {
   if (result.length > limit) fail("source_inventory_too_large");
   return result;
 };
-const digest = async (value) => [...new Uint8Array(await crypto.subtle.digest(
+const digest = async (value) => [...new Uint8Array(await cryptoStep(() => crypto.subtle.digest(
   "SHA-256", new TextEncoder().encode(JSON.stringify(value)),
-))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
 async function marker(env) {
   // Schema 45 already fences every document/chunk change. Recovery import
