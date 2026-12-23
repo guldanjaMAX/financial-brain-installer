@@ -188,7 +188,7 @@ for (const owned of [true, false]) test(`Windows PowerShell public update ${owne
   const runHelper = () => spawnSync(join(environment.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
     "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper,
     "-Version", CURRENT_VERSION, "-Archive", archive, "-ExpectedSha256", hash, "-Update", "-ClaudeCode", "-OutsidePackage",
-  ], { encoding: "utf8", windowsHide: true, env: { ...environment, Path: `${runtime};${environment.PATH}` } });
+  ], { encoding: "utf8", windowsHide: true, env: { ...environment, PATH: `${runtime};${environment.PATH}` } });
   const run = runHelper();
   assert.equal(run.status, owned ? 0 : 1, run.stdout + run.stderr);
   assert.equal(existsSync(npmLog), owned, "the ownership decision preceded the npm boundary");
@@ -204,7 +204,15 @@ for (const owned of [true, false]) test(`Windows PowerShell public update ${owne
       rmSync(npmLog, { force: true });
       f.install(f.prefix);
       writeFileSync(join(f.prefix, ".brain-package-sha256"), hash);
-      const failureCli = `if(process.argv.includes('--version')) console.log(${JSON.stringify(failure === "installed_version" ? PREVIOUS_VERSION : CURRENT_VERSION)});
+      // The first check selects reuse. Only the second checks the installed tools.
+      const versionLog = join(f.home, failure + "-version-checks");
+      const failureCli = `import { appendFileSync, existsSync } from 'node:fs';
+        if (process.argv.includes('--version')) {
+          const log = ${JSON.stringify(versionLog)};
+          const second = existsSync(log);
+          appendFileSync(log, 'check\\n');
+          console.log(second && ${failure === "installed_version"} ? ${JSON.stringify(PREVIOUS_VERSION)} : ${JSON.stringify(CURRENT_VERSION)});
+        }
         else if(process.argv.includes('--windows-public-check')) process.exit(7);
         else { console.error('unexpected update dispatch'); process.exit(9); }`;
       writeFileSync(join(f.prefix, "node_modules", "brain-installer", "brain.mjs"), failureCli);
@@ -215,6 +223,7 @@ for (const owned of [true, false]) test(`Windows PowerShell public update ${owne
       assert.equal(failed.status, 1, failed.stdout + failed.stderr);
       assert.match(failed.stderr, new RegExp(`PUBLIC_NPM_REFUSED ${failure}`, "u"));
       assert.doesNotMatch(failed.stderr, /has not been set|VariableIsUndefined/u);
+      assert.equal(readFileSync(versionLog, "utf8"), "check\ncheck\n", "both version checks ran exactly once");
       assert.equal(existsSync(npmLog), false, "reuse failure never invokes npm");
       assert.deepEqual(f.inventory(f.prefix), reused, "reuse failure preserves every tool byte");
     }
