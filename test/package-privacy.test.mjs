@@ -1468,6 +1468,10 @@ const expected = [
   "worker/src/lib/fin-upload.js",
   "worker/src/lib/grants.js",
   "worker/src/lib/mcp-endpoint.js",
+  // What the phone can check about the Brain, and the owner's own words for it.
+  // They only read saved status and hold product text, never instance data.
+  "worker/src/lib/phone-guide.js",
+  "worker/src/lib/phone-request.js",
   "worker/src/lib/connector-read-boundary.js",
   "worker/src/lib/connector-query-policy.js",
   "worker/src/lib/connector-minimize.js",

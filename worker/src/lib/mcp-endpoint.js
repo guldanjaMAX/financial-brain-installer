@@ -37,6 +37,8 @@ import { conversationInstructions, conversationTools } from './conversation-memo
 import { CONVERSATION_OWNER, readConversationPolicy, recallConversations, saveConversation } from './conversation-memory.js';
 import { connectorNow } from './connections.js';
 import { helpNoteTool, sendHelpNote, helpNoteResult } from './help-note.js';
+import { PHONE_GUIDE, PHONE_GUIDE_INSTRUCTIONS, phoneGuide, phoneGuideTool } from './phone-guide.js';
+import { phoneRequest } from './phone-request.js';
 /**
  * mcp-endpoint — the brain as a remote MCP server, so it appears inside the
  * Claude apps and ChatGPT as a connector.
@@ -1194,6 +1196,10 @@ async function handleMcpImpl(env, request, url, deps) {
     profileHas(profile.name, 'curated:write') && allowed('save_conversation');
   const needsApproval = canSaveChats && grant.boundaries?.automatic_chat_summaries !== true;
   const chatAccess = { canSave: canSaveChats, needsApproval, writesPaused: deps.conversationWritesPaused };
+  // Only an owner-approved, unscoped connection can check the Brain itself.
+  const canGuide = canRecallChats && allowed(PHONE_GUIDE);
+  const guide = asked => phoneGuide(env, asked, { origin: url.origin, canSeeMoney: profileHas(profile.name, 'money:read'),
+    canSave: profileHas(profile.name, 'curated:write') });
 
   if (method === "initialize" || (method === 'server/discover' && deps.transport?.modern)) {
     if (method === 'initialize' && deps.transport?.modern) return rpcError(id, -32601, 'Use server/discover for this protocol version', 404);
@@ -1207,8 +1213,9 @@ async function handleMcpImpl(env, request, url, deps) {
         (canRecallChats ? conversationInstructions({
           save: (await readConversationPolicy(env, chatAccess))?.save_status === 'Can save',
         }) + "\n\n" : "") +
+        (canGuide ? PHONE_GUIDE_INSTRUCTIONS : '') +
         STATUS_INSTRUCTION + " " +
-        "This is the owner's private brain. " + DOCUMENT_EXCERPT_INSTRUCTIONS + ' ' + moneyInstructionsFor(profileHas(profile.name,"money:read")) + " " + OWNER_SOURCE_GUIDANCE + " For questions that are not about money: ask returns cited answers with plain evidence limits; " +
+        "This is the owner's private brain. " + ASK_CALENDAR + ' ' + moneyInstructionsFor(profileHas(profile.name,"money:read")) + ' ' + DOCUMENT_EXCERPT_RULES + " " + OWNER_SOURCE_GUIDANCE + " For questions that are not about money: ask returns cited answers with plain evidence limits; " +
         `search and fetch read the underlying documents. This connection is the ${profile.name} profile. ` +
         (usesClaudeAnswerPair(env)
           ? "For non-money questions, use ask first: Claude Opus writes the Brain answer and Claude Sonnet checks it. If ask returns answer_error or anthropic_key_missing, use search, then fetch, and write the fallback answer from the records. "
@@ -1230,7 +1237,8 @@ async function handleMcpImpl(env, request, url, deps) {
   if (method === "tools/list") {
     if (params?.cursor) return rpcError(id, -32602, 'This bounded tool catalog has no continuation cursor');
     const existing = toolsFor(profile.name, env).filter(tool => allowed(tool.name));
-    return rpcResult(id, { tools: canRecallChats ? [...existing, ...conversationTools({ save: canSaveChats, needsApproval })] : existing });
+    return rpcResult(id, { tools: canRecallChats ? [...existing, ...conversationTools({ save: canSaveChats, needsApproval }),
+      ...(canGuide ? [phoneGuideTool()] : [])] : existing });
   }
   if (method === "tools/call") {
     const name = String(params?.name || "");
@@ -1250,6 +1258,9 @@ async function handleMcpImpl(env, request, url, deps) {
         return rpcResult(id, (result.code ? toolError : text)(JSON.stringify(result)));
       }
       if (name === 'send_help_note') return rpcResult(id, helpNoteResult(await sendHelpNote(env, args)));
+      if (name === PHONE_GUIDE) {
+        return rpcResult(id, canGuide ? text(await guide(args)) : toolError('This connection cannot check the Brain itself. (Support code: MCP_PROFILE_REFUSED)'));
+      }
       if(MONEY_TOOLS.some(tool=>tool.name===name) && !profileHas(profile.name,'money:read'))return rpcResult(id,toolError('The active profile cannot read bank transactions. Use an owner-approved librarian or structured-contributor connection. (Support code: MCP_PROFILE_REFUSED)'));
       if (name === "brain_money_guide") {
         const { section = "basics" } = args;
@@ -1292,6 +1303,9 @@ async function handleMcpImpl(env, request, url, deps) {
       if (name === "ask") {
         if (profileHas(profile.name, "diagnostics:read")) deps.timing?.expose();
         deps.timing?.setRoute("mcp.ask");
+        // An app can keep an older tool list, so the same request also works here.
+        const request = canGuide && phoneRequest(args?.question);
+        if (request && !(request.about === 'status' && ownerStatusQuestion(args.question))) return rpcResult(id, text(await guide(request)));
         return rpcResult(id, await runAsk(env, deps, args, profile, id));
       }
       if (name === "search") {

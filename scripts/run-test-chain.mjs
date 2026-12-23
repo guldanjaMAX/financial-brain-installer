@@ -164,6 +164,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/oauth-renewal.test.mjs",
   "node --test worker/test/oauth-global-signout.test.mjs",
   "node --test worker/test/oauth-client-identity.test.mjs",
+  "node --test worker/test/phone-guide.test.mjs",
   "node --test worker/test/batch01-integration.test.mjs",
   "node --test worker/test/money-history-safety.test.mjs",
   "node --test test/cloud-gate-lifecycle.test.mjs",
