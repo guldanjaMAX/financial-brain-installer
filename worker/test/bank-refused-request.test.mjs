@@ -50,9 +50,10 @@ for (const status of [307, 400, 401, 403, 404, 429, 500, 503]) test(`HTTP ${stat
   const said = `HTTP ${status}`, out = await s.outputs(0);
   assert.ok(s.f.first('SELECT last_error_meaning FROM bank_feed_health').last_error_meaning.includes(said));
   assert.deepEqual([out.health.last_http_status, out.bank.http_status, out.sealed.http_status], [status, status, status]);
-  if (![401, 403].includes(status)) assert.ok(out.health.status_line.includes(said) && out.operator.includes(said));
-  assert.ok(out.owner.startsWith('Reason bank 1: ') && out.owner.endsWith(' | ' + said));
-  if (status !== 429) assert.ok(out.doctor[0].includes(said) && out.health.cloud_sync_line.includes(said));
+  assert.ok(out.owner.startsWith('Reason bank 1: ') && out.owner.endsWith(' | ' + said + (status === 307 ? ' (redirect)' : '')));
+  // For the owner it has its own line in plain words, outside of the sentences about the bank.
+  assert.match(out.health.http_line, new RegExp(`number ${status}\\b`));
+  for (const line of [out.health.status_line, out.operator, out.doctor[0], out.health.cloud_sync_line]) assert.ok(!line.includes(status), line);
   // Only the number. And the note itself keeps to the lines agreed with the website.
   const everything = JSON.stringify([out, s.f.rows('SELECT * FROM bank_feed_health'), s.f.rows('SELECT status_detail FROM bank_feed_items'), s.f.rows('SELECT last_errlist_json FROM simplefin_connections')]);
   assert.doesNotMatch(everything, /private words|bridge\.invalid|Basic /);
@@ -72,7 +73,7 @@ test('HTTP 402 has its own code and tells the owner to check the plan', async t 
     { last_error_code: 'simplefin_payment_required', last_error_meaning: PLAN, last_cloud_error_code: 'simplefin_payment_required' });
   const out = await s.outputs(0);
   assert.equal(out.page.status_detail, PLAN);
-  const line = 'Synced in the cloud: 2026-12-01 15:02 UTC ' + PLAN;
+  const line = 'Synced in the cloud: 2026-12-01 15:02 UTC. ' + PLAN;
   assert.equal(out.health.cloud_sync_line, line);
   assert.deepEqual(out.doctor, ['SimpleFIN bank · ' + line]);
   for (const line of [out.health.status_line, out.operator]) {

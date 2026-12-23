@@ -17,3 +17,8 @@ export function helpBankCode(value) {
 export function helpHttpStatus(value) {
   return Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined;
 }
+
+/** The number, and whether the answer pointed to another address. The Brain never follows it there. */
+export function helpHttpFields(value) {
+  return helpHttpStatus(value) ? { http_status: value, ...([301, 302, 303, 307, 308].includes(value) ? { http_redirect: true } : {}) } : {};
+}

@@ -51,6 +51,7 @@ function printTriage(bundle, explain) {
     const code = row.provider_error_code ?? reason;
     console.log(`${label} ${row.row} (${row.kind ?? row.provider}): ${row.state}${code && code !== "other" ? " [" + code + "]" : ""}`);
     console.log(`  Last attempt ${time(row.last_attempt_at)}. Last success ${time(row.last_good_run_at)}.`);
+    if (row.http_status) console.log(`  The provider sent back HTTP ${row.http_status}${row.http_redirect ? ", a redirect to another address that the Brain did not follow" : ""}.`);
     if (row.provider_error_message) console.log("  Provider message: " + row.provider_error_message);
     if (code && code !== "other" && code !== "CHECK_OK") console.log("  " + explain(code, row.provider));
   };

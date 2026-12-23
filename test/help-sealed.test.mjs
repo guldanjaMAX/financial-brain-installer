@@ -45,8 +45,11 @@ const scratch = (t) => {
 
 test("1. two fresh X25519 recipients open one file, and help-open prints actionable triage", async t => {
   const { identities, recipients } = await keys();
-  const sealed = await sealHelpBundle(bundle, recipients, now);
-  const expected = JSON.parse(JSON.stringify(projectHelpBundle(bundle, now)));
+  const refused = { provider: "simplefin", reason_code: "BANK_SYNC_FAILED", state: "attention", http_status: 302, last_attempt_at: now - 3600_000, last_good_run_at: now - 86400_000 };
+  const both = { ...bundle, banks: [...bundle.banks, refused] };
+  const sealed = await sealHelpBundle(both, recipients, now);
+  const expected = JSON.parse(JSON.stringify(projectHelpBundle(both, now)));
+  assert.deepEqual([expected.banks[0].http_status, expected.banks[1].http_status, expected.banks[1].http_redirect], [undefined, 302, true]);
   for (const identity of identities) assert.deepEqual(await openHelpBundle(sealed, identity), expected);
   await assert.rejects(openHelpBundle(sealed, await generateX25519Identity()));
   assert.match(sealed.toString("ascii", 0, 24), /^age-encryption\.org\/v1\n/u);
@@ -59,6 +62,7 @@ test("1. two fresh X25519 recipients open one file, and help-open prints actiona
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Bank 1 \(plaid\).*ITEM_LOGIN_REQUIRED/u);
   assert.match(result.stdout, /Provider message: The Item requires user login\./u);
+  assert.match(result.stdout, /Bank 2 \(simplefin\): attention \[BANK_SYNC_FAILED\]\n  Last attempt [^\n]*\n  The provider sent back HTTP 302, a redirect to another address that the Brain did not follow\.\n/u);
   assert.match(result.stdout, /Reconnect Google/u);
   assert.match(result.stdout, /Delete the sealed bundle after 30 days/u);
 });

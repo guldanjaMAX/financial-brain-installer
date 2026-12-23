@@ -19,7 +19,9 @@ Use the latest attempt and last successful run together. Compare UTC hours acros
 | `INVALID_SYNC_PAGE` | The sync page failed validation. | Support checks whether a subsequent retry or a reviewed bank sync update clears the error. Saved history stays in place during that check. |
 | `simplefin_login_required` | SimpleFIN rejected access to the bank feed. | “Sign in to SimpleFIN Bridge and repair the bank connection, then use the Banks repair check.” |
 | `simplefin_daily_request_limit` | The SimpleFIN request budget for the day ran out. | Let the daily request window reset. The next scheduled sync can pick up. |
-| `simplefin_pull_unavailable` | SimpleFIN could not deliver a readable pull. | Support checks for a later successful pull or a repeated provider failure. |
+| `simplefin_payment_required` | SimpleFIN wants a payment before it delivers (HTTP 402). | “Sign in at SimpleFIN and check your plan.” The Brain asks again every day. |
+| `simplefin_pull_refused` | SimpleFIN refused the request, was out of order or pointed to another address. | The Brain asks again 1, 3 and 6 hours later, then the next day. Read the HTTP number beside the code. If it stays the same for two days, ask SimpleFIN about it. |
+| `simplefin_pull_unavailable` | SimpleFIN could not be reached or did not deliver a readable pull. | The Brain asks again at the same hours. Support checks for a later successful pull or a repeated provider failure. |
 | `BANK_ACCESS_REFERENCE_UNREADABLE` | Financial Brain could not open its saved bank access. | “Open Banks and choose the offered reconnect action.” Use the reviewed recovery path if history is retained. |
 | `BANK_SYNC_PARTIAL` | The read did not prove complete bank coverage. | Check the next sync. Review a repeat partial with its last success hour. |
 | `BANK_SYNC_FAILED` | An older record reports a generic bank read failure. | Use attempt and success hours and bank state to decide whether to wait or check connection repair. |

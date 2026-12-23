@@ -4196,7 +4196,12 @@ data locally and needs no ownership switch. HTTP 429 retains the history
 checkpoint and reports the provider limit on Banks until the next daily retry.
 HTTP 402 waits for the next day too, and 401 or 403 for the owner's new sign-in.
 After any other refusal, or an outage, the Worker asks again 1, 3 and 6 hours
-after the first failure, inside the same daily limit.
+after the first failure, inside the same daily limit. The number of the answer
+is saved with the link until a read works again. An answer that points to
+another address is recorded and never followed. The owner's sentences carry no
+number: it has its own line under Connection status and in `brain bank status`,
+and support finds `http_status` and `http_redirect` in the sealed Help file.
+Neither the address nor the text of the answer is kept.
 The native scheduled-path gate is
 `node --test worker/test/simplefin-cloud-runtime.test.mjs`; it requires the
 lockfile's Miniflare/workerd installation and uses only a fake outbound provider.

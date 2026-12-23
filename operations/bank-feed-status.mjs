@@ -1,4 +1,6 @@
 import { bankConnectionHealth, bankSyncError } from '../worker/src/lib/bank-feed-health.js';
+import { simpleFinNumberLine } from '../worker/src/lib/cloud-sync-status.js';
+import { helpHttpFields } from '../worker/src/lib/help-bank-codes.js';
 
 const instant = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 const label = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,120) : 'A bank';
@@ -9,12 +11,14 @@ export function projectBankStatus(body, now) {
     throw new Error('Bank connection status could not be verified.');
   return body.connections.map(bank=>{
     const receipt=bank.health || {};
+    // The Worker knows the owner's time zone. It is set only while SimpleFIN has not answered.
+    const again=['today','tomorrow'].includes(receipt.try_again) ? receipt.try_again : undefined;
     const health=bankConnectionHealth({status:bank.status,connected_at:instant(bank.connected_at),
       last_attempt_at:instant(receipt.last_attempt_at),last_successful_sync_at:instant(receipt.last_successful_sync_at),data_through:receipt.data_through,
       next_due_at:instant(receipt.next_due_at || bank.next_pull_at || bank.reconciliation?.due_at),
       pending_state:receipt.pending_state || (bank.next_pull_at ? 'pending' : bank.reconciliation?.state),
-      last_error_code:receipt.last_error_code,
-      last_error_meaning:receipt.last_error_code ? bankSyncError(receipt.last_error_code,receipt.last_http_status).meaning : null},now);
+      last_error_code:receipt.last_error_code,try_again:again,
+      last_error_meaning:receipt.last_error_code ? bankSyncError(again ? 'simplefin_pull_unavailable' : receipt.last_error_code,receipt.last_http_status).meaning : null},now);
     const waiting=Number.isSafeInteger(bank.accounts_needing_owner) && bank.accounts_needing_owner>=0 ? bank.accounts_needing_owner : 0;
     const status=['connected','error','reauth_required','permission_revoked','removed'].includes(bank.status) ? bank.status : 'unknown';
     return {bank:label(bank.institution_label) || 'A bank',status,
@@ -22,7 +26,7 @@ export function projectBankStatus(body, now) {
       first_load:health.state==='waiting' && waiting===0,
       last_successful_sync:health.last_successful_sync_at,next_due:health.next_due_at,
       overdue:health.overdue,needs_sign_in:health.needs_sign_in,accounts_waiting_for_owner:waiting,
-      needs_attention:health.state!=='healthy' || waiting>0 || status==='unknown',
+      needs_attention:health.state!=='healthy' || waiting>0 || status==='unknown',...helpHttpFields(health.last_http_status),
       health_line:[health.status_line,waiting>0 ? `Choose an owner for each account on the Connect a bank page to continue. Accounts waiting for your choice: ${waiting}.` : ''].filter(Boolean).join(' ')};
   });
 }
@@ -46,7 +50,7 @@ export async function readBankStatus({base,adminKey,request,now=Date.now}) {
 export function renderBankStatus(status) {
   const lines=[`Worker /health: ${status.worker_status}${status.worker_status==='paused-for-upgrade' ? '. Bank sync is paused until the upgrade finishes.' : ''}`];
   if(!status.configured) lines.push('Bank syncing is not configured. Saved connection status follows; ask the installer to restore the bank feed settings.');
-  for(const bank of status.connections) lines.push(`${bank.bank} | ${bank.status} | last successful sync: ${bank.last_successful_sync || 'never'} | next due: ${bank.next_due || 'unknown'} | overdue: ${bank.overdue?'yes':'no'} | needs sign-in: ${bank.needs_sign_in?'yes':'no'} | accounts waiting for owner: ${bank.accounts_waiting_for_owner}\n${bank.health_line}`);
+  for(const bank of status.connections) lines.push(...[`${bank.bank} | ${bank.status} | last successful sync: ${bank.last_successful_sync || 'never'} | next due: ${bank.next_due || 'unknown'} | overdue: ${bank.overdue?'yes':'no'} | needs sign-in: ${bank.needs_sign_in?'yes':'no'} | accounts waiting for owner: ${bank.accounts_waiting_for_owner}\n${bank.health_line}`,simpleFinNumberLine(bank.http_status)].filter(Boolean));
   if(!status.connections.length) lines.push(status.configured ? 'No bank connections recorded.' : 'Bank connections are not configured.');
   return lines.join('\n');
 }
