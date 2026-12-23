@@ -627,6 +627,11 @@ function coverageStatement(tenantId, account, source, envelope, stamp) {
 
 function transactionRow(tenantId, accountKey, uid, txn, statementRef, source, envelope, stamp, overlap) {
   const unread = Boolean(txn.unparsedReason);
+  const purchase = txn.transactionOn ?? txn.transactionDateRaw;
+  const locator = txn.locator || "line";
+  const detail = envelope.format === "csv" && typeof purchase === "string" &&
+    /^(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})$/.test(purchase)
+    ? `${locator}, transaction date ${purchase}` : locator;
   // Guard each transaction write inside its D1 batch, not only the preview
   // or first chunk. A racing import must not land another identity alongside
   // this event after the preflight read. json_extract intentionally aborts.
@@ -669,7 +674,7 @@ function transactionRow(tenantId, accountKey, uid, txn, statementRef, source, en
       txn.pending ? 1 : 0,
       statementRef,
       txn.externalId || null,
-      source.provenance, source.sourceDocUid, locatorFor(envelope, txn.locator || "line"),
+      source.provenance, source.sourceDocUid, locatorFor(envelope, detail),
       source.sourceFeed,
       unread ? "unparsed" : "confirmed",
       unread ? txn.unparsedReason : null,

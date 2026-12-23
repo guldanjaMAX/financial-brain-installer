@@ -92,6 +92,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/bank-no-answer-words.test.mjs",
   "node --test worker/test/bank-short-requests.test.mjs",
   "node --test worker/test/bank-saved-dates.test.mjs",
+  "node --test test/bank-file-dates.test.mjs",
   "node --test worker/test/bank-file-period.test.mjs",
   "node --test worker/test/bank-file-undo.test.mjs",
   "node --test worker/test/bank-linked-halves.test.mjs",

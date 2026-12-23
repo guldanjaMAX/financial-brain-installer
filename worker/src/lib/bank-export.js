@@ -1,21 +1,1333 @@
-// GENERATED FILE. Edit ingest/bank-export.mjs instead.
-// Entry SHA-256: a99d9180dac87ba9d4adb2e14f4895f89b344923ac699038b9b21845ffe6cfb8; esbuild 0.28.1.
-var ee=`SELECT json_group_array(json_object(
-  'id',a.id,'account_slug',a.account_slug,'entity_slug',a.entity_slug,'mask',a.mask,
-  'account_kind',a.account_kind,'institution',a.institution,'currency',a.currency,
-  'balance_role',a.balance_role,'feed_mode',a.feed_mode,'external_ref',a.external_ref,
-  'source_feed',a.source_feed,'label',a.label,'basis_state',a.basis_state,
-  'owned',EXISTS(SELECT 1 FROM fin_entities e WHERE e.tenant_id=a.tenant_id
-    AND e.entity_slug=a.entity_slug AND e.superseded_by_id IS NULL
-    AND e.relationship='owned' AND e.basis_state='confirmed')))
-  FROM (SELECT * FROM fin_accounts WHERE tenant_id=?1 AND account_slug IN (?2,?3)
-    AND superseded_by_id IS NULL ORDER BY account_slug) a`,ne=`SELECT json_group_array(json_object('id',id,'manual_account_slug',manual_account_slug,
-  'live_account_slug',live_account_slug,'identity_json',identity_json,
-  'link_plan_hash',link_plan_hash,'unlink_plan_hash',unlink_plan_hash,'unlinked_at',unlinked_at))
-  FROM (SELECT * FROM fin_account_links WHERE tenant_id=?1 AND unlinked_at IS NULL AND manual_account_slug IN (?2,?3)
-    UNION SELECT * FROM fin_account_links WHERE tenant_id=?1 AND unlinked_at IS NULL AND live_account_slug IN (?2,?3)
-    UNION SELECT * FROM fin_account_links WHERE id=(SELECT id FROM fin_account_links
-      WHERE tenant_id=?1 AND manual_account_slug=?2 AND live_account_slug=?3 ORDER BY id DESC LIMIT 1)
-    ORDER BY id)`,Ae=`SELECT (${ee}) AS accounts,(${ne}) AS links`;function H(n){return["card","loan","line_of_credit"].includes(n)?"liability":["checking","savings"].includes(n)?"asset":"neither"}var te=new Map([["JPY",0],["KRW",0],["CLP",0],["ISK",0],["VND",0],["BHD",3],["JOD",3],["KWD",3],["OMR",3],["TND",3]]);function P(n){return te.get(String(n||"USD").toUpperCase())??2}function O(n,{exponent:o=2}={}){if(n==null)return{error:"no value"};let e=String(n).trim();if(!e)return{error:"no value"};let t=!1;if(/^\(.*\)$/.test(e)&&(t=!0,e=e.slice(1,-1).trim()),e=e.replace(/[^\d.,+\-\s]/g,"").trim(),/^[-+]/.test(e)&&(e[0]==="-"&&(t=!t),e=e.slice(1).trim()),/[-+]$/.test(e)&&(e.endsWith("-")&&(t=!t),e=e.slice(0,-1).trim()),e=e.replace(/\s/g,""),!e)return{error:"no digits"};if(/[-+]/.test(e))return{error:`"${String(n).slice(0,24)}" carries more than one sign`};let i=(e.match(/\./g)||[]).length,a=(e.match(/,/g)||[]).length,r,s="";if(i&&a){let _=e.lastIndexOf(".")>e.lastIndexOf(",")?".":",",m=_==="."?",":".",h=e.lastIndexOf(_);if(r=e.slice(0,h).split(m).join(""),s=e.slice(h+1),r.includes(_))return{error:`"${String(n).slice(0,24)}" has more than one decimal separator`}}else if(i>1||a>1)r=e.split(i>1?".":",").join("");else if(a===1)if(e.slice(e.indexOf(",")+1).length===3)r=e.split(",").join("");else return{error:`"${String(n).slice(0,24)}" could be either 1.234,56-style or 1,234.56-style, so its decimal separator cannot be established from the value alone`};else i===1?(r=e.slice(0,e.indexOf(".")),s=e.slice(e.indexOf(".")+1)):r=e;if(!/^\d*$/.test(r)||!/^\d*$/.test(s))return{error:`"${String(n).slice(0,24)}" is not a number`};if(!r&&!s)return{error:"no digits"};let d=s;if(d.length>o){let _=d.slice(o);if(/[^0]/.test(_))return{error:`"${String(n).slice(0,24)}" carries ${d.length} decimal places where this currency has ${o}; rounding it would invent a figure`};d=d.slice(0,o)}d=d.padEnd(o,"0");let u=`${r||"0"}${d}`,c=Number(u);return Number.isSafeInteger(c)?{minor:t?-c:c}:{error:"the amount is larger than this can represent exactly"}}function M(n,o,e){let t=Number(n),i=Number(o),a=Number(e);if(!Number.isInteger(t)||t<1900||t>2200||!Number.isInteger(i)||i<1||i>12||!Number.isInteger(a)||a<1||a>31)return null;let r=new Date(Date.UTC(t,i-1,a));return r.getUTCMonth()!==i-1||r.getUTCDate()!==a?null:`${String(t).padStart(4,"0")}-${String(i).padStart(2,"0")}-${String(a).padStart(2,"0")}`}function W(n){let e=String(n||"").trim().match(/^(\d{4})(\d{2})(\d{2})/);return e?M(e[1],e[2],e[3]):null}function G(n){let o=String(n||"").trim();if(!o)return null;let e=o.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);if(e){let t=M(e[1],e[2],e[3]);return t?{unambiguous:t}:null}if(e=o.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/),e){let t=M(e[3],e[1],e[2]),i=M(e[3],e[2],e[1]);return!t&&!i?null:t&&!i?{unambiguous:t,settles:"month_first"}:i&&!t?{unambiguous:i,settles:"day_first"}:{monthFirst:t,dayFirst:i}}if(e=o.match(/^(\d{1,2})[ -]([A-Za-z]{3,})[ -](\d{4})$/),e){let i=["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"].indexOf(e[2].slice(0,3).toLowerCase());if(i<0)return null;let a=M(e[3],i+1,e[1]);return a?{unambiguous:a}:null}return null}function oe(n){let o={tag:"#root",children:[],value:null},e=[o],t=/<\s*(\/?)\s*([A-Za-z0-9._:-]+)\s*>/g,i,a=0;for(;(i=t.exec(n))!==null;){let r=n.slice(a,i.index).trim();if(r){let c=e[e.length-1];c!==o&&(c.value=(c.value?`${c.value} `:"")+r)}a=t.lastIndex;let s=i[1]==="/",d=i[2].toUpperCase();if(s){for(let c=e.length-1;c>0;c--)if(e[c].tag===d){e.length=c;break}continue}for(;e.length>1&&e[e.length-1].value!==null;)e.pop();let u={tag:d,children:[],value:null};e[e.length-1].children.push(u),e.push(u)}return o}function F(n,o,e=[]){for(let t of n.children)t.tag===o&&e.push(t),F(t,o,e);return e}function y(n,o){for(let e of n.children){if(e.tag===o)return e.value;let t=y(e,o);if(t!=null)return t}return null}function T(n,o){for(let e of n.children){if(e.tag===o)return e;let t=T(e,o);if(t)return t}return null}var ie="ofx_trnamt_negative_is_outflow",ae=new Map([["CHECKING","checking"],["SAVINGS","savings"],["MONEYMRKT","savings"],["CD","savings"],["CREDITLINE","line_of_credit"],["LOAN","loan"],["MORTGAGE","loan"]]);function re(n,o){return o?"card":ae.get(String(n||"").toUpperCase())||"other"}function se(n,o){return`bank-${X(`${String(n||"")}|${String(o||"")}`)}`}function X(n){let o=2166136261,e=2646966556,t=new TextEncoder().encode(String(n));for(let i of t)o=Math.imul(o^i,16777619)>>>0,e=Math.imul(e+i+2654435769,2246822507)>>>0;return o.toString(16).padStart(8,"0")+e.toString(16).padStart(8,"0")}function ce(n){let o=String(n||"").replace(/\D/g,"");return o.length>=4?o.slice(-4):o||null}function de(n,o){let e=T(n,"BALLIST");if(!e)return{minor:null,label:null};for(let t of F(e,"BAL")){let i=[y(t,"NAME"),y(t,"DESC")].filter(Boolean).join(" ").trim();if(!/open|begin|previous|prior|start|brought forward/i.test(i))continue;let a=O(y(t,"VALUE"),{exponent:o});if(!a.error)return{minor:a.minor,label:i.slice(0,60)}}return{minor:null,label:null}}function le(n){let o=n.openingBalanceMinor,e=n.ledgerBalanceMinor,t=n.transactions.filter(d=>d.unparsedReason).length;if(o==null||e===null||e===void 0)return{state:"unverifiable",reason:"this statement carries no opening balance to check its transactions against, so the direction of every amount is taken on trust from the OFX specification rather than verified"};if(t)return{state:"unverifiable",reason:`${t} line(s) in this statement could not be read, so its own arithmetic cannot be closed and the direction of every amount is taken on trust from the OFX specification rather than verified`};let i=n.transactions.reduce((d,u)=>d+(u.rawAmountMinor||0),0),a=o+i===e,r=o-i===e,s={openingBalanceMinor:o,closingBalanceMinor:e,netMinor:i,checked:n.transactions.length};return a&&r?{state:"unverifiable",...s,reason:"every readable amount in this statement nets to zero, so both readings close it and neither one is proved; the direction is taken on trust from the OFX specification"}:a?{state:"verified",...s,reason:`${s.checked} transaction(s) move this statement from its stated opening balance to its stated closing balance exactly, and do not when every sign is read the other way`}:r&&n.balanceRole==="liability"?{state:"verified",...s,balanceSignBasis:"owed_positive",reason:"the stated opening and closing debt balances reconcile exactly against the holder-signed transactions"}:r?{state:"inverted",...s}:{state:"unreconciled",...s}}function ue(n,o){let e=n.mask?`the account ending ${n.mask}`:"an account in this file",t=a=>q(a,n.currency),i=t(o.openingBalanceMinor+o.netMinor);return o.state==="inverted"?`the amounts for ${e} are signed the OPPOSITE way round to the OFX specification. Read as the format defines them, ${t(o.openingBalanceMinor)} opening plus ${t(o.netMinor)} of activity comes to ${i}, and the statement says it closed at ${t(o.closingBalanceMinor)}; flip every sign and it closes exactly. Either the export inverted its amounts or one of its two balances is wrong, the file does not say which, so nothing was read from it. Re-download this statement from the bank, and if it comes out the same way, export it as CSV including a running balance column, which is checked row by row.`:`the transactions for ${e} do not close its own statement under either reading: ${t(o.openingBalanceMinor)} opening plus ${t(o.netMinor)} of activity comes to ${i}, reading every sign the other way comes to ${t(o.openingBalanceMinor-o.netMinor)}, and the statement says it closed at ${t(o.closingBalanceMinor)}. Either this export is missing transactions from the period it claims to cover, or one of its balances belongs to a different period. Re-export the full statement period and try again.`}function fe(n,{isCard:o}){let e=String(y(n,"CURDEF")||"USD").toUpperCase().slice(0,3)||"USD",t=P(e),i=T(n,o?"CCACCTFROM":"BANKACCTFROM")||T(n,"CCACCTFROM")||T(n,"BANKACCTFROM"),a=i?y(i,"ACCTID"):null,r=i&&(y(i,"BANKID")||y(i,"ORG"))||"",s=i?y(i,"ACCTTYPE"):null,d=re(s,o),u=T(n,"BANKTRANLIST")||T(n,"CCTRANLIST"),c=u?W(y(u,"DTSTART")):null,_=u?W(y(u,"DTEND")):null,m=T(n,"LEDGERBAL"),h=T(n,"AVAILBAL"),p=m?O(y(m,"BALAMT"),{exponent:t}):{error:"absent"},l=h?O(y(h,"BALAMT"),{exponent:t}):{error:"absent"},E=m?W(y(m,"DTASOF")):null,D=de(n,t),v=[];return(u?F(u,"STMTTRN"):[]).forEach((N,I)=>{let L=W(y(N,"DTPOSTED")),f=(y(N,"FITID")||"").trim()||null,b=(y(N,"NAME")||"").trim(),$=(y(N,"MEMO")||"").trim(),R=[b,$].filter(Boolean).join(" \u2014 ")||null,w=O(y(N,"TRNAMT"),{exponent:t}),x=`BANKTRANLIST/STMTTRN[${I}]`;if(w.error||!L){v.push({locator:x,externalId:f,postedOn:L||null,description:R,payee:b||null,rawAmountMinor:null,amountMinor:null,direction:null,unparsedReason:w.error?`the amount could not be read: ${w.error}`:"the posting date could not be read"});return}v.push({locator:x,externalId:f,postedOn:L,description:R,payee:b||null,rawAmountMinor:w.minor,amountMinor:Math.abs(w.minor),direction:w.minor<0?"outflow":"inflow",unparsedReason:null})}),{accountKey:se(r,a),institution:null,mask:ce(a),accountKind:d,balanceRole:H(d),currency:e,periodStart:c,periodEnd:_,ledgerBalanceMinor:p.error?null:p.minor,availableBalanceMinor:l.error?null:l.minor,openingBalanceMinor:D.minor,openingBalanceLabel:D.label,balanceAsOf:E,balanceSource:{format:"ofx",minor:p.error?null:p.minor,date:E},transactions:v}}function _e(n){let o=String(n||"");if(!/<\s*OFX\s*>/i.test(o))return{ok:!1,refusal:"this file has no <OFX> element, so it is not an OFX or QFX bank export"};let e=oe(o),t=[...F(e,"STMTRS").map(r=>({node:r,isCard:!1})),...F(e,"CCSTMTRS").map(r=>({node:r,isCard:!0}))];if(!t.length)return{ok:!1,refusal:"this OFX file holds no bank or credit-card statement (no <STMTRS> or <CCSTMTRS> element), so there is nothing in it to read"};let i=t.map(({node:r,isCard:s})=>fe(r,{isCard:s}));if(!i.some(r=>r.transactions.length))return{ok:!1,refusal:`this OFX file describes ${i.length} account(s) and contains no transactions`};let a=[];for(let r of i){let s=le(r);r.directionCheck=s,r.balanceSignBasis=s.state==="verified"?s.balanceSignBasis||"position":"unproved",r.directionBasis=s.state==="verified"?"verified":"trusted",r.directionNote=s.reason||null,(s.state==="inverted"||s.state==="unreconciled")&&a.push(ue(r,s))}return a.length?{ok:!1,refusal:a.join(" Also: ")}:{ok:!0,accounts:i,signConvention:ie}}var U=Object.freeze({pairedColumns:"csv_paired_debit_and_credit_columns",typeColumn:"csv_signed_amount_with_type_column",balanceVerified:"csv_signed_amount_verified_against_running_balance",bankLayout:"csv_bank_layout_negative_is_outflow"});function pe(n,o=","){let e=[],t=[],i="",a=!1;for(let r=0;r<n.length;r++){let s=n[r];if(a){s==='"'?n[r+1]==='"'?(i+='"',r++):a=!1:i+=s;continue}if(s==='"'){a=!0;continue}if(s===o){t.push(i),i="";continue}if(s===`
-`){t.push(i),e.push(t),t=[],i="";continue}s!=="\r"&&(i+=s)}return(i.length||t.length)&&(t.push(i),e.push(t)),e.filter(r=>r.some(s=>String(s).trim()))}var me={date:/^(transaction\s*)?(posted?\s*|value\s*|effective\s*|booking\s*)?date$|^posted$|^date\s*posted$/i,description:/descri|memo|payee|narrative|particular|details?$|^name$|^reference$|^transaction$/i,balance:/balance/i,type:/^type$|transaction\s*type|^dr\/?cr$|debit\s*\/?\s*credit|^direction$/i,debit:/^debit$|^withdrawal[s]?$|^money\s*out$|^paid\s*out$|^amount\s*out$/i,credit:/^credit$|^deposit[s]?$|^money\s*in$|^paid\s*in$|^amount\s*in$/i,amount:/^amount$|^value$|^transaction\s*amount$|^amt$/i},K=/^(d|dr|debit|debits|withdrawal|withdrawals|payment|purchase|checks?|out|outflow)$/i,V=/^(c|cr|credit|credits|deposit|deposits|refund|in|inflow)$/i,J=["date","amount","*","check number","description"],he=[{bank:"Chase",names:"details,posting date,description,amount,type,balance,check or slip #",date:1,description:2,amount:3,balance:5,word:0,out:/^(debit|check)$/i,into:/^(credit|dslip)$/i},{bank:"Chase",names:"transaction date,post date,description,category,type,amount,memo",date:1,description:2,amount:5,word:4,out:/^sale$/i},{bank:"Chase",names:"card,transaction date,post date,description,category,type,amount,memo",date:2,description:3,amount:6,word:5,out:/^sale$/i},{bank:"Bank of America",names:"date,description,amount,running bal.",date:0,description:1,amount:2,balance:3},{bank:"Bank of America",names:"posted date,reference number,payee,address,amount",date:0,description:2,amount:4},{bank:"Wells Fargo",names:J.join(","),date:0,description:4,amount:1},{bank:"U.S. Bank",names:"date,transaction,name,memo,amount",date:0,description:2,amount:4,word:1,out:/^debit$/i,into:/^credit$/i},{bank:"Capital One",names:"account number,transaction description,transaction date,transaction type,transaction amount,balance"},{bank:"Citi",names:"status,date,description,debit,credit,member name"},{bank:"PNC",names:"date,description,withdrawals,deposits,balance"}];function z(n){let o=n.map(e=>String(e??"").trim().toLowerCase().replace(/\s+/g," ")).join(",").replace(/,+$/,"");return he.find(e=>e.names===o)||null}function j(n){let o=String(n??"").trim(),e=o.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2}|\d{4})$/);return e?M(e[3].length===2?`20${e[3]}`:e[3],e[1],e[2]):/^\d{4}/.test(o)?G(o)?.unambiguous??null:null}function Q(n,o){let e=n.map(t=>String(t??"").trim()).find(t=>/^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(t)&&!j(t));return e?{error:`"${e}" is not a month/day/year date, which is how ${o} writes them`}:n.some(j)?{order:"us_bank"}:{error:"no value in the date column reads as a date"}}function ge(n){let o=n.slice(0,15).findIndex(z);if(o>=0){let{description:t,amount:i}=z(n[o]);return n.slice(o).filter(a=>i===void 0||String(a[i]??"").trim()||!/^(beginning|ending) balance as of /i.test(String(a[t]??"").trim()))}return n.some(t=>t[2]?.trim()==="*")&&n.every(t=>t.length===5&&j(t[0])&&!O(t[1]).error&&/^\*?$/.test(t[2].trim()))?[J,...n]:n}function be(n,o,e,t){let i=Q(e.map(s=>s[n.date]),n.bank);if(i.error)return S(`the "${o[n.date]}" column could not be read: ${i.error}`);let a=!!(n.out&&n.into);for(let s of e){let d=O(s[n.amount],{exponent:t});if(d.error||d.minor===0)continue;let u=String(s[n.word]??"").trim(),c=n.out?.test(u),_=n.into?.test(u);if(c&&d.minor>0||_&&d.minor<0)return S(`a "${u}" row has the amount ${String(s[n.amount]).trim()}, and ${n.bank} writes money leaving as a negative amount, so this file contradicts itself about which way money moved`);!c&&!_&&(a=!1)}let r=n.balance===void 0?{ok:!1}:Z(e,{amountIndex:n.amount,balanceIndex:n.balance,exponent:t});return r.ok&&!r.negativeIsOutflow?S(`the "${o[n.balance]}" column goes up where ${n.bank} writes money leaving, so this file contradicts itself`):{ok:!0,mapping:{shape:"signed",dateIndex:n.date,dateOrder:i.order,descriptionIndex:n.description,balanceIndex:n.balance??null,amountIndex:n.amount,negativeIsOutflow:!0,directionBasis:r.ok?"verified":a?"stated":"trusted",signConvention:r.ok?U.balanceVerified:U.bankLayout,establishedBy:`these are ${n.bank}'s own column names, and it writes money leaving as a negative amount`+(r.ok?`; ${r.checked} steps of the running balance agree`:"")}}}function ye(n){let o={date:[],description:[],balance:[],type:[],debit:[],credit:[],amount:[]};return n.forEach((e,t)=>{let i=String(e||"").trim();if(i)for(let[a,r]of Object.entries(me))r.test(i)&&o[a].push(t)}),o.description=o.description.filter(e=>!o.date.includes(e)&&!o.balance.includes(e)&&!o.debit.includes(e)&&!o.credit.includes(e)&&!o.amount.includes(e)),o}function Ee(n){let o=null,e=!1,t=0;for(let i of n){let a=G(i);if(a)if(t++,a.settles){if(o&&o!==a.settles)return{error:"the date column contains both day-first and month-first values"};o=a.settles}else a.unambiguous||(e=!0)}return t?e&&!o?{error:"every date in this file could be read either day-first or month-first, and nothing in the file settles which"}:{order:o||"iso"}:{error:"no value in the date column reads as a date"}}function ve(n,o){if(o==="us_bank")return j(n);let e=G(n);return e?e.unambiguous?e.unambiguous:o==="day_first"?e.dayFirst:e.monthFirst:null}function S(n,o={}){return{ok:!1,refusal:n,...o}}function Se(n,{currency:o="USD"}={}){if(!n.length)return S("this file is empty");let e=n[0].map(l=>String(l??"").trim()),t=n.slice(1);if(!t.length)return S("this file has a header row and no transactions under it");if(e.filter(l=>l&&/^-?[\d.,$()%]+$/.test(l)).length>e.length/2)return S("this file's first row is data, not column names, so no column can be identified by name");let a=ye(e),r=P(o),s=l=>t.map(E=>E[l]),d=z(e);if(d?.amount!==void 0)return be(d,e,t,r);if(!a.date.length)return S(`no column is named as a date (columns present: ${e.filter(Boolean).map(l=>`"${l}"`).join(", ")})`);let u=a.date[0];if(a.date.length>1){let l=a.date.filter(E=>/^(posted?\s*)?date$|^posted$/i.test(e[E]));if(l.length!==1)return S(`${a.date.length} columns could be the transaction date (${a.date.map(E=>`"${e[E]}"`).join(", ")}) and nothing distinguishes them`);u=l[0]}let c=d?Q(s(u),d.bank):Ee(s(u));if(c.error)return S(`the "${e[u]}" column could not be read: ${c.error}`);let _=a.description.length?a.description[0]:null,m=a.balance.length===1?a.balance[0]:null;if(a.debit.length===1&&a.credit.length===1)return{ok:!0,mapping:{shape:"paired",dateIndex:u,dateOrder:c.order,descriptionIndex:_,balanceIndex:m,debitIndex:a.debit[0],creditIndex:a.credit[0],signConvention:U.pairedColumns,establishedBy:`the columns "${e[a.debit[0]]}" and "${e[a.credit[0]]}" name the direction themselves`}};if(a.debit.length+a.credit.length===1)return S(`this file has a "${e[a.debit[0]??a.credit[0]]}" column with no matching opposite column, so a row in the missing direction cannot be told from a row with no amount`);let h=a.amount.filter(l=>l!==m);if(!h.length)return S(`no column is named as an amount (columns present: ${e.filter(Boolean).map(l=>`"${l}"`).join(", ")})`);if(h.length>1)return S(`${h.length} columns could be the amount (${h.map(l=>`"${e[l]}"`).join(", ")}) and nothing distinguishes them`);let p=h[0];if(a.type.length===1){let l=a.type[0],E=s(l).map(v=>String(v??"").trim()),D=E.filter(v=>K.test(v)||V.test(v)).length;if(D===E.filter(Boolean).length&&D>0){let v=0,C=0,N=0,I=0;return t.forEach(L=>{let f=O(L[p],{exponent:r});if(f.error||f.minor===0)return;let b=String(L[l]??"").trim();if(!K.test(b)&&!V.test(b))return;N++,f.minor<0&&I++;let $=K.test(b);f.minor<0===$&&v++,f.minor>0===$&&C++}),I&&v!==N&&C!==N?S(`the "${e[l]}" column and the sign of "${e[p]}" disagree with each other, so this file contradicts itself about which way money moved`):{ok:!0,mapping:{shape:"typed",dateIndex:u,dateOrder:c.order,descriptionIndex:_,balanceIndex:m,amountIndex:p,typeIndex:l,signConvention:U.typeColumn,establishedBy:`the "${e[l]}" column states the direction of every row`}}}}if(m!==null){let l=Z(t,{amountIndex:p,balanceIndex:m,exponent:r});return l.ok?{ok:!0,mapping:{shape:"signed",dateIndex:u,dateOrder:c.order,descriptionIndex:_,balanceIndex:m,amountIndex:p,negativeIsOutflow:l.negativeIsOutflow,signConvention:U.balanceVerified,establishedBy:`${l.checked} consecutive rows of the "${e[m]}" column move by exactly the "${e[p]}" figure when a ${l.negativeIsOutflow?"negative":"positive"} amount is read as money leaving, and never when it is read the other way`}}:S(`the "${e[p]}" column is signed, and the "${e[m]}" column does not settle which sign means money leaving (${l.reason})`)}return S(`the "${e[p]}" column is the only amount in this file and nothing in the file says which sign means money leaving the account. There is no debit/credit column pair, no transaction-type column, and no running balance to check a reading against. Re-export including a running balance, a transaction type, or separate debit and credit columns, or supply the file as OFX/QFX`)}function Z(n,{amountIndex:o,balanceIndex:e,exponent:t}){let i=n.map(c=>({amount:O(c[o],{exponent:t}),balance:O(c[e],{exponent:t})}));if(!i.every(c=>!c.amount.error&&!c.balance.error))return{ok:!1,reason:"some rows have an unreadable amount or balance"};if(i.length<3)return{ok:!1,reason:"fewer than three rows to check"};let r=(c,_)=>{let m=0;for(let h=1;h<i.length;h++){let p=i[h-1],l=i[h],E=c?l.balance.minor-p.balance.minor:p.balance.minor-l.balance.minor,D=_?-l.amount.minor:l.amount.minor,v=c?D:_?-p.amount.minor:p.amount.minor;E===v&&m++}return m},s=i.length-1,d=Math.max(r(!0,!1),r(!1,!1)),u=Math.max(r(!0,!0),r(!1,!0));return d===s&&u!==s?{ok:!0,negativeIsOutflow:!0,checked:s}:u===s&&d!==s?{ok:!0,negativeIsOutflow:!1,checked:s}:d===s&&u===s?{ok:!1,reason:"both readings fit the balance column equally, which happens when every amount is zero"}:{ok:!1,reason:`neither reading fits: ${d} of ${s} balance steps match one way and ${u} the other`}}function Ne(n,{currency:o="USD",accountHint:e=null}={}){let t=pe(String(n||"")),i=new Map(t.map((f,b)=>[f,b+1])),a=ge(t),r=(a[0]||[]).findIndex(f=>/^status$/i.test(String(f??"").trim())),s=a.filter((f,b)=>!b||!/^pending$/i.test(String(f[r]??"").trim())),d=a.length-s.length;if(d&&s.length===1)return S("every row in it is still pending at the bank, so no money has moved yet");let u=Se(s,{currency:o});if(!u.ok)return u;let{mapping:c}=u,_=P(o),m=s.slice(1),h=[];m.forEach(f=>{let b=`row ${i.get(f)}`,$=ve(f[c.dateIndex],c.dateOrder),R=c.descriptionIndex===null?null:String(f[c.descriptionIndex]??"").trim()||null,w=null,x=null,A=null;if(c.shape==="paired"){let g=O(f[c.debitIndex],{exponent:_}),k=O(f[c.creditIndex],{exponent:_}),B=!g.error&&g.minor!==0,Y=!k.error&&k.minor!==0;B&&Y?A="this row carries a figure in both the debit and the credit column":B?(w=-Math.abs(g.minor),x="outflow"):Y?(w=Math.abs(k.minor),x="inflow"):A=g.error&&k.error?`neither the debit nor the credit column could be read: ${g.error}`:"this row has no amount in either the debit or the credit column"}else{let g=O(f[c.amountIndex],{exponent:_});if(g.error)A=`the amount could not be read: ${g.error}`;else if(c.shape==="typed"){let k=String(f[c.typeIndex]??"").trim();K.test(k)?(w=-Math.abs(g.minor),x="outflow"):V.test(k)?(w=Math.abs(g.minor),x="inflow"):A=`the transaction type "${k.slice(0,24)}" is not one this can read as debit or credit`}else w=g.minor,x=(c.negativeIsOutflow?g.minor<0:g.minor>0)?"outflow":"inflow"}!$&&!A&&(A="the posting date could not be read"),h.push({locator:b,externalId:null,postedOn:$||null,description:R,payee:null,rawAmountMinor:A?null:w,amountMinor:A?null:Math.abs(w),direction:A?null:x,unparsedReason:A})});let p=h.map(f=>f.postedOn).filter(Boolean).sort(),l=m.map(f=>c.balanceIndex===null?null:O(f[c.balanceIndex],{exponent:_})),E=h.map((f,b)=>({...f,i:b})).filter(f=>f.postedOn===p.at(-1)),D=[];for(let f of[!1,!0])for(let b of[1,-1]){let $=h.map((x,A)=>A);if(f&&$.reverse(),$.length<2||c.shape==="signed"&&b===-1)continue;let R=!1;$.every((x,A)=>{let g=h[x],k=l[x];if(!g.postedOn||g.unparsedReason||!k||k.error)return!1;if(!A)return!0;let B=$[A-1];return h[B].postedOn>g.postedOn?!1:(R||=g.amountMinor!==0,b*(k.minor-l[B].minor)===(g.direction==="outflow"?-g.amountMinor:g.amountMinor))})&&R&&D.push({index:$.at(-1),sign:b})}let v=[...new Set(D.map(f=>f.index))],C=E.length===1?E[0].i:v.length===1?v[0]:E.at(-1)?.i,N=l[C]||{error:"absent"},I=[...new Set(D.map(f=>f.sign))],L=H(e?.accountKind||"other")==="liability";return{ok:!0,signConvention:c.signConvention,establishedBy:c.establishedBy,accounts:[{accountKey:e?.accountKey||null,institution:e?.institution||null,mask:e?.mask||null,accountKind:e?.accountKind||"other",balanceRole:H(e?.accountKind||"other"),currency:o,directionBasis:c.directionBasis??(c.shape==="signed"?"verified":"stated"),directionNote:c.establishedBy,periodStart:p[0]||null,periodEnd:p[p.length-1]||null,ledgerBalanceMinor:N.error?null:N.minor,balanceSource:N.error?null:{format:"csv",minor:N.minor,date:p.at(-1),row:i.get(m[C]),column:c.balanceIndex+1},balanceSignBasis:L&&(c.shape==="signed"||I.length!==1)?"unproved":I[0]===-1?"owed_positive":"position",balanceOrderUnproved:E.length>1&&v.length!==1,availableBalanceMinor:null,balanceAsOf:N.error?null:p[p.length-1]||null,pendingLeftOut:d,transactions:h}]}}var Te=Object.freeze([".ofx",".qfx"]);function we(n){if(typeof n=="string")return n;let o=new TextDecoder("utf-8",{fatal:!1}).decode(n);return o.charCodeAt(0)===65279?o.slice(1):o}function Le(n,{name:o="",format:e=null,currency:t="USD",sourceDocUid:i=null,accountHint:a=null}={}){let r=we(n),s=String(o).slice(String(o).lastIndexOf(".")).toLowerCase(),d=e||(s===".csv"||s===".tsv"?"csv":s.replace(".","")),u=i||`bankexport:${X(r)}`,c=d==="csv"?Ne(r,{currency:t,accountHint:a}):_e(r);return c.ok?{ok:!0,format:d==="qfx"?"qfx":d==="ofx"?"ofx":"csv",signConvention:c.signConvention,establishedBy:c.establishedBy||"the OFX specification signs every amount against the account balance",sourceDocUid:u,sourceLabel:o||null,accounts:c.accounts.map((_,m)=>({..._,accountKey:_.accountKey||`bank-${X(`${u}|${m}`)}`}))}:{ok:!1,format:d,sourceDocUid:u,sourceLabel:o||null,refusal:c.refusal}}function Ie(n,{maxRows:o=500}={}){let e=[];for(let t of n.accounts){let i=t.mask?`account ending ${t.mask}`:"account";e.push(`Bank export: ${t.accountKind} ${i} (${t.currency})`),t.periodStart&&t.periodEnd&&e.push(`Period: ${t.periodStart} to ${t.periodEnd}`),t.ledgerBalanceMinor!==null&&t.balanceAsOf&&e.push(`Statement balance as of ${t.balanceAsOf}: ${q(t.ledgerBalanceMinor,t.currency)}`),t.directionBasis==="trusted"?e.push("Direction of every amount below: taken on trust from the format's own specification, NOT verified against a balance."):t.directionBasis==="verified"&&e.push("Direction of every amount below: verified against this statement's own balances.");let a=t.transactions.slice(0,o);for(let r of a){if(r.unparsedReason){e.push(`${r.postedOn||"undated"} | ${r.description||"(no description)"} | not read: ${r.unparsedReason}`);continue}e.push(`${r.postedOn} | ${r.description||"(no description)"} | ${r.direction==="outflow"?"paid out":"received"} ${q(r.amountMinor,t.currency)}`)}t.transactions.length>a.length&&e.push(`[${t.transactions.length-a.length} further rows are in the ledger and not repeated here]`),e.push("")}return e.join(`
-`).trim()}function q(n,o="USD"){let e=P(o),t=n<0,i=String(Math.abs(n)).padStart(e+1,"0"),a=i.slice(0,i.length-e).replace(/\B(?=(\d{3})+(?!\d))/g,","),r=e?`.${i.slice(i.length-e)}`:"";return`${t?"-":""}${a}${r} ${o}`}export{Te as BANK_EXPORT_EXTENSIONS,U as CSV_SIGN_CONVENTIONS,ie as OFX_SIGN_CONVENTION,se as accountKeyFor,H as balanceRoleFor,P as currencyExponent,Se as detectCsvShape,X as digest,q as formatMinor,W as ofxDate,Ne as parseBankCsv,pe as parseDelimitedRows,O as parseMinorUnits,_e as parseOfx,oe as parseSgml,Le as readBankExport,Ie as renderBankExportText,le as verifyOfxDirection};
+// Standalone copy of ingest/bank-export.mjs with balanceRoleFor from fin-import.js.
+// Entry SHA-256: 1493fbb565556e10de7c75826447f37aba7323694453390cab4bbf9da57adfbf (unminified offline build).
+/**
+ * Bank export files: OFX, QFX and CSV, read into figures rather than prose.
+ *
+ * WHY THIS EXISTS, AND WHY IT IS FIRST
+ *
+ * Every bank on earth lets the account holder download their own transactions.
+ * No aggregator agreement, no approval queue, no per-account fee, and it works
+ * for the small institutions no hosted feed supports. It is the cheapest path
+ * to the one capability the research asked for most, and it needs nothing from
+ * anybody but the owner and their own browser.
+ *
+ * Read as text, a bank export is close to worthless. "15234.11" carries no
+ * meaning without its column, and a year of them embeds as a wall of digits
+ * that answers no question. The ledger (migration 0015) is where these belong:
+ * one row per transaction, an integer in minor units, a direction, and a line
+ * back to the file it was read from.
+ *
+ * THREE RULES THIS FILE KEEPS
+ *
+ * 1. NO FLOAT TOUCHES MONEY. Amounts are parsed from their digits into integer
+ *    minor units. `parseFloat("0.1") + parseFloat("0.2")` is the reason; a
+ *    ledger that is out by a cent per thousand rows is worse than one that is
+ *    obviously broken, because nobody notices.
+ *
+ * 2. THE SIGN CONVENTION IS ESTABLISHED FROM THE FORMAT, NEVER ASSUMED. Each
+ *    format states its own convention below, in a comment, next to the code
+ *    that applies it, and each is pinned by a test. A convention read backwards
+ *    turns every figure the product shows into a confident lie: income becomes
+ *    spending, a profit becomes a loss, and every citation still resolves.
+ *
+ * 3. WHEN THE SHAPE CANNOT BE ESTABLISHED, REFUSE. CSV has no standard. A file
+ *    whose amount column cannot be identified, or whose sign cannot be tied to
+ *    a direction by something IN THE FILE, is declined by name. Guessing which
+ *    column is the amount is not a smaller failure than declining; it is a
+ *    larger one wearing a smaller face.
+ *
+ * PRIVACY: an OFX file contains the FULL account number. It is never stored.
+ * The account is keyed by a stable digest of institution plus account number,
+ * and only the last four digits survive, in the column the schema already
+ * restricts to four characters.
+ */
+
+// The ledger write boundary owns the money rules. See the note beside the
+// re-export below; this is the same direction ingest already depends in for
+// the transcript reader.
+function balanceRoleFor(accountKind) {
+  if (["card", "loan", "line_of_credit"].includes(accountKind)) return "liability";
+  if (["checking", "savings"].includes(accountKind)) return "asset";
+  return "neither";
+}
+
+/* ------------------------------------------------------------------ money */
+
+/**
+ * Minor-unit exponents for the currencies a bank export realistically names.
+ * Anything unlisted is treated as two, which is right for the overwhelming
+ * majority and is recorded on the row alongside its currency so a wrong guess
+ * is visible rather than silent.
+ */
+const CURRENCY_EXPONENT = new Map([
+  ["JPY", 0], ["KRW", 0], ["CLP", 0], ["ISK", 0], ["VND", 0],
+  ["BHD", 3], ["JOD", 3], ["KWD", 3], ["OMR", 3], ["TND", 3],
+]);
+
+export function currencyExponent(code) {
+  return CURRENCY_EXPONENT.get(String(code || "USD").toUpperCase()) ?? 2;
+}
+
+/**
+ * A written amount, into integer minor units.
+ *
+ * Returns `{ minor }` or `{ error }`. It NEVER returns a rounded figure: a
+ * value carrying more fractional digits than its currency has is refused
+ * unless the extra digits are zeros, because silently dropping half a cent is
+ * the same class of mistake as inventing one.
+ *
+ * Accepted: leading or trailing sign, parentheses for negative (the accounting
+ * convention every spreadsheet emits), a currency symbol, and grouping
+ * separators. Refused: a bare comma that could be either a decimal separator or
+ * a group separator, which is a real ambiguity in exports from mixed locales.
+ */
+export function parseMinorUnits(raw, { exponent = 2 } = {}) {
+  if (raw === null || raw === undefined) return { error: "no value" };
+  let text = String(raw).trim();
+  if (!text) return { error: "no value" };
+
+  let negative = false;
+  if (/^\(.*\)$/.test(text)) { negative = true; text = text.slice(1, -1).trim(); }
+  // A currency symbol or code may sit on either side. Strip letters and symbols
+  // but not digits, separators or signs.
+  text = text.replace(/[^\d.,+\-\s]/g, "").trim();
+  if (/^[-+]/.test(text)) { if (text[0] === "-") negative = !negative; text = text.slice(1).trim(); }
+  if (/[-+]$/.test(text)) { if (text.endsWith("-")) negative = !negative; text = text.slice(0, -1).trim(); }
+  text = text.replace(/\s/g, "");
+  if (!text) return { error: "no digits" };
+  if (/[-+]/.test(text)) return { error: `"${String(raw).slice(0, 24)}" carries more than one sign` };
+
+  const dots = (text.match(/\./g) || []).length;
+  const commas = (text.match(/,/g) || []).length;
+  let integerPart;
+  let fractionPart = "";
+
+  if (dots && commas) {
+    // Whichever separator appears last is the decimal one; the other groups.
+    const decimal = text.lastIndexOf(".") > text.lastIndexOf(",") ? "." : ",";
+    const group = decimal === "." ? "," : ".";
+    const cut = text.lastIndexOf(decimal);
+    integerPart = text.slice(0, cut).split(group).join("");
+    fractionPart = text.slice(cut + 1);
+    if (integerPart.includes(decimal)) return { error: `"${String(raw).slice(0, 24)}" has more than one decimal separator` };
+  } else if (dots > 1 || commas > 1) {
+    // Repeated separator can only be grouping.
+    integerPart = text.split(dots > 1 ? "." : ",").join("");
+  } else if (commas === 1) {
+    const after = text.slice(text.indexOf(",") + 1);
+    // "1,234" is one thousand two hundred and thirty four everywhere. "1,23"
+    // is one and twenty three hundredths in half the world and unwritable in
+    // the other half, so it is refused rather than resolved by coin flip.
+    if (after.length === 3) integerPart = text.split(",").join("");
+    else return {
+      error: `"${String(raw).slice(0, 24)}" could be either 1.234,56-style or 1,234.56-style, ` +
+        "so its decimal separator cannot be established from the value alone",
+    };
+  } else if (dots === 1) {
+    integerPart = text.slice(0, text.indexOf("."));
+    fractionPart = text.slice(text.indexOf(".") + 1);
+  } else {
+    integerPart = text;
+  }
+
+  if (!/^\d*$/.test(integerPart) || !/^\d*$/.test(fractionPart)) {
+    return { error: `"${String(raw).slice(0, 24)}" is not a number` };
+  }
+  if (!integerPart && !fractionPart) return { error: "no digits" };
+
+  let fraction = fractionPart;
+  if (fraction.length > exponent) {
+    const extra = fraction.slice(exponent);
+    if (/[^0]/.test(extra)) {
+      return {
+        error: `"${String(raw).slice(0, 24)}" carries ${fraction.length} decimal places where this ` +
+          `currency has ${exponent}; rounding it would invent a figure`,
+      };
+    }
+    fraction = fraction.slice(0, exponent);
+  }
+  fraction = fraction.padEnd(exponent, "0");
+
+  const digits = `${integerPart || "0"}${fraction}`;
+  const minor = Number(digits);
+  if (!Number.isSafeInteger(minor)) return { error: "the amount is larger than this can represent exactly" };
+  return { minor: negative ? -minor : minor };
+}
+
+/* ------------------------------------------------------------------ dates */
+
+/** A date the ledger will accept: YYYY-MM-DD, or null. */
+function isoDate(y, m, d) {
+  const year = Number(y), month = Number(m), day = Number(d);
+  if (!Number.isInteger(year) || year < 1900 || year > 2200) return null;
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) return null;
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/**
+ * An OFX timestamp: YYYYMMDD, optionally HHMMSS and an optional [-7:MST] zone.
+ * Only the calendar date is kept; the ledger dates a posting to a day and a
+ * time-of-day would imply a precision the statement does not have.
+ */
+export function ofxDate(raw) {
+  const text = String(raw || "").trim();
+  const m = text.match(/^(\d{4})(\d{2})(\d{2})/);
+  return m ? isoDate(m[1], m[2], m[3]) : null;
+}
+
+/**
+ * A CSV date. Unambiguous forms only, plus the two US/European orders resolved
+ * ACROSS THE WHOLE COLUMN rather than per value: a column containing a day
+ * above twelve settles the order for every row in it. A column where the order
+ * cannot be settled is refused by the caller, never guessed, because a
+ * mis-ordered date column silently moves a whole month of activity.
+ */
+function csvDateCandidates(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  let m = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) { const iso = isoDate(m[1], m[2], m[3]); return iso ? { unambiguous: iso } : null; }
+  m = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (m) {
+    const monthFirst = isoDate(m[3], m[1], m[2]);
+    const dayFirst = isoDate(m[3], m[2], m[1]);
+    if (!monthFirst && !dayFirst) return null;
+    if (monthFirst && !dayFirst) return { unambiguous: monthFirst, settles: "month_first" };
+    if (dayFirst && !monthFirst) return { unambiguous: dayFirst, settles: "day_first" };
+    return { monthFirst, dayFirst };
+  }
+  m = text.match(/^(\d{1,2})[ -]([A-Za-z]{3,})[ -](\d{4})$/);
+  if (m) {
+    const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    const idx = months.indexOf(m[2].slice(0, 3).toLowerCase());
+    if (idx < 0) return null;
+    const iso = isoDate(m[3], idx + 1, m[1]);
+    return iso ? { unambiguous: iso } : null;
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------- OFX / QFX */
+
+/**
+ * OFX 1.x is SGML: leaf elements have an opening tag and a value and usually no
+ * closing tag at all. OFX 2.x is well-formed XML. QFX is OFX plus a couple of
+ * vendor tags. One tokenizer reads all three, because they are the same
+ * grammar with a stricter cousin.
+ *
+ * Returns a tree of `{ tag, children, value }`. Values are the text between a
+ * leaf's opening tag and whatever comes next.
+ */
+export function parseSgml(text) {
+  const root = { tag: "#root", children: [], value: null };
+  const stack = [root];
+  const tagPattern = /<\s*(\/?)\s*([A-Za-z0-9._:-]+)\s*>/g;
+  let match;
+  let cursor = 0;
+  while ((match = tagPattern.exec(text)) !== null) {
+    const between = text.slice(cursor, match.index).trim();
+    if (between) {
+      const top = stack[stack.length - 1];
+      if (top !== root) top.value = (top.value ? `${top.value} ` : "") + between;
+    }
+    cursor = tagPattern.lastIndex;
+    const closing = match[1] === "/";
+    const tag = match[2].toUpperCase();
+    if (closing) {
+      // Close the nearest matching ancestor. An unclosed SGML leaf inside it is
+      // closed implicitly, which is exactly what the format means.
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack[i].tag === tag) { stack.length = i; break; }
+      }
+      continue;
+    }
+    // SGML closes a leaf implicitly. An element that already has text and then
+    // meets another opening tag has ended, so it is popped before the new one
+    // is pushed. Without this every unclosed OFX leaf nests inside the one
+    // before it and the tree is a chain rather than a record.
+    while (stack.length > 1 && stack[stack.length - 1].value !== null) stack.pop();
+    const node = { tag, children: [], value: null };
+    stack[stack.length - 1].children.push(node);
+    stack.push(node);
+  }
+  return root;
+}
+
+function findAll(node, tag, out = []) {
+  for (const child of node.children) {
+    if (child.tag === tag) out.push(child);
+    findAll(child, tag, out);
+  }
+  return out;
+}
+
+function firstValue(node, tag) {
+  for (const child of node.children) {
+    if (child.tag === tag) return child.value;
+    const nested = firstValue(child, tag);
+    if (nested !== null && nested !== undefined) return nested;
+  }
+  return null;
+}
+
+function firstChild(node, tag) {
+  for (const child of node.children) {
+    if (child.tag === tag) return child;
+    const nested = firstChild(child, tag);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+/**
+ * THE OFX SIGN CONVENTION, WRITTEN DOWN ONCE.
+ *
+ * OFX <TRNAMT> is SIGNED RELATIVE TO THE ACCOUNT'S OWN BALANCE.
+ *
+ *     TRNAMT is NEGATIVE  ->  the balance goes DOWN  ->  money LEAVES  ->  outflow
+ *     TRNAMT is POSITIVE  ->  the balance goes UP    ->  money ARRIVES ->  inflow
+ *
+ * This is the opposite of the hosted feed in `worker/src/lib/bank-feed.js`,
+ * where a positive number means money leaving. Two sources, two conventions,
+ * one ledger: both are normalised HERE, at the write boundary, into an unsigned
+ * `amount_minor` plus an explicit `direction`, and the signed source figure is
+ * kept in `raw_amount_minor` next to the name of the convention it came from,
+ * so a disagreement is diagnosable instead of merely wrong.
+ *
+ * On a credit card statement the same rule holds against the card's balance:
+ * a purchase is negative and a payment to the card is positive. The ledger
+ * records the card as a liability, which is where "money you owe is not money
+ * you hold" is enforced, not here.
+ */
+export const OFX_SIGN_CONVENTION = "ofx_trnamt_negative_is_outflow";
+
+const OFX_ACCOUNT_KIND = new Map([
+  ["CHECKING", "checking"], ["SAVINGS", "savings"], ["MONEYMRKT", "savings"],
+  ["CD", "savings"], ["CREDITLINE", "line_of_credit"], ["LOAN", "loan"], ["MORTGAGE", "loan"],
+]);
+
+function accountKindFor(acctType, isCard) {
+  if (isCard) return "card";
+  return OFX_ACCOUNT_KIND.get(String(acctType || "").toUpperCase()) || "other";
+}
+
+/**
+ * Re-exported from the ledger write boundary, deliberately not redefined here.
+ * "What counts as money you hold" is one rule and it has one home; a second
+ * copy of it in the file reader is how a card ends up counted as cash.
+ */
+export { balanceRoleFor };
+
+/**
+ * A stable, non-reversible key for an account.
+ *
+ * The full account number never reaches the database. This digest is what makes
+ * a second import of an overlapping export land on the SAME account row instead
+ * of creating a second one, and it is deliberately not decodable back into the
+ * number it was built from.
+ */
+export function accountKeyFor(institutionId, accountNumber) {
+  return `bank-${digest(`${String(institutionId || "")}|${String(accountNumber || "")}`)}`;
+}
+
+/**
+ * A small, stable, non-cryptographic digest (FNV-1a, 64 bits, hex).
+ *
+ * Used for identity, never for secrecy or integrity. It runs identically in
+ * Node and in a Worker with no dependency and no async, which matters because
+ * the same identifiers have to be derivable on both sides of the install.
+ */
+export function digest(text) {
+  let hi = 0x811c9dc5, lo = 0x9dc5811c;
+  const bytes = new TextEncoder().encode(String(text));
+  for (const byte of bytes) {
+    hi = Math.imul(hi ^ byte, 0x01000193) >>> 0;
+    lo = Math.imul(lo + byte + 0x9e3779b9, 0x85ebca6b) >>> 0;
+  }
+  return (hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0"));
+}
+
+function maskOf(accountNumber) {
+  const digits = String(accountNumber || "").replace(/\D/g, "");
+  return digits.length >= 4 ? digits.slice(-4) : (digits || null);
+}
+
+/**
+ * The opening balance the STATEMENT ITSELF states, or null.
+ *
+ * OFX has no required opening-balance element, which is why the check below is
+ * conditional rather than universal. What it does have is `<BALLIST>`, an
+ * optional list of named balances a bank may include, and the one worth reading
+ * is the balance the period STARTED at. Only the file's own opening balance is
+ * accepted as an anchor: it came off the same statement as the transactions and
+ * the closing balance, so if the three disagree the disagreement is about the
+ * figures and nothing else. A balance from anywhere else — a previous month's
+ * import, a figure the operator typed — can disagree for reasons that have
+ * nothing to do with a sign convention (a gap between statements, a pending
+ * item, a correction), and a check that refuses good files for the wrong reason
+ * teaches the operator to switch it off.
+ */
+function openingBalanceFrom(node, exponent) {
+  const list = firstChild(node, "BALLIST");
+  if (!list) return { minor: null, label: null };
+  for (const bal of findAll(list, "BAL")) {
+    const label = [firstValue(bal, "NAME"), firstValue(bal, "DESC")].filter(Boolean).join(" ").trim();
+    if (!/open|begin|previous|prior|start|brought forward/i.test(label)) continue;
+    const parsed = parseMinorUnits(firstValue(bal, "VALUE"), { exponent });
+    if (parsed.error) continue;
+    return { minor: parsed.minor, label: label.slice(0, 60) };
+  }
+  return { minor: null, label: null };
+}
+
+/**
+ * DOES THIS STATEMENT'S OWN ARITHMETIC AGREE WITH THE SPEC'S SIGN CONVENTION?
+ *
+ * The OFX convention above is TRUE BY SPECIFICATION, and until this function
+ * existed it was also never checked. A card export that writes a purchase as a
+ * positive number — rare, but real — would have landed every purchase as money
+ * arriving, every payment as money leaving, and the ledger would have looked
+ * entirely plausible with a citation under every figure. That is the exact
+ * failure mode the CSV reader already refuses to allow, and there was no reason
+ * the OFX reader should get a pass on it just because a document says so.
+ *
+ * So: where the statement states an opening balance, opening plus the period's
+ * activity must equal the closing balance under the convention as written, and
+ * must NOT equal it with every sign flipped. Returns one of four states, and
+ * `unverifiable` is a first-class answer rather than a quiet success.
+ */
+export function verifyOfxDirection(account) {
+  const opening = account.openingBalanceMinor;
+  const closing = account.ledgerBalanceMinor;
+  const unread = account.transactions.filter((txn) => txn.unparsedReason).length;
+  if (opening === null || opening === undefined || closing === null || closing === undefined) {
+    return {
+      state: "unverifiable",
+      reason: "this statement carries no opening balance to check its transactions against, so the " +
+        "direction of every amount is taken on trust from the OFX specification rather than verified",
+    };
+  }
+  if (unread) {
+    return {
+      state: "unverifiable",
+      reason: `${unread} line(s) in this statement could not be read, so its own arithmetic cannot be ` +
+        "closed and the direction of every amount is taken on trust from the OFX specification rather than verified",
+    };
+  }
+  const net = account.transactions.reduce((total, txn) => total + (txn.rawAmountMinor || 0), 0);
+  const asWritten = opening + net === closing;
+  const flipped = opening - net === closing;
+  const figures = {
+    openingBalanceMinor: opening,
+    closingBalanceMinor: closing,
+    netMinor: net,
+    checked: account.transactions.length,
+  };
+  if (asWritten && flipped) {
+    return {
+      state: "unverifiable",
+      ...figures,
+      reason: "every readable amount in this statement nets to zero, so both readings close it and " +
+        "neither one is proved; the direction is taken on trust from the OFX specification",
+    };
+  }
+  if (asWritten) {
+    return {
+      state: "verified",
+      ...figures,
+      reason: `${figures.checked} transaction(s) move this statement from its stated opening balance to its ` +
+        "stated closing balance exactly, and do not when every sign is read the other way",
+    };
+  }
+  // Liability statements may state positive debt while transaction amounts
+  // remain signed from the holder's side. Prove the balance convention without
+  // reversing purchases and payments.
+  if (flipped && account.balanceRole === "liability") return {
+    state: "verified", ...figures, balanceSignBasis: "owed_positive",
+    reason: "the stated opening and closing debt balances reconcile exactly against the holder-signed transactions",
+  };
+  if (flipped) return { state: "inverted", ...figures };
+  return { state: "unreconciled", ...figures };
+}
+
+/**
+ * WHY A FILE THAT ONLY FITS INVERTED IS REFUSED RATHER THAN ADOPTED.
+ *
+ * When the flipped reading closes the statement and the written one does not,
+ * there are at least two explanations and the file does not say which: the bank
+ * inverted its amounts, or one of the two balances is wrong (a prior period's
+ * closing written into the opening slot is the common one). Adopting the
+ * flipped reading picks the flattering explanation on the strength of a single
+ * arithmetic identity, and then writes a full month of inverted figures into a
+ * ledger that will be summed by code, and read by people, who never see the
+ * receipt that said so. Refusing costs the owner one re-export. Adopting costs
+ * them a P&L that is exactly backwards with a real citation under every number,
+ * which is the failure this product exists to make impossible.
+ */
+function directionRefusal(account, check) {
+  const where = account.mask ? `the account ending ${account.mask}` : "an account in this file";
+  const money = (value) => formatMinor(value, account.currency);
+  const asWritten = money(check.openingBalanceMinor + check.netMinor);
+  if (check.state === "inverted") {
+    return `the amounts for ${where} are signed the OPPOSITE way round to the OFX specification. Read as the ` +
+      `format defines them, ${money(check.openingBalanceMinor)} opening plus ${money(check.netMinor)} of ` +
+      `activity comes to ${asWritten}, and the statement says it closed at ` +
+      `${money(check.closingBalanceMinor)}; flip every sign and it closes exactly. Either the export inverted ` +
+      "its amounts or one of its two balances is wrong, the file does not say which, so nothing was read from " +
+      "it. Re-download this statement from the bank, and if it comes out the same way, export it as CSV " +
+      "including a running balance column, which is checked row by row.";
+  }
+  return `the transactions for ${where} do not close its own statement under either reading: ` +
+    `${money(check.openingBalanceMinor)} opening plus ${money(check.netMinor)} of activity comes to ` +
+    `${asWritten}, reading every sign the other way comes to ` +
+    `${money(check.openingBalanceMinor - check.netMinor)}, and the statement says it closed at ` +
+    `${money(check.closingBalanceMinor)}. Either this export is missing transactions from the period it ` +
+    "claims to cover, or one of its balances belongs to a different period. Re-export the full statement " +
+    "period and try again.";
+}
+
+function readOfxStatement(node, { isCard }) {
+  const currency = String(firstValue(node, "CURDEF") || "USD").toUpperCase().slice(0, 3) || "USD";
+  const exponent = currencyExponent(currency);
+  const acctFrom = firstChild(node, isCard ? "CCACCTFROM" : "BANKACCTFROM") || firstChild(node, "CCACCTFROM") || firstChild(node, "BANKACCTFROM");
+  const accountNumber = acctFrom ? firstValue(acctFrom, "ACCTID") : null;
+  const institutionId = acctFrom ? (firstValue(acctFrom, "BANKID") || firstValue(acctFrom, "ORG") || "") : "";
+  const acctType = acctFrom ? firstValue(acctFrom, "ACCTTYPE") : null;
+  const accountKind = accountKindFor(acctType, isCard);
+
+  const tranList = firstChild(node, "BANKTRANLIST") || firstChild(node, "CCTRANLIST");
+  const periodStart = tranList ? ofxDate(firstValue(tranList, "DTSTART")) : null;
+  const periodEnd = tranList ? ofxDate(firstValue(tranList, "DTEND")) : null;
+
+  const ledgerBal = firstChild(node, "LEDGERBAL");
+  const availBal = firstChild(node, "AVAILBAL");
+  const ledgerAmount = ledgerBal ? parseMinorUnits(firstValue(ledgerBal, "BALAMT"), { exponent }) : { error: "absent" };
+  const availAmount = availBal ? parseMinorUnits(firstValue(availBal, "BALAMT"), { exponent }) : { error: "absent" };
+  const balanceAsOf = ledgerBal ? ofxDate(firstValue(ledgerBal, "DTASOF")) : null;
+  const opening = openingBalanceFrom(node, exponent);
+
+  const transactions = [];
+  const rawTransactions = tranList ? findAll(tranList, "STMTTRN") : [];
+  rawTransactions.forEach((txn, index) => {
+    const postedOn = ofxDate(firstValue(txn, "DTPOSTED"));
+    const externalId = (firstValue(txn, "FITID") || "").trim() || null;
+    const name = (firstValue(txn, "NAME") || "").trim();
+    const memo = (firstValue(txn, "MEMO") || "").trim();
+    const description = [name, memo].filter(Boolean).join(" — ") || null;
+    const amount = parseMinorUnits(firstValue(txn, "TRNAMT"), { exponent });
+    const locator = `BANKTRANLIST/STMTTRN[${index}]`;
+
+    if (amount.error || !postedOn) {
+      transactions.push({
+        locator,
+        externalId,
+        postedOn: postedOn || null,
+        description,
+        payee: name || null,
+        rawAmountMinor: null,
+        amountMinor: null,
+        direction: null,
+        // The one state that makes "I could not read this" real. The ledger
+        // refuses by CHECK to store a figure alongside it.
+        unparsedReason: amount.error
+          ? `the amount could not be read: ${amount.error}`
+          : "the posting date could not be read",
+      });
+      return;
+    }
+    transactions.push({
+      locator,
+      externalId,
+      postedOn,
+      description,
+      payee: name || null,
+      rawAmountMinor: amount.minor,
+      amountMinor: Math.abs(amount.minor),
+      // THE CONVENTION, APPLIED. See OFX_SIGN_CONVENTION above.
+      direction: amount.minor < 0 ? "outflow" : "inflow",
+      unparsedReason: null,
+    });
+  });
+
+  return {
+    accountKey: accountKeyFor(institutionId, accountNumber),
+    institution: null,
+    mask: maskOf(accountNumber),
+    accountKind,
+    balanceRole: balanceRoleFor(accountKind),
+    currency,
+    periodStart,
+    periodEnd,
+    ledgerBalanceMinor: ledgerAmount.error ? null : ledgerAmount.minor,
+    availableBalanceMinor: availAmount.error ? null : availAmount.minor,
+    openingBalanceMinor: opening.minor,
+    openingBalanceLabel: opening.label,
+    balanceAsOf,
+    balanceSource: { format: "ofx", minor: ledgerAmount.error ? null : ledgerAmount.minor, date: balanceAsOf },
+    transactions,
+  };
+}
+
+/**
+ * Read an OFX or QFX export.
+ *
+ * Returns `{ ok: true, accounts }` or `{ ok: false, refusal }`. A file that is
+ * not OFX at all is refused by name rather than parsed into an empty statement
+ * that would report a successful import of nothing.
+ */
+export function parseOfx(text) {
+  const body = String(text || "");
+  if (!/<\s*OFX\s*>/i.test(body)) {
+    return {
+      ok: false,
+      refusal: "this file has no <OFX> element, so it is not an OFX or QFX bank export",
+    };
+  }
+  const tree = parseSgml(body);
+  const statements = [
+    ...findAll(tree, "STMTRS").map((node) => ({ node, isCard: false })),
+    ...findAll(tree, "CCSTMTRS").map((node) => ({ node, isCard: true })),
+  ];
+  if (!statements.length) {
+    return {
+      ok: false,
+      refusal: "this OFX file holds no bank or credit-card statement " +
+        "(no <STMTRS> or <CCSTMTRS> element), so there is nothing in it to read",
+    };
+  }
+  const accounts = statements.map(({ node, isCard }) => readOfxStatement(node, { isCard }));
+  if (!accounts.some((account) => account.transactions.length)) {
+    return {
+      ok: false,
+      refusal: `this OFX file describes ${accounts.length} account(s) and contains no transactions`,
+    };
+  }
+
+  // The spec's convention, checked against the statement's own arithmetic
+  // wherever the statement gives us something to check it with. One account
+  // failing refuses the whole file: a file that is wrong about one account has
+  // not earned the benefit of the doubt about the others.
+  const refusals = [];
+  for (const account of accounts) {
+    const check = verifyOfxDirection(account);
+    account.directionCheck = check;
+    account.balanceSignBasis = check.state === "verified" ? (check.balanceSignBasis || "position") : "unproved";
+    account.directionBasis = check.state === "verified" ? "verified" : "trusted";
+    account.directionNote = check.reason || null;
+    if (check.state === "inverted" || check.state === "unreconciled") refusals.push(directionRefusal(account, check));
+  }
+  if (refusals.length) return { ok: false, refusal: refusals.join(" Also: ") };
+
+  return { ok: true, accounts, signConvention: OFX_SIGN_CONVENTION };
+}
+
+/* --------------------------------------------------------------- CSV */
+
+/**
+ * THE CSV PROBLEM, STATED PLAINLY.
+ *
+ * CSV has no standard shape. Two banks export the same month as two different
+ * files, and neither declares what its columns mean. There are exactly three
+ * ways a file can TELL us which way money moved, and this reader accepts only
+ * those three:
+ *
+ *   A. A DEBIT column and a CREDIT column (or withdrawal/deposit, money out /
+ *      money in, paid out / paid in). The column NAMES carry the direction.
+ *   B. A single signed amount PLUS a type column whose values say debit or
+ *      credit. The type carries the direction; the sign is cross-checked
+ *      against it and a file that contradicts itself is refused.
+ *   C. A single signed amount PLUS a running balance column. The direction is
+ *      DERIVED and then VERIFIED: under the correct convention every balance
+ *      delta equals its row's amount. One convention must fit every checkable
+ *      row and the other must not.
+ *
+ * A single signed amount column with none of those is REFUSED. It is genuinely
+ * unknowable from the file which sign means money leaving, roughly half of real
+ * exports use each, and being wrong inverts every figure downstream.
+ */
+export const CSV_SIGN_CONVENTIONS = Object.freeze({
+  pairedColumns: "csv_paired_debit_and_credit_columns",
+  typeColumn: "csv_signed_amount_with_type_column",
+  balanceVerified: "csv_signed_amount_verified_against_running_balance",
+  bankLayout: "csv_bank_layout_negative_is_outflow",
+});
+
+export function parseDelimitedRows(text, delimiter = ",") {
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++; }
+        else quoted = false;
+      } else cell += c;
+      continue;
+    }
+    if (c === '"') { quoted = true; continue; }
+    if (c === delimiter) { row.push(cell); cell = ""; continue; }
+    if (c === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; continue; }
+    if (c === "\r") continue;
+    cell += c;
+  }
+  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((value) => String(value).trim()));
+}
+
+const HEADER_PATTERNS = {
+  date: /^(transaction\s*)?(post(?:ed|ing)?\s*|value\s*|effective\s*|booking\s*)?date$|^posted$|^date\s*posted$/i,
+  description: /descri|memo|payee|narrative|particular|details?$|^name$|^reference$|^transaction$/i,
+  balance: /balance/i,
+  type: /^type$|transaction\s*type|^dr\/?cr$|debit\s*\/?\s*credit|^direction$/i,
+  debit: /^debit$|^withdrawal[s]?$|^money\s*out$|^paid\s*out$|^amount\s*out$/i,
+  credit: /^credit$|^deposit[s]?$|^money\s*in$|^paid\s*in$|^amount\s*in$/i,
+  amount: /^amount$|^value$|^transaction\s*amount$|^amt$/i,
+};
+
+const DEBIT_WORDS = /^(d|dr|debit|debits|withdrawal|withdrawals|payment|purchase|checks?|out|outflow)$/i;
+const CREDIT_WORDS = /^(c|cr|credit|credits|deposit|deposits|refund|in|inflow)$/i;
+
+/**
+ * The column names big US banks put in their own downloads. All of them write
+ * the month before the day. Where `amount` is given, the file has one signed
+ * amount and money leaving the account is negative; `out` and `into` are the
+ * bank's own words for a direction, and one row whose word and sign disagree
+ * refuses the file. A file with any other names still has to prove its sign.
+ */
+const WELLS_FARGO = ["date", "amount", "*", "check number", "description"]; // that bank writes no names at all
+const US_BANK_LAYOUTS = [
+  { bank: "Chase", names: "details,posting date,description,amount,type,balance,check or slip #",
+    date: 1, description: 2, amount: 3, balance: 5, word: 0, out: /^(debit|check)$/i, into: /^(credit|dslip)$/i },
+  { bank: "Chase", names: "transaction date,post date,description,category,type,amount,memo",
+    date: 1, description: 2, amount: 5, word: 4, out: /^sale$/i },
+  { bank: "Chase", names: "card,transaction date,post date,description,category,type,amount,memo",
+    date: 2, description: 3, amount: 6, word: 5, out: /^sale$/i },
+  { bank: "Bank of America", names: "date,description,amount,running bal.", date: 0, description: 1, amount: 2, balance: 3 },
+  { bank: "Bank of America", names: "posted date,reference number,payee,address,amount", date: 0, description: 2, amount: 4 },
+  { bank: "Wells Fargo", names: WELLS_FARGO.join(","), date: 0, description: 4, amount: 1 },
+  { bank: "U.S. Bank", names: "date,transaction,name,memo,amount",
+    date: 0, description: 2, amount: 4, word: 1, out: /^debit$/i, into: /^credit$/i },
+  // These name the direction themselves; only their dates need the bank's own order.
+  { bank: "Capital One", names: "account number,transaction description,transaction date,transaction type,transaction amount,balance" },
+  { bank: "Citi", names: "status,date,description,debit,credit,member name" },
+  { bank: "PNC", names: "date,description,withdrawals,deposits,balance" },
+];
+
+function layoutOf(row) {
+  const names = row.map((cell) => String(cell ?? "").trim().toLowerCase().replace(/\s+/g, " ")).join(",").replace(/,+$/, "");
+  return US_BANK_LAYOUTS.find((layout) => layout.names === names) || null;
+}
+
+/** A date from one of those banks: month first, the year in two or four digits, or ISO. */
+function usBankDate(raw) {
+  const text = String(raw ?? "").trim();
+  const m = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2}|\d{4})$/);
+  if (m) return isoDate(m[3].length === 2 ? `20${m[3]}` : m[3], m[1], m[2]);
+  return /^\d{4}/.test(text) ? csvDateCandidates(text)?.unambiguous ?? null : null;
+}
+
+function usBankDateOrder(values, bank) {
+  const odd = values.map((value) => String(value ?? "").trim())
+    .find((value) => /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(value) && !usBankDate(value));
+  if (odd) return { error: `"${odd}" is not a month/day/year date, which is how ${bank} writes them` };
+  return values.some(usBankDate) ? { order: "us_bank" } : { error: "no value in the date column reads as a date" };
+}
+
+/** Start at the column names. Bank of America puts a summary above them; Wells Fargo has none. */
+function fromColumnNames(rows) {
+  const at = rows.slice(0, 15).findIndex(layoutOf);
+  if (at >= 0) {
+    const { description, amount } = layoutOf(rows[at]);
+    return rows.slice(at).filter((row) => amount === undefined || String(row[amount] ?? "").trim() ||
+      !/^(beginning|ending) balance as of /i.test(String(row[description] ?? "").trim()));
+  }
+  const wellsFargo = rows.some((row) => row[2]?.trim() === "*") && rows.every((row) => row.length === 5 &&
+    usBankDate(row[0]) && !parseMinorUnits(row[1]).error && /^\*?$/.test(row[2].trim()));
+  return wellsFargo ? [WELLS_FARGO, ...rows] : rows;
+}
+
+/** One signed amount under a bank's own names. Its words and its balance may confirm the sign, never contradict it. */
+function bankLayoutShape(bank, header, body, exponent) {
+  const order = usBankDateOrder(body.map((row) => row[bank.date]), bank.bank);
+  if (order.error) return refuse(`the "${header[bank.date]}" column could not be read: ${order.error}`);
+  let everyRowNamed = Boolean(bank.out && bank.into);
+  for (const row of body) {
+    const amount = parseMinorUnits(row[bank.amount], { exponent });
+    if (amount.error || amount.minor === 0) continue;
+    const word = String(row[bank.word] ?? "").trim();
+    const out = bank.out?.test(word), into = bank.into?.test(word);
+    if ((out && amount.minor > 0) || (into && amount.minor < 0)) {
+      return refuse(`a "${word}" row has the amount ${String(row[bank.amount]).trim()}, and ${bank.bank} writes money leaving ` +
+        "as a negative amount, so this file contradicts itself about which way money moved");
+    }
+    if (!out && !into) everyRowNamed = false;
+  }
+  const balance = bank.balance === undefined ? { ok: false }
+    : verifyAgainstBalance(body, { amountIndex: bank.amount, balanceIndex: bank.balance, exponent });
+  if (balance.ok && !balance.negativeIsOutflow) {
+    return refuse(`the "${header[bank.balance]}" column goes up where ${bank.bank} writes money leaving, so this file contradicts itself`);
+  }
+  return {
+    ok: true,
+    mapping: {
+      shape: "signed",
+      dateIndex: bank.date,
+      dateOrder: order.order,
+      descriptionIndex: bank.description,
+      balanceIndex: bank.balance ?? null,
+      amountIndex: bank.amount,
+      negativeIsOutflow: true,
+      directionBasis: balance.ok ? "verified" : everyRowNamed ? "stated" : "trusted",
+      signConvention: balance.ok ? CSV_SIGN_CONVENTIONS.balanceVerified : CSV_SIGN_CONVENTIONS.bankLayout,
+      establishedBy: `these are ${bank.bank}'s own column names, and it writes money leaving as a negative amount` +
+        (balance.ok ? `; ${balance.checked} steps of the running balance agree` : ""),
+    },
+  };
+}
+
+function classifyHeaders(header) {
+  const found = { date: [], description: [], balance: [], type: [], debit: [], credit: [], amount: [] };
+  header.forEach((raw, index) => {
+    const name = String(raw || "").trim();
+    if (!name) return;
+    for (const [role, pattern] of Object.entries(HEADER_PATTERNS)) {
+      if (pattern.test(name)) found[role].push(index);
+    }
+  });
+  // "Date" also matches the loose description pattern in some files; a column
+  // is only a description if it is not already a better-named thing.
+  found.description = found.description.filter((i) =>
+    !found.date.includes(i) && !found.balance.includes(i) &&
+    !found.debit.includes(i) && !found.credit.includes(i) && !found.amount.includes(i));
+  return found;
+}
+
+/**
+ * Settle the date column's day/month order across the WHOLE column.
+ * Returns `{ order }` or `{ error }`. Never resolved per row.
+ */
+function settleDateOrder(values) {
+  let settled = null;
+  let sawAmbiguous = false;
+  let parseable = 0;
+  for (const value of values) {
+    const candidate = csvDateCandidates(value);
+    if (!candidate) continue;
+    parseable++;
+    if (candidate.settles) {
+      if (settled && settled !== candidate.settles) {
+        return { error: "the date column contains both day-first and month-first values" };
+      }
+      settled = candidate.settles;
+    } else if (!candidate.unambiguous) sawAmbiguous = true;
+  }
+  if (!parseable) return { error: "no value in the date column reads as a date" };
+  if (sawAmbiguous && !settled) {
+    return {
+      error: "every date in this file could be read either day-first or month-first, " +
+        "and nothing in the file settles which",
+    };
+  }
+  return { order: settled || "iso" };
+}
+
+function resolveDate(value, order) {
+  if (order === "us_bank") return usBankDate(value);
+  const candidate = csvDateCandidates(value);
+  if (!candidate) return null;
+  if (candidate.unambiguous) return candidate.unambiguous;
+  return order === "day_first" ? candidate.dayFirst : candidate.monthFirst;
+}
+
+function refuse(reason, detail = {}) {
+  return { ok: false, refusal: reason, ...detail };
+}
+
+/**
+ * Work out what this CSV's columns mean, or decline.
+ *
+ * `rows[0]` must be a header row. Returns `{ ok: true, mapping }` where mapping
+ * names the resolved columns and the sign convention that was ESTABLISHED, or
+ * `{ ok: false, refusal }` naming what could not be read.
+ */
+export function detectCsvShape(rows, { currency = "USD" } = {}) {
+  if (!rows.length) return refuse("this file is empty");
+  const header = rows[0].map((value) => String(value ?? "").trim());
+  const body = rows.slice(1);
+  if (!body.length) return refuse("this file has a header row and no transactions under it");
+  const numericHeaderCells = header.filter((cell) => cell && /^-?[\d.,$()%]+$/.test(cell)).length;
+  if (numericHeaderCells > header.length / 2) {
+    return refuse("this file's first row is data, not column names, so no column can be identified by name");
+  }
+
+  const found = classifyHeaders(header);
+  const exponent = currencyExponent(currency);
+  const column = (index) => body.map((row) => row[index]);
+  const bank = layoutOf(header);
+  if (bank?.amount !== undefined) return bankLayoutShape(bank, header, body, exponent);
+
+  /* ---- the date column ---- */
+  if (!found.date.length) {
+    return refuse(
+      `no column is named as a date (columns present: ${header.filter(Boolean).map((h) => `"${h}"`).join(", ")})`,
+    );
+  }
+  let dateIndex = found.date[0];
+  if (found.date.length > 1) {
+    const posted = found.date.filter((i) => /^(?:post(?:ed|ing)?\s*date|posted|date\s*posted)$/i.test(header[i]));
+    const exact = posted.length ? posted : found.date.filter((i) => /^date$/i.test(header[i]));
+    if (exact.length !== 1) {
+      return refuse(
+        `${found.date.length} columns could be the transaction date ` +
+        `(${found.date.map((i) => `"${header[i]}"`).join(", ")}) and nothing distinguishes them`,
+      );
+    }
+    dateIndex = exact[0];
+  }
+  const order = bank ? usBankDateOrder(column(dateIndex), bank.bank) : settleDateOrder(column(dateIndex));
+  if (order.error) return refuse(`the "${header[dateIndex]}" column could not be read: ${order.error}`);
+
+  const descriptionIndex = found.description.length ? found.description[0] : null;
+  const balanceIndex = found.balance.length === 1 ? found.balance[0] : null;
+
+  /* ---- shape A: paired debit and credit columns ---- */
+  if (found.debit.length === 1 && found.credit.length === 1) {
+    return {
+      ok: true,
+      mapping: {
+        shape: "paired",
+        dateIndex,
+        dateOrder: order.order,
+        descriptionIndex,
+        balanceIndex,
+        debitIndex: found.debit[0],
+        creditIndex: found.credit[0],
+        signConvention: CSV_SIGN_CONVENTIONS.pairedColumns,
+        establishedBy: `the columns "${header[found.debit[0]]}" and "${header[found.credit[0]]}" name the direction themselves`,
+      },
+    };
+  }
+  if (found.debit.length + found.credit.length === 1) {
+    return refuse(
+      `this file has a "${header[found.debit[0] ?? found.credit[0]]}" column with no matching opposite column, ` +
+      "so a row in the missing direction cannot be told from a row with no amount",
+    );
+  }
+
+  /* ---- a single amount column is required from here on ---- */
+  const amountCandidates = found.amount.filter((i) => i !== balanceIndex);
+  if (!amountCandidates.length) {
+    return refuse(
+      `no column is named as an amount (columns present: ${header.filter(Boolean).map((h) => `"${h}"`).join(", ")})`,
+    );
+  }
+  if (amountCandidates.length > 1) {
+    return refuse(
+      `${amountCandidates.length} columns could be the amount ` +
+      `(${amountCandidates.map((i) => `"${header[i]}"`).join(", ")}) and nothing distinguishes them`,
+    );
+  }
+  const amountIndex = amountCandidates[0];
+
+  /* ---- shape B: a type column carries the direction ---- */
+  if (found.type.length === 1) {
+    const typeIndex = found.type[0];
+    const values = column(typeIndex).map((v) => String(v ?? "").trim());
+    const recognised = values.filter((v) => DEBIT_WORDS.test(v) || CREDIT_WORDS.test(v)).length;
+    if (recognised === values.filter(Boolean).length && recognised > 0) {
+      // Cross-check, but only when the amount column is ACTUALLY SIGNED. A
+      // column of unsigned magnitudes carries no direction to disagree with,
+      // and treating that as a contradiction would refuse a perfectly readable
+      // file — the most common shape a type column appears in.
+      let agreeNegativeIsDebit = 0, agreePositiveIsDebit = 0, checked = 0, negatives = 0;
+      body.forEach((row) => {
+        const parsed = parseMinorUnits(row[amountIndex], { exponent });
+        if (parsed.error || parsed.minor === 0) return;
+        const type = String(row[typeIndex] ?? "").trim();
+        if (!DEBIT_WORDS.test(type) && !CREDIT_WORDS.test(type)) return;
+        checked++;
+        if (parsed.minor < 0) negatives++;
+        const isDebit = DEBIT_WORDS.test(type);
+        if ((parsed.minor < 0) === isDebit) agreeNegativeIsDebit++;
+        if ((parsed.minor > 0) === isDebit) agreePositiveIsDebit++;
+      });
+      if (negatives && agreeNegativeIsDebit !== checked && agreePositiveIsDebit !== checked) {
+        return refuse(
+          `the "${header[typeIndex]}" column and the sign of "${header[amountIndex]}" disagree with each other, ` +
+          "so this file contradicts itself about which way money moved",
+        );
+      }
+      return {
+        ok: true,
+        mapping: {
+          shape: "typed",
+          dateIndex,
+          dateOrder: order.order,
+          descriptionIndex,
+          balanceIndex,
+          amountIndex,
+          typeIndex,
+          signConvention: CSV_SIGN_CONVENTIONS.typeColumn,
+          establishedBy: `the "${header[typeIndex]}" column states the direction of every row`,
+        },
+      };
+    }
+  }
+
+  /* ---- shape C: derive the convention from the running balance, then verify ---- */
+  if (balanceIndex !== null) {
+    const verdict = verifyAgainstBalance(body, { amountIndex, balanceIndex, exponent });
+    if (verdict.ok) {
+      return {
+        ok: true,
+        mapping: {
+          shape: "signed",
+          dateIndex,
+          dateOrder: order.order,
+          descriptionIndex,
+          balanceIndex,
+          amountIndex,
+          negativeIsOutflow: verdict.negativeIsOutflow,
+          signConvention: CSV_SIGN_CONVENTIONS.balanceVerified,
+          establishedBy:
+            `${verdict.checked} consecutive rows of the "${header[balanceIndex]}" column move by exactly ` +
+            `the "${header[amountIndex]}" figure when a ${verdict.negativeIsOutflow ? "negative" : "positive"} ` +
+            "amount is read as money leaving, and never when it is read the other way",
+        },
+      };
+    }
+    return refuse(
+      `the "${header[amountIndex]}" column is signed, and the "${header[balanceIndex]}" column ` +
+      `does not settle which sign means money leaving (${verdict.reason})`,
+    );
+  }
+
+  /* ---- nothing established the direction: decline ---- */
+  return refuse(
+    `the "${header[amountIndex]}" column is the only amount in this file and nothing in the file says ` +
+    "which sign means money leaving the account. There is no debit/credit column pair, no transaction-type " +
+    "column, and no running balance to check a reading against. Re-export including a running balance, " +
+    "a transaction type, or separate debit and credit columns, or supply the file as OFX/QFX",
+  );
+}
+
+/**
+ * Does one reading of the sign fit the running balance, and the other not?
+ *
+ * Checks consecutive pairs: balance[n] - balance[n-1] must equal the signed
+ * amount of row n. The file may be ordered oldest-first or newest-first, so
+ * both directions are tried and the one that fits must fit EVERY checkable
+ * pair. Ties, and files where both readings fit, are refused.
+ */
+function verifyAgainstBalance(body, { amountIndex, balanceIndex, exponent }) {
+  const parsed = body.map((row) => ({
+    amount: parseMinorUnits(row[amountIndex], { exponent }),
+    balance: parseMinorUnits(row[balanceIndex], { exponent }),
+  }));
+  const usable = parsed.every((row) => !row.amount.error && !row.balance.error);
+  if (!usable) return { ok: false, reason: "some rows have an unreadable amount or balance" };
+  if (parsed.length < 3) return { ok: false, reason: "fewer than three rows to check" };
+
+  const score = (ascending, flip) => {
+    let hits = 0;
+    for (let i = 1; i < parsed.length; i++) {
+      const previous = parsed[i - 1], current = parsed[i];
+      const delta = ascending
+        ? current.balance.minor - previous.balance.minor
+        : previous.balance.minor - current.balance.minor;
+      const applied = flip ? -current.amount.minor : current.amount.minor;
+      const moving = ascending ? applied : (flip ? -previous.amount.minor : previous.amount.minor);
+      if (delta === moving) hits++;
+    }
+    return hits;
+  };
+  const pairs = parsed.length - 1;
+  const asIs = Math.max(score(true, false), score(false, false));
+  const flipped = Math.max(score(true, true), score(false, true));
+
+  // "Negative is outflow" means the signed figure ADDS to the balance as-is.
+  if (asIs === pairs && flipped !== pairs) return { ok: true, negativeIsOutflow: true, checked: pairs };
+  if (flipped === pairs && asIs !== pairs) return { ok: true, negativeIsOutflow: false, checked: pairs };
+  if (asIs === pairs && flipped === pairs) {
+    return { ok: false, reason: "both readings fit the balance column equally, which happens when every amount is zero" };
+  }
+  return {
+    ok: false,
+    reason: `neither reading fits: ${asIs} of ${pairs} balance steps match one way and ${flipped} the other`,
+  };
+}
+
+/**
+ * Read a bank CSV once its shape is known.
+ *
+ * A row whose amount or date cannot be read is kept and marked unparsed rather
+ * than dropped, so a partial file reports what it could not read instead of
+ * quietly reporting a smaller month.
+ */
+export function parseBankCsv(text, { currency = "USD", accountHint = null } = {}) {
+  const lines = parseDelimitedRows(String(text || ""));
+  const lineOf = new Map(lines.map((row, index) => [row, index + 1]));
+  const listed = fromColumnNames(lines);
+  // A pending row is not money that has moved yet. Once it has, the bank lists it again with another day or text.
+  const status = (listed[0] || []).findIndex((name) => /^status$/i.test(String(name ?? "").trim()));
+  const rows = listed.filter((row, index) => !index || !/^pending$/i.test(String(row[status] ?? "").trim()));
+  const pendingLeftOut = listed.length - rows.length;
+  if (pendingLeftOut && rows.length === 1) return refuse("every row in it is still pending at the bank, so no money has moved yet");
+  const shape = detectCsvShape(rows, { currency });
+  if (!shape.ok) return shape;
+  const { mapping } = shape;
+  const exponent = currencyExponent(currency);
+  const body = rows.slice(1);
+  const transactions = [];
+  // The posting day controls totals and identity. Preserve the separate purchase
+  // day as evidence, without guessing the order of an ambiguous date column.
+  const purchases = rows[0].flatMap((name, i) => i !== mapping.dateIndex &&
+    /^transaction\s*date$/i.test(String(name).trim()) ? [i] : []);
+  const purchase = purchases.length === 1 ? purchases[0] : null;
+  const order = purchase === null ? null : mapping.dateOrder === "us_bank" ? "us_bank" :
+    settleDateOrder(body.map(row => row[purchase])).order;
+
+  body.forEach((row) => {
+    const locator = `row ${lineOf.get(row)}`;
+    const postedOn = resolveDate(row[mapping.dateIndex], mapping.dateOrder);
+    const transactionOn = order ? resolveDate(row[purchase], order) : null;
+    const purchaseText = purchase === null ? "" : String(row[purchase] ?? "").trim();
+    const transactionDateRaw = !transactionOn && csvDateCandidates(purchaseText) ? purchaseText : null;
+    const description = mapping.descriptionIndex === null
+      ? null
+      : (String(row[mapping.descriptionIndex] ?? "").trim() || null);
+
+    let rawAmountMinor = null;
+    let direction = null;
+    let unparsedReason = null;
+
+    if (mapping.shape === "paired") {
+      const debit = parseMinorUnits(row[mapping.debitIndex], { exponent });
+      const credit = parseMinorUnits(row[mapping.creditIndex], { exponent });
+      const hasDebit = !debit.error && debit.minor !== 0;
+      const hasCredit = !credit.error && credit.minor !== 0;
+      if (hasDebit && hasCredit) {
+        unparsedReason = "this row carries a figure in both the debit and the credit column";
+      } else if (hasDebit) {
+        rawAmountMinor = -Math.abs(debit.minor);
+        direction = "outflow";
+      } else if (hasCredit) {
+        rawAmountMinor = Math.abs(credit.minor);
+        direction = "inflow";
+      } else {
+        unparsedReason = debit.error && credit.error
+          ? `neither the debit nor the credit column could be read: ${debit.error}`
+          : "this row has no amount in either the debit or the credit column";
+      }
+    } else {
+      const amount = parseMinorUnits(row[mapping.amountIndex], { exponent });
+      if (amount.error) {
+        unparsedReason = `the amount could not be read: ${amount.error}`;
+      } else if (mapping.shape === "typed") {
+        const type = String(row[mapping.typeIndex] ?? "").trim();
+        if (DEBIT_WORDS.test(type)) { rawAmountMinor = -Math.abs(amount.minor); direction = "outflow"; }
+        else if (CREDIT_WORDS.test(type)) { rawAmountMinor = Math.abs(amount.minor); direction = "inflow"; }
+        else unparsedReason = `the transaction type "${type.slice(0, 24)}" is not one this can read as debit or credit`;
+      } else {
+        // Shape C. `negativeIsOutflow` was VERIFIED against the balance column.
+        rawAmountMinor = amount.minor;
+        const leaving = mapping.negativeIsOutflow ? amount.minor < 0 : amount.minor > 0;
+        direction = leaving ? "outflow" : "inflow";
+      }
+    }
+
+    if (!postedOn && !unparsedReason) unparsedReason = "the posting date could not be read";
+
+    transactions.push({
+      locator,
+      externalId: null,
+      postedOn: postedOn || null,
+      ...(transactionOn ? { transactionOn } : {}),
+      ...(transactionDateRaw ? { transactionDateRaw } : {}),
+      description,
+      payee: null,
+      rawAmountMinor: unparsedReason ? null : rawAmountMinor,
+      amountMinor: unparsedReason ? null : Math.abs(rawAmountMinor),
+      direction: unparsedReason ? null : direction,
+      unparsedReason,
+    });
+  });
+
+  const dated = transactions.map((t) => t.postedOn).filter(Boolean).sort();
+  const balances = body.map(row => mapping.balanceIndex === null ? null :
+    parseMinorUnits(row[mapping.balanceIndex], { exponent }));
+  const latest = transactions.map((t,i) => ({...t,i})).filter(t => t.postedOn === dated.at(-1));
+  // File order breaks same-day ties only when the running arithmetic proves
+  // which end is chronological closing. Date order alone cannot settle a tie.
+  const readings = [];
+  for (const descending of [false,true]) for (const sign of [1,-1]) {
+    const order = transactions.map((_,i) => i);
+    if (descending) order.reverse();
+    if (order.length < 2 || mapping.shape === "signed" && sign === -1) continue;
+    let moving = false;
+    const fits = order.every((index,n) => {
+      const t = transactions[index], b = balances[index];
+      if (!t.postedOn || t.unparsedReason || !b || b.error) return false;
+      if (!n) return true;
+      const previous = order[n-1];
+      if (transactions[previous].postedOn > t.postedOn) return false;
+      moving ||= t.amountMinor !== 0;
+      return sign * (b.minor - balances[previous].minor) === (t.direction === "outflow" ? -t.amountMinor : t.amountMinor);
+    });
+    if (fits && moving) readings.push({index:order.at(-1),sign});
+  }
+  const endpoints = [...new Set(readings.map(r => r.index))];
+  const closingIndex = latest.length === 1 ? latest[0].i : endpoints.length === 1 ? endpoints[0] : latest.at(-1)?.i;
+  const closing = balances[closingIndex] || {error:"absent"};
+  const signs = [...new Set(readings.map(r => r.sign))];
+  const liability = balanceRoleFor(accountHint?.accountKind || "other") === "liability";
+
+  return {
+    ok: true,
+    signConvention: mapping.signConvention,
+    establishedBy: mapping.establishedBy,
+    accounts: [{
+      accountKey: accountHint?.accountKey || null,
+      institution: accountHint?.institution || null,
+      mask: accountHint?.mask || null,
+      accountKind: accountHint?.accountKind || "other",
+      balanceRole: balanceRoleFor(accountHint?.accountKind || "other"),
+      currency,
+      // `verified` only for shape C, where every balance step was checked. The
+      // other two shapes are `stated`: the file names the direction of each row
+      // outright, which is a different and equally good thing, and calling both
+      // "verified" would flatten a distinction the receipt has to be able to
+      // draw. Neither is ever `trusted`; only a bank's own layout with no words
+      // and no balance to check it against is, and the receipt says so.
+      directionBasis: mapping.directionBasis ?? (mapping.shape === "signed" ? "verified" : "stated"),
+      directionNote: mapping.establishedBy,
+      periodStart: dated[0] || null,
+      periodEnd: dated[dated.length - 1] || null,
+      ledgerBalanceMinor: closing.error ? null : closing.minor,
+      balanceSource: closing.error ? null : { format: "csv", minor: closing.minor, date: dated.at(-1),
+        row: lineOf.get(body[closingIndex]), column: mapping.balanceIndex + 1 },
+      balanceSignBasis: liability && (mapping.shape === "signed" || signs.length !== 1) ? "unproved" : signs[0] === -1 ? "owed_positive" : "position",
+      balanceOrderUnproved: latest.length > 1 && endpoints.length !== 1,
+      availableBalanceMinor: null,
+      balanceAsOf: closing.error ? null : (dated[dated.length - 1] || null),
+      pendingLeftOut,
+      transactions,
+    }],
+  };
+}
+
+/* ----------------------------------------------------------- one entry point */
+
+export const BANK_EXPORT_EXTENSIONS = Object.freeze([".ofx", ".qfx"]);
+
+function decode(bytes) {
+  if (typeof bytes === "string") return bytes;
+  const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+/**
+ * Read any supported bank export into ONE envelope shape.
+ *
+ * `sourceDocUid` is what makes a figure traceable. When the caller has the
+ * corpus document id it should pass it; otherwise a content digest of the file
+ * itself is used, which still points at a specific file rather than at a
+ * mutable path.
+ */
+export function readBankExport(bytes, {
+  name = "",
+  format = null,
+  currency = "USD",
+  sourceDocUid = null,
+  accountHint = null,
+} = {}) {
+  const text = decode(bytes);
+  const extension = String(name).slice(String(name).lastIndexOf(".")).toLowerCase();
+  const kind = format || (extension === ".csv" || extension === ".tsv" ? "csv" : extension.replace(".", ""));
+  const uid = sourceDocUid || `bankexport:${digest(text)}`;
+
+  const parsed = kind === "csv"
+    ? parseBankCsv(text, { currency, accountHint })
+    : parseOfx(text);
+
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      format: kind,
+      sourceDocUid: uid,
+      sourceLabel: name || null,
+      refusal: parsed.refusal,
+    };
+  }
+  return {
+    ok: true,
+    format: kind === "qfx" ? "qfx" : kind === "ofx" ? "ofx" : "csv",
+    signConvention: parsed.signConvention,
+    establishedBy: parsed.establishedBy || "the OFX specification signs every amount against the account balance",
+    sourceDocUid: uid,
+    sourceLabel: name || null,
+    accounts: parsed.accounts.map((account, index) => ({
+      ...account,
+      accountKey: account.accountKey || `bank-${digest(`${uid}|${index}`)}`,
+    })),
+  };
+}
+
+/**
+ * The corpus rendering of a bank export.
+ *
+ * Deliberately coarse. The searchable text exists so a person asking "did I pay
+ * the deposit in March" gets pointed at the right file; the FIGURES live in the
+ * ledger, where they can be added up. Rendering every row as prose would
+ * produce a wall of digits that embeds badly and answers nothing.
+ */
+export function renderBankExportText(envelope, { maxRows = 500 } = {}) {
+  const lines = [];
+  for (const account of envelope.accounts) {
+    const label = account.mask ? `account ending ${account.mask}` : "account";
+    lines.push(`Bank export: ${account.accountKind} ${label} (${account.currency})`);
+    if (account.periodStart && account.periodEnd) lines.push(`Period: ${account.periodStart} to ${account.periodEnd}`);
+    if (account.ledgerBalanceMinor !== null && account.balanceAsOf) {
+      lines.push(`Statement balance as of ${account.balanceAsOf}: ${formatMinor(account.ledgerBalanceMinor, account.currency)}`);
+    }
+    // Said in the corpus too, not only in the import receipt. Somebody reading
+    // this text months later is entitled to know whether "paid out" below was
+    // checked against a balance or taken on trust from a format specification.
+    if (account.directionBasis === "trusted") {
+      lines.push("Direction of every amount below: taken on trust from the format's own specification, NOT verified against a balance.");
+    } else if (account.directionBasis === "verified") {
+      lines.push("Direction of every amount below: verified against this statement's own balances.");
+    }
+    const shown = account.transactions.slice(0, maxRows);
+    for (const txn of shown) {
+      if (txn.unparsedReason) {
+        lines.push(`${txn.postedOn || "undated"} | ${txn.description || "(no description)"} | not read: ${txn.unparsedReason}`);
+        continue;
+      }
+      lines.push(
+        `${txn.postedOn} | ${txn.description || "(no description)"} | ` +
+        `${txn.direction === "outflow" ? "paid out" : "received"} ${formatMinor(txn.amountMinor, account.currency)}`,
+      );
+    }
+    if (account.transactions.length > shown.length) {
+      lines.push(`[${account.transactions.length - shown.length} further rows are in the ledger and not repeated here]`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n").trim();
+}
+
+/** Minor units back to a readable figure, by string arithmetic only. */
+export function formatMinor(minor, currency = "USD") {
+  const exponent = currencyExponent(currency);
+  const negative = minor < 0;
+  const digits = String(Math.abs(minor)).padStart(exponent + 1, "0");
+  const whole = digits.slice(0, digits.length - exponent).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const fraction = exponent ? `.${digits.slice(digits.length - exponent)}` : "";
+  return `${negative ? "-" : ""}${whole}${fraction} ${currency}`;
+}

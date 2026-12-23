@@ -53,8 +53,8 @@
     {
       "path": "worker/src/lib/gmail-shared/bank-export.mjs",
       "source": "ingest/bank-export.mjs",
-      "source_sha256": "a99d9180dac87ba9d4adb2e14f4895f89b344923ac699038b9b21845ffe6cfb8",
-      "output_sha256": "5731ce4b3e076b51755d38b7cc7630171a4a3a54c0fba95de179eddccf5b64dd"
+      "source_sha256": "1493fbb565556e10de7c75826447f37aba7323694453390cab4bbf9da57adfbf",
+      "output_sha256": "c5669cf73185e62a6b8b7ed20240d002086281a56887410fadc492eb950cc07e"
     },
     {
       "path": "worker/src/lib/gmail-shared/pptx.mjs",

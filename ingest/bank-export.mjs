@@ -674,7 +674,7 @@ export function parseDelimitedRows(text, delimiter = ",") {
 }
 
 const HEADER_PATTERNS = {
-  date: /^(transaction\s*)?(posted?\s*|value\s*|effective\s*|booking\s*)?date$|^posted$|^date\s*posted$/i,
+  date: /^(transaction\s*)?(post(?:ed|ing)?\s*|value\s*|effective\s*|booking\s*)?date$|^posted$|^date\s*posted$/i,
   description: /descri|memo|payee|narrative|particular|details?$|^name$|^reference$|^transaction$/i,
   balance: /balance/i,
   type: /^type$|transaction\s*type|^dr\/?cr$|debit\s*\/?\s*credit|^direction$/i,
@@ -873,7 +873,8 @@ export function detectCsvShape(rows, { currency = "USD" } = {}) {
   }
   let dateIndex = found.date[0];
   if (found.date.length > 1) {
-    const exact = found.date.filter((i) => /^(posted?\s*)?date$|^posted$/i.test(header[i]));
+    const posted = found.date.filter((i) => /^(?:post(?:ed|ing)?\s*date|posted|date\s*posted)$/i.test(header[i]));
+    const exact = posted.length ? posted : found.date.filter((i) => /^date$/i.test(header[i]));
     if (exact.length !== 1) {
       return refuse(
         `${found.date.length} columns could be the transaction date ` +
@@ -1077,10 +1078,20 @@ export function parseBankCsv(text, { currency = "USD", accountHint = null } = {}
   const exponent = currencyExponent(currency);
   const body = rows.slice(1);
   const transactions = [];
+  // The posting day controls totals and identity. Preserve the separate purchase
+  // day as evidence, without guessing the order of an ambiguous date column.
+  const purchases = rows[0].flatMap((name, i) => i !== mapping.dateIndex &&
+    /^transaction\s*date$/i.test(String(name).trim()) ? [i] : []);
+  const purchase = purchases.length === 1 ? purchases[0] : null;
+  const order = purchase === null ? null : mapping.dateOrder === "us_bank" ? "us_bank" :
+    settleDateOrder(body.map(row => row[purchase])).order;
 
   body.forEach((row) => {
     const locator = `row ${lineOf.get(row)}`;
     const postedOn = resolveDate(row[mapping.dateIndex], mapping.dateOrder);
+    const transactionOn = order ? resolveDate(row[purchase], order) : null;
+    const purchaseText = purchase === null ? "" : String(row[purchase] ?? "").trim();
+    const transactionDateRaw = !transactionOn && csvDateCandidates(purchaseText) ? purchaseText : null;
     const description = mapping.descriptionIndex === null
       ? null
       : (String(row[mapping.descriptionIndex] ?? "").trim() || null);
@@ -1130,6 +1141,8 @@ export function parseBankCsv(text, { currency = "USD", accountHint = null } = {}
       locator,
       externalId: null,
       postedOn: postedOn || null,
+      ...(transactionOn ? { transactionOn } : {}),
+      ...(transactionDateRaw ? { transactionDateRaw } : {}),
       description,
       payee: null,
       rawAmountMinor: unparsedReason ? null : rawAmountMinor,
