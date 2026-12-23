@@ -994,6 +994,10 @@ function connectorCoverageNote(gaps, used, question, requestedSource, coverage) 
   const relevant = gaps.filter(gap => {
     if (!isConnectorGap(gap)) return false;
     const cited = used.some(doc => doc.source === gap.source);
+    if (gap.reason_code === 'gmail_attachment_progress') {
+      return requestedSource ? gap.source === requestedSource :
+        cited || named.gmail.test(scoped) || /\battachments?\b/i.test(question) || (!used.length && !sources.length);
+    }
     if (cited && gap.reason_code === DRIVE_CHECKPOINT_PENDING) return !requestedSource || gap.source === requestedSource;
     if (requestedSource && gap.source) return gap.source === requestedSource && (currentOrComplete || !cited);
     const kind = sources.find(source => source.name === gap.source)?.kind;
@@ -1005,6 +1009,11 @@ function connectorCoverageNote(gaps, used, question, requestedSource, coverage) 
   });
   if (!relevant.length) return null;
   const names = new Set(relevant.map(gap => gap.source));
+  const files = relevant.find(gap => gap.reason_code === 'gmail_attachment_progress');
+  if (files) {
+    const other = driveLoadingNote(relevant) || (names.size > 1 ? documentConnectorCoverageLine(null) : null);
+    return [files.missing, other].filter(Boolean).join(' ');
+  }
   const kind = names.size === 1 && sources.find(source => names.has(source.name))?.kind;
   const from = location(kind);
   if (from) return `Some records from ${from} may be missing from this answer.`;

@@ -4844,6 +4844,26 @@ function refreshDuration(seconds) {
   return `${Math.max(1, Math.round(seconds / scale))} ${unit}(s)`;
 }
 
+// A file-only pass cannot replace a mailbox receipt. Show the last measured
+// counts, never an inferred total or a promise that all files were enumerated.
+function gmailFileProgress(source, run) {
+  const detail = run?.mail_detail;
+  if (!run?.run_id || run.metrics_version !== 1 || !run.finished_at ||
+      !detail?.endsWith(` run_id=${run.run_id}`)) return null;
+  const counts = /; gmail_files=(\d{1,10}),(\d{1,10}),(\d{1,10}); /.exec(detail);
+  const older = detail.includes('; attachment_backfill_pending=1; ');
+  if (!counts && !older) return null;
+  let missing = 'Older Gmail attachments were still loading at the last mail check.';
+  if (counts) {
+    const [read, waiting, unread] = counts.slice(1).map(Number);
+    if (!waiting && !unread && !older) return null;
+    missing = `Gmail attachments found at the last check included ${read} read, ${waiting} waiting and ${unread} not read.` +
+      (older ? ' Older files were still loading.' : '');
+  }
+  if (run.error) missing += ' The mail check did not finish.';
+  return { type: 'history_unproven', source, reason_code: 'gmail_attachment_progress', detail: missing, missing };
+}
+
 async function coverageGapAssessment(env, { now = Date.now(), allowedSources = null } = {}) {
   let rows;
   try {
@@ -4865,7 +4885,13 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
     let run, latestUnread, dropboxGaps = 0;
     try {
       run = await env.DB.prepare(`SELECT docs_refused, docs_failed, refusal_reason, metrics_version, walk_complete, error, finished_at
+        ${source.kind === "gmail" ? `, run_id, (SELECT detail FROM source_events
+          WHERE source_name=?1 AND event IN ('ingest','error') ORDER BY at DESC, id DESC LIMIT 1) AS mail_detail` : ""}
         FROM sync_runs WHERE source=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1`).bind(source.name).first();
+      if (source.kind === "gmail" && !sourceRetirementState(source).retired) {
+        const files = gmailFileProgress(source.name, run);
+        if (files) assessment.gaps.push(files);
+      }
       const failure = latestGoogleRefreshFailure(source, run);
       if (failure && !sourceRetirementState(source).retired &&
           !assessment.gaps.some(gap => gap.source === source.name && gap.type === "sync_broken")) {

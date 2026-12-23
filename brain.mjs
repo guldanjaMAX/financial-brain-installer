@@ -23627,6 +23627,9 @@ const cmdIngestRemoteRun = async (
     // separate measured outcomes and still block complete_sweep.
     walk_complete: !gmailMoreHistory && (which !== "gmail" || gmailProgressChecked),
     ...(which === "gmail" ? { provider_check_complete: !hasRemoteGap && cursorCanAdvance,
+      ...(finalStatus === "error" && gmailAttachments &&
+          (backfillPending || gmailAttachments.waiting || gmailAttachments.missing || gmailAttachments.unsupported)
+        ? { gmail_file_progress: [gmailAttachments.read, gmailAttachments.waiting, gmailAttachments.cannot_read, Number(!!backfillPending)] } : {}),
       ...(finalStatus === "ready" && (state.gmail_set_aside_measured || state.gmail_attachment_messages) ? { gmail_set_aside: gmailSetAside.reasons } : {}),
       ...(totalRefused > 0 && finalStatus === "ready" ? { refusal_reason: providerWithheldReason(totalRefused) } : {}) } : {}),
     files_seen: scanned,
@@ -23655,6 +23658,8 @@ const cmdIngestRemoteRun = async (
             `policy_skipped=${policySkipped}; coverage_gaps=${coverageGaps}; ` +
             `source_resolved=${sourceResolvedSkipped}; adjudicated_skips=${adjudicatedSkipped}` +
             (which === "imap" ? `; folder_policy_skipped=${folderPolicySkipped}` : "") +
+            (gmailAttachments && (backfillPending || gmailAttachments.waiting || gmailAttachments.missing || gmailAttachments.unsupported)
+              ? `; gmail_files=${gmailAttachments.read},${gmailAttachments.waiting},${gmailAttachments.cannot_read}` : "") +
             (backfillPending ? "; attachment_backfill_pending=1" : "") +
             (which === "gmail" ? `; unreadable=${gmailUnreadableCount}${gmailPageAdvanced ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}${gmailOnlyProofDeferred ? "; saved_mail_check=1" : ""}` : ""),
         }),
