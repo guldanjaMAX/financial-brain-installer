@@ -2,7 +2,7 @@
 // asks use ledger-analysis.js at the shipped reader boundary; do not couple
 // their counting to changes in the clean SQL snapshot.
 import { vendorAliasesFor } from "./vendor-aliases.js";
-import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, normalizeTransferMemo, plaidTransferPairEvidence,
+import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, namesOutsideSender, normalizeTransferMemo, plaidTransferPairEvidence,
   possiblePlaidOwnCredit, transferCounterparty, transferGroupMemo } from './transfer-group-label.js';
 import { platformIdentity, payoutAnnotation, platformTransaction, platformCategory, accountProcessor } from './money-platform.js';
 export { platformIdentity, accountProcessor } from './money-platform.js';
@@ -703,7 +703,7 @@ function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
   let legacy = moneyMovementReading(evidence,accounts,pairs);
   const endpoint = possibleOwnedMovement(evidence,accounts);
   if (!pair && legacy.money_kind === 'ordinary' && endpoint &&
-      possiblePlaidOwnCredit(row, source, accounts, resolvesExactAccount))
+      possiblePlaidOwnCredit(row, source, accounts, resolvesExactAccount) && !namesOutsideSender(row, options.owners))
     return read('unknown', 'own_transfer', 'own_transfer_counter_entry_missing_excluded');
   if (!pair && row.direction === 'inflow' && ['merchant','point_of_sale'].includes(accounts.get(endpoint?.counterpart)?.account_kind)) return read('unknown','ordinary','processor_account_history_missing_counted');
   // An unproved/contradictory pair vetoes a unilateral endpoint exclusion. It

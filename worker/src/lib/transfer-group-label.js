@@ -139,6 +139,36 @@ export function possiblePlaidOwnCredit(row, self, accounts, resolves) {
     !directedTransferEndpoints(bankTransferMemo(row)));
 }
 
+// Wires and ACH credits print their sender in a fixed place: after B/O (by
+// order of), ORG, ORIG or ORIG CO NAME, or before DES. Other bank lines only
+// show a company by its legal form.
+const senderField = /(?:^|[\s/])(?:b\/o|orig(?:inator|inating)?(?: (?:co|company))?(?: name)?)\s*:(.*)|[\s/]org\s*=(.*)|^(.+?)\s+des\s*:/i;
+const legalForm = /\b(?:inc|incorporated|llc|llp|corp|corporation|ltd|pllc)\b/;
+const nameFiller = /^(?:inc|incorporated|llc|llp|lp|corp|corporation|co|company|ltd|limited|pllc|the|and|of|household|family|personal|trust|[a-z])$/;
+// These senders, and an ACH entry called a transfer, often carry the owner's
+// own or borrowed money. A wire's rail name is not such an entry.
+const moneyHouse = /\b(?:bank|credit union|bkg|brokerage|securities|investments?|loans?|lending|lenders?|mortgage|funding|capital|financ(?:e|ial|ing)|title|escrow|schwab|fidelity|vanguard|robinhood|coinbase|merrill|ally|sofi|marcus|goldman sachs|discover|citi|chase|wells fargo|american express|amex)\b/;
+const transferEntry = /(?<!\b(?:real time|book|\w*wire) )\b\w*(?:transf|trnsf|xfe?r|tfr)\w*|\bp2p\b/;
+
+// True when the bank's own text names a sender who is neither the owner nor a
+// money house. That receipt is somebody's payment, not unlabelled own money.
+export function namesOutsideSender(row, owners = []) {
+  const text = String(plaidDetails(row).original_description || row.description || '').normalize('NFKC');
+  if (transferEntry.test(words(text))) return false;
+  const own = owners.flatMap(owner => [owner.legal_name, owner.display_label]).map(words)
+    .map(name => ({ name, key: name.split(' ').filter(word => word && !nameFiller.test(word)) })).filter(owner => owner.key.length);
+  const field = senderField.exec(text);
+  if (field) {
+    // The name ends where the next bank field starts. ACH cuts it at 16 letters.
+    const sender = words((' ' + (field.slice(1).find(Boolean) || '')).replace(/\s+(?:orig\s+)?\S*[:=#].*$/i, '')), parts = sender.split(' ');
+    return Boolean(sender) && !moneyHouse.test(sender) &&
+      !own.some(owner => owner.name.startsWith(sender) || owner.key.every(word => parts.includes(word)));
+  }
+  // Without a sender field the owner can stand beside the payer as receiver.
+  const others = own.reduce((rest, owner) => rest.replaceAll(owner.name, ' ').replaceAll(owner.key.join(' '), ' '), words(text));
+  return legalForm.test(others) && !moneyHouse.test(others);
+}
+
 export function plaidTransferPairEvidence(pair, accounts, resolves) {
   const { out: debitRow, in: creditRow } = pair;
   if (debitRow.source_provider !== 'plaid' || creditRow.source_provider !== 'plaid' ||

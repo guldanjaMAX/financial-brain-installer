@@ -602,7 +602,8 @@ export function moneyMembershipDecisions(snapshot) {
       row.clean_transfer_reason=likelyPairs.get(row.id);
       row.clean_processor_sweep=processorSweeps.get(row.id);
       const reading = ownedEntityTransferReading(row,
-        moneyMovementReading(row, accounts, pairs, {clean:true,candidateIds,conflictingPairIds,possiblePayments,hasRowsNear,payeeFlow,depositOriginal,incomplete:snapshot.partial}),
+        moneyMovementReading(row, accounts, pairs, {clean:true,candidateIds,conflictingPairIds,possiblePayments,hasRowsNear,payeeFlow,depositOriginal,incomplete:snapshot.partial,
+          owners:(snapshot.entities ?? []).filter(e=>e.tenant_id===tenant)}),
         accounts,snapshot.entities,snapshot.partial || candidateIds.has(row.id));
       const {classification,money_kind,estimated,estimate_reason,uncertain_kind} = loanDrawReading(row,reading,accounts,pairs);
       const transferGroup = money_kind === 'own_transfer' ? null : transferGroupMemo(row);
