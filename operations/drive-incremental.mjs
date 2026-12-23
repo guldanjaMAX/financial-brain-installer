@@ -1580,10 +1580,12 @@ export async function driveIncrementalCommand({
           for (const key of Object.keys(totals)) totals[key] += window[key] ?? 0;
           write(`Drive window ${++windowNumber}: ${window.pages} ${window.pages === 1 ? "page" : "pages"}, ${changesScanned} changes scanned, ${window.created} added, ${window.updated} updated`);
         },
-        validateProgress: ({ deadlineAt, maxEntries }) => revalidateIngestProgress({
+        validateProgress: ({ deadlineAt: end, maxEntries }) => revalidateIngestProgress({
           state, source: sourceName, proofs: state.drive_accepted_parts, checkpointKey: 'drive_progress_recheck', policyFingerprint,
-          maxEntries, expired: () => now() >= deadlineAt, together: concurrency > 1,
-          read: args => readCurrentParts({ base, adminKey, source: sourceName, request, assertOwned, deadlineAt, now, ...args }),
+          maxEntries, expired: () => now() >= end, together: concurrency > 1,
+          // A request that starts in time may finish after its slice. Cut off at the end of the slice it looked
+          // like a Brain that does not answer, and that ends Drive for the day.
+          read: args => readCurrentParts({ base, adminKey, source: sourceName, request, assertOwned, deadlineAt:Math.min(deadlineAt, end + 10_000), now, ...args }),
           invalidate: uid => {
             delete state.done[uid];
             state.drive_restore_pending[uid] = { id: uid.slice(sourceName.length + 1), reason: 'current_database_unconfirmed' };

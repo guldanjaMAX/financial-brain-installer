@@ -250,3 +250,23 @@ test('a quiet day on which the only new file cannot be read says so', async t =>
   assert.equal(told.tier, 'needs_you');
   assert.match(told.sentence, /No new files came in\. 1 more is still waiting.*Some files could not be read this time/);
 });
+
+/** The Brain needs `ms` for each answer. A request is cut off at its deadline, as a real one is. */
+const slowBrain = (ms, cut = []) => w => ({ readCurrentParts: async input => {
+  const left = input.deadlineAt === undefined ? Infinity : input.deadlineAt - w.clock.now();
+  await w.clock.wait(Math.max(0, Math.min(left, ms)));
+  if (left < ms) {
+    cut.push(w.clock.now());
+    throw Object.assign(new Error('no answer in time'), { code: 'NETWORK_UNREACHABLE', transport: 'timeout', retryable: true, driveRequestTimeout: true });
+  }
+  return readCurrentIngestParts({ ...input, request: w.args.request });
+} });
+
+test('an answer that is still under way when the check slice ends does not end Drive for the day', async t => {
+  const cut = [], h = owner(t, { engine: slowBrain(8000, cut), prepare(w, state) { loaded(w, state, 60); } });
+  const { windows, row } = await h.day();
+  assert.deepEqual(cut, []);
+  assert.notEqual(row.reason_code, 'brain_request_timeout');
+  assert.deepEqual(windows.map(window => window.cause).filter(Boolean), []);
+  assert.equal(windows.at(-1).complete, true);
+});
