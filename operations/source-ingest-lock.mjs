@@ -300,8 +300,8 @@ function busyError(sourceName) {
  * Acquire one nonblocking, cross-platform writer lease for a source's local
  * resume state. Atomic directory creation supplies exclusion on macOS, Linux,
  * and Windows. Matching host/user evidence plus a dead PID makes an abrupt-exit
- * residue recoverable. A lock without a finished owner record is recoverable
- * after the stale window. Age never proves that a recorded owner is gone.
+ * residue recoverable. Interrupted publication can age out on a source lease.
+ * A shared provider record always requires a proven local owner and dead PID.
  * Mutating CLI entry points take the manifest lifecycle lease before reaching
  * this function. The fixed order is lifecycle, source, shared provider record;
  * reversing it would let a daily leg deadlock an update waiting to pause it.
@@ -379,7 +379,9 @@ export function acquireSourceIngestLock({
       // The exact record goes first and rmdir refuses a folder in use, so a newer
       // owner is never removed; a load that resumes late finds another folder and stops.
       const savedAt = owner ? owner.mtimeMs : state.mtimeMs;
-      if ((!owner || (owner.unfinished && isOwnerAlive(owner.pid) === false)) && Math.abs(now() - savedAt) > staleAfter) {
+      const age = now() - savedAt;
+      if (sharedRecord === null && age > staleAfter &&
+          (!owner || (owner.unfinished && isOwnerAlive(owner.pid) === false))) {
         try {
           if (owner) unlinkSync(owner.path);
           rmdirSync(lockPath);

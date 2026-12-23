@@ -76,7 +76,7 @@ for (const provider of ["google", "slack"]) {
   });
 }
 
-for (const mutation of ["none", "host", "user", "legacy", "malformed", "empty", "active"]) {
+for (const mutation of ["none", "host", "user", "legacy", "malformed", "empty", "active", "unfinished"]) {
   test(`source lock recovery requires positive ownership proof: ${mutation}`, async () => {
     const f = fixture();
     const parameters = { sourceName: "google", sharedRecord: "provider:google", home: f.home };
@@ -93,18 +93,18 @@ for (const mutation of ["none", "host", "user", "legacy", "malformed", "empty", 
       if (mutation === "user") owner.user = "0".repeat(64);
       if (mutation === "legacy") { delete owner.host; delete owner.user; }
       if (mutation === "empty") rmSync(ownerPath);
-      else writeFileSync(ownerPath, mutation === "malformed" ? "{" : JSON.stringify(owner), { mode: 0o600 });
+      else writeFileSync(ownerPath, mutation === "malformed" ? "{" : mutation === "unfinished" ? "" : JSON.stringify(owner), { mode: 0o600 });
       // A complete owner record requires identity proof regardless of age.
-      // An interrupted publication has a separate two-minute grace period.
+      // A shared provider record cannot be reclaimed solely by age.
       if (mutation !== "none") {
         const old = new Date("2000-01-01T00:00:00.000Z");
         utimesSync(mutation === "empty" ? path : ownerPath, old, old);
       }
       let checkedAge = 0;
       const savedAt = Date.parse("2000-01-01T00:00:00.000Z");
-      const run = async () => {
+      const run = async (age = 120_000) => {
         const lease = acquireSourceIngestLock({ ...parameters,
-          ...(mutation === "empty" ? { now: () => { checkedAge++; return savedAt + 120_000; } } : {}),
+          ...(mutation === "empty" || mutation === "unfinished" ? { now: () => { checkedAge++; return savedAt + (mutation === "unfinished" ? 180_000 : age); } } : {}),
           isOwnerAlive: () => { probes++; return mutation === "active"; },
           onRecovered: () => { recovered++; },
         });
@@ -122,8 +122,18 @@ for (const mutation of ["none", "host", "user", "legacy", "malformed", "empty", 
         assert.equal(entered, 0);
         assert.deepEqual(readdirSync(path), mutation === "empty" ? [] : [ownerPath.split(/[\\/]/).at(-1)]);
         if (mutation === "active") assert.ok(probes > 0, "liveness decision was reached");
+        if (mutation === "unfinished") {
+          assert.ok(checkedAge > 0, "unfinished shared record was evaluated past the grace period");
+          assert.equal(readFileSync(ownerPath, "utf8"), "");
+        }
         if (mutation === "empty") {
           assert.ok(checkedAge > 0, "empty lock still blocks at the grace boundary");
+          const checks = checkedAge;
+          await assert.rejects(run(Date.parse("2026-12-23T12:00:00Z") - savedAt), { code: "source_ingest_already_running" });
+          assert.ok(checkedAge > checks, "the shared provider lock was checked again well past the grace period");
+          assert.equal(recovered, 0);
+          assert.equal(entered, 0);
+          assert.deepEqual(readdirSync(path), []);
         }
         // Restore the known fixture owner, then prove this same lease is
         // recoverable with matched identity and a proven-dead process.
