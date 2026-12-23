@@ -38621,6 +38621,18 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
   }
 }
 
+/** The saved receipt knows only this computer. An online Brain that answers
+ * "paused" or an older version still needs the update, so do not end the step.
+ * No answer, or a newer Brain, leaves the local result as it is. */
+export async function windowsPublicUpdateIsCurrent(manifestPath, { checkpoint, ...probe } = {}) {
+  if (!await windowsPublicUpdateCheckpoint(manifestPath, checkpoint)) return false;
+  const online = await probeUpgradePause(discoverInstalledManifest(manifestPath).path, probe);
+  const version = online.checked ? updateBacklogSemver(online.body.version) : null;
+  if (!version) return true;
+  const order = compareSemver(version, PRODUCT_VERSION);
+  return order > 0 || (order === 0 && !online.paused);
+}
+
 export function reportWindowsPublicUpdateComplete(version, report = printOwnerChecklist, { figureMismatchOnly = false } = {}) {
   safelyReportUpdateResult(report, figureMismatchOnly
     ? `Done. Your Brain is now on version ${version}.`
@@ -43426,7 +43438,7 @@ if (IS_MAIN) {
         process.exitCode = 1;
         return;
       }
-      return windowsPublicUpdateCheckpoint(target[0]).then(current => {
+      return windowsPublicUpdateIsCurrent(target[0]).then(current => {
         if (current) console.log("Your Brain tools, daily imports and Claude connection are already up to date.");
         else process.exitCode = 3;
       }, error => {
