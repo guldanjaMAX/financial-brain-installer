@@ -1674,14 +1674,18 @@ export async function driveIncrementalCommand({
     write(renderDriveIncrementalStatus(state, display));
     // A failed restore is also a retry. Count its identity once and keep
     // removal decisions separate. Only return this after the closing receipt.
-    const waiting = result.recovery_pending + result.retryable_failures -
+    // A file whose tries are used up waits for a change in Drive. No later run
+    // tries it again, so it must not be counted as waiting for a retry.
+    const held = Object.keys(state.drive_failures).filter(uid => state.drive_failures[uid].retryable === true &&
+      !state.drive_restore_pending[uid] && ![undefined, "retrying"].includes(unreadEntry(state,uid)?.status) && !retryUnread(uid)).length;
+    const waiting = result.recovery_pending + result.retryable_failures - held -
       Object.keys(state.drive_restore_pending).filter(uid => state.drive_failures[uid]?.retryable === true).length;
-    if (daily && waiting && !result.first_load_error && !state.drive_removal_recheck_error &&
+    if (daily && (waiting || held) && !result.first_load_error && !state.drive_removal_recheck_error &&
         !result.refused && !result.storage_wait &&
         (!result.cause || ["recovery_blocked", "file_failed"].includes(result.cause.stage))) {
       // An open folder walk, a saved list, a repair or photos are more than this queue.
       const more = firstLoadPending(state) || driveRepairPending(state) || photosWaiting(state) > 0 || Boolean(state.drive_change_page);
-      result.drive_backlog = { waiting, more, retries: result.retryable_failures, read: result.created + result.updated,
+      result.drive_backlog = { waiting, held, more, retries: result.retryable_failures, read: result.created + result.updated,
         open_list: state.drive_change_page?.offset < state.drive_change_page?.changes.length,
         reviews: driveFailureDetail(state).reason_counts.removal_hold || 0,
         feed_caught_up: result.feed_caught_up === true, file_errors: result.failed > (result.failed_retries || 0) };

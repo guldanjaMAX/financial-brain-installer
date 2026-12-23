@@ -222,3 +222,23 @@ test('a Drive that really stands still is still paused', async t => {
   for (let day = 1; day <= 4; day++) last = await h.day({ hours: 24 });
   assert.equal(last.row.reason_code, 'source_progress_stalled');
 });
+
+test('a file whose three tries are used up is not called waiting for a retry', async t => {
+  let tries = 0, healed = false;
+  const h = owner(t, { prepare(w) { files(w, 'pdf', 2); files(w, 'good', 1); }, google: drive => ({ ...drive, toEnvelope(get, file, ...rest) {
+    if (file.id.startsWith('pdf') && !healed) { tries++; throw new Error('extractor crashed'); }
+    return drive.toEnvelope(get, file, ...rest);
+  } }) });
+  await h.day(); await h.day({ hours: 24 }); await h.day({ hours: 24 });
+  const used = tries, later = await h.day({ hours: 24 });
+  assert.equal(tries, used, 'nothing tries these files again');
+  assert.equal(later.row.drive_waiting, 0);
+  assert.equal(later.row.drive_held, 2);
+  assert.equal(later.told.tier, 'needs_you');
+  assert.match(later.told.sentence, /No new files came in\. 2 files could not be read and are tried again only after a change in Drive\.$/);
+  // The owner saves a readable version of one of them. That is the change the line speaks of.
+  healed = true;
+  const repaired = await h.day({ hours: 24, before(w, at) { w.add('pdf0', 'text', { at, revision: 2 }); w.change('pdf0', at); } });
+  assert.ok(h.w.stored.has('pdf0'));
+  assert.equal(repaired.row.drive_held, 1);
+});
