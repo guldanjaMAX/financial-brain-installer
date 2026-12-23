@@ -45,10 +45,11 @@ async function connectionCard(status) {
   return nodes.get('connections').children[0].children.map(line => line.textContent);
 }
 
-test('the owner reads that SimpleFIN did not answer, that the next try is today, and after the last one tomorrow', async t => {
+// The Worker's own timer asks, or the daily job on the owner's computer wakes it. The words are the same.
+for (const [who, scheduled] of [['the timer', true], ["the owner's computer", false]]) test(`${who}: the owner reads that SimpleFIN did not answer, that the next try is today, and after the last one tomorrow`, async t => {
   const s = await bank(t);
   for (const [clock, day] of [['09:01:17', 'today'], ['10:01:17', 'today'], ['12:01:17', 'today'], ['15:01:17', 'tomorrow']]) {
-    await s.watch(at(clock), at(clock), () => refused(404));
+    await s.watch(at(clock), at(clock), () => refused(404), 1, scheduled);
     const said = `${SYNCED}. ${words(day)}`;
     assert.deepEqual((await shown(s, at(clock) + 60_000)).owner, { banks: said, app: said, connect: words(day), status: `${words(day)} ${LAST}`,
       checkup: 'SimpleFIN bank · ' + said, daily: `${words(day)} ${LAST}` });
@@ -96,10 +97,10 @@ for (const [name, answer, number, ending, saved] of [
   assert.doesNotMatch(JSON.stringify([out, card, stored]), /elsewhere|private|bridge\.invalid|Basic /);
 });
 
-test('only HTTP 402 speaks of the plan', async t => {
-  for (const status of [302, 400, 401, 402, 403, 404, 429, 500, 503]) {
+for (const [who, scheduled, answers] of [['the timer', true, [302, 400, 401, 402, 403, 404, 429, 500, 503]], ["the owner's computer", false, [401, 402, 429, 503]]]) test(`${who}: only HTTP 402 speaks of the plan`, async t => {
+  for (const status of answers) {
     const s = await bank(t), time = at('09:01:17');
-    await s.watch(time, time, () => refused(status));
+    await s.watch(time, time, () => refused(status), 1, scheduled);
     const { owner } = await shown(s, time);
     for (const line of Object.values(owner)) assert.equal(line.includes('plan'), status === 402, `${status}: ${line}`);
     if (status === 402) assert.deepEqual([owner.banks, owner.connect, owner.status], [`${SYNCED}. ${PLAN}`, PLAN, `${PLAN} ${LAST}`]);

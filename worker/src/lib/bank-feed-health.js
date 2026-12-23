@@ -159,15 +159,25 @@ export async function bankHealthMap(env, now) {
   }));
 }
 
+/** SimpleFIN did not answer the last try, or wants a payment first. A try that the timer did not make keeps only
+ * its words and the number, and they tell which of the two codes it was. */
+function unansweredCode(row) {
+  if (row.last_error_code === 'simplefin_payment_required') return row.last_error_code;
+  if (!row.last_error_code || wordsWithoutNumber(row) !== SIMPLEFIN_NO_ANSWER) return null;
+  return savedHttpStatus(row) ? 'simplefin_pull_refused' : 'simplefin_pull_unavailable';
+}
+
 function bankCloudStatus(row, now, timeZone) {
-  if (!row.last_cloud_attempt_at && !row.last_cloud_success_at) return null;
+  // The daily job on the owner's computer wakes the same read in the cloud. When it was the last one, it was the last update.
+  const woken = row.is_simplefin && !(row.last_cloud_attempt_at >= row.last_attempt_at) ? unansweredCode(row) : null;
+  if (!woken && !row.last_cloud_attempt_at && !row.last_cloud_success_at) return null;
   if (!row.is_simplefin && row.refresh_owner !== 'cloud') return null;
   // The owner's computer has read the bank since then, so that was not the last update.
   const answered = simpleFinGaveNoAnswer(row.last_cloud_error_code) && row.last_successful_sync_at > row.last_cloud_attempt_at;
-  return cloudSyncStatus(row.is_simplefin ? 'simplefin' : 'plaid', answered ? null : row.last_cloud_error_code,
-    row.last_cloud_attempt_at, row.last_cloud_success_at,
+  return cloudSyncStatus(row.is_simplefin ? 'simplefin' : 'plaid', woken || (answered ? null : row.last_cloud_error_code),
+    woken ? row.last_attempt_at : row.last_cloud_attempt_at, row.last_cloud_success_at,
     // The saved number belongs to the last attempt, whoever made it.
-    row.last_cloud_attempt_at === row.last_attempt_at ? savedHttpStatus(row) : undefined,
+    woken || row.last_cloud_attempt_at === row.last_attempt_at ? savedHttpStatus(row) : undefined,
     nextTryDay(row.next_due_at, new Date(now).getTime(), timeZone));
 }
 
