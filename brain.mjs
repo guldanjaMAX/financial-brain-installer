@@ -42529,7 +42529,9 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
   if (!res.ok || receipt?.imported !== true) {
     die(
       `the brain refused this import (HTTP ${res.status}): ${receipt?.reason || receipt?.error || "no reason given"}\n` +
-      "      Nothing in the ledger changed."
+      (res.status >= 500
+        ? "      The load broke off, so part of this file may already be in. Load the same file again: what is in is not added twice."
+        : "      Nothing in the ledger changed.")
     );
   }
 
