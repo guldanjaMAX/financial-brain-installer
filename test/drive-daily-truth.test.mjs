@@ -199,3 +199,26 @@ test('Google that never answers the change list is a failed check, not a Drive t
   assert.ok(slow.windows.length > 1);
   assert.equal(slow.state.drive_list_unanswered, undefined);
 });
+
+test('files that stay unreadable for days neither pause Drive nor change what the owner is told', async t => {
+  const h = owner(t, { unreadable: ['bad1', 'bad2', 'bad3'], state: { drive_failures: waiting('bad1', 'bad2', 'bad3') } });
+  for (let day = 1; day <= 5; day++) {
+    const { row, told } = await h.day({ hours: 24 });
+    assert.equal(row.status, 'partial', 'day ' + day);
+    assert.match(told.sentence, /No new files came in\. 3 more are still waiting/, 'day ' + day);
+  }
+  // Another run three hours later is not paused either: a new file is loaded.
+  const later = await h.day({ hours: 3, before(w, at) { w.add('fresh', 'text', { at }); w.change('fresh', at); } });
+  assert.ok(h.w.stored.has('fresh'));
+  assert.equal(later.row.drive_files_read, 1);
+});
+
+test('a Drive that really stands still is still paused', async t => {
+  // The folder walk never gets an answer, day after day.
+  const h = owner(t, { unreadable: ['bad'], state: { drive_first_load: null, drive_failures: waiting('bad') },
+    prepare(w, state) { delete state.drive_first_load; old(w, 'old', 5); },
+    google: (drive, w) => ({ ...drive, async listFolderPage() { await w.clock.wait(31_000); throw Object.assign(new Error('no answer'), { reason: 'requestDeadline' }); } }) });
+  let last;
+  for (let day = 1; day <= 4; day++) last = await h.day({ hours: 24 });
+  assert.equal(last.row.reason_code, 'source_progress_stalled');
+});
