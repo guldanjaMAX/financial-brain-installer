@@ -4,6 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ask, brain, calmWords, emptyBrain, NOW, range, ZONE, ZONE_HEADER } from './owner-status-fixture.mjs';
 import { nativeD1Fixture } from './helpers/native-d1-fixture.mjs';
+import { maintainSimpleFinCoverage } from '../src/lib/simplefin-coverage-review.js';
+import { SIMPLEFIN_POSTED_HISTORY_REVISION } from '../src/lib/bank-feed-profiles.js';
 import { recordBankBalanceCheck } from '../src/lib/bank-balance-tie-out.js';
 
 const NOW_LINE = 'As of Tuesday, December 22 at 12:05 PM (Mountain Standard Time):';
@@ -130,10 +132,35 @@ test('a bank that is late, waiting or half way through its rows never reads as f
 
 test('rows that match the bank balance are said to match, rows that do not are named, and an empty account is neither', async t => {
   const f = await brain(t);
+  const item = 'item-juniper', connectionId = 'fixture-connection';
+  f.raw('UPDATE simplefin_account_assignments SET connection_id=? WHERE item_ref=?', connectionId, item);
   const check = (now, positions) => recordBankBalanceCheck(f.env, { itemRef: 'item-juniper', provider: 'simplefin', now,
-    balances: Object.entries(positions).map(([slug, positionMinor]) => ({ providerAccountId: 'source-' + slug, connectionId: null, positionMinor, currency: 'USD', asOf: now })) });
+    balances: Object.entries(positions).map(([slug, positionMinor]) => ({ providerAccountId: 'source-' + slug, connectionId, positionMinor, currency: 'USD', asOf: now })) });
   await check('2026-12-21T18:00:00.000Z', { 'juniper-checking': 500000, 'juniper-savings': 900000, 'juniper-reserve': 100000 });
   await check('2026-12-22T18:00:00.000Z', { 'juniper-checking': 500000, 'juniper-savings': 890000, 'juniper-reserve': 100000 });
+  const beforeReview = await status(f, 'is anything wrong with my bank accounts');
+  assert.match(beforeReview, /do not match for Savings ending 5678/);
+  assert.doesNotMatch(beforeReview, /The saved rows match/, 'a zero difference alone does not prove the rows');
+  const from = '2026-12-21', to = '2026-12-22', now = new Date(NOW).toISOString();
+  const revision = SIMPLEFIN_POSTED_HISTORY_REVISION + 'fixture-current';
+  f.raw(`INSERT INTO simplefin_sync_windows
+    (item_ref,window_start,window_end,state,errlist_json,fetched_at,promoted_at,revision,staging_revision)
+    VALUES (?,?,?,'promoted','[]',?,?,?,?)`, item, from, to, now, now, revision, revision);
+  for (const slug of ['juniper-checking', 'juniper-savings']) {
+    const [{ external_ref: accountRef }] = f.rows('SELECT external_ref FROM fin_accounts WHERE account_slug=?', slug);
+    f.raw(`INSERT INTO simplefin_account_windows
+      (tenant_id,item_ref,account_ref,window_start,window_end,revision,complete,recorded_at)
+      VALUES ('primary',?,?,?,?,?,1,?)`, item, accountRef, from, to, revision, now);
+    f.raw(`INSERT INTO fin_account_coverage
+      (account_slug,source_feed,coverage_status,covered_to,computed_at,provenance,basis_state,recorded_at)
+      VALUES (?,?,'partial',?,?,'feed','confirmed',?)`, slug, 'bank-feed:' + item, to, now, now);
+    const scope = { accountRef, from, to, now };
+    const preview = await maintainSimpleFinCoverage(f.env, scope);
+    assert.equal(preview.transaction_count, 1);
+    const approved = await maintainSimpleFinCoverage(f.env, { ...scope, dryRun: false,
+      approve: preview.plan_hash, confirmSourceComparison: true });
+    assert.equal(approved.mutation_count, 1);
+  }
   const text = await status(f, 'is anything wrong with my bank accounts');
   assert.match(text, /^- Juniper Bank: .* Reserve ending 3456 \(no rows yet\).* The saved rows match the bank's own balance for Checking ending 1234\. The saved rows and the bank's own balance do not match for Savings ending 5678, so rows may be missing or doubled\.$/m);
   assert.match(text, /Not everything is in yet: .*the saved rows and the bank's balance do not match for Juniper Bank Savings ending 5678/);
