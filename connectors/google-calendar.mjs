@@ -314,7 +314,7 @@ async function calendarGet(path, params, ctx) {
  * the end. A caller that persists a token it did not earn skips every event on
  * the pages it never fetched, permanently and silently.
  */
-export async function listEvents({ calendar, syncToken = null, config, ctx, sampleLimit = 0 }) {
+export async function listEvents({ calendar, syncToken = null, config, ctx, sampleLimit = 0, fields = null }) {
   const cfg = config.calendars ? config : normalizeConfig(config);
   const events = [];
   let pageToken = null;
@@ -324,6 +324,7 @@ export async function listEvents({ calendar, syncToken = null, config, ctx, samp
   do {
     const params = buildListParams({ syncToken, pageToken, config: cfg });
     if (sampleLimit) params.set("maxResults",String(sampleLimit));
+    if (fields) params.set("fields", fields);
     const body = await calendarGet(`/calendars/${encodeURIComponent(calendar.id)}/events`, params, ctx);
     pages += 1;
     // A 200 alone is not enumeration evidence. Reject malformed page shapes

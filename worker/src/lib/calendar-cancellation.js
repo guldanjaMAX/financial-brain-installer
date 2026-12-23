@@ -1,3 +1,4 @@
+import { isDateStamp, keepSingleDates, singleDateOf } from './calendar-single-dates.js';
 import { jsonResponse, privateNoStore } from './core.js';
 
 // Cancellation is a metadata overlay. Keep original text, dates, identity,
@@ -24,11 +25,20 @@ export async function handleCalendarCancellation(env, request) {
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch { return failure(400); }
-  if (!body || Array.isArray(body) || Object.keys(body).sort().join(',') !== 'source,source_id' ||
+  if (!body || Array.isArray(body) || !['source,source_id', 'dates,source,source_id'].includes(Object.keys(body).sort().join(',')) ||
+      Object.hasOwn(body, 'dates') && !(Array.isArray(body.dates) && body.dates.length && body.dates.every(isDateStamp)) ||
       typeof body.source !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(body.source) ||
       typeof body.source_id !== 'string' || !/^gcal:.+:.+$/.test(body.source_id) ||
       body.source_id.length > 3000 || /[\u0000-\u001f\u007f]/.test(body.source_id)) return failure(400);
+  // One date of a repeating event has no record of its own. With `dates`, the
+  // source_id is the series itself, which stays on the calendar.
+  const keepDates = async single => {
+    const { write, readback } = keepSingleDates(body.source, single);
+    const [, { results: [{ series, kept }] }] = await env.DB.batch([write, readback].map(({ sql, binds }) => env.DB.prepare(sql).bind(...binds)));
+    return series === kept ? reply({ ...body, action: series ? 'kept_cancelled' : 'not_stored', verified: true }) : failure();
+  };
   try {
+    if (body.dates) return await keepDates({ series: body.source_id, dates: body.dates });
     // Batch readback and mutation share a transaction. A missing record is a
     // proved no-op; a stored non-calendar or malformed row is never certified.
     const [, readback] = await env.DB.batch([
@@ -44,7 +54,8 @@ export async function handleCalendarCancellation(env, request) {
     const row = readback.results[0];
     if (row && (row.source !== body.source || row.source_id !== body.source_id ||
         !/^calendar:(?:event_start|all_day_start)$/.test(row.date_source) || JSON.parse(row.meta).status !== 'cancelled')) return failure();
-    return reply({ ...body, action: row ? 'kept_cancelled' : 'not_stored', verified: true });
+    const single = row ? null : singleDateOf(body.source_id);
+    return single ? await keepDates(single) : reply({ ...body, action: row ? 'kept_cancelled' : 'not_stored', verified: true });
   } catch { return failure(); }
 }
 

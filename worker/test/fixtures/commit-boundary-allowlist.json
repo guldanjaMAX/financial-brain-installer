@@ -5,7 +5,7 @@
   "lib/bank-activity-doc.js": 4,
   "lib/bank-feed-health.js": 6,
   "lib/bank-feed.js": 11,
-  "lib/calendar-cancellation.js": 1,
+  "lib/calendar-cancellation.js": 2,
   "lib/connections.js": 1,
   "lib/content-freshness-maintenance.js": 4,
   "lib/core.js": 2,

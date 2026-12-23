@@ -353,8 +353,14 @@ for (const cancelled of [false, true]) test(`owner calendar answer keeps five pa
   f.env.AI = { async run(model) { return String(model).includes('bge-') ? { data: [[0.1, 0.2]] }
     : { response: cancelled ? 'The synthetic planning meeting was cancelled in Outlook [1].'
       : 'The synthetic planning meeting is December 15, 2026 at 9 AM [1].' }; } };
-  const request = headers => new Request(base + '/api/rag/think', { method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ q: 'When is the synthetic planning meeting?' }) });
+  const request = (headers, q = 'What do my notes say about the synthetic planning meeting?') => new Request(base + '/api/rag/think', { method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ q }) });
+  // When it is, the saved calendar itself knows: no model and no five parts.
+  const direct = await (await worker.fetch(request(f.owner, 'When is the synthetic planning meeting?'), f.env, {})).json();
+  assert.equal(direct.answer_contract.kind, 'calendar');
+  assert.ok(direct.citations.length > 0, 'the direct answer cites the calendar it read');
+  assert.match(direct.answer, cancelled ? /Called off: "Synthetic planning meeting" on Tuesday, December 15, at 9:00 AM\./
+    : /^Your next one is "Synthetic planning meeting" on Tuesday, December 15 \(in 5 days\), from 9:00 AM to 10:00 AM/);
   const internalResponse = await worker.fetch(request({ 'X-Admin-Key': f.env.ADMIN_KEY }), f.env, {});
   const internal = await internalResponse.json();
   assert.ok(Number.isInteger(internal.confidence.percent), 'data-derived internal assessment exists');
@@ -445,8 +451,13 @@ test('a failed calendar reread cannot leave a retained appointment eligible for 
   f.env.AI = { async run(model) { return String(model).includes('bge-') ? { data: [[0.1, 0.2]] }
     : { response: 'The retained calendar record lists December 15, 2026 at 9 AM [1].' }; } };
   const response = await worker.fetch(new Request(base + '/api/rag/think', { method: 'POST',
-    headers: { ...f.owner, 'Content-Type': 'application/json' }, body: JSON.stringify({ q: 'When is the synthetic planning meeting?' }) }), f.env, {});
+    headers: { ...f.owner, 'Content-Type': 'application/json' }, body: JSON.stringify({ q: 'What do my notes say about the synthetic planning meeting?' }) }), f.env, {});
   const answer = await response.json(); assert.equal(response.status, 200);
+  // The direct calendar answer says that the last load failed, and is no better evidence either.
+  const direct = await (await worker.fetch(new Request(base + '/api/rag/think', { method: 'POST',
+    headers: { 'X-Admin-Key': f.env.ADMIN_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ q: 'When is the synthetic planning meeting?' }) }), f.env, {})).json();
+  assert.match(direct.answer, /The latest try to load your Outlook calendar did not work\./);
+  assert.ok(direct.confidence.percent < 90);
   const { documentAnswerHasRefusal } = await import('../src/lib/document-answer-reading.js');
   assert.equal(documentAnswerHasRefusal(answer.answer), false);
   for (const label of ['Coverage:', 'Missing or counted twice:', 'Estimates:', 'How to check:']) assert.ok(answer.answer.includes(label));

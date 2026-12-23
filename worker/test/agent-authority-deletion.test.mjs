@@ -390,20 +390,20 @@ test("remember batches are bounded and every record validates before the first w
 });
 
 test("an unprofiled MCP fails closed while the installed owner assistant can remember and diagnose", async () => {
-  assert.deepEqual(await localMcpTools(), ["brain_send_help_note", "brain_think", "brain_search", "brain_fetch", "brain_conversations"]);
+  assert.deepEqual(await localMcpTools(), ["brain_send_help_note", "brain_think", "brain_search", "brain_calendar", "brain_fetch", "brain_conversations"]);
   assert.deepEqual(await localMcpTools("structured-contributor"), [
     "brain_send_help_note",
-    "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_conversations", "brain_save_conversation",
+    "brain_think", "brain_search", "brain_calendar", "brain_fetch", "brain_remember", "brain_conversations", "brain_save_conversation",
   ]);
   assert.deepEqual(await localMcpTools("technician"), [
     "brain_send_help_note",
-    "brain_think", "brain_search", "brain_fetch", "brain_health", "brain_financial_map", "brain_conversations",
+    "brain_think", "brain_search", "brain_calendar", "brain_fetch", "brain_health", "brain_financial_map", "brain_conversations",
   ]);
   assert.deepEqual(await localMcpTools(LOCAL_OWNER_AGENT_PROFILE), [
     "brain_send_help_note",
     "brain_money_query", "brain_money_overview", "brain_money_guide",
     "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report",
-    "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+    "brain_think", "brain_search", "brain_calendar", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
     "brain_conversations", "brain_save_conversation",
   ]);
   const remember = (await localMcpToolDefinitions(LOCAL_OWNER_AGENT_PROFILE))

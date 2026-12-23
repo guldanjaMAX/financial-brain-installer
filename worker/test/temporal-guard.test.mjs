@@ -21,7 +21,11 @@ const email = (id, date, content) => ({
   text_source: "native", text_reliable: true,
 });
 
-async function run(t, { question = QUESTION, answer, docs, now = NOW, timezone = "UTC", worker } = {}) {
+// Events saved by the real connector are answered by the calendar reading, without a
+// draft. A filtered request still gets a draft, and the draft is what this guard checks.
+const DRAFTED = { category: "calendar" };
+
+async function run(t, { question = QUESTION, answer, docs, now = NOW, timezone = "UTC", worker, filters = {} } = {}) {
   t.mock.method(Date, "now", () => now);
   let drafts = 0, verifiers = 0, network = 0, rendered;
   t.mock.method(globalThis, "fetch", async () => { network++; throw new Error("network forbidden"); });
@@ -50,7 +54,7 @@ async function run(t, { question = QUESTION, answer, docs, now = NOW, timezone =
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).results.map(result => result.status), docs.map(() => "created"));
     fixture.env.VECTORIZE.query = async () => ({ matches: fixture.rows("SELECT chunk_uid AS id FROM chunks") });
-    const bodyRequest = { q: question, limit: 20 };
+    const bodyRequest = { q: question, limit: 20, ...filters };
     const result = worker ? await worker.fetch(new Request("https://fixture.invalid/api/rag/think", {
       method: "POST", headers: { "Content-Type": "application/json", "X-Admin-Key": fixture.env.ADMIN_KEY },
       body: JSON.stringify(bodyRequest),
@@ -200,7 +204,7 @@ test("temporal: a dated recurring instance from the real calendar connector pass
   });
   assert.equal(instruction.kind, "upsert");
   const doc = { ...instruction.envelope, source_id: "instance" };
-  const { body, rendered } = await run(t, { docs: [doc],
+  const { body, rendered } = await run(t, { docs: [doc], filters: DRAFTED,
     answer: "Your next recurring appointment with Dr. Vexora is 2031-04-12 {instance}." });
   assertDocumentAnswer(body, { expected: rendered });
   assert.equal(body.results[0].occurred_at, "2031-04-12T09:00:00-07:00", "real stored calendar start survived hydration");
@@ -245,7 +249,7 @@ test("temporal: same-day later event cannot hide an earlier calendar instant", a
     summary: "Appointment with Dr. Vexora", status: "confirmed",
     start: { dateTime: `2031-04-12T${time}-07:00` },
   }).envelope, source_id: index ? "later" : "soon" }));
-  const { body } = await run(t, { docs, timezone: "America/Phoenix", answer: "Your next appointment is 2031-04-12 at 3 pm {later}." });
+  const { body } = await run(t, { docs, timezone: "America/Phoenix", filters: DRAFTED, answer: "Your next appointment is 2031-04-12 at 3 pm {later}." });
   refused(body, /earlier upcoming/i);
 });
 
@@ -363,7 +367,7 @@ test("temporal: all-day today and an offset instant retain their actual owner da
   const doc = { ...buildEnvelope({ id: "offset-event", summary: "Appointment with Dr. Vexora", status: "confirmed",
     start: { dateTime: "2031-04-08T09:30:00Z" },
   }).envelope, source_id: "event" };
-  const offset = await run(t, { docs: [doc], timezone: "Pacific/Honolulu", now: Date.parse("2031-04-08T05:00:00Z"),
+  const offset = await run(t, { docs: [doc], timezone: "Pacific/Honolulu", now: Date.parse("2031-04-08T05:00:00Z"), filters: DRAFTED,
     answer: "Your next appointment is 2031-04-07T23:30:00-10:00 {event}." });
   assert.equal(offset.body.evidence_gate.supported, true, "the original owner-day conversion passes its date check");
   assertDocumentAnswer(offset.body);

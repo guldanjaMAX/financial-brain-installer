@@ -466,6 +466,7 @@ try {
               { name: "brain_save_conversation" },
               { name: "brain_remember" },
               { name: "brain_search" },
+              { name: "brain_calendar" },
               { name: "brain_fetch" },
               { name: "brain_think" },
               { name: "brain_money_query" },

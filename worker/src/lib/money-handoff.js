@@ -125,7 +125,7 @@ export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, req
       !/\b(?:how much|cost|total|paid|paying)\b/i.test(q)) return null;
   const financial = payablePayment || MONEY_SUBJECT.test(q) || ACCOUNT_AMOUNT.test(q) || CURRENCY_AMOUNT.test(q);
   if (q.search(NON_MONEY_SAVINGS) >= 0 && !MONEY_SUBJECT.test(q.replace(NON_MONEY_SAVINGS, '')) && !CURRENCY_AMOUNT.test(q)) return null;
-  if (/\bhow much\s+(?:time|effort|energy|space|distance)\b/i.test(q) && !financial) return null;
+  if (/\bhow much\s+(?:(?:free|open|spare)\s+)?(?:time|effort|energy|space|distance)\b/i.test(q) && !financial) return null;
   // Amount questions default to money when the outer task is still ambiguous.
   // Do not reuse the retired reader's grammar or require it to parse a period.
   if (!financial && !/\bhow much\b/i.test(q)) return null;

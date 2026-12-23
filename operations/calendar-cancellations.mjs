@@ -23,11 +23,11 @@ export function pendingCalendarCancellations(state, source) {
 
 export async function markCalendarCancellations({ base, adminKey, source, cancellations, fetchImpl = fetch, assertOwned }) {
   let marked = 0;
-  for (const { source_id } of cancellations) {
+  for (const { source_id, dates } of cancellations) {
     assertOwned?.();
     try {
       const response = await fetchBrainWithAdminKey(fetchImpl, `${base.replace(/\/$/, '')}/api/admin/brain/calendar-cancellation`, {
-        method: 'POST', signal: AbortSignal.timeout(60_000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, source_id }),
+        method: 'POST', signal: AbortSignal.timeout(60_000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, source_id, ...(dates ? { dates } : {}) }),
       }, () => adminKey);
       const proof = await response.json();
       if (!response.ok || proof?.verified !== true || proof.source !== source || proof.source_id !== source_id ||

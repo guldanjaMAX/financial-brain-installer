@@ -237,7 +237,7 @@ A known type-word identity outside the ownership set cannot widen to that set.
 | Extraction | `ingest/` | File walking, format extraction, quality checks, dates, splitting, batching, resume state |
 | Google and Microsoft sources | `connectors/google-auth.mjs`, `google-drive.mjs`, `gmail.mjs`, `google-calendar.mjs`, `microsoft-graph.mjs` | OAuth storage and source-specific listing, cursor, export, and envelope logic |
 | Local operations | `operations/` | Admin-key persistence, Claude owner-workspace guidance, and macOS unattended scheduling (Drive, iMessage capture, watched folder) |
-| MCP | `components/brain-mcp.mjs`, `brain-mcp-runtime.mjs` | Tool surface and runtime resolution of the current durable admin key |
+| MCP | `components/brain-mcp.mjs`, `brain-mcp-calendar.mjs`, `brain-mcp-runtime.mjs` | Tool surface and runtime resolution of the current durable admin key |
 | Acceptance and eval | `acceptance.mjs`, `eval/`, `report*.mjs` | Install checks, retrieval measurement, regression comparison, owner-facing reports |
 | Migration | `migration/` | One-time Supabase corpus and message-session import |
 | Support evidence | `support-journal.mjs` and CLI failure handling | Privacy-safe local issue classification, retention, preview, and export |
@@ -2229,6 +2229,33 @@ item can disqualify older support even when the model reports no conflict.
 Refusals retain retrieval gaps and candidates but clear approved citations.
 This is bounded evidence checking, not a calendar expansion or complete corpus
 search. The existing evidence and dated-status gates still run first.
+
+Questions about the owner's own calendar (a day or a week, the next or last
+event, a free time) do not go through retrieval. `calendar-question.js` takes a
+question only when every word belongs to such a question; any other keeps its
+ordinary reading. `calendar-days.js` reads the saved events between two local
+days from D1: single events by date, repeating events from their saved rule
+(`calendar-repeat.js`), single dates that were moved or called off, and
+Outlook's current status. `calendar-answer.js` and `calendar-words.js` turn them
+into the answer in the owner's zone, with the current time, the time of the last
+load and everything that can be missing. No provider and no model is called. A
+rule that cannot be worked out is named, never guessed. `/api/rag/think` (so also
+remote `ask` and `brain ask`) and the desktop tool `brain_calendar` share this
+one reading. Limited connections, grants, zones and other filters do not get it.
+A next or last question that no saved event can answer stays with retrieval,
+because a saved call or message can know more. So does a loose one ("what is
+happening with my loan this week") when the calendar holds no such event.
+
+The rule is worked out when reading, not by loading a second Google window with
+`singleEvents` on: every Brain already holds rule, start, end and zone, so a
+calendar that an older version loaded answers at once, for any date, without a
+second cursor. A single date that Google called off has no record of its own.
+The load keeps it on the series as `cancelled_dates` (`calendar-single-dates.js`),
+and the first laptop load of this version reads the older ones once, ids only. A
+date with its own record always decides for itself. Until that load has run, and
+for a calendar that only the cloud loads, the answer says that such a date can
+still be listed. The laptop's Outlook load looks up each event that left its
+30-day-past and 90-day-future window by id before it marks it as gone.
 
 For a query, the Worker builds two independent candidate sets: semantic matches
 from Vectorize and keyword matches from D1 FTS5. Metadata filters are applied as

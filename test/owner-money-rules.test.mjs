@@ -139,7 +139,7 @@ test('Windows update preserves damaged and unrelated guides after reaching owner
 test('runtime self-check accepts exactly the owner money tools and preserves other profile sets', () => {
   for (const configuredProfile of ['owner-assistant', ' OWNER-ASSISTANT ', 'librarian', 'technician', 'structured-contributor']) {
     const profile = configuredProfile.trim().toLowerCase();
-    const base = ['brain_think', 'brain_search', 'brain_fetch', 'brain_conversations', 'brain_send_help_note'];
+    const base = ['brain_think', 'brain_search', 'brain_calendar', 'brain_fetch', 'brain_conversations', 'brain_send_help_note'];
     if (['owner-assistant', 'structured-contributor'].includes(profile)) base.push('brain_remember', 'brain_save_conversation');
     if (['owner-assistant', 'technician'].includes(profile)) base.push('brain_health', 'brain_financial_map');
     const reports = ['brain_save_report', 'brain_list_reports', 'brain_run_report', 'brain_update_report', 'brain_delete_report'];

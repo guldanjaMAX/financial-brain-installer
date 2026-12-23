@@ -142,6 +142,26 @@ test('the scheduled Worker covers pages, renders civil dates and retains ID-only
   assert.equal(JSON.parse(f.getDoc().meta).status, 'confirmed');
 });
 
+test('the scheduled Worker keeps one called-off date on its repeating event, also after an edit', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  assert.equal((await f.enroll()).status, 200);
+  f.pages.push({ items: [event], nextSyncToken: 'baseline' });
+  await f.tick();
+  const saved = () => { const { status, cancelled_dates } = JSON.parse(f.getDoc().meta); return [status, cancelled_dates]; };
+  assert.deepEqual(saved(), ['confirmed', undefined]);
+  f.due();
+  f.pages.push({ items: [{ id: event.id + '_20261213', status: 'cancelled', recurringEventId: event.id }], nextSyncToken: 'called-off' });
+  await f.tick();
+  assert.match(f.getCursor(), /called-off/);
+  assert.deepEqual(saved(), ['confirmed', ['20261213']]);
+  f.due();
+  f.pages.push({ items: [{ ...event, summary: 'Synthetic revision', updated: '2026-12-04T11:00:00Z' }], nextSyncToken: 'edited' });
+  await f.tick();
+  assert.match(f.getDoc().content, /Synthetic revision/);
+  assert.deepEqual(saved(), ['confirmed', ['20261213']]);
+});
+
 test('wrong scope cannot reach the provider or change the cursor or retained event', async t => {
   const f = await fixture(t);
   await f.connect();

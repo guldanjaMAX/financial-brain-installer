@@ -464,7 +464,7 @@ test("approved reconnect defers proof until a later ordinary CLI run", async (t)
       "brain_send_help_note",
       "brain_money_query", "brain_money_overview", "brain_money_guide",
       "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report",
-      "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+      "brain_think", "brain_search", "brain_calendar", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
       "brain_conversations", "brain_save_conversation",
     ]);
     const money = await reopened.request("tools/call", {

@@ -501,6 +501,17 @@ const expected = [
   "worker/src/lib/calendar-cancellation.js",
   "worker/src/lib/calendar-refresh.js",
   "worker/src/lib/calendar-refresh-protocol.js",
+  // The calendar by local day: the repeat rule, the question, the reading and
+  // its words. They read saved events and hold product text, never owner data.
+  "worker/src/lib/calendar-repeat.js",
+  "worker/src/lib/calendar-question.js",
+  "worker/src/lib/calendar-days.js",
+  "worker/src/lib/calendar-words.js",
+  "worker/src/lib/calendar-answer.js",
+  "components/brain-mcp-calendar.mjs",
+  // Single dates of a repeating event that were called off: ids and dates only.
+  "worker/src/lib/calendar-single-dates.js",
+  "operations/calendar-single-dates.mjs",
   "connectors/google-drive.mjs",
   "connectors/keychain-write.exp",
   "connectors/zoom.mjs",

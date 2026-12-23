@@ -3,7 +3,7 @@
 import {
   createPaginationGuard, ProviderSyncError, providerEnvelope, providerJson, providerSyncResult,
 } from "./provider-sync.mjs";
-import { outlookCalendarInstruction as buildOutlookCalendarInstruction } from "../worker/src/lib/microsoft-calendar-event.js";
+import { OUTLOOK_GONE_READ, outlookCalendarInstruction as buildOutlookCalendarInstruction } from "../worker/src/lib/microsoft-calendar-event.js";
 import { storageWait } from "../worker/src/lib/storage.js";
 import { photoExtension, photoMime, isImageFile } from "../worker/src/lib/folder-photo-format.js";
 import { stripMarkup } from "../ingest/quality.mjs";
@@ -28,6 +28,7 @@ export const OUTLOOK_CALENDAR_PAST_DAYS = 30;
 export const OUTLOOK_CALENDAR_FUTURE_DAYS = 90;
 export const OUTLOOK_CALENDAR_PENDING_EVENT_MAX_COUNT = 100;
 export const OUTLOOK_CALENDAR_PENDING_EVENT_MAX_BYTES = 16 * 1024;
+export const OUTLOOK_CALENDAR_ABSENT_EVENT_CHECKS = 100;
 
 // Load the document extractor only when there is a file to read.
 const downloadProviderFile = async (options) =>
@@ -332,6 +333,21 @@ function retainedStatusDocument(sourceId, status, now) {
   });
 }
 
+/** What became of an event of the last window that the new window leaves out:
+ * its status, its current version when its time is outside the window now, or
+ * null when Microsoft did not say, so that the next run asks again. */
+async function absentCalendarEvent(eventId, window, auth) {
+  let change = null;
+  try { change = await fetchPendingCalendarChange(eventId, auth); } catch { /* one event never stops the load */ }
+  if (!change) return null;
+  if (change.kind === "delete") return { status: "removed_from_view" };
+  if (change.item.isCancelled) return { status: "cancelled" };
+  // Inside the window and still not in its complete list: no longer on this calendar.
+  const day = 86_400_000, at = (slot) => Date.parse(`${String(slot?.dateTime).slice(0, 19)}Z`);
+  return at(change.item.end) > Date.parse(window.start) + day && at(change.item.start) < Date.parse(window.end) - day
+    ? { status: "removed_from_view" } : { event: change.item };
+}
+
 async function syncOutlookCalendar({ accessToken, fetchImpl, cursor, now, ownerTimeZone, statusUpdates }) {
   const window = calendarWindow(now);
   const prior = normalizedCalendarCursor(cursor);
@@ -443,6 +459,25 @@ async function syncOutlookCalendar({ accessToken, fetchImpl, cursor, now, ownerT
       deletions.delete(eventId);
     } else {
       warnings.push("An Outlook calendar event was incomplete, so its prior document was retained and its cursor was withheld for retry.");
+    }
+  }
+  // The window moves every day, and a new one does not say what was deleted:
+  // an event can also have aged out of it or have been moved further away.
+  // Absence proves nothing, so each of them is looked up by its own id.
+  if (MICROSOFT_ADD_ONLY && baseline && !cursorRecovered && !warnings.length && prior?.id_type === IMMUTABLE_CALENDAR_ID_TYPE) {
+    let checks = 0;
+    for (const eventId of priorEventIds) {
+      if (inventory.has(eventId)) continue;
+      const sourceId = `outlook:event:${eventId}`;
+      const found = checks++ < OUTLOOK_CALENDAR_ABSENT_EVENT_CHECKS
+        ? await absentCalendarEvent(eventId, window, { accessToken, fetchImpl, ownerTimeZone }) : null;
+      const instruction = found?.event ? outlookCalendarInstruction(found.event, ownerTimeZone) : null;
+      if (!found) inventory.add(eventId);
+      else if (found.status) documents.set(`status:${eventId}`, retainedStatusDocument(sourceId, found.status, now));
+      else if (instruction.kind === "upsert") {
+        documents.set(eventId, instruction.envelope);
+        statusUpdates.set(sourceId, retainedStatusDocument(sourceId, "active", now));
+      }
     }
   }
   if (baseline && !MICROSOFT_ADD_ONLY) {
@@ -771,6 +806,7 @@ export async function syncMicrosoftGraph({
     skipped_count: skippedCount,
     skip_reasons: Object.fromEntries(gapCounts),
     calendar_check_complete: calendarCheckComplete,
+    ...(calendarCheckComplete ? { progress_detail: OUTLOOK_GONE_READ } : {}),
     deferred_count: deferredCount,
     deferred_reason_code: deferredReasonCode,
     ...(mailTransition ? { mail_transition: mailTransition } : {}),

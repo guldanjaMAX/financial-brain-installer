@@ -35,6 +35,7 @@ import { runCloudRefresh } from './lib/refresh-runner.js';
 import { REFRESH_CONTROL_ROUTE, handleRefreshControl } from './lib/refresh-control.js';
 import { GOOGLE_CONSENT_PREFIX, handleGoogleConsent } from './lib/google-consent.js';
 import { handleCalendarCancellation } from './lib/calendar-cancellation.js';
+import { calendarRead, calendarThink } from './lib/calendar-answer.js';
 import { backfillSourceFamilyIndex } from "./lib/source-family-index.js";
 import { retainedIngestFailureReceipt } from "./lib/retained-ingest.js";
 import { handleDriveFamily } from './lib/drive-family.js';
@@ -1477,6 +1478,8 @@ async function handleThinkRoute(
     return finalizedThink(await answerMonthlyReport(env, q, { authorized, filters: filtersFrom(url),
       origin: new URL(request.url).origin, now: Date.now(), cite: citationForDocument }));
   }
+  const calendar = await calendarThink(env, q, { access, grantScope, scopePrincipalKind, filters: filtersFrom(url) });
+  if (calendar) return finalizedThink(calendar);
   let safeDocumentResults = [];
   let safeSetAsideCount = 0;
   let safeReceipt, safeWindow;
@@ -4971,6 +4974,11 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
         const body = llmText(result);
         if (result.isError) return privateNoStore(jsonResponse({error:body},400));
         return privateNoStore(jsonResponse(JSON.parse(body)));
+      }
+      if (path === "/api/admin/brain/calendar-days" && request.method === "POST") {
+        if (!ownerKeyAuthorized || !scopeIsUnrestricted(scope) || backendOf(env) !== D1) return privateNoStore(jsonResponse({ error: "owner authorization required" }, 403));
+        const { status, body } = await calendarRead(env, await request.json().catch(() => null));
+        return privateNoStore(jsonResponse(body, status));
       }
       if (readRoute && request.method === "POST") {
         const response = path === "/api/rag/unified"

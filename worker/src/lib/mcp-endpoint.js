@@ -3,12 +3,13 @@ import {OWNER_SAVE_DESCRIPTION} from './save-anything-schema.js';
 import {withOwnerCorrections,correctionTargets} from './save-anything.js';
 import { attachGoogleContentDebt, withGoogleContentNotice } from './google-content-debt.js';
 import { answerServiceOwnerStatus, connectorDocumentAnswer, documentEvidenceForAssistant, documentExcerptCoverageNote,
-  readingExcerpt, documentSetAsideCount, DOCUMENT_EXCERPT_INSTRUCTIONS, writtenDocumentAnswer } from './connector-answer.js';
+  readingExcerpt, documentSetAsideCount, DOCUMENT_EXCERPT_INSTRUCTIONS as DOCUMENT_EXCERPT_RULES, writtenDocumentAnswer } from './connector-answer.js';
 import { connectorQueryPermitted } from './connector-query-policy.js';
 import { connectorDisclosure, connectorAllowanceAnswer } from './connector-disclosure.js';
 import { connectorScopedEnvironment, immutableConnectorBoundary, CONNECTOR_READ_SCOPE } from './connector-read-boundary.js';
 import { minimizeConnectorValue } from './connector-minimize.js';
 import { calendarCancellationPresentation } from './calendar-cancellation.js';
+import { ASK_CALENDAR, calendarReply } from './calendar-words.js';
 import { activeChunkSql } from "./retained-ingest.js";
 import { documentEvidenceRevision, storedReadCoverage } from './document-read-coverage.js';
 import { finalizeDocumentAnswer, isConnectorGap, isPrivateDocumentGap, markerSafe } from "./document-answer.js";
@@ -116,7 +117,7 @@ const TOOLS = [
   },
   {
     name: "search",
-    description: "Default tool for non-money document and context questions about the owner's records. Returns ranked results with id, title, url and a short snippet, plus newest_record, the newest reliably dated record among the results this search returned (at most 10), or the newest unverified date when no reliable date is available. Use fetch when the snippet is empty or more context is needed. This remote search does not support date bounds or sorting. Relevance ranking can omit newer matches, so it cannot establish the newest match outside these results. Refine the query with distinctive terms and report the date and limits of the records read. Before any status, \"latest\", or absence claim, fetch the newest matching record returned here and state its date and these search limits. Review selection.newer_record for status/latest claims; it is a discovery hint and never proof of an operative replacement. Relay read_coverage and retrieval_coverage. For calendar results, date is the scheduled event day. Use record_observation.ts for record as-of dates, freshness and revision chronology. A missing modification timestamp stays unverified; keep the scheduled event date in the answer. Relay any provisional coverage note and do not turn an incomplete empty result into a corpus-wide absence claim.",
+    description: "Default tool for non-money document and context questions about the owner's records. Returns ranked results with id, title, url and a short snippet, plus newest_record, the newest reliably dated record among the results this search returned (at most 10), or the newest unverified date when no reliable date is available. Use fetch when the snippet is empty or more context is needed. This remote search does not support date bounds or sorting. Relevance ranking can omit newer matches, so it cannot establish the newest match outside these results. Refine the query with distinctive terms and report the date and limits of the records read. Before any status, \"latest\", or absence claim, fetch the newest matching record returned here and state its date and these search limits. Review selection.newer_record for status/latest claims; it is a discovery hint and never proof of an operative replacement. Relay read_coverage and retrieval_coverage. For what is on the calendar, use ask. For calendar results, date is the scheduled event day. Use record_observation.ts for record as-of dates, freshness and revision chronology. A missing modification timestamp stays unverified; keep the scheduled event date in the answer. Relay any provisional coverage note and do not turn an incomplete empty result into a corpus-wide absence claim.",
     inputSchema: {
       type: "object",
       properties: { query: { type: "string", description: "Search terms." } },
@@ -145,6 +146,9 @@ function usesClaudeAnswerPair(env) {
   return env?.ANSWER_MODEL === CLAUDE_ANSWER_MODEL && env?.GATE_MODEL === CLAUDE_GATE_MODEL;
 }
 
+// In front of both the tool texts and the server instructions: long texts are cut off.
+const DOCUMENT_EXCERPT_INSTRUCTIONS = ASK_CALENDAR + ' ' + DOCUMENT_EXCERPT_RULES;
+
 function readToolsFor(env, profile) {
   const instructions = DOCUMENT_EXCERPT_INSTRUCTIONS + ' ' + moneyInstructionsFor(profileHas(profile,"money:read"));
   return TOOLS.map((tool) => {
@@ -156,7 +160,7 @@ function readToolsFor(env, profile) {
     };
     if (tool.name === "search") return {
       ...tool,
-      description: "Fallback route when ask returns answer_error or anthropic_key_missing. For non-money documents and context, search returns ranked results with id, title, url and a short snippet. Use fetch when the snippet is empty or more context is needed. Refine the query with distinctive terms and report the date and limits of the records read. Before any status, \"latest\", or absence claim, fetch the newest matching record returned here and state its date and the search limits. This remote search does not support date bounds or sorting, and an empty result is not proof that no record exists. Relay any provisional coverage note.",
+      description: "Fallback route when ask returns answer_error or anthropic_key_missing. For what is on the calendar, use ask. For non-money documents and context, search returns ranked results with id, title, url and a short snippet. Use fetch when the snippet is empty or more context is needed. Refine the query with distinctive terms and report the date and limits of the records read. Before any status, \"latest\", or absence claim, fetch the newest matching record returned here and state its date and the search limits. This remote search does not support date bounds or sorting, and an empty result is not proof that no record exists. Relay any provisional coverage note.",
     };
     return tool;
   });
@@ -398,6 +402,8 @@ async function runAsk(env, deps, args, profile, id) {
     const citations = result.citations.map(citation => `[${citation.n}] ${citation.title} ${citation.href}`);
     return { ...text([result.answer, ...citations].join('\n')), structuredContent: result };
   }
+  // Finished lines: a title that ends in a question is not an offer to cut off.
+  if (body?.answer_contract?.kind === 'calendar') return { ...text(body.answer), structuredContent: calendarReply(body) };
   let thought = connectorDocumentAnswer(body, question);
   // Receipt/retrieval recovery can bypass the normal think finalizer. Keep
   // its attributed answer and attach the same permitted correction evidence.

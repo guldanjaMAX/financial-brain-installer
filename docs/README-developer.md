@@ -4432,9 +4432,9 @@ operation.
 durable admin credential with `ignoreEnvironment: true` only after validating
 the saved HTTPS Brain origin. They use the shared redirect-refusing transport,
 do not accept a literal key option, and bypass the Wrangler session wrapper.
-This source-inventory feature does not widen MCP authority. The nine local
+This source-inventory feature does not widen MCP authority. The ten local
 Owner assistant tools are `brain_money_query`, `brain_money_overview`, `brain_money_guide`,
-`brain_think`, `brain_search`, `brain_fetch`, `brain_remember`,
+`brain_think`, `brain_search`, `brain_calendar`, `brain_fetch`, `brain_remember`,
 `brain_health`, and `brain_financial_map`. The last tool can read map state and
 store an expiring preview, but it has no activation operation.
 
@@ -5606,6 +5606,16 @@ The local MCP additionally offers `brain_fetch`, backed by the owner-key-only
 replays are `worker/test/document-answer-boundary-1112.test.mjs` and
 `worker/test/document-audit-replay-1112.test.mjs`. Integration still requires
 review of the lane report and the separate host gate.
+
+`brain_calendar` reads the owner's calendar by local day through the
+owner-key-only `POST /api/admin/brain/calendar-days` route. Its fields are `from`
+and `to` (local days), `with` (a name or a word), `find` (`next` or `last`),
+`free`, `at` and `until`; without a field it reads today. `brain_think`, remote
+`ask` and `brain ask` give the same answer to the same question, so no connected
+app needs a new permission. A dated `brain_search` that touches the calendar
+points at it. The tests are `worker/test/calendar-days.test.mjs` and its
+neighbours `calendar-question`, `calendar-repeat`, `calendar-single-dates` and
+`calendar-phone`, plus `test/brain-mcp-calendar.test.mjs`.
 
 Calendar retrieval keeps the scheduled day in `ts` and the exact start in
 `occurred_at`. Its separate `record_observation` contains the canonical provider

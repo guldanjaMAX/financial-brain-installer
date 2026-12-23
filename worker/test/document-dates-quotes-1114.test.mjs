@@ -9,7 +9,8 @@ import { assertDocumentAnswer } from './helpers/document-answer-contract.mjs';
 
 const NOW = '2026-11-14T18:00:00Z';
 const UPDATED = '2026-11-13T12:00:00Z';
-const question = 'When is the upcoming crew winterization meeting on the calendar?';
+// What the record says. When the meeting is, the calendar reading answers (calendar-days.test.mjs).
+const question = 'What does the calendar record say about when the upcoming crew winterization meeting is?';
 const flat = value => String(value).replace(/\s+/g, ' ').trim();
 const event = (day, updated = UPDATED, allDay = false) => calEvent({
   id:'fixture-event', summary:'Crew winterization meeting', updated,
