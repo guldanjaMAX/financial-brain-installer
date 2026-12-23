@@ -560,7 +560,7 @@ test('owner money dispatch forwards the tax preset and the guide names it in ste
   assert.deepEqual(body, { preset: 'tax_payments', year: 2025, time_zone: 'UTC' });
   assert.match(moneyContract.MONEY_GUIDE, /4\. Tax payments\..*brain_money_query\(\{"preset":"tax_payments"\}\)/);
   const schema = moneyContract.MONEY_TOOLS[0].inputSchema;
-  assert.deepEqual(schema.properties.preset.enum, ['year_coverage', 'tax_payments', 'summary']);
+  assert.deepEqual(schema.properties.preset.enum, ['year_coverage', 'tax_payments', 'summary', 'balances']);
   assert.equal(schema.properties.year.type, 'integer');
 });
 

@@ -1414,6 +1414,12 @@ const expected = [
   "worker/src/lib/money-handoff.js",
   // Public ordered columns and pure SQLite work estimates; no instance state.
   "worker/src/lib/money-query-columns.js",
+  // Latest balances read with the request's own connection; pure texts for the
+  // chat: dollars next to the cents, shorter replies, the owner's clock. No instance state.
+  "worker/src/lib/money-balances.js",
+  "worker/src/lib/money-in-dollars.js",
+  "worker/src/lib/money-reply-fit.js",
+  "worker/src/lib/local-date-time.js",
   "worker/src/lib/money-query-contract.js",
   "worker/src/lib/money-query-summary.js",
   "worker/src/lib/money-query-plan.js",

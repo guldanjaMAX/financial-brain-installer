@@ -113,6 +113,7 @@ import { handleBankExportImport, BANK_IMPORT_PATH } from "./lib/fin-upload.js";
 import { BANK_ACTIVITY_SOURCE, readRequestedBankActivityPosting, requestedBankActivityRow, writeBankActivityDocuments } from "./lib/bank-activity-doc.js";
 import { moneyDataLabel, moneyPlaidEnvironment } from "./lib/money-feed-assignment.js";
 import { handleContentRefreshDates, CONTENT_REFRESH_PATH } from "./lib/content-freshness-maintenance.js";
+import { localBound } from "./lib/local-date-time.js";
 import { handleFinApi, FIN_PATH_PREFIX } from "./lib/fin-api.js";
 import { SOURCE_INGEST_ROUTE, parseSourceIngest, sourceIngestSourceAllowed, sourceIngestPriorAllowed, readSourceIngestBody, scopedIngestEnvelopes, sourceIngestReceipt } from './lib/source-ingest.js';
 import {
@@ -293,7 +294,7 @@ function invalidRagParameters(code, parameter = null) {
  * The small URL-like shape lets the mature ranking code keep one parameter
  * contract while the real HTTP request remains a no-store authenticated POST.
  */
-async function privateRagParameters(request, { allowWorkflow = false } = {}) {
+async function privateRagParameters(request, { allowWorkflow = false, timeZone } = {}) {
   let body;
   try {
     body = await request.json();
@@ -333,6 +334,7 @@ async function privateRagParameters(request, { allowWorkflow = false } = {}) {
   }
   const dateBound = (key) => {
     if (!searchParams.has(key)) return null;
+    searchParams.set(key, localBound(searchParams.get(key), key, timeZone));
     return parseCanonicalEvidenceDate(searchParams.get(key));
   };
   const from = dateBound("from");
@@ -985,7 +987,7 @@ function questionRetrievalWindowGap(window, resultCount, dropped) {
 async function handleUnified(
   env, request, access = null, grantScope = { all: true }, scopePrincipalKind = "owner", timing = null,
 ) {
-  const url = await privateRagParameters(request);
+  const url = await privateRagParameters(request, { timeZone: env.BRAIN_TIMEZONE });
   if (!url) return jsonResponse({ error: "Expected a JSON request body" }, 400);
   if (url.parameter_error) return jsonResponse(url.parameter_error, 400);
   const q = url.searchParams.get("q");
@@ -1452,7 +1454,7 @@ async function handleThinkRoute(
   env, request, deadline, access = null, grantScope = { all: true }, scopePrincipalKind = "owner", timing = null,
   cfoCapability = null, cfoReauthorize = async () => false,
 ) {
-  const url = await privateRagParameters(request, { allowWorkflow: true });
+  const url = await privateRagParameters(request, { allowWorkflow: true, timeZone: env.BRAIN_TIMEZONE });
   if (!url) return jsonResponse({ error: "Expected a JSON request body" }, 400);
   if (url.parameter_error) return jsonResponse(url.parameter_error, 400);
   const q = (url.searchParams.get("q") || "").trim();

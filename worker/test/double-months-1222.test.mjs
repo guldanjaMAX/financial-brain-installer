@@ -140,7 +140,14 @@ test('an answer too long for a chat keeps the line about older copies and the qu
   // The evidence has one sentence for every shop nobody has sorted yet.
   const march = days('2026-03-02', 28);
   mirror(f, 'home', Array.from({ length: 300 }, (_, i) => [march[i % 28], 1000 + i, { payee: 'Sample Shop ' + i }]));
-  const result = await ask(f), size = value => Buffer.byteLength(JSON.stringify(value));
+  const size = value => Buffer.byteLength(JSON.stringify(value));
+  // Repeated evidence can now fit without losing facts. Also force true row
+  // truncation with distinct bank descriptions to exercise both paths.
+  const compact = boundMoneyMcpReply(await ask(f), size);
+  assert.match(compact.feed_replacement_notes.join('\n'), /300 older copies left out .*\$3,448\.50/);
+  assert.match(compact.feed_replacement_notes.join('\n'), question);
+  f.run("UPDATE fin_transactions SET description=txn_uid || ? WHERE account_slug='home-bank'", ' long bank description'.repeat(25));
+  const result = await ask(f, {sql:'SELECT txn_uid, description FROM txn ORDER BY txn_uid', max_rows:300});
   const reply = boundMoneyMcpReply(result, size);
   assert.ok(size(result) > 64000 && size(reply) <= 64000 && reply.byte_limited);
   assert.match(reply.feed_replacement_notes.join('\n'), /300 older copies left out .*\$3,448\.50/);

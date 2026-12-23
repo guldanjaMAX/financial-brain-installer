@@ -49,6 +49,7 @@ import { isMonthlyReportQuestion, MONTHLY_REPORT_ANSWER, monthlyReportUnavailabl
 import { recordObservation } from '../worker/src/lib/query-intent.js';
 import { createMcpQueryTiming, partBRouteReceiptFromTiming } from "./brain-mcp-timing.mjs";
 import { questionDateWindow, questionDayBounds, inDateWindow, leadWithDated } from "./brain-think-date.mjs";
+import { askedDay, askedHours, localBound } from "../worker/src/lib/local-date-time.js";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -380,8 +381,8 @@ const ALL_TOOLS = [
         offset: { type: "integer", minimum: 0, maximum: 49, default: 0 },
         source: { type: "string" },
         category: { type: "string", description: 'Use "lesson" to read only recorded lessons.' },
-        from: { type: "string", description: "Start date (YYYY-MM-DD) or RFC 3339 timestamp." },
-        to: { type: "string", description: "End date (YYYY-MM-DD) or RFC 3339 timestamp." },
+        from: { type: "string", description: "Start date (YYYY-MM-DD) or RFC 3339 timestamp. A time without a zone is the owner's local time." },
+        to: { type: "string", description: "End date (YYYY-MM-DD) or RFC 3339 timestamp. A time without a zone is the owner's local time." },
         platform: { type: "string" },
         client: { type: "string" },
         sort: { type: "string", enum: ["relevance", "newest", "oldest"], default: "relevance" },
@@ -573,8 +574,8 @@ function searchRequest(args) {
   const body = { q: args.q, limit: WORKER_RESULT_CAP };
   putFilter(body, "source", args.source);
   putFilter(body, "category", args.category);
-  putFilter(body, "from", dateOnlyInstant(args.from, "from"));
-  putFilter(body, "to", dateOnlyInstant(args.to, "to"));
+  for (const edge of ["from", "to"])
+    putFilter(body, edge, localBound(dateOnlyInstant(askedDay(args[edge], edge), edge), edge, localAsOf().time_zone));
   putFilter(body, "platform", args.platform);
   putFilter(body, "client", args.client);
   return { body, limit, offset };
@@ -767,6 +768,8 @@ function excludedFromPageNote({ found, matching, offset, reliableOnly }) {
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
   const why = reliableOnly && matching === 0
     ? "reliable_dates_only excluded all of them because none has a reliable date. Search again without reliable_dates_only and treat those dates as unverified"
+    : matching === 0
+    ? "none falls in the hours you asked for. Search the whole day to see them"
     : `offset ${offset} is past the last of the ${plural(matching, reliableOnly ? "reliably dated record" : "record")} this search can page through. Use an offset below ${matching}`;
   return `The Brain found ${plural(found, "record")} for this search, but ${why}. An empty page is NOT "nothing recorded on this".`;
 }
@@ -1191,7 +1194,8 @@ async function runTool(name, args = {}, queryTiming = null) {
     case "brain_search": {
       const { response: d, body: requestBody, limit, offset } = await searchWorker(args, queryTiming);
       const workerRows = Array.isArray(d.results) ? d.results : [];
-      let windowRows = [...workerRows];
+      const inAskedHours = askedHours(args, localAsOf().time_zone);
+      let windowRows = inAskedHours ? workerRows.filter((row) => inAskedHours(row.ts)) : [...workerRows];
       if (args.reliable_dates_only === true) {
         windowRows = windowRows.filter((row) => recordObservation(row).date_reliable === true);
       }
@@ -1551,6 +1555,8 @@ const MCP_RESULT_MAX_BYTES = 64000;
 // approve. Dense tables run near two characters per token, so the read tools
 // stay far below both limits.
 const MCP_READ_MAX_BYTES = 20000;
+// A money table goes on with a next page before it reaches them.
+const MCP_MONEY_MAX_BYTES = 44000;
 const READ_SHORTENED_NOTE = "This reply was shortened to fit. To read a whole record, call brain_fetch with its id and continue with page.next_offset. For more results, call brain_search again with a smaller limit or the next offset.";
 
 // A shortened reply may drop excerpts, never the owner's correction of one.
@@ -1947,7 +1953,7 @@ async function handle(msg) {
       if (params?.name === "brain_money_query" && Array.isArray(visible.rows)) {
         bounded = boundMoneyMcpReply(visible, value => Buffer.byteLength(JSON.stringify({
           jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(value) }] },
-        }) + "\n"));
+        }) + "\n"), MCP_MONEY_MAX_BYTES, params.arguments?.sql);
       } else if (params?.name === "brain_search" || params?.name === "brain_think") {
         // A finalized reading is encoded twice. Count both layers, including
         // the actual timing receipt, so an escaped quotation still fits.

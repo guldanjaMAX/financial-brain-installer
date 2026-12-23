@@ -1240,13 +1240,13 @@ async function handleMcpImpl(env, request, url, deps) {
         try { validateOverviewArguments(args); }
         catch { return rpcResult(id, toolError(JSON.stringify({ ...unavailableMoneyOverview(), code: 'MONEY_OVERVIEW_INVALID', error: 'The money overview takes an empty JSON object. (Support code: MONEY_OVERVIEW_INVALID)' }))); }
         try {
-          return rpcResult(id, text(JSON.stringify(await overviewMoney(env, { waitUntil: deps.waitUntil }))));
+          return rpcResult(id, text(JSON.stringify(await overviewMoney(env, { waitUntil: deps.waitUntil, forChat: true }))));
         } catch { return rpcResult(id, text(JSON.stringify(unavailableMoneyOverview()))); }
       }
       if (name === "brain_money_query") {
-        // Summary SQL is built on the server. It still reads through the
-        // authenticated scoped environment and its usual disclosure policy.
-        if (env[CONNECTOR_READ_SCOPE] && args.preset !== 'summary' && !connectorQueryPermitted(args.sql, deps.onBoundaryDecision)) {
+        // Summary and balances SQL is built on the server. It still reads through
+        // the authenticated scoped environment and its usual disclosure policy.
+        if (env[CONNECTOR_READ_SCOPE] && !['summary', 'balances'].includes(args.preset) && !connectorQueryPermitted(args.sql, deps.onBoundaryDecision)) {
           const partial=unavailableMoneyQuery();
           partial.answer='The requested computed text is unknown under this connection permission. Direct permitted fields and numeric financial totals remain available.';
           partial.next_step='Read the text field directly, or use a single SELECT with numeric aggregates and literal date/account filters. Computed text and nested queries need separate owner-reviewed query support.';
@@ -1257,7 +1257,7 @@ async function handleMcpImpl(env, request, url, deps) {
           const bounded = boundMoneyMcpReply(result, value => moneyReplyBytes({jsonrpc:'2.0',id,
             result: { ...structuredMcpResult(name, text(JSON.stringify(value))),
               ...(deps.transport?.modern ? { resultType:'complete', _meta:{'io.modelcontextprotocol/serverInfo':{
-                name:env.BRAIN_NAME || 'brain',version:env.BRAIN_VERSION || '0.0.0'}} } : {}) } }));
+                name:env.BRAIN_NAME || 'brain',version:env.BRAIN_VERSION || '0.0.0'}} } : {}) } }), undefined, args.sql);
           return rpcResult(id, text(JSON.stringify(bounded)));
         }
         catch (error) {

@@ -6,11 +6,21 @@ import { taxQuestionScopeAssessment } from './tax-evidence-scope.js';
 import { MONEY_CAPABILITY_TRANSITION_ANSWER, MONEY_ANSWER_DETAILS } from './money-query-contract.js';
 
 const MONEY_SUBJECT = /\b(?:money|cash(?:[ -]flow)?|balances|spend|spent|spending|expenses?|income|revenue|profits?|losses|earn(?:ed|ings)?|payments?|pay|paying|paid|subscriptions?|owe|owed|owing|debts?|loans?|mortgages?|deposits?|withdrawals?|transfers|transactions?|charges|charged|refunds?|payouts?|payroll|budgets?|checking|savings|inflows?|outflows?|receivables?|payables?|bills?|rent|salary|wages?|fees?|interest|credits?|debits?|tax(?:es)?|net worth|bank accounts?|came in|went out)\b|\b(?:my|our|current|available|account|card|bank|loan) balance\b/i;
-// Owners can ask for account amounts without using the word balance. Preserve
+// Owners can ask for account amounts without using the word balance, in a
+// hurry and with a letter missing: "whats in my acount ending 1234". Preserve
 // their account qualifiers for the assistant rather than parsing them here.
-const ACCOUNT_AMOUNT = /\b(?:what(?:'s| is)|what do (?:i|we) have)\s+in\s+(?:each|every|my|our|the)\b[^?!.]*\baccounts?\b|\b(?:what(?:'s| is)|show(?: me)?)\s+(?:(?:my|our|the)\s+)?balance\s+(?:in|of|for)\b/i;
+const WHAT_IS = "what(?:'?s| is)", ACCOUNT = '(?:acc?oun?t|acct)s?';
+const OTHER_ACCOUNT = String.raw`(?![^?!.]*\b(?:gmail|google|outlook|icloud|drive|dropbox|onedrive|zoom|slack|calendar)\b)`;
+const ACCOUNT_AMOUNT = new RegExp([
+  String.raw`(?:${WHAT_IS}(?: left)?|what do (?:i|we) have|what have (?:i|we) got)\s+in\s+(?:each|every|my|our|the)\b${OTHER_ACCOUNT}[^?!.]*\b(?:${ACCOUNT}|bank(?!'))`,
+  String.raw`${WHAT_IS}\s+on\s+(?:my|our)\s+(?:[\w'-]+\s+){0,2}cards?`,
+  String.raw`(?:${WHAT_IS}|show(?: me)?)\s+(?:(?:my|our|the)\s+)?balance\s+(?:in|of|for|on)`,
+  String.raw`balance\s+(?:in|of|for|on)\s+(?:(?:my|our|the)\s+)?(?:[\w'-]+\s+)?(?:${ACCOUNT}|cards?)`,
+  String.raw`balance\s+(?:(?:in|of|for|on)\s+)?(?:(?:my|our|the)\s+)?\d{4}(?!-)`,
+  String.raw`${ACCOUNT}\s+(?:(?:ending|ends)\s+(?:(?:in|with)\s+)?)?\d{4}\s+balance`,
+].map(way => String.raw`\b${way}\b`).join('|'), 'i');
 const CURRENCY_AMOUNT = /[$€£]\s*\d|\b\d+(?:\.\d+)?\s*(?:dollars?|euros?|pounds?|USD|EUR|GBP)\b/i;
-const DOCUMENT_SUBJECT = /\b(?:leases?|polic(?:y|ies)|quotes?|texts?|calls?|said|told|notice|documents?|agreements?|contracts?|statements?|ledgers?|memos?|emails?|messages?|meetings?|notes?|handbooks?|reports?|invoices?|receipts?)\b/i;
+const DOCUMENT_SUBJECT = /\b(?:leases?|polic(?:y|ies)|quotes?|texts?|calls?|said|told|notice|documents?|agreements?|contracts?|statements?|ledgers?|memos?|e?mails?|inbox|messages?|meetings?|notes?|handbooks?|reports?|invoices?|receipts?)\b/i;
 const DOCUMENT_TASK = /^(?:summari[sz]e|find|locate|search|read|quote|translate|rewrite|rephrase|proofread|show|list|where\b)/i;
 const DOCUMENT_SAYS = /\b(?:say|says|said|state|states|stated|mention|mentions|contain|contains|require|requires|report|reported)\b/i;
 const REQUEST_PREFIX = /^(?:please\s+)?(?:(?:can|could|would|will) you\s+|i(?:'d| would) like (?:you )?to\s+)?(?:please\s+)?/i;
@@ -71,7 +81,7 @@ function paymentStateQuestion(question) {
     money && (PASSIVE_SETTLED.test(task) || UNPAID_STATE.test(task) || DUE_STATE.test(task));
 }
 
-const MONEY_CAPABLE_HANDOFF = 'For a simple whole-book total of posted receipts, spending or deposits, use one call to brain_money_query with preset summary and include_coverage true when listed. Follow the summary limits in the money rules. Otherwise use brain_money_overview first, brain_money_guide, then brain_money_query. State the accounts and dates covered, missing evidence, and estimates. ' + MONEY_ANSWER_DETAILS + ' Preserve the current access limits. Use document tools for supporting documents and context.';
+const MONEY_CAPABLE_HANDOFF = 'For a simple whole-book total of posted receipts, spending or deposits, use one call to brain_money_query with preset summary and include_coverage true when listed. Follow the summary limits in the money rules. Otherwise use brain_money_overview first, brain_money_guide, then brain_money_query. For what is in an account, cash on hand or what is owed, use {"preset":"balances"}. State the accounts and dates covered, missing evidence, and estimates. ' + MONEY_ANSWER_DETAILS + ' Preserve the current access limits. Use document tools for supporting documents and context.';
 
 function moneyQuestionTask(question) {
   let q = String(question ?? '').normalize('NFKC').replace(/[’]/g, "'").trim();

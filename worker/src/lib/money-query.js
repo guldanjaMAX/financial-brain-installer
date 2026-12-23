@@ -1,5 +1,5 @@
 import {withOwnerCorrections} from './save-anything.js';
-import { readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
+import { bankComparisonOpen, readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
 import { queryMeasureRisks, queryContextRisks, moneyRiskMateriality, questionMoneyEvidence, requestedMoneyRanking, inferredPostedMeasure } from './money-query-risk.js';
 import { certifyMoneyQuery } from './money-query-certificate.js';
 import { headlineCertificate, checkHeadlineSupport } from './money-headline-support.js';
@@ -9,10 +9,12 @@ import { moneyMovementExclusions } from './money-query-exclusions.js';
 import { PENDING_LEAD_DAYS } from './money-pending.js';
 import { moneyMinorText } from './money-format.js';
 import { ownerMoneyDay as ownerLedgerDay } from './money-format.js';
+import { moneyDayArguments } from './local-date-time.js';
+import { moneyBalances } from './money-balances.js';
 import { moneyBankFreshness } from './bank-feed-health.js';
 import { moneyQueryQuality } from './money-query-quality.js';
 import { PROCESSOR_SWEEP_LOOKBACK_DAYS } from './clean-money-transfers.js';
-import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor, boundMoneyQueryReply, MONEY_QUERY_OFFSET_MAX, moneyQueryPage, MONEY_MCP_PAGE_HEADER, MONEY_QUERY_PAGE_ROWS, MONEY_QUERY_DEFAULT_ROWS } from './money-query-contract.js';
+import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor, boundMoneyQueryReply, MONEY_QUERY_OFFSET_MAX, moneyQueryPage, presetPage, MONEY_MCP_PAGE_HEADER, MONEY_QUERY_PAGE_ROWS, MONEY_QUERY_DEFAULT_ROWS } from './money-query-contract.js';
 import { feedReplacementNotes } from './feed-replaces-import.js';
 import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, cleanMoneySnapshotSql, stagedMoneySnapshot, EMPTY_MONEY_MEMBERSHIP_CTE, classifiedMoneyCtes, moneyMembershipDecisions, MoneySnapshotLimitError } from './clean-money.js';
 import { missingPlaidTransferEvidence, readWithOptionalPlaidTransferEvidence } from './transfer-group-label.js';
@@ -366,7 +368,7 @@ function linkedAsOne(data, today) {
 }
 
 async function readYearCoverage(body, read, as_of, started, environment) {
-  if (body.preset !== 'year_coverage' || Object.keys(body).some(key => !['preset', 'year', 'time_zone'].includes(key)) ||
+  if (body.preset !== 'year_coverage' || Object.keys(body).some(key => !['preset', 'year', 'time_zone', 'offset'].includes(key)) ||
       (body.year !== undefined && (!Number.isInteger(body.year) || body.year < 1 || body.year > 9999)))
     throw error('MONEY_QUERY_INVALID', 'coverage_preset');
   const today = as_of.local_date;
@@ -392,7 +394,7 @@ async function readYearCoverage(body, read, as_of, started, environment) {
   const elapsed = through < from ? 0 : Number(through.slice(5, 7));
   return { ...moneyDataLabel(environment), preset: body.preset, year, from, to, observed_through: through < from ? null : through,
     elapsed_months: elapsed, future_months: YEAR_MONTHS.slice(elapsed), as_of,
-    complete: true, truncated: false, rows, row_count: rows.length, confidence, confidence_text: confidenceText(confidence) };
+    complete: true, truncated: false, ...presetPage(rows, body.offset), confidence, confidence_text: confidenceText(confidence) };
 }
 
 export async function helpBankYearCoverage(env) {
@@ -406,6 +408,7 @@ export async function helpBankYearCoverage(env) {
 }
 
 export async function queryMoney(env, body, options = {}) {
+  body = moneyDayArguments(body, body?.time_zone || env.BRAIN_TIMEZONE);
   // Only identical owner requests share an in-flight result. Internal
   // replays, scoped overviews and custom limits must run with their own guards.
   if (!env.DB || Object.keys(options).some(key => !['defaultPageRows', 'waitUntil'].includes(key)))
@@ -424,6 +427,7 @@ export async function queryMoney(env, body, options = {}) {
   finally { running.delete(key); }
 }
 async function queryMoneyWithoutCorrections(env, body, options) {
+  if (body?.preset === 'balances') return moneyBalances(env, body, options, readMoneyQuery);
   if (body?.preset !== 'summary') return readMoneyQuery(env, body, options);
   const started = (options?.now ?? Date.now)();
   const asOf = localDateFor({ timeZone: body.time_zone || env.BRAIN_TIMEZONE, now: started });
@@ -442,7 +446,7 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
   if (started < await cooldown?.get()) throw error('MONEY_QUERY_BUSY');
   const pageOffset = body?.offset ?? 0;
   if (body?.offset !== undefined && (!Number.isSafeInteger(body.offset) || pageOffset < 0 || pageOffset > MONEY_QUERY_OFFSET_MAX ||
-      body.preset !== undefined || body.supports !== undefined)) throw error('MONEY_QUERY_INVALID', 'offset');
+      ![undefined, 'year_coverage'].includes(body.preset) || body.supports !== undefined)) throw error('MONEY_QUERY_INVALID', 'offset');
   const asOf=localDateFor({timeZone:body?.time_zone || env.BRAIN_TIMEZONE,now:started});
   let taxYear, taxJanuary;
   if (body?.preset !== undefined && body.preset !== 'year_coverage') {
@@ -1169,7 +1173,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       confidence=limitMoneyConfidence(confidence,'The owner time zone is unconfigured at this recent period boundary; the UTC calendar may select a different relative period or hide the remaining part of the owner day.',
         'The owner IANA time zone and confirmation of the asked dates and completed observation through the end of that owner day.',89);
     for (const gap of freshnessGaps) confidence = limitMoneyConfidence(confidence, gap.reason, gap.missing, freshnessFailed ? 0 : 69);
-    const unresolvedTieOut = bankTieOut.checks.filter(check => check.state !== 'match');
+    const unresolvedTieOut = bankTieOut.checks.filter(bankComparisonOpen);
     if (unresolvedTieOut.length)
       confidence = limitMoneyConfidence(confidence,'Bank balance comparisons remain unverified; see coverage.',
         'Compare balances and posted activity at the bank.',69);

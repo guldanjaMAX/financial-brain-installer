@@ -10,12 +10,13 @@ import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-ap
 import { withMicrosoftStatusText } from './microsoft-retained-status.js';
 import { filterThinkCandidates } from './think-candidate-policy.js';
 import { unknownMoneyConfidence } from './money-confidence.js';
+import { bankComparisonOpen } from './bank-balance-tie-out.js';
 
 // Keep the compatibility reader's arithmetic. It does not return the money
 // tools' feed/freshness confidence assessment, so that missing assessment is
 // scored zero rather than inferring certainty from a successful ledger read.
 export function finalizeOwnerLedgerAnswer(body, comparison = null) {
-  const unverified = comparison?.unavailable || comparison?.checks.some(check => check.state !== 'match');
+  const unverified = comparison?.unavailable || comparison?.checks.some(bankComparisonOpen);
   if (unverified) {
     const detail = comparison.reason === 'tie_out_gap'
       ? 'The effect on this total is unknown.'

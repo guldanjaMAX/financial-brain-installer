@@ -70,7 +70,8 @@ export function answerLatencyFixture(t) {
     const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
     f.toolMetrics.push({ name, bytes: Buffer.byteLength(wire),
       ...(name === 'brain_money_overview' ? {
-        facts_digest: sha({ ...payload, confidence: undefined, confidence_text: undefined }),
+        // The same facts written as dollars. money-in-dollars-1222.test.mjs checks them.
+        facts_digest: sha({ ...payload, in_dollars: undefined, confidence: undefined, confidence_text: undefined }),
         assessment_digest: sha({ ...payload.confidence, gaps: payload.confidence.gaps?.filter(g => g.code !== 'evidence_score') }),
       } : {}),
     });

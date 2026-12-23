@@ -1,6 +1,8 @@
 import {withOwnerCorrections} from './save-anything.js';
-import { readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
+import { bankComparisonOpen, readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
 import { cleanMoneyCtes } from './clean-money.js';
+import { latestBalances } from './money-balances.js';
+import { describeAccounts, fitOverview, OVERVIEW_DETAIL_MAX_BYTES, shortenUncertainAmounts } from './money-reply-fit.js';
 import { queryMoney } from './money-query.js';
 import { accountKindReviewSql, applyAccountKindReview } from './fin-account-kinds.js';
 import { compactMoneyAccountMetadata, MONEY_OVERVIEW_NEXT_STEP, overviewConfidenceText, unavailableMoneyOverview } from './money-query-contract.js';
@@ -144,7 +146,10 @@ function compactConfidenceDetails(values) {
     const accountDetail = value.replace(/^Account ending (?:\d{4}|\(last four unknown\))(?:: | )/, '');
     const repair = accountDetail.replace(/^resolve .* with posted statement rows, a proved owned counterpart for transfers\/payments, or confirmed classification evidence\.$/,
         'Resolve the listed uncertain movements with posted statement rows, a proved owned counterpart for transfers/payments, or confirmed classification evidence.');
-    const detail = repair === accountDetail && /\b[A-Z]{3} [\d$€£]/.test(value) ? value : repair;
+    // The dates of every silent stretch stand on its account, in unverified_dates.
+    const silent = repair.replace(/^(possible feed hole) \S+ through \S+ (in a busy account); (.*)$/, '$1 $2, see unverified_dates; $3')
+      .replace(/^(complete statements or a bank history reconciliation) for \S+ through \S+$/, '$1 for those dates.');
+    const detail = repair === accountDetail && /\b[A-Z]{3} [\d$€£]/.test(value) ? value : silent;
     counts.set(detail, (counts.get(detail) || 0) + 1);
   }
   return [
@@ -170,8 +175,8 @@ function compactCoverage(result, windowed) {
       ? 'Use brain_money_query on the coverage view for asked accounts, dates and counts; verify uncovered history against statements or synced records.'
       : COVERAGE_DETAIL,
   ].join('\n');
-  result.accounts = accounts.map(({ tenant_id, account_slug, label, bank, last4, kind, currency, connected, last_sync, gaps }) =>
-    ({ tenant_id, account_slug, label, bank, last4, kind, currency, connected, last_sync,
+  result.accounts = accounts.map(({ tenant_id, account_slug, label, bank, last4, kind, currency, connected, last_sync, balance, balance_as_of, empty, gaps }) =>
+    ({ tenant_id, account_slug, label, bank, last4, kind, currency, connected, last_sync, balance, balance_as_of, empty,
       ...(gaps?.length && { unverified_dates: gaps.map(({ from, to }) => [from, to]) }) }));
   for (const field of ['reasons', 'missing']) result.confidence[field] = compactConfidenceDetails(result.confidence[field]);
   if (result.monthly_account_columns && accounts.length > 20) {
@@ -187,13 +192,14 @@ function compactCoverage(result, windowed) {
     }
   }
   if (accounts.length > 20) {
-    Object.assign(result, compactMoneyAccountMetadata(result.accounts, ['tenant_id', 'currency', 'kind', 'connected', 'last_sync']));
+    Object.assign(result, compactMoneyAccountMetadata(result.accounts, ['tenant_id', 'currency', 'kind', 'connected', 'last_sync', 'balance_as_of']));
     result.next_step = 'Do not repeat brain_money_overview. Read brain_money_guide; use permitted evidence or one bounded raw fin_transactions query. Always answer with actual accounts and evidenced dates; disclose unknown calendar, coverage and dollar impact. A raw slice is not a whole-book total.';
   }
   return coverage;
 }
 
-export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, budgetNow = () => performance.now(), ...queryOptions } = {}) {
+// forChat also keeps the reply short enough to be read inside a chat.
+export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, budgetNow = () => performance.now(), forChat = false, ...queryOptions } = {}) {
   const deadlineAt = budgetNow() + timeoutMs;
   const instant = now();
   const result = calendar(env.BRAIN_TIMEZONE, instant);
@@ -381,9 +387,11 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     'Read the unavailable ' + limitation.scope.replaceAll('_', ' ') + ' and verify its accounts, dates and dollar impact.');
   if (result.time_zone_basis !== 'configured') result.confidence = limitMoneyConfidence(result.confidence,
     'The owner calendar uses a UTC fallback; the requested local dates are unverified.', 'Configure the owner time zone and verify the requested period.');
-  const bankTieOut = await readBankBalanceChecks(env,{now:instant});
+  const [bankTieOut, balances] = await Promise.all([readBankBalanceChecks(env,{now:instant}),
+    latestBalances(env, { accounts: result.accounts || [], now: instant })]);
+  const accountNotes = describeAccounts(result, balances, env);
   result.bank_tie_out = moneyBankBalanceChecks(bankTieOut);
-  const unresolvedTieOut = bankTieOut.checks.filter(check => check.state !== 'match');
+  const unresolvedTieOut = bankTieOut.checks.filter(bankComparisonOpen);
   if (unresolvedTieOut.length)
     result.confidence = limitMoneyConfidence(result.confidence,'Bank balance comparisons remain unverified; see coverage.','Compare the bank balance and posted transactions for this account.',69);
   if (result.bank_tie_out.unavailable) result.confidence = limitMoneyConfidence(result.confidence,
@@ -399,22 +407,26 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
   // removing this copy keeps an ordinary overview from becoming a huge reply.
   if (Array.isArray(result.confidence.gaps)) result.confidence = { ...result.confidence,
     gaps: result.confidence.gaps.filter(gap => gap.code !== 'evidence_score') };
+  result.confidence = shortenUncertainAmounts(result.confidence);
   // Quantified uncertainty was carried after the old badge. Retain those
   // amounts and repair evidence even though the score itself is now internal.
   const withDataLabel = coverage => result.data_label ? 'The Plaid figures are ' + result.data_label + '.\n' + coverage : coverage;
   const coverage = withDataLabel(coverageText(result, windowed));
   result.coverage_text = ownerOutputText([coverage, ownerEvidenceNote(result.confidence, coverage)].filter(Boolean).join('\n'));
   result.confidence_text = confidenceText(result.confidence);
-  // Keep detailed coverage for small account inventories. Long histories
-  // for a small inventory can use the MCP redirect to narrow the period.
-  if (result.accounts?.length > 8 && new TextEncoder().encode(JSON.stringify(result)).byteLength > 24000) {
+  // Keep detailed coverage for small account inventories, in a chat only as
+  // long as it can be read there in one piece.
+  const limit = result.accounts?.length > 8 ? 24000 : forChat ? OVERVIEW_DETAIL_MAX_BYTES : Infinity;
+  if (result.accounts && new TextEncoder().encode(JSON.stringify(result)).byteLength > limit) {
     result.coverage_detail = 'summary';
     result.coverage_text = ownerOutputText(withDataLabel(compactCoverage(result, windowed)));
     result.confidence_text = overviewConfidenceText(result.confidence);
   }
   const feedNotes = (result.confidence.caveats || []).filter(c => c.code === 'feed_replaces_import').map(c => c.why);
+  feedNotes.unshift(...accountNotes);
   if (feedNotes.length) result.coverage_text += '\n' + feedNotes.join('\n');
-  return withOwnerCorrections(env,result,{notes:{from:result.window?.from,to:result.today}});
+  const reply = await withOwnerCorrections(env,result,{notes:{from:result.window?.from,to:result.today}});
+  return forChat ? fitOverview(reply) : reply;
 }
 
 export function validateOverviewArguments(body) {
@@ -428,7 +440,7 @@ export async function handleMoneyOverview(env, request, { waitUntil } = {}) {
     let body;
     try { body = await request.json(); } catch { throw invalid(); }
     validateOverviewArguments(body);
-    return new Response(JSON.stringify(await overviewMoney(env, { waitUntil })), { headers });
+    return new Response(JSON.stringify(await overviewMoney(env, { waitUntil, forChat: true })), { headers });
   } catch (e) {
     if (e?.code === 'MONEY_OVERVIEW_INVALID') return new Response(JSON.stringify({
       ...unavailableMoneyOverview(), code: 'MONEY_OVERVIEW_INVALID', error: 'The money overview takes an empty JSON object.',

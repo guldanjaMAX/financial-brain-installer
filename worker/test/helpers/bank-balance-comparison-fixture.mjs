@@ -37,7 +37,9 @@ export async function compareFixtureBankBalances(db, env, now, comparisons) {
   const accountSlugs = comparisons.map(({ itemRef, accountSlug = itemRef }) => accountSlug);
   const { checks } = await readBankBalanceChecks(writable, { now, accountSlugs });
   for (const slug of accountSlugs) {
-    assert.deepEqual(checks.filter(check => check.account_slug === slug).map(check => check.state), ['match'],
+    // Without any posting there is nothing to compare. Such an account is called empty, never a match.
+    const posted = db.prepare('SELECT 1 FROM fin_transactions WHERE account_slug=? AND removed_at IS NULL AND superseded_by_id IS NULL').get(slug);
+    assert.deepEqual(checks.filter(check => check.account_slug === slug).map(check => check.state), [posted ? 'match' : 'empty'],
       `verified bank comparison for ${slug}`);
   }
 }

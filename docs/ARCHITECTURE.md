@@ -1810,8 +1810,10 @@ live posted row links its provider identity in the same account and tenant;
 amount/date similarity without linkage never suppresses it.
 
 `brain_money_overview` shares the money tools' authorization and clean-view
-reader. It returns account coverage, twelve monthly currency-separated totals,
-the owner's local calendar date and plain coverage text before a money answer.
+reader. It returns account coverage, each account's latest saved balance, twelve
+monthly currency-separated totals, the owner's local calendar date and plain
+coverage text before a money answer. The reply always fits the chat: detail is
+given up in a fixed order and `not_shown` names every cut.
 A fixed private-state projection returns only a per-account connection boolean;
 it does not widen the public SQL table allowlist. Connection status is not sync
 freshness. Coverage gaps require confirmed coverage evidence, and row dates

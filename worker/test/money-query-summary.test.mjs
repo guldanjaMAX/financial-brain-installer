@@ -129,13 +129,14 @@ test('a deposit label cannot give High to mixed sums, debits or zero postings', 
   await check(" AND direction='inflow'", [2, 12345]);
 });
 
-test('three clean Plaid accounts return exact SQL cents and a replayable example within 4096 wire bytes', async t => {
+test('three clean Plaid accounts return exact SQL cents and a replayable example in a few kilobytes', async t => {
   const f = fixture(t, 3);
   for (const [measure, expected] of [['received', [1234, 1236, 1235]], ['spent', [345, 347, 346]]]) {
     for (const transport of ['stdio', 'legacy', 'modern']) {
       const { payload, bytes } = await reply(f, { ...summaryArgs, measure, time_zone: zone }, transport);
       t.diagnostic(`${measure} ${transport} ${bytes} bytes`);
-      assert.ok(bytes <= 4096, `${measure} ${transport} took ${bytes} bytes`);
+      // The phone gets everything twice, as text and as data, and so the amounts written as dollars too.
+      assert.ok(bytes <= (transport === 'stdio' ? 4096 : 4608), `${measure} ${transport} took ${bytes} bytes`);
       assert.deepEqual(payload.period, { from, to });
       assert.deepEqual(payload.rows.map(row => [row.side, row.currency]), [['business', 'USD'], ['personal', 'CAD'], ['personal', 'USD']]);
       assert.deepEqual(payload.rows.map(row => row.cents), expected);
@@ -159,21 +160,31 @@ test('three clean Plaid accounts return exact SQL cents and a replayable example
   }
 });
 
-test('twenty gapped Plaid accounts preserve all coverage, pending amounts, uncertainty and scored gaps', async t => {
+test('twenty gapped Plaid accounts preserve all coverage, pending amounts and uncertainty in one readable reply', async t => {
   const f = fixture(t, 20, true);
   for (const transport of ['stdio', 'legacy', 'modern']) {
     const { payload, bytes } = await reply(f, summaryArgs, transport);
     t.diagnostic(`twenty gapped accounts ${transport} ${bytes} bytes`);
+    // With every line written out this was 147 KB on a computer and 187 KB on a
+    // phone. A chat program puts that into a file and the owner sees no figure.
+    assert.ok(bytes <= (transport === 'stdio' ? 44_000 : 50_000), `${transport} took ${bytes} bytes`);
     const sql = await queryMoney(f.env, payload.certificate.query);
+    assert.deepEqual(payload.rows, sql.rows.map(row => ({ ...row })));
     assert.equal(payload.confidence.percent, sql.confidence.percent);
-    assert.deepEqual(payload.confidence.reasons, sql.confidence.reasons);
-    assert.deepEqual(payload.confidence.missing, sql.confidence.missing);
-    assert.deepEqual(payload.confidence.gaps, sql.confidence.gaps.filter(gap => gap.code !== 'evidence_score'));
-    assert.deepEqual(payload.evidence.accounts, sql.evidence.accounts);
-    assert.equal(payload.evidence.accounts.length, 20);
+    for (const field of ['reasons', 'missing']) {
+      const written = new Set(sql.confidence[field]), listed = payload.confidence[field].filter(line => written.has(line));
+      assert.ok(listed.length > 10);
+      assert.deepEqual(payload.confidence[field].filter(line => !written.has(line)), [`${sql.confidence[field].length - listed.length} more lines not listed. Ask about one account to see its checks.`],
+        'every line is an original one, and the others are counted');
+    }
+    const accounts = payload.evidence.accounts.map(account => ({ ...payload.evidence.account_defaults, ...account }));
+    assert.equal(accounts.length, 20);
+    for (const [index, original] of sql.evidence.accounts.entries()) for (const [field, value] of Object.entries(original))
+      if (field in accounts[index]) assert.deepEqual(accounts[index][field], value, field);
+      else assert.ok(!value || Array.isArray(value) && !value.length, `${field} is left out only when there is nothing in it`);
     assert.equal(payload.evidence.covered.count, 0);
     for (let i = 0; i < 20; i++) {
-      const account = payload.evidence.accounts.find(account => account.account_slug === `checking-${i}`);
+      const account = accounts.find(account => account.account_slug === `checking-${i}`);
       assert.ok(account.unverified_dates.some(range => range.from === from && range.to === '2025-12-30'));
       assert.equal(account.pending.outflow_minor, 901 + i);
       assert.equal(account.uncertain.inflow_minor, 1234 + i);
