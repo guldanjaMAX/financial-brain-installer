@@ -1,0 +1,26 @@
+# What changes for an owner in this join
+
+- A search or sales comparison that finishes after midnight keeps the months you asked about.
+- When you connect two logins at the same bank, you can review and save each login’s accounts separately.
+- The bank page tells you when you’ve assigned an owner and when the transaction check has finished.
+- A quiet account can be current after a complete check. Unfinished updates, missing history and uncertain removals stay visible.
+- A repaired sign-in is confirmed only after a newer, complete check of that login.
+- When one bank on a shared connection stops responding, the answer names it when the records show which one stopped.
+- Money received excludes transfers between your accounts and payments arriving on your cards. Asking for deposits still gives all posted credits and a breakdown.
+- An uncertain payment that was counted is described as counted.
+- Amounts moved between accounts or used to pay a card are shown in currency units, with separate directions when the amounts differ.
+- Account endings can come from an unambiguous account label when the bank leaves the separate field blank.
+- Later bills from the same supplier no longer look like reversals of a refund.
+- Assistant search, document and answer results use your local day and time for messages and calls when your time zone is known.
+- After this update, your Brain checks Gmail again for messages it may have skipped. Gmail shows “catching up” until the check finishes.
+- An unreadable attachment is reported separately from the result of a completed mailbox update.
+- Short questions can reach the reader without the assistant adding dates or places to search.
+- “What came in today?” identifies a mail-only answer. Asking how much came in or naming an account keeps the question about money.
+- You can find texts for a day without knowing who sent them.
+- For an upcoming event you name, the assistant is prompted to look for newer requests to reschedule it.
+- Search and answers warn you when a source stopped loading and give the last recorded load time.
+- During an upgrade, recorded amounts stay available when the daily bank comparison is missing. The answer explains which check is missing.
+- Spending keeps the card purchase and shows the matching repayment separately, along with moves between your accounts.
+- When a linked loan acknowledges a matching payment, the answer separates it from purchases and flags interest and fees for review.
+- A processor chargeback is shown separately from purchases. A separately posted fee stays in spending.
+- When you ask for the total of selected subscriptions or other rows, the assistant is told to get that sum from the ledger before answering.
