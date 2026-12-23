@@ -173,7 +173,9 @@ function bankCloudStatus(row, now, timeZone) {
   if (!woken && !row.last_cloud_attempt_at && !row.last_cloud_success_at) return null;
   if (!row.is_simplefin && row.refresh_owner !== 'cloud') return null;
   // The owner's computer has read the bank since then, so that was not the last update.
-  const answered = simpleFinGaveNoAnswer(row.last_cloud_error_code) && row.last_successful_sync_at > row.last_cloud_attempt_at;
+  const answered = (simpleFinGaveNoAnswer(row.last_cloud_error_code) ||
+    (row.is_simplefin && row.last_cloud_error_code === 'simplefin_payment_required')) &&
+    row.last_successful_sync_at > row.last_cloud_attempt_at;
   return cloudSyncStatus(row.is_simplefin ? 'simplefin' : 'plaid', woken || (answered ? null : row.last_cloud_error_code),
     woken ? row.last_attempt_at : row.last_cloud_attempt_at, row.last_cloud_success_at,
     // The saved number belongs to the last attempt, whoever made it.
