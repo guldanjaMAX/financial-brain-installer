@@ -21,6 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 
+import worker from "../../worker/src/index.js";
 import { previewIngestRemovals, applyIngestRemovals } from "../../worker/src/lib/ingest-removal-plan.js";
 import { forgetFamilies, listSourceFamilies } from "../../worker/src/lib/store-d1.js";
 
@@ -161,9 +162,16 @@ globalThis.fetch = async (input, options = {}) => {
 
   if (url.pathname === "/api/admin/brain/source-receipt") {
     const receipt = parseBody(options);
-    evidence.receipts.push({ status: receipt.status, error: receipt.error || null });
+    // A partially read session needs a measured receipt. Use the real
+    // handler so a missing or rejected acknowledgment cannot pass here.
+    const env = { ...workerEnv, ADMIN_KEY: crypto.randomUUID(), SESSION_SIGNING_KEY: crypto.randomUUID() };
+    const response = await worker.fetch(new Request(url, { method: "POST", body: JSON.stringify(receipt),
+      headers: { "Content-Type": "application/json", "X-Admin-Key": env.ADMIN_KEY } }), env, { waitUntil() {} });
+    const result = await response.clone().json();
+    evidence.receipts.push({ status: receipt.status, error: receipt.error || null,
+      accepted: response.status, unread: result.unread_inputs });
     save();
-    return json({ source: receipt.source, status: receipt.status, run_id: receipt.run_id });
+    return response;
   }
 
   if (url.pathname === "/api/admin/brain/documents") {

@@ -496,6 +496,9 @@ console.log("\n  --- CLI output, WhatsApp export, every part accepted ---");
 console.log(whatsapp.out.trimEnd().split("\n").map((l) => `  | ${l}`).join("\n"));
 console.log("");
 
+check("the Worker accepted the measured receipt for one partly read file",
+  whatsapp.evidence?.receipts.some(r => r.accepted === 200 && r.status === "ready" &&
+    r.unread?.count === 1 && r.unread.reasons.partial === 1));
 const rejection = whatsapp.evidence?.forgetRejections?.[0] || null;
 check("every session document was accepted by the scripted brain",
   (whatsapp.evidence?.storedDocUids || []).length === probed.envelopes.length,
