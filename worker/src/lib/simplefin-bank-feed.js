@@ -700,7 +700,7 @@ function namedAccountKind(label, currentMinor) {
   return ["card", "loan", "line_of_credit"].includes(kind) && (currentMinor === null || currentMinor > 0) ? "other" : kind;
 }
 
-async function promoteWindow(env, tenantId, window, stamp) {
+async function promoteWindow(env, tenantId, window, stamp, passOver = false) {
   // A complete but overtaken snapshot stays retryable. Do not let assignment
   // replay apply it over a newer overlapping observation, even in later runs.
   const current = await env.DB.prepare(
@@ -868,8 +868,19 @@ async function promoteWindow(env, tenantId, window, stamp) {
     simpleFinCoverageStatements(env, { tenantId, itemRef: window.item_ref, window, accounts: coverage, stamp }));
   // Usable rows and balances survive, but a missing array or an out-of-window
   // posting is retryable work just like an unread row. An explicit [] is valid.
-  if (unread || coverage.some(account => !account.complete))
+  if (unread || coverage.some(account => !account.complete)) {
+    // Only a named bank did not answer. The other banks' payments are saved above, so their history may go on.
+    // The warning stays on this window: it is asked again when that bank answers, and certifies nothing until then.
+    if (passOver) await revisionBatch(env, tenantId, window, [
+      env.DB.prepare(`UPDATE simplefin_connections SET backfill_next=?,updated_at=?
+        WHERE tenant_id=? AND item_ref=? AND backfill_next=? AND backfill_next<=backfill_end`)
+        .bind(addDays(window.window_end, 1), stamp, tenantId, window.item_ref, window.window_start),
+      env.DB.prepare(`UPDATE simplefin_sync_windows SET state='promoted',promoted_at=?
+        WHERE tenant_id=? AND item_ref=? AND window_start=? AND window_end=? AND revision=? AND errlist_json<>'[]'`)
+        .bind(stamp, tenantId, window.item_ref, window.window_start, window.window_end, window.revision),
+    ]);
     return { promoted: false, unread, incomplete: true, transactions };
+  }
   // The current response may omit an account with an older incomplete receipt.
   // Keep that work staged; the atomic promotion guard repeats this decision.
   const listings = await env.DB.prepare(
@@ -943,7 +954,7 @@ async function refreshSimpleFinCoverage(env, tenantId, itemRef, stamp, accountRe
   ]);
 }
 
-export async function promoteSimpleFinWindows(env, { itemRef = null, now = null } = {}) {
+export async function promoteSimpleFinWindows(env, { itemRef = null, now = null, passOver = null } = {}) {
   const { tenantId } = tenantReference(env);
   const stamp = stampOf(now);
   // Old receipts used a truncated endpoint and may contain completed pending
@@ -962,7 +973,7 @@ export async function promoteSimpleFinWindows(env, { itemRef = null, now = null 
       ORDER BY fetched_at,window_start`,
   ).bind(tenantId, itemRef, itemRef, POSTED_HISTORY_REVISION.length, POSTED_HISTORY_REVISION).all());
   const report = [];
-  for (const window of windows) report.push(await promoteWindow(env, tenantId, window, stamp));
+  for (const window of windows) report.push(await promoteWindow(env, tenantId, window, stamp, window.revision === passOver));
   const items = rowsOf(await env.DB.prepare(
     `SELECT item_ref,backfill_next,backfill_end FROM simplefin_connections
       WHERE tenant_id=? AND (? IS NULL OR item_ref=?)`,
@@ -1018,6 +1029,20 @@ async function reserveRequest(env, tenantId, itemRef, stamp) {
   return result;
 }
 
+/** Every warning names its bank or account, and another bank on this link has answered.
+ * The protocol gives conn_id and account_id only for an error of that connection or account. */
+function otherBanksAnswered({ accounts, errlist = [], errors = [] }) {
+  if (!Array.isArray(errlist) || !Array.isArray(errors)) return false;
+  const named = errlist.filter(entry => [entry?.conn_id, entry?.account_id].some(id => typeof id === "string" && id));
+  if (!named.length) return false;
+  const told = new Set(named.map(entry => entry.msg).filter(msg => typeof msg === "string" && msg));
+  if ([...errlist, ...errors].some(entry => !named.includes(entry) && !isRangeAdvisory(entry) &&
+    !told.has(typeof entry === "string" ? entry : entry?.msg))) return false;
+  const waiting = new Set(named.flatMap(entry => [entry.conn_id, entry.account_id]));
+  return accounts.some(account => Array.isArray(account.transactions) && !account[INCOMPLETE_PARTS] &&
+    !waiting.has(account.conn_id ?? "") && !waiting.has(account.id));
+}
+
 async function requestWindow(env, tenantId, connection, stamp, currentFirst=false) {
   if (currentFirst) {
     const end=dayOf(stamp);
@@ -1027,13 +1052,16 @@ async function requestWindow(env, tenantId, connection, stamp, currentFirst=fals
   // One failed daily pull therefore consumes one bounded retry on a later day;
   // it cannot be silently ignored as the rolling current window moves on.
   const retry = await env.DB.prepare(
-    `SELECT window_start,window_end FROM simplefin_sync_windows w
+    `WITH oldest AS (SELECT window_start,window_end FROM simplefin_sync_windows w
       WHERE tenant_id=? AND item_ref=? AND
         (state<>'promoted' OR revision<>staging_revision OR errlist_json<>'[]' OR substr(revision,1,?)<>?
           OR NOT (${accountListingsCompleteSql()}))
-      ORDER BY window_start,window_end LIMIT 1`,
-  ).bind(tenantId, connection.item_ref, POSTED_HISTORY_REVISION.length, POSTED_HISTORY_REVISION).first();
-  if (retry) return { start: retry.window_start, end: retry.window_end,
+      ORDER BY window_start,window_end LIMIT 1)
+      SELECT oldest.*, w.state='promoted' AND w.errlist_json<>'[]' AS passed
+      FROM oldest JOIN simplefin_sync_windows w USING (window_start,window_end)
+      WHERE w.tenant_id=? AND w.item_ref=?`,
+  ).bind(tenantId, connection.item_ref, POSTED_HISTORY_REVISION.length, POSTED_HISTORY_REVISION, tenantId, connection.item_ref).first();
+  if (retry) return { start: retry.window_start, end: retry.window_end, again: true, passed: Boolean(retry.passed),
     backfill: connection.backfill_next === retry.window_start && connection.backfill_next <= connection.backfill_end };
   // Supply useful first-day records before walking older history. This window
   // does not advance the historical cursor; its normal revision and owner
@@ -1202,9 +1230,12 @@ async function pullWindow(env, connection, item, {
   currentFirst=false,
   scheduled=false,
   room=Infinity,
+  historyFirst=false,
 }) {
   const { tenantId } = tenantReference(env);
-  const window = await requestWindow(env, tenantId, connection, stamp,currentFirst);
+  const window = historyFirst
+    ? { start: connection.backfill_next, end: [addDays(connection.backfill_next, WINDOW_DAYS - 1), connection.backfill_end].sort()[0], backfill: true }
+    : await requestWindow(env, tenantId, connection, stamp,currentFirst);
   const parts = windowParts(window);
   if (parts.length > room) return null;
   const reservation = await reserveRequest(env, tenantId, item.item_ref, stamp);
@@ -1274,6 +1305,7 @@ async function pullWindow(env, connection, item, {
     revision,
   });
   const partial = blockingIssueCount > 0;
+  const others = partial && otherBanksAnswered(payload);
   await env.DB.batch([
     env.DB.prepare(
       `UPDATE simplefin_connections SET last_errlist_json=?,last_pull_partial=?,updated_at=?
@@ -1287,12 +1319,12 @@ async function pullWindow(env, connection, item, {
         WHERE tenant_id=? AND item_ref=?`,
     ).bind(
       partial ? 1 : 0, stamp,
-      partial ? `SimpleFIN reported ${blockingIssueCount} issue(s); the history cursor was not advanced.` : null,
+      partial ? `SimpleFIN reported ${blockingIssueCount} issue(s)${others ? "" : "; the history cursor was not advanced"}.` : null,
       tenantId,
       item.item_ref,
     ),
   ]);
-  await promoteSimpleFinWindows(env, { itemRef: item.item_ref, now: stamp });
+  await promoteSimpleFinWindows(env, { itemRef: item.item_ref, now: stamp, passOver: others && window.backfill ? revision : null });
   // A provider read can succeed while its account listing or owner assignment
   // still prevents promotion. Only the exact current revision proves a sync.
   const proof={sql:`SELECT 1 AS ok FROM simplefin_sync_windows w
@@ -1321,7 +1353,7 @@ async function pullWindow(env, connection, item, {
         asOf:Number.isSafeInteger(a['balance-date']) ? new Date(a['balance-date']*1000).toISOString() : null,
       })) }); } catch { /* Optional diagnostic failure must not stop ingestion. Reads disclose missing proof. */ }
   }
-  return { ...window, ...staged, errlist: providerIssues.map(issue => issue.text), partial };
+  return { ...window, ...staged, errlist: providerIssues.map(issue => issue.text), partial, others, verified: Boolean(verified) };
 }
 
 /* ------------------------------------------------------ payments listed late */
@@ -1670,7 +1702,7 @@ async function runUsualReads(env, {
     const limit = Math.max(1, Math.min(Number(maxRequestsPerItem) || 1, DEFAULT_REQUESTS_PER_RUN));
     let current = { ...connection };
     try {
-      let currentPartial = false;
+      let currentPartial = false, historyFirst = false;
       if (daily && connection.last_synced_at) {
         const next = await requestWindow(env, tenantId, current, stamp);
         // Daily and timer wakes reserve a separate current slot when this
@@ -1679,7 +1711,9 @@ async function runUsualReads(env, {
         if (current.backfill_next <= current.backfill_end || next.end < dayOf(stamp)) {
           const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, currentFirst: true, scheduled });
           pulls.push(pulled);
-          currentPartial = pulled.partial;
+          // One bank that waits for its owner must not hold up the history of the others.
+          historyFirst = pulled.others && current.backfill_next <= current.backfill_end;
+          currentPartial = pulled.partial && !historyFirst;
           current.last_synced_at = stamp;
           const persisted = await env.DB.prepare(
             `SELECT backfill_next FROM simplefin_connections WHERE tenant_id=? AND item_ref=?`,
@@ -1695,11 +1729,17 @@ async function runUsualReads(env, {
         // A longer window needs two requests. It waits for the next run when this one has no room for both.
         const room = Math.min(request ? limit - request : Infinity, retry ? DEFAULT_REQUESTS_PER_RUN - spent() : Infinity);
         if (room <= 0) break;
-        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, scheduled, room });
+        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, scheduled, room, historyFirst });
         if (!pulled) break;
         request += windowParts(pulled).length;
         pulls.push(pulled);
-        if (pulled.partial || !pulled.backfill) break;
+        if (pulled.partial && !(pulled.others && pulled.backfill)) break;
+        // Only catch up on windows passed over for a named bank. Ordinary retries keep their request boundary.
+        if (!pulled.backfill && pulled.verified && pulled.passed) {
+          const next = await requestWindow(env, tenantId, current, stamp);
+          if (next.again || next.backfill) continue;
+        }
+        if (!pulled.backfill) break;
         const persisted = await env.DB.prepare(
           `SELECT backfill_next FROM simplefin_connections WHERE tenant_id=? AND item_ref=?`,
         ).bind(tenantId, connection.item_ref).first();
