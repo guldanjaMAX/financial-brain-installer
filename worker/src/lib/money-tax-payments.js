@@ -10,6 +10,15 @@ const taxTypes = new Map([
   ['other', 'other'], ['other tax', 'other'], ['sales tax', 'other'], ['sales taxes', 'other'], ['not tax', 'not_tax'],
 ]);
 
+// Property, payroll and state tax bills say "tax" or name the office that collects it. They are listed with the
+// type unproved, like the others. Help with taxes and money put aside for taxes are not tax payments.
+const taxBill = /\b(?:tax(?:es)?|county treasurer|dep(?:artmen)?t (?:of )?rev(?:enue)?|cdtfa)\b/;
+const notTaxBill = /\b(?:prep|preparers?|preparation|services?|software|block|hewitt|cpas?|accountants?|accounting|advis[oe]rs?|advisory|consult(?:ants?|ing)?|relief|resolution|defense|attorneys?|law|transfers?|savings|reserves?|refunds?)\b/;
+const namesTaxBill = row => {
+  const text = normalizeLedgerText([row.description, row.payee].filter(Boolean).join(' '));
+  return taxBill.test(text) && !notTaxBill.test(text);
+};
+
 // Read posted debits from the scoped snapshot. A memo year can nominate a
 // candidate in a separate period but cannot establish its tax treatment.
 export function taxPaymentRows(snapshot, decisions, { from, to }, possibleTaxYear) {
@@ -27,7 +36,7 @@ export function taxPaymentRows(snapshot, decisions, { from, to }, possibleTaxYea
     const typedTax = type && !['other', 'payroll', 'not tax'].includes(category);
     const flagged = decision?.kind_unproved === 'tax_payment_type_unproved' || decision?.estimate_reason === 'tax_payment_type_unproved';
     // Transfer proof, duplicate precedence and confirmed categories can mask the risk flag.
-    if (!flagged && !typedTax && !hasTaxPaymentParty(row) && !hasTaxPaymentWording(row)) continue;
+    if (!flagged && !typedTax && !hasTaxPaymentParty(row) && !hasTaxPaymentWording(row) && !namesTaxBill(row)) continue;
     const item = {
       id: row.id, tenant_id: row.tenant_id, txn_uid: row.txn_uid, posted_on: row.posted_on,
       payee: row.payee ?? null, amount_minor: row.amount_minor, amount: moneyMinorNumber(row.amount_minor, row.currency), currency: row.currency,
