@@ -29117,11 +29117,13 @@ function atomicReplaceCapturedFile(prepared, bytes) {
     closeSync(fd);
     fd = null;
 
-    const current = captureAgentConfigFile(snapshot.path, { allowAbsent: true });
-    if (!sameCapturedConfigState(snapshot, current)) {
-      throw new Error("local assistant configuration changed before its approved write");
-    }
-    renameSync(temporary, snapshot.path);
+    // Claude, Codex or a virus scan can hold this file for a moment on Windows.
+    replaceFileWithRetrySync(temporary, snapshot.path, { revalidate: () => {
+      const current = captureAgentConfigFile(snapshot.path, { allowAbsent: true });
+      if (!sameCapturedConfigState(snapshot, current)) {
+        throw Object.assign(new Error("local assistant configuration changed before its approved write"), { configChanged: true });
+      }
+    } });
     created = false;
     const after = captureAgentConfigFile(snapshot.path);
     // As with the containing directory, Windows relies on the verified owner
@@ -29321,7 +29323,7 @@ function windowsPublicClaudeEntryOwned(entry, desired, environment = process.env
   return false;
 }
 
-function reconcileWindowsPublicClaudeEntry(desired, options) {
+function reconcileWindowsPublicClaudeEntry(desired, options, attempt = 1) {
   const { file, workspace, entries, project, projectEntries, bindings } = windowsPublicClaudeState(desired, options);
   if (!bindings.every(entry => windowsPublicClaudeEntryOwned(entry, desired, options.environment))) {
     return { status: "failed", reason: "name-collision", configPath: file.path };
@@ -29351,6 +29353,8 @@ function reconcileWindowsPublicClaudeEntry(desired, options) {
     const exact = windowsPublicClaudeState(desired, options);
     if (!windowsPublicClaudeIsExact(exact, desired)) throw new Error("The Claude connection did not pass exact readback.");
   } catch (error) {
+    // Claude saves this file itself while it runs the update. Read the new file and try again.
+    if (error?.configChanged && attempt < 3) return reconcileWindowsPublicClaudeEntry(desired, options, attempt + 1);
     if (rollback) restoreWindowsPublicUpdateConnection(rollback, options);
     throw error;
   }
