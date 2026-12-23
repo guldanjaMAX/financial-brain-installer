@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
 import { queryMoney } from '../src/lib/money-query.js';
 import { overviewMoney } from '../src/lib/money-overview.js';
-import { MONEY_GUIDE } from '../src/lib/money-query-contract.js';
+import { MONEY_GUIDE, moneyGuideFor } from '../src/lib/money-query-contract.js';
 import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 
 const NOW = Date.parse('2026-11-12T15:00:00Z');
@@ -239,4 +239,29 @@ test('the money overview of a SimpleFIN book is not capped by pending collection
       assert.match(o.confidence.reasons.join(' '), /pending not collected by this feed/);
     } else assert.equal(o.confidence.percent, 89);
   }
+});
+
+test('the Paid recipe lists what decides whether one invoice was paid: returned, part, pending and another party', async t => {
+  assert.match(moneyGuideFor({ section: 'basics' }), /"section":"examples"[^\n]*whether one invoice was paid[^\n]*Paid recipe/, 'the first guide section points to it');
+  const recipe = moneyGuideFor({ section: 'examples' }).match(/^Paid:[^\n]*\n(SELECT [^\n]+)/m)?.[1];
+  assert.ok(recipe, 'the examples section carries the recipe');
+  const f = book(t); f.acct('chk'); f.acct('card', { kind: 'card', mask: '4444' });
+  const total = 327500, out = 'outflow';
+  f.tx('before', 'chk', '2026-09-15', total, out, { description: 'RIVERSIDE INS SEPTEMBER' });
+  f.tx('sent', 'chk', '2026-10-20', total, out, { description: 'ACH DEBIT RIVERSIDE INS' });
+  f.tx('back', 'chk', '2026-10-24', total, 'inflow', { description: 'RETURNED ITEM NSF' });
+  f.tx('part', 'card', '2026-10-28', 100000, out, { description: 'PURCHASE 1182', payee: 'Riverside Insurance' });
+  f.tx('other', 'chk', '2026-10-29', total, out, { description: 'HARBOR ROOFING' });
+  f.tx('unrelated', 'chk', '2026-10-30', 4200, out, { description: 'CITY WATER' });
+  for (const [uid, day] of [['waiting', '2026-11-11'], ['gone', '2026-11-10']]) {
+    f.tx(uid, 'chk', day, total, out, { description: 'RIVERSIDE INS' });
+    f.run('UPDATE fin_transactions SET pending=1 WHERE txn_uid=?', uid);
+  }
+  f.run("UPDATE fin_transactions SET removed_at='2026-11-11T09:00:00Z',removal_reason='provider_removed' WHERE txn_uid='gone'");
+  const sql = recipe.replaceAll('125000', String(total)).replaceAll('2026-09-01', '2026-10-01').replaceAll('2026-09-30', '2026-11-12');
+  const r = await f.ask(sql, { period_from: '2026-10-01', period_to: '2026-11-12' });
+  assert.deepEqual(r.rows.map(x => [x.posted_on, x.direction, x.amount_minor, x.account, x.pending]), [
+    ['2026-10-20', out, total, '1111', 0], ['2026-10-24', 'inflow', total, '1111', 0], ['2026-10-28', out, 100000, '4444', 0],
+    ['2026-10-29', out, total, '1111', 0], ['2026-11-11', out, total, '1111', 1],
+  ]);
 });
