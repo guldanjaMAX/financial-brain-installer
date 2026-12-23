@@ -175,10 +175,11 @@ export async function readOwnerStatusReport(env, options = {}) {
       const checked = Date.parse(source.last_check_at ?? '');
       const at = Number.isFinite(checked) && checked <= now ? new Date(checked).toISOString() : null;
       const item = newest?.get(source.name);
-      const date = value => zone || areas || named ? clock.when(Date.parse(value)) : value.slice(0, 10);
+      const date = value => Date.parse(value) > now ? (zone ? clock.dayOf(Date.parse(value)) : value.slice(0, 10))
+        : zone || areas || named ? clock.when(Date.parse(value)) : value.slice(0, 10);
       const checkLine = at ? 'Last checked ' + date(at) + '.' : 'Last check unknown.';
       const itemLine = item ? 'Newest dated item ' + date(item) + '.' : 'Newest item date unknown.';
-      entry.line += ' ' + checkLine + ' ' + itemLine;
+      entry.line += '\n' + checkLine + ' ' + itemLine;
       const n = citations.length + 1;
       citations.push({ n, source: 'status', source_kind: 'status', ref: 'status:source:' + n, title: entry.label, ts: at,
         date_reliable: Boolean(at), text_source: 'native', text_reliable: true });
@@ -207,6 +208,9 @@ export async function readOwnerStatusReport(env, options = {}) {
   if (unreadable.length) gaps.push(`${list(unreadable)} could not be read`);
   const missing = named || want !== 'status' ? [] : Object.keys(AREAS).filter(area => area !== 'other' && wanted(area) &&
     (area === 'bank' ? bank && !bank.found : sources && !entries.some(entry => entry.areas.includes(area))));
+  // The row always describes undelivered texts. A delay alone must also
+  // prevent the summary from calling everything current.
+  if (!gaps.length) gaps.push(...entries.flatMap(entry => entry.delay ?? []));
   const complete = !unknown.length && !gaps.length && !missing.length && !paused && !tight;
 
   const [first, ...more] = new Set(needs.sort((a, b) => a.rank - b.rank).map(need => need.text));

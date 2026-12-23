@@ -4,7 +4,7 @@ import { singleAttemptEnv, waitForD1 } from './d1-turns.js';
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { emailAttachmentPart } from './email-attachment-identity.js';
 import { maskedDropboxScope, dropboxCursorCustody } from "./dropbox-configuration.js";
-import { ownerSourceStatus } from "./owner-source-status.js";
+import { ownerSourceStatus, sourceStatusLabels } from "./owner-source-status.js";
 import { sourceHealthProjection } from './health-causes.js';
 import { parseUnreadInputs, unreadInputsFields, unreadInputsOwnerCopy, unreadInputsPrevious, unreadInputsRemedy } from "./unread-inputs.js";
 import { GOOGLE_CONTENT_PENDING, attachGoogleContentCounts, googleContentSummary, attachGoogleContentDebt } from './google-content-debt.js';
@@ -5215,6 +5215,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     try { signIns = await sourceSignIns(env); }
     catch { signInsUnavailable = true; }
   }
+  const labels = sourceStatusLabels(rows);
   // Kinds we can refresh without the client's machine being on.
   return {
     ...(storageCountsUnavailable ? { storage_counts_unavailable: true } : {}),
@@ -5401,7 +5402,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
         ...(zoom ? { checked_at: zoomStatus.last_check_at } : {}),
         ...(ownerFileCheck?.state === "review" ? { checked_at: new Date(timestampMs(latestRun.finished_at)).toISOString() } : {}),
         ...(withheld ? { docs_withheld: withheld.count, withheld_reasons: withheld.reasons } : {}),
-      }, { now }) };
+      }, { now, label: labels.get(s) }) };
     }),
   };
 }

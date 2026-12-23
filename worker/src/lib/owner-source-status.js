@@ -12,10 +12,36 @@ const MAX_IDLE_MS = 48 * 60 * 60 * 1000;
 // The one next step every owner has, with or without an installer.
 const HELP = 'Say "Help with my Brain" in Claude.';
 const LABELS = { gmail: "Gmail", drive: "Google Drive", calendar: "Calendar", imap: "Email",
-  imessage: "Messages", whatsapp: "Messages", upload: "Saved files", bank_activity: "Bank activity",
+  imessage: "Messages", whatsapp: "WhatsApp", upload: "Saved files", bank_activity: "Bank activity",
   microsoft: "Microsoft 365", dropbox: "Dropbox", notion: "Notion", slack: "Slack", zoom: "Meeting recordings",
   quickbooks: "QuickBooks", hubspot: "HubSpot", custom_api: "Business data connection",
   granola: "Granola", plaid: "Bank connection", "iphone-backup": "iPhone backup" };
+// Keep the connector kind authoritative. Only repeated labels need a name.
+// Use stable list positions for names that collide or cannot safely be shown.
+export function sourceStatusLabels(rows, base = row => LABELS[row.kind] || "This source") {
+  const groups = new Map(), labels = new Map();
+  for (const row of rows) {
+    const label = base(row);
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(row);
+  }
+  for (const [label, group] of groups) {
+    if (group.length === 1) { labels.set(group[0], label); continue; }
+    const used = new Map();
+    for (const [index, row] of group.entries()) {
+      const name = String(row.name ?? "").replace(/[-_ ]+/g, " ").trim();
+      const safe = !row.setup_issue && row.state !== "unregistered" && row.kind !== "unregistered" &&
+        /^(?!.*(?:\d *){4})\p{L}[\p{L}\p{N} ]{0,59}$/u.test(name);
+      const key = name.toLowerCase();
+      const n = (used.get(key) || 0) + 1;
+      used.set(key, n);
+      const own = safe ? name + (n > 1 ? " (" + n + ")" : "") : "#" + (index + 1);
+      labels.set(row, label + " (" + own + ")");
+    }
+  }
+  return labels;
+}
+
 const time = (value, now) => {
   const ms = typeof value === "string" ? Date.parse(value) : NaN;
   return Number.isFinite(ms) && ms <= now ? ms : null;
@@ -463,5 +489,5 @@ export function inventoryOwnerSourceStatus(row, options = {}) {
     only_partly_read: onlyPartlyRead(row.kind, run),
     checked_at: providerNoChangeCheckAt(row.kind, run) || providerWithheldCheckAt(row.kind, run) ||
       (attention ? run.finished_at : null),
-  }, { ...options, now });
+  }, { ...options, now, label: options.label ?? (options.siblings && sourceStatusLabels(options.siblings).get(row)) });
 }

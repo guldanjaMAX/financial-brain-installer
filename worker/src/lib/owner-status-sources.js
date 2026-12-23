@@ -149,7 +149,7 @@ export function readSource(source, saved, siblings, { now, clock, origin }) {
   }
   if (code === OPEN_TEXTS && source.state === 'stale') {
     say.push('Some conversations are still on the capture Mac and have not been delivered yet.');
-    entry.gap ||= `${label} has conversations that are not loaded yet`;
+    entry.delay = `${label} has conversations that are not loaded yet`;
   }
   entry.line = `${label}: ${say.join(' ')}`;
   return entry;

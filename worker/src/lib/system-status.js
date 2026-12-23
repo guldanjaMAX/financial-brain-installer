@@ -34,7 +34,7 @@ import { ocrEnabled } from "./ocr.js";
 import { dailyHealthCauses } from "./health-causes.js";
 import { reviewedDriveScope } from "./drive-history-protocol.js";
 import { backendOf, D1 } from "./store.js";
-import { ownerSourceStatus, ownerStatusSummary, sourceTiming } from "./owner-source-status.js";
+import { ownerSourceStatus, sourceStatusLabels, ownerStatusSummary, sourceTiming } from "./owner-source-status.js";
 import { settleMeaningSearch, sourceCoverageFromEvidence } from "./source-coverage.js";
 import { CUSTOM_API_CONFIG_REASONS } from "./custom-api-visibility.js";
 
@@ -48,7 +48,7 @@ const SOURCE_LABELS = {
   zoom: "Meeting recordings",
   imap: "Email",
   imessage: "Messages",
-  whatsapp: "Messages",
+  whatsapp: "WhatsApp",
   "iphone-backup": "Messages",
   dropbox: "Dropbox",
   box: "Box",
@@ -73,7 +73,7 @@ const KIND_LABELS = {
   zoom: "Meeting recordings",
   imap: "Email",
   imessage: "Messages",
-  whatsapp: "Messages",
+  whatsapp: "WhatsApp",
   "iphone-backup": "Messages",
   dropbox: "Dropbox",
   box: "Box",
@@ -323,11 +323,12 @@ export async function ownerSystemStatus(env, deps, { now = Date.now() } = {}) {
     // turn "could not check" into "owner-only".
     const zonesAvailable = fresh.sources.every((source) => Object.hasOwn(source, "zone"));
     if (!zonesAvailable) unavailable.push("zones");
+    const labels = sourceStatusLabels(fresh.sources, labelFor);
     out.sources = (fresh.sources || []).map((s) => ({
-      label: labelFor(s),
+      label: labels.get(s),
       kind: s.kind,
       state: s.state,
-      owner_status: s.owner_status || ownerSourceStatus(s, { label: labelFor(s), now }),
+      owner_status: s.owner_status || ownerSourceStatus(s, { label: labels.get(s), now }),
       ...(Number.isSafeInteger(s.content_pending_count)?{content_pending_count:s.content_pending_count}:{}),
       documents: Number(s.documents || 0),
       days_since_ingest: s.days_since_ingest ?? null,

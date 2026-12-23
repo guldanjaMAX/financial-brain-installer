@@ -3,7 +3,7 @@ import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/l
 import { atStorageLimit, storageLine, storageHold, storageWait, STORAGE_FULL, isStorageFull } from "./worker/src/lib/storage.js";
 import { photoMime, isImageFile, PHOTOS_OFF_LINE } from "./worker/src/lib/folder-photo-format.js";
 import { gmailAttachmentBudget, gmailFileFailures, deferGmailChildren, runWaitingGmailAttachments, gmailAttachmentOwnerLine, gmailAttachmentSummary, runGmailAttachmentBackfill } from './operations/gmail-attachments.mjs';
-import { brainNotReadyMessage, currentInventoryRun, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary, sourceTiming } from "./worker/src/lib/owner-source-status.js";
+import { brainNotReadyMessage, currentInventoryRun, inventoryOwnerSourceStatus, sourceStatusLabels, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary, sourceTiming } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { activateMetadataIndexes } from "./operations/vectorize-metadata.mjs";
 import { withSetupTimings, setupTimingStep, isReadinessRetry } from "./operations/setup-timings.mjs";
@@ -12940,8 +12940,9 @@ export async function cmdSources(manifestPath, options = {}) {
     const checkedWithoutChanges = (receipt) =>
       `checked ${receipt.last_check_at}; no changes; last ingest ${receipt.last_successful_run_at || "never"}`;
 
+    const sourceLabels = sourceStatusLabels(inventory.sources);
     if (!flags.diagnostics && !sourceRegistryWrite) {
-      const statuses = inventory.sources.map(row => inventoryOwnerSourceStatus(row, { now: Date.parse(inventory.as_of) }));
+      const statuses = inventory.sources.map(row => inventoryOwnerSourceStatus(row, { now: Date.parse(inventory.as_of), label: sourceLabels.get(row) }));
       console.log(statuses.length ? ownerStatusSummary(statuses) : "No sources are listed yet.");
       for (const [index, row] of inventory.sources.entries()) {
         const readable = row.storage.readable_documents;
@@ -12983,7 +12984,7 @@ export async function cmdSources(manifestPath, options = {}) {
         const gmailAttention = gmailSetAsideOwnerCopy(row.receipt);
         const gmailStatus = gmailAttention && row.freshness.state === "ok" ? `ok, ${gmailAttention}` : null;
         const failedLabel = row.storage.readable_documents > 0 ? "refresh failed; saved text is still available to search" : "refresh failed";
-        const ownerStatus = flags.diagnostics ? null : inventoryOwnerSourceStatus(row, { now: Date.parse(inventory.as_of) });
+        const ownerStatus = flags.diagnostics ? null : inventoryOwnerSourceStatus(row, { now: Date.parse(inventory.as_of), label: sourceLabels.get(row) });
         console.log(
           `  ${row.name.padEnd(nameWidth)}  ${row.kind.padEnd(kindWidth)}  ${String(row.zone || "unassigned").padEnd(12)}  ` +
             `${num(row.storage.physical_documents).padStart(9)}  ${num(row.storage.readable_documents).padStart(10)}  ${flags.diagnostics ? (sourceFailed ? failedLabel : row.receipt?.zoom?.state || gmailStatus || checkLabel || (row.freshness.state === "manual" ? row.freshness.reason || "kept; no refresh schedule" : row.freshness.state)) : `${ownerStatus.label}: ${ownerStatus.sentence}`}`,
@@ -33684,6 +33685,7 @@ function gmailDailyCheckpointIssue(row, schedule, asOf) {
 
 export function dailyFreshnessRows(plan, inventory, schedule = null) {
   const inventoryRows = new Map((inventory?.sources || []).map((row) => [row.name, row]));
+  const labels = sourceStatusLabels(inventory?.sources || []);
   return plan.sources.map((source) => {
     const names = source.source_names?.length ? source.source_names : [source.key];
     let dailyAttention = schedule?.schedule_attention?.find(message =>
@@ -33759,7 +33761,7 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
             ? "local scheduler"
             : source.class === "snapshot" ? "snapshot" : "not scheduled";
     const ownerStatuses = receiptRows.map(row => row
-      ? inventoryOwnerSourceStatus(row, { now: asOf, scheduled: dailyOwnedAndRunnable || effectiveOwner === "worker-cron" })
+      ? inventoryOwnerSourceStatus(row, { now: asOf, label: labels.get(row), scheduled: dailyOwnedAndRunnable || effectiveOwner === "worker-cron" })
       : ownerSourceStatus({ kind: source.key, state: "unavailable" }, { now: asOf, scheduled: false }));
     let ownerStatus = ownerStatuses.find(row => row.tier === "needs_you") ||
       ownerStatuses.find(row => row.tier === "catching_up") || ownerStatuses[0];

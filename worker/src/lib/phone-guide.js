@@ -7,6 +7,7 @@ import { bankFeedEnabled, feedStatus } from './bank-feed.js';
 import { dailyHealthCauses } from './health-causes.js';
 import { PUBLIC_INSTALL_SMOKE_SOURCE } from './install-smoke.js';
 import { BRAIN_UPDATE_INSTRUCTIONS } from './brain-update-guidance.js';
+import { sourceStatusLabels } from './owner-source-status.js';
 import { phoneService } from './phone-request.js';
 import { signInProvider } from './provider-signin.js';
 import { freshnessReport } from './store-d1.js';
@@ -80,14 +81,14 @@ function ownerClock(now, timeZone) {
 const GROUPS = { you: ['needs you', 'need you'], check: ['needs a check', 'need a check'], empty: ['has nothing loaded yet', 'have nothing loaded yet'],
   late: ['is behind', 'are behind'], loading: ['is still loading', 'are still loading'], ok: ['is up to date', 'are up to date'] };
 const KINDS = { gmail: 'Gmail', drive: 'Google Drive', calendar: 'Calendar', imap: 'Email', microsoft: 'Microsoft 365', imessage: 'Messages',
-  whatsapp: 'Messages', dropbox: 'Dropbox', notion: 'Notion', slack: 'Slack', zoom: 'Meeting recordings', quickbooks: 'QuickBooks',
+  whatsapp: 'WhatsApp', dropbox: 'Dropbox', notion: 'Notion', slack: 'Slack', zoom: 'Meeting recordings', quickbooks: 'QuickBooks',
   hubspot: 'HubSpot', custom_api: 'Business data connection', upload: 'Saved files' };
 const OWN_NAMES = { 'microsoft outlook': 'Outlook', 'microsoft outlook-calendar': 'Outlook calendar', 'whatsapp whatsapp': 'WhatsApp' };
 // These always load in the owner's cloud. Everything else loads on the owner's
 // computer, unless its own cloud connection has taken over.
 const ALWAYS_CLOUD = ['custom_api', 'zoom'];
 
-function sourceRow(source, all, when, cloud) {
+function sourceRow(source, all, when, cloud, shared) {
   // Two accounts of one kind need their own names. Never show a long number.
   const typed = String(source.name ?? '').replace(/[-_]+/g, ' ').trim();
   const own = /^(?!.*\d{4})\p{L}[\p{L}\d .]{0,39}$/u.test(typed) ? typed : '', folder = source.kind === 'upload';
@@ -109,7 +110,7 @@ function sourceRow(source, all, when, cloud) {
   // Keep the shared sentence with every count and set-aside item in it. Only
   // its London-time days and its words for an installer change here.
   const through = when(source.coverage?.confirmed_range?.through);
-  const said = sentence.replace(/\s+/g, ' ').trim().replace(KINDS[source.kind] || 'This source', label)
+  const said = sentence.replace(/\s+/g, ' ').trim().replace(sentence.includes(shared) ? shared : KINDS[source.kind] || 'This source', label)
     .replace(/ last updated (?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?|\d+ days? ago)/, loaded ? ` last loaded ${loaded}` : ' is behind')
     .replace(/ was last checked (?:on \d{4}-\d{2}-\d{2}|\d+ days ago)/, loaded ? ` last loaded ${loaded}` : ' was not checked lately')
     .replace(/caught up through \d{4}-\d{2}-\d{2}/, through ? `loaded through ${through}` : 'still loading')
@@ -175,7 +176,8 @@ async function readBrain(env, { origin, canSeeMoney, now, fetchImpl, release }) 
   const banks = feed?.connections?.filter(bank => bank.status !== 'removed' && ['none', undefined].includes(bank.revocation?.state)) ?? null;
   // Each bank has its own line, so the shared summary of all banks has none.
   const shown = (sources || []).filter(source => source.kind !== 'bank_activity' && source.name !== PUBLIC_INSTALL_SMOKE_SOURCE);
-  const read = [...shown.map(source => sourceRow(source, shown, when, cloud || new Set())), ...(banks || []).map(bank => bankRow(bank, feed.provider, when))];
+  const shared = sourceStatusLabels(sources || []);
+  const read = [...shown.map(source => sourceRow(source, shown, when, cloud || new Set(), shared.get(source))), ...(banks || []).map(bank => bankRow(bank, feed.provider, when))];
   const order = Object.keys(GROUPS), kinds = Object.keys(KINDS);
   const place = row => order.indexOf(row.group) * 100 + (row.bank ? 99 : (kinds.indexOf(row.source.kind) + 1 || 98));
   const dailyAge = daily?.daily_last_run_age_h ?? null;

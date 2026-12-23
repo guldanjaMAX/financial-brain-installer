@@ -17,7 +17,7 @@ const SOURCE_LABELS: Record<string, string> = {
   zoom: "Meeting recordings",
   imap: "Email",
   imessage: "Messages",
-  whatsapp: "Messages",
+  whatsapp: "WhatsApp",
   "iphone-backup": "Messages from an iPhone backup",
   dropbox: "Dropbox",
   box: "Box",

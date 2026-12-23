@@ -24,3 +24,9 @@ describe("source provenance labels", () => {
     expect(unmappedWords.has("source-kind:future-provider")).toBe(true);
   });
 });
+
+it("distinguishes text messages and WhatsApp even with a user-selected source name", () => {
+  expect(sourceLabel("text-export", "whatsapp")).toBe("WhatsApp");
+  expect(sourceLabel("whatsapp")).toBe("WhatsApp");
+  expect(sourceLabel("whatsapp", "imessage")).toBe("Messages");
+});
