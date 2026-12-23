@@ -94,14 +94,17 @@ for (const mutation of ["none", "host", "user", "legacy", "malformed", "empty", 
       if (mutation === "legacy") { delete owner.host; delete owner.user; }
       if (mutation === "empty") rmSync(ownerPath);
       else writeFileSync(ownerPath, mutation === "malformed" ? "{" : JSON.stringify(owner), { mode: 0o600 });
-      // Fresh dead owners recover immediately. Age never grants authority to
-      // remove a foreign, ambiguous, malformed, ownerless, or active lease.
+      // A complete owner record requires identity proof regardless of age.
+      // An interrupted publication has a separate two-minute grace period.
       if (mutation !== "none") {
         const old = new Date("2000-01-01T00:00:00.000Z");
         utimesSync(mutation === "empty" ? path : ownerPath, old, old);
       }
+      let checkedAge = 0;
+      const savedAt = Date.parse("2000-01-01T00:00:00.000Z");
       const run = async () => {
         const lease = acquireSourceIngestLock({ ...parameters,
+          ...(mutation === "empty" ? { now: () => { checkedAge++; return savedAt + 120_000; } } : {}),
           isOwnerAlive: () => { probes++; return mutation === "active"; },
           onRecovered: () => { recovered++; },
         });
@@ -119,6 +122,9 @@ for (const mutation of ["none", "host", "user", "legacy", "malformed", "empty", 
         assert.equal(entered, 0);
         assert.deepEqual(readdirSync(path), mutation === "empty" ? [] : [ownerPath.split(/[\\/]/).at(-1)]);
         if (mutation === "active") assert.ok(probes > 0, "liveness decision was reached");
+        if (mutation === "empty") {
+          assert.ok(checkedAge > 0, "empty lock still blocks at the grace boundary");
+        }
         // Restore the known fixture owner, then prove this same lease is
         // recoverable with matched identity and a proven-dead process.
         writeFileSync(ownerPath, original, { mode: 0o600 });
