@@ -11240,6 +11240,16 @@ export function localReceiptCoverage(tally = {}, skips = []) {
   };
 }
 
+/**
+ * A file that is stored although part of it could not be read: a scan with an
+ * unreadable page, a mail with an unread attachment. The owner must hear of it,
+ * and it is no reason to fail a load or to read the same file again every day.
+ */
+function storedPartly(state, key) {
+  const entry = unreadEntry(state, key), stored = state.done[key];
+  return ["partial", "attachment"].includes(entry?.reason) && Boolean(stored) && (entry.stored_hash ?? stored) === stored;
+}
+
 // Only a whole, useful folder walk can certify omissions. Every unread
 // identity must match a decision about this revision, with no older copy.
 function localOmissions(skips, state, stored, sourceName, revisions) {
@@ -11264,7 +11274,7 @@ function localOmissions(skips, state, stored, sourceName, revisions) {
     files.set(key, reason);
     reasons[reason] = (reasons[reason] || 0) + 1;
   }
-  if (Object.keys(state.unread_inputs?.items || {}).some(key => !files.has(key))) return null;
+  if (Object.keys(state.unread_inputs?.items || {}).some(key => !files.has(key) && !storedPartly(state, key))) return null;
   if (files.size - (reasons.local_file_unsupported || 0) > LOCAL_OMISSION_LIMIT) return null;
   return {files:Object.fromEntries(files), reasons};
 }
@@ -15987,12 +15997,17 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     const storageSkip = () => ({skip:{path:f.rel,code:"storage_wait",reason:storageLine(folderStorage),waiting:true,coverage_gap:true}});
     if (holdPhoto && (!state.done[inputKey] || scannerPolicyChanged || flags.reset)) return storageSkip();
     const revision = unreadRevision(f, unreadPolicy);
-    if ((unreadEntry(state,inputKey) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, inputKey, revision, unreadNow())) {
+    const partly = storedPartly(state, inputKey);
+    if (partly && !scannerPolicyChanged && !flags.reset && !canAttemptUnread(state, inputKey, revision, unreadNow())) {
+      unchanged++;
+      return { unchanged: true };
+    }
+    if (!partly && ((unreadEntry(state,inputKey) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, inputKey, revision, unreadNow()))) {
       skippedRevisions.set(inputKey, revision);
       return { skip: { path: f.rel, code: "unread_input_held", coverage_gap: true,
         reason: unreadInputHoldReason(unreadEntry(state,inputKey)) } };
     }
-    if (unreadEntry(state,inputKey)) unreadRecoveryAttempts++;
+    if (unreadEntry(state,inputKey) && !partly) unreadRecoveryAttempts++;
     const isReportFile = [".csv", ".xlsx"].includes(extname(f.name).toLowerCase());
     const r = reportFolder && !capture && !isReportFile ? {} : await prepare(f, {
       sourceName, ocr: ocrCallback, photos, holdPhoto,
@@ -16000,7 +16015,9 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       ...(reportFolder && !capture ? { readReportCompany: true } : {}),
     });
     if (r.photoHeld) return storageSkip();
-    if (recordUnreadInput(state, inputKey, revision, r, unreadNow())) {
+    const unread = recordUnreadInput(state, inputKey, revision, r, unreadNow());
+    if (unread) {
+      unreadEntry(state, inputKey).stored_hash = r.skip ? "" : r.hash;
       if (r.skip) skippedRevisions.set(inputKey, revision);
       if (!dry) saveState(statePath, state);
     }
@@ -16027,7 +16044,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       folderKinds.set(inputKey,r.unchangedPhoto || r.envelope?.photo_original ? "photo" :
         r.envelope?.text_source?.startsWith("ocr") ? "ocr" : "native");
     }
-    if (!r.skip && !r.unread) readableForDelivery.add(inputKey);
+    if (!r.skip && !unread) readableForDelivery.add(inputKey);
     if (!r.skip && !r.unread && !r.incomplete && !r.envelope?.metadata?.extraction_incomplete) completelyReadOriginals.add(inputKey);
     if (r.note) notes.push({ path: f.rel, note: r.note });
     if (r.messageExport) messageExportsSeen.add(r.messageExport);
@@ -16398,7 +16415,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // that revision as unchanged, so it would never meet the current scanner. The
   // remote lanes already commit their fingerprint only on a failure-free run.
   if (tally.failed === 0 && !deferredScanner && !(scannerPolicyChanged && (cloudWaitingReason || storageWaiting)) &&
-      !(scannerPolicyChanged && Object.keys(state.unread_inputs?.items || {}).some(key => previouslyKnownKeys.has(key))) &&
+      !(scannerPolicyChanged && Object.keys(state.unread_inputs?.items || {}).some(key => previouslyKnownKeys.has(key) && !storedPartly(state, key))) &&
       !(appendOnlySource && scannerPolicyChanged && missingScannerKeys.length)) {
     state.credential_scanner_fingerprint = scannerFingerprint;
   }
@@ -16560,7 +16577,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     waiting_for_cloud: cloudWaiting.files,
     cloud_waiting: cloudWaiting,
     unread_inputs: unreadSummary,
-    complete: !cloudWaitingReason && !storageWaiting && !flags.limit && unreadSummary.count === 0 && !chosenFamilyFailed,
+    complete: !cloudWaitingReason && !storageWaiting && !flags.limit && !chosenFamilyFailed &&
+      Object.keys(state.unread_inputs?.items || {}).every(key => storedPartly(state, key)),
     ...(options.installerFirstFiles === true ? { installerFilesRemaining: eligible.length - limited.length } : {}),
     bounded: walkResult.bounded === true,
     ...(feedMode ? { placeholders: placeholderCount, excluded: exclusionCount } : {}),
