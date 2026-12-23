@@ -192,7 +192,8 @@ function fnv(text) {
  */
 function locatorFor(envelope, part) {
   const label = envelope.sourceLabel ? String(envelope.sourceLabel).split(/[\\/]/).pop() : "bank export";
-  return `${label}#${part}`.slice(0, 300);
+  // The transaction date at the end is evidence for the next import.
+  return `${label.slice(0, Math.max(0, 299 - part.length))}#${part}`.slice(0, 300);
 }
 
 /**
@@ -304,6 +305,45 @@ export function prepareBankExportImport(envelope, {
   return { receipt, statements, transactionUids };
 }
 
+// A two-date CSV used the purchase day in 0.4.80. Match that original
+// identity (including description) once, even if posting took weeks. Since
+// the switch, the locator records the purchase day separately. Never use
+// an earlier payment's posting day as proof of another purchase.
+function matchPurchaseDays(key, mine, stored, known, assigned, matched) {
+  const dated = mine.filter(r => r.txn.transactionOn && !r.txn.externalId);
+  if (!dated.length) return;
+  const byShape = new Map(), occupied = new Set(stored.map(r => r.uid));
+  const group = uid => uid.slice(0, uid.lastIndexOf(':'));
+  for (const row of stored) {
+    const purchase = /^, transaction date (\d{4}-\d{2}-\d{2})$/.exec(row.detail)?.[1];
+    const shape = group(row.uid) + '|' + (purchase || '');
+    if (!byShape.has(shape)) byShape.set(shape, []);
+    byShape.get(shape).push(row.uid);
+  }
+  const next = new Map();
+  for (const { txn, uid } of dated) {
+    const shape = group(uid);
+    const exact = byShape.get(shape + '|' + txn.transactionOn)?.pop();
+    if (exact) { assigned.set(txn, exact); continue; }
+    const prior = transactionUid(key, { ...txn, postedOn: txn.transactionOn }, 0);
+    const legacy = byShape.get(group(prior) + '|')?.pop();
+    if (legacy) {
+      matched.add(legacy);
+      if (txn.postedOn === txn.transactionOn) assigned.set(txn, legacy);
+      else known.add(txn);
+      continue;
+    }
+    // Different purchase days can share a posting day, shop and amount.
+    // Allocate an unused ordinal if an earlier download already used ours.
+    let ordinal = next.get(shape) || 0;
+    while (occupied.has(shape + ':' + ordinal)) ordinal++;
+    const available = shape + ':' + ordinal;
+    next.set(shape, ordinal + 1);
+    occupied.add(available);
+    assigned.set(txn, available);
+  }
+}
+
 /**
  * A second download of one account can name the same payment in other words, on its purchase day, or under a new bank
  * number. That is not a second payment. So a row the ledger does not know takes the place of one stored row of the
@@ -312,7 +352,7 @@ export function prepareBankExportImport(envelope, {
  * not with their sum. One of the two days must lie in the time the other file covers, so the next month is all new.
  */
 export async function rowsAlreadyStored(env, envelope, options = {}) {
-  const known = new Set(), rows = [];
+  const known = new Set(), assigned = new Map(), rows = [];
   prepareBankExportImport(envelope, { ...options, uidForTransaction: (key, txn, ordinal) => {
     const uid = transactionUid(key, txn, ordinal);
     if (!txn.unparsedReason && txn.postedOn && txn.amountMinor) rows.push({ key, txn, uid, day: txn.postedOn, kind: `${txn.amountMinor}|${txn.direction}` });
@@ -321,7 +361,7 @@ export async function rowsAlreadyStored(env, envelope, options = {}) {
   for (const key of new Set(rows.map(r => r.key))) {
     const mine = rows.filter(r => r.key === key), days = mine.map(r => r.day).sort(), first = days[0], last = days.at(-1);
     const read = async sql => (await env.DB.prepare(sql).bind(options.tenantId || DEFAULT_TENANT, key).all()).results;
-    const stored = await read(`SELECT txn_uid AS uid,posted_on AS day,amount_minor || '|' || direction AS kind FROM fin_transactions
+    const stored = await read(`SELECT txn_uid AS uid,posted_on AS day,substr(source_locator,-29) AS detail,amount_minor || '|' || direction AS kind FROM fin_transactions
       WHERE tenant_id=? AND account_slug=? AND provenance='extracted' AND removed_at IS NULL AND superseded_by_id IS NULL
         AND amount_minor>0 AND posted_on IS NOT NULL ORDER BY posted_on,id`);
     const earlier = await read(`SELECT period_start,period_end FROM fin_statements
@@ -332,10 +372,12 @@ export async function rowsAlreadyStored(env, envelope, options = {}) {
     const seen = [...amounts].filter(kind => here.has(kind)).length;
     if (amounts.size >= 5 && seen < amounts.size / 2) return { known, refusal: { imported: false, refused: true, code: "bank_export_other_account",
       reason: `Nothing from this import was written. "${key}" already holds ${amounts.size} different amounts from ${first} to ${last}, and only ${seen} of them are in this file. It looks like the file of another account. Load it under that account's own name.` } };
-    const named = new Set(mine.map(r => r.uid)), held = new Set(stored.map(r => r.uid)), free = new Map(), fresh = new Map();
+    const named = new Set(), held = new Set(stored.map(r => r.uid)), free = new Map(), fresh = new Map();
+    matchPurchaseDays(key, mine, stored, known, assigned, named);
+    for (const r of mine) if (!known.has(r.txn)) named.add(assigned.get(r.txn) ?? r.uid);
     const add = (map, r) => map.has(r.kind) ? map.get(r.kind).push(r) : map.set(r.kind, [r]);
     for (const r of stored) if (!named.has(r.uid)) add(free, r);
-    for (const r of mine) if (!held.has(r.uid)) add(fresh, r);
+    for (const r of mine) if (!assigned.has(r.txn) && !known.has(r.txn) && !held.has(r.uid)) add(fresh, r);
     for (const [kind, news] of fresh) {
       const olds = free.get(kind) || [];
       const left = news.filter(r => {
@@ -351,7 +393,8 @@ export async function rowsAlreadyStored(env, envelope, options = {}) {
       }
     }
   }
-  return { known, refusal: null };
+  const uidForTransaction = (key, txn, ordinal) => known.has(txn) ? null : assigned.get(txn) ?? transactionUid(key, txn, ordinal);
+  return { known, refusal: null, uidForTransaction };
 }
 
 /**
@@ -366,7 +409,7 @@ export async function rowsAlreadyStored(env, envelope, options = {}) {
 export async function importBankExport(env, envelope, options = {}) {
   const stored = options.origin?.provenance === "feed" ? null : await rowsAlreadyStored(env, envelope, options);
   const plan = prepareBankExportImport(envelope, stored
-    ? { ...options, uidForTransaction: (key, txn, ordinal) => stored.known.has(txn) ? null : transactionUid(key, txn, ordinal) }
+    ? { ...options, uidForTransaction: stored.uidForTransaction }
     : options);
   if (!plan.receipt.imported) return plan.receipt;
   if (stored?.refusal) return stored.refusal;
@@ -629,7 +672,7 @@ function transactionRow(tenantId, accountKey, uid, txn, statementRef, source, en
   const unread = Boolean(txn.unparsedReason);
   const purchase = txn.transactionOn ?? txn.transactionDateRaw;
   const locator = txn.locator || "line";
-  const detail = envelope.format === "csv" && typeof purchase === "string" &&
+  const detail = (envelope.format === "csv" || (!envelope.format && txn.transactionOn)) && typeof purchase === "string" &&
     /^(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})$/.test(purchase)
     ? `${locator}, transaction date ${purchase}` : locator;
   // Guard each transaction write inside its D1 batch, not only the preview

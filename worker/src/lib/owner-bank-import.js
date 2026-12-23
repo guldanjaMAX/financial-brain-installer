@@ -11,7 +11,7 @@
 
 import { readBankExport } from "./bank-export.js";
 import { jsonResponse, privateNoStore } from "./core.js";
-import { prepareBankExportImport, bankExportIdentityNeedsReview, bankExportOverlapNeedsReview, BANK_EXPORT_OVERLAP_REVIEW_REASON, DEFAULT_TENANT } from "./fin-import.js";
+import { prepareBankExportImport, rowsAlreadyStored, bankExportIdentityNeedsReview, bankExportOverlapNeedsReview, BANK_EXPORT_OVERLAP_REVIEW_REASON, DEFAULT_TENANT } from "./fin-import.js";
 import { ledgerInstalled } from "./fin-d1.js";
 import { validateBankEnvelope } from "./fin-upload.js";
 import { ownerActivityStatement } from "./owner-activity.js";
@@ -509,13 +509,20 @@ async function commit(env, body, options) {
   } catch {
     return unavailable("owner_bank_import_unavailable");
   }
-  const plan = prepareBankExportImport(prepared.envelope, {
+  const planOptions = {
     tenantId: DEFAULT_TENANT,
     entitySlug: prepared.entitySlug,
     entityLabel: scope.entity.label,
     now: at,
     origin: { provenance: "extracted", sourceDocUid: prepared.sourceDocUid },
-  });
+  };
+  // Same rule as the command line: a payment that is stored already is not a second payment.
+  let stored;
+  try { stored = await rowsAlreadyStored(env, prepared.envelope, planOptions); }
+  catch { return unavailable("owner_bank_import_unavailable"); }
+  if (stored.refusal) return respond({ error: "conflict", code: stored.refusal.code, reason: stored.refusal.reason }, 409);
+  const plan = prepareBankExportImport(prepared.envelope, { ...planOptions,
+    uidForTransaction: stored.uidForTransaction });
   let changed;
   try { changed = !(await alreadyImported(env, prepared.sourceDocUid, plan.transactionUids)); }
   catch { return unavailable("owner_bank_import_unavailable"); }
