@@ -28,6 +28,7 @@ export async function simpleFinTransactionInventory(env, { tenantId, accountSlug
 const guard = (env, inventory) => env.DB.prepare(`SELECT CASE WHEN (${inventorySql})=?4
   THEN 1 ELSE json_extract('simplefin reconciliation snapshot changed','$') END AS verified`)
   .bind(inventory.tenantId,inventory.accountSlug,inventory.sourceFeed,inventory.json);
+export { guard as simpleFinInventoryGuard };
 
 // The intent and affected-date revocations commit together before import. The
 // immutable inventory also survives response loss immediately before lineage.

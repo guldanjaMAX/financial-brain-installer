@@ -47,19 +47,26 @@ async function bank(t, { name = 'Business Checking', opening = 100, rows = [], a
   return { f, pull, lines, requests, unfinished: () => f.first(`SELECT COUNT(*) AS n FROM simplefin_sync_windows
     WHERE state<>'promoted' OR revision<>staging_revision`).n };
 }
-test('a debit first listed six days late keeps its difference open and asks only for the usual days',async t=>{
-  // 0.4.80 does not reread older days. Reading them safely needs one identity
-  // decision across the whole bank response, so the difference stays visible.
+test('a debit first listed six days late is saved once and closes its difference that day',async t=>{
+  // Until 0.4.80 no read ever went back to older days, so this difference stayed
+  // open for good. The usual read still comes first and unchanged. Only while the
+  // difference is open and older days exist does one longer request a day follow.
   const s=await bank(t);
   const late={id:'late',day:3,amount:-10};
   for (const day of [3,4,5,6,7,8]) assert.equal((await s.pull(day,90)).gap_minor,-1000);
   const check=await s.pull(9,90,[late]);
-  assert.equal(check.state,'gap');
-  assert.equal(check.gap_minor,-1000);
-  assert.deepEqual(s.requests.map(r=>r.days),[3,3,3,3,3,3,3]);
+  assert.equal(check.state,'match');
+  assert.equal(check.gap_minor,0);
+  assert.equal(check.unresolved_gap,0);
+  assert.deepEqual([3,4,5,6,7,8,9].map(day=>s.requests.filter(r=>r.day===day).map(r=>r.days)),
+    [[3],[3],[3,7],[3,8],[3,9],[3,10],[3,11]]);
   const answer=await queryMoney(s.f.env,{sql:"SELECT COUNT(*) AS postings FROM fin_transactions WHERE posted_on BETWEEN '2026-12-01' AND '2026-12-09'",period_end:'2026-12-09'},{now:()=>Date.parse(at(9))+60_000});
-  assert.equal(answer.rows?.[0]?.postings ?? 0,0);
+  assert.equal(answer.rows?.[0]?.postings ?? 0,1);
   assert.equal(s.unfinished(),0);
+  // The next day is an ordinary day again, with one request and one saved row.
+  assert.equal((await s.pull(10,90,[late])).state,'match');
+  assert.deepEqual(s.requests.filter(r=>r.day===10).map(r=>r.days),[3]);
+  assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions WHERE removed_at IS NULL AND superseded_by_id IS NULL').n,1);
 });
 
 test('a corrected posting date never counts the payment twice or hides an open difference',async t=>{
