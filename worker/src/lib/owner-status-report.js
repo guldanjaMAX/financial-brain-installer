@@ -135,7 +135,7 @@ export async function readOwnerStatusReport(env, options = {}) {
   const [fresh, saved, bank, percent] = await Promise.all([
     loads ? report ?? attempt(() => freshnessReport(env, { now, includeStorageCounts: false })) : null,
     loads ? attempt(() => savedSources(env)) : null,
-    banks ? attempt(() => readBankStatus(env, { now, clock, origin, year, named, byAccount: asked.account })) : null,
+    banks ? attempt(() => readBankStatus(env, { now, clock, origin, year, named, byAccount: asked.account, showFileDates: want === 'status' })) : null,
     attempt(async () => storagePercent((await env.DB.prepare('SELECT 1').all()).meta)),
   ]);
   const sources = saved && Array.isArray(fresh?.sources) && !fresh.unavailable ? fresh.sources.filter(isLoadedSource) : null;

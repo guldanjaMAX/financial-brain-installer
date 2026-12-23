@@ -23,6 +23,8 @@ function accountsSql(environment) {
       (SELECT max(l.live_account_slug) FROM fin_account_links l WHERE l.tenant_id=a.tenant_id AND l.manual_account_slug=a.account_slug
         AND l.unlinked_at IS NULL) AS live_slug,
       ${edge('ASC')} AS first_row,${edge('DESC')} AS last_row,
+      (SELECT c.covered_to FROM fin_account_coverage c WHERE c.account_slug=a.account_slug AND c.tenant_id=a.tenant_id
+        AND date(c.covered_to,'+0 days')=c.covered_to) AS statement_end,
       (SELECT group_concat(m.n) FROM months m WHERE EXISTS(SELECT 1 FROM main.fin_transactions t WHERE ${row}
         AND t.posted_on BETWEEN ?2||'-'||printf('%02d',m.n)||'-01' AND ?2||'-'||printf('%02d',m.n)||'-31')) AS filled
     FROM main.fin_accounts a WHERE a.tenant_id=?1 AND a.superseded_by_id IS NULL AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}
@@ -86,7 +88,7 @@ async function readBanks(env, now, year) {
     const check = balances.checks.find(other => other.account_slug === row.account_slug), name = accountName(row, bank);
     return { slug: row.account_slug, bank, name, title: [bank, name].filter(Boolean).join(' '), mask: row.mask, live: row.feed_mode === 'live', linked: row.live_slug,
       connection: connection && !connection.removed ? connection : null, closed: row.status === 'closed', opened: row.opened_on,
-      first: row.first_row, last: row.last_row, filled: new Set((row.filled ?? '').split(',').filter(Boolean).map(Number)), files: [],
+      first: row.first_row, last: row.last_row, statementEnd: row.statement_end, filled: new Set((row.filled ?? '').split(',').filter(Boolean).map(Number)), files: [],
       difference: Boolean(check && (check.unresolved_gap || check.state === 'gap')), balanceAt: at(check?.as_of),
       // Two equal balances around no rows at all prove nothing.
       matches: Boolean(check?.state === 'match' && !check.unresolved_gap && row.last_row) };
@@ -145,7 +147,7 @@ function connectionLine(bank, connection, members, clock) {
 }
 
 /** `named` keeps only one bank, or with `byAccount` one account. `found` is false when it matches nothing. */
-export async function readBankStatus(env, { now, clock, origin, year, named = null, byAccount = false }) {
+export async function readBankStatus(env, { now, clock, origin, year, named = null, byAccount = false, showFileDates = true }) {
   const banks = await readBanks(env, now, year);
   let { accounts, connections } = banks;
   if (named) {
@@ -181,6 +183,12 @@ export async function readBankStatus(env, { now, clock, origin, year, named = nu
   if (late.size) needs.push({ rank: 2, text: `${list([...late])} had no good check for more than 2 days. Open ${page} to see why` });
   const loose = open.filter(account => !account.connection);
   if (loose.length) lines.push(`Not connected to a bank now: ${list(loose.map(account => `${account.title} (${account.last ? `newest row ${clock.day(account.last)}` : 'no rows'})`))}.`);
+  const today = [clock.year, String(clock.month).padStart(2, '0'), String(clock.date).padStart(2, '0')].join('-');
+  // A month-by-month report already dates the file beside its empty months.
+  if (showFileDates) for (const account of loose.filter(row => !row.live && row.last)) {
+    const through = [account.last, account.statementEnd].filter(date => date && date <= today).sort().at(-1);
+    if (through && through < today) lines.push(`${account.title} is loaded from files, not from a bank connection. Its records stop at ${through}; later days are not loaded.`);
+  }
   if (banks.waiting && !named) {
     const one = banks.waiting === 1, linked = count(banks.waiting, 'linked bank account');
     lines.push(`${linked} ${one ? 'is' : 'are'} not set up yet, so ${one ? 'its' : 'their'} rows are not used.`);

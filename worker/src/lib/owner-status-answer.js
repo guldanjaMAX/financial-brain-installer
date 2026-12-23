@@ -1,4 +1,5 @@
 import { readBankBalanceChecks } from './bank-balance-tie-out.js';
+import { readEffectiveAccounts } from './ledger-reader.js';
 import { ownerLedgerDay } from './ledger-question.js';
 import { ownerConfidence } from './confidence.js';
 import { ownerStatusQuestion } from './owner-status-question.js';
@@ -40,6 +41,51 @@ async function bankLinks(env, now) {
     return { slug: row.account_slug, title, ts, line: (label ? label + ' — ' : '') + title + ' is connected. ' + (bank ? '' : 'Institution not recorded. ') +
       (ts ? 'Last successful update ' + ts.slice(0, 10) : 'Last update unknown') };
   });
+}
+
+// The bank checks cover connected accounts only. An account loaded from files
+// has no bank to compare with, so without a line of its own the answer reads as
+// if every account had been looked at while a month or more of one is missing.
+async function fileAccounts(env, now) {
+  const environment = moneyPlaidEnvironment(env);
+  const label = moneyDataLabel(environment).data_label;
+  const today = ownerLedgerDay(now, env.BRAIN_TIMEZONE)?.day;
+  if (!today) return [];
+  const accounts = (await readEffectiveAccounts(env)).filter(account => account.status === 'open' &&
+    account.members.every(member => member.feed_mode === 'manual'));
+  const lines = [];
+  for (const account of accounts) {
+    const slugs = account.members.map(member => member.account_slug);
+    const { results } = await env.DB.prepare(
+      `SELECT substr(t.posted_on,1,7) AS month,max(t.posted_on) AS last FROM fin_transactions t
+       WHERE t.tenant_id=? AND t.superseded_by_id IS NULL AND t.removed_at IS NULL
+         AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
+         AND t.pending=0 AND date(t.posted_on,'+0 days')=t.posted_on AND t.account_slug IN (${slugs.map(() => '?').join(',')})
+       GROUP BY 1 ORDER BY 1`).bind(String(env.BANK_FEED_TENANT || 'primary'), ...slugs).all();
+    if (!results?.length) continue;
+    // A statement can end after its last entry. Its own last day is the better limit.
+    const day = value => /^\d{4}-\d{2}-\d{2}$/.test(value || '') && value <= today;
+    const through = [results.at(-1).last, ...account.members.map(member => member.covered_to)].filter(day).sort().at(-1);
+    if (!through) continue;
+    const held = new Set(results.map(row => row.month)), empty = [];
+    // Advance by calendar month, including years below 100 without the
+    // Date.UTC two-digit year pivot. Invalid posting dates were filtered in SQL.
+    for (let month = results[0].month; month < results.at(-1).month;) {
+      const [year, number] = month.split('-').map(Number);
+      month = number === 12 ? String(year + 1).padStart(4, '0') + '-01' : month.slice(0, 5) + String(number + 1).padStart(2, '0');
+      if (!held.has(month)) empty.push(month);
+    }
+    const named = /^[\p{L}\d][\p{L}\d &.,'()-]{0,99}$/u.test(account.label || '') && !/\d(?:[ -]*\d){4}/.test(account.label);
+    const ending = /^\d{4}$/.test(account.mask || '') ? ` ending ${account.mask}` : '';
+    const title = (named ? account.label.replace(/^account\b/, 'Account') : 'Account') +
+      (ending && !(named && account.label.includes(account.mask)) ? ending : '');
+    const shown = empty.slice(-12);
+    if (through === today && !shown.length) continue;
+    lines.push({ title, ts: null, line: `${label ? label + ' — ' : ''}${title} is loaded from files, not from a bank connection.` +
+      (through < today ? ` Its records stop at ${through}; later days are not loaded` : ' Its records run through today') +
+      (shown.length ? `. No entries are saved for ${shown.join(', ')}${empty.length > shown.length ? ` and ${empty.length - shown.length} earlier months` : ''}` : '') });
+  }
+  return lines;
 }
 
 async function connectedBanks(env, now) {
@@ -87,10 +133,13 @@ export async function ownerStatusAnswer(env, question, now = Date.now(), options
   }
   if (/^are (?:there )?any bank transactions or dates missing this month\??$/i.test(question)) {
     const day = ownerLedgerDay(now, env.BRAIN_TIMEZONE)?.day;
-    const lines = await bankChecks(env, now);
+    const banks = await bankChecks(env, now).catch(() => []);
+    const files = await fileAccounts(env, now).catch(() => null);
+    const lines = [...(files || []), ...banks];
     return statusReading('ledger', lines,
       'Latest saved bank checks' + (day ? ' for review of ' + day.slice(0, 7) + '-01 through ' + day : '') + '.',
-      (lines.length ? '' : 'No bank comparison is available. ') +
+      (banks.length ? '' : 'No bank comparison is available. ') +
+      (files ? '' : 'Accounts loaded from files could not be checked. ') +
       'A balance check alone cannot tell which transactions or dates are missing or repeated.',
       'Compare the posted entries with each bank statement for this month.');
   }
