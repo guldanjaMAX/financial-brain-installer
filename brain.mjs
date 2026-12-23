@@ -26611,7 +26611,7 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
       const attention = Array.isArray(links) ? links.filter(link =>
         ["attention", "reconnect-required", "sign-in-required"].includes(link?.state)).length : 0;
       if (attention) checklist.push((attention === 1 ? "1 bank connection needs" : attention + " bank connections need") +
-        " attention. Open Banks to check the last update and any sign-in request.");
+        " attention. Open Connections in your Brain.");
       if (options.helpCheckup) {
         options.helpCheckup.bankConnection = evidence.bankConnection;
         options.helpCheckup.diagnostics = { ...options.helpCheckup.diagnostics, ...evidence.diagnostics };
@@ -26646,11 +26646,11 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
     }
     const dailyEvidence = daily.value;
     let sourceSummary;
-    if (daily.status === "rejected") checklist.push("Daily update could not be checked. Ask your installer to check it.");
+    if (daily.status === "rejected") checklist.push('Daily update could not be checked. Say "Help with my Brain" in Claude.');
     const dailyRow = ownerDailyRefreshRow(dailyEvidence);
     if (dailyRow) checklist.push(dailyRow);
     if (sources.status === "rejected") {
-      checklist.push("Source updates could not be checked. Ask your installer to check the Brain connection.");
+      checklist.push('Source updates could not be checked. Say "Help with my Brain" in Claude.');
     } else if (sources.value) {
       const now = (options.helpCheckupOptions?.now ?? Date.now)();
       const rows = sources.value.map(source => doctorGmailProgress(source, gmailInventory, dailyEvidence, now));
@@ -39967,8 +39967,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       } catch (error) {
         const cause = error.entry_failures?.find(entry => entry.manifestKey === "gmail" || entry.key === "gmail")?.cause ?? error.sourceCause;
         updateAttention.push(cause?.issue_code === "AUTH_EXPIRED"
-          ? "Needs you: Gmail: Reconnect your Google account, then refresh Gmail again."
-          : "Needs you: Gmail: Ask your installer to check the refresh; newer records have not been confirmed.");
+          ? "Needs you: Gmail: Open Connections in your Brain and choose Reconnect."
+          : "Needs you: Gmail: Newer records may be missing. Say \"Help with my Brain\" in Claude.");
       }
       if (gmail) {
         gmail = { ...gmail, state: "ok" };

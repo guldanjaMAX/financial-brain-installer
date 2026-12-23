@@ -174,7 +174,7 @@ test('a waiting file does not hide that deleted files wait for a removal review'
   assert.equal(h.w.stored.size, 5, 'the deleted files still answer in the Brain');
   assert.equal(row.drive_removal_reviews, 5);
   assert.equal(told.tier, 'needs_you');
-  assert.match(told.sentence, /1 more is still waiting.*5 files are awaiting removal review\. Review the pending removals with your installer\./);
+  assert.match(told.sentence, /1 more is still waiting.*5 files are awaiting removal review\. They stay in your Brain until you decide\. Say "Help with my Brain" in Claude\./);
 });
 
 test('Google that never answers the change list is a failed check, not a Drive that is still loading', async t => {

@@ -11,7 +11,7 @@ test("mixed Drive run keeps accepted work and identifies remaining failures", ()
 test("a later Gmail failure distinguishes saved omissions from its operational failure", () => {
   const rows = ownerSourceRows([{ kind: "gmail", state: "broken", gmail_unreadable_count: 1 }]);
   assert.equal(rows.length, 1, "one owner sentence contains both the refresh action and the omission");
-  assert.match(rows[0], /Needs you.*Ask your installer.*1 email couldn't be read/);
+  assert.match(rows[0], /Needs you.*Help with my Brain.*1 email couldn't be read/);
 });
 
 test("every Drive file-attention reason has words on the owner row", () => {
@@ -49,5 +49,5 @@ test("a kept removal on a checked Drive receipt is separate from unreadable file
   } }], options);
   assert.match(retry, /Needs you.*waiting to be tried again/);
   const [unexplained] = ownerSourceRows([{ ...source, failed_documents: 2 }], options);
-  assert.match(unexplained, /Needs you.*check the refresh/);
+  assert.match(unexplained, /Needs you.*The last update did not finish/);
 });
