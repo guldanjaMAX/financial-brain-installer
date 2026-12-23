@@ -89,7 +89,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { fetchBrainWithAdminKey } from "../components/brain-http.mjs";
-import { API_BASE, TOKEN_URL, CalendarApiError, RFC3339, normalizeConfig, paramFingerprint, buildListParams, buildEnvelope } from "../worker/src/lib/google-calendar-event.js";
+import { API_BASE, TOKEN_URL, CalendarApiError, RFC3339, normalizeConfig, paramFingerprint, buildListParams, buildEnvelope, changedDates } from "../worker/src/lib/google-calendar-event.js";
 export {
   CALENDAR_SCOPE, TOKEN_URL, API_BASE, SOURCE_TYPE, SOURCE_SUBTYPE, SYNC_TOKEN_FORBIDDEN,
   DEFAULT_EVENT_TYPES, CalendarApiError, normalizeConfig, paramFingerprint, buildListParams,
@@ -348,6 +348,69 @@ export async function listEvents({ calendar, syncToken = null, config, ctx, samp
   return { events, nextSyncToken, pages };
 }
 
+/* --------------------------------------------- single dates called off or moved */
+
+const YEARS_AHEAD_MS = 2 * 366 * 86_400_000;
+const MAX_REREAD_SERIES = 40;
+// 404 and 410: the owner was invited to one date only, or the series is gone.
+const notReadable = (e) => e instanceof SyncTokenExpired || e.status === 404 ||
+  (e.status === 403 && !RETRYABLE_403_REASONS.has(e.reason));
+
+/**
+ * What to say about single dates, for every series this listing touches.
+ *
+ * A full read already holds every stub. A read of changes holds only the new
+ * ones, so each series it touches is read again: its dates in one request, and
+ * the series itself when it did not change. Any failure fails the calendar, the
+ * position is kept, and the next run tries again. Null means too many series
+ * changed at once: one full read is then cheaper, and can never run out of time
+ * on the same list every day.
+ */
+async function seriesChanges(events, { calendar, config, full, ctx }) {
+  const bySeries = new Map();
+  for (const event of events) {
+    if (!event?.recurringEventId) continue;
+    if (!bySeries.has(event.recurringEventId)) bySeries.set(event.recurringEventId, []);
+    bySeries.get(event.recurringEventId).push(event);
+  }
+  // The first of a month, thirteen months back, so the words do not change daily;
+  // later when the owner loads from a later day.
+  const today = new Date(ctx.now());
+  const since = [new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 13, 1)).toISOString().slice(0, 10),
+    String(config.fullSyncSince || "").slice(0, 10)].sort()[1];
+  const reread = [];
+  if (!full) {
+    const listed = new Map(events.filter((event) => Array.isArray(event?.recurrence)).map((event) => [event.id, event]));
+    const touched = new Set([...bySeries.keys(), ...listed.keys()]);
+    if (touched.size > MAX_REREAD_SERIES) return null;
+    for (const id of touched) {
+      const path = `/calendars/${encodeURIComponent(calendar.id)}/events/${encodeURIComponent(id)}`;
+      bySeries.delete(id);
+      try {
+        const series = listed.get(id) ?? await calendarGet(path, new URLSearchParams(), ctx);
+        if (series.status === "cancelled" || !Array.isArray(series.recurrence)) continue;
+        const dates = [];
+        let pageToken = null;
+        do {
+          const params = new URLSearchParams({ showDeleted: "true", maxResults: "2500", timeMin: `${since}T00:00:00Z`,
+            timeMax: new Date(ctx.now() + YEARS_AHEAD_MS).toISOString(),
+            fields: "items(id,status,start,originalStartTime,updated),nextPageToken" });
+          if (pageToken) params.set("pageToken", pageToken);
+          const body = await calendarGet(`${path}/instances`, params, ctx);
+          if (!Array.isArray(body?.items)) throw new CalendarApiError("calendar API returned an invalid page of dates");
+          dates.push(...body.items);
+          pageToken = body.nextPageToken || null;
+        } while (pageToken);
+        bySeries.set(id, dates);
+        if (!listed.has(id)) reread.push(series);
+      } catch (error) {
+        if (!notReadable(error)) throw error;
+      }
+    }
+  }
+  return { reread, changed: new Map([...bySeries].map(([id, dates]) => [id, changedDates(dates, since)])) };
+}
+
 /* ------------------------------------------------------------------- sync */
 
 function emptyState() {
@@ -412,6 +475,7 @@ export async function syncCalendar({
   if (!syncToken) result.mode = "full";
 
   let listing;
+  let series = { reread: [], changed: new Map() };
   try {
     try {
       listing = await listEvents({ calendar, syncToken, config: cfg, ctx, sampleLimit });
@@ -430,6 +494,16 @@ export async function syncCalendar({
       // as though it were a one-off recovery.
       tokenInvalidated = true;
       listing = await listEvents({ calendar, syncToken: null, config: cfg, ctx, sampleLimit });
+    }
+    if (!sampleLimit && !cfg.singleEvents) {
+      series = await seriesChanges(listing.events, { calendar, config: cfg, full: !syncToken, ctx });
+      if (!series) {
+        syncToken = null;
+        result.mode = "full";
+        result.reset_reason = "many repeating meetings changed at once; the calendar was read in full";
+        listing = await listEvents({ calendar, syncToken, config: cfg, ctx });
+        series = await seriesChanges(listing.events, { calendar, config: cfg, full: true, ctx });
+      }
     }
   } catch (e) {
     result.error = {
@@ -453,8 +527,8 @@ export async function syncCalendar({
   // Reconcile before splitting upserts from cancellations. A stale page must
   // never overwrite or cancel a newer revision from another page.
   const revisions = new Map();
-  for (const event of listing.events) {
-    const out = buildEnvelope(event, { calendar, config: cfg });
+  for (const event of [...listing.events, ...series.reread]) {
+    const out = buildEnvelope(event, { calendar, config: cfg, changed: series.changed.get(event?.id) });
     const key = out.source_id ?? Symbol();
     const updated = typeof event?.updated === "string" ? RFC3339.exec(event.updated) : null;
     const zone = updated?.[6];

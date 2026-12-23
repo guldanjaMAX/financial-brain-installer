@@ -676,6 +676,52 @@ export function conferenceInfo(event) {
   return { uri: sanitizeConferenceUri(uri), solution };
 }
 
+/* --------------------------------------------------- single dates of a series */
+
+const MAX_CHANGED_DATES = 24;
+
+/**
+ * The single dates of a living series that were called off or moved.
+ *
+ * Google sends each one as its own stub and asks clients to keep it "for the
+ * lifetime of the parent recurring event"
+ * (https://developers.google.com/workspace/calendar/api/v3/reference/events).
+ * They are told in the words of the series, because a record of its own for
+ * every date that is off would crowd the series out of a search for its name.
+ */
+export function changedDates(instances, since = "") {
+  const latest = new Map();
+  for (const item of [...instances].sort((a, b) => String(a.updated || "").localeCompare(String(b.updated || "")))) latest.set(item.id, item);
+  const off = new Set();
+  const moved = [];
+  for (const item of latest.values()) {
+    const was = readEventTime(item.originalStartTime);
+    if (!was || was.date < since) continue;
+    const now = readEventTime(item.start);
+    if (item.status === "cancelled") off.add(was.date);
+    else if (now && Date.parse(now.raw) !== Date.parse(was.raw)) moved.push({ was: was.date, now });
+  }
+  return { since, off: [...off].sort(), moved: moved.sort((a, b) => a.was.localeCompare(b.was)) };
+}
+
+/** Never the word "cancelled": the temporal guard reads it in a calendar record as "this whole event is off". */
+function describeChangedDates({ since, off, moved }) {
+  const from = since ? ` since ${humanDate(since)}` : "";
+  const tell = (items) => {
+    const earlier = Math.max(items.length - MAX_CHANGED_DATES, 0);
+    return `${earlier ? `${earlier} earlier ones; ` : ""}${items.slice(earlier).join("; ")}.`;
+  };
+  const lines = [];
+  if (off.length) lines.push(`Dates of this series that were called off${from}, so there is no meeting on: ${tell(off.map(humanDate))}`);
+  if (moved.length) {
+    lines.push(`Dates of this series that were moved${from}: ${tell(moved.map(({ was, now }) => {
+      const zone = now.offset ? ` (UTC${now.offset === "Z" ? "" : now.offset})` : "";
+      return `${humanDate(was)} is now ${humanDate(now.date)}${now.time ? `, ${humanTime(now.time)}${zone}` : ""}`;
+    }))}`);
+  }
+  return lines;
+}
+
 /* ---------------------------------------------------------------- renderer */
 
 /**
@@ -697,7 +743,7 @@ export function conferenceInfo(event) {
  * per-attendee accepted/needsAction flags, and iCalUID. None of it is ever the
  * answer to a question, and all of it dilutes the vector.
  */
-export function renderEvent(event, { calendar, config } = {}) {
+export function renderEvent(event, { calendar, config, changed } = {}) {
   const cfg = config && config.calendars ? config : normalizeConfig(config || {});
   const cal = calendar || { id: "primary", key: "primary", label: null };
 
@@ -740,6 +786,8 @@ export function renderEvent(event, { calendar, config } = {}) {
       `Part of a recurring series${orig ? `; this occurrence was originally scheduled for ${humanDate(orig.date)}` : ""}.`
     );
   }
+
+  if (changed) lines.push(...describeChangedDates(changed));
 
   if (event.eventType && event.eventType !== "default") lines.push(`Event type: ${event.eventType}`);
 
@@ -790,7 +838,7 @@ export function sourceIdFor(calendarKey, eventId) {
  * The Google Calendar command keeps stored text and marks cancellation through
  * an exact metadata readback, including ID-only tombstones after a 410 resync.
  */
-export function buildEnvelope(event, { calendar, config } = {}) {
+export function buildEnvelope(event, { calendar, config, changed } = {}) {
   const cfg = config && config.calendars ? config : normalizeConfig(config || {});
   const cal = calendar || { id: "primary", key: "primary", label: null };
   const eventId = event && event.id;
@@ -814,7 +862,7 @@ export function buildEnvelope(event, { calendar, config } = {}) {
     return { kind: "skip", source_id, event_id: eventId, reason: "no title, attendees or description; nothing to retrieve" };
   }
 
-  const content = renderEvent(event, { calendar: cal, config: cfg });
+  const content = renderEvent(event, { calendar: cal, config: cfg, changed });
   const { people, declined, rooms } = partitionAttendees(event.attendees, { maxListed: cfg.maxAttendeesListed });
   const emails = (event.attendees || [])
     .filter((a) => a.email && a.resource !== true)
