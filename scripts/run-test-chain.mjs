@@ -49,6 +49,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/sales-help-retry.test.mjs",
   "node --test worker/test/source-miss-coverage.test.mjs",
   "node --test test/daily-local-cause.test.mjs",
+  "node --test test/bank-wake-cause.test.mjs",
   "node --test test/drive-daily-backlog.test.mjs",
   "node --test test/daily-folder-unread-1222.test.mjs",
   "node --test test/daily-morning-words-1222.test.mjs",

@@ -33,6 +33,7 @@ import { removalReviewFacts, removalOwnerSentence } from "./load-removal-review.
 import { SUPPORT_ERROR_CODES } from "../support-journal.mjs";
 import { renderCliCommands } from "./cli-guidance.mjs";
 import { SOURCE_INVENTORY_HELP_URL, sourceInventoryAction, sourceInventoryDiagnostic } from "./source-inventory-pages.mjs";
+import { bankRequestFailure } from "./bank-feed-daily.mjs";
 import { quotePosixArgument, quotePowerShellArgument } from "./command-display.mjs";
 import {
   driveFileAttentionPresentation, normalizeSourceFailureEvidence,
@@ -487,7 +488,7 @@ export async function runDailyRefresh({
       lock.assertOwned();
       let bankResult;
       try { bankResult=typeof runBankFeed==='function' ? await runBankFeed() : {complete:false}; }
-      catch { bankResult={complete:false}; }
+      catch (error) { bankResult={complete:false,...bankRequestFailure(error)}; }
       lock.assertOwned();
       let needsSlotProof = false;
       if (attempt && bankResult.complete) {
@@ -504,6 +505,7 @@ export async function runDailyRefresh({
       const banksToReview = (bankResult.bank_status?.connections ?? [])
         .filter(bank => bank?.needs_attention && !bank.first_load && !bank.try_again).length;
       const receipt=Object.freeze({schema_version:1,kind:'daily_refresh_source',identity:plan.identity.id,
+        ...(!bankComplete && !needsSlotProof ? closedDailySourceCause(bankResult) : {}),
         source:'bank_activity',status:bankComplete ? 'complete':'partial',started_at:startedAt,
         completed_at:bankCheckedAt,freshness_advanced:false,
         // A complete result means that every bank was read back without an open problem.

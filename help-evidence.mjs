@@ -273,6 +273,12 @@ export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},da
   d.answers={...d.answers,claude:checkup.claudeConfigured,key_present:checkup.keyPresent};
   const root=manifestPath?dirname(resolve(manifestPath)):null;
   const sources=Array.isArray(checkup.sources)?checkup.sources.map(s=>({...s})):null;
+  // A failed first wake can precede registration of the fixed bank source.
+  if(sources && !sources.some(s=>s.name==='bank_activity') &&
+    d.daily_proof?.issues?.some(issue=>issue?.source==='bank_activity' &&
+      Date.parse(issue.observed_at)<=now && helpEvidenceCode(issue.issue_code)!=='unknown')){
+    sources.push({name:'bank_activity',kind:'bank_activity',state:'unknown'});
+  }
   // Join exact source identities locally, then disclose only ordinal and kind.
   d.daily_sources=daily?.enabled===false?[]:Array.isArray(daily?.sourceNames)&&sources&&
     daily.sourceNames.every(name=>sources.some(s=>s.name===name))

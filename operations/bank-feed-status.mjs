@@ -33,18 +33,18 @@ export function projectBankStatus(body, now) {
   });
 }
 
-export async function readBankStatus({base,adminKey,request,now=Date.now}) {
+export async function readBankStatus({base,adminKey,request,now=Date.now,onHealthError}) {
   const get=async path=>{
     const response=await request(`${base}${path}`,{method:'GET',redirect:'error',headers:{'X-Admin-Key':adminKey}},
       {timeoutMs:30000,what:'bank connection status'});
-    if(!response?.ok) throw new Error('Bank connection status could not be read.');
+    if(!response?.ok) throw Object.assign(new Error('Bank connection status could not be read.'),{status:response?.status});
     return response.json();
   };
   let worker_status='unavailable';
   try {
     const health=await get('/health');
     worker_status=['ok','paused-for-upgrade','storage-unavailable'].includes(health?.status) ? health.status : 'unknown';
-  } catch { /* The connection read still provides useful dated evidence. */ }
+  } catch (error) { onHealthError?.(error); }
   const body=await get('/api/bank-feed/status');
   return {worker_status,configured:body.configured,connections:projectBankStatus(body,now())};
 }
