@@ -3,6 +3,7 @@ import { BANK_SYNC_SECONDS, bankAttemptStatement, bankSuccessStatement, bankErro
 import { SIMPLEFIN_NO_ANSWER, SIMPLEFIN_PAYMENT_LINE, simpleFinGaveNoAnswer, simpleFinNoAnswerLine } from './cloud-sync-status.js';
 import { accountKindReviewSql, applyAccountKindReview } from "./fin-account-kinds.js";
 import { balanceRoleFor, prepareBankExportImport } from "./fin-import.js";
+import { canonicalFinancialJson } from "./financial-snapshot-contract.js";
 import { FINANCIAL_CURRENCY_EXPONENTS } from "./financial-money.js";
 import { SIMPLEFIN_EXACT_MINOR_MARK } from "./simplefin-minor-unit-evidence.js";
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from "./bank-feed-profiles.js";
@@ -1084,7 +1085,7 @@ function joinParts(answers) {
     }
     // A payment on the border may be in both parts and counts once. The same reference
     // with other facts stays twice here, and staging refuses it.
-    const rows = new Map(shown.flatMap(account => account.transactions).map(row => [JSON.stringify(row), row]));
+    const rows = new Map(shown.flatMap(account => account.transactions).map(row => [canonicalFinancialJson(row), row]));
     return { ...newest, transactions: [...rows.values()] };
   });
   const list = name => answers.flatMap(answer => Array.isArray(answer[name]) ? answer[name] : []);

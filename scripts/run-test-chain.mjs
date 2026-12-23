@@ -22,6 +22,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/split-postings.test.mjs",
   "node --test test/mail-suffix.test.mjs",
   "node --test test/mail-hold.test.mjs",
+  "node --test worker/test/border-debit.test.mjs",
   "node --test test/drive-daily-backlog.test.mjs",
   "node --test test/daily-folder-unread-1222.test.mjs",
   "node --test test/daily-morning-words-1222.test.mjs",
