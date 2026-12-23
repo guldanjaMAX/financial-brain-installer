@@ -42,7 +42,6 @@ export function dailySourceAttention({ source, issue_code, attention, cause }) {
     GMAIL_CONTINUATION: "continues on the next scheduled update.",
     DAILY_SOURCE_DEFERRED: "will try again on the next scheduled update.",
     DAILY_SOURCE_PARTIAL: "finished checking with some items left to review.",
-    LOCAL_READ_FAILED: "some files could not be read. The other files were checked. Review the unread files and try again.",
     DAILY_SOURCE_UNAVAILABLE: "could not be checked. Review its connection and try again.",
     BANK_SYNC_NEEDS_ATTENTION: "needs a sync check. Open Access > Banks to review.",
     RATE_LIMITED: "the provider asked us to slow down. The next scheduled update will try again.",

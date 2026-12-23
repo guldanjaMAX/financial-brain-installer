@@ -1,6 +1,6 @@
 import { isStorageFull, STORAGE_FULL, storageLine } from "../worker/src/lib/storage.js";
 import { LocalCheckTimeout } from "./local-check.mjs";
-import { CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
+import { CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
 import { sourceProgress, sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.mjs';
@@ -599,7 +599,8 @@ export async function runDailyRefresh({
           : ["AUTH_EXPIRED", "REMOTE_PERMISSION_DENIED"].includes(receipt.issue_code) ? "authorization"
           : storageLine(selected?.storage_wait) ? "storage_wait"
           : (!gmailBudget && (selected?.gmail_unreadable_count || receipt.gmail_unreadable_count || runResult?.gmail_review_count) > 0) ||
-            (selected?.key === 'chosen_folders' && selected.chosen_holds > 0) ? "unreadable" : null;
+            (selected?.key === 'chosen_folders' && selected.chosen_holds > 0) ||
+            ["local_read_failed", "drive_backlog", "drive_file_errors"].includes(receipt.reason_code) ? "unreadable" : null;
         const progress = sourceProgress(priorProgress, { ...checkpointAfter,
           ...(gmailBudget ? { work_advanced: gmailProgressSeen } : {}),
           advanced:receipt.budget_continuation != null || (beforeCheckpoint?.checkpoint_revision != null &&
@@ -826,30 +827,26 @@ export async function runDailyRefresh({
             (beforeBySource[name] === afterBySource[name] || terminalContinuation);
         });
         const localChecks = selectedEntries?.[0]?.local_checks || [];
-        // A whole walk may have saved good files beside a failed read.
-        // Match the local result to this exact durable run before giving
-        // credit. Do not mark the check verified or close the retry slot.
-        const readProof = localChecks.length === 1 && localChecks[0].failedReads ? localChecks[0] : null;
-        const readRow = readProof && afterInventory?.[readProof.source];
-        const readRun = readRow?.latest_run;
-        const progressAt = localReadProgressAt(readRow?.kind, readRun);
-        const matchingReadFailure = progressAt && !freshnessUnknown && executionComplete && latestRuns.length === 1 &&
-            latestRuns[0] === readRun && readRun.run_id === readProof.run_id && readRow.status === "error" &&
-            readRun.docs_failed === readProof.failedReads &&
-            Date.parse(readRun.started_at) >= Date.parse(sourceStartedAt) && Date.parse(progressAt) <= Date.parse(checkedAt) &&
-            Date.parse(progressAt) > Date.parse(baseline?.[readProof.source]?.last_check_at || before || "1970-01-01");
-        if (matchingReadFailure && readRow.last_check_at === progressAt) {
-          const receipt = Object.freeze({
-            schema_version:1, kind:"daily_refresh_source", identity:plan.identity.id, source:readProof.source,
-            status:"failed", started_at:sourceStartedAt, completed_at:checkedAt,
-            last_successful_run_at_before:before, last_successful_run_at_after:after,
-            check_verified:false, freshness_advanced:true, last_check_at_after:progressAt,
-            issue_code:"LOCAL_READ_FAILED", docs_failed:readRun.docs_failed, docs_refused:readRun.docs_refused,
-          });
-          sourceResults.push(receipt);
-          await recordSourceReceipt(receipt);
-          continue;
-        }
+        // A whole walk may save good files beside a few it could not read. Match
+        // every folder to its exact durable run before giving credit. This never
+        // verifies the check, so the same daily slot stays open for a retry.
+        const legNames = Object.keys(afterBySource);
+        const readFailures = legNames.map((name, index) => {
+          const proof = localChecks.find(item => item.source === name && item.failedReads > 0);
+          const row = afterInventory?.[name], run = latestRuns[index];
+          const progressAt = proof && localReadProgressAt(row?.kind, run);
+          const priorCheck = baseline?.[name]?.last_check_at;
+          const prior = validTimestamp(priorCheck) || beforeBySource[name];
+          if (!progressAt || freshnessUnknown || !executionComplete || row.status !== "error" ||
+              run.run_id !== proof.run_id || run.docs_failed !== proof.failedReads ||
+              Date.parse(run.started_at) < Date.parse(sourceStartedAt) || Date.parse(progressAt) > Date.parse(checkedAt) ||
+              (prior && Date.parse(progressAt) <= Date.parse(prior))) return null;
+          // An older cloud version keeps the earlier check time even though it
+          // accepted the good files. Explain that run without claiming freshness.
+          const checked = row.last_check_at === progressAt;
+          return checked || (row.last_check_at ?? null) === (priorCheck ?? null)
+            ? { files: run.docs_failed, checkedAt: checked ? progressAt : null } : null;
+        });
         const withheldBySource = Object.keys(afterBySource).map((name) => {
           const row = afterInventory?.[name];
           const check = providerWithheldCheckAt(row?.kind, row?.latest_run);
@@ -864,9 +861,9 @@ export async function runDailyRefresh({
             Date.parse(check) <= Date.parse(checkedAt) && (!prior || Date.parse(check) > Date.parse(prior)) ? check : null;
         });
         const withheldAggregate = dailyWithheldAggregate(latestRuns, withheldBySource);
-        const withholdingEvidenceInvalid = withheldAggregate === null || localChecks.some(proof =>
-          afterInventory?.[proof.source]?.kind !== "upload" ||
-          !withheldBySource[Object.keys(afterBySource).indexOf(proof.source)]);
+        const withholdingEvidenceInvalid = withheldAggregate === null || localChecks.some(proof => proof.failedReads > 0
+          ? !readFailures[legNames.indexOf(proof.source)]
+          : afterInventory?.[proof.source]?.kind !== "upload" || !withheldBySource[legNames.indexOf(proof.source)]);
         const docsWithheld = withholdingEvidenceInvalid ? null : withheldAggregate.count;
         const docsRefused = latestRuns.every((run) => Number.isSafeInteger(run?.docs_refused))
           ? latestRuns.reduce((sum, run) => sum + run.docs_refused, 0) : null;
@@ -892,12 +889,24 @@ export async function runDailyRefresh({
         const freshnessAdvanced = !freshnessUnknown && !loaderRefused && executionComplete && freshness.advanced && !failedRun && !unverifiedRun;
         // Either missing observation leaves this invocation's evidence unknown,
         // even if the other read contains a completed provider check.
-        const checkVerified = !freshnessUnknown && !withholdingEvidenceInvalid && executionComplete && !failedRun && latestRuns.every((_run, index) => {
+        const legVerified = index => {
           if (noChangeBySource[index] || withheldBySource[index]) return true;
-          const name = Object.keys(afterBySource)[index];
+          const name = legNames[index];
           return compareFreshness({ [name]: beforeBySource[name] }, { [name]: afterBySource[name] }).advanced &&
             !unverifiedBySource[index];
-        });
+        };
+        const legCheckedAt = index => noChangeBySource[index] ? afterInventory[legNames[index]].latest_run.finished_at
+          : withheldBySource[index] || afterBySource[legNames[index]];
+        const checkVerified = !freshnessUnknown && !withholdingEvidenceInvalid && executionComplete && !failedRun &&
+          latestRuns.every((_run, index) => legVerified(index));
+        // Every other folder must still carry its own full proof. One folder
+        // with a few unreadable files never excuses another that did not load.
+        const partlyRead = !loaderRefused && !withholdingEvidenceInvalid && readFailures.some(Boolean) &&
+          latestRuns.every((run, index) => readFailures[index] ||
+            (!["failed", "refused"].includes(run?.outcome) && !(run?.docs_failed > 0) && legVerified(index)));
+        const unreadFiles = partlyRead ? readFailures.reduce((sum, item) => sum + (item?.files || 0), 0) : 0;
+        const readCheckedAt = partlyRead && readFailures.every(item => !item || item.checkedAt)
+          ? legNames.map((_name, index) => readFailures[index]?.checkedAt || legCheckedAt(index)).sort().at(-1) : null;
         const docsExcluded = Number.isSafeInteger(runResult?.excluded) ? runResult.excluded : null;
         // Certified Drive set-asides and mail/calendar credential omissions allow a
         // completed daily check while keeping the omitted count visible.
@@ -927,6 +936,12 @@ export async function runDailyRefresh({
         if (loaderRefused || (freshnessUnknown && (failedRun || unverifiedRun))) {
           outcome = "failed";
           reason = "the source refresh failed or refused its work";
+        }
+        // The folder was checked and its good files are saved. Say what is left
+        // instead of calling the whole folder failed.
+        if (partlyRead) {
+          outcome = "partial";
+          reason = localReadFailureMessage(unreadFiles);
         }
         // A current checked feed with measured holds advances only its check
         // freshness. Accepted-work and complete-coverage dates stay separate.
@@ -971,7 +986,7 @@ export async function runDailyRefresh({
           completed_at: timestamp(now),
           last_successful_run_at_before: before,
           last_successful_run_at_after: after,
-          freshness_advanced: freshnessAdvanced || driveCheckedAt !== null || ((isDrive || localPolicyCheck) && policyCheck && checkVerified),
+          freshness_advanced: freshnessAdvanced || driveCheckedAt !== null || readCheckedAt !== null || ((isDrive || localPolicyCheck) && policyCheck && checkVerified),
           ...(freshnessUnknown ? {
             freshness_state: "unknown",
             reason_code: "source_inventory_unavailable",
@@ -982,8 +997,7 @@ export async function runDailyRefresh({
           no_change: checkVerified && !freshness.advanced && noChangeBySource.every(Boolean),
           last_check_at_before: Object.keys(beforeBySource).map(name => baseline?.[name]?.last_check_at || beforeBySource[name])
             .filter(Boolean).sort().at(-1) || null,
-          last_check_at_after: driveCheckedAt || (checkVerified ? Object.keys(afterBySource).map((name, index) =>
-            noChangeBySource[index] ? afterInventory[name].latest_run.finished_at : withheldBySource[index] || afterBySource[name]).sort().at(-1) : null),
+          last_check_at_after: driveCheckedAt || readCheckedAt || (checkVerified ? legNames.map((_name, index) => legCheckedAt(index)).sort().at(-1) : null),
           ...gmailOmissions,
           docs_refused: docsRefused,
           ...(source.key === "gmail" && runResult?.pending_removals > 0
@@ -991,11 +1005,7 @@ export async function runDailyRefresh({
           docs_withheld: docsWithheld,
           ...(withheldAggregate?.reasons ? { withheld_reasons: Object.freeze(withheldAggregate.reasons) } : {}),
           docs_excluded: docsExcluded,
-          // Older Workers retain the previous check time. Explain the matching
-          // failed read without awarding freshness or certifying the check.
-          ...(outcome === "failed" && matchingReadFailure && !checkVerified &&
-            readRow.last_check_at === baseline?.[readProof.source]?.last_check_at
-            ? { issue_code: "LOCAL_READ_FAILED", docs_failed: readRun.docs_failed } : {}),
+          ...(partlyRead ? { reason_code: "local_read_failed", issue_code: "EXTRACTION_FAILED", docs_failed: unreadFiles } : {}),
           ...(outcome === "failed" && googleFailure ? {
             issue_code: googleFailure.reason_code,
             repair_action: googleFailure.repair_action,
@@ -1075,8 +1085,8 @@ export async function runDailyRefresh({
           skipped: "DAILY_SOURCE_UNAVAILABLE", unavailable: "DAILY_SOURCE_UNAVAILABLE",
         }[entry.status] || "DAILY_SOURCE_INCOMPLETE"),
       };
-      const fixedReason = ["drive_backlog", "drive_file_errors", "brain_request_timeout", "drive_owner_review", "bank_slot_unverified", "gmail_read_review", "gmail_proof_deferred", "gmail_continuation_budget", "source_progress_stalled", "source_progress_checkpoint_unavailable", "source_progress_provider_cooldown"].includes(entry.reason_code);
-      const ownerReason = ["drive_backlog", "drive_file_errors", "drive_owner_review", "bank_slot_unverified"].includes(entry.reason_code) ? entry.reason : issue.source + ": " + entry.reason;
+      const fixedReason = ["local_read_failed", "drive_backlog", "drive_file_errors", "brain_request_timeout", "drive_owner_review", "bank_slot_unverified", "gmail_read_review", "gmail_proof_deferred", "gmail_continuation_budget", "source_progress_stalled", "source_progress_checkpoint_unavailable", "source_progress_provider_cooldown"].includes(entry.reason_code);
+      const ownerReason = ["local_read_failed", "drive_backlog", "drive_file_errors", "drive_owner_review", "bank_slot_unverified"].includes(entry.reason_code) ? entry.reason : issue.source + ": " + entry.reason;
       const ownerAttention = entry.reason_code === "local_google_connection_required" ? entry.attention
         : ["drive_owner_review", "bank_slot_unverified"].includes(entry.reason_code) ? entry.reason
         : entry.reason_code === "source_inventory_unavailable"
@@ -1490,9 +1500,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       if (capture?.message) log(capture.message + (capture.withheld ? ` (${capture.withheld} unresolved item(s))` : ""));
       const displayRows = result.sources.map(source => {
         const entry = plan.sources.find(row => row.key === source.source || row.source_names?.includes(source.source));
-        if (source.issue_code === "LOCAL_READ_FAILED" && source.status === "failed") {
-          return { tier: "needs_you", label: "Needs you", sentence: dailySourceAttention(source) };
-        }
+        if (source.reason_code === "local_read_failed") return { tier: "needs_you", label: "Needs you", sentence: source.reason };
         if (source.gmail_review_count > 0 && !source.issue_code) {
           const messages = source.gmail_review_count === 1 ? "message needs" : "messages need";
           return { tier: "needs_you", label: "Needs you",

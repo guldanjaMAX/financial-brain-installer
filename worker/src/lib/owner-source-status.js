@@ -133,6 +133,14 @@ export function driveBacklogMessage(read, waiting, fileErrors = false, label = L
     (fileErrors ? " Some files could not be read during this update." : "");
 }
 
+// A folder check can finish while a few files stay unreadable. Saving a file
+// again gives it a new version, so the next update always reads it again.
+export function localReadFailureMessage(files, label = LABELS.upload) {
+  const one = files === 1;
+  return `${label}: ${number(files)} ${one ? "file" : "files"} could not be read. All other files were checked. ` +
+    `Open ${one ? "that file" : "each one"} and save it again, or take it out of the folder. The next update will try again.`;
+}
+
 export function driveFirstLoadContinuing(source) {
   return source.status === "deferred" && source.reason_code === "drive_continuation_budget" &&
     source.more_history === true && !source.issue_code && !source.cause &&

@@ -98,9 +98,9 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
       if (legacy) {
         assert.equal(receipt.status,'error');
         assert.equal(receipt.docs_added,1);
-        assert.equal(result.status,'failed');
-        assert.equal(source.status,'failed');
-        assert.equal(source.issue_code,'LOCAL_READ_FAILED');
+        assert.equal(result.status,'partial');
+        assert.equal(source.status,'partial');
+        assert.equal(source.issue_code,'EXTRACTION_FAILED');
         assert.equal(source.docs_failed,1);
         assert.equal(source.check_verified,false);
         assert.equal(source.freshness_advanced,false);
@@ -113,12 +113,15 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
         if (broken) {
           assert.equal(receipt.status,'error');
           assert.equal(receipt.docs_added,1);
-          assert.equal(result.status,'failed');
+          assert.equal(result.status,'partial');
+          assert.equal(source.issue_code,'EXTRACTION_FAILED');
+          assert.equal(source.docs_failed,1);
           assert.equal(source.check_verified,false);
           assert.equal(source.last_check_at_after,receipt.completed_at);
-          assert.ok(result.schedule_attention.some(line=>line.includes('could not be read')));
+          assert.ok(result.schedule_attention.includes('Saved files: 1 file could not be read. All other files were checked. ' +
+            'Open that file and save it again, or take it out of the folder. The next update will try again.'));
         }
-        assert.equal(source.status,'failed',scenario);
+        assert.equal(source.status,broken ? 'partial' : 'failed',scenario);
         assert.equal(source.freshness_advanced,broken);
         return;
       }
