@@ -114,9 +114,14 @@ for (const [name, edit] of Object.entries({
 for (const [name, edit] of Object.entries({ 'leaves out the account': () => [], 'shows the account without its payments': accounts => accounts.map(({ transactions, ...account }) => account) }))
   for (const [part, at] of [['older', older], ['newer', range => !older(range)]]) test(`the ${part} part ${name}: the 90 days stay open and come in on the next day`, async t => {
     const s = await bank(t);
-    await s.run(TODAY, { edit: (accounts, range) => at(range) ? edit(accounts) : accounts });
+    const first = await s.run(TODAY, { edit: (accounts, range) => at(range) ? edit(accounts) : accounts });
+    assert.deepEqual(first.asked, PARTS);
     await s.assign();
-    assert.deepEqual([s.saved(), s.f.first('SELECT state FROM simplefin_sync_windows').state], [[], 'staged']);
+    // Keep every returned posting, but leave the omitted half and the whole window unverified.
+    const returned = part === 'older' ? between('2026-11-08', TODAY) : between('2026-09-24', '2026-11-07');
+    assert.ok(returned.length > 0);
+    assert.deepEqual([s.saved(), s.f.first('SELECT state FROM simplefin_sync_windows').state], [saves(returned), 'staged']);
+    assert.deepEqual(s.saved().filter(row => part === 'older' ? row.day <= '2026-11-07' : row.day >= '2026-11-08'), []);
     assert.deepEqual((await s.run('2026-12-23')).asked.slice(1), PARTS);
     assert.deepEqual(s.saved(), saves(between('2026-09-24', TODAY)));
   });

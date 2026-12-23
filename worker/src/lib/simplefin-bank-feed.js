@@ -538,7 +538,7 @@ async function stageResponse(env, {
       account["available-balance"] === undefined ? String(account.balance) :
         account["available-balance"] === null ? null : String(account["available-balance"]),
       Number.isSafeInteger(Number(account["balance-date"])) ? Number(account["balance-date"]) : null,
-      revision, Array.isArray(account.transactions) ? 1 : 0,connectionId,account.id,ref,
+      revision, Array.isArray(account.transactions) && !account[INCOMPLETE_PARTS] ? 1 : 0,connectionId,account.id,ref,
     ));
     for (const transaction of account.transactions || []) {
       if (!transaction || typeof transaction !== "object" || transaction.id == null ||
@@ -1059,6 +1059,8 @@ function windowParts({ start, end }) {
   return parts;
 }
 
+const INCOMPLETE_PARTS = Symbol("incomplete SimpleFIN listing");
+
 /** The parts of one window as one answer. The balances come from the newest part. An account
  * that a part leaves out, or shows without its payments, stays incomplete and is asked again. */
 function joinParts(answers) {
@@ -1075,7 +1077,11 @@ function joinParts(answers) {
   const accounts = [...new Map(parts.flatMap(part => [...part]))].map(([key, { transactions, ...newest }]) => {
     const shown = parts.map(part => part.get(key));
     expect(shown.every(account => !account || account.currency === newest.currency));
-    if (!shown.every(account => Array.isArray(account?.transactions))) return newest;
+    // Keep returned rows, without certifying the missing interval.
+    for (const [i, account] of shown.entries()) if (!Array.isArray(account?.transactions)) {
+      newest[INCOMPLETE_PARTS] = true;
+      shown[i] = { transactions: [] };
+    }
     // A payment on the border may be in both parts and counts once. The same reference
     // with other facts stays twice here, and staging refuses it.
     const rows = new Map(shown.flatMap(account => account.transactions).map(row => [JSON.stringify(row), row]));
