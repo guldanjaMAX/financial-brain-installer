@@ -388,9 +388,14 @@ export function reliableDocumentTime(row, periodZone) {
   const raw = row?.document_date ?? row?.ts;
   const value = typeof raw === "number" ? raw : parseCanonicalEvidenceDate(raw);
   if (!Number.isFinite(value) || !Number.isFinite(new Date(value).getTime())) return null;
-  // Custom API period keys are calendar days stored at UTC midnight.
-  // Only window comparisons use local midnight. Preserve true event clocks.
-  if (typeof periodZone === "string" && row.date_source === "custom_api:period" && value % 86400000 === 0) {
+  // A timed event's citation day is not its scheduled instant. Leave ordinary
+  // ranking and modification evidence alone when no period was requested.
+  if (typeof periodZone === "string" && row.date_source === "calendar:event_start" && row.occurred_at != null) {
+    if (typeof row.occurred_at !== "string" || !RFC3339_INSTANT.test(row.occurred_at)) return null;
+    return parseCanonicalEvidenceDate(row.occurred_at);
+  }
+  // Period keys and all-day events are civil days stored at UTC midnight.
+  if (typeof periodZone === "string" && ["custom_api:period", "calendar:all_day_start"].includes(row.date_source) && value % 86400000 === 0) {
     const day = new Date(value);
     const local = localMidnight({ year:day.getUTCFullYear(), month:day.getUTCMonth()+1, day:day.getUTCDate() },
       retrievalTimeZone(periodZone));
