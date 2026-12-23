@@ -1461,6 +1461,8 @@ const LATE_READ_MS = 20_000;
 
 const signedMinor = row => row.direction === "inflow" ? row.amount_minor : -row.amount_minor;
 
+const standing = inventory => inventory.rows.filter(row => row.removed_at === null && row.superseded_by_id === null && !row.pending);
+
 /** A difference the usual read left open, or null when no older payment can explain it. */
 async function openDifference(env, tenantId, before, stamp, usualStart) {
   const check = await env.DB.prepare(
@@ -1472,8 +1474,10 @@ async function openDifference(env, tenantId, before, stamp, usualStart) {
   if (!check) return null;
   const sourceFeed = feedScopeKey(check.item_ref), gap = check.gap_minor, today = dayOf(stamp);
   const anchor = JSON.parse(check.anchor_json), opening = dayOf(anchor.asOf);
-  const inventory = await simpleFinTransactionInventory(env, { tenantId, accountSlug: check.account_slug, sourceFeed });
-  const saved = inventory.rows.filter(row => row.removed_at === null && row.superseded_by_id === null && !row.pending);
+  const inventory = await simpleFinTransactionInventory(env, {
+    tenantId, accountSlug: check.account_slug, sourceFeed, from: addDays(opening, -3), to: today,
+  });
+  const saved = standing(inventory);
   const total = rows => rows.reduce((sum, row) => sum + signedMinor(row), 0);
   const counted = through => total(saved.filter(row => row.posted_on >= opening && row.posted_on <= through));
   // Bank position less the opening and the saved payments since, as the check counts them.
@@ -1708,10 +1712,22 @@ async function addLatePayments(env, { tenantId, itemRef, gaps, usualStart, stamp
       // The bank must still show the balance that the usual read has compared, and not an older reply.
       bankPositionMinor(account.balance, account.currency) === check.bank_position_minor &&
       account["balance-date"] * 1000 >= Date.parse(check.as_of));
+    if (matches.length !== 1 || !Array.isArray(matches[0].transactions)) continue;
+    // A late posting may reuse an older reference outside the balance window.
+    // Recheck that window too before trusting the original gap calculation.
+    const previous = difference.inventory;
+    const inventory = await simpleFinTransactionInventory(env, {
+      ...previous, ids: JSON.stringify(matches[0].transactions.map(row => String(row?.id))),
+    });
+    const within = inventory.rows.filter(row => row.posted_on === null ||
+      (row.posted_on >= previous.from && row.posted_on <= previous.to));
+    if (JSON.stringify(within) !== JSON.stringify(previous.rows)) continue;
+    difference.inventory = inventory;
+    difference.saved = standing(inventory);
     const staged = new Set(rowsOf(await env.DB.prepare(`SELECT DISTINCT provider_transaction_id || ' ' || date(posted_epoch,'unixepoch') AS id FROM simplefin_stage_transactions
       WHERE tenant_id=? AND item_ref=? AND provider_account_id=? AND provider_transaction_id IN (SELECT value FROM json_each(?))`)
       .bind(tenantId, itemRef, check.provider_account_id, JSON.stringify(difference.saved.filter(row => row.posted_on >= range.start).map(row => row.external_id))).all()).map(row => row.id));
-    const payments = matches.length === 1 ? await missingPayments(env, matches[0], difference, range, staged, stamp) : null;
+    const payments = await missingPayments(env, matches[0], difference, range, staged, stamp);
     if (!payments) continue;
     await saveMissingPayments(env, tenantId, difference, payments, stamp);
     await recordBankBalanceCheck(env, { itemRef, provider: PROVIDER, now: stamp, complete: true, balances: [{
