@@ -20,6 +20,7 @@
 // Every fixture is invented. No real person, client, bank, institution or
 // account number appears in this file or in anything it reads.
 
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +38,10 @@ const check = (name, condition, detail = "") => {
   console.log((condition ? "PASS  " : "FAIL  ") + name + (condition ? "" : "  " + String(detail).slice(0, 400)));
   if (!condition) fail++;
 };
+
+const generator = fileURLToPath(new URL("../scripts/build-worker-bank-export.mjs", import.meta.url));
+const built = spawnSync(process.execPath, [generator, "--check"], { encoding: "utf8" });
+check("the shipped Worker bank reader matches its shared inputs", built.status === 0, built.stderr || built.error);
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "bank");
 const bytes = (name) => readFileSync(join(FIXTURES, name));
