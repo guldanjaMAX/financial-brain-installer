@@ -1032,3 +1032,38 @@ for (const operation of ["/Query", "/Create", "/Change", "/Delete"]) {
     } else assert.equal(error, undefined);
   });
 }
+
+for (const enabled of [true, false]) test(`rollback to a release without WScript preserves the daily task (enabled=${enabled})`, async t => {
+  const { activateStableRuntime, rollbackStableRuntime } = await import("../operations/stable-runtime.mjs");
+  const { readStableSelection } = await import("../operations/stable-launcher.mjs");
+  const owned = { ...plan, identity: { ...plan.identity, id: "v1-" + "a".repeat(24) } };
+  const inventory = `"\\Financial Brain\\Daily ${owned.identity.id}","N/A","Ready"\r\n`;
+  const h = harness(t, { inventory, transform: ({ serialized }) => serialized });
+  const bin = join(h.home, ".brain", "bin");
+  for (const version of ["0.4.80", "0.4.82"]) {
+    const root = join(h.home, version, "node_modules", "brain-installer");
+    mkdirSync(join(root, "operations"), { recursive: true });
+    mkdirSync(join(root, "components"));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "brain-installer", version }));
+    writeFileSync(join(root, "brain.mjs"), `console.log("${version}")`);
+    for (const entry of ["components/brain-mcp.mjs", "operations/daily-refresh-run.mjs"]) writeFileSync(join(root, entry), "");
+    if (version === "0.4.82") writeFileSync(join(root, "operations/daily-refresh-host.js"), "");
+    activateStableRuntime({ runtimeRoot: root, home: h.home, platform: "win32" });
+  }
+  const { runnerPath, brainPath, ...settings } = options;
+  const build = () => buildDailyRefreshDefinition(owned, { ...settings, home: h.home });
+  const current = build();
+  assert.match(current.native_contract.command, /wscript\.exe$/iu);
+  h.native = windowsReadback(current).replace("<Settings><Enabled>true", `<Settings><Enabled>${enabled}`);
+  assert.equal(h.adapter.read(owned.identity).enabled, enabled);
+  const before = readStableSelection(bin);
+  rollbackStableRuntime(bin, before, { platform: "win32", adapter: h.adapter });
+  assert.equal(readStableSelection(bin).current, before.previous);
+  const older = build();
+  assert.match(older.native_contract.command, /powershell\.exe$/iu);
+  const after = h.adapter.read(owned.identity);
+  assert.equal(after.definition.native_definition_hash, older.native_definition_hash);
+  assert.equal(after.definition.definition_hash, current.definition_hash);
+  assert.equal(after.enabled, enabled);
+  assert.equal(h.registrations.length, 1);
+});

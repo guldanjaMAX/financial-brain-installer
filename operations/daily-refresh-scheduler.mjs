@@ -1,6 +1,6 @@
 import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
 import { withManifestSettingsLock } from "./manifest-settings-lock.mjs";
-import { dailyManifestContentHash, registeredDailyPlan } from "./daily-refresh-plan.mjs";
+import { dailyManifestContentHash, dailyRefreshPrincipal, registeredDailyPlan } from "./daily-refresh-plan.mjs";
 import { quotePowerShellArgument } from "./command-display.mjs";
 /** Cross-platform owned scheduler definitions and update pause/restore rules. */
 import { findStableLauncher, stableLauncherTarget } from "./stable-runtime.mjs";
@@ -1476,6 +1476,32 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
   };
   return {
     read,
+    prepareLegacyDailyRollback(path) {
+      const launcher = win32Path.resolve(path);
+      const principal = dailyRefreshPrincipal({ platform: "win32", spawn, environment });
+      const prefix = taskName({ id: "" });
+      for (const name of readWindowsTaskInventory(run(["/Query", "/FO", "CSV", "/NH"]))) {
+        const id = name.slice(prefix.length);
+        if (!/^v1-[a-f0-9]{24}$/u.test(id) || name !== taskName({ id })) continue;
+        const identity = { id, principal };
+        const state = read(identity);
+        const old = state?.definition;
+        const native = old?.native_contract;
+        if (!state?.owned || !old.native_contract_valid || native.user_id !== principal.slice(4) ||
+            !registeredHostPath(native) || registeredWindowsRunner(old) !== launcher) continue;
+        // Only rewrap the exact generated action. Keep its owner, trigger, hash and paused state.
+        const action = windowsNodeAction(native);
+        const args = hiddenDailyArguments(action.command, action.arguments.slice(windowsDailyPrefix.length), null);
+        const serialized = old.serialized
+          .replace(/<Command>[^<]*<\/Command>/u, () => "<Command>" + xml(dailyHost) + "</Command>")
+          .replace(/<Arguments>[^<]*<\/Arguments>/u, () => "<Arguments>" + xml(args) + "</Arguments>");
+        const definition = definitionFromNative(identity, serialized, "win32", { resolveUserId });
+        if (!definition.native_contract_valid || definition.native_contract.command !== dailyHost ||
+            definition.definition_hash !== old.definition_hash || registeredWindowsRunner(definition) !== launcher)
+          throw new Error("Could not prepare the daily task for rollback");
+        restoreDailyRefreshSchedule({ ...state, identity, definition }, { adapter: this, expectedReplacement: state });
+      }
+    },
     ...(spawn === spawnSync && process.platform === "win32" ? {
       verifyRuntime(observed, definition) {
         const runner = registeredWindowsRunner(observed);

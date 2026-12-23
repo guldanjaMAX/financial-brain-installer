@@ -10,6 +10,7 @@ import { privateRuntimeInventory } from "./private-update-runtime.mjs";
 import { publishDirectoryWithRetrySync, replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { readStableSelection, stableEntries, stableEntryPath } from "./stable-launcher.mjs";
 import { withWindowsTaskMutationLock } from "./windows-task-contract.mjs";
+import { createNativeDailyRefreshAdapter } from "./daily-refresh-scheduler.mjs";
 
 const launcherSource = fileURLToPath(new URL("./stable-launcher.mjs", import.meta.url));
 const productRoot = dirname(dirname(launcherSource));
@@ -178,7 +179,7 @@ export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnl
 
 // Local executable rollback only. The existing update recovery flow owns all
 // remote state and scheduler fences. Retained bytes must still match their pin.
-export function rollbackStableRuntime(bin, before = readStableSelection(bin)) {
+export function rollbackStableRuntime(bin, before = readStableSelection(bin), { platform = process.platform, adapter } = {}) {
   if (!before?.previous) throw new Error("there is no previous Brain launcher version");
   const cli = stableEntryPath(bin, before.previous, "cli");
   const [version, digest] = before.previous.split("-");
@@ -186,5 +187,12 @@ export function rollbackStableRuntime(bin, before = readStableSelection(bin)) {
     throw new Error("the previous Brain tools no longer match their recorded identity");
   }
   smokeRuntime(cli, version);
-  withSelectionLock(bin, () => publishSelection(bin, before, { current: before.previous, previous: before.current }));
+  withSelectionLock(bin, () => {
+    if (platform === "win32" &&
+        !lstatSync(join(dirname(cli), "operations", "daily-refresh-host.js"), { throwIfNoEntry: false })?.isFile()) {
+      (adapter ?? createNativeDailyRefreshAdapter({ platform, home: dirname(dirname(bin)) }))
+        .prepareLegacyDailyRollback(join(bin, "brain.mjs"));
+    }
+    publishSelection(bin, before, { current: before.previous, previous: before.current });
+  });
 }
