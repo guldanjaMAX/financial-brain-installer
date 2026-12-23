@@ -17,6 +17,8 @@ import { discoverDocumentSuccessors, discoverCorrectionSearchSeeds } from './doc
 import { sourceFamilyIndexReady } from "./source-family-index.js";
 import { collapseTitleFamilies, titleFamily, domainExpansion, queryNames, containsName, metadataNameVariant } from './retrieval-expansion.js';
 import { measureQueryStage, startQueryStage, searchFailureCategory } from "./query-timing.js";
+import { limitedEnv } from './d1-turns.js';
+import { searchClock } from './answer-budget.js';
 export { searchFailureCategory } from "./query-timing.js";
 /**
  * store-d1 — retrieval over Cloudflare alone: D1 for text and keywords,
@@ -286,18 +288,26 @@ function projectionDegradation(projection, now) {
 }
 
 export const SEARCH_READINESS_TIMEOUT_MS = 2_000;
-async function searchProjectionReadiness(env, now) {
-  const controller = new AbortController();
-  let timer;
+// D1 has one lane. In a big Brain the word search of the same question holds it
+// for longer than that, and these small reads are next in line.
+const READINESS_AFTER_WORDS_MS = 1_000;
+async function searchProjectionReadiness(env, now, words = null) {
+  const controller = new AbortController(), began = Date.now();
+  let timer, done = false;
   try {
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        reject(new Error("Vectorize readiness timed out"));
-      }, SEARCH_READINESS_TIMEOUT_MS);
+      const giveUpAfter = (ms) => {
+        if (!done) timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error("Vectorize readiness timed out"));
+        }, ms);
+      };
+      const afterWords = () => giveUpAfter(Math.max(READINESS_AFTER_WORDS_MS,
+        began + SEARCH_READINESS_TIMEOUT_MS - Date.now()));
+      if (words) words.then(afterWords, afterWords); else giveUpAfter(SEARCH_READINESS_TIMEOUT_MS);
     });
     return await Promise.race([vectorReadiness(env, { now, signal: controller.signal }), deadline]);
-  } finally { clearTimeout(timer); }
+  } finally { done = true; clearTimeout(timer); }
 }
 
 /**
@@ -1175,6 +1185,9 @@ export async function search(env, {
   const onIncompleteProjection = () => { retrievalProjectionIncomplete = true; };
   const fusionK = Math.min(Math.max(Number(rrfK) || RRF_K, 1), 1e3);
 
+  // From here on every read of this search shares one end (answer-budget.js).
+  const clock = searchClock(env);
+  env = limitedEnv(env, clock.run);
   const failedStages = new Set();
   const warnStage = (stage, error) => {
     if (failedStages.has(stage)) return;
@@ -1182,7 +1195,7 @@ export async function search(env, {
     warnSearchStageFailure(stage, error);
   };
   const settleModality = (stage, promise) => promise.then(
-    (results) => ({ attempted: true, results, error: null }),
+    (results) => { clock.found(results); return { attempted: true, results, error: null }; },
     (error) => {
       warnStage(stage, error);
       return { attempted: true, results: [], error };
@@ -1215,7 +1228,7 @@ export async function search(env, {
     return attempt;
   })();
   const resolvedEmbedding = access?.kind !== "grant" && scopeIsUnrestricted(scope)
-    ? await Promise.resolve(embedding).catch(() => null)
+    ? await (clock.run?.(() => embedding) ?? Promise.resolve(embedding)).catch(() => null)
     : null;
   const vectorEligible = Boolean(resolvedEmbedding) && access?.kind !== "grant" && scopeIsUnrestricted(scope);
   // Wait for the base decision before launching optional lanes. Once recovery
@@ -1243,7 +1256,7 @@ export async function search(env, {
     // advertises partial projection instead of looking fully healthy.
     vectorEligible
       ? projectionReadiness === null
-        ? measureQueryStage(timing, "projection_readiness", () => searchProjectionReadiness(env, now)).catch((error) => {
+        ? measureQueryStage(timing, "projection_readiness", () => searchProjectionReadiness(env, now, hintAttemptsPromise)).catch((error) => {
           warnStage("projection_readiness", error);
           return { ready: false };
         })
@@ -1251,6 +1264,7 @@ export async function search(env, {
       : Promise.resolve(null),
     hintAttemptsPromise,
   ]);
+  clock.halvesDone();
   // Ordinary FTS or Vectorize failures remain independent degraded modalities.
   // The correction ledger is shared authority for both, so losing it on schema
   // 37 must stop the whole read instead of becoming a clean empty result.

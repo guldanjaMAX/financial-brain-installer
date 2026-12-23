@@ -168,6 +168,8 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/cloud-gate-lifecycle.test.mjs",
   "node --test test/cloud-boundary-prerequisite-1127.test.mjs",
   "node --test worker/test/commit-boundary.test.mjs",
+  "node --test worker/test/answer-budget-1222.test.mjs",
+  "node --test test/answer-wait-1222.test.mjs",
   "node --test worker/test/drive-source-account.test.mjs",
   "node --test worker/test/cloud-gmail-reader.test.mjs",
   "node --test worker/test/cloud-drive-reader.test.mjs",

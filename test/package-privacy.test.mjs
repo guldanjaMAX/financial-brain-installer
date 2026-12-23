@@ -1314,6 +1314,7 @@ const expected = [
   "worker/src/lib/d1-busy.js",
   "worker/src/lib/d1-turns.js",
   "worker/src/lib/worker-env.js",
+  "worker/src/lib/answer-budget.js",
   "worker/src/lib/bank-feed-health.js",
   "worker/src/lib/bank-balance-tie-out.js",
   // Existing owner-build helper: tenant-bound, one-way connection references.

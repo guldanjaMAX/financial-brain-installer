@@ -1576,8 +1576,10 @@ A smaller, measured catch-up slice may also set `query_ready` without setting
 nonempty index, a pending projection and a queue younger than 24 hours. Search
 still reports partial coverage. Update acceptance may warn on that receipt;
 standalone exact acceptance, health and promotion keep their exact-readiness
-requirements. Query-path readiness has a two-second deadline and no retry;
-timeout retains keyword evidence and explicitly incomplete search coverage.
+requirements. Query-path readiness has a two-second deadline and no retry. When
+the word searches of the same question hold the one database lane longer, it
+gets one second after them, because it waits behind them. A timeout retains
+keyword evidence and explicitly incomplete search coverage.
 
 Keyword input is tokenized before FTS, including punctuation and controls, then
 uses the existing stopword removal, OR and BM25 ranking. At most 16 unique
@@ -2373,6 +2375,35 @@ version-1 receipts without it remain valid. The MCP/probe projector rebuilds
 lists from this vocabulary and rejects oversized lists. Existing administrative
 visibility and model-content boundaries still apply. Timing does not change
 search settlement, retries, readiness, evidence admission or confidence.
+
+One question has one clock: `worker/src/lib/answer-budget.js` holds every limit
+with its field evidence. D1 questions and plain searches carry it. The
+newest-mail comparison keeps its own clock; the monthly report and the
+installer's proof question have none and run as before. The clock only ends
+waiting and approves nothing. A step that ran out of time is a failed step with
+the gap, notice and lower confidence of a provider failure, an unfinished check
+is never a passed check, and a stored page that was not read is never shown.
+Search goes on with one finished half once it has records. Stored pages are read
+in rank order, two at a time, and late ones are set aside; after a late search
+the best twelve are enough, so that an answer can still be written. A plain
+search reads its pages ahead of source coverage. A draft or check starts only
+while it can probably finish. A draft that needs a second one
+gets it only while that one and its check fit too; otherwise the first goes
+through the same check. A last line that only repeats a gap the writer was told
+of is taken out instead of being written again, because that gap is shown with
+every answer.
+When writing or checking ran out of time, `RECORDS_IN_TIME_LINE` leads the quoted
+records beside an `answer_time_limit` gap. When nothing could be read,
+`BUSY_BRAIN_LINE` leads the reading and no absence is claimed. Acceptance admits
+exactly these two lines. D1 does not cancel a running statement, so a read that
+was left is never repeated beside itself. The owner's corrections are read while
+a document answer is written; when they could not be read, the answer says so and
+acceptance asks again. AI cost rows and answer-service checks are written through
+`ctx.waitUntil`. The spending cap still charges the running Worker first, counts
+an abandoned call at its highest price, and falls back to the reduced allowance
+when today's total cannot be read in time. The local connection gives these two
+routes 80 seconds, repeats a failed search only after a quick failure, and names
+a day it had no time to look up separately.
 
 `/api/rag/unified` returns ranked evidence. It has no universal relevance floor,
 so a result list by itself is not proof that the corpus answers the question.

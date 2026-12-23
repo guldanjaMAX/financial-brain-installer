@@ -8,11 +8,14 @@ let activeRequests = 0;
 import { FOLDER_PHOTO_MAX_BYTES } from "./lib/folder-photo-format.js";
 import { SAVE_IMAGE_BASE64_CHARS } from "./lib/save-anything-schema.js";
 import { validateFolderPhoto, retainFolderPhoto, reclaimPhotoCopies, PHOTO_CLEANUP_ENABLED } from "./lib/folder-photo-original.js";
-import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets,correctionsForResults} from './lib/save-anything.js';
+import {OWNER_SAVE_ROUTE,saveOwnerInput,ownerCorrections,withOwnerCorrections,correctionTargets,correctionsForResults} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
 import { isD1Busy, isD1Pressure, d1BusyResponse, d1FaultLine } from "./lib/d1-busy.js";
 import { recordFailure } from "./lib/crypto-boundary.js";
 import { admitD1, resilientEnv } from "./lib/d1-turns.js";
+import { ANSWER_TIME_GAP, BUSY_BRAIN_LINE, RECORDS_IN_TIME_LINE, couldNotLook, earlySpendRead, hasAnswerBudget, modelCallTimes, pageReads, readDuringWriting, readMeanwhile, sideRead,
+  startDocumentClock, stopWriting, timeForAnotherDraft, waitForAdmission, wholeRoute, withAnswerBudget, writingStopped } from "./lib/answer-budget.js";
+import { withBindings } from "./lib/worker-env.js";
 import { sourceStatusSummary } from "./lib/owner-source-status.js";
 import { ownerStatusAnswer } from "./lib/owner-status-answer.js";
 import { answerServiceOwnerStatus } from "./lib/connector-answer.js";
@@ -87,6 +90,7 @@ import {
   validateReadKey,
   callLLM,
   llmText,
+  warmSpend, AFTER_ANSWER, afterAnswer,
 } from "./lib/core.js";
 import { resolvePrincipal, principalMay, scopeIsUnrestricted } from "./lib/grants.js";
 import { withLedgerAnswer } from "./lib/ledger-answer.js";
@@ -151,7 +155,7 @@ import { answerMonthlyReport, monthlyReportCitationResponse } from './lib/monthl
 import { isMonthlyReportQuestion, MONTHLY_REPORT_CITATION_PATH, monthlyReportUnavailable } from './lib/monthly-report-contract.js';
 import { applyMoneyVeto, isMoneyQuestion } from "./lib/money-veto.js";
 import { moneyQuestionHandoff } from "./lib/money-handoff.js";
-import { MONEY_RECALL_INSTRUCTION, moneyDraftRepair, moneyRecordQualification, applyMoneyRecallVeto } from "./lib/money-recall.js";
+import { MONEY_RECALL_INSTRUCTION, moneyDraftRepair, onlyGapLineUncited, moneyRecordQualification, applyMoneyRecallVeto } from "./lib/money-recall.js";
 import { applyTemporalVeto } from "./lib/temporal-guard.js";
 import { quickBooksBalanceAnswer, quickBooksBalanceRequest } from "./lib/quickbooks-balance.js";
 import { quickBooksOpenItemsAnswer } from "./lib/quickbooks-open-items.js";
@@ -1005,6 +1009,7 @@ async function handleUnified(
   // not make /unified diverge from the deterministic order consumed by /think.
   const rerankRequested = explicitlyEnabled(url.searchParams.get("rerank")) && !!env.ANTHROPIC_API_KEY;
   const deadline = mailReceipt ? Date.now() + NEWEST_MAIL_ROUTE_MS : null;
+  if (!mailReceipt && backendOf(env) === D1) env = withAnswerBudget(env);
   const retrieve = retrievalUrl => unifiedRetrieve(env, retrievalUrl, { limit, access, scope: grantScope, scopePrincipalKind, timing,
     boundThinkText:Boolean(mailReceipt) && retrievalUrl.searchParams.get('read_plan') !== 'bounded_keyword' });
   let retrieval = await retrieve(url);
@@ -1016,10 +1021,8 @@ async function handleUnified(
     scope: grantScope,
     requestedSource: filters.source || null,
   }));
-  // D1 answers one statement at a time, also one that nobody waits for any
-  // more. The source check of a big Brain outlives its time limit, so every
-  // message read after it would run out of time. Read the mail first.
-  let coverage = retrieval.newestGmail ? null : await readCoverage();
+  // On D1 read mail and timed pages before a slow coverage check can block them.
+  let coverage = retrieval.newestGmail || hasAnswerBudget(env) ? null : await readCoverage();
   const screen = async ({ matches, degraded, retrievalCoverage, newestGmail }) => {
     const doRerank = !newestGmail && rerankRequested && degraded !== "fts" && !retrievalCoverage;
     const windowed = applyQuestionRetrievalWindow(Array.isArray(matches) ? matches : [], timeWindow);
@@ -1029,7 +1032,7 @@ async function handleUnified(
     const {candidatePolicy:permitted} = await screenDocumentCandidates(env, rows, {
       newestGmail, deadline, mailReceipt, access, scope: grantScope, filters,
       screening: { question:q, owner:env.BRAIN_OWNER, now:Date.now(), timeZone:env.BRAIN_TIMEZONE },
-      keepRankedExcerpts: true });
+      keepRankedExcerpts: true, everyPage: true });
     return { doRerank, windowed, rows, permitted };
   };
   let page = await screen(retrieval);
@@ -1049,10 +1052,21 @@ async function handleUnified(
   }
   if (retrieval.newestGmail) coverage ??= await mailRead(readCoverage, mailStepEnd(deadline), {gaps:[], unavailable:true});
 
+  const { doRerank, windowed, rows, permitted } = page;
+  const ranked = doRerank && permitted.rows.length > 1 ? await rerank(env, q, permitted.rows, limit, timing) : permitted.rows;
+  const results = ranked.slice(0, limit);
+  // Only the owner can read these statements. Check the final ids alongside
+  // coverage, so two slow reads do not cost the owner two waits.
+  const [checked, corrections] = await Promise.all([
+    coverage ?? sideRead(env, readCoverage, {gaps:[], unavailable:true}),
+    access || scopePrincipalKind !== "owner" || !scopeIsUnrestricted(grantScope) ? {}
+      : correctionsForResults(env, results, deadline || hasAnswerBudget(env)
+        ? { read:boundedCorrectionRead(env, deadline || Date.now() + MAIL_STEP_MS) } : {}),
+  ]);
+  coverage = checked;
   const {
     retrievalCoverage, meaningSearch, retrievalProjectionIncomplete, degraded, degradedReason, retrievalScope, access: accessSummary, ignoredFilters,
   } = retrieval;
-  const { doRerank, windowed, rows, permitted } = page;
   const accessStatus = {
     retrieval_scope: retrievalScope,
     retrieval_coverage: retrievalCoverage,
@@ -1099,8 +1113,6 @@ async function handleUnified(
     const scanned = scannedEvidenceGap(rows, { results: true });
     return scanned ? { ...truth, gaps: [...(truth.gaps || []), scanned] } : truth;
   };
-  const ranked = doRerank && permitted.rows.length > 1 ? await rerank(env, q, permitted.rows, limit, timing) : permitted.rows;
-  const results = ranked.slice(0, limit);
   const setAside = (permitted.withheld?.count || 0) + permitted.incomplete;
   let truth = searchTruth(results);
   if (permitted.incomplete && !truth.status) truth = { ...truth, status: COVERAGE_INCOMPLETE,
@@ -1112,16 +1124,18 @@ async function handleUnified(
   if (retrievalProjectionIncomplete) truth = { ...truth, status: COVERAGE_INCOMPLETE,
     gaps: [...(truth.gaps || []), { type: 'document_read_incomplete',
       detail: 'The question or retrieval could not be read in full; matching records and current corrections remain unverified.' }] };
+  // A search that ran out of time never says that nothing is recorded.
+  const busy = !results.length && couldNotLook(env, degradedReason);
+  if (busy) truth = { ...truth, status: truth.status || SEARCH_UNAVAILABLE, notice: BUSY_BRAIN_LINE };
   const receipt = retrieval.newestGmail;
   const docs = results.map(citationCandidateForResult);
   if (receipt) truth.gaps = [...mailGaps(receipt, setAside > 0), ...(truth.gaps || [])];
   const prepared = finalizeDocumentAnswer({question:q,docs,...timeWindow?.reportDays,mail:receipt ? mailReading(env, receipt, docs, results) : null,
     gaps:truth.gaps || [],coverage,degraded,retrievedCount:rows.length + permitted.waiting,screenedCount:setAside,
     searchComplete:!degraded && !truth.status});
-  // Same boundary as think: a scoped guest never receives an owner statement.
-  const corrections = access || scopePrincipalKind !== "owner" || !scopeIsUnrestricted(grantScope) ? {}
-    : await correctionsForResults(env, results, deadline ? { read: boundedCorrectionRead(env, deadline) } : {});
 
+  // In front, where the finalizer itself puts a notice.
+  if (busy) prepared.answer = `${BUSY_BRAIN_LINE} ${prepared.answer}`;
   return jsonResponse({
     mode: "unified", entity_scope: entityScope, ...(timeWindow ? { time_window: timeWindow.public } : {}),
     ...corrections,
@@ -1391,10 +1405,14 @@ async function handleThink(env, request, ...rest) {
   // advisory and may itself be queued behind a refresh on a busy database.
   const deadline = !workflow && mailRequest(env, question, mailFilters)
     ? startedAt + NEWEST_MAIL_ROUTE_MS : null;
-  if (admission) await (deadline ? mailRead(() => admission, mailStepEnd(deadline), null) : admission);
+  if (admission) await (deadline ? mailRead(() => admission, mailStepEnd(deadline), null) : waitForAdmission(admission));
   // A body with no question, or a structured workflow action, owes no
   // document answer; its own route contract applies unchanged.
   if (!question || workflow) return handleThinkRoute(env, request, null, ...rest);
+  // The newest-mail comparison keeps its own clock. The monthly report and the
+  // installer's proof are not an owner waiting for a sentence.
+  const owed = !deadline && !isMonthlyReportQuestion(question) && question !== INSTALL_SMOKE_QUESTION;
+  if (owed && backendOf(env) === D1) env = withAnswerBudget(env, startedAt);
   let response = null;
   try {
     response = await handleThinkRoute(env, request, deadline, ...rest);
@@ -1414,6 +1432,13 @@ async function handleThink(env, request, ...rest) {
   if (targetIds && !targetIds.length) return finalized;
   const options = targetIds ? { targetIds } : {};
   if (targetIds && deadline) options.read = boundedCorrectionRead(env, deadline);
+  // Usually read while the answer was written. A late read keeps the same
+  // unavailable-correction deduction.
+  if (targetIds && hasAnswerBudget(env)) options.found = await sideRead(env, async () => {
+    const early = await readDuringWriting(env);
+    return early && !early.unavailable && !early.truncated && targetIds.every(id => early.targets.includes(id))
+      ? { records:early.records.filter(row => targetIds.includes(row.target_id)) } : ownerCorrections(env, options);
+  }, { records:[], unavailable:true });
   const annotated = await withOwnerCorrections(env, body, options);
   return annotated === body ? finalized : privateNoStore(jsonResponse(annotated));
 }
@@ -1536,7 +1561,7 @@ async function handleThinkRoute(
   return response;
   };
   try {
-    return await (deadline ? mailRead(read, deadline) : read());
+    return await (deadline ? mailRead(read, deadline) : wholeRoute(env, read));
   } catch {
     // Authenticated read failures still owe the owner an answer. Never retry
     // around correction/access integrity, and never export the raw exception.
@@ -1548,6 +1573,7 @@ async function handleThinkRoute(
     const finalized = finalizeDocumentAnswer({question:q,docs,...safeWindow?.reportDays,gaps,searchComplete:false,
       mail:mail && mailReading(env, mail, docs, safeDocumentResults),
       retrievedCount:safeDocumentResults.length + safeSetAsideCount,screenedCount:safeSetAsideCount,
+      notice:!docs.length && couldNotLook(env) ? BUSY_BRAIN_LINE : null,
       checks:[{supported:false,complete:false,error:'The authenticated reading did not complete.'}]});
     return finalizedThink({mode:'think',...finalized,usedDocs:undefined,gaps,
       ...(safeWindow ? { time_window:safeWindow.public } : {}),
@@ -1557,7 +1583,7 @@ async function handleThinkRoute(
   }
 }
 
-async function screenDocumentCandidates(env, documentCandidates, { newestGmail, deadline, onSafeReading, ...options }) {
+async function screenDocumentCandidates(env, documentCandidates, { newestGmail, deadline, onSafeReading, everyPage, ...options }) {
   const screen = async (rows, retryTransientRead = false) => {
     // One deadline includes the retry and the larger screen-only window.
     // A tied pair shares time, but a late read cannot discard its peer. The
@@ -1566,7 +1592,7 @@ async function screenDocumentCandidates(env, documentCandidates, { newestGmail, 
     const limitRead = run => mailRead(run, mailStepEnd(until), null);
     const policy = await readDocumentEvidence(env, rows, {
       ...options, filters:newestGmail?.mailFilters ?? options.filters,
-      retryTransientRead, limitRead:newestGmail ? limitRead : undefined,
+      retryTransientRead, limitRead:newestGmail ? limitRead : pageReads(env, everyPage),
     });
     if (newestGmail) {
       const readable = policy.rows.filter(row => {
@@ -1618,6 +1644,8 @@ async function screenDocumentCandidates(env, documentCandidates, { newestGmail, 
 async function handleDocumentThink(env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion, onSafeReading, deadline) {
   const unsupportedAnswer = "The documents do not answer the question.";
   const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit")) || 8, 1), 20);
+  startDocumentClock(env);
+  if (hasAnswerBudget(env)) warmSpend(env, earlySpendRead(env));
 
   const mapState = measureQueryStage(timing, "financial_map", () => financialMapStateFor(env, q, {
     access, grantScope, scopePrincipalKind, entityScope,
@@ -1639,7 +1667,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   const documentCandidates = ledgerGap || moneyQuestionHandoff(q)
     ? retrievedCandidates.filter(row => row.source !== BANK_ACTIVITY_SOURCE) : retrievedCandidates;
   const bounded = (run, fallback) => newestGmail && deadline
-    ? mailRead(run, mailStepEnd(deadline), fallback) : run();
+    ? mailRead(run, mailStepEnd(deadline), fallback) : sideRead(env, run, fallback);
   const {candidatePolicy, gmailSetAside} = await screenDocumentCandidates(env, documentCandidates, {
     newestGmail, deadline, onSafeReading, access, scope:grantScope, filters:filtersFrom(url),
     mailReceipt:deadline ? mailRequest(env, q, filtersFrom(url)) : null, screening: {
@@ -1665,12 +1693,12 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       scope: grantScope,
       requestedSource: requestedFilters.source || null,
     })), { gaps:[], unavailable:true }),
-    measureQueryStage(timing, "coverage", () => taxDocumentCoverageForRead(env, {
+    sideRead(env, () => measureQueryStage(timing, "coverage", () => taxDocumentCoverageForRead(env, {
       question: q,
       filters: requestedFilters,
       access,
       scope: grantScope,
-    })),
+    })), { applicable:true, unreadable:false, complete:false, unavailable:true }),
   ]);
   const sourceStatuses = scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) && !access && !env[CONNECTOR_READ_SCOPE]
     ? bounded(() => answerSourceStatuses(env, coverage, requestedFilters.source, results), null) : undefined;
@@ -1717,11 +1745,18 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     if (screeningIncomplete) gaps = [SENSITIVE_SCREENING_INCOMPLETE, ...gaps.filter(gap => gap.type !== 'no_results')];
     if (timeWindow) gaps.push(questionRetrievalWindowGap(timeWindow, 0, windowed.dropped));
     if (ledgerGap?.missing) gaps.unshift(ledgerGap);
+    // A search that ran out of time never says that nothing is recorded.
+    const busy = couldNotLook(env, degradedReason);
+    if (busy) {
+      disclosure.incomplete = true;
+      gaps = gaps.filter(gap => gap.type !== "no_results");
+    }
     const coverageIncomplete = disclosure.incomplete || (!disclosure.unavailable &&
       (sourceCoverageGaps.length > 0 || Boolean(documentTaxGap)));
     const finalized = finalizeDocumentAnswer({ question:q, mail:newestGmail ? mailReading(env, newestGmail, [], []) : null, gaps, degraded, coverage, requestedSource:requestedFilters.source,
       docs:[], retrievedCount:documentCandidates.length + candidatePolicy.waiting, screenedCount:setAside,
       searchComplete:!disclosure.unavailable && !disclosure.incomplete && !screeningIncomplete,
+      notice:busy ? BUSY_BRAIN_LINE : null,
       checks:taxQuestion.applicable && !taxQuestion.resolved ? [{supported:false,complete:false,reason:'tax scope is assumed; entity, year or form is missing'}] : [] });
     return finalizedThink({mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
       status:undefined, gaps, results:[], citations:[], withheld_documents:candidatePolicy.withheld,
@@ -1915,6 +1950,10 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   }
 
   finishCurrentChecks();
+  if (scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) && !access) readMeanwhile(env, async () => {
+    const targets = correctionTargets({ results:results.slice(0, Math.max(limit,docs.length)) });
+    return { ...await ownerCorrections(env, { targetIds:targets }), targets };
+  });
 
   const datedInstruction = datedStatusPrompt(q, docs);
 
@@ -1995,34 +2034,45 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   // Only calls in this answer can establish access to its configured pair.
   // Ordinary spend rows can contain provider aliases or unreadable replies.
   let answerReached = false;
-  const callObservedModel = async options => {
+  const callObservedModel = async ({ takes, ...options }) => {
     const gate = options.model === gateModel && gateModel !== answerModel;
-    let reached = false;
+    const limits = modelCallTimes(env, options.timingStage, takes);
+    let reached = false, outOfTime = false;
     try {
-      const result = await callLLM(env, options);
+      const result = await callLLM(env, { ...options, limits });
       reached = Boolean(llmText(result).trim()) &&
         (!options.model.startsWith("@cf/") || result.provider === "cloudflare-workers-ai");
       return result;
+    } catch (error) {
+      // Our own clock ended this call. That says nothing about the service.
+      outOfTime = limits?.ended(error) === true;
+      if (outOfTime) stopWriting(env);
+      throw error;
     } finally {
       if (!gate) answerReached = reached;
       const both = answerReached && (gate || answerModel === gateModel);
-      if ((!reached || both) && backendOf(env) === D1 && env.VECTOR_DRAIN_MODE !== "paused-for-upgrade") {
+      if (!outOfTime && (!reached || both) && backendOf(env) === D1 && env.VECTOR_DRAIN_MODE !== "paused-for-upgrade") {
         // A failed check must supersede cached green even if its sibling
         // never ran. Recording is best effort and never changes the answer.
         const status = reached && both ? "ok" : "error";
-        await recordAnswerCheck(env.DB, { model: answerModel, status },
-          { model: gateModel, status }).catch(() => {});
+        await afterAnswer(env, recordAnswerCheck(env.DB, { model: answerModel, status },
+          { model: gateModel, status }).catch(() => {}));
       }
     }
   };
   try {
-    let repairInstruction = "";
+    let repairInstruction = "", takes;
     // Receipt order and headers are deterministic. No draft or model gate
     // can add evidence to this comparison.
     for (let attempt = 0; !newestGmail && !observedAnswer && !factAnswer && attempt < 2; attempt++) {
       let data;
+      // A second draft is worth it only while the owner can still get it checked.
+      // Without that time the first one goes to the same check as it is.
+      if (answer && !timeForAnotherDraft(env, takes)) break;
+      const draftStarted = Date.now();
       try {
         data = await callObservedModel({
+          takes,
           model: answerModel,
           max_tokens: 1000,
           anthropic_max_tokens: ANTHROPIC_ANSWER_MAX_TOKENS,
@@ -2042,6 +2092,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
         }
         throw error;
       }
+      takes = Date.now() - draftStarted;
       answer = llmText(data).trim() || null;
       sourceBoundDocumentDraft = null;
       model = data?.model || null;
@@ -2061,6 +2112,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
           answer = /\b(?:not affected|does not affect|doesn't affect|no effect|not materially (?:affect|impact)|but in this case)\b/i.test(headsUp)
             ? body
             : `${body}\n\n${headsUp.replace(/\s*\[\d+\]/g, "")}`;
+          if (!moneyPolicy && onlyGapLineUncited({ question: q, body, answer, docs, gapLines })) answer = body;
         }
       }
       if (attempt === 0 && answer && modelRefusedAnswer(answer) && (synthesisIntent(q) || datedInstruction) && !moneyPolicy) {
@@ -2080,7 +2132,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     }
   } catch (e) {
     if (e?.no_anthropic_key) anthropicKeyMissing = true;
-    answerError = answerGenerationError(e);
+    answerError = writingStopped(env) ? null : answerGenerationError(e);
     // A failed repair must never return the unverified first draft.
     answer = null;
     // Retrieval candidates are not approved citations when answer generation
@@ -2122,7 +2174,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       answer = datedStatus.answer;
     } catch (error) {
       if (error?.no_anthropic_key) anthropicKeyMissing = true;
-      answer = null; approvedDocs = []; answerError = answerGenerationError(error, { verification: true });
+      answer = null; approvedDocs = []; answerError = writingStopped(env) ? null : answerGenerationError(error, { verification: true });
     }
   }
 
@@ -2499,7 +2551,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
         } catch (e) {
           if (e?.no_anthropic_key) anthropicKeyMissing = true;
           answer = null;
-          answerError = answerGenerationError(e, { verification: true });
+          answerError = writingStopped(env) ? null : answerGenerationError(e, { verification: true });
           approvedDocs = [];
           evidenceGate = { supported: false, complete: false, error: "verification unavailable" };
         }
@@ -2585,6 +2637,10 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     reason_code:'tax_scope_assumed', reason:'Tax scope is assumed; the exact entity, year or form is missing.'});
   if (answerError) checkVerdicts.push({supported:false,complete:false,
     reason_code:'answer_check_unavailable', reason:'Answer model or evidence check unavailable.'});
+  if (writingStopped(env)) {
+    evidenceGate ||= { supported: false, complete: false, error: "verification unavailable" };
+    gaps.push({ type: ANSWER_TIME_GAP, detail: RECORDS_IN_TIME_LINE, missing: 'A written and double-checked answer.' });
+  }
   if (evidenceGate && evidenceGate !== recordedGateCheck && !(answerError && evidenceGate.error)) {
     checkVerdicts.push(evidenceGate);
   }
@@ -2604,6 +2660,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   if (documentAnswerNotes.length && finalized.answer_contract.written === true) {
     finalized.answer = finalized.answer.replace('\n\nCoverage:', `\n\n${documentAnswerNotes.join('\n\n')}\n\nCoverage:`);
   }
+  if (writingStopped(env) && finalized.usedDocs.length) finalized.answer = `${RECORDS_IN_TIME_LINE}\n\n${finalized.answer}`;
   return finalizedThink({ mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
     ...(identity ? {identity_resolution:{...identity,rows:undefined}} : {}),
     status:undefined, withheld_documents:candidatePolicy.withheld,
@@ -4314,7 +4371,10 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
     const timingPath = new URL(request.url).pathname;
     const timingRoute = timingPath === "/api/rag/think" ? "think"
       : timingPath === "/api/rag/unified" ? "unified" : timingPath === "/mcp" ? "mcp" : null;
-    if (timingRoute) lastInteractive = Date.now();
+    if (timingRoute) {
+      lastInteractive = Date.now();
+      if (ctx?.waitUntil) env = withBindings(env, { [AFTER_ANSWER]: work => ctx.waitUntil(work) });
+    }
     if (timingPath === '/api/admin/brain/answer-check' || timingPath === '/api/admin/brain/answer-selfcheck')
       lastFinishCheck = Date.now();
     const timing = timingRoute ? createQueryTiming({ route: timingRoute, now: timingOptions.now }) : null;
@@ -4717,7 +4777,7 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
         });
       }
       if (transport.response) return transport.response;
-      await admitD1(env, 'interactive');
+      await waitForAdmission(admitD1(env, 'interactive'));
       const internalJson = (targetPath, body) =>
         new Request(url.origin + targetPath, {
           method: "POST",
@@ -4949,7 +5009,7 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
 
     try {
       const admission = readRoute ? admitD1(env, 'interactive') : null;
-      if (admission && (path !== '/api/rag/think' || request.method !== 'POST')) await admission;
+      if (admission && (path !== '/api/rag/think' || request.method !== 'POST')) await waitForAdmission(admission);
       if (request.method === 'POST' && [SOURCE_INGEST_ROUTE, '/api/admin/brain/ingest',
           '/api/admin/brain/ingest/batch', '/api/agent/brain/ingest/batch',
           '/api/admin/brain/drain'].includes(path) && !await admitD1(env, 'background')) {

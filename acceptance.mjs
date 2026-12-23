@@ -43,6 +43,7 @@ import { DOCUMENT_SET_ASIDE_EMPTY } from "./worker/src/lib/think-candidate-polic
 import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
 import { projectionQueryCatchupEligible } from "./worker/src/lib/store-d1.js";
 import { identityClarificationAnswer } from './worker/src/lib/answer-identity.js';
+import { ANSWER_TIME_GAP, BUSY_BRAIN_LINE, RECORDS_IN_TIME_LINE } from "./worker/src/lib/answer-budget.js";
 import { projectQueryTiming } from './worker/src/lib/query-timing.js';
 import { PUBLIC_INSTALL_SMOKE_TITLE } from "./worker/src/lib/install-smoke.js";
 
@@ -179,6 +180,9 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
     if (moneyFigure.test(answer) || moneyFigure.test(payload.confidence_text)) {
       return "the Worker's bounded reading contained a money figure without evidence";
     }
+    // A search that ran out of time says so first. Only that exact line counts,
+    // and only in front of a reading that claims nothing.
+    if (c.percent <= 10 && prose.startsWith(BUSY_BRAIN_LINE + " ")) prose = prose.slice(BUSY_BRAIN_LINE.length + 1);
     const legacyCount = Number(prose.match(/^(\d+) retrieved record\(s\) reached the sensitive-record screen\./)?.[1] || 0);
     const screened = payload.documents_set_aside ?? legacyCount;
     const screenedText = payload.documents_set_aside == null
@@ -253,6 +257,16 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
     remaining = remaining.slice(next.length + 1);
   }
   return null;
+}
+
+// An answer that ran out of time leads with one fixed line. Admit exactly that
+// line, only in front of quoted records and only with its own gap.
+function withoutTimeLine(payload) {
+  const lead = RECORDS_IN_TIME_LINE + "\n\n", contract = payload.answer_contract;
+  return contract?.kind === "document" && [2, 3].includes(contract.rung) && contract.written !== true &&
+    payload.citations.length > 0 && typeof payload.answer === "string" && payload.answer.startsWith(lead) &&
+    payload.gaps.some(gap => gap?.type === ANSWER_TIME_GAP && gap.detail === RECORDS_IN_TIME_LINE)
+    ? { ...payload, answer: payload.answer.slice(lead.length) } : payload;
 }
 
 // Check the moved quotations against the same closed grammar and citations as
@@ -366,6 +380,8 @@ export function answerResponseContractDiagnostic(payload) {
       !nonemptyResponseText(evidenceGate.error)) {
     return "the Worker returned an incomplete or incompatible evidence gate";
   }
+  // This line stands above everything else in the answer.
+  payload = withoutTimeLine(payload);
   const evidenceGateHasError = Boolean(evidenceGate) &&
     Object.prototype.hasOwnProperty.call(evidenceGate, "error");
 
@@ -1583,8 +1599,10 @@ export class Acceptance {
       const attempt = await this.retryTransientProbe(budget, async () => {
         const r = await this.post("/api/rag/think", { q, limit: 5 });
         // Preserve the existing transient-retrieval retry classification and
-        // the shared tier budget for every saved answer probe.
-        return { failing: transientProbeHttp(r.status) || isRetrievalFailureDegradation(r.json?.degraded, r.json?.degraded_reason), value: r };
+        // the shared tier budget for every saved answer probe. A busy database
+        // can also leave the owner's own corrections unread (none, with a notice).
+        const correctionsUnread = Boolean(r.json?.owner_correction_notice) && r.json.owner_corrections?.length === 0;
+        return { failing: transientProbeHttp(r.status) || correctionsUnread || isRetrievalFailureDegradation(r.json?.degraded, r.json?.degraded_reason), value: r };
       });
       const response = attempt.value;
       const diagnostic = response.ok ? answerUnavailableDiagnostic(response.json) : null;

@@ -46,6 +46,7 @@ import {
 import { renderLegacyInstallSmokeAnswer } from "../operations/install-smoke-reading.mjs";
 import { moneyQuestionHandoff } from '../worker/src/lib/money-handoff.js';
 import { isMonthlyReportQuestion, MONTHLY_REPORT_ANSWER, monthlyReportUnavailable } from '../worker/src/lib/monthly-report-contract.js';
+import { BUSY_BRAIN_LINE } from '../worker/src/lib/answer-budget.js';
 import { recordObservation } from '../worker/src/lib/query-intent.js';
 import { createMcpQueryTiming, partBRouteReceiptFromTiming } from "./brain-mcp-timing.mjs";
 import { questionDateWindow, questionDayBounds, inDateWindow, leadWithDated } from "./brain-think-date.mjs";
@@ -98,6 +99,19 @@ import { HELP_REFERENCE } from '../worker/src/lib/help-intake-contract.js';
 const SERVER_VERSION = "0.1.0";
 const DEFAULT_PROTOCOL = "2025-06-18";
 const TIMEOUT_MS = 120_000;
+// The Brain ends a question by itself: after 55 seconds (answer-budget.js), or
+// 70 for the newest-mail comparison. Past this moment the connection is lost,
+// and waiting longer cannot help the owner.
+const ANSWER_TIMEOUT_MS = 80_000;
+// Everything this connection asks for one question. Another search is worth it
+// after a quick failure. After a slow one the database is busy, and the owner
+// would only wait twice for the same words.
+const WHOLE_QUESTION_MS = 55_000;
+const SLOW_SEARCH_MS = 15_000;
+const DAY_SEARCH_MS = 15_000;
+const SHORTEST_SEARCH_MS = 5_000;
+const BUSY_BRAIN_NOTE = BUSY_BRAIN_LINE + " Do NOT report this as the brain having nothing on the question. " +
+  "Tell the owner in one calm line, go on with what you already have, and offer to ask again.";
 const SEARCH_RETRY_MS = 2_000;
 const SEARCH_RECOVERY_BACKOFF_MS = 10_000;
 const UA =
@@ -814,9 +828,14 @@ function snippetExcerpt(row, alwaysMark = false) {
   };
 }
 
-async function searchWorker(args, queryTiming = null) {
-  const request = searchRequest(args);
-  const firstResponse = await call("/api/rag/unified", { method: "POST", body: request.body }, queryTiming);
+// The Brain's own words for a search it had no time to finish. They must never
+// turn into "no match", and they replace the technical cause. Only a reading
+// without any record (rung 4) can carry them; a saved record may quote them.
+const brainWasBusy = (body) => body?.answer_contract?.rung === 4 && typeof body.answer === "string" && body.answer.includes(BUSY_BRAIN_LINE);
+
+async function searchWorker(args, queryTiming = null, timeoutMs = ANSWER_TIMEOUT_MS) {
+  const request = searchRequest(args), started = Date.now();
+  const firstResponse = await call("/api/rag/unified", { method: "POST", body: request.body, timeoutMs }, queryTiming);
   let response = firstResponse;
   if (retrievalUnavailable({ ...response, results: response.results ?? [] })) {
     // The Worker runs both plans for D1 overload or timeouts. Give the
@@ -824,10 +843,13 @@ async function searchWorker(args, queryTiming = null) {
     const coverage = firstResponse.retrieval_coverage;
     const workerRecoveryFailed = coverage?.plan === "bounded_keyword" && coverage.state === "failed";
     const delay = workerRecoveryFailed ? SEARCH_RECOVERY_BACKOFF_MS : SEARCH_RETRY_MS;
+    const took = Date.now() - started;
+    const left = Math.min(timeoutMs, WHOLE_QUESTION_MS) - took - delay;
+    if (took > SLOW_SEARCH_MS || left < SHORTEST_SEARCH_MS) return { ...request, response };
     if (queryTiming) await queryTiming.wait(() => wait(delay));
     else await wait(delay);
     try {
-      response = await call("/api/rag/unified", { method: "POST", body: { ...request.body, read_plan:'bounded_keyword' } }, queryTiming);
+      response = await call("/api/rag/unified", { method: "POST", body: { ...request.body, read_plan:'bounded_keyword' }, timeoutMs: left }, queryTiming);
     } catch {
       // The first response is an honest, structured search failure. A thrown
       // retry must not replace its status, cause, or absence warning with a raw
@@ -941,6 +963,7 @@ async function runTool(name, args = {}, queryTiming = null) {
       if (typeof args.id === "string" && args.id.startsWith("@finalized-reading:")) return fetchFinalizedReading(args);
       return call("/api/admin/brain/document-read", {method:"POST",body:{id:args.id,offset:args.offset ?? 0,...(args.revision?{revision:args.revision}:{})}});
     case "brain_think": {
+      const started = Date.now();
       const reportQuestion = isMonthlyReportQuestion(args.q);
       if (reportQuestion && PROFILE !== LOCAL_OWNER_AGENT_PROFILE) return monthlyReportUnavailable();
       const handoff = !reportQuestion && moneyQuestionHandoff(args.q, {moneyToolsAvailable:PROFILE === LOCAL_OWNER_AGENT_PROFILE});
@@ -954,6 +977,7 @@ async function runTool(name, args = {}, queryTiming = null) {
         response = await call("/api/rag/think", {
           method: "POST",
           body,
+          ...(reportQuestion || args.q === INSTALL_SMOKE_QUESTION ? {} : { timeoutMs: ANSWER_TIMEOUT_MS }),
         }, queryTiming);
       } catch (error) {
         response = { transport_code: safeMcpErrorCode(error), gaps: [{ type: 'connector_transport_incomplete',
@@ -1004,7 +1028,8 @@ async function runTool(name, args = {}, queryTiming = null) {
         const transition = moneyQuestionHandoff(args.q, {moneyToolsAvailable:false});
         return {...transition, confidence:d.confidence, confidence_text:d.confidence_text, answer_contract:d.answer_contract};
       }
-      const unavailable = retrievalUnavailable(d);
+      const busy = brainWasBusy(d);
+      const unavailable = busy || retrievalUnavailable(d);
       const coverageIncomplete = d.status === COVERAGE_INCOMPLETE;
       const withheld = d.status === ANSWER_WITHHELD;
       const cannotSupportAbsence = unavailable || coverageIncomplete || withheld;
@@ -1103,6 +1128,9 @@ async function runTool(name, args = {}, queryTiming = null) {
         out.note = `${d.notice || "The answer was withheld by an evidence check."} ` +
           `The brain FOUND ${n} document${n === 1 ? "" : "s"} but could not write a supported answer from them. ` +
           `This is NOT "nothing recorded". Report what was found (titles are in results) and the reason in evidence_gate.reason.`;
+      } else if (busy) {
+        out.gaps = out.gaps.filter((gap) => gap?.type !== "no_results");
+        out.note = BUSY_BRAIN_NOTE;
       } else if (unavailable) {
         // Deliberately rewritten rather than appended. A brain deployed before
         // the worker learned this distinction still sends the old no_results
@@ -1164,14 +1192,17 @@ async function runTool(name, args = {}, queryTiming = null) {
           const date = row?.ts ?? row?.date;
           return DATE_ONLY.test(date) ? asked.from <= date && date <= asked.to : inDateWindow(row, from, to);
         };
-        // A timed-out read has already spent its full network budget.
-        if (d.transport_code !== "MCP_TIMEOUT" &&
-            !(Array.isArray(citations) && citations.some(matches)) && !d.results?.some(matches)) {
-          try {
-            const { response } = await searchWorker({ q: args.q, source: args.source, ...bounds }, queryTiming);
+        if (!busy && d.transport_code !== "MCP_TIMEOUT" && !(Array.isArray(citations) && citations.some(matches)) && !d.results?.some(matches)) {
+          const day = asked.from === asked.to ? asked.from : `${asked.from} through ${asked.to}`;
+          // The reading above is ready. On a slow day the owner gets it now, and
+          // the assistant hears that this day was not looked up.
+          const left = Math.min(DAY_SEARCH_MS, WHOLE_QUESTION_MS - (Date.now() - started));
+          let looked = false;
+          if (left >= SHORTEST_SEARCH_MS) try {
+            const { response } = await searchWorker({ q: args.q, source: args.source, ...bounds }, queryTiming, left);
             const rows = response.results.filter(matches).slice(0, boundedInteger(args.limit, 8, 1, 25));
+            looked = !brainWasBusy(response) && !retrievalUnavailable(response);
             if (rows.length) {
-              const day = asked.from === asked.to ? asked.from : `${asked.from} through ${asked.to}`;
               const results = leadWithDated(out.results, projectRows(rows, true));
               const note = [`Records for ${day} appear first in results (question_date_match: true). Use them for the dated part and cite each title and date.`, out.note].filter(Boolean).join(" ");
               const extra = { results, note, question_date: asked };
@@ -1179,6 +1210,7 @@ async function runTool(name, args = {}, queryTiming = null) {
               if (size <= MCP_READ_MAX_BYTES - 1000) Object.assign(out, extra);
             }
           } catch { /* Keep the original answer. */ }
+          if (!looked) out.note = [`Records for ${day} could not be looked up separately just now. Before saying nothing was there, run brain_search once with from ${asked.from} and to ${asked.to}.`, out.note].filter(Boolean).join(" ");
         }
       }
       for (const field of ["answer", "note", "answer_error"]) if (typeof out[field] === "string") out[field] = ownerOutputText(out[field]);
@@ -1210,7 +1242,8 @@ async function runTool(name, args = {}, queryTiming = null) {
       // Same hazard on the raw-excerpt tool: zero rows out of a half-run search
       // is not evidence of an empty corpus, and this note is what the model
       // acts on.
-      const unavailable = retrievalUnavailable({ ...d, results: workerRows });
+      const busy = brainWasBusy(d);
+      const unavailable = busy || retrievalUnavailable({ ...d, results: workerRows });
       const coverageIncomplete = d.status === COVERAGE_INCOMPLETE;
       const { degraded, degradedReason } = publicDegradation(d);
       // Absence is a fact about what the Worker found, never about this page.
@@ -1279,7 +1312,7 @@ async function runTool(name, args = {}, queryTiming = null) {
             snippet,
           };
         }),
-        ...(unavailable
+        ...(busy ? { note: BUSY_BRAIN_NOTE } : unavailable
           ? {
             note: unavailableNotice(degraded || "unknown", degradedReason) +
               ' Do NOT report "nothing recorded on this". Report that the search could not be completed.',
