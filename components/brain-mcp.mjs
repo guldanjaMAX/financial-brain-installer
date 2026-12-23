@@ -1125,7 +1125,9 @@ async function runTool(name, args = {}, queryTiming = null) {
           const date = row?.ts ?? row?.date;
           return DATE_ONLY.test(date) ? asked.from <= date && date <= asked.to : inDateWindow(row, from, to);
         };
-        if (!(Array.isArray(citations) && citations.some(matches)) && !d.results?.some(matches)) {
+        // A timed-out read has already spent its full network budget.
+        if (d.transport_code !== "MCP_TIMEOUT" &&
+            !(Array.isArray(citations) && citations.some(matches)) && !d.results?.some(matches)) {
           try {
             const { response } = await searchWorker({ q: args.q, source: args.source, ...bounds }, queryTiming);
             const rows = response.results.filter(matches).slice(0, boundedInteger(args.limit, 8, 1, 25));
