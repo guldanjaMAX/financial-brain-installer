@@ -1052,8 +1052,6 @@ export async function handleSupportAccess(env, request, url, path) {
       }
       const credential = await findSupportPasskey(env, String(payload?.credentialId || ""));
       if (!credential) return passkeyFailure("support_sign_in", { code: "support_passkey_verification_failed" });
-      const principal = await liveSession(env, credential.support_session_id, { allowIdle: true });
-      if (principal.denied) throw new SupportAccessError(403, principal.code);
       let verdict;
       try {
         verdict = await verifyAssertion({
@@ -1069,6 +1067,9 @@ export async function handleSupportAccess(env, request, url, path) {
         return passkeyFailure("support_sign_in", { code: "support_passkey_verification_failed" });
       }
       if (verdict.cloneSuspected) return passkeyFailure("support_sign_in", { code: "support_passkey_verification_failed", reason: "counter_regressed" });
+      // Only after the signature holds: a stranger must not learn that this access ended.
+      const principal = await liveSession(env, credential.support_session_id, { allowIdle: true });
+      if (principal.denied) throw new SupportAccessError(403, principal.code);
       const sessionId = credential.support_session_id;
       let signedOutAt = principal.signedOutAt;
       for (let attempt = 0; attempt < 3; attempt++) {

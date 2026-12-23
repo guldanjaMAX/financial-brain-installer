@@ -413,6 +413,27 @@ test("a losing passkey counter CAS cannot duplicate succeeded telemetry", async 
   }
 });
 
+test("shared access that ended is named only to a person who signs with its passkey", async t => {
+  t.mock.method(Date, "now", () => Date.UTC(2026, 11, 22, 16));
+  const db = authDb(), testEnv = env(db);
+  const credential = await makeCredential({ rpId: RP });
+  db.tables.passkeys.set(credential.credentialId, {
+    credential_id: credential.credentialId, alg: -7, sign_count: 0, nickname: "Shared access",
+    public_key_jwk: JSON.stringify(await crypto.subtle.exportKey("jwk", credential.pair.publicKey)),
+    created_at: Date.now(), last_used_at: null, grant_id: "cap_ended", document_grant_id: null,
+  });
+  const signIn = async (credentialId, change = {}) => {
+    const { challenge } = await (await worker.fetch(post("/auth/login/options", {}), testEnv)).json();
+    const assertion = await signAssertion({ pair: credential.pair, rpId: RP, challenge, origin: ORIGIN });
+    const response = await worker.fetch(post("/auth/login/verify", { credentialId, ...assertion, ...change }), testEnv);
+    return { status: response.status, text: await response.text() };
+  };
+  const unsigned = { signature: "AAAA" };
+  assert.deepEqual(await signIn(credential.credentialId, unsigned), await signIn("nobody-knows-this-one", unsigned));
+  assert.deepEqual(await signIn(credential.credentialId),
+    { status: 403, text: JSON.stringify({ error: "forbidden", code: "owner_required" }) });
+});
+
 for (const decision of ["DELETE FROM auth_challenges", "UPDATE enrollment_codes SET used_at"]) {
   test("registration returns the same denial after losing " + decision, async t => {
     t.mock.method(Date, "now", () => Date.UTC(2026, 11, 15));

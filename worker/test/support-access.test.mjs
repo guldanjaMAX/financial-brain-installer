@@ -129,7 +129,7 @@ async function enrollForSignout(env, owner, requestId) {
   });
   assert.equal(enrolled.status, 200);
   return {
-    call, created, cookie: cookieOf(enrolled),
+    call, created, credential, cookie: cookieOf(enrolled),
     async login(counter) {
       const options = await (await call("/api/support/auth/login/options")).json();
       const assertion = await signAssertion({
@@ -370,6 +370,29 @@ test("support passkey sign-in after sign-out mints a distinct cookie", async () 
     const { call, cookie, login } = await enrollForSignout(env, await ownerHeaders(env), "support-signout-cookie");
     assert.equal((await call("/api/support/signout", {}, cookie)).status, 200);
     assert.ok((await login(1)) !== cookie, "passkey reauthentication changes the signed cookie");
+  } finally {
+    db.close();
+  }
+});
+
+test("ended support access is named only to a technician who signs with its passkey", async t => {
+  t.mock.method(Date, "now", () => Date.UTC(2026, 11, 22, 16));
+  const { db, env } = fixture();
+  try {
+    const { call, created, credential } = await enrollForSignout(env, await ownerHeaders(env), "support-ended-0001");
+    db.prepare("UPDATE support_sessions SET expires_at=? WHERE support_session_id=?")
+      .run(Date.now() - 1, created.support_session_id);
+    const signIn = async (credentialId, change = {}) => {
+      const { challenge } = await (await call("/api/support/auth/login/options")).json();
+      const assertion = await signAssertion({ pair: credential.pair, rpId: RP_ID, challenge, origin: ORIGIN, counter: 1 });
+      const response = await call("/api/support/auth/login/verify", { credentialId, ...assertion, ...change });
+      return { status: response.status, text: await response.text() };
+    };
+    const unsigned = { signature: "AAAA" };
+    assert.deepEqual(await signIn(credential.credentialId, unsigned), await signIn("nobody-knows-this-one", unsigned));
+    const signed = await signIn(credential.credentialId);
+    assert.equal(signed.status, 403);
+    assert.equal(JSON.parse(signed.text).code, "support_session_expired");
   } finally {
     db.close();
   }

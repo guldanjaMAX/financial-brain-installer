@@ -729,22 +729,6 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     if (installer && grantId !== null) {
       return jsonResponse({ error: "forbidden", code: "installer_owner_required" }, 403);
     }
-    if (grantId) {
-      let scoped;
-      try {
-        scoped = await grantSubjectPrincipal(env, grantId);
-      } catch {
-        return unavailable("grant_access_unavailable");
-      }
-      if (scoped.denied) {
-        const telemetryError = await observePasskey(env, {
-          rpId, ceremony: "authentication", stage: "verify", outcome: "forbidden",
-          reasonCode: scoped.code, durationMs: Date.now() - requestStartedAt, principalKind: "grant", grantId,
-        });
-        if (telemetryError) return telemetryError;
-        return scopedForbidden();
-      }
-    }
     const { credential_id: credentialId, alg, public_key_jwk: publicKeyJson } = credential;
     if (installer && await installerCredentialHash(credentialId, alg, publicKeyJson) !== installer.credentialHash) {
       return jsonResponse({ error: "forbidden", code: "installer_credential_mismatch" }, 403);
@@ -780,6 +764,24 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
       });
       if (telemetryError) return telemetryError;
       return passkeyFailure("sign_in", { reason: "counter_regressed" });
+    }
+    // Only after the signature holds: before it, a different answer would tell a
+    // stranger that this passkey belongs to shared access that has ended.
+    if (grantId) {
+      let scoped;
+      try {
+        scoped = await grantSubjectPrincipal(env, grantId);
+      } catch {
+        return unavailable("grant_access_unavailable");
+      }
+      if (scoped.denied) {
+        const telemetryError = await observePasskey(env, {
+          rpId, ceremony: "authentication", stage: "verify", outcome: "forbidden",
+          reasonCode: scoped.code, durationMs: Date.now() - requestStartedAt, principalKind: "grant", grantId,
+        });
+        if (telemetryError) return telemetryError;
+        return scopedForbidden();
+      }
     }
     try {
       if (!(await consumeChallenge(env, challenge, purpose))) {
