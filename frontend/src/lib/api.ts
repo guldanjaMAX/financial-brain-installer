@@ -356,6 +356,7 @@ export type SourceRow = {
   owner_status?: { delayed?: boolean; tier: "ok" | "catching_up" | "needs_you" | null; label: string; sentence: string };
   label: string; kind: string; state: string; documents: number;
   days_since_ingest: number | null; reason: string | null; automatable: boolean;
+  last_check_at?: string | null; newest_item_at?: string | null; timing?: string;
   coverage?: SourceCoverageDetail;
   cloud_checks?: Array<{ label: string; line: string | null }>;
   access_zone?: {

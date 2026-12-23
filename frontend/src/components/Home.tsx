@@ -586,13 +586,13 @@ export function SourceCoverage({ status }: { status: SystemStatus | null }) {
             {source.documents > 0 && (
               <span className="block text-[13px] text-ink-soft mt-0.5">
                 {source.documents.toLocaleString()} {source.documents === 1 ? "document" : "documents"}
-                {typeof source.days_since_ingest === "number" && ` · read ${dayPhrase(source.days_since_ingest)}`}
               </span>
             )}
             <span className={`block mt-1 text-[12.5px] ${COVERAGE_TONE_CLASS[zone.tone]}`}>
               {zone.text}
             </span>
             {source.owner_status && <p className="mt-1 text-[13px] text-ink-soft">{source.owner_status.sentence}</p>}
+            {source.timing && <p className="mt-1 text-[13px] text-ink-soft">{source.timing}</p>}
             {source.coverage && <SourceCoverageDetailView label={source.label} coverage={source.coverage} />}
             {source.cloud_checks?.map((check, checkIndex) => check.line && (
               <p key={checkIndex} className="mt-1 text-[13px] text-ink-soft">{check.label} · {check.line}</p>

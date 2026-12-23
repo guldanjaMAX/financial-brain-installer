@@ -1,6 +1,7 @@
 import { readBankBalanceChecks } from './bank-balance-tie-out.js';
 import { ownerLedgerDay } from './ledger-question.js';
-import { freshnessReport } from './store-d1.js';
+import { freshnessReport, recentSourceItemDates } from './store-d1.js';
+import { sourceTiming } from './owner-source-status.js';
 import { ownerConfidence } from './confidence.js';
 import { assignedMoneyFeedSql, moneyDataLabel, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { verifiedMoneySyncInstant } from './money-confidence.js';
@@ -71,16 +72,18 @@ async function freshnessReading(env, now) {
   // the time of a failed attempt are not evidence of a successful update.
   const report = await freshnessReport(env, { now, includeStorageCounts: false }).catch(() => null);
   const sources = report?.sources || [];
+  const newest = sources.length ? await recentSourceItemDates(env).catch(() => new Map()) : new Map();
   const lines = sources.map(source => {
-    const updated = verifiedMoneySyncInstant(source.last_good_run_at, now) !== null;
-    const ts = updated ? source.last_good_run_at :
-      verifiedMoneySyncInstant(source.last_complete_sweep_at, now) !== null ? source.last_complete_sweep_at : null;
+    const checked = verifiedMoneySyncInstant(source.last_check_at, now) !== null ? source.last_check_at : null;
+    const scan = verifiedMoneySyncInstant(source.last_complete_sweep_at, now) !== null ? source.last_complete_sweep_at : null;
+    const ts = checked || scan;
     const name = source.name.replace(/[-_]+/g, ' ');
     const named = source.kind === 'custom_api' || sources.some(other => other !== source && other.kind === source.kind);
     const title = named && /^[\p{L}][\p{L} .]{0,79}$/u.test(name) ? name + ' — ' : '';
     const sentence = source.owner_status.sentence;
-    return { title: title + sentence, ts, line: title + sentence +
-      (ts ? (updated ? ' Last successful update ' : ' Last complete scan ') + ts.slice(0, 10) : ' Last successful update unknown') };
+    const dates = sourceTiming({ last_check_at: checked, newest_item_at: newest.get(source.name) }, now);
+    return { title: title + sentence, ts, line: title + sentence + ' ' + dates.replace(/\.$/, '') +
+      (!checked && scan ? '. Last complete scan ' + scan.slice(0, 10) : '') };
   });
   const banks = await bankChecks(env, now);
   return statusReading('status', [...lines, ...banks], 'Saved source updates and bank checks.',

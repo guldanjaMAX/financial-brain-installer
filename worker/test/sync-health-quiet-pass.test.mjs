@@ -145,6 +145,7 @@ for (const { label, expected = "review", ...arm } of negativeArms) {
     assert.ok(f.gaps.some(g => g.type === (expected === "broken" ? "sync_broken" : "sync_review")));
     assert.equal(f.row.last_ingest_at, ACCEPTED);
     assert.equal(providerNoChangeCheckAt(arm.kind, f.item.receipt.latest_run), null);
+    assert.equal(f.fresh.last_check_at, ACCEPTED, "the unverified walk is not an owner check");
   });
 }
 
@@ -336,4 +337,63 @@ for (const kind of ["imap", "iphone-backup", "imessage", "whatsapp", "microsoft"
   f.raw("UPDATE sources SET expected_refresh_seconds=86400, last_ingest_at=? WHERE name='sample-manual'", new Date(NOW).toISOString());
   const control = await freshnessReport(f.env, { now: NOW });
   assert.equal(control.sources[0].state, "ok");
+});
+
+for (const kind of ["gmail", "drive", "calendar", "microsoft", "imap", "dropbox", "whatsapp", "upload"]) {
+  test(kind + " error preserves its last quiet check separately from older work", async t => {
+    const f = await scenario(t, { kind, provider_check_complete: true });
+    const failedAt = new Date(f.now - 1000).toISOString();
+    await post(f.fixture, "/api/admin/brain/source-receipt", {
+      source: f.source, kind, status: "error", run_id: "failed-check", walk_complete: false,
+      started_at: failedAt, completed_at: failedAt, docs_refused: 0, docs_failed: 1,
+    });
+    const [row] = (await sourceInventory(f.fixture.env, { now: f.now })).rows;
+    assert.equal(row.receipt.latest_run.outcome, "failed");
+    assert.equal(row.freshness.state, "broken");
+    assert.equal(row.receipt.last_successful_run_at, ACCEPTED);
+    assert.equal(row.receipt.last_check_at, FINISHED);
+  });
+}
+
+for (const kind of ["bank_activity", "custom_api", "calendar", "microsoft"]) {
+  test(kind + " without a document run uses its source observation", async t => {
+    const fixture = await createProductFixture();
+    t.after(() => fixture.close());
+    fixture.raw("INSERT INTO sources(name,kind,status,created_at,last_ingest_at,expected_refresh_seconds) VALUES(?,?,'ready',?,?,86400)",
+      kind, kind, ACCEPTED, FINISHED);
+    const [row] = (await sourceInventory(fixture.env, { now: NOW })).rows;
+    assert.equal(row.receipt.last_ingest_receipt_at, FINISHED);
+    assert.equal(row.receipt.latest_run, null);
+    assert.equal(row.receipt.last_check_at, FINISHED);
+    const [status] = (await freshnessReport(fixture.env, { now: NOW })).sources;
+    assert.equal(status.last_check_at, FINISHED);
+    assert.equal(status.newest_item_at, null);
+    const [daily] = dailyFreshnessRows({ sources: [{ key: kind }] }, { sources: [row], as_of: new Date(NOW).toISOString() });
+    assert.equal(daily.current_state, "ok");
+  });
+}
+
+test("only current, reliably dated items count across inventory pages", async t => {
+  const { sourceInventoryScanPage } = await import("../src/lib/source-inventory-scan.js");
+  const { createInventoryAccumulator } = await import("../src/lib/source-inventory-merge.js");
+  const f = await scenario(t, { kind: "gmail" });
+  for (const [index, stamp, reliable, deleted] of [[1, ACCEPTED, 1, null], [2, STARTED, 1, null],
+    [3, FINISHED, 0, null], [4, FINISHED, 1, NOW]]) {
+    f.fixture.raw(`INSERT INTO documents(doc_uid,source,source_id,ingested_at,content_hash,document_date,date_reliable,deleted_at)
+      VALUES(?,?,?,?,?,?,?,?)`, f.source + ":" + index, f.source, String(index), NOW, String(index), Date.parse(stamp), reliable, deleted);
+  }
+  const merge = createInventoryAccumulator();
+  let after = 0;
+  for (let i = 0; i < 4; i++) {
+    const page = await sourceInventoryScanPage(f.fixture.env, { now: NOW, after, limit: 1 });
+    assert.equal(page.scan.scanned, 1);
+    after = page.scan.through;
+    merge.add({ sources: page.rows, families: page.families });
+  }
+  const [result] = merge.finish();
+  assert.equal(result.storage.physical_documents, 3);
+  assert.equal(result.receipt.newest_item_at, STARTED);
+  const [source] = (await freshnessReport(f.fixture.env, { now: NOW })).sources;
+  assert.equal(source.newest_item_at, STARTED);
+  assert.equal(source.last_check_at, FINISHED);
 });

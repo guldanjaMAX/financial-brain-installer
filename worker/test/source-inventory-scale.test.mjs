@@ -950,6 +950,10 @@ test("source statements preserve shipped rows except the specified refresh outco
     ];
     const expected = corrected.map(row => Object.fromEntries(Object.entries(row).flatMap(entry =>
       entry[0] === "run_walk_complete" ? [entry, ["run_provider_check_complete", row.run_lane === null ? null : 0]]
+        : entry[0] === "last_stored_ingest_at" ? [entry, ["newest_item_at", row.physical_documents ? Date.parse("2026-08-01T00:00:00.000Z") : null]]
+        : entry[0] === "first_run_started_at" ? [entry, ["last_walk_at", db.prepare(
+          "SELECT max(finished_at) AS t FROM sync_runs WHERE source=? AND error IS NULL AND docs_failed=0 AND metrics_version=1 AND walk_complete=1 AND (provider_check_complete=1 OR (docs_refused=0 AND refusal_reason IS NULL)) AND started_at<=finished_at"
+        ).get(row.name).t]]
         : entry[0] === "last_successful_run_at" ? [entry, ["last_drive_partial_at", null]]
         : entry[0] === "run_had_error" ? [entry, ["run_error_code", row.name === "gmail" ? "SYNTHETIC_ERROR" : null]]
         : entry[0] === "run_lane" ? [["run_id", db.prepare('SELECT run_id FROM sync_runs WHERE source=? ORDER BY started_at DESC,run_id DESC LIMIT 1').get(row.name)?.run_id || null], entry]

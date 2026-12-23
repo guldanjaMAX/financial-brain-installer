@@ -34,7 +34,7 @@ import { ocrEnabled } from "./ocr.js";
 import { dailyHealthCauses } from "./health-causes.js";
 import { reviewedDriveScope } from "./drive-history-protocol.js";
 import { backendOf, D1 } from "./store.js";
-import { ownerSourceStatus, ownerStatusSummary } from "./owner-source-status.js";
+import { ownerSourceStatus, ownerStatusSummary, sourceTiming } from "./owner-source-status.js";
 import { settleMeaningSearch, sourceCoverageFromEvidence } from "./source-coverage.js";
 import { CUSTOM_API_CONFIG_REASONS } from "./custom-api-visibility.js";
 
@@ -331,6 +331,9 @@ export async function ownerSystemStatus(env, deps, { now = Date.now() } = {}) {
       ...(Number.isSafeInteger(s.content_pending_count)?{content_pending_count:s.content_pending_count}:{}),
       documents: Number(s.documents || 0),
       days_since_ingest: s.days_since_ingest ?? null,
+      last_check_at: ownerDate(s.last_check_at),
+      newest_item_at: ownerDate(s.newest_item_at),
+      timing: sourceTiming(s, now),
       reason: s.reason ?? null,
       ...(s.state === "broken" && ["reconnect_google", "retry_refresh"].includes(s.repair_action)
         ? { repair_action: s.repair_action, fix_owner: "installer",

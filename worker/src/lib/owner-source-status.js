@@ -166,7 +166,11 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   const make = (tier, sentence) => ({ tier, label: { ok: "OK", catching_up: "Catching up", needs_you: "Needs you" }[tier], sentence });
   const days = source.days_since_ingest;
   if (source.state === "manual") {
-    return { tier: null, label: "Saved copy", sentence: `${label} is a saved copy${Number.isSafeInteger(days) && days >= 0 ? ` last loaded ${days} days ago` : ""}; add it again when you want newer records.` };
+    const age = Number.isSafeInteger(days) && days >= 0 ? ` last checked ${days} ${days === 1 ? "day" : "days"} ago` : "";
+    return { tier: null, label: "Saved copy", sentence: `${label} is a saved copy${age}. Add it again when you want newer records.` };
+  }
+  if (source.kind === "imessage" && source.reason_code === "IMESSAGE_OPEN_CONVERSATIONS" && source.state === "stale") {
+    return { ...make("needs_you", "Some Messages conversations are still on the capture Mac and have not been delivered yet."), delayed: true };
   }
   const aside = omissions(source);
   const needs = action => make("needs_you", `${label}: ${action}` + (aside.text && !action.includes(aside.text) ? ` ${aside.text}.` : ""));
@@ -366,6 +370,20 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   return make("ok", (olderScheduledCheck || checkedCopy) + (attachmentNote ? ` ${OUTLOOK_ATTACHMENT_NOTE}` : "") + (aside.text ? ` ${aside.text}${omissionFollowup}` : ""));
 }
 
+// Date of the stored record, not when we imported it or how far history goes.
+// CLI diagnostics continue to carry the exact accepted-work timestamp.
+export function sourceTiming({ last_check_at, newest_item_at, last_successful_run_at } = {}, now = Date.now(),
+  { quiet = false, showItem = true } = {}) {
+  const format = ms => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  const checked = time(last_check_at, now);
+  const item = time(newest_item_at, Infinity);
+  const check = checked === null ? "Last check unknown." : quiet
+    ? `Last checked ${last_check_at}; no changes; last ingest ${last_successful_run_at || "never"}.`
+    : `Last checked ${format(checked)}.`;
+  if (!showItem) return check;
+  return check + (item === null ? " Newest item date unknown." : ` Newest dated item ${format(item)}.`);
+}
+
 export function ownerStatusLine(status) {
   return status.delayed || status.label === "Skipped" ? status.sentence : `${status.label}: ${status.sentence}`;
 }
@@ -405,7 +423,7 @@ export function inventoryOwnerSourceStatus(row, options = {}) {
     kind: row.kind, source_status: row.receipt?.status,
     documents: row.storage?.physical_documents ?? row.freshness?.documents,
     documents_with_searchable_text: row.storage?.readable_documents ?? row.freshness?.documents_with_searchable_text,
-    last_good_run_at: row.receipt?.last_successful_run_at,
+    last_good_run_at: row.receipt?.last_check_at ?? (row.kind === "imessage" ? null : row.receipt?.last_successful_run_at),
     last_failure: row.last_failure,
     failed_documents: run?.docs_failed,
     checked_at: providerNoChangeCheckAt(row.kind, run) || providerWithheldCheckAt(row.kind, run) ||
