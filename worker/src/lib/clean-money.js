@@ -470,6 +470,36 @@ export function stagedMoneySnapshot(window, environment, instant, plaidEvidence,
   return { ctes: moneyInputCtes(environment, instant), sql, finish };
 }
 
+// The card's purchases are already counted. Counting the payment that settles them doubles the spending.
+// Required: the only equal amount on both sides within three days, a payment wording that names the card by its last
+// four digits or by its bank, and the card's own acknowledgement. The result stays marked likely.
+const bankShortNames = {'american express':'amex','wells fargo':'wf','bank of america':'bofa'};
+const plainBankWord = /^(?:the|of|and|bank|banks|card|cards|credit|union|national|association|federal|financial|first|services|na|n|a|fcu|cu|usa|us)$/;
+const namesCard = (text, card) => {
+  // A different explicit card number vetoes even a matching issuer.
+  const endings = [...text.matchAll(/\b(?:ending(?: in)?|card|x+) *(\d{4})\b/g)];
+  if (endings.some(([, digits]) => digits !== card.mask)) return false;
+  if (/^\d{4}$/.test(card.mask || '') && new RegExp('(?<![0-9])'+card.mask+'(?![0-9])').test(text)) return true;
+  const bare=value=>normalizeLedgerText(value).replace(/([a-z])bank\b/g,'$1'),bank=bare(card.institution),words=bank.split(' ').filter(word=>word && !plainBankWord.test(word));
+  const said=new Set(bare(text).split(' '));
+  return words.length>0 && words.every(word=>said.has(word)) || said.has(bankShortNames[bank]);
+};
+// A payee with a word that is neither in the text nor the card's own name may be somebody else.
+const strangePayee = (row, card) => {
+  const said=new Set(normalizeLedgerText([row.description,card.institution,card.label].join(' ')).split(' '));
+  return normalizeLedgerText(row.payee).split(' ').some(word=>word && !said.has(word) && !plainBankWord.test(word) &&
+    !/^(?:payments?|pmt|pymt|autopay|auto|pay|bill|online|mobile|thank|you|visa|mastercard)$/.test(word));
+};
+const cardBillPaid = (pair, accounts) => {
+  const out=accounts.get(pair.out.effective_account_slug),into=accounts.get(pair.in.effective_account_slug);
+  const paid=normalizeLedgerText(pair.out.description),thanks=normalizeLedgerText(pair.in.description);
+  return ['checking','savings'].includes(out?.account_kind) && into?.account_kind==='card' && namesCard(paid,into) &&
+    ![out,into].some(a=>a.account_kind_balance_conflict) && [pair.out,pair.in].every(r=>r.basis_state==='confirmed') &&
+    /\b(?:payment|pmt|pymt|autopay|auto pay|epay|epayment|crcardpmt)\b/.test(paid) && /\b(?:payment|pymt|pmt|autopay)\b/.test(thanks) &&
+    ![paid,thanks].some(text=>/\b(?:refund|refunded|returned|reversal|reversed|chargeback|dispute|cashback|reward|rewards|fee|charge|interest|loan|mortgage)\b/.test(text)) &&
+    ![pair.out,pair.in].some(r=>hasExplicitExpenseCategory(r) || cleanFee(r) || strangePayee(r,into));
+};
+
 export class MoneySnapshotLimitError extends Error {
   constructor() { super('Money snapshot exceeds the bounded input.'); this.code='MONEY_QUERY_SCAN_LIMIT'; }
 }
@@ -510,7 +540,9 @@ const nameEachOther = (pair, accounts) => {
   const locator = member => member.mask || namedDigits(member.label);
   const names = (row, account) => {
     const mask = locator(account);
-    if (!/^\d{4}$/.test(mask || '') || hasIndependentOutsidePayee(row, accounts)) return false;
+    const said = new Set(normalizeLedgerText(row.description).split(' '));
+    const repeats = normalizeLedgerText(row.payee).split(' ').every(word => said.has(word));
+    if (!/^\d{4}$/.test(mask || '') || (!repeats && hasIndependentOutsidePayee(row, accounts))) return false;
     const digits = /(?<![0-9])(\d{4})(?![0-9])/g;
     const refs = [...String(row.description || '').matchAll(digits)];
     if (!refs.some(ref => ref[1] === mask)) return false;
@@ -523,7 +555,7 @@ const nameEachOther = (pair, accounts) => {
   return [out,into].every(a=>['checking','savings'].includes(a?.account_kind) && !a.account_kind_balance_conflict) &&
     names(pair.out,into) && names(pair.in,out) &&
     [pair.out,pair.in].every(r=>r.basis_state==='confirmed' && !hasExplicitExpenseCategory(r) && !cleanFee(r) &&
-      !/\b(?:customer|client|invoice|refund|refunded|returned|reversal|reversed|chargeback|charge|fee|interest)\b/.test(normalizeLedgerText(r.description)));
+      !/\b(?:customer|client|invoice|refund|refunded|returned|reversal|reversed|reimbursement|chargeback|charge|fee|interest|income|revenue|sale|sales|reward|cashback|bonus)\b/.test(normalizeLedgerText([r.description,r.category].join(' '))));
 };
 
 export function moneyMembershipDecisions(snapshot) {
@@ -531,8 +563,20 @@ export function moneyMembershipDecisions(snapshot) {
   const endpoints = new Map();
   for (const tenant of new Set(snapshot.rows.map(r => r.tenant_id))) {
     const accounts = new Map(), effective = new Map(), identities = new Map(), postingKinds = new Map();
-    for (const raw of snapshot.accounts.filter(a => a.tenant_id === tenant)) {
-      const a = applyAccountKindReview(raw);
+    const simpleFin = new Set(snapshot.rows.filter(r => r.tenant_id === tenant &&
+      r.provenance === 'feed' && r.source_provider === 'simplefin').map(r => r.account_slug));
+    const tenantAccounts = snapshot.accounts.filter(a => a.tenant_id === tenant);
+    const labels = new Map();
+    for (const account of tenantAccounts) {
+      const digits = account.mask || namedDigits(account.label);
+      if (digits) labels.set(digits, (labels.get(digits) || 0) + 1);
+    }
+    for (const raw of tenantAccounts) {
+      const reviewed = applyAccountKindReview(raw);
+      const digits = namedDigits(reviewed.label);
+      // Include idle accounts in the ambiguity check even if they have no postings here.
+      const a = !reviewed.mask && simpleFin.has(reviewed.account_slug) && labels.get(digits) === 1
+        ? { ...reviewed, mask: digits } : reviewed;
       // Kind evidence survives loss of ownership; endpoint authority does not.
       postingKinds.set(a.account_slug,a.account_kind);
       if (a.relationship !== 'owned' || a.entity_basis !== 'confirmed' || a.basis_state !== 'confirmed') continue;
@@ -576,6 +620,7 @@ export function moneyMembershipDecisions(snapshot) {
     const {likelyPairs}=refineTransferPairs(snapshot,rows,accounts);
     const loanDrawConflicts=refineLoanDrawPairs(snapshot,rows,accounts);
     const processorSweeps=processorSweepEstimates(rows,accounts);
+    const acknowledgedCardBills = new Set();
     const candidateIds=new Set(),conflictingPairIds=new Set(),possiblePayments=new Map(),pairs=[];
     for(const p of snapshot.pairs.filter(p=>p.tenant_id===tenant && byId.has(p.out_id) && byId.has(p.in_id))){
       candidateIds.add(p.out_id);candidateIds.add(p.in_id);
@@ -584,6 +629,11 @@ export function moneyMembershipDecisions(snapshot) {
       if(snapshot.partial){p.proved=0;p.evidence=null;}
       // A later generic proof must not restore a rejected borrowing endpoint.
       if(!snapshot.partial && !p.proved && p.unique_match && !loanDrawConflicts.has(p)){const evidence=cleanPairEvidence(pair,accounts);if(evidence){p.proved=1;p.evidence=evidence;}}
+      if (!snapshot.partial && !p.proved && p.unique_match && !loanDrawConflicts.has(p) && cardBillPaid(pair,accounts)) {
+        p.proved = 1;
+        p.evidence = pair.evidence = 'card_payment_acknowledged';
+        acknowledgedCardBills.add(p.out_id);
+      }
       if(!p.proved && p.unique_match && ['checking','savings'].includes(accounts.get(pair.out.effective_account_slug)?.account_kind) &&
         ['card','loan','line_of_credit'].includes(accounts.get(pair.in.effective_account_slug)?.account_kind) &&
         /\b(?:credit crd|credit card|card|loan|mortgage)\b.*\b(?:autopay|payment|pmt|pymt)\b/i.test(pair.out.description || '') &&
@@ -616,6 +666,8 @@ export function moneyMembershipDecisions(snapshot) {
       const transferGroup = money_kind === 'own_transfer' ? null : transferGroupMemo(row);
       decisions.push({id:row.id,classification,money_kind,estimated:Number(estimated),estimate_reason,uncertain_kind,processor_name:moneyProcessor(row),
         ...(transferGroup && { transfer_group: transferGroup.toLowerCase() })});
+      if (acknowledgedCardBills.has(row.id) && money_kind === 'card_payment')
+        Object.assign(decisions.at(-1), { estimated: 1, estimate_reason: 'card_payment_matched_credit_excluded' });
       if(processorSweeps.has(row.id))decisions.at(-1).sweep_covered_minor=processorSweeps.get(row.id).covered_minor;
       const pair=payingPairs.get(row.id);
       const target=pair ? accounts.get(pair.in.effective_account_slug) : row.direction==='outflow' && ['card_payment','loan_payment'].includes(money_kind)

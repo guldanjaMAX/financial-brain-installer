@@ -356,40 +356,92 @@ test("rollback then update: the paused same-version Worker resumes and the updat
   }
 });
 
-/*
- * RECORDED FINDING, not desired behaviour. With a corpus, rollback leaves the
- * projection `bootstrap_required`. Both backlog gates now resume that paused
- * Worker, but the separate paused pre-migration readiness gate in cmdHealth
- * (requireProjectionReady) still refuses a not-ready projection before this
- * update's own bootstrap stage can rebuild it. That gate is unchanged here and
- * behaves the same on main. If it learns to hand a bootstrap_required
- * projection to the bootstrap stage, update this test deliberately.
- */
-test("rollback with a corpus: both backlog gates resume, then the pre-migration readiness gate stops", async () => {
+const FULL_UPDATE = ["deploy:paused-for-upgrade", "migrate", "bootstrap", "deploy:active"];
+
+async function finishes(brain, stages = FULL_UPDATE) {
+  brain.events.length = 0;
+  brain.reads.backlog = 0;
+  const run = await update(brain);
+  assert.equal(run.error, null, run.error?.message);
+  assert.equal(brain.reads.backlog, 2);
+  assert.deepEqual(upgradeStages(brain), stages);
+  assert.equal(projectionStatus(brain), "verified");
+  assert.equal(brain.live.mode, "active");
+  assert.equal(brain.manifestVersion(), PRODUCT_VERSION);
+}
+
+// Going back marks the search index for a full rebuild. That rebuild is the
+// update's own step after the migration, so the gate in front of the migration
+// must not ask for a finished index: every retry stopped there.
+for (const [label, prepare] of [
+  ["an ordinary corpus", () => {}],
+  ["search work that the restore point still had queued", brain => {
+    queueVectorWork(brain.db, 3);
+    const rebuild = brain.upgradeOptions.cmdBootstrap;
+    brain.upgradeOptions.cmdBootstrap = async () => {
+      brain.db.prepare("DELETE FROM vector_outbox").run();
+      return rebuild();
+    };
+  }],
+  // The Worker's running count leaves such a document out; its vector stays.
+  ["a document the owner has put aside", brain => brain.db.prepare("UPDATE documents SET deleted_at = 1").run()],
+]) {
+  test(`rollback with ${label}: the update rebuilds the search index and completes`, async () => {
+    const brain = installation();
+    try {
+      const rolledBack = await rollback(brain);
+      assert.equal(rolledBack.error, null, rolledBack.error?.message);
+      assert.equal(projectionStatus(brain), "bootstrap_required");
+      prepare(brain);
+      await finishes(brain);
+    } finally {
+      brain.close();
+    }
+  });
+}
+
+test("rollback with a vector D1 no longer knows: every try stops before the migration and says so; a clean index finishes", async () => {
   const brain = installation();
   try {
     const rolledBack = await rollback(brain);
     assert.equal(rolledBack.error, null, rolledBack.error?.message);
     assert.equal(projectionStatus(brain), "bootstrap_required");
-
-    brain.events.length = 0;
-    const run = await update(brain);
-    assert.equal(brain.reads.backlog, 2);
-    assert.doesNotMatch(run.error?.message || "", /not an earlier update|install that release/u);
-    // Command functions throw raw Fatal messages; the terminal boundary renders
-    // them. Compare that same boundary on both platforms, including on macOS CI.
-    for (const platform of ["darwin", "win32"]) {
-      const rendering = { platform, env: {} };
-      assert.ok(renderCliCommands(String(run.error?.message || ""), rendering).startsWith(renderCliCommands(
-        "The update stopped partway with a confirmed pause upload. Document writes may still be paused; retrieval and acceptance have not been fully verified. Keep the recovery bookmark and run brain update once more.\n" +
-        "If it stops again at the same step, run brain support --preview and send us that note.\n\nFor your installer:\n" +
-        "      update stopped during paused vector-drain health verification: Vectorize has accepted work that is not query-visible yet while this Brain is paused for an update.",
-        rendering)));
+    brain.live.vectors = 2;
+    for (const attempt of [1, 2]) {
+      brain.events.length = 0;
+      brain.reads.backlog = 0;
+      const run = await update(brain);
+      assert.match(run.error?.message || "", /Vectorize holds 2 vector\(s\), but D1 requires 1\./u, `try ${attempt}`);
+      assert.match(run.error.message, /must recreate and rebind a clean index/u);
+      assert.equal(brain.reads.backlog, 2);
+      assert.doesNotMatch(run.error?.message || "", /not an earlier update|install that release/u);
+      // Command functions throw raw Fatal messages; the terminal boundary renders
+      // them. Compare that same boundary on both platforms, including on macOS CI.
+      for (const platform of ["darwin", "win32"]) {
+        const rendering = { platform, env: {} };
+        assert.ok(renderCliCommands(String(run.error?.message || ""), rendering).startsWith(renderCliCommands(
+          "The update stopped partway with a confirmed pause upload. Document writes may still be paused; retrieval and acceptance have not been fully verified. Keep the recovery bookmark and run brain update once more.\n" +
+          "If it stops again at the same step, run brain support --preview and send us that note.\n\nFor your installer:\n" +
+          "      update stopped during paused vector-drain health verification: Vectorize holds 2 vector(s), but D1 requires 1.",
+          rendering)));
+      }
+      assert.doesNotMatch(run.error.message, /Nothing was lost|working normally/u);
+      assert.deepEqual(upgradeStages(brain), ["deploy:paused-for-upgrade"]);
+      assert.equal(brain.live.mode, "paused-for-upgrade");
+      assert.equal(brain.manifestVersion(), PRODUCT_VERSION);
     }
-    assert.doesNotMatch(run.error.message, /Nothing was lost|working normally/u);
-    assert.deepEqual(upgradeStages(brain), ["deploy:paused-for-upgrade"]);
-    assert.equal(brain.live.mode, "paused-for-upgrade");
-    assert.equal(brain.manifestVersion(), PRODUCT_VERSION);
+    brain.live.vectors = 0;
+    await finishes(brain);
+  } finally {
+    brain.close();
+  }
+});
+
+test("new documents were indexed and the live Worker's last check was not made yet: the paused update makes it", async () => {
+  const brain = installation();
+  try {
+    brain.db.prepare("UPDATE install_state SET vector_projection_status = 'pending'").run();
+    await finishes(brain, ["deploy:paused-for-upgrade", "bootstrap", ...FULL_UPDATE.slice(1)]);
   } finally {
     brain.close();
   }
@@ -510,6 +562,56 @@ test("a paused same-version queue without bootstrap-v2 proof reaches custody and
     assert.equal(brain.manifestVersion(), PRODUCT_VERSION);
   } finally {
     brain.close();
+  }
+});
+
+test("the first update of a new Brain finishes a document that arrives while the pause is being uploaded", async () => {
+  const brain = installation();
+  try {
+    const mark = () => ({ ...brain.db.prepare(`SELECT vector_projection_bootstrap_protocol AS protocol,
+      vector_projection_bootstrap_base_count AS base FROM install_state WHERE id = 1`).get() });
+    // Setup leaves this empty; only a finished update used to fill it.
+    assert.equal(mark().protocol, null);
+    const deploy = brain.upgradeOptions.cmdDeploy;
+    const rebuild = brain.upgradeOptions.cmdBootstrap;
+    brain.upgradeOptions.cmdDeploy = async (path, options = {}) => {
+      if (options.pauseVectorDrainForUpgrade) {
+        assert.deepEqual(mark(), { protocol: "bootstrap-v2", base: 1 }, "the proven base is recorded before the pause");
+        queueVectorWork(brain.db, 1);
+      }
+      return deploy(path, options);
+    };
+    brain.upgradeOptions.cmdBootstrap = async () => {
+      brain.db.prepare("DELETE FROM vector_outbox").run();
+      return rebuild();
+    };
+    const run = await update(brain);
+    assert.equal(run.error, null, run.error?.message);
+    assert.deepEqual(upgradeStages(brain), ["deploy:paused-for-upgrade", "bootstrap", "migrate", "bootstrap", "deploy:active"]);
+    assert.equal(brain.live.mode, "active");
+  } finally {
+    brain.close();
+  }
+});
+
+test("an unproven index or a queue that is not empty gets no base before the pause", async () => {
+  for (const spoil of [
+    brain => brain.db.prepare("UPDATE install_state SET vector_projection_status = 'pending'").run(),
+    brain => { brain.live.mode = "paused-for-upgrade"; queueVectorWork(brain.db, 3); },
+  ]) {
+    const brain = installation();
+    try {
+      spoil(brain);
+      let seen;
+      brain.upgradeOptions.cmdDeploy = async () => {
+        seen = brain.db.prepare("SELECT vector_projection_bootstrap_protocol AS protocol FROM install_state WHERE id = 1").get().protocol;
+        throw new Error("synthetic: the pause upload stopped");
+      };
+      await update(brain);
+      assert.equal(seen, null);
+    } finally {
+      brain.close();
+    }
   }
 });
 

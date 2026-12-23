@@ -1364,9 +1364,15 @@ export async function driveIncrementalCommand({
   const legacyReaderHold = (uid, entry, failure) => failure?.code === "unread_input_held" &&
     failure.retryable === false && uid === `${sourceName}:${failure.id}` &&
     entry?.status === "review" && ["unsupported", "too_large"].includes(entry.reason);
+  // A scan with an unreadable page, or a mail with an unread attachment, is
+  // stored all the same. Drive lists it again when it is shared or starred.
+  // With nothing changed in the file that is no failure: it is stored still.
+  const storedPartly = (uid, version) => ["partial", "attachment"].includes(unreadEntry(state,uid)?.reason) &&
+    Boolean(version) && state.done[uid] === version;
   const retryUnread = uid => {
     const entry = unreadEntry(state,uid), failure = state.drive_failures?.[uid];
     return Boolean(entry && failure && (entry.revision !== unreadVersionFor(failure.version || null, failure.code) ||
+      (failure.code === "unread_input_held" && storedPartly(uid, failure.version)) ||
       (legacyReaderHold(uid, entry, failure) && entry.drive_skip_code !== null)));
   };
   // Callers with a lease already own their continuation loop. An explicit file
@@ -1418,7 +1424,7 @@ export async function driveIncrementalCommand({
     const uid = `${sourceName}:${file.id}`, version = drive.driveVersion(file, folder);
     const unreadVersion = unreadVersionFor(version, state.drive_failures[uid]?.code);
     const force = flags.reset && !forcedUnread.has(uid);
-    if (!force && !canAttemptUnread(state, uid, unreadVersion, now())) {
+    if (!force && !storedPartly(uid, version) && !canAttemptUnread(state, uid, unreadVersion, now())) {
       const entry = unreadEntry(state, uid);
       const previous = state.drive_failures[uid];
       // The unread queue and file result are saved separately. Reuse the old

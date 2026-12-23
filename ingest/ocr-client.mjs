@@ -312,7 +312,8 @@ export function createOcrCallback({
         }
         onPage({ page, totalPages });
         return {
-          text: responseBody.text,
+          // Read from a picture with a piece missing: the page has a gap.
+          text: image.omitted_images ? `${responseBody.text}\n[[UNREADABLE]]` : responseBody.text,
           ocr_request_id: requestId,
           ...(responseBody.ocr_reread_after_expiry === true ? { ocr_reread_after_expiry: true } : {}),
         };

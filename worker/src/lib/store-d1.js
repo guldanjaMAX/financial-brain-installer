@@ -74,7 +74,7 @@ import {
   PUBLIC_INSTALL_SMOKE_TITLE,
   publicInstallSmokeContentHash,
 } from "./install-smoke.js";
-import { driveFileAttentionPresentation, gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, localReadProgressAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, sourceCheckpointPending, DRIVE_CHECKPOINT_PENDING, DROPBOX_CHECKPOINT_PENDING, DRIVE_FOLDER_REVIEW_PENDING, gmailSetAsideFields, gmailSetAsideSql, parseGmailSetAside, GOOGLE_REFRESH_KINDS, googleRefreshRecovery, normalizeSourceReceiptIssueCode, SOURCE_RECEIPT_ISSUE_CODES } from "./source-receipt.js";
+import { driveFileAttentionPresentation, gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, onlyPartlyRead, storedWithMissingParts, providerNoChangeCheckAt, providerWithheldCheckAt, localReadProgressAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, sourceCheckpointPending, DRIVE_CHECKPOINT_PENDING, DROPBOX_CHECKPOINT_PENDING, DRIVE_FOLDER_REVIEW_PENDING, gmailSetAsideFields, gmailSetAsideSql, parseGmailSetAside, GOOGLE_REFRESH_KINDS, googleRefreshRecovery, normalizeSourceReceiptIssueCode, SOURCE_RECEIPT_ISSUE_CODES } from "./source-receipt.js";
 import { helpProviderForSource, parseStoredHelpProvider } from "./help-provider-diagnostics.js";
 import { parseLocalCloudWaiting, localCloudWaitingFields } from "./local-cloud-waiting.js";
 import { sourceCoverageFromEvidence } from "./source-coverage.js";
@@ -4867,7 +4867,12 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
     // bounded/flush-only pass cannot borrow a prior sweep to certify current
     // figures while newer corrections may still be waiting in the database.
     const unread = latestUnread || parseUnreadInputs(run?.refusal_reason);
-    if (unread) {
+    // Only the walk that established this folder's completed sweep can
+    // confine its warning to the records carrying the missing page marks.
+    const storedPartial = storedWithMissingParts(source.kind, unread) &&
+      source.last_complete_sweep_at && timestampMs(source.last_complete_sweep_at) === timestampMs(run?.finished_at) &&
+      onlyPartlyRead(source.kind, { ...run, unread_inputs: unread });
+    if (unread && !storedPartial) {
       assessment.gaps.push({ type: "history_unproven", reason_code: "unread_inputs", source: source.name,
         detail: unreadInputsOwnerCopy(unread), missing: `${unreadInputsOwnerCopy(unread)} The unread contents may contain additional facts or corrections; their effect on this answer is unknown.`,
         remedy: unreadInputsRemedy(unread) });
@@ -5337,6 +5342,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
             finished_at: Number.isFinite(timestampMs(latestRun.finished_at)) ? new Date(timestampMs(latestRun.finished_at)).toISOString() : null,
           }, now, expected || 86400) : null;
       return { ...projected, owner_status: ownerSourceStatus({ ...projected,
+        only_partly_read: onlyPartlyRead(s.kind, { ...latestRun, ...unreadInputsFields(latestRun?.refusal_reason) }),
         ...(ownerFileCheck?.state === "review" ? { checked_at: new Date(timestampMs(latestRun.finished_at)).toISOString() } : {}),
         ...(withheld ? { docs_withheld: withheld.count, withheld_reasons: withheld.reasons } : {}),
       }, { now }) };

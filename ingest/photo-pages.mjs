@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { FOLDER_PHOTO_MAX_BYTES } from "../worker/src/lib/folder-photo-format.js";
-import { ImageMagick, initializeImageMagick, MagickFormat, MagickReadSettings, ResourceLimits } from "@imagemagick/magick-wasm";
+import { AlphaAction, ImageMagick, initializeImageMagick, MagickColors, MagickFormat, MagickReadSettings, ResourceLimits } from "@imagemagick/magick-wasm";
 
 const require = createRequire(import.meta.url);
 let ready;
@@ -47,4 +47,25 @@ export async function photoPages(bytes, type, limit, maxBytes) {
       })};
     });
   } catch { return {error:"This "+type.split("/")[1].toUpperCase()+" photo could not be decoded",code:"photo_unreadable"}; }
+}
+
+/** A small grey copy of a picture, to look at and throw away. Null when it cannot be decoded. */
+export async function greyPicture(bytes, name, side) {
+  const format = {png:MagickFormat.Png,jpg:MagickFormat.Jpeg,jpeg:MagickFormat.Jpeg,tif:MagickFormat.Tiff,
+    tiff:MagickFormat.Tiff,gif:MagickFormat.Gif,bmp:MagickFormat.Bmp}[name.split(".").at(-1).toLowerCase()];
+  if (!format) return null;
+  try {
+    await initialize();
+    const settings = new MagickReadSettings({format,frameCount:1});
+    settings.setDefine("jpeg:size",`${side}x${side}`);
+    return ImageMagick.read(bytes,settings,image => {
+      image.backgroundColor = MagickColors.White;
+      image.alpha(AlphaAction.Remove);
+      const scale = Math.min(1,side/Math.max(image.width,image.height));
+      if (scale < 1) image.resize(Math.max(1,Math.round(image.width*scale)),Math.max(1,Math.round(image.height*scale)));
+      image.grayscale();
+      const {width,height} = image;
+      return {width,height,gray:image.getPixels(pixels => pixels.toByteArray(0,0,width,height,"R"))};
+    });
+  } catch { return null; }
 }

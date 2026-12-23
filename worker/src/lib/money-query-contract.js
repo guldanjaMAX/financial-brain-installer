@@ -474,7 +474,7 @@ export function boundMoneyQueryReply(input, measure = moneyReplyBytes, maxBytes 
   if (input.preset === 'tax_payments') {
     if (measure(input) <= maxBytes) return input;
     const { rows, excluded, groups, adjacent_january_candidates = [], ...base } = input;
-    const page = result => taxPaymentPage({ ...result, preset: input.preset, year: input.year, complete: false });
+    const page = result => taxPaymentPage({ ...result, preset: input.preset, year: input.year, posting_year_totals: input.posting_year_totals, complete: false });
     return page(boundMoneyRows({ ...base, rows: [...rows, ...excluded, ...adjacent_january_candidates] }, result => measure(page(result)), maxBytes));
   }
   return boundMoneyRows(input, measure, maxBytes);

@@ -128,7 +128,7 @@ export function documentPassageCandidates(draft, docs) {
         doc.source_kind === 'quickbooks' || doc.authority?.operative_section || doc.selection?.state === 'unresolved' ||
         !body || body.length > DOCUMENT_PROMPT_CHARS || doc.retrieval_excerpts?.length) continue;
     const context = [doc.title, doc.top_folder, doc.uri, body].filter(Boolean).join('\n');
-    const uncertainty = context.replace(/[\w.+-]+@[\w.-]+\.[a-z]+|\b(?:inventory|inventories|replacement)\b/gi, '');
+    const uncertainty = withoutTransport(context).replace(/[\w.+-]+@[\w.-]+\.[a-z]+|\b(?:inventory|inventories|replacement)\b/gi, '');
     if (PASSAGE_CONTEXT.test(context) || DOUBT.test(uncertainty)) continue;
     const { rows, bySentence } = recordFeatures(doc);
     const rawLines = (doc.quotation_lines || []).filter(line => body.includes(line)).flatMap(answerSentences);
@@ -665,7 +665,7 @@ function requestedTableRow(question, docs) {
     if (values.length !== query.length || !query.every((cell,i)=>i===hole || cell===values[i])) continue;
     // Only a complete numeric currency cell can fill the requested amount.
       const eligible=currencyCell.test(values[hole]) && !booksReading(doc) &&
-        (!(hasClaimContext(doc)||DOUBT.test(sourceText(doc))) || doc.source==='bank_activity'&&doc.source_kind==='bank_activity') &&
+        (!(hasClaimContext(doc)||DOUBT.test(withoutTransport(sourceText(doc)))) || doc.source==='bank_activity'&&doc.source_kind==='bank_activity') &&
         sourceText({...doc,retrieval_excerpts:[]}).includes(text(row));
       if(!matches.some(match=>match.doc===doc&&match.row===row))matches.push({doc,row,eligible});
     }
@@ -713,7 +713,7 @@ function requestedAmountClause(question, docs) {
   if (doc.read_complete !== true || doc.text_reliable !== true ||
       doc.selection?.state && doc.selection.state !== 'unknown' || doc.selection?.reason==='discovery_unavailable' ||
       doc.retrieval_excerpts?.length || booksReading(doc) ||
-      hasClaimContext(doc) || DOUBT.test(`${doc.title || ''} ${sourceText(doc)}`)) return null;
+      hasClaimContext(doc) || DOUBT.test(`${doc.title || ''} ${withoutTransport(sourceText(doc))}`)) return null;
   if (/\b(?:hundreds?|thousands?|millions?|billions?|trillions?|cents?|pence|scaled?|multipl(?:y|ier)|per|each)\b|\b0{3}s\b/i.test(`${doc.title || ''} ${sourceText(doc)}`)) return null;
   // Count every competing field claim before rejecting malformed or scaled
   // values. Filtering first would let one valid-looking value hide a rival.
@@ -1062,6 +1062,8 @@ function documentFallbackReason({ rung, written, connectorNote, gaps, degraded, 
   return undefined;
 }
 
+const UNREAD_PARTS_MISSING = 'could not be read, so anything written there is missing from this answer.';
+
 // Only collapse reading diagnostics. A quoted amount, a numbered citation or
 // a specific money qualification must never be rewritten as a generic gap.
 // Acceptance independently rebuilds this line from the same full evidence.
@@ -1091,7 +1093,8 @@ export function documentGapSummary(missing, gaps, docs) {
   const effect = missing.some(line => /^A completed search/.test(line)) ? 'the search is incomplete'
     : conflict ? 'the records still need to be reconciled'
     : indexing ? 'search may miss other wording' : 'this answer may miss details';
-  return [bounded, `${limitation}, and ${effect}. Any financial impact is unknown.`].filter(Boolean).join(' ');
+  return [bounded, ...missing.filter(line => line.endsWith(UNREAD_PARTS_MISSING)),
+    `${limitation}, and ${effect}. Any financial impact is unknown.`].filter(Boolean).join(' ');
 }
 
 export function documentAnswerFooter({ read, retrieved, sources, dates, missing, rung, reading, summary }) {
@@ -1331,7 +1334,8 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
       : gap.type === 'no_results' || isPrivateDocumentGap(gap) ? { private_detail: true } : undefined;
     add(reason, missingFor(gap, used), 8, reason, presentation);
   }
-  const partlyRead = used.filter(d => d.read_complete !== true || d.text_source === 'ocr_partial' || d.text_reliable !== true);
+  const partlyRead = used.filter(d => d.read_complete !== true || d.text_source === 'ocr_partial' || d.text_reliable !== true ||
+    d.read_coverage?.unread_parts);
   // The identity is the reason this deduction had, with its old fallback label.
   const partlyReadTitle = d => booksReading(d)?.unsafe ? 'QuickBooks record (party label unverified)' : d.title || 'Untitled record';
   addPerRecord(partlyRead, d => `The record "${partlyReadTitle(d)}" was only partly read or its text is unverified.`,
@@ -1405,6 +1409,13 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   const partlyQuoted = attributedAnswer ? used.filter(d => sourceText(d) && !booksReading(d) && !quotedWhole(d, quoteLimit)) : [];
   for (const d of partlyQuoted) add(`Only part of ${documentRecordReference(d.n)} is quoted; its other sentences were not checked against the answer.`, `The complete text of ${documentRecordReference(d.n)} checked against the answer.`, 0);
   const base = computeAnswerConfidence({ approvedDocs: used, claim:cleaned.body });
+  // The record itself marks what nobody could read. Name it first: a list or
+  // a total taken from the rest is short by whatever is written there.
+  const unread = [...new Set(used.map(d => d.read_coverage?.unread_parts).filter(Boolean))].map(parts =>
+    ({ parts, names: documentRecordReferences(used.filter(d => d.read_coverage?.unread_parts === parts).map(d => d.n)) }));
+  base.basis.splice(1, 0, ...unread.map(({ parts, names }) =>
+    `${sentenceStart(names)} ${names.includes('records') ? 'were' : 'was'} read without ${parts}`));
+  base.missing = [...unread.map(({ parts, names }) => `${sentenceStart(parts)} of ${names} ${UNREAD_PARTS_MISSING}`), ...(base.missing || [])];
   let percent = Math.min(base.percent,exclusiveCeiling) - deductions.reduce((sum, d) => sum + d.amount, 0);
   const exactClaims = grounding.every((g, i) => !/\[\d+\]/.test(sentences[i]) || g.exact);
   const claimFigures = new Set(figures(cleaned.body));

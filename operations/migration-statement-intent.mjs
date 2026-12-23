@@ -29,7 +29,9 @@ function ensureDirectory(path) {
 
 /** Durable, content-free write-ahead proof for independently committed ALTERs.
  * The exclusive file is also the dispatch claim: a second invocation can only
- * inspect. Even an empty/torn file blocks dispatch, never authorizes a retry.
+ * inspect. A torn file blocks dispatch, never authorizes a retry. An empty one
+ * was never finished: dispatch only follows the written and flushed record, so
+ * nothing was sent for it and the next claim completes it.
  */
 export function createMigrationStatementIntentStore({
   accountId, databaseId, migrationChecksum,
@@ -51,6 +53,7 @@ export function createMigrationStatementIntentStore({
       fd = openSync(pathFor(statement), constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096) throw new Error("unsafe intent");
+      if (stat.size === 0) return false;
       if (readFileSync(fd, "utf8") !== JSON.stringify(recordFor(statement)) + "\n") throw new Error("invalid intent");
       return true;
     } catch (error) {
@@ -67,8 +70,13 @@ export function createMigrationStatementIntentStore({
         fd = openSync(pathFor(statement), "wx", 0o600);
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
-        read(statement);
-        return false;
+        if (read(statement)) return false;
+        fd = openSync(pathFor(statement), constants.O_RDWR | (constants.O_NOFOLLOW || 0));
+        const prior = fstatSync(fd);
+        if (!prior.isFile() || prior.size !== 0 || prior.nlink !== 1) {
+          closeSync(fd);
+          throw new Error("Migration intent cannot be verified. No database change was sent.");
+        }
       }
       // Never remove an incomplete claim on error: a restart must fail closed.
       try {
@@ -77,6 +85,12 @@ export function createMigrationStatementIntentStore({
       } finally { closeSync(fd); }
       syncDirectory(directory);
       return true;
+    },
+    // Time since the claim. Either direction counts, so a corrected computer
+    // clock cannot keep an old claim young for ever.
+    age(statement) {
+      if (!read(statement)) return 0;
+      try { return Math.abs(Date.now() - lstatSync(pathFor(statement)).mtimeMs); } catch { return 0; }
     },
     clear(statement) {
       if (!read(statement)) return;

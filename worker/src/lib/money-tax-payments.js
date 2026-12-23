@@ -12,9 +12,10 @@ const taxTypes = new Map([
 ]);
 
 // Property, payroll and state tax bills say "tax" or name the office that collects it. They are listed with the
-// type unproved, like the others. Help with taxes and money put aside for taxes are not tax payments.
-const taxBill = /\b(?:tax(?:es)?|county treasurer|dep(?:artmen)?t (?:of )?rev(?:enue)?|cdtfa)\b/;
-const notTaxBill = /\b(?:prep|preparers?|preparation|services?|software|block|hewitt|cpas?|accountants?|accounting|advis[oe]rs?|advisory|consult(?:ants?|ing)?|relief|resolution|defense|attorneys?|law|transfers?|savings|reserves?|refunds?)\b/;
+// type unproved, like the others. A bank text holds 16 characters of that office's name: "GA DEPT OF REVEN".
+// Help with taxes and money put aside for taxes are not tax payments.
+const taxBill = /\b(?:tax(?:es|ation)?|county treas(?:u|ury?|urer?)?|dep(?:artmen)?t (?:of )?rev(?:e|en|enu|enue)?|cdtfa|edd(?= (?:eft|e ?pay|tax|pay|pmt|pymt|\d)|$))\b/;
+const notTaxBill = /\b(?:prep|preparers?|preparation|services?|software|block|hewitt|cpas?|accountants?|accounting|advis[oe]rs?|advisory|consult(?:ants?|ing)?|relief|resolution|defense|solutions?|pros?|professionals?|associates?|attorneys?|law|transfers?|xfers?|trf|tfr|savings|reserves?|refunds?|to tax (?:acct|account|fund)|(?<!commercial )rent|lease|invoices?|liberty tax)\b/;
 const namesTaxBill = row => {
   const text = normalizeLedgerText([row.description, row.payee].filter(Boolean).join(' '));
   return taxBill.test(text) && !notTaxBill.test(text);
@@ -49,7 +50,8 @@ export function taxPaymentRows(snapshot, decisions, { from, to }, possibleTaxYea
     const flagged = decision?.kind_unproved === 'tax_payment_type_unproved' || decision?.estimate_reason === 'tax_payment_type_unproved';
     // Transfer proof, duplicate precedence and confirmed categories can mask the risk flag.
     const evidence = taxEvidence(row);
-    if (!flagged && !typedTax && !evidence && !hasTaxPaymentParty(row) && !hasTaxPaymentWording(row) && !namesTaxBill(row)) continue;
+    if (!flagged && !typedTax && !evidence && !hasTaxPaymentParty(row) && !hasTaxPaymentWording(row) &&
+        (decision?.money_kind === 'own_transfer' || !namesTaxBill(row))) continue;
     const item = {
       id: row.id, tenant_id: row.tenant_id, txn_uid: row.txn_uid, posted_on: row.posted_on,
       payee: row.payee ?? null, amount_minor: row.amount_minor, amount: moneyMinorNumber(row.amount_minor, row.currency), currency: row.currency,
@@ -72,6 +74,20 @@ export function taxPaymentRows(snapshot, decisions, { from, to }, possibleTaxYea
   }
   const order = (a, b) => a.posted_on.localeCompare(b.posted_on) || a.id - b.id;
   return memoYear ? rows.sort(order) : [...rows.sort(order), ...excluded.sort(order)];
+}
+
+/** The posting year's sum over every payment found. The list can be cut, by max_rows or by the size of the reply. */
+export function taxPaymentTotals(posted) {
+  const totals = new Map();
+  for (const group of taxPaymentPage({ rows: posted }).groups) {
+    const key = JSON.stringify([group.tenant_id, group.currency]);
+    const total = totals.get(key) ?? { tenant_id: group.tenant_id, currency: group.currency, payments: 0, minor: 0n };
+    total.payments += group.count;
+    total.minor += BigInt(group.subtotal_minor);
+    totals.set(key, total);
+  }
+  return [...totals.values()].map(({ minor, ...total }) => ({ ...total,
+    total_minor: minor <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(minor) : String(minor), covers: 'every payment found in the posting year, listed or not' }));
 }
 
 export function taxPaymentPage(result) {

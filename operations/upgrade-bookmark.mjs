@@ -322,6 +322,37 @@ export function saveUpgradeBookmark(record, options) {
   return accessUpgradeFile(record, options);
 }
 
+/** The newest restore point an update saved on this computer for one database.
+ * A killed update leaves no D1 history row, so this receipt can be its only
+ * trace. It is shown to the owner and never restored by itself, so a plain
+ * read is enough. Restore points of `brain clean` carry a purpose.
+ */
+export function newestUpgradeBookmark({ accountId, databaseId }, {
+  directory = join(homedir(), ".brain", "upgrade-bookmarks"), io = fs,
+} = {}) {
+  let names;
+  try { names = io.readdirSync(directory); } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  let newest = null;
+  for (const name of names) {
+    let saved;
+    if (!name.endsWith(".json")) continue;
+    const path = join(directory, name);
+    const file = io.lstatSync(path);
+    if (!file.isFile() || file.size > 65536) continue;
+    const content = io.readFileSync(path, "utf8");
+    try { saved = JSON.parse(content); } catch { continue; }
+    if (saved?.account_id !== accountId || saved.database_id !== databaseId || saved.purpose !== undefined ||
+        typeof saved.bookmark !== "string" || !/^[a-zA-Z0-9._:+/=~-]{1,1024}$/.test(saved.bookmark) ||
+        !Number.isFinite(Date.parse(saved.captured_at))) continue;
+    saved.captured_at = new Date(saved.captured_at).toISOString();
+    if (!newest || Date.parse(saved.captured_at) > Date.parse(newest.captured_at)) newest = saved;
+  }
+  return newest;
+}
+
 export function upgradeSelfcheckCheckpoint(binding, { home = homedir(), ...options } = {}) {
   if (!/^[a-f0-9]{64}$/u.test(binding)) throw new Error("invalid update checkpoint binding");
   const filename = `selfcheck-${binding}.json`;

@@ -71,7 +71,7 @@ import { readCurrentIngestParts, revalidateIngestProgress } from "./operations/i
 
 import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync, appendFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { saveUpgradeBookmark, WINDOWS_UPGRADE_BOOKMARK_ACL_TIMEOUT_MS } from "./operations/upgrade-bookmark.mjs";
+import { newestUpgradeBookmark, saveUpgradeBookmark, WINDOWS_UPGRADE_BOOKMARK_ACL_TIMEOUT_MS } from "./operations/upgrade-bookmark.mjs";
 import {
   bankSelfcheckRows, captureUpdateSelfcheck, equivalentDailyBridgeReplacement, previewUpdateSelfcheck, summarizeUpdateSelfcheck,
   openUpdateSelfcheck, sourceSelfcheckRows, updateSelfcheckMessage, UPDATE_SELFCHECK_RECEIPT_FAILED,
@@ -2175,6 +2175,25 @@ export function commandPath(value, { platform = process.platform } = {}) {
     : quotePosixArgument(text);
   const simple = platform === "win32" ? /^[a-z0-9_./:\\-]+$/i : /^[a-z0-9_./:-]+$/i;
   return simple.test(text) ? text : quoted;
+}
+
+/**
+ * Is a setup file with answers here? A stop right after its creation leaves it
+ * empty. Nothing is set up at that point, so the empty file is cleared and
+ * setup begins again; asking the owner to repair its text can never work. A
+ * file younger than two seconds may belong to a setup that is still writing it.
+ */
+function setupFileSaved(target) {
+  if (!existsSync(target)) return false;
+  const file = lstatSync(target);
+  if (!file.isFile() || file.nlink !== 1 || file.size !== 0 || Date.now() - file.mtimeMs < 2_000) return true;
+  const parent = lstatSync(dirname(resolve(target)));
+  if (!parent.isDirectory() || parent.isSymbolicLink()) return true;
+  const again = lstatSync(target);
+  if (again.dev !== file.dev || again.ino !== file.ino || again.ctimeMs !== file.ctimeMs ||
+      again.size !== 0 || again.nlink !== 1 || !again.isFile()) return true;
+  unlinkSync(target);
+  return false;
 }
 
 /** Create a new manifest and its private install folder without following a link. */
@@ -5078,6 +5097,7 @@ export async function cmdHealth(manifestPath, {
   const documentsUrl = `${base}/api/admin/brain/documents`;
   let documentsTransportRetryAvailable = true;
   let projectionReadinessPrepared = false;
+  let rebuildAhead = false;
   const requestDocuments = async () => {
     try {
       return await request(documentsUrl, {
@@ -5200,7 +5220,7 @@ export async function cmdHealth(manifestPath, {
         // paused Worker generation. Perform the update's one exact D1 rebase
         // only at this point, then refresh the authenticated receipt before
         // accepting or refusing projection readiness.
-        await prepareProjectionReadiness();
+        rebuildAhead = (await prepareProjectionReadiness(inventory.vector_readiness))?.rebuild === true;
         projectionReadinessPrepared = true;
         if (i >= receiptAttempts) {
           die(
@@ -5308,6 +5328,9 @@ export async function cmdHealth(manifestPath, {
               "      Health cannot pass from queue depth alone because Vectorize mutations are asynchronous."
           );
         }
+        // The update rebuilds this index itself after its database step, under
+        // the same pause. Asking for a finished index here stops every retry.
+        if (rebuildAhead) return;
         if (backlog.pending > 0) {
           const pendingLabel = backlog.pending_is_capped === true
             ? "over 10,000 pieces"
@@ -6047,8 +6070,9 @@ function uncertainMigrationStatementMessage(index, total, migrationName) {
  * treating that exact statement as already applied. All other statements in
  * restart-sensitive migrations must themselves be idempotent.
  * cmdMigrate supplies durable statement intent; callers with injected database
- * adapters can supply their own store. An unresolved claim never grants resend
- * authority, including when the previous process died before its first reply.
+ * adapters can supply their own store. An unresolved claim alone never grants
+ * resend authority, including when the previous process died before its first
+ * reply. Only a claim 15 minutes old with the column still absent does.
  */
 export async function runRestartSafeMigrationStatements(
   statements,
@@ -6072,8 +6096,9 @@ export async function runRestartSafeMigrationStatements(
   }
   const interval = Math.max(1, Math.trunc(Number(pollIntervalMs) || 30_000));
   const deadline = Math.max(interval, Math.trunc(Number(pollDeadlineMs) || 15 * 60_000));
-  const waitForColumnInventory = async (descriptor, firstFailure, { returnWhenAbsent }) => {
-    const startedAt = now();
+  const waitForColumnInventory = async (descriptor, firstFailure, { returnWhenAbsent, statement }) => {
+    let startedAt = now();
+    let resent = false;
     log(
       `Checking an unconfirmed database change (adding ${descriptor.table}.${descriptor.column}). ` +
       `Its delivery and completion are not yet proved. Checking every ${migrationDuration(interval)} ` +
@@ -6120,6 +6145,20 @@ export async function runRestartSafeMigrationStatements(
         return "absent";
       }
       log(`column still absent (${migrationDuration(now() - startedAt)} so far)`);
+      // Only an exact, aged ADD COLUMN claim and a successful inventory
+      // identifying the table permit one retry. Still require exact readback
+      // even when the original request races this one and wins.
+      if (!resent && inspected.results.length && inspected.results.every(row => typeof row?.name === "string") &&
+          statementIntent?.age?.(statement) >= 15 * 60_000) {
+        resent = true;
+        log(`The column is still missing after 15 minutes. Trying once more to add ${descriptor.table}.${descriptor.column} again.`);
+        try {
+          await queryStatement(statement);
+        } catch (error) {
+          if (!["duplicate", "transient"].includes(migrationFailureKind(error))) throw error;
+        }
+        startedAt = now();
+      }
     }
     // An absent column proves neither dispatch nor provider progress: the
     // process may have died between durable intent and dispatch. All failed
@@ -6167,14 +6206,14 @@ export async function runRestartSafeMigrationStatements(
       } catch (error) {
         const kind = migrationFailureKind(error);
         if (!["transient", "duplicate", ...(unresolvedIntent ? ["unreachable"] : [])].includes(kind)) throw error;
-        const result = await waitForColumnInventory(descriptor, error, { returnWhenAbsent: !unresolvedIntent });
+        const result = await waitForColumnInventory(descriptor, error, { returnWhenAbsent: !unresolvedIntent, statement });
         skipped = result === "present";
         recoveredAfterSlowApply = skipped;
       }
     }
     if (descriptor && !skipped && statementIntent &&
         (unresolvedIntent || !statementIntent.claim(statement))) {
-      await waitForColumnInventory(descriptor, null, { returnWhenAbsent: false });
+      await waitForColumnInventory(descriptor, null, { returnWhenAbsent: false, statement });
       skipped = true;
       recoveredAfterSlowApply = true;
     }
@@ -6198,7 +6237,7 @@ export async function runRestartSafeMigrationStatements(
           throw error;
         }
 
-        const result = await waitForColumnInventory(descriptor, error, { returnWhenAbsent: false });
+        const result = await waitForColumnInventory(descriptor, error, { returnWhenAbsent: false, statement });
         skipped = result === "present";
         recoveredAfterSlowApply = skipped;
       }
@@ -8307,6 +8346,21 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       if (usesD1VectorOutbox && !resumeRuntime) {
         const readPrePauseBacklog = options.readUpdateBacklog ?? readUpdateBacklog;
         await runStage("paused vector-drain deployment", async ({ manifest }) => {
+          // A Brain that was never updated has no proven base yet for finishing a
+          // queue under the pause. Record it while its index is proven and its
+          // queue is empty. Otherwise a document that arrives after the check
+          // below stops every retry, and going back as well.
+          if (Number(before?.schema_version || 0) >= 13) {
+            try {
+              await queryDatabase(accountId, dbId,
+                `UPDATE install_state
+                    SET vector_projection_bootstrap_protocol = 'bootstrap-v2',
+                        vector_projection_bootstrap_base_count = (SELECT COUNT(*) FROM chunks)
+                  WHERE id = 1 AND vector_projection_status = 'verified'
+                    AND vector_projection_bootstrap_protocol IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM vector_outbox)`);
+            } catch { /* The update is no worse off than before without it. */ }
+          }
           if (readPrePauseBacklog) {
             let immediateBacklog;
             try {
@@ -8367,10 +8421,10 @@ export async function cmdUpgrade(manifestPath, options = {}) {
             reachOnly: true,
             requireProjectionReady: true,
             prepareProjectionReadiness: Number(before?.schema_version || 0) >= 13
-              ? async () => {
+              ? async (readiness) => {
                   const context = { accountId, databaseId: dbId, queryDatabase };
                   const cut = await rebasePausedVerifiedProjection(context);
-                  if (cut.reason !== "vector_work_queued") return cut;
+                  if (cut.rebased) return cut;
                   // The authenticated health boundary has already proved this
                   // exact paused generation and backend. Only the existing v2
                   // lease/receipt protocol may finish accepted pause-window
@@ -8381,8 +8435,27 @@ export async function cmdUpgrade(manifestPath, options = {}) {
                             vector_projection_bootstrap_protocol AS protocol
                        FROM install_state WHERE id = 1`);
                   const row = state?.results?.[0];
+                  const queued = cut.reason === "vector_work_queued";
+                  // Going back, or a rebuild that was cut off, asks for a full
+                  // rebuild: that is this update's own step after the database
+                  // step. An empty queue whose last check was not made yet is
+                  // finished here, because a paused Worker never makes it.
+                  // Neither can remove a vector that D1 no longer knows.
+                  const rebuild = state?.results?.length === 1 && row.status === "bootstrap_required";
+                  if (rebuild || (!queued && readiness?.reason !== "accepted_mutation_processing")) {
+                    const exact = (await queryDatabase(accountId, dbId,
+                      `SELECT (SELECT COUNT(*) FROM chunks) AS expected_vectors,
+                              (SELECT COUNT(*) FROM vector_outbox WHERE op = 'delete') AS deletes`))?.results?.[0];
+                    if (![exact?.expected_vectors, exact?.deletes].every(value => Number.isSafeInteger(value) && value >= 0)) {
+                      throw new Error("the paused projection corpus count is invalid");
+                    }
+                    if (readiness?.actual_vectors - exact.deletes > exact.expected_vectors) {
+                      die(vectorCountMismatchFailure(exact.expected_vectors, readiness.actual_vectors, { pausedForUpgrade: true }));
+                    }
+                  }
+                  if (rebuild) return { ...cut, rebuild };
                   if (state?.results?.length !== 1 || !Number.isSafeInteger(Number(row?.schema_version)) ||
-                      Number(row.schema_version) < 13 || row.protocol !== "bootstrap-v2" ||
+                      Number(row.schema_version) < 13 || (queued && row.protocol !== "bootstrap-v2") ||
                       !["pending", "verified"].includes(row.status)) {
                     throw new Error("the paused queue cannot be completed from this unverified projection state; keep its recovery checkpoint");
                   }
@@ -25944,6 +26017,7 @@ export async function diagnoseStuckUpgrade(manifestPath, options = {}) {
   const queryDatabase = options.d1Query ?? d1Query;
 
   let lastRun = null;
+  let savedPoint = null;
   let installRow = null;
   let detailError = null;
   if (dbId) {
@@ -25953,9 +26027,24 @@ export async function diagnoseStuckUpgrade(manifestPath, options = {}) {
         acct.id, dbId,
         "SELECT started_at, finished_at, from_version, to_version, status, d1_bookmark, detail FROM upgrade_runs ORDER BY started_at DESC LIMIT 1",
       );
-      lastRun = runs?.results?.[0] || null;
+      const run = runs?.results?.[0] || null;
       const state = await queryDatabase(acct.id, dbId, "SELECT * FROM install_state WHERE id = 1");
       installRow = state?.results?.[0] || null;
+      // A killed update writes no history row, so the newest row can belong to
+      // an update before it. Restoring that bookmark would discard everything
+      // this Brain saved since. Only a failed run can own this pause, and only
+      // while no newer restore point, document or payment is known.
+      const saved = newestUpgradeBookmark({ accountId: acct.id, databaseId: dbId }, options.bookmarkOptions);
+      if (saved && saved.bookmark !== run?.d1_bookmark &&
+          !(Date.parse(saved.captured_at) < Date.parse(run?.started_at))) savedPoint = saved;
+      const ended = Date.parse(run?.finished_at);
+      const later = run?.status === "failed" && !savedPoint && Number.isFinite(ended) &&
+          ended >= Date.parse(run.started_at) ? await queryDatabase(
+        acct.id, dbId,
+        "SELECT EXISTS(SELECT 1 FROM documents WHERE ingested_at > ?) OR EXISTS(SELECT 1 FROM fin_transactions WHERE recorded_at > ?) AS found",
+        [ended, new Date(ended).toISOString()],
+      ) : null;
+      if (later?.results?.length === 1 && later.results[0].found === 0) lastRun = run;
     } catch (error) {
       detailError = String(error?.message || error).slice(0, 160);
     }
@@ -25969,7 +26058,7 @@ export async function diagnoseStuckUpgrade(manifestPath, options = {}) {
   const pausedSinceMs = lastRun?.started_at ? Date.parse(lastRun.started_at) : null;
   const pausedForMs = Number.isFinite(pausedSinceMs) ? Date.now() - pausedSinceMs : null;
 
-  return { ...probe, lastRun, installRow, stage, pausedSinceMs, pausedForMs, detailError };
+  return { ...probe, lastRun, savedPoint, installRow, stage, pausedSinceMs, pausedForMs, detailError };
 }
 
 function humanDuration(ms) {
@@ -26002,6 +26091,11 @@ function printStuckUpgradeDiagnosis(diagnosis) {
     console.log(`    paused since:         ${diagnosis.lastRun.started_at} (${humanDuration(diagnosis.pausedForMs)} ago)`);
   }
   if (diagnosis.lastRun?.d1_bookmark) console.log(`    D1 recovery bookmark: ${diagnosis.lastRun.d1_bookmark}`);
+  if (diagnosis.savedPoint) {
+    const { bookmark, captured_at: savedAt } = diagnosis.savedPoint;
+    console.log("    The update history does not identify a safe restore point for this pause.");
+    console.log(`    This computer last saved restore point ${bookmark} at ${savedAt} (${humanDuration(Date.now() - Date.parse(savedAt))} ago)`);
+  }
   if (diagnosis.detailError) console.log(`    (could not read the full upgrade_runs detail: ${diagnosis.detailError})`);
   console.log("");
 }
@@ -26050,7 +26144,10 @@ export async function cmdDoctorRepair(manifestPath, options = {}) {
         "this brain is paused, but no D1 restore bookmark could be found in upgrade_runs for the\n" +
           "      failed run, so an automatic rollback has no safe target.\n" +
           "      Resume instead: brain doctor <manifest> --repair --yes\n" +
-          "      Or find the bookmark yourself and run: brain rollback <manifest> <bookmark>",
+          (diagnosis.savedPoint
+            ? `      Or preview the restore point this computer saved at ${diagnosis.savedPoint.captured_at} with\n` +
+              `      brain rollback <manifest> ${diagnosis.savedPoint.bookmark}`
+            : "      Or find the bookmark yourself and run: brain rollback <manifest> <bookmark>"),
       );
     }
     if (!confirmed) {
@@ -27139,6 +27236,25 @@ export async function setupWorkerScriptExists(manifestPath, options = {}) {
   return scripts.some((row) => row.id === scriptName);
 }
 
+/**
+ * Was this exact Worker never given its Brain key? Read-only. Without a key it
+ * has never served an owner, a connector or a load. A list that cannot be read
+ * proves nothing, so setup stops before it changes anything.
+ */
+export async function setupWorkerNeverKeyed(manifestPath, options = {}) {
+  const { m } = loadManifest(manifestPath);
+  const account = await (options.resolveAccount ?? resolveAccount)(m);
+  const scriptName = m.brain?.worker_name || `${m.client?.slug || "client"}-brain`;
+  let names;
+  try {
+    names = await readWorkerSecretNameInventory(
+      `/accounts/${account.id}/workers/scripts/${scriptName}/secrets`, { request: options.cf ?? cf });
+  } catch {
+    die("setup could not read whether the existing Worker already has its Brain key. Nothing was changed. Rerun setup.");
+  }
+  return !names.includes("ADMIN_KEY");
+}
+
 export async function ensureSetupDrainSchedule(manifestPath, options = {}) {
   const { m } = loadManifest(manifestPath);
   const cfg = m.infrastructure?.cloudflare || {};
@@ -27244,7 +27360,7 @@ async function cmdInit(manifestPath, options = {}) {
         "  Example: brain init \"$HOME/Financial Brain/brain.manifest.json\"\n" +
         "  Optional: --name \"Acme Inc\"  --slug acme  --account <cloudflare account id>");
   }
-  if (existsSync(target)) {
+  if (setupFileSaved(target)) {
     closePrompts();
     die(`${relative(process.cwd(), target)} already exists, so nothing was written.\n` +
         "  Run `brain setup` with that same path to carry on.");
@@ -27428,7 +27544,7 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
   const shownTarget = commandPath(displayPath(target));
   console.log(`\n  ${c.bold("STEP 2 of 6 · about your Brain")}\n`);
   let m;
-  const resumed = existsSync(target);
+  const resumed = setupFileSaved(target);
   if (resumed) {
     m = loadManifest(target).m;
     const savedProfile = m.infrastructure?.cloudflare?.auth_profile || null;
@@ -27598,6 +27714,17 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
         (pinnedPath) => (options.ensureSetupDrainSchedule ?? ensureSetupDrainSchedule)(pinnedPath),
       );
       ok(`this brain is already installed and live on ${PRODUCT_VERSION}; no cutover, migration or deploy needed`);
+    } else if (workerAlreadyExisted && usesD1 && preparedAdminKey?.source === "generated" &&
+        await runPinnedSetupStage(
+          "setup Worker key check",
+          (pinnedPath) => (options.setupWorkerNeverKeyed ?? setupWorkerNeverKeyed)(pinnedPath),
+        )) {
+      // A first setup stopped between uploading this Worker and saving its key.
+      // Nobody can have used it, so there is no writer to pause. The cutover
+      // below would pause it and then ask for the key that does not exist yet,
+      // and `brain update` needs that key too: the owner could never get out.
+      // Upload it again as a first setup does; migrate keeps its own guard.
+      workerAlreadyExisted = false;
     } else if (workerAlreadyExisted && usesD1) {
       // The probe above returns null for an unreachable Worker AND for one that
       // is paused for an upgrade. Only the first is a cutover candidate. A
@@ -35264,7 +35391,7 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}, depen
   // A sidecar is written before any manifest/resource creation. Only that
   // original, digest-bound ceremony can authorize continuing an incomplete run.
   const prior = existsSync(sidecar) ? readFileSync(sidecar, "utf8") : null;
-  const original = existsSync(manifest) ? readFileSync(manifest, "utf8") : null;
+  const original = setupFileSaved(manifest) ? readFileSync(manifest, "utf8") : null;
   let state = prior === null ? null : JSON.parse(prior);
   // Picker handles belong to one window. Bind both sides to the actual saved
   // directory identity and exact arguments below, while comparing the mode.
@@ -35564,7 +35691,7 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
     const selected = folder?.mode === "selected" && Object.keys(folder).length === 2 && /^[a-f0-9]{32}$/.test(folder.selectionId || "") && typeof flags.path === "string" && flags.path.length > 0;
     if (!skip && !selected) throw installerPause("INSTALLER_FOLDER_CHOICE_REQUIRED");
   }
-  const resumed = existsSync(target);
+  const resumed = setupFileSaved(target);
   const manifest = resumed ? loadManifest(target).m : null;
   if (browserSignIn && resumed) {
     die("--browser-sign-in is for a fresh setup. For an older manifest, use --adopt-cloudflare-profile after the owner approves adoption.");
