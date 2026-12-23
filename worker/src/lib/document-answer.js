@@ -1,3 +1,4 @@
+import { bankComparisonUnresolved } from './bank-balance-tie-out.js';
 import { withGoogleContentNotice } from './google-content-debt.js';
 import { calendarCancellationPresentation } from './calendar-cancellation.js';
 import { documentEvidenceRevision, storedReadCoverage } from './document-read-coverage.js';
@@ -14,7 +15,7 @@ import { unknownMoneyConfidence } from './money-confidence.js';
 // tools' feed/freshness confidence assessment, so that missing assessment is
 // scored zero rather than inferring certainty from a successful ledger read.
 export function finalizeOwnerLedgerAnswer(body, comparison = null) {
-  const unverified = comparison?.unavailable || comparison?.checks.some(check => check.state !== 'match');
+  const unverified = comparison?.unavailable || comparison?.checks.some(bankComparisonUnresolved);
   if (unverified) {
     const detail = comparison.reason === 'tie_out_gap'
       ? 'The effect on this total is unknown.'

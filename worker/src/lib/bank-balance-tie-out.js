@@ -193,6 +193,11 @@ export async function reserveBankBalanceCheck(env,itemRef,now,retry=null) {
   return result?.attempt_day === slot;
 }
 
+// Net agreement settles the balance question only. The money readers
+// assess transaction history independently from this arithmetic check.
+export const bankComparisonUnresolved = check =>
+  check.unresolved_gap || !['match','net_only'].includes(check.state);
+
 // Coverage retains each dated amount and missing check once; repeated per-account
 // prose in internal confidence must not crowd a readable figure out of MCP.
 export function moneyBankBalanceChecks(result) {
@@ -344,6 +349,7 @@ function describe(row, owner) {
   const money = n => `${row.currency} ${moneyMinorText(Math.abs(n),row.currency)}`;
   const label = accountLabel(row);
   let text = row.state === 'match' ? `Matches the bank as of ${date}.`
+    : row.state === 'net_only' ? `The totals add up. The difference is ${money(0)} as of ${date}. I haven’t checked every entry against a statement yet.`
     : gapState(row.state) ? `Off by ${money(row.gap_minor)} as of ${date}.`
     : ({opening_required:'A saved opening bank observation is available; the next same-time daily comparison is missing.',
       account_missing:'This provider account is missing from the Brain ledger.',provider_unavailable:'The provider current balance is unavailable.',
@@ -370,8 +376,11 @@ function describe(row, owner) {
     : ` Pending holds are excluded from the computed balance${exact(row.pending_net_minor) ? ` (${row.pending_count} holds, net ${row.currency} ${moneyMinorText(row.pending_net_minor,row.currency)})` : '; their amount is unknown'}.`;
   if (row.anchor_json) {
     const {asOf:opening, reviewedOpening} = JSON.parse(row.anchor_json);
-    if (reviewedOpening && row.state === 'match') {
+    if (reviewedOpening && ['match','net_only'].includes(row.state)) {
       text += ` Based on your review, I counted the ${money(reviewedOpening.adjustment)} difference for ${opening.slice(0,10)} as part of the opening balance.`;
+    }
+    if (row.state === 'net_only' && row.provider === 'simplefin') {
+      return `${label}: ${text} Net change checked since ${opening.slice(0,10)}.`;
     }
     text += owner
       ? ` Net change checked since ${opening.slice(0,10)}. Matching net balances do not prove every deposit or payment was recorded.`
@@ -404,6 +413,18 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
           !await reviewedHistory(read,a,anchor.asOf.slice(0,10),anchor.reviewedOpening.through,anchor.reviewedOpening.proof)) state = 'ledger_unverified';
         else if (['match','opening_required'].includes(state) && (!instant(a.checked_at) || Date.parse(a.checked_at)>now || now-Date.parse(a.checked_at)>86400000 ||
           !instant(a.as_of) || now-Date.parse(a.as_of)>86400000)) state = gapState(a.state) ? a.state : 'stale';
+      }
+      // The stored state is the arithmetic checkpoint used by both bank
+      // readers. Even two independent balances cannot distinguish a missing
+      // payment and refund from no movement. Only certify the covered rows,
+      // through this cut, while their independent comparison is still valid.
+      if (state === 'match') {
+        const anchor = a.anchor_json && JSON.parse(a.anchor_json);
+        if (a.unresolved_gap || a.gap_minor !== 0 || !exact(a.bank_position_minor) ||
+            a.computed_position_minor !== a.bank_position_minor || anchor?.identity !== a.identity_json ||
+            !instant(anchor.asOf) || !await reviewedHistory(read,a,anchor.asOf.slice(0,10),a.as_of.slice(0,10))) {
+          state = 'net_only';
+        }
       }
       a.shared_mask = (masks.get(a.mask)?.size || 0)>1;
       if (gapState(state) || a.unresolved_gap) {
@@ -445,7 +466,7 @@ export async function bankBalanceCheckReason(env) {
   } catch { return null; }
 }
 
-/** A match certifies only the observed net comparison, never complete history. */
+/** Public help cannot report verification from a zero difference alone. */
 export async function helpBankTieOutStatus(env, {now = Date.now()} = {}) {
   if (await bankBalanceCheckReason(env) === 'tie_out_gap') return 'gap';
   const observed = await readBankBalanceChecks(env, {now});

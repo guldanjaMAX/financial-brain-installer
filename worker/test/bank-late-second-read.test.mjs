@@ -80,7 +80,7 @@ for (const late of [4, 5, 10, 20, 30, 45]) test(`a payment listed ${late} days a
   await s.day(listed, rows);
   assert.deepEqual(state(s.check()), ['match', 0, 0]);
   assert.deepEqual(s.saved(), [['rent', date(4), -900], ['late', date(5), -20], ['card', date(6), -31.5]]);
-  assert.match(await s.told(listed), new RegExp(`Matches the bank as of ${date(listed)}`));
+  assert.match(await s.told(listed), new RegExp(`The totals add up[.] The difference is USD 0[.]00 as of ${date(listed)}.*statement yet`));
   assert.equal(await bankBalanceCheckReason(s.f.env), null);
   await s.through(listed + 1, listed + 4, rows);
   assert.equal(s.saved().length, 3);
@@ -867,4 +867,43 @@ test('An earlier charge cannot fill the gap left by a second charge after a refu
   assert.deepEqual([state(s.check()), names(s)], [['gap', -19200, 1], ['first', 'credit']]);
   await s.through(14, 17, rows);
   assert.deepEqual([state(s.check()), names(s).sort()], [['match', 0, 0], ['credit', 'first', 'other', 'refund', 'rent', 'tools']]);
+});
+
+test('opposite omissions leave a useful balance and subtotal without certifying either gross total', async t => {
+  const s = await bank(t);
+  const rows = [pay('listed', 4, -20), pay('unlisted', 6, -81.43, 99), pay('unlisted-return', 6, 81.43, 99)];
+  await s.through(3, 12, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['listed']]);
+  const now = Date.parse(at(12)) + 60_000;
+  const answer = await queryMoney(s.f.env, { sql: 'SELECT SUM(amount_minor) AS cents FROM fin_transactions',
+    period_end: date(12) }, { now: () => now });
+  assert.equal(answer.rows[0].cents, 2000);
+  assert.ok(answer.confidence.percent < 90);
+  const owner = await readBankBalanceChecks(s.f.env, { now, owner: true });
+  assert.equal(owner.checks[0].state, 'net_only');
+  assert.equal(owner.reason, null);
+  assert.deepEqual(owner.checkup_lines, []);
+  for (const text of [owner.coverage_text, answer.bank_tie_out.coverage_text]) {
+    assert.match(text, /add up.*USD 0\.00.*2026-12-12.*statement/i);
+    assert.doesNotMatch(text, /Matches the bank|off by|confidence|\d+%/i);
+  }
+});
+
+test('a current statement comparison proves the postings only while those exact rows are covered', async t => {
+  const s = await bank(t);
+  await s.through(3, 12, [pay('listed', 4, -20), pay('received', 6, 40)]);
+  const scope = { accountRef: s.ref('main'), from: date(2), to: date(12), now: at(12, 16) };
+  const preview = await maintainSimpleFinCoverage(s.f.env, scope);
+  assert.equal(preview.transaction_count, 2);
+  const approved = await maintainSimpleFinCoverage(s.f.env, { ...scope, dryRun: false, approve: preview.plan_hash, confirmSourceComparison: true });
+  assert.equal(approved.mutation_count, 1);
+  const read = async () => (await readBankBalanceChecks(s.f.env, {now: Date.parse(at(12, 17)), owner: true})).checks[0];
+  const checked = await read();
+  assert.equal(checked.state, 'match');
+  assert.match(checked.text, /Matches the bank as of 2026-12-12/);
+  s.f.raw("UPDATE fin_transactions SET description='Edited after comparison' WHERE external_id='listed'");
+  const changed = await read();
+  assert.equal(changed.state, 'net_only');
+  assert.match(changed.text, /statement/);
+  assert.doesNotMatch(changed.text, /Matches the bank/);
 });

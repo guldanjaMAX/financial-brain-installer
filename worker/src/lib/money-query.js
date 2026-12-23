@@ -1,5 +1,5 @@
 import {withOwnerCorrections} from './save-anything.js';
-import { readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
+import { readBankBalanceChecks, moneyBankBalanceChecks, bankComparisonUnresolved } from './bank-balance-tie-out.js';
 import { queryMeasureRisks, queryContextRisks, moneyRiskMateriality, questionMoneyEvidence, requestedMoneyRanking, inferredPostedMeasure } from './money-query-risk.js';
 import { certifyMoneyQuery } from './money-query-certificate.js';
 import { headlineCertificate, checkHeadlineSupport } from './money-headline-support.js';
@@ -1168,7 +1168,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       confidence=limitMoneyConfidence(confidence,'The owner time zone is unconfigured at this recent period boundary; the UTC calendar may select a different relative period or hide the remaining part of the owner day.',
         'The owner IANA time zone and confirmation of the asked dates and completed observation through the end of that owner day.',89);
     for (const gap of freshnessGaps) confidence = limitMoneyConfidence(confidence, gap.reason, gap.missing, freshnessFailed ? 0 : 69);
-    const unresolvedTieOut = bankTieOut.checks.filter(check => check.state !== 'match');
+    const unresolvedTieOut = bankTieOut.checks.filter(bankComparisonUnresolved);
     if (unresolvedTieOut.length)
       confidence = limitMoneyConfidence(confidence,'Bank balance comparisons remain unverified; see coverage.',
         'Compare balances and posted activity at the bank.',69);
