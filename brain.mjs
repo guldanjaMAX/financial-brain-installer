@@ -27227,6 +27227,25 @@ export async function setupWorkerScriptExists(manifestPath, options = {}) {
   return scripts.some((row) => row.id === scriptName);
 }
 
+/**
+ * Was this exact Worker never given its Brain key? Read-only. Without a key it
+ * has never served an owner, a connector or a load. A list that cannot be read
+ * proves nothing, so setup stops before it changes anything.
+ */
+export async function setupWorkerNeverKeyed(manifestPath, options = {}) {
+  const { m } = loadManifest(manifestPath);
+  const account = await (options.resolveAccount ?? resolveAccount)(m);
+  const scriptName = m.brain?.worker_name || `${m.client?.slug || "client"}-brain`;
+  let names;
+  try {
+    names = await readWorkerSecretNameInventory(
+      `/accounts/${account.id}/workers/scripts/${scriptName}/secrets`, { request: options.cf ?? cf });
+  } catch {
+    die("setup could not read whether the existing Worker already has its Brain key. Nothing was changed. Rerun setup.");
+  }
+  return !names.includes("ADMIN_KEY");
+}
+
 export async function ensureSetupDrainSchedule(manifestPath, options = {}) {
   const { m } = loadManifest(manifestPath);
   const cfg = m.infrastructure?.cloudflare || {};
@@ -27686,6 +27705,17 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
         (pinnedPath) => (options.ensureSetupDrainSchedule ?? ensureSetupDrainSchedule)(pinnedPath),
       );
       ok(`this brain is already installed and live on ${PRODUCT_VERSION}; no cutover, migration or deploy needed`);
+    } else if (workerAlreadyExisted && usesD1 && preparedAdminKey?.source === "generated" &&
+        await runPinnedSetupStage(
+          "setup Worker key check",
+          (pinnedPath) => (options.setupWorkerNeverKeyed ?? setupWorkerNeverKeyed)(pinnedPath),
+        )) {
+      // A first setup stopped between uploading this Worker and saving its key.
+      // Nobody can have used it, so there is no writer to pause. The cutover
+      // below would pause it and then ask for the key that does not exist yet,
+      // and `brain update` needs that key too: the owner could never get out.
+      // Upload it again as a first setup does; migrate keeps its own guard.
+      workerAlreadyExisted = false;
     } else if (workerAlreadyExisted && usesD1) {
       // The probe above returns null for an unreachable Worker AND for one that
       // is paused for an upgrade. Only the first is a cutover candidate. A
