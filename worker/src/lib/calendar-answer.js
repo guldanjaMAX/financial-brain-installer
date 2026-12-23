@@ -278,6 +278,8 @@ export async function calendarAnswer(env, question, { zone = null, now = Date.no
   const answer = written(found), loaded = setting.calendars.filter(calendar => calendar.loadedAt !== null);
   // Complete when the load time is all that had to be said about it.
   const complete = found.limits.length === 1 && found.limits[0].endsWith(NEWER) && !found.events.some(event => event.unsure);
+  // The calendar holds what was planned. It cannot know a newer wish in a mail or a text ("can we move the kickoff to the 12th").
+  const ahead = plan.words.length > 0 && found.events.find(event => isOn(event) && event.last >= setting.today);
   const citations = loaded.map((calendar, i) => ({ n: i + 1, title: calendar.outlook ? 'Outlook calendar' : 'Google calendar', source: calendar.name,
     ts: calendar.timeKnown ? new Date(calendar.loadedAt).toISOString() : null, date_reliable: calendar.timeKnown, text_source: 'native', text_reliable: true, lineage: { status: 'known', derived: false } }));
   return { mode: 'think', answer, citations, gaps: [], calendar: calendarRecord(setting, plan, found, LISTED),
@@ -285,6 +287,7 @@ export async function calendarAnswer(env, question, { zone = null, now = Date.no
     evidence_gate: { supported: true, complete, evidence: citations.map(citation => citation.n) },
     // The limits already stand in the answer, so they are not said twice.
     confidence: ownerConfidence({ percent: complete ? 95 : 70, basis: [answer.split('\n').find(line => /last loaded/i.test(line)) ?? answer.split('\n')[0]], missing: [] }),
+    ...(ahead ? { also_search: ahead.title.replace(/[\p{C}"<>[\]\s]+/gu, ' ').trim().slice(0, 100) } : {}),
     answer_contract: { version: 1, kind: 'calendar' } };
 }
 

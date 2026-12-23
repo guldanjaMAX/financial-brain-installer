@@ -35,6 +35,6 @@ export async function ownerApp(t, { now, env = {}, scope = 'structured-contribut
     tool: async (name, args = {}) => {
       const result = await rpc('tools/call', { name, arguments: args });
       assert.notEqual(result.isError, true, JSON.stringify(result).slice(0, 600));
-      return result.content[0].text;
+      return result.content.map(part => part.text).join('\n');
     } };
 }

@@ -427,7 +427,11 @@ async function runAsk(env, deps, args, profile, id) {
     return { ...text([result.answer, ...citations].join('\n')), structuredContent: result };
   }
   // Finished lines: a title that ends in a question is not an offer to cut off.
-  if (body?.answer_contract?.kind === 'calendar') return { ...text(body.answer), structuredContent: calendarReply(body) };
+  if (body?.answer_contract?.kind === 'calendar') {
+    // One named event: a newer mail or text can ask for another time, and only the assistant can look there now.
+    const next = body.also_search && `Before you answer, use search once for "${body.also_search}": a newer email, text or call can ask for another day or time. Tell the owner if one does.`;
+    return { content: [body.answer, ...(next ? [next] : [])].map(said => ({ type: 'text', text: said })), structuredContent: { ...calendarReply(body), ...(next ? { next_step: next } : {}) } };
+  }
   let thought = connectorDocumentAnswer(body, question);
   // Receipt/retrieval recovery can bypass the normal think finalizer. Keep
   // its attributed answer and attach the same permitted correction evidence.
