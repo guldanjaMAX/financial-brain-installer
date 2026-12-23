@@ -1067,6 +1067,8 @@ test('SimpleFIN and unknown identities remain generic and do not collide across 
   f.row('household-row', 'personal', '2026-09-01', 30); f.row('unmasked-row', 'unmasked', '2026-09-01', 40);
   const result = await queryMoney(f.env, { sql: 'WITH selected AS (SELECT * FROM txn) SELECT SUM(amount_minor) AS total FROM selected' });
   assert.equal(result.rows[0].total, 100);
+  const retained = await queryMoney(f.env, { sql: 'SELECT txn_uid FROM txn ORDER BY txn_uid' });
+  assert.deepEqual(retained.rows.map(row => row.txn_uid), ['archive-old', 'connected-row', 'household-row', 'unmasked-row']);
   assert.equal((await queryMoney(f.env, { sql: "SELECT side FROM txn WHERE account_slug='personal'" })).rows[0].side, 'personal');
 });
 

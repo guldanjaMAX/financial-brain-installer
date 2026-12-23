@@ -49,7 +49,7 @@ export const linkedCopy = `t.source_duplicate AND
 export function linkedPostingMatchCtes(source) {
   return `mq_posting_identity AS MATERIALIZED (
   SELECT CAST(min(id) AS INTEGER) AS id,count(*) AS posting_count,
-    max(source_provider='simplefin') AS simplefin,tenant_id,account_identity,account_slug,feed_mode,posted_on,amount_minor,direction,currency,
+    max(reviewable) AS bank_review,tenant_id,account_identity,account_slug,feed_mode,posted_on,amount_minor,direction,currency,
     ${postingTextSql('description')} AS description_key,${postingTextSql('payee')} AS payee_key
   FROM ${source} WHERE identity_basis='owner_link' AND amount_minor>0
     AND direction IS NOT NULL AND currency IS NOT NULL AND date(posted_on,'+0 days')=posted_on
@@ -63,7 +63,9 @@ export function linkedPostingMatchCtes(source) {
   FROM mq_posting_identity t JOIN mq_posting_identity p
     ON p.tenant_id=t.tenant_id AND p.account_identity=t.account_identity AND p.account_slug<>t.account_slug
     AND t.feed_mode<>'live' AND p.feed_mode='live'
-    AND (p.simplefin IS NOT 1 OR p.posted_on<>t.posted_on)
+    -- A reviewable bank group settles same-day multiplicity below.
+    -- Other links still use the exact one-to-one name when available.
+    AND (p.bank_review IS NOT 1 OR p.posted_on<>t.posted_on)
     AND p.amount_minor=t.amount_minor AND p.direction=t.direction AND p.currency=t.currency
     AND p.posted_on BETWEEN date(t.posted_on,'-3 days') AND date(t.posted_on,'+3 days')
     AND CASE WHEN t.payee_key<>'' AND p.payee_key<>'' THEN t.payee_key=p.payee_key

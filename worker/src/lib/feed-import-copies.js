@@ -109,7 +109,7 @@ export function importedCopyCtes(links, environment) {
 // governs. Equal words prove a copy first. In a short run, a bank posting they
 // already explain cannot explain a second file row.
 export const importedRowsLeftOutCte = `mq_left_out AS MATERIALIZED (
-  SELECT e.value AS id,max(e.key=0) AS file_copy,max(named) AS named FROM (
+  SELECT CAST(e.value AS INTEGER) AS id,max(e.key=0) AS file_copy,max(named) AS named FROM (
     SELECT id AS file_id,bank_id,named,short,max(CASE WHEN named THEN id END) OVER (PARTITION BY bank_id) AS named_id FROM (
       SELECT id,peer_id AS bank_id,1 AS named,0 AS short FROM mq_source_matches WHERE row_matches=1 AND peer_matches=1
       UNION ALL SELECT id,bank_id,0,short FROM mq_import_copies))

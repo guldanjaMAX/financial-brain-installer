@@ -1,6 +1,8 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // Six binds and the same account and date scope. Index the posting IDs and match named pairs outside the hold group.
+  ['43a78edccd08948c0924b515b428b726d7ce764d1ecdf42e321f212fde7b5ef5', 'transactions'],
   // Same six binds and row limit. Named payment pairs reserve both ends before a reviewed bank hold.
   ['ab21f7a26f5da0a06a99f9d5fc8144857cc62314b1f06b2353fe34417a6a9413', 'transactions'],
   // Six linked-read binds unchanged. Emit final same-day pairs at the seed of the nearby-day walk.
