@@ -22,7 +22,7 @@ export { DEFAULT_QUERY, DEFAULT_EXCLUDED_LABEL_IDS, normalizeGmailSince, gmailQu
  */
 
 import { isUtf8 } from "node:buffer";
-import { gmailPayloadParts, gmailHeader } from "../worker/src/lib/cloud-gmail-reader.js";
+import { gmailPayloadParts, gmailHeader, omitGmailLookupLinks } from "../worker/src/lib/cloud-gmail-reader.js";
 import { attachmentPreflightStatus } from "../worker/src/lib/email-attachments.js";
 import { createHash } from "node:crypto";
 import { extract } from "../ingest/extract.mjs";
@@ -77,7 +77,7 @@ function gmailOperationError(error, operationClass) {
 /** Stable identity for every choice that can change Gmail corpus membership. */
 export function gmailPolicyFingerprint({ credentialScannerFingerprint = "", since = null } = {}) {
   return createHash("sha256").update(JSON.stringify({
-    version: 1,
+    version: 2,
     query: gmailQuery({ since }),
     excludedLabelIds: [...DEFAULT_EXCLUDED_LABEL_IDS].sort(),
     extractionPolicyVersion: GMAIL_EXTRACTION_POLICY_VERSION,
@@ -734,7 +734,8 @@ export async function toEnvelope(
   const legacyAttachmentGap = got.unread?.reason === 'attachment';
   const unread = !attachmentBudget?.defer && missingAttachments ? { reason: 'attachment', attachments: missingAttachments }
     : legacyAttachmentGap ? undefined : got.unread;
-  const incomplete = Boolean(unread) || (got.incomplete === true && (!legacyAttachmentGap || Boolean(got.note)));
+  const content = omitGmailLookupLinks(got.text);
+  const incomplete = content !== got.text || Boolean(unread) || (got.incomplete === true && (!legacyAttachmentGap || Boolean(got.note)));
 
   return {
     ...(unread ? { unread } : {}),
@@ -745,7 +746,7 @@ export async function toEnvelope(
       // target a different document than the one actually stored.
       source_id: id,
       title: subject.slice(0, 200),
-      content: got.text,
+      content,
       occurred_at: ts ? new Date(ts).toISOString() : null,
       date_source: ts ? "gmail_internal" : "none",
       date_reliable: !!ts,

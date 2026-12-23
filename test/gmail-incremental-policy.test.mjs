@@ -314,7 +314,7 @@ if (process.platform !== "win32") {
   check("an absent Gmail floor preserves the query and current extraction-policy fingerprint",
     gmailQuery() === DEFAULT_QUERY &&
     gmailPolicyFingerprint({ credentialScannerFingerprint: "fixture-scanner" }) ===
-      "e90c4e7d744f641a90aa436f29bcb3b76467e027bf86c297f192753851b4c90f",
+      "a68f7cba1c59b4b9ec019a61fc8cfcd803c3e7f289138a69a27d84d01aed0a73",
     gmailQuery());
   check("a Gmail floor changes both the full-list query and policy fingerprint",
     gmailQuery({ since: "2022-03-01" }) === `${DEFAULT_QUERY} after:2022/03/01` &&

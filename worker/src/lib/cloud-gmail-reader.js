@@ -310,6 +310,19 @@ function renderHeader(name, value) {
   return name + ": " + value;
 }
 
+// A catalog or shipment lookup key can be indistinguishable from a
+// capability. Keep neither the URL nor the value. Leave login links, mixed
+// parameters and provider-shaped credentials to the normal whole-mail gate.
+export function omitGmailLookupLinks(text) {
+  if (!/[?&]key=/i.test(text)) return text;
+  return text.replace(/(?<!\S)https:\/\/[a-z0-9.-]+\/(?:catalog|items?|products?|tracking|status)\/?\?(?:type=public&)?key=[a-z0-9_-]{16,256}(?=\s|$)/gi,
+    link => {
+      const result = scanEnvelope({source_type:'gmail',content:link});
+      return result.labels.length === 1 && result.labels[0] === 'url_query_secret'
+        ? '[Lookup link removed for privacy]' : link;
+    });
+}
+
 export async function readMessage(id, deps = {}) {
   // The caller supplies the source bound to its authenticated owner connection.
   const { sourceName = "email" } = deps;
@@ -344,7 +357,8 @@ export async function readMessage(id, deps = {}) {
   const rendered = PROVENANCE_HEADERS.filter((name) => name !== "Message-ID").map((name) => renderHeader(name, headers[name])).filter(Boolean);
   const names = attachments.map(({ name }) => name).filter(Boolean);
   if (names.length) rendered.push("Attachments: " + names.join(", "));
-  const content = [...rendered, "", body].join("\n");
+  const safeBody = omitGmailLookupLinks(body);
+  const content = [...rendered, "", safeBody].join("\n");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
   const timestamp = /^\d+$/.test(message.internalDate) ? Number(message.internalDate) : 0;
   const occurred_at = timestamp > 0 && timestamp <= 8.64e15 ? new Date(timestamp).toISOString() : null;
@@ -361,7 +375,7 @@ export async function readMessage(id, deps = {}) {
     uri: "https://mail.google.com/mail/u/0/#all/" + id,
     partial_flags,
     metadata: { category: sourceName, extracted_as: "gmail", thread_id: message.threadId, labels, headers, attachments, ...(manifest.length?{gmail_attachment_manifest:manifest,gmail_attachment_context:{sender:headers.From,sentAt:Number.isFinite(Date.parse(headers.Date))?new Date(headers.Date).toISOString():null,receivedAt:occurred_at,uri:'https://mail.google.com/mail/u/0/#all/'+id}}: {}) },
-  }, { textSource: "native", textReliable: !unreadable });
+  }, { textSource: "native", textReliable: !unreadable && safeBody === body });
   // Gmail history also changes for labels. Bind accepted attachment progress
   // to the immutable message rendering and MIME plan, not that event counter.
   const attachmentRevision=manifest.length?[...new Uint8Array(await crypto.subtle.digest('SHA-256',
