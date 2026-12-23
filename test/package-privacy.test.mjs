@@ -1332,6 +1332,8 @@ const expected = [
   "worker/src/lib/owner-message-response.js",
   "worker/src/lib/connections.js",
   "worker/src/lib/core.js",
+  // Fixed passkey responses and exception handling only. No instance data.
+  "worker/src/lib/crypto-boundary.js",
   "worker/src/lib/custom-api-visibility.js",
   "worker/src/lib/diagnose-scan.js",
   "worker/src/lib/document-access.js",
