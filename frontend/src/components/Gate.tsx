@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApiError } from "../lib/api";
+import { ApiError, PASSKEY_NOT_SAVED, PASSKEY_REFUSED } from "../lib/api";
 import { enroll, signIn, passkeysSupported, PasskeyPromptError } from "../lib/passkey";
 import { BrandLogo } from "./BrandLogo";
 import { HelpDraft } from "./HelpDraft";
@@ -38,6 +38,14 @@ export function gatePasskeyFailure(error: unknown, {
   }
   if (enrolling && error instanceof PasskeyPromptError && error.code === "PASSKEY_ALREADY_SAVED") {
     return { message: error.message, unavailable: true, allowSignIn: true };
+  }
+  if (serverError === PASSKEY_REFUSED) {
+    return {
+      message: enrolling
+        ? PASSKEY_NOT_SAVED
+        : "That sign-in didn't work. Please try again, or use another passkey. If it still doesn't work, ask for a new setup link.",
+      unavailable: false,
+    };
   }
   if (!enrolling && serverError === "unknown passkey") {
     return {

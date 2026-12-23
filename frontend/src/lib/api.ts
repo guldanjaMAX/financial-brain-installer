@@ -5,6 +5,13 @@ import { APP_CONVERSATION_POLICY_PATH, confirmedConversationPolicy } from "../..
 // the same browser.
 const OWNER_SAFE_REQUEST_FAILURE = "Your Brain could not confirm what happened. Refresh this page to check the current state before trying again.";
 export const OWNER_SIGNED_OUT_EVENT = "financial-brain:owner-signed-out";
+// The Worker gives every refused passkey check this one fixed answer. Each
+// screen turns it into its own words.
+export const PASSKEY_REFUSED = "Passkey verification failed.";
+export const PASSKEY_NOT_SAVED = "Your Brain couldn't save that passkey. Please try again.";
+// A bare status and the Worker's fixed answer for an unexpected failure tell
+// an owner nothing.
+const TECHNICAL_FAILURE = /^(?:HTTP\s+\d{3}\b|Internal request failure$)/i;
 
 function announceSignedOut(path: string, response: Response): void {
   if (response.status !== 401 || !/^\/api\/(app|owner|fin|rag|bank-feed)(?:\/|$)/.test(path)) return;
@@ -31,10 +38,10 @@ function normalizedErrorBody(body: unknown, status: number): Record<string, unkn
 
 function ownerSafeMessage(value: unknown, fallback = OWNER_SAFE_REQUEST_FAILURE): string {
   const safeFallback = typeof fallback === "string" && fallback.trim() &&
-    !/^HTTP\s+\d{3}\b/i.test(fallback.trim())
+    !TECHNICAL_FAILURE.test(fallback.trim())
     ? fallback
     : OWNER_SAFE_REQUEST_FAILURE;
-  if (typeof value !== "string" || !value.trim() || /^HTTP\s+\d{3}\b/i.test(value.trim())) {
+  if (typeof value !== "string" || !value.trim() || TECHNICAL_FAILURE.test(value.trim())) {
     return safeFallback;
   }
   return value;

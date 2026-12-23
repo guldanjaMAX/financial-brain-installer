@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, api, apiGet, chatSummaryPolicy, type Device, type Connection, type BankStatus, type BankAccountStatus } from "../lib/api";
+import { ApiError, PASSKEY_NOT_SAVED, PASSKEY_REFUSED, api, apiGet, chatSummaryPolicy, type Device, type Connection, type BankStatus, type BankAccountStatus } from "../lib/api";
 import { enroll } from "../lib/passkey";
 import { Section, Row, Note, Empty, Attention, Badge, Confirm, EditableName, ago } from "./ui";
 import { OwnerPreferences } from "./OwnerPreferences";
@@ -13,6 +13,9 @@ export { DISCONNECT_BANK_QUESTION } from "./BankConnectionRow";
 const REHEARSAL_PASSKEY_NOTICE = "Adding a passkey is intentionally unavailable in this local rehearsal. No passkey will be added, and nothing will change. To add a real passkey, open Access at your Brain's normal web address.";
 
 export function addPasskeyFailure(error: unknown, rehearsal: boolean): { message: string; unavailable: boolean } {
+  if (error instanceof ApiError && error.body.error === PASSKEY_REFUSED) {
+    return { message: PASSKEY_NOT_SAVED, unavailable: false };
+  }
   if (!(error instanceof ApiError) || error.status !== 404) {
     return {
       message: error instanceof Error ? error.message : String(error),

@@ -157,6 +157,13 @@ describe("owner API response decoding", () => {
     expect(ownerError(new Error("HTTP 502"))).toEqual({ status: null, message: safeFallback });
   });
 
+  it("shows the safe fallback for the Worker's fixed answer to an unexpected failure", () => {
+    const unexpected = new ApiError(500, { error: "Internal request failure" });
+    expect(unexpected.message).toBe(safeFallback);
+    expect(unexpected.body.error).toBe(safeFallback);
+    expect(ownerError(unexpected)).toEqual({ status: 500, message: safeFallback });
+  });
+
   it("turns reviewed conflict and validation codes into explicit recovery guidance", () => {
     expect(ownerError(new ApiError(409, {
       code: "idempotency_conflict",

@@ -8,6 +8,7 @@ import { Gate, gatePasskeyFailure } from "./Gate";
 import { AddPasskeyContext, Settings, addPasskeyFailure } from "./Settings";
 import { BankConnectionsSection } from "./Banks";
 import { DISCONNECT_BANK_QUESTION } from "./BankConnectionRow";
+import { passkeyFailure } from "../../../worker/src/lib/crypto-boundary.js";
 
 vi.mock("react", async (importOriginal) => {
   const original = await importOriginal<typeof import("react")>();
@@ -426,6 +427,23 @@ describe("passkey ceremony context", () => {
     }
     expect(unknownPasskey.message).toContain("doesn't recognize this passkey");
     expect(expiredChallenge.message).toContain("sign-in expired");
+  });
+
+  it("turns the Worker's one refused passkey answer into plain words", async () => {
+    const log = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const answer = passkeyFailure("sign_in");
+    log.mockRestore();
+    const refused = new ApiError(answer.status, await answer.json());
+    const notSaved = { message: "Your Brain couldn't save that passkey. Please try again.", unavailable: false };
+
+    expect(refused.status).toBe(403);
+    expect(gatePasskeyFailure(refused, { enrolling: true, enrollmentKind: "owner", rehearsal: false })).toEqual(notSaved);
+    expect(gatePasskeyFailure(refused, { enrolling: true, enrollmentKind: "document", rehearsal: false })).toEqual(notSaved);
+    expect(addPasskeyFailure(refused, false)).toEqual(notSaved);
+    expect(gatePasskeyFailure(refused, { enrolling: false, rehearsal: false })).toEqual({
+      message: "That sign-in didn't work. Please try again, or use another passkey. If it still doesn't work, ask for a new setup link.",
+      unavailable: false,
+    });
   });
 
   it("preserves a real non-404 passkey error", () => {
