@@ -19,9 +19,25 @@ const postingTextSql = column => {
 // Both the SQL tool and the owner ledger reader use the same posting proof.
 // Grouped row ids retain integer affinity for SQLite's endpoint indexes.
 export function linkedPostingMatchCtes(source) {
-  return `mq_posting_identity AS MATERIALIZED (
+  // When an owner links a file after the feed, descriptions and references
+  // may all differ. For each same-day signed amount count the larger group
+  // once (live on ties). Never shrink two real purchases to one. Explicit
+  // owner choices keep their existing allocation across the whole interval.
+  return `mq_file_holds AS MATERIALIZED (
+  SELECT id FROM (
+    SELECT t.id,t.feed_mode,
+      count(*) FILTER (WHERE t.feed_mode='manual') OVER same_day AS files,
+      count(*) FILTER (WHERE t.feed_mode='live') OVER same_day AS bank,
+      max(coalesce(f.decided,0)) OVER same_day AS decided
+    FROM ${source} t LEFT JOIN mq_feed_imports f ON f.id=t.id
+    WHERE t.identity_basis='owner_link' AND t.amount_minor>0 AND t.direction IS NOT NULL
+      AND date(t.posted_on,'+0 days')=t.posted_on AND t.currency IS NOT NULL
+      AND (t.feed_mode='manual' OR t.source_provider='simplefin')
+    WINDOW same_day AS (PARTITION BY t.tenant_id,t.account_identity,t.posted_on,t.direction,t.currency,t.amount_minor)
+  ) WHERE NOT decided AND bank>0 AND files>0 AND (feed_mode='live')=(files>bank)
+), mq_posting_identity AS MATERIALIZED (
   SELECT CAST(min(id) AS INTEGER) AS id,count(*) AS posting_count,
-    tenant_id,account_identity,account_slug,feed_mode,posted_on,amount_minor,direction,currency,
+    max(source_provider='simplefin') AS simplefin,tenant_id,account_identity,account_slug,feed_mode,posted_on,amount_minor,direction,currency,
     ${postingTextSql('description')} AS description_key,${postingTextSql('payee')} AS payee_key
   FROM ${source} WHERE identity_basis='owner_link' AND amount_minor>0
     AND direction IS NOT NULL AND currency IS NOT NULL AND date(posted_on,'+0 days')=posted_on
@@ -35,6 +51,7 @@ export function linkedPostingMatchCtes(source) {
   FROM mq_posting_identity t JOIN mq_posting_identity p
     ON p.tenant_id=t.tenant_id AND p.account_identity=t.account_identity AND p.account_slug<>t.account_slug
     AND t.feed_mode<>'live' AND p.feed_mode='live'
+    AND (p.simplefin IS NOT 1 OR p.posted_on<>t.posted_on)
     AND p.amount_minor=t.amount_minor AND p.direction=t.direction AND p.currency=t.currency
     AND p.posted_on BETWEEN date(t.posted_on,'-3 days') AND date(t.posted_on,'+3 days')
     AND CASE WHEN t.payee_key<>'' AND p.payee_key<>'' THEN t.payee_key=p.payee_key
@@ -348,7 +365,8 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
     WHERE t.tenant_id=?2 AND t.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.pending=${pendingOnly ? 1 : 0}
       AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}${plaidOnly ? `
       AND t.source_provider='plaid' AND t.source_feed=json_extract(m.value,'$.source_feed')` : ''}
-${matchPostings ? `      AND NOT EXISTS (SELECT 1 FROM mq_source_matches p
+${matchPostings ? `      AND NOT EXISTS (SELECT 1 FROM mq_file_holds h WHERE h.id=t.id)
+      AND NOT EXISTS (SELECT 1 FROM mq_source_matches p
         WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1
           AND NOT EXISTS (SELECT 1 FROM mq_feed_imports f WHERE f.id=t.id AND f.decided))
       AND NOT EXISTS (SELECT 1 FROM mq_feed_imports f WHERE f.id=t.id AND f.decided AND f.twin)` : ''}

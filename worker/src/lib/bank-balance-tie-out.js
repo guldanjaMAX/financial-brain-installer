@@ -1,3 +1,4 @@
+import { currentMoneyLinksSql } from './feed-replaces-import.js';
 import { openingEvidence, openingReviewGuard } from './simplefin-coverage-review.js';
 import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { moneyFromDecimal } from './financial-money.js';
@@ -346,18 +347,32 @@ function datedDifference(row) {
 }
 // Group only alike amounts and dates. Neither provider descriptions nor
 // references belong in the answer, and opposite observations must not net.
-async function referenceNotice(read, a) {
-  const items = await read(`SELECT txn_date AS day, amount_minor,currency,issue FROM fin_exceptions
-    WHERE tenant_id=? AND txn_account_slug=? AND source_feed=? AND resolved_at IS NULL
-      AND exception_uid GLOB 'bank-reference:*' ORDER BY txn_date,id LIMIT ${MAX_ROWS+1}`,
-    [a.tenant_id,a.account_slug,a.source_feed]);
+async function referenceNotice(read, a, environment) {
+  const items = await read(`WITH mq_base_accounts AS (SELECT * FROM fin_accounts a
+      WHERE a.tenant_id=?1 AND a.superseded_by_id IS NULL AND ${moneyLedgerScopeSql('fin_accounts','a',environment)}),
+    links AS (${currentMoneyLinksSql})
+    SELECT 'Bank' AS origin,txn_date AS day,amount_minor,currency,issue FROM fin_exceptions
+    WHERE tenant_id=?1 AND txn_account_slug=?2 AND source_feed=?3 AND resolved_at IS NULL
+      AND exception_uid GLOB 'bank-reference:*'
+    UNION ALL
+    SELECT 'File',t.posted_on,t.amount_minor,t.currency,
+      CASE t.direction WHEN 'inflow' THEN 'Check repeated deposit' ELSE 'Check repeated payment' END
+    FROM links l JOIN fin_transactions t ON t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
+    WHERE l.live_account_slug=?2 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+      AND t.pending=0 AND t.amount_minor>0 AND ${moneyLedgerScopeSql('fin_transactions','t',environment)}
+      AND NOT (t.direction='outflow' AND coalesce(t.posted_on BETWEEN l.feed_replaces_import_from AND l.feed_replaces_import_through,0))
+      AND EXISTS(SELECT 1 FROM fin_transactions p WHERE p.tenant_id=t.tenant_id AND p.account_slug=l.live_account_slug
+        AND p.source_provider='simplefin' AND p.removed_at IS NULL AND p.superseded_by_id IS NULL AND p.pending=0
+        AND p.posted_on=t.posted_on AND p.amount_minor=t.amount_minor AND p.currency=t.currency AND p.direction=t.direction
+        AND ${moneyLedgerScopeSql('fin_transactions','p',environment)})
+    ORDER BY day LIMIT ${MAX_ROWS+1}`, [a.tenant_id,a.account_slug,a.source_feed]);
   if (!items.length) return '';
   if (items.length > MAX_ROWS || items.some(r => !exact(r.amount_minor))) {
     return ' Possible repeats need review. Check your statement for the amounts.';
   }
   const groups = new Map();
   for (const row of items) {
-    const label = row.issue === 'Check repeated deposit' ? 'deposits' : 'payments';
+    const label = row.origin + (row.issue === 'Check repeated deposit' ? ' deposits' : ' payments');
     const key = label + row.currency;
     const group = groups.get(key) || { label,currency:row.currency,amount:0n,first:row.day };
     group.amount += BigInt(row.amount_minor);
@@ -365,7 +380,7 @@ async function referenceNotice(read, a) {
     groups.set(key,group);
   }
   return ' Possible repeats held for review. ' + [...groups.values()].map(g =>
-    `Bank ${g.label} totaling ${g.currency} ${moneyMinorText(g.amount,g.currency)} ` +
+    `${g.label} totaling ${g.currency} ${moneyMinorText(g.amount,g.currency)} ` +
     (g.first === g.last ? `on ${g.first}.` : `from ${g.first} through ${g.last}.`)).join(' ') +
     ' Compare the references on your statement before adding these again.';
 }
@@ -441,7 +456,7 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
           !instant(a.as_of) || now-Date.parse(a.as_of)>86400000)) state = gapState(a.state) ? a.state : 'stale';
       }
       const notice = a.provider === 'simplefin' && a.id && a.identity_json === identity(a)
-        ? await referenceNotice(read,a) : '';
+        ? await referenceNotice(read,a,moneyPlaidEnvironment(env)) : '';
       // The stored state is the arithmetic checkpoint used by both bank
       // readers. Even two independent balances cannot distinguish a missing
       // payment and refund from no movement. Only certify the covered rows,

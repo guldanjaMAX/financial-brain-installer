@@ -162,6 +162,7 @@ export function cleanMoneyCtes(window = null, frozenMembership = false, environm
 ), ${linkedPostingMatchCtes('mq_posted')}, mq_decisions AS MATERIALIZED (
   SELECT t.*,own.first_posted AS effective_from,own.last_posted AS effective_to,own.verified AS coverage_verified,
     coalesce(f.decided AND f.twin,0) AS owner_replaced,
+    EXISTS(SELECT 1 FROM mq_file_holds h WHERE h.id=t.id) AS file_hold,
     (SELECT json_object('source_duplicate',(f.decided IS NOT 1) AND EXISTS(SELECT 1 FROM mq_source_matches p
       WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1))
     ) AS precedence
@@ -171,13 +172,14 @@ export function cleanMoneyCtes(window = null, frozenMembership = false, environm
   -- Keep the dollars behind every lifecycle/coverage refusal. A smaller clean
   -- total is not evidence that those posted rows had no financial impact.
   SELECT t.*,CASE WHEN t.owner_replaced THEN 'owner_replaced_by_feed'
+    WHEN t.file_hold THEN 'possible_file_overlap'
     WHEN json_extract(t.precedence,'$.source_duplicate')=1 THEN 'duplicate_feed'
     WHEN t.opened_on IS NOT NULL AND t.posted_on<t.opened_on THEN 'before_opened'
     WHEN t.closed_on IS NOT NULL AND t.posted_on>t.closed_on THEN 'after_closed'
     WHEN t.account_status='closed' AND t.closed_on IS NULL THEN 'closed_without_date'
     WHEN t.feed_mode='live' AND t.posted_on NOT BETWEEN t.effective_from AND t.effective_to THEN 'outside_confirmed_coverage'
     END AS reason,
-    CASE WHEN NOT t.owner_replaced AND json_extract(t.precedence,'$.source_duplicate')=0
+    CASE WHEN NOT t.owner_replaced AND NOT t.file_hold AND json_extract(t.precedence,'$.source_duplicate')=0
     THEN 1 ELSE 0 END AS kept
   FROM mq_decisions t
   WHERE t.amount_minor IS NOT NULL AND t.direction IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on

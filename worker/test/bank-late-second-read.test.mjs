@@ -941,3 +941,18 @@ test('a return across the first full pair of daily balances cannot hide the earl
   assert.deepEqual(names(s), ['first', 'tools', 'rent', 'return', 'credit']);
   assert.equal(s.check().gap_minor, 0);
 });
+
+test('a linked file arriving after equal purchases and a credit keeps each movement once in both money readers', async t => {
+  const { readEffectiveAccounts, readEffectiveTransactions } = await import('../src/lib/ledger-reader.js');
+  const s = await bank(t);
+  await s.through(3, 9, [pay('one', 5, -120), pay('two', 5, -120), pay('back', 6, 120.01)]);
+  await fill(s, 9, [[5, 'OLDER PURCHASE', -120], [5, 'OLDER PURCHASE', -120], [6, 'OLDER CREDIT', 120.01]]);
+  assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n, 6);
+  const args = {from:date(1), through:date(9), sql:"SELECT id,amount_minor,direction FROM txn ORDER BY id"};
+  const answer = await queryMoney(s.f.env,args,{now:()=>Date.parse(at(9))+60000});
+  const ledger = await readEffectiveTransactions(s.f.env, await readEffectiveAccounts(s.f.env), {from:date(1),to:date(9)});
+  assert.deepEqual(answer.rows.map(r=>[r.amount_minor,r.direction]), [[12000,'outflow'],[12000,'outflow'],[12001,'inflow']]);
+  assert.deepEqual(ledger.map(r=>r.id).sort(), answer.rows.map(r=>r.id).sort());
+  assert.match(answer.bank_tie_out.coverage_text,/possible repeat.*file.*statement/i);
+  assert.ok(answer.confidence.percent < 90);
+});
