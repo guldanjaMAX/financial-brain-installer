@@ -1,3 +1,4 @@
+import { passkeyFailure } from './crypto-boundary.js';
 import { enrollmentCodeStatement, installerCredentialHash, randomToken, sha256Hex } from "./auth-store.js";
 import { jsonResponse, privateNoStore } from "./core.js";
 import { SESSION_COOKIE } from "./sessions.js";
@@ -102,7 +103,7 @@ export async function handleInstallerAttempt(env, request, url, path) {
     }
     return statusResponse({ attempt: row.attempt_id, rpId: row.rp_id, enrollment, testSignIn, expiresAt: row.expires_at });
   } catch {
-    return statusResponse({ code: INSTALLER_UNAVAILABLE }, 503);
+    return passkeyFailure('installer', { status: 503, code: INSTALLER_UNAVAILABLE, reason: 'unexpected_failure' });
   }
 }
 

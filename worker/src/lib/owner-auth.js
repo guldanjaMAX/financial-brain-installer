@@ -1,3 +1,4 @@
+import { passkeyFailure } from './crypto-boundary.js';
 import { handlePasskeyRecovery } from './passkey-recovery.js';
 /**
  * owner-auth — the passkey routes and the session privilege class.
@@ -558,7 +559,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
         grantId: viaSession?.grantId || null,
       });
       if (telemetryError) return telemetryError;
-      return jsonResponse({ error: "unknown or expired challenge" }, 403);
+      return passkeyFailure("registration");
     }
     let invitation = null;
     if (!viaSession) {
@@ -573,7 +574,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
           reasonCode: "enrollment_invalid", durationMs: Date.now() - requestStartedAt, principalKind: "unknown",
         });
         if (telemetryError) return telemetryError;
-        return jsonResponse({ error: "the enrollment link is invalid, expired, or already used" }, 403);
+        return passkeyFailure("registration");
       }
     }
     const grantId = viaSession?.grantId ?? invitation?.documentGrantId ?? invitation?.grantId ?? null;
@@ -607,14 +608,14 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
         expectedOrigin: origin,
         rpId,
       });
-    } catch (error) {
+    } catch {
       const telemetryError = await observePasskey(env, {
         rpId, ceremony: "registration", stage: "verify", outcome: "failed",
         reasonCode: "webauthn_verification_failed", durationMs: Date.now() - requestStartedAt,
         principalKind: grantId ? "grant" : "owner", grantId,
       });
       if (telemetryError) return telemetryError;
-      return jsonResponse({ error: String(error?.message || error) }, 400);
+      return passkeyFailure("registration");
     }
     // Neither the challenge nor invite is burned by a failed authenticator
     // gesture. After cryptographic verification, each conditional mutation is
@@ -622,7 +623,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     // but exactly one can consume each row.
     try {
       if (!(await consumeChallenge(env, challenge, purpose))) {
-        return jsonResponse({ error: "unknown, expired, or already used challenge" }, 403);
+        return passkeyFailure("registration");
       }
       if (!viaSession) {
         const consumed = await consumeEnrollmentCode(env, String(payload.code || ""));
@@ -633,7 +634,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
             principalKind: "unknown",
           });
           if (telemetryError) return telemetryError;
-          return jsonResponse({ error: "the enrollment link is invalid, expired, or already used" }, 403);
+          return passkeyFailure("registration");
         }
         if (consumed.grantId !== invitation.grantId ||
             consumed.documentGrantId !== invitation.documentGrantId) {
@@ -713,7 +714,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
         reasonCode: "challenge_invalid", durationMs: Date.now() - requestStartedAt, principalKind: "unknown",
       });
       if (telemetryError) return telemetryError;
-      return jsonResponse({ error: "unknown or expired challenge" }, 403);
+      return passkeyFailure("sign_in");
     }
     const credential = await findPasskey(env, String(payload.credentialId || ""));
     if (!credential) {
@@ -722,7 +723,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
         reasonCode: "passkey_unknown", durationMs: Date.now() - requestStartedAt, principalKind: "unknown",
       });
       if (telemetryError) return telemetryError;
-      return jsonResponse({ error: "unknown passkey" }, 403);
+      return passkeyFailure("sign_in");
     }
     const grantId = credential.document_grant_id ?? credential.grant_id ?? null;
     if (installer && grantId !== null) {
@@ -759,30 +760,30 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
         rpId,
         credential,
       });
-    } catch (error) {
+    } catch {
       const telemetryError = await observePasskey(env, {
         rpId, ceremony: "authentication", stage: "verify", outcome: "failed",
         reasonCode: "webauthn_verification_failed", durationMs: Date.now() - requestStartedAt,
         principalKind: grantId ? "grant" : "owner", grantId,
       });
       if (telemetryError) return telemetryError;
-      return jsonResponse({ error: String(error?.message || error) }, 403);
+      return passkeyFailure("sign_in");
     }
     if (verdict.cloneSuspected) {
       // A counter that failed to advance means two copies of a hardware-bound
-      // credential exist. Refuse loudly; the owner revokes it from another
-      // device or the operator does via the CLI.
+      // credential may exist. Retain the internal security event without
+      // disclosing the counter to the caller.
       const telemetryError = await observePasskey(env, {
         rpId, ceremony: "authentication", stage: "verify", outcome: "forbidden",
         reasonCode: "counter_regressed", durationMs: Date.now() - requestStartedAt,
         principalKind: grantId ? "grant" : "owner", grantId,
       });
       if (telemetryError) return telemetryError;
-      return jsonResponse({ error: "this passkey looks cloned (its counter went backwards); sign in from another device and revoke it" }, 403);
+      return passkeyFailure("sign_in", { reason: "counter_regressed" });
     }
     try {
       if (!(await consumeChallenge(env, challenge, purpose))) {
-        return jsonResponse({ error: "unknown, expired, or already used challenge" }, 403);
+        return passkeyFailure("sign_in");
       }
       const recorded = await recordPasskeyUse(
         env, credentialId, Number(credential.sign_count || 0), verdict.signCount, {
@@ -793,7 +794,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
         installer && { ...installer, alg, publicKeyJson },
       );
       if (!recorded) {
-        return jsonResponse({ error: "the passkey changed or was revoked; start sign-in again" }, 403);
+        return passkeyFailure("sign_in");
       }
     } catch {
       return unavailable(installer ? INSTALLER_UNAVAILABLE : "passkey_auth_unavailable");

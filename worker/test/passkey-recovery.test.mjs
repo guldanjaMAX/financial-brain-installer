@@ -96,7 +96,8 @@ for (const fault of ['expired','generation','installation','origin','challenge',
     if (fault === 'replay') assert.equal((await f.complete(p)).status, 200);
     const before = f.seen.sql.length;
     const response = await f.complete(p);
-    assert.ok([400,403].includes(response.status));
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { error: 'Passkey verification failed.', code: 'recovery_passkey_invalid' });
     assert.ok(f.seen.sql.slice(before).some(s => /owner_recovery_ceremonies/.test(s)), 'real ceremony decision reached');
     assert.equal(f.first('SELECT count(*) n FROM owner_recovery_commits').n, fault === 'replay' ? 1 : 0);
     if (fault !== 'replay') assert.ok(f.first("SELECT * FROM owner_passkeys WHERE credential_id='fixture-owner-passkey'"));
@@ -132,7 +133,7 @@ test('cancellation and failed authenticator leave the old owner access intact', 
     const opts = await f.post('/auth/recovery/options', { ceremony: a.ceremony }, { Origin: ORIGIN, 'X-Brain-App': '1' });
     assert.equal(opts.status, 200);
     assert.equal((await opts.json()).challenge, a.challenge);
-    assert.equal((await f.complete({ ceremony: a.ceremony, attestationObject: 'invalid' })).status, 400);
+    assert.equal((await f.complete({ ceremony: a.ceremony, attestationObject: 'invalid' })).status, 403);
     assert.equal(f.first('SELECT count(*) n FROM owner_recovery_ceremonies').n, 1);
     assert.equal(f.first('SELECT session_generation FROM install_state').session_generation, 1);
     assert.equal(f.first('SELECT count(*) n FROM owner_mail_outbox').n, 0);
@@ -420,4 +421,23 @@ test('legacy schema keeps its invitation contract and cannot issue or complete r
     assert.ok(f.seen.sql.slice(start).some(sql=>/owner_recovery_ceremonies/.test(sql)),'legacy completion decision reached');
     assert.equal(f.first('SELECT session_generation FROM install_state').session_generation,1);
   } finally {f.close();}
+});
+
+test('recovery losing the ceremony during commit gives the same denial as bad proof', async () => {
+  const f = await setup();
+  try {
+    const a = await f.issue(), p = await f.payload(a);
+    const batch = f.DB.batch.bind(f.DB);
+    let reached = 0;
+    f.DB.batch = async statements => {
+      reached++;
+      f.raw('DELETE FROM owner_recovery_ceremonies');
+      return batch(statements);
+    };
+    const result = await f.complete(p);
+    assert.equal(reached, 1);
+    assert.equal(f.first('SELECT count(*) n FROM owner_recovery_commits').n, 0);
+    assert.equal(result.status, 403);
+    assert.deepEqual(await result.json(), { error: 'Passkey verification failed.', code: 'recovery_passkey_invalid' });
+  } finally { f.close(); }
 });

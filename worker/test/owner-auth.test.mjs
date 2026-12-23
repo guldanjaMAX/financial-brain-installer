@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import worker from "../src/index.js";
 import { mintSessionCookie } from "../src/lib/sessions.js";
 import {
-  consumeChallenge, consumeEnrollmentCode, recordPasskeyUse, revokePasskey, sha256Hex,
+  consumeChallenge, consumeEnrollmentCode, recordPasskeyUse, revokePasskey, sha256Hex, randomToken,
 } from "../src/lib/auth-store.js";
 import { handleOwnerAuth } from "../src/lib/owner-auth.js";
 import { makeCredential, signAssertion, clientData, attestationObject } from "./webauthn-fixtures.mjs";
@@ -140,7 +140,7 @@ function authDb() {
 
 function env(db) {
   return {
-    STORAGE: "d1", DB: db, ADMIN_KEY: "admin-key-fixture-value-000",
+    STORAGE: "d1", DB: db, ADMIN_KEY: randomToken(),
     SESSION_SIGNING_KEY: "a".repeat(64), BRAIN_NAME: "fixture", BRAIN_OWNER: "Fixture Owner",
     BRAIN_VERSION: "0.2.0",
   };
@@ -339,7 +339,8 @@ test("failed registration crypto burns neither the challenge nor the invite", as
   const failed = await worker.fetch(post("/auth/register/verify", {
     ...payload, attestationObject: "not-an-attestation",
   }), testEnv);
-  assert.equal(failed.status, 400);
+  assert.equal(failed.status, 403);
+  assert.deepEqual(await failed.json(), { error: "Passkey verification failed." });
 
   const retry = await worker.fetch(post("/auth/register/verify", {
     ...payload, attestationObject: attestationObject(credential.authData),
@@ -411,3 +412,35 @@ test("a losing passkey counter CAS cannot duplicate succeeded telemetry", async 
     Date.now = originalNow;
   }
 });
+
+for (const decision of ["DELETE FROM auth_challenges", "UPDATE enrollment_codes SET used_at"]) {
+  test("registration returns the same denial after losing " + decision, async t => {
+    t.mock.method(Date, "now", () => Date.UTC(2026, 11, 15));
+    const db = authDb(), testEnv = env(db);
+    const invite = await (await worker.fetch(post("/api/admin/auth/invite", {}, {
+      "X-Admin-Key": testEnv.ADMIN_KEY,
+    }), testEnv)).json();
+    const code = invite.url.split("#enroll=")[1];
+    const options = await (await worker.fetch(post("/auth/register/options", { code }), testEnv)).json();
+    const credential = await makeCredential({ rpId: RP });
+    const prepare = db.prepare.bind(db);
+    let reached = 0;
+    db.prepare = sql => {
+      if (sql.includes(decision)) {
+        reached++;
+        (decision.startsWith("DELETE") ? db.tables.challenges : db.tables.codes).clear();
+      }
+      return prepare(sql);
+    };
+    const result = await worker.fetch(post("/auth/register/verify", {
+      code, credentialId: credential.credentialId,
+      clientDataJSON: clientData("webauthn.create", options.challenge, ORIGIN),
+      attestationObject: attestationObject(credential.authData),
+    }), testEnv);
+    assert.equal(reached, 1);
+    assert.equal(db.tables.passkeys.size, 0);
+    assert.equal(result.headers.has("Set-Cookie"), false);
+    assert.equal(result.status, 403);
+    assert.deepEqual(await result.json(), { error: "Passkey verification failed." });
+  });
+}

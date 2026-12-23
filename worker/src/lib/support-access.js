@@ -1,3 +1,4 @@
+import { passkeyFailure } from './crypto-boundary.js';
 /**
  * Short-lived, read-only technician access.
  *
@@ -1016,10 +1017,10 @@ export async function handleSupportAccess(env, request, url, path) {
     if (path === "/api/support/auth/register/verify") {
       const code = String(payload?.code || "");
       const enrollment = code ? await enrollmentForCode(env, code) : null;
-      if (!enrollment) throw new SupportAccessError(403, "support_enrollment_invalid");
+      if (!enrollment) return passkeyFailure("support_registration", { code: "support_passkey_verification_failed" });
       const challenge = challengeFromClientData(payload?.clientDataJSON);
       if (!challenge || !(await consumeSupportChallenge(env, challenge, "register"))) {
-        throw new SupportAccessError(403, "support_challenge_invalid");
+        return passkeyFailure("support_registration", { code: "support_passkey_verification_failed" });
       }
       let verified;
       try {
@@ -1031,7 +1032,7 @@ export async function handleSupportAccess(env, request, url, path) {
           rpId,
         });
       } catch {
-        throw new SupportAccessError(403, "support_passkey_verification_failed");
+        return passkeyFailure("support_registration", { code: "support_passkey_verification_failed" });
       }
       const active = await activateSupportPasskey(env, enrollment, verified);
       const authenticatedAt = Number(active.activated_at);
@@ -1047,10 +1048,10 @@ export async function handleSupportAccess(env, request, url, path) {
     if (path === "/api/support/auth/login/verify") {
       const challenge = challengeFromClientData(payload?.clientDataJSON);
       if (!challenge || !(await consumeSupportChallenge(env, challenge, "login"))) {
-        throw new SupportAccessError(403, "support_challenge_invalid");
+        return passkeyFailure("support_sign_in", { code: "support_passkey_verification_failed" });
       }
       const credential = await findSupportPasskey(env, String(payload?.credentialId || ""));
-      if (!credential) throw new SupportAccessError(403, "support_passkey_unknown");
+      if (!credential) return passkeyFailure("support_sign_in", { code: "support_passkey_verification_failed" });
       const principal = await liveSession(env, credential.support_session_id, { allowIdle: true });
       if (principal.denied) throw new SupportAccessError(403, principal.code);
       let verdict;
@@ -1065,9 +1066,9 @@ export async function handleSupportAccess(env, request, url, path) {
           credential,
         });
       } catch {
-        throw new SupportAccessError(403, "support_passkey_verification_failed");
+        return passkeyFailure("support_sign_in", { code: "support_passkey_verification_failed" });
       }
-      if (verdict.cloneSuspected) throw new SupportAccessError(403, "support_passkey_counter_regressed");
+      if (verdict.cloneSuspected) return passkeyFailure("support_sign_in", { code: "support_passkey_verification_failed", reason: "counter_regressed" });
       const sessionId = credential.support_session_id;
       let signedOutAt = principal.signedOutAt;
       for (let attempt = 0; attempt < 3; attempt++) {

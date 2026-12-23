@@ -1,3 +1,4 @@
+import { passkeyFailure } from './crypto-boundary.js';
 import { sha256Hex } from './auth-store.js';
 import { verifyRegistration } from './webauthn.js';
 import { recoverySecurityBatch } from './security-audit.js';
@@ -5,6 +6,7 @@ import { recoveryMailProjection, recoveryMailIntent } from './owner-mail-outbox.
 import { jsonResponse } from './core.js';
 import { recoveryPage, RECOVERY_JS } from './passkey-recovery-page.js';
 const invalid = () => jsonResponse({ code: 'recovery_ceremony_invalid' }, 403);
+const invalidProof = () => passkeyFailure('recovery', { code: 'recovery_passkey_invalid' });
 const unavailable = () => jsonResponse({ code: 'recovery_unavailable' }, 503);
 const now = env => env.RECOVERY_CLOCK ? env.RECOVERY_CLOCK() : Date.now();
 
@@ -29,14 +31,14 @@ export async function handlePasskeyRecovery(env, request, url, path) {
   let payload; try { payload = await request.json(); } catch { return jsonResponse({ code: 'recovery_body_invalid' }, 400); }
   let ceremony;
   try { ceremony = await ceremonyFor(env, payload?.ceremony, url.origin); } catch { return unavailable(); }
-  if (!ceremony) return invalid();
+  if (!ceremony) return path.endsWith('/complete') ? invalidProof() : invalid();
   if (path.endsWith('/options')) return jsonResponse({ challenge: ceremony.challenge,
     rp: { id: url.hostname, name: env.BRAIN_NAME || 'brain' }, user_name: 'owner' });
   let verified;
   try {
     verified = await verifyRegistration({ attestationObject: payload.attestationObject, clientDataJSON: payload.clientDataJSON,
       expectedChallenge: ceremony.challenge, expectedOrigin: ceremony.origin, rpId: url.hostname });
-  } catch { return jsonResponse({ code: 'recovery_passkey_invalid' }, 400); }
+  } catch { return invalidProof(); }
   const time = now(env), generation = ceremony.prior_generation + 1;
   const statement = (sql, ...params) => env.DB.prepare(sql).bind(...params);
   try {
@@ -75,7 +77,7 @@ export async function handlePasskeyRecovery(env, request, url, path) {
   } catch {
     // A losing CAS is a denial; persistence/audit/mail failure stays retryable.
     // Never return raw DB errors or claim a failed projection succeeded.
-    try { if (!await ceremonyFor(env, payload.ceremony, url.origin)) return invalid(); } catch { /* unavailable below */ }
+    try { if (!await ceremonyFor(env, payload.ceremony, url.origin)) return invalidProof(); } catch { /* unavailable below */ }
     return unavailable();
   }
   // Sign in with the replacement through ordinary assertion. A lost response

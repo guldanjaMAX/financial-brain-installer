@@ -2048,18 +2048,18 @@ async function activate(env, request, body, signer, now) {
   }
 
   const challenge = challengeFromClientData(body.clientDataJSON);
-  if (!challenge) throw new MapRequestError(403, "owner_financial_map_passkey_challenge_invalid", "The passkey challenge is invalid.");
+  if (!challenge) throw new MapRequestError(403, "owner_financial_map_passkey_verification_failed", "The passkey could not verify this map.");
   const challengeHash = await sha256Hex(challenge);
   const purpose = challengePurpose(preview);
   const challengeRow = await env.DB.prepare(
     "SELECT purpose, expires_at FROM auth_challenges WHERE challenge_hash = ?",
   ).bind(challengeHash).first();
   if (!challengeRow || challengeRow.purpose !== purpose || Number(challengeRow.expires_at) <= now) {
-    throw new MapRequestError(403, "owner_financial_map_passkey_challenge_invalid", "The passkey challenge is invalid or expired.");
+    throw new MapRequestError(403, "owner_financial_map_passkey_verification_failed", "The passkey could not verify this map.");
   }
   const credential = await findPasskey(env, body.credentialId);
   if (!credential || credential.grant_id !== null || credential.document_grant_id !== null) {
-    throw new MapRequestError(403, "owner_financial_map_owner_passkey_required", "A full owner passkey is required.");
+    throw new MapRequestError(403, "owner_financial_map_passkey_verification_failed", "The passkey could not verify this map.");
   }
   let verdict;
   try {
@@ -2076,7 +2076,7 @@ async function activate(env, request, body, signer, now) {
     throw new MapRequestError(403, "owner_financial_map_passkey_verification_failed", "The passkey could not verify this map.");
   }
   if (verdict.cloneSuspected) {
-    throw new MapRequestError(403, "owner_financial_map_passkey_counter_regressed", "This passkey needs owner review before it can activate a map.");
+    throw new MapRequestError(403, "owner_financial_map_passkey_verification_failed", "The passkey could not verify this map.");
   }
 
   const snapshotId = `ofm_${randomToken(24)}`;

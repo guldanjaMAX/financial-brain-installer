@@ -210,18 +210,18 @@ async function completedResponse(receipt) {
 
 async function confirmReceipt(env, request, receipt, payload, now) {
   const challenge = challengeFromClientData(payload.clientDataJSON);
-  if (!challenge) return { error: response({ error: "forbidden", code: "passkey_challenge_invalid" }, 403) };
+  if (!challenge) return { error: response({ error: "forbidden", code: "passkey_verification_failed" }, 403) };
   const challengeHash = await sha256Hex(challenge);
   const purpose = challengePurpose(receipt);
   const challengeRow = await env.DB.prepare(
     "SELECT purpose, expires_at FROM auth_challenges WHERE challenge_hash = ?",
   ).bind(challengeHash).first();
   if (!challengeRow || challengeRow.purpose !== purpose || Number(challengeRow.expires_at) <= now) {
-    return { error: response({ error: "forbidden", code: "passkey_challenge_invalid" }, 403) };
+    return { error: response({ error: "forbidden", code: "passkey_verification_failed" }, 403) };
   }
   const credential = await findPasskey(env, String(payload.credentialId || ""));
   if (!credential || credential.grant_id !== null || credential.document_grant_id !== null) {
-    return { error: response({ error: "forbidden", code: "owner_passkey_required" }, 403) };
+    return { error: response({ error: "forbidden", code: "passkey_verification_failed" }, 403) };
   }
   const url = new URL(request.url);
   let verdict;
@@ -239,7 +239,7 @@ async function confirmReceipt(env, request, receipt, payload, now) {
     return { error: response({ error: "forbidden", code: "passkey_verification_failed" }, 403) };
   }
   if (verdict.cloneSuspected) {
-    return { error: response({ error: "forbidden", code: "passkey_counter_regressed" }, 403) };
+    return { error: response({ error: "forbidden", code: "passkey_verification_failed" }, 403) };
   }
   const requestHash = await sha256Hex(canonical(payload));
   const results = await env.DB.batch([

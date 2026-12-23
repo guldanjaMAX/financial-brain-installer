@@ -158,19 +158,19 @@ async function decide(env, request, url) {
   if (Object.keys(body).length !== 1 || !body.assertion) return deny('fresh_consent_required');
   const assertion = body.assertion;
   const challenge = assertionChallenge(assertion);
-  if (typeof challenge !== 'string' || !challenge) return deny('fresh_consent_required');
+  if (typeof challenge !== 'string' || !challenge) return deny('consent_assertion_invalid');
   const challengeHash = await sha256Hex(challenge);
   const issued = await env.DB.prepare(`SELECT purpose, expires_at FROM auth_challenges
     WHERE challenge_hash = ? AND used_at IS NULL`).bind(challengeHash).first();
-  if (!issued || issued.purpose !== purpose || Number(issued.expires_at) <= connectorNow(env)) return deny('consent_challenge_invalid');
+  if (!issued || issued.purpose !== purpose || Number(issued.expires_at) <= connectorNow(env)) return deny('consent_assertion_invalid');
   const credential = await findPasskey(env, String(assertion.credentialId || ''));
-  if (!credential || credential.grant_id !== null || credential.document_grant_id !== null) return deny('owner_passkey_required');
+  if (!credential || credential.grant_id !== null || credential.document_grant_id !== null) return deny('consent_assertion_invalid');
   let verdict;
   try {
     verdict = await verifyAssertion({ ...assertion, expectedChallenge: challenge,
       expectedOrigin: url.origin, rpId: env.WEBAUTHN_RP_ID || url.hostname, credential });
   } catch { return deny('consent_assertion_invalid'); }
-  if (verdict.cloneSuspected) return deny('consent_counter_regressed');
+  if (verdict.cloneSuspected) return deny('consent_assertion_invalid');
   const now = connectorNow(env);
   const grantId = randomToken(24);
   const code = 'cc.' + randomToken(32);
