@@ -179,7 +179,7 @@ import { DAILY_REENABLE, dailyHelpProbeStore, dailySourceAttention, dailyOwnerAt
 import { assertNoUpdateRecovery, preparePendingUpdateRecovery, retireIdleUpdateRecovery } from "./operations/pending-update-recovery.mjs";
 import { dailyHelpIntakeRow } from "./operations/daily-help-intake.mjs";
 import { checkUpdateAnswerKey, readUpdateAnswerKeySecretNames } from "./operations/update-key-preflight.mjs";
-import { createMigrationStatementIntentStore } from "./operations/migration-statement-intent.mjs";
+import { createFreshInstallReceipt, createMigrationStatementIntentStore } from "./operations/migration-statement-intent.mjs";
 import {
   MigrationLedgerReadError,
   MigrationLedgerValidationError,
@@ -6333,6 +6333,9 @@ export async function cmdMigrate(manifestPath, options = {}) {
   const writerQuiescenceMigrations = new Set([10, 11, 12, 13, 33, 44, 46]);
   const cutoverAuthorized = options.vectorDrainQuiesced === true ||
     options.vectorDrainPauseCompleted === true;
+  const freshInstall = createFreshInstallReceipt({
+    accountId: acct.id, databaseId: dbId, directory: options.migrationIntentDirectory,
+  });
   if ((m.infrastructure?.cloudflare?.storage || "d1") === "d1" &&
       pending.some((migration) => writerQuiescenceMigrations.has(migration.version)) &&
       !cutoverAuthorized) {
@@ -6350,12 +6353,19 @@ export async function cmdMigrate(manifestPath, options = {}) {
     if (!installTable || !Array.isArray(installTable.results) || installTable.results.length > 1) {
       die("migration received an ambiguous install-state inventory. Nothing was migrated.");
     }
-    if (installTable.results.length === 1) {
+    // A first setup that stopped part-way continues on its own receipt: this
+    // computer proved the database empty before its first change, and without
+    // an install row no Worker was deployed on it since.
+    const installRows = installTable.results.length === 1 && freshInstall.exists()
+      ? (await queryDatabase(acct.id, dbId, "SELECT COUNT(*) AS n FROM install_state"))?.results : null;
+    const continuesFreshInstall = Array.isArray(installRows) && installRows.length === 1 && installRows[0]?.n === 0;
+    if (installTable.results.length === 1 && !continuesFreshInstall) {
       // Absence of the singleton row is not freshness proof. A legacy or
       // interrupted install can have a live pre-lease Worker and the table but
-      // no id=1 seed. Only a database with no install_state table at all is
-      // eligible for the direct fresh-install path; every other prefix must use
-      // setup/update's paused-worker quiescence protocol.
+      // no id=1 seed. Only a database with no install_state table at all, or
+      // one this computer proved empty, is eligible for the direct
+      // fresh-install path; every other prefix must use setup/update's
+      // paused-worker quiescence protocol.
       die(
         "this existing brain needs the verified paused-writer cutover before migrations 0010-0013, 0033, or 0044.\n" +
         "      Run `brain update` instead; direct migrate was stopped before changing D1.",
@@ -6373,13 +6383,14 @@ export async function cmdMigrate(manifestPath, options = {}) {
       die("migration could not prove that this database is a fresh empty resource. Nothing was migrated.\n" +
         databaseReadFailureDetail(error));
     }
-    if (!inventory || !Array.isArray(inventory.results) || inventory.results.length !== 1 ||
-        Number(inventory.results[0]?.user_table_count) !== 0) {
+    if (!continuesFreshInstall && (!inventory || !Array.isArray(inventory.results) ||
+        inventory.results.length !== 1 || Number(inventory.results[0]?.user_table_count) !== 0)) {
       die(
         "this database is not provably fresh, so migrations 0010-0013, 0033, or 0044 require the verified paused-writer cutover.\n" +
         "      Run `brain update` instead; direct migrate was stopped before changing D1.",
       );
     }
+    freshInstall.save();
   }
 
   // All structural, checksum and writer guards precede even this ledger move.
@@ -6459,6 +6470,7 @@ export async function cmdMigrate(manifestPath, options = {}) {
       m.brain?.ring || "stable",
     ]
   );
+  freshInstall.clear();
   // Migration 0041 leaves its durable signing-key row empty only while a
   // verified recovery is building schema before importing the source row.
   // A fresh install has no install_state row during the migration itself, so
