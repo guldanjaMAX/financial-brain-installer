@@ -559,11 +559,11 @@ test("mutation controls kill dedup exclusion and exact amount comparison in real
   const source = readFileSync(new URL("../src/lib/ledger-reader.js", import.meta.url), "utf8");
   const copies = readFileSync(new URL("../src/lib/feed-import-copies.js", import.meta.url), "utf8");
   assert.ok(copies.includes("FROM mq_source_matches WHERE row_matches=1 AND peer_matches=1"));
-  const exclusion = "FROM mq_left_out p WHERE p.id=t.id";
+  const exclusion = "LEFT JOIN mq_left_out p ON p.id=t.id";
   assert.ok(source.includes(exclusion));
   assert.ok(source.includes("t.amount_minor = ?5"));
   const mutations = [
-    ["dedup", sql => sql.replace(exclusion, "FROM mq_left_out p WHERE 0 AND p.id=t.id"), null, 24002],
+    ["dedup", sql => sql.replace(exclusion, "LEFT JOIN mq_left_out p ON 0 AND p.id=t.id"), null, 24002],
     ["amount", sql => sql.replace("t.amount_minor = ?5", "t.amount_minor <> ?5"), 12002, 12001],
   ];
   for (const [name, mutate, amountMinor, expected] of mutations) {
