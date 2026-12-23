@@ -949,6 +949,12 @@ export function buildEnvelope(event, { calendar, config, changed } = {}) {
         is_recurring_master: Array.isArray(event.recurrence) && event.recurrence.length > 0,
         recurrence: Array.isArray(event.recurrence) ? event.recurrence : null,
         recurring_event_id: event.recurringEventId || null,
+        // Keep provider evidence separate from free-form meeting notes. An
+        // instance ID need not encode the date the meeting used to occupy.
+        ...(event.recurringEventId && event.originalStartTime
+          ? { original_day: readEventTime(event.originalStartTime)?.date } : {}),
+        ...(changed?.off?.length ? { series_off: changed.off } : {}),
+        ...(changed?.moved?.length ? { series_moves: changed.moved.map(({ was, now }) => ({ was, start: now.raw })) } : {}),
         location: stripPasscodes(event.location) || null,
         conference_url: conf.uri,
         conference_solution: conf.solution,

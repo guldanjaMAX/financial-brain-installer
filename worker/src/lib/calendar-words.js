@@ -60,7 +60,7 @@ export function calendarWords({ clock, today, now }) {
     const parts = [
       ...(!isTimed(event) && event.last > event.first ? [`${date(event.first)} to ${date(event.last)}`] : []),
       ...(isTimed(event) && event.first < day ? ['started ' + momentText(event.from)] : []),
-      ...(event.repeats ? ['repeats'] : []),
+      ...(event.movedFrom != null ? ['moved from ' + date(event.movedFrom)] : event.repeats ? ['repeats'] : []),
       ...(full ? [...people(event, false).map(names => 'with ' + names), ...people(event, true).map(names => names + ' said no')] : []),
       ...(full && event.where ? ['at ' + event.where] : []),
       ...(event.hidden ? ['its title looks like a password or an ID number, so I left it out'] : []),

@@ -148,7 +148,9 @@ export async function readCalendar(env, setting, { from, to, words = [] }) {
   const { results } = await env.DB.prepare(`SELECT /* calendar-days */ r.*,(SELECT s.kind FROM sources s WHERE s.name=r.source) AS source_kind FROM ${SAVED} r
     WHERE (r.document_date BETWEEN ?1 AND ?2
       OR ${field('is_recurring_master')}=1 AND r.document_date<=?2 AND NOT (${ENDED})
+      OR ${field('series_moves')} IS NOT NULL
       OR ${field('recurring_event_id')} IS NOT NULL AND (
+        replace(${field('original_day')},'-','') BETWEEN ?3 AND ?4 OR
         substr(r.source_id,-17,1)='_' AND substr(r.source_id,-1)='Z' AND substr(r.source_id,-16,8) BETWEEN ?3 AND ?4
         OR substr(r.source_id,-9,1)='_' AND substr(r.source_id,-8) BETWEEN ?3 AND ?4)
       OR r.document_date>=?5 AND r.document_date<?1 AND substr(${field('end')},1,10)>=?6)${filter.sql}
@@ -172,7 +174,7 @@ export async function readCalendar(env, setting, { from, to, words = [] }) {
     item.master = masters.get(uid);
     if (!item.master) continue;
     if (!ownDates.has(uid)) ownDates.set(uid, new Set());
-    ownDates.get(uid).add(stampDay(/_(\d{8}(?:T\d{6}Z)?)$/.exec(id)?.[1], item.master.zone) ?? localDay(item));
+    ownDates.get(uid).add(moment(item.meta.original_day, item.master.zone)?.day ?? stampDay(/_(\d{8}(?:T\d{6}Z)?)$/.exec(id)?.[1], item.master.zone) ?? localDay(item));
   }
 
   const events = [], unread = [], loads = new Map(setting.calendars.map(calendar => [calendar.name, calendar]));
@@ -195,10 +197,10 @@ export async function readCalendar(env, setting, { from, to, words = [] }) {
       state: called ? 'cancelled' : provider === 'removed_from_view' ? 'removed'
         : meta.owner_declined === true || people.some(person => person.owner && person.declined) ? 'declined' : 'on' };
     const length = start.at === null ? Math.max(1, (end?.day ?? start.day + 1) - start.day) : Math.max(0, (end?.at ?? start.at) - start.at);
-    const add = (first, at, state = base.state) => {
+    const add = (first, at, state = base.state, movedFrom = null) => {
       const last = at === null ? first + length - 1 : setting.clock.local(Math.max(at, at + length - 1)).day;
       const day = at === null ? first : setting.clock.local(at).day;
-      if (last >= from && day <= to) events.push({ ...base, state, first: day, last, from: at, to: at === null ? null : at + length,
+      if (last >= from && day <= to) events.push({ ...base, state, movedFrom, first: day, last, from: at, to: at === null ? null : at + length,
         unsure: Boolean(unchecked) && last >= load.reach.from && day <= load.reach.to });
     };
     if (!series) { add(start.day, start.at); continue; }
@@ -210,7 +212,21 @@ export async function readCalendar(env, setting, { from, to, words = [] }) {
     if (repeat.unread) unread.push(base.title);
     const own_dates = ownDates.get(row.doc_uid), off = new Set((Array.isArray(meta.cancelled_dates) ? meta.cancelled_dates : [])
       .map(value => stampDay(value, zone)));
+    // A separately saved occurrence takes precedence over a series update.
+    // Only structured provider fields can remove a scheduled occurrence.
+    for (const date of Array.isArray(meta.series_off) ? meta.series_off : []) {
+      const prior = moment(date, zone);
+      if (prior) off.add(prior.day);
+    }
+    const moved = new Set();
+    for (const change of Array.isArray(meta.series_moves) ? meta.series_moves : []) {
+      const prior = moment(change?.was, zone), replacement = moment(change?.start, zone);
+      if (!prior || !replacement || own_dates?.has(prior.day) || off.has(prior.day)) continue;
+      moved.add(prior.day);
+      add(replacement.day, replacement.at, base.state, prior.day);
+    }
     for (const { day, time } of repeat.dates) {
+      if (moved.has(day)) continue;
       if (!own_dates?.has(day)) add(day, time === null ? null : zone.instant(day, time), off.has(day) ? 'cancelled' : base.state);
     }
   }
@@ -236,7 +252,7 @@ function once(events) {
   for (const event of events) {
     const when = [event.first, event.last, event.from, event.to].join('/');
     const keys = [...(event.hidden ? [] : [fold(event.title) + '/' + when]), ...(event.uid ? [event.uid + '/' + when] : [])];
-    const twin = keys.map(key => seen.get(key)).find(other => other && other.calendar !== event.calendar);
+    const twin = keys.map(key => seen.get(key)).find(other => other && (other.calendar !== event.calendar || event.uid && event.uid === other.uid));
     if (twin) {
       if (twin.state !== 'on' && event.state === 'on') Object.assign(twin, event);
       continue;
