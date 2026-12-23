@@ -354,7 +354,7 @@ for (const scalar of ['card ending 2025', 'account ending 2025', 'x2025', '•20
   });
 }
 
-test('F03 normalized institution remains a candidate until approved; changed identity refuses', async t => {
+test('F03 approval survives a missing file bank name and requires review if the live identity changes', async t => {
   const f = fixture(); t.after(f.close);
   account(f, { slug: 'manual-account', mode: 'manual', institution: ' BANK   ONE ' }); account(f);
   assert.equal((await ask(f, totalQuestion)).gaps[0].reason, 'ledger_account_link_required');
@@ -362,6 +362,10 @@ test('F03 normalized institution remains a candidate until approved; changed ide
   transaction(f, { uid: 'manual-credit', slug: 'manual-account' }); transaction(f);
   assert.equal(cents(await ask(f, totalQuestion)), 123450);
   f.raw("UPDATE fin_accounts SET institution=NULL WHERE account_slug='manual-account'");
+  const reloaded = await ask(f, totalQuestion);
+  assert.equal(cents(reloaded), 123450, 'a file label change cannot double an approved account');
+  assert.equal(reloaded.ledger.accounts.length, 1);
+  f.raw("UPDATE fin_accounts SET institution=NULL WHERE account_slug='live-account'");
   const before = f.seen.length;
   const result = await ask(f, totalQuestion);
   assert.ok(f.seen.slice(before).some(sql => sql.includes('FROM fin_accounts')));
