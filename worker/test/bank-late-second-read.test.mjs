@@ -907,3 +907,27 @@ test('a current statement comparison proves the postings only while those exact 
   assert.match(changed.text, /statement/);
   assert.doesNotMatch(changed.text, /Matches the bank/);
 });
+
+test('a different bank reference stays visible outside spending until both payments appear together', async t => {
+  const s = await bank(t), first = pay('original', 5, -120), next = pay('second', 5, -120, 7);
+  await s.through(3, 6, [first]);
+  assert.deepEqual(names(s), ['original']);
+  await s.day(7, [{ ...first, gone: 7 }, next]);
+  assert.equal(s.f.first("SELECT COUNT(*) n FROM simplefin_stage_transactions WHERE provider_transaction_id='second'").n, 1);
+  assert.deepEqual(names(s), ['original']);
+  assert.equal(s.check().gap_minor, -12000);
+  assert.match(await s.told(7), /possible repeat.*USD 120\.00.*2026-12-05.*statement/i);
+  await s.day(8, [first, next]);
+  assert.deepEqual(names(s), ['original', 'second']);
+  assert.equal(s.check().gap_minor, 0);
+  assert.doesNotMatch(await s.told(8), /possible repeat|Matches the bank/i);
+});
+
+test('a longer read cannot use a renamed reference to pay for an unseen debit', async t => {
+  const s = await bank(t), first = pay('original', 4, -20);
+  const rows = [{...first, gone: 10}, {...first, id: 'renamed', listed: 10, counted: 99}, pay('missing', 8, -20, 99)];
+  await s.through(3, 12, rows);
+  assert.equal(s.asked(12).length, 2);
+  assert.deepEqual([s.check().gap_minor, names(s)], [-2000, ['original']]);
+  assert.match(await s.told(12), /possible repeat.*USD 20\.00.*2026-12-04.*statement/i);
+});

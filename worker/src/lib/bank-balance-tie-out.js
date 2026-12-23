@@ -196,7 +196,7 @@ export async function reserveBankBalanceCheck(env,itemRef,now,retry=null) {
 // Net agreement settles the balance question only. The money readers
 // assess transaction history independently from this arithmetic check.
 export const bankComparisonUnresolved = check =>
-  check.unresolved_gap || !['match','net_only'].includes(check.state);
+  check.unresolved_gap || check.review_required || !['match','net_only'].includes(check.state);
 
 // Coverage retains each dated amount and missing check once; repeated per-account
 // prose in internal confidence must not crowd a readable figure out of MCP.
@@ -344,6 +344,32 @@ function datedDifference(row) {
     ', ' + amount(Math.abs(row.gap_minor)) + (row.gap_minor < 0 ? ' less' : ' more') +
     ' than the expected balance of ' + amount(row.computed_position_minor) + '.';
 }
+// Group only alike amounts and dates. Neither provider descriptions nor
+// references belong in the answer, and opposite observations must not net.
+async function referenceNotice(read, a) {
+  const items = await read(`SELECT txn_date AS day, amount_minor,currency,issue FROM fin_exceptions
+    WHERE tenant_id=? AND txn_account_slug=? AND source_feed=? AND resolved_at IS NULL
+      AND exception_uid GLOB 'bank-reference:*' ORDER BY txn_date,id LIMIT ${MAX_ROWS+1}`,
+    [a.tenant_id,a.account_slug,a.source_feed]);
+  if (!items.length) return '';
+  if (items.length > MAX_ROWS || items.some(r => !exact(r.amount_minor))) {
+    return ' Possible repeats need review. Check your statement for the amounts.';
+  }
+  const groups = new Map();
+  for (const row of items) {
+    const label = row.issue === 'Check repeated deposit' ? 'deposits' : 'payments';
+    const key = label + row.currency;
+    const group = groups.get(key) || { label,currency:row.currency,amount:0n,first:row.day };
+    group.amount += BigInt(row.amount_minor);
+    group.last = row.day;
+    groups.set(key,group);
+  }
+  return ' Possible repeats held for review. ' + [...groups.values()].map(g =>
+    `Bank ${g.label} totaling ${g.currency} ${moneyMinorText(g.amount,g.currency)} ` +
+    (g.first === g.last ? `on ${g.first}.` : `from ${g.first} through ${g.last}.`)).join(' ') +
+    ' Compare the references on your statement before adding these again.';
+}
+
 function describe(row, owner) {
   const date = instant(row.as_of) ? row.as_of.slice(0,10) : 'an unavailable date';
   const money = n => `${row.currency} ${moneyMinorText(Math.abs(n),row.currency)}`;
@@ -414,13 +440,15 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
         else if (['match','opening_required'].includes(state) && (!instant(a.checked_at) || Date.parse(a.checked_at)>now || now-Date.parse(a.checked_at)>86400000 ||
           !instant(a.as_of) || now-Date.parse(a.as_of)>86400000)) state = gapState(a.state) ? a.state : 'stale';
       }
+      const notice = a.provider === 'simplefin' && a.id && a.identity_json === identity(a)
+        ? await referenceNotice(read,a) : '';
       // The stored state is the arithmetic checkpoint used by both bank
       // readers. Even two independent balances cannot distinguish a missing
       // payment and refund from no movement. Only certify the covered rows,
       // through this cut, while their independent comparison is still valid.
       if (state === 'match') {
         const anchor = a.anchor_json && JSON.parse(a.anchor_json);
-        if (a.unresolved_gap || a.gap_minor !== 0 || !exact(a.bank_position_minor) ||
+        if (notice || a.unresolved_gap || a.gap_minor !== 0 || !exact(a.bank_position_minor) ||
             a.computed_position_minor !== a.bank_position_minor || anchor?.identity !== a.identity_json ||
             !instant(anchor.asOf) || !await reviewedHistory(read,a,anchor.asOf.slice(0,10),a.as_of.slice(0,10))) {
           state = 'net_only';
@@ -443,9 +471,10 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
           : 'A bank difference remains open. Check the account and its dated balances before comparing posted entries.');
       }
       checks.push({ label:accountLabel(a),tenant_id:a.tenant_id,...(includeConnectionRefs ? {item_ref:a.item_ref} : {}),account_slug:a.account_slug || null,state,
-        ...(!owner && a.unresolved_gap ? {owner_text:describe({...a,state},true)} : {}),
+        ...(notice ? {review_required:true} : {}),
+        ...(!owner && a.unresolved_gap ? {owner_text:describe({...a,state},true)+notice} : {}),
         ...(owner ? { difference:balanceDifference(a, state) } : {}),
-        unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state},owner) });
+        unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state},owner)+notice });
     }
     return { checks, checkup_lines:checkupLines, reason:checks.some(c => gapState(c.state) || c.unresolved_gap) ? 'tie_out_gap' : null,
       coverage_text:checks.map(c => c.text).join('\n') };
