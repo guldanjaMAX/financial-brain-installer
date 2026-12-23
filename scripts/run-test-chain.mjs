@@ -11,6 +11,7 @@ const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
+  "node --test test/mail-resumed-head.test.mjs",
   "node --test test/mail-fractional-time.test.mjs",
   "node --test test/claude-settings-busy-1222.test.mjs",
   "node --test test/update-emptied-brain-1222.test.mjs",

@@ -77,7 +77,8 @@ for (const status of [400, 404]) for (const count of [true, false]) {
       assert.equal(run.state.gmail_recent_page, undefined, 'no mark is left');
       assert.equal(run.state.gmail_recent_window, undefined);
       assert.equal(run.state.history_id, 'prior', 'the history position did not move');
-      assert.deepEqual(box.asked.slice(0, 2), ['old|listed-0099', null]);
+      assert.deepEqual(box.asked.slice(0, 2), [null, 'old|listed-0099']);
+      assert.equal(box.asked.filter(mark => mark === null).length, 1);
       assert.ok(box.asked.length <= 41, box.asked.length + ' lists were asked');
       assert.equal(f.forgotten, 0);
     }));
@@ -92,11 +93,22 @@ test('newest mail: the mark stays when the start of the list is refused as well'
   assert.deepEqual(run.state.gmail_recent_page, before.gmail_recent_page);
   assert.deepEqual(run.state.gmail_recent_window, before.gmail_recent_window);
   assert.deepEqual(f.calls, []);
-  // Any other failure of the marked page keeps its meaning too.
+  // A denied head read must leave the saved mark alone.
   box.down = refusal(403, 'insufficientPermissions');
   box.asked.length = 0;
   assert.ok((await f.once()).error);
-  assert.deepEqual(box.asked, ['old|listed-0099'], 'only a refused mark starts a list over');
+  assert.deepEqual(box.asked, [null], 'a failed head read stops before the parked mark');
+  assert.deepEqual(f.state().gmail_recent_page, before.gmail_recent_page);
+  box.asked.length = 0;
+  const page = box.page.bind(box);
+  box.page = (token, limit) => {
+    if (token === null) box.down = null;
+    else box.down = refusal(403, 'insufficientPermissions');
+    return page(token, limit);
+  };
+  assert.ok((await f.once()).error);
+  assert.deepEqual(box.asked, [null, 'old|listed-0099'], 'a denied mark must not start over');
+  assert.deepEqual(f.state().gmail_recent_page, before.gmail_recent_page);
 }));
 
 test('newest mail: a mark refused in the run that received it keeps what was listed and ends nothing', async () => fixture(async f => {
