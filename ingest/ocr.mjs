@@ -231,9 +231,13 @@ export function assembleOcr(pages, { totalPages, model } = {}) {
   const attempted = read.length + failed;
   const unreadableShare = attempted ? failed / attempted : 1;
 
+  const plain = (text) => text.replace(/\s+/g, "").toLowerCase();
   const body = judged
     .map((p) => {
-      const own = p.typed ? `\n${p.typed}` : "";
+      // A scanner's own text layer repeats the picture: the same line is stored once.
+      const reading = p.status === "read" ? plain(p.text) : "";
+      const kept = (p.typed || "").split("\n").filter((line) => plain(line).length < 15 || !reading.includes(plain(line)));
+      const own = p.typed && kept.length ? `\n${kept.join("\n")}` : "";
       if (p.status === "typed") return `${typedPageMarker(p.page)}${own}`;
       if (p.status === "read") return `${pageMarker(p.page)}${own}\n${p.text}`;
       if (p.status === "blank") return `${pageMarker(p.page)}${own}\n${BLANK_SENTINEL}`;

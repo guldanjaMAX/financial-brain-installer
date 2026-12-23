@@ -44,6 +44,7 @@
 
 import { zlibSync } from "fflate";
 import { getDocumentProxy, getResolvedPDFJS } from "unpdf";
+import { MIN_CHARS_PER_PAGE } from "./pdf-result.mjs";
 
 /**
  * Longest side of the image handed to the model.
@@ -269,76 +270,176 @@ export async function renderPageImage(bytes, pageNumber, { maxDim = MAX_PAGE_DIM
   };
 }
 
-/** How much of a page its pictures cover: 1 is the whole sheet. */
+/** How much of a page its pictures cover (1 is the whole sheet), in how many pieces, and the name of the last one. */
 async function pictureShare(page) {
   const { OPS } = await getResolvedPDFJS();
   const { fnArray, argsArray } = await page.getOperatorList();
   // A painted picture fills the unit square, so only the size of the current
-  // matrix matters. A picture that cannot be decoded is still painted here,
-  // and its page still has to be named.
+  // matrix matters. A picture that cannot be decoded is still painted here, and
+  // its page still has to be named. PDF.js drops a broken stencil altogether:
+  // what is left is a place made ready for it, with nothing painted in it.
   const size = (m) => (m ? Math.abs(m[0] * m[3] - m[1] * m[2]) : 1);
-  const all = (list) => list.reduce((sum, item) => sum + size(item.transform), 0);
-  const painted = {
-    [OPS.paintImageXObject]: () => 1,
-    [OPS.paintInlineImageXObject]: () => 1,
-    [OPS.paintImageMaskXObject]: () => 1,
-    [OPS.paintInlineImageXObjectGroup]: (a) => all(a[1]),
-    [OPS.paintImageMaskXObjectGroup]: (a) => all(a[0]),
-    [OPS.paintImageXObjectRepeat]: (a) => Math.abs(a[1] * a[2]) * a[3].length / 2,
-    [OPS.paintImageMaskXObjectRepeat]: (a) => size([a[1], a[2], a[3], a[4]]) * a[5].length / 2,
+  const grouped = {
+    [OPS.paintInlineImageXObjectGroup]: (a) => a[1].map(item => size(item.transform)),
+    [OPS.paintImageMaskXObjectGroup]: (a) => a[0].map(item => size(item.transform)),
+    [OPS.paintImageXObjectRepeat]: (a) => Array(a[3].length / 2).fill(Math.abs(a[1] * a[2])),
+    [OPS.paintImageMaskXObjectRepeat]: (a) => Array(a[5].length / 2).fill(size([a[1], a[2], a[3], a[4]])),
   };
   const saved = [];
-  let scale = 1, area = 0;
+  let scale = 1, area = 0, pieces = 0, key = null, open = false;
+  const add = () => { area += scale; pieces++; };
   fnArray.forEach((fn, i) => {
     if (fn === OPS.save || fn === OPS.paintFormXObjectBegin) saved.push(scale);
-    if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) scale = saved.pop() ?? 1;
-    else if (fn === OPS.transform) scale *= size(argsArray[i]);
-    else if (fn === OPS.paintFormXObjectBegin) scale *= size(argsArray[i]?.[0]);
-    else if (painted[fn]) area += scale * painted[fn](argsArray[i]);
+    if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) {
+      if (open) add();
+      open = false;
+      scale = saved.pop() ?? 1;
+    } else if (fn === OPS.transform) {
+      scale *= size(argsArray[i]);
+      open = true;
+    } else if (fn === OPS.paintFormXObjectBegin) scale *= size(argsArray[i]?.[0]);
+    else if ([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject].includes(fn)) {
+      add();
+      key = argsArray[i]?.[0];
+      open = false;
+    } else if (grouped[fn]) {
+      for (const fraction of grouped[fn](argsArray[i])) { area += scale * fraction; pieces++; }
+      key = null;
+      open = false;
+    } else if ([OPS.constructPath, OPS.showText, OPS.shadingFill, OPS.paintSolidColorImageMask].includes(fn)) open = false;
   });
   const [left, top, right, bottom] = page.view;
-  return area / Math.abs((right - left) * (bottom - top));
+  return { share: area / Math.abs((right - left) * (bottom - top)), pieces, key };
+}
+
+/** How many of these shapes stand in a row of at least four of about one height. */
+function inLines(shapes) {
+  shapes.sort((a, b) => a[0] - b[0]);
+  const place = shapes.map(() => 1), before = [], kept = new Set();
+  shapes.forEach(([, end, top, bottom], i) => {
+    const high = bottom - top + 1, near = Math.max(1, high / 4);
+    for (let j = i + 1; j < shapes.length && shapes[j][0] <= end + high * 1.5; j++) {
+      const [start, , up, down] = shapes[j], own = down - up + 1;
+      if (start < end || own * 2 < high || own > high * 2 || place[j] > place[i]) continue;
+      if (Math.abs(up - top) <= near || Math.abs(down - bottom) <= near) [place[j], before[j]] = [place[i] + 1, i];
+    }
+    if (place[i] >= 4) for (let k = i; k !== undefined && !kept.has(k); k = before[k]) kept.add(k);
+  });
+  return kept.size;
 }
 
 /**
- * Which of these pages are pictures of a page: at least half covered by images.
- *
- * `draw` is how many of them to return as pictures (0 is all, below 0 none).
- * A page whose picture cannot be decoded comes back with its number alone, so
- * the caller can still say it was not read. So does every page past `draw` or
- * past `budgetMs`: these pages have almost no typed text, and naming one that
- * was not looked at is cheaper than losing it, or the file, to a slow look.
+ * How many letters a picture shows, roughly: dark shapes of letter size, on
+ * paper, in lines. Paper is one even light shade and is judged patch by patch,
+ * so a page photographed on a dark desk is counted. A photograph is full of
+ * small shapes as well, but hardly ever do four of a size stand side by side.
  */
-export async function scannedPagesAmong(bytes, pageNumbers, {
-  draw = 0, maxDim = MAX_PAGE_DIMENSION, budgetMs = draw < 0 ? 5_000 : 60_000,
-} = {}) {
-  const pdf = await getDocumentProxy(bytes);
-  const until = Date.now() + budgetMs;
+function lettersOn(gray, width, height) {
+  const PATCH = 100, ink = new Uint8Array(width * height), stack = [], shapes = [];
+  for (let top = 0; top < height; top += PATCH) for (let left = 0; left < width; left += PATCH) {
+    const right = Math.min(width, left + PATCH), bottom = Math.min(height, top + PATCH), all = (right - left) * (bottom - top);
+    const shades = new Uint32Array(256);
+    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) shades[gray[y * width + x]]++;
+    let paper = 255, even = 0;
+    for (let seen = shades[255]; paper > 0 && seen < all / 4;) seen += shades[--paper];
+    if (paper < 100) continue;
+    for (let shade = paper - 12; shade <= Math.min(255, paper + 12); shade++) even += shades[shade];
+    if (even < all / 2) continue;
+    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) ink[y * width + x] = gray[y * width + x] < paper - 40 ? 1 : 0;
+  }
+  for (let first = 0; first < ink.length; first++) {
+    if (!ink[first]) continue;
+    let left = width, right = 0, bottom = 0, size = 0;
+    const top = Math.floor(first / width);
+    ink[first] = 0;
+    stack.push(first);
+    while (stack.length) {
+      const at = stack.pop(), x = at % width, y = (at - x) / width;
+      size++;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y > bottom) bottom = y;
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(height - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
+          const next = ny * width + nx;
+          if (ink[next]) { ink[next] = 0; stack.push(next); }
+        }
+      }
+    }
+    const wide = right - left + 1, high = bottom - top + 1, long = Math.max(wide, high), short = Math.min(wide, high), full = size / (wide * high);
+    // Dust, rules, blocks and the windows of a house are no letters; a written word is one thin, longer shape.
+    if (long >= 4 && long <= 250 && short <= 100 && long <= short * 12 && (long > 60 ? full < 0.4 : short < 8 || full < 0.85)) shapes.push([left, right, top, bottom]);
+  }
+  // On a page that lies on its side the lines run from top to bottom.
+  return Math.max(inLines(shapes), inLines(shapes.map(([left, right, top, bottom]) => [top, bottom, left, right])));
+}
+
+/**
+ * How many letters a picture must show before the typed text of its page cannot
+ * be all of its print. An empty back, a photograph, or a sheet whose scanner
+ * wrote its own text layer shows fewer.
+ */
+function moreThan(typed) {
+  let own = 0; // A Chinese or Japanese character is a few shapes on paper.
+  for (const letter of typed.replace(/[ \n\r\t]+/g, "")) own += letter.codePointAt(0) > 0x2e80 ? 3 : 1;
+  return 30 + 1.6 * own;
+}
+
+/** A page with more typed characters than this is a typed page, whatever lies behind them. */
+const TYPED_PAGE = 1000;
+
+/**
+ * Which pages are pictures of a page that nobody read: covered by images, with
+ * print on them that is not in the page's typed text.
+ *
+ * `pages` is the typed text of every page. The pictures come along when these
+ * pages make up half of the file, at most `draw` of them (0 is all, below 0
+ * none). A page with hardly any typed text whose picture cannot be drawn for
+ * sure is named as well, and so is one there was no time to look at: naming it
+ * is cheaper than losing it, or the file, to a slow look.
+ */
+export async function scannedPagesAmong(bytes, pages, { draw = 0, maxDim = MAX_PAGE_DIMENSION, budgetMs = 20_000 } = {}) {
+  // Without a stored picture in the file, only a page with next to no text needs a look.
+  const pictured = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).includes("/Image");
+  const look = pages.map((typed, i) => ({ n: i + 1, typed, bare: typed.trim().length < MIN_CHARS_PER_PAGE }))
+    .filter(({ typed, bare }) => bare || (pictured && typed.trim().length < TYPED_PAGE));
   const found = [];
-  for (const n of pageNumbers) {
-    if ((draw > 0 && found.length >= draw) || Date.now() > until) {
-      found.push({ page: n, omitted: true });
+  if (!look.length) return found;
+  const pdf = await getDocumentProxy(bytes);
+  const started = Date.now(), backdrops = new Map();
+  for (const [seen, { n, typed, bare }] of look.entries()) {
+    // A file that turns out to be a scan gets the time a scan needs.
+    if (Date.now() - started > budgetMs * (found.length * 2 >= seen ? 3 : 1)) {
+      if (bare) found.push({ page: n, omitted: true });
       continue;
     }
     const page = await pdf.getPage(n);
-    if (await pictureShare(page) >= 0.5) {
-      const composed = draw < 0 ? null : composePage(await pageImagePlanes(pdf, n));
+    const { share, pieces, key } = await pictureShare(page);
+    // Under a good deal of typed text only a picture as large as the sheet can be the page itself.
+    // The picture behind every slide of a deck is one picture, and is judged once.
+    if (share >= (bare ? 0.5 : 0.9) && (bare || !(backdrops.get(key) < moreThan(typed)))) {
+      const planes = await pageImagePlanes(pdf, n), composed = composePage(planes);
       const small = composed && downscale(composed.gray, composed.width, composed.height, maxDim);
-      found.push({
-        page: n,
-        ...(small ? {
-          width: small.width,
-          height: small.height,
-          source_width: composed.width,
-          source_height: composed.height,
-          omitted_images: composed.omitted,
-          png_base64: Buffer.from(encodeGrayPng(small.gray, small.width, small.height)).toString("base64"),
-        } : {}),
-      });
+      const whole = small && !composed.omitted && planes.length === pieces;
+      // Counted both ways round: black on white, and white on black.
+      const letters = small ? Math.max(lettersOn(small.gray, small.width, small.height),
+        lettersOn(small.gray.map((shade) => 255 - shade), small.width, small.height)) : 0;
+      if (whole && pieces === 1 && key != null) backdrops.set(key, letters);
+      // Fine print can collapse to thin strokes in a low resolution scan.
+      // Keep the original bare-page check for ink on an otherwise white sheet.
+      const inkOnPaper = bare && whole && small.gray.some(v => v < 128) &&
+        small.gray.reduce((n, v) => n + (v >= 240), 0) >= small.gray.length * 0.8;
+      if ((bare && !whole) || inkOnPaper || letters >= moreThan(typed)) {
+        const omitted = draw > 0 && found.length >= draw;
+        found.push({ page: n, ...(omitted ? { omitted } : small && draw >= 0 ? { small,
+          source_width: composed.width, source_height: composed.height, omitted_images: composed.omitted } : {}) });
+      }
     }
     page.cleanup();
   }
-  return found;
+  const send = found.length * 2 >= pages.length;
+  return found.map(({ small, ...page }) => (small && send ? { ...page, width: small.width, height: small.height,
+    png_base64: Buffer.from(encodeGrayPng(small.gray, small.width, small.height)).toString("base64") } : page));
 }
 
 /** Every page of a PDF as a base64 PNG. Pages with no image come back null. */

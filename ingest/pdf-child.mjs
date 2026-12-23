@@ -91,20 +91,15 @@ try {
     }
   }
 
-  // Text on one page says nothing about the next one. A page with almost no
-  // typed text is looked at, and when it is a picture it is reported, so its
-  // figures are read or named as missing instead of dropped without a word.
+  // Text on one page says nothing about the next one. A page that is a picture
+  // with print on it is reported, so its figures are read or named as missing
+  // instead of dropped without a word. The typed text that was read stands,
+  // whatever happens to this second look.
   let scans = null;
-  if (!backgroundFailure && String(text || "").trim()) {
-    const bare = pageText.flatMap((page, i) => page.trim().length < MIN_CHARS_PER_PAGE ? [i + 1] : []);
-    if (bare.length) {
-      // Pictures are drawn only when the file can be at least half scans. The
-      // typed text that was read stands, whatever happens to this second look.
-      const draw = wantImages && bare.length * 2 >= totalPages ? maxImagePages : -1;
-      const found = await scannedPagesAmong(bytesForImages, bare, { draw })
-        .catch(() => bare.map((page) => ({ page })));
-      if (found.length) scans = found;
-    }
+  if (!backgroundFailure && !pageLabels && String(text || "").trim()) {
+    const found = await scannedPagesAmong(bytesForImages, pageText, { draw: wantImages ? maxImagePages : -1 })
+      .catch(() => pageText.flatMap((page, i) => page.trim().length < MIN_CHARS_PER_PAGE ? [{ page: i + 1 }] : []));
+    if (found.length) scans = found;
   }
 
   message = backgroundFailure
