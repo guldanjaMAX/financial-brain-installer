@@ -53,6 +53,30 @@ to eight seconds. Gmail reconnect verifies the reviewed mailbox, replaces only
 the consent binding, preserves its cursor, and fences older writers. Changed
 mailboxes cannot adopt a saved cursor. This does not prove import completeness.
 
+## Owner status answer (next-update candidate)
+
+"Is anything missing, stuck or behind?" has one reader, `owner-status-report.js`,
+and three doors: the owner's think route, the local `brain_health` tool and the
+remote `ask` tool. `owner-status-question.js` recognises the question with a
+closed word list, never a model; one unknown word leaves the ordinary answer in
+place. The reader uses saved state only and asks no provider. Each source shows
+its own last good load, each bank its own last good check. The newest saved
+document (`last_ingested` in the documents report) is neither and is not shown.
+Each part is read on its own, and a part that fails is named, so a failed read
+can never look like an up-to-date Brain.
+
+Times need the owner's time zone. The local connector sends its own in
+`X-Brain-Owner-Time-Zone`; other callers use `BRAIN_TIMEZONE`. Without either
+the answer says "about 3 hours ago" and never shows a UTC clock. A connection
+without `money:read` gets no bank detail.
+
+A file source's receipt may carry `unread_names`: at most ten names with a
+reason, in the receipt's own transaction. They live in `source_events` as
+`unread_names`, replace the list before them, are cleaned as untrusted text and
+leave with a forgotten source. Counts stay in `unread_inputs`; names never
+enter the public health route, support records or help payloads. No migration
+is needed.
+
 ## Owner saved reports (schema 88, next-update candidate)
 
 `saved-report-contract.js` shares a closed declarative recipe schema with the

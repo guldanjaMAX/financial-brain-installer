@@ -1,7 +1,8 @@
 import { readBankBalanceChecks } from './bank-balance-tie-out.js';
 import { ownerLedgerDay } from './ledger-question.js';
-import { freshnessReport } from './store-d1.js';
 import { ownerConfidence } from './confidence.js';
+import { ownerStatusQuestion } from './owner-status-question.js';
+import { readOwnerStatusReport } from './owner-status-report.js';
 import { assignedMoneyFeedSql, moneyDataLabel, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { verifiedMoneySyncInstant } from './money-confidence.js';
 
@@ -66,31 +67,21 @@ async function bankChecks(env, now) {
   });
 }
 
-async function freshnessReading(env, now) {
-  // Use the existing owner wording. Diagnostic reasons, provider messages and
-  // the time of a failed attempt are not evidence of a successful update.
-  const report = await freshnessReport(env, { now, includeStorageCounts: false }).catch(() => null);
-  const sources = report?.sources || [];
-  const lines = sources.map(source => {
-    const updated = verifiedMoneySyncInstant(source.last_good_run_at, now) !== null;
-    const ts = updated ? source.last_good_run_at :
-      verifiedMoneySyncInstant(source.last_complete_sweep_at, now) !== null ? source.last_complete_sweep_at : null;
-    const name = source.name.replace(/[-_]+/g, ' ');
-    const named = source.kind === 'custom_api' || sources.some(other => other !== source && other.kind === source.kind);
-    const title = named && /^[\p{L}][\p{L} .]{0,79}$/u.test(name) ? name + ' — ' : '';
-    const sentence = source.owner_status.sentence;
-    return { title: title + sentence, ts, line: title + sentence +
-      (ts ? (updated ? ' Last successful update ' : ' Last complete scan ') + ts.slice(0, 10) : ' Last successful update unknown') };
-  });
-  const banks = await bankChecks(env, now);
-  return statusReading('status', [...lines, ...banks], 'Saved source updates and bank checks.',
-    (lines.length ? '' : 'Source update dates are unavailable. ') +
-    (banks.length ? '' : 'No bank checks were available. ') +
-    'An update alone cannot confirm that every record was saved or read.',
-    'Compare these dates with the latest records in each source.');
+/** Anything missing, stuck or behind, per source, in the owner's local time. */
+async function statusReport(env, question, now, options) {
+  const asked = ownerStatusQuestion(question);
+  const report = asked && await readOwnerStatusReport(env, { ...options, now, asked });
+  if (!report) return null;
+  const missing = report.complete ? 'A good load cannot prove that a source sent every record.'
+    : 'Some sources are not fully loaded, not connected or could not be checked.';
+  return { mode: 'think', answer: report.text, citations: [], results: [],
+    gaps: [{ type: 'status_coverage_unverified', detail: missing, missing }],
+    evidence_gate: { evidence: [], supported: true, complete: false, partial: !report.complete, reason: missing },
+    confidence: ownerConfidence({ percent: 0, basis: ['Saved source loads and bank checks.'], missing: [missing] }),
+    answer_contract: { version: 1, kind: 'status' } };
 }
 
-export async function ownerStatusAnswer(env, question, now = Date.now()) {
+export async function ownerStatusAnswer(env, question, now = Date.now(), options = {}) {
   if (/^(?:which|what) (?:(?:of )?my )?bank accounts are connected\??$/i.test(question)) {
     return connectedBanks(env, now);
   }
@@ -103,8 +94,5 @@ export async function ownerStatusAnswer(env, question, now = Date.now()) {
       'A balance check alone cannot tell which transactions or dates are missing or repeated.',
       'Compare the posted entries with each bank statement for this month.');
   }
-  if (/^what (?:data|information) is (?:missing or out of date|out of date or missing) in (?:my |our )?brain\??$/i.test(question)) {
-    return freshnessReading(env, now);
-  }
-  return null;
+  return statusReport(env, question, now, options);
 }

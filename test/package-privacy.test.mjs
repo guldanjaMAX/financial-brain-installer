@@ -1579,6 +1579,14 @@ const expected = [
   "worker/src/lib/system-status.js",
   "worker/src/lib/owner-source-status.js",
   "worker/src/lib/owner-status-answer.js",
+  // Anything missing, stuck or behind: the question, the words, the parts and
+  // the names of what could not be read.
+  "worker/src/lib/owner-status-question.js",
+  "worker/src/lib/owner-status-words.js",
+  "worker/src/lib/owner-status-banks.js",
+  "worker/src/lib/owner-status-sources.js",
+  "worker/src/lib/owner-status-report.js",
+  "worker/src/lib/unread-names.js",
   "worker/src/lib/supabase.js",
   "worker/src/lib/vtt.js",
   "worker/src/lib/zoom.js",

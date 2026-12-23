@@ -23,6 +23,7 @@ import { boundMoneyMcpReply, moneyReplyBytes, MONEY_TOOLS, moneyGuideFor, MONEY_
 import { queryMoney } from './money-query.js';
 import { overviewMoney, validateOverviewArguments } from './money-overview.js';
 import { startQueryStage } from "./query-timing.js";
+import { OWNER_STATUS_ALSO, OWNER_STATUS_SHORT as STATUS_INSTRUCTION, ownerStatusFirst, ownerStatusInstruction, ownerStatusQuestion } from './owner-status-question.js';
 import { withToolAudit } from './security-audit.js';
 import { MCP_LEGACY, mcpPilot, mcpVersions } from './mcp-transport.js';
 import { structuredMcpResult, withMcpReadContract } from './mcp-tool-results.js';
@@ -379,11 +380,12 @@ async function runAsk(env, deps, args, profile, id) {
   if (!question) return toolError("a question is required");
 
   const reportQuestion = isMonthlyReportQuestion(question);
+  const statusFirst = ownerStatusFirst(ownerStatusQuestion(question), profileHas(profile.name, 'money:read'));
   const handoff = !reportQuestion && moneyQuestionHandoff(question, {
     moneyToolsAvailable: profileHas(profile.name, 'money:read'),
     requiredAgentProfile: 'librarian or structured-contributor',
   });
-  if (handoff) {
+  if (handoff && !statusFirst) {
     if (profileHas(profile.name,'money:read') && env.STORAGE === 'd1') {
       try {
         // Use the same scoped environment as the money tools. This reads
@@ -398,6 +400,7 @@ async function runAsk(env, deps, args, profile, id) {
   let body;
   try { body = await deps.think({ q: question, limit: 12 }); }
   catch { body = null; }
+  if (!reportQuestion && body?.answer_contract?.kind === 'status') return text(body.answer);
   if (reportQuestion) {
     const result = body?.answer_contract?.kind === MONTHLY_REPORT_ANSWER ? body : monthlyReportUnavailable();
     const citations = result.citations.map(citation => `[${citation.n}] ${citation.title} ${citation.href}`);
@@ -1006,7 +1009,8 @@ function toolsFor(profile, env) {
   if (profileHas(profile, "curated:write")) tools.push(...CONTRIBUTOR_TOOLS);
   if (profileHas(profile, "diagnostics:read")) tools.push(...TECHNICIAN_TOOLS);
   if (profileHas(profile, "corpus:delete:preview")) tools.push(...BREAK_GLASS_TOOLS);
-  return tools.map(withMcpReadContract);
+  // Right behind the first sentence of ask: the money rules after it are long.
+  return tools.map(tool => withMcpReadContract(tool.name === "ask" ? { ...tool, description: tool.description.replace(". ", () => `. ${ownerStatusInstruction("send the question to ask.")} ${OWNER_STATUS_ALSO} `) } : tool));
 }
 
 /**
@@ -1181,6 +1185,7 @@ async function handleMcpImpl(env, request, url, deps) {
         (canRecallChats ? conversationInstructions({
           save: (await readConversationPolicy(env, chatAccess))?.save_status === 'Can save',
         }) + "\n\n" : "") +
+        STATUS_INSTRUCTION + " " +
         "This is the owner's private brain. " + DOCUMENT_EXCERPT_INSTRUCTIONS + ' ' + moneyInstructionsFor(profileHas(profile.name,"money:read")) + " " + OWNER_SOURCE_GUIDANCE + " For questions that are not about money: ask returns cited answers with plain evidence limits; " +
         `search and fetch read the underlying documents. This connection is the ${profile.name} profile. ` +
         (usesClaudeAnswerPair(env)

@@ -37,6 +37,7 @@ import { boundMoneyMcpReply, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIO
 import { unavailableMoneySummary } from '../worker/src/lib/money-query-summary.js';
 import { documentConfidence, unansweredDocumentConfidence, ownerConfidence, documentResponseConfidence, ownerConfidenceLine } from "../worker/src/lib/confidence.js";
 import { ownerSourceStatus, ownerStatusSummary } from "../worker/src/lib/owner-source-status.js";
+import { OWNER_STATUS_ALSO, OWNER_STATUS_MORE, OWNER_STATUS_NOTE, ownerStatusFirst, ownerStatusHeaders, ownerStatusInstruction, ownerStatusQuestion } from '../worker/src/lib/owner-status-question.js';
 import { ownerOutputText } from '../worker/src/lib/owner-evidence.js';
 import { REPORT_TOOLS, REPORT_ROUTE, REPORT_INSTRUCTIONS, reportAction, unavailableSavedReport, boundSavedReportReply } from '../worker/src/lib/saved-report-contract.js';
 import {
@@ -208,6 +209,10 @@ function safeMcpError(error) {
   return "The Brain tool could not complete this request. Try the read again; for a write, check its receipt before retrying. If this continues, contact your installer. (Support code: MCP_TOOL_FAILED)";
 }
 
+const BRAIN_STATUS_PATH = "/api/admin/brain/freshness?status_only=1";
+const STATUS_INSTRUCTION = ownerStatusInstruction(profileHas(PROFILE, "diagnostics:read") ? "call brain_health first." : "call brain_think first.");
+const statusReply = answer => ({ answer: ownerOutputText(answer), answer_kind: 'status', note: OWNER_STATUS_NOTE });
+
 async function call(path, { method = "GET", body, moneyErrors = false, timeoutMs = TIMEOUT_MS } = {}, queryTiming = null, onError = null) {
   if (queryTiming) return queryTiming.backend(() => call(path, { method, body, moneyErrors, timeoutMs }, null, onError));
   const ctl = new AbortController();
@@ -218,6 +223,8 @@ async function call(path, { method = "GET", body, moneyErrors = false, timeoutMs
       headers: {
         "User-Agent": UA,
         ...(path === '/api/admin/brain/money-query' ? { [MONEY_MCP_PAGE_HEADER]: '1' } : {}),
+        // A status answer tells times as this computer's owner reads them.
+        ...(path === '/api/rag/think' || path === BRAIN_STATUS_PATH ? ownerStatusHeaders(localAsOf().time_zone, PROFILE === LOCAL_OWNER_AGENT_PROFILE) : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -408,9 +415,9 @@ const ALL_TOOLS = [
   },
   {
     name: "brain_health",
-    description:
-      "Check that the owner's credential and core document inventory are reachable. This distinguishes an empty answer from broken wiring. It also reports source update tiers and missing freshness evidence; saved records remain usable while sources catch up. Continue answering from available records using the five-part answer contract, and state missing items or dates plainly.",
-    inputSchema: { type: "object", properties: {} },
+    description: `${STATUS_INSTRUCTION} ${OWNER_STATUS_ALSO} Pass the owner's own words as question. ` +
+      "Without a question it checks everything: that the owner's credential and core document inventory are reachable. This distinguishes an empty answer from broken wiring. It also reports source update tiers and missing freshness evidence; saved records remain usable while sources catch up. Continue answering from available records using the five-part answer contract, and state missing items or dates plainly.",
+    inputSchema: { type: "object", properties: { question: { type: "string", description: "The owner's question in their own words." } } },
   },
   {
     name: "brain_financial_map",
@@ -934,9 +941,11 @@ async function runTool(name, args = {}, queryTiming = null) {
       const reportQuestion = isMonthlyReportQuestion(args.q);
       if (reportQuestion && PROFILE !== LOCAL_OWNER_AGENT_PROFILE) return monthlyReportUnavailable();
       const handoff = !reportQuestion && moneyQuestionHandoff(args.q, {moneyToolsAvailable:PROFILE === LOCAL_OWNER_AGENT_PROFILE});
-      if (handoff) return handoff;
+      const statusFirst = ownerStatusFirst(ownerStatusQuestion(args.q), PROFILE === LOCAL_OWNER_AGENT_PROFILE);
+      if (handoff && !statusFirst) return handoff;
       const body = { q: args.q, limit: args.limit ?? 8 };
-      putFilter(body, "source", args.source);
+      // A status answer names its own sources. A guessed filter would hide it.
+      if (!statusFirst) putFilter(body, "source", args.source);
       let response;
       try {
         response = await call("/api/rag/think", {
@@ -952,6 +961,7 @@ async function runTool(name, args = {}, queryTiming = null) {
       const d = connectorDocumentAnswer(response, args.q);
       const citations = d.citations ?? [];
       const smoke = args.q === INSTALL_SMOKE_QUESTION;
+      if (response?.answer_contract?.kind === 'status') return statusReply(response.answer);
       const attributions = smoke ? d.answer_contract?.smoke_reading?.attributions : null;
       // Keep the exact projected citation for each finalized quotation. An
       // extra citation must neither change its owner-visible meaning nor pass
@@ -1407,6 +1417,11 @@ case "brain_remember": {
       };
     }
     case "brain_health": {
+      if (ownerStatusQuestion(args.question)) {
+        // A private question travels in a body, never in an address.
+        const response = await call("/api/rag/think", { method: "POST", body: { q: args.question } });
+        if (response?.answer_contract?.kind === 'status') return statusReply(response.answer);
+      }
       const documents = await call("/api/admin/brain/documents");
       const withStatus = extra => {
         const result = { ...documents, ...extra };
@@ -1417,7 +1432,11 @@ case "brain_remember": {
         return Buffer.byteLength(JSON.stringify(result), "utf8") <= MCP_RESULT_MAX_BYTES ? result : documents;
       };
       try {
-        const freshness = await call("/api/admin/brain/freshness?status_only=1");
+        const freshness = await call(BRAIN_STATUS_PATH);
+        // The rows of an older reply give the last saved record in UTC and no
+        // count. An owner reads that as "the last update", so they stay out.
+        if (freshness?.owner_report?.text) return { ...statusReply(freshness.owner_report.text), more: OWNER_STATUS_MORE,
+          rows: (documents?.rows ?? []).map(({ source_type, has_documents }) => ({ source_type, has_documents })) };
         if (freshness?.unavailable || !Array.isArray(freshness?.sources)) throw new Error("freshness unavailable");
         const statuses = freshness.sources.map(source => source.owner_status || ownerSourceStatus(source));
         return withStatus({ source_statuses: statuses,
@@ -1902,7 +1921,7 @@ async function handle(msg) {
       serverInfo: { name: NAME, version: SERVER_VERSION },
       instructions: (CAN_READ_CHATS ? conversationInstructions({
         local: true, save: await chatSummariesEnabled() && CAN_SAVE_CHATS,
-      }) + "\n\n" : "") + INSTRUCTIONS,
+      }) + "\n\n" : "") + STATUS_INSTRUCTION + "\n\n" + INSTRUCTIONS,
     });
   }
   if (method === "notifications/initialized") return;

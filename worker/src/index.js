@@ -21,6 +21,10 @@ import { handleInstallerAttempt, INSTALLER_ATTEMPT_PATH, INSTALLER_PASSKEY_PAGE 
 import { installerPasskeyPage } from "./lib/installer-passkey-page.js";
 import { healthCausesEnabled, externalHealthSources, dailyHealthCauses, HEALTH_DAILY_PATH, handleHealthDaily } from './lib/health-causes.js';
 import { normalizeUnreadSummary, unreadInputsReason } from "./lib/unread-inputs.js";
+import { OWNER_STATUS_NO_MONEY_HEADER, OWNER_STATUS_ZONE_HEADER, ownerStatusOptions } from "./lib/owner-status-question.js";
+import { readOwnerStatusReport } from "./lib/owner-status-report.js";
+import { forgetUnreadNames, normalizeUnreadNames, unreadNamesStatements } from "./lib/unread-names.js";
+import { profileHas } from "./lib/agent-authority.js";
 import { bankBalanceCheckReason, helpBankTieOutStatus, readBankBalanceChecks } from './lib/bank-balance-tie-out.js';
 import { handleDriveSourceAccount } from './lib/drive-source-account.js';
 import { plaidRefreshRegistration } from './lib/plaid-refresh.js';
@@ -1483,7 +1487,7 @@ async function handleThinkRoute(
   if (!access && scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) &&
       !env[CONNECTOR_READ_SCOPE] && !entityScope?.applied && !taxQuestion.applicable &&
       backendOf(env) === D1 && Object.keys(filtersFrom(url)).length === 0) {
-    const status = await ownerStatusAnswer(env, q);
+    const status = await ownerStatusAnswer(env, q, Date.now(), ownerStatusOptions(request));
     if (status) return finalizedThink(status);
   }
   const requestedRow = requestedBankActivityRow(q);
@@ -3394,6 +3398,10 @@ async function handleSourceReceipt(env, request) {
       (status !== "indexing" && metricsVersion !== 1) || (unreadInputs.count && body.complete_sweep === true))) {
     return jsonResponse({ error: "unread_inputs requires closed counts and an incomplete measured source run" }, 400);
   }
+  const unreadNames = Object.hasOwn(body || {}, "unread_names") ? normalizeUnreadNames(body.unread_names) : null;
+  if (Object.hasOwn(body || {}, "unread_names") && (!unreadNames || !runId || !["upload", "drive", "gmail", "imap"].includes(requestedKind))) {
+    return jsonResponse({ error: "unread_names takes a list of at most 10 names" }, 400);
+  }
   let failureEvidence;
   const gmailSetAside = normalizeGmailSetAside(body?.gmail_set_aside);
   if (Object.hasOwn(body, "gmail_set_aside") &&
@@ -3662,6 +3670,7 @@ async function handleSourceReceipt(env, request) {
     statements.push(recordGmailOmission(env.DB, source, runId, completedAt, detail));
     if (gmailSetAside) statements.push(recordGmailSetAsideEvent(env.DB, source, runId, completedAt, gmailSetAside));
   }
+  if (unreadNames) statements.push(...unreadNamesStatements(env.DB, source, completedAt, unreadNames));
 
   if (runId) {
     const signInAttempt = signInAttemptStatement(sql => env.DB.prepare(sql), {
@@ -4166,6 +4175,7 @@ async function handleExactDocumentsReport(env) {
 async function finalizeForgottenSource(env, source, documents) {
   const at = new Date().toISOString();
   const operationId = crypto.randomUUID();
+  await forgetUnreadNames(env.DB, source);
   const receipts = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO source_events (source_name,event,at,documents,detail)
@@ -4709,7 +4719,9 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
       const internalJson = (targetPath, body) =>
         new Request(url.origin + targetPath, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json",
+            // A connection without money access gets no bank detail in a status answer either.
+            ...(profileHas(grant.profile, "money:read") ? {} : { [OWNER_STATUS_NO_MONEY_HEADER]: "1" }) },
           body: JSON.stringify(body),
         });
       const authorityEnv = env;
@@ -5328,6 +5340,12 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
             ...report,
             sources: report.sources.filter((r) => !r.setup_issue && allowed.has(r.source ?? r.name)),
           });
+        }
+        // The owner's computer sends its time zone when it wants the plain status
+        // answer. It reads this same report, so the two can never disagree.
+        if (ownerKeyAuthorized && request.headers.has(OWNER_STATUS_ZONE_HEADER)) {
+          const status = await readOwnerStatusReport(env, { ...ownerStatusOptions(request), report }).catch(() => null);
+          return privateNoStore(jsonResponse({ ...report, owner_report: status }));
         }
         // Only the unrestricted admin route receives this global bank label.
         // Scoped source readers above must not learn about other connections.

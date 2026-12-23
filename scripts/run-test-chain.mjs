@@ -103,6 +103,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/load-cloud-waiting-copy-1211.test.mjs",
   "node --test test/update-unready-source-preflight-1211.test.mjs",
   "node --test test/private-package-owner-guidance-1211.test.mjs",
+  "node --test worker/test/owner-status-question.test.mjs worker/test/owner-status-report.test.mjs worker/test/owner-status-doors.test.mjs",
   "node --test test/update-messages-guidance-f1.test.mjs",
   "node --test worker/test/outlook-calendar-cloud.test.mjs",
   "node --test worker/test/microsoft-cloud-page.test.mjs",
