@@ -790,7 +790,11 @@ export async function handleZoomWebhook(env, request, ctx, deps = {}) {
   // endpoint whose answer is wrong. That is why the worker has to be deployed
   // with this secret already set before the client pastes the URL.
   if (event === "endpoint.url_validation") {
-    const plainToken = payload?.payload?.plainToken || "";
+    const plainToken = String(payload?.payload?.plainToken || "");
+    // The same secret signs real events, always over `v0:<time>:<body>`. Anyone can
+    // ask this question, so signing such a text here would hand a stranger the
+    // signature for an event they wrote themselves. A real token is a short random word.
+    if (plainToken.startsWith("v0:")) return unauthorized();
     try {
       return jsonResponse({ plainToken, encryptedToken: await zoomHmacHex(secret, plainToken) });
     } catch { return unauthorized(); }

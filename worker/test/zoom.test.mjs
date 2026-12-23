@@ -370,6 +370,24 @@ check("an empty or missing VTT parses to an empty string",
     body.encryptedToken === sign(SECRET, plainToken), JSON.stringify(body));
 }
 
+{
+  const env = mkEnv();
+  // Validation tokens must stay outside the reserved event namespace.
+  for (const plainToken of ["v0:reserved", ["v0:reserved"]]) {
+    const answer = await routeFetch(
+      new Request("https://brain.example/api/webhooks/zoom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ event: "endpoint.url_validation", payload: { plainToken } }),
+      }),
+      env, { waitUntil() {} },
+    );
+    const text = await answer.text();
+    check("the validation endpoint gives only its fixed denial for a reserved prefix",
+      answer.status === 401 && text === JSON.stringify({ error: "unauthorized" }), String(answer.status));
+  }
+}
+
 /* ======================================================== route: the gate */
 
 {
