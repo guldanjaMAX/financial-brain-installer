@@ -744,7 +744,8 @@ export function scoreMoneyConfidence({ accounts, coverage, amounts, pending, una
     } else if (!completeStatement && instant - sync > 2 * DAY && a.last_sync.slice(0,10)<to) {
       const age = Math.floor((instant - sync) / DAY);
       score -= Math.min(30, Math.ceil((instant - sync) / DAY) * 2);
-      lower(89, `${label} has a stale feed: last successful sync ${a.last_sync} (${age} full days old).`,
+      lower(89, a.bank_answered_at ? `${label}: the last complete check of its whole bank link was ${a.last_sync} (${age} full days old). This bank itself still sends its rows, last at ${a.bank_answered_at}.`
+        : `${label} has a stale feed: last successful sync ${a.last_sync} (${age} full days old).`,
         `${label}: complete a new successful feed sync and verify history for ${from} through ${to}.`);
     }
     const c = coverage?.find(c => key(c) === key(a));

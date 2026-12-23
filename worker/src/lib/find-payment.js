@@ -202,13 +202,13 @@ export function matchPayments(rows, decisions, search, period) {
 }
 
 /** Where the bank rows of each open account end. Linked copies count once. */
-export function rowsReach(coverage, { now, timeZone }) {
+export function rowsReach(coverage, { now, timeZone, answers = null }) {
   const accounts = new Map();
   for (const c of coverage) {
     if (c.closed_on || c.status === 'closed') continue;
     const key = JSON.stringify([c.tenant_id, c.account_identity || c.account_slug, c.currency]), old = accounts.get(key);
     const next = { account: moneyBankAccount({ institution: null, label: c.account_label || c.account_slug, mask: c.account }), rows_from: c.history_first_row ?? null,
-      newest_row: c.history_last_row ?? null, last_update: c.last_sync ?? null };
+      newest_row: c.history_last_row ?? null, last_update: answers?.get(c.account_slug)?.answered_at ?? c.last_sync ?? null };
     if (!old) { accounts.set(key, next); continue; }
     old.rows_from = [old.rows_from, next.rows_from].filter(Boolean).sort()[0] ?? null;
     old.newest_row = [old.newest_row, next.newest_row].filter(Boolean).sort().at(-1) ?? null;
@@ -221,9 +221,9 @@ export function rowsReach(coverage, { now, timeZone }) {
 
 const join = list => list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
 
-export function paymentReply(search, snapshot, decisions, { period, partial = false, narrowed = false, now, timeZone, as_of, scoped = false }) {
+export function paymentReply(search, snapshot, decisions, { period, partial = false, narrowed = false, now, timeZone, as_of, scoped = false, answers = null }) {
   const say = moneyPresentation({ now, timeZone }), day = say.date;
-  const found = matchPayments(snapshot.rows, decisions, search, period), reach = rowsReach(snapshot.coverage, { now, timeZone });
+  const found = matchPayments(snapshot.rows, decisions, search, period), reach = rowsReach(snapshot.coverage, { now, timeZone, answers });
   const newest = reach.map(a => a.newest_row).filter(Boolean).sort().at(-1) ?? null, oldest = reach.map(a => a.rows_from).filter(Boolean).sort()[0] ?? null;
   const incoming = search.direction === 'inflow', who = search.name ?? null;
   const accounts = new Map(snapshot.coverage.map(c => [JSON.stringify([c.tenant_id, c.account_slug]), c]));
@@ -351,8 +351,8 @@ export async function findPayment(body, { today, now, timeZone, scoped, read }) 
     const last = step === search.windows.length - 1;
     try {
       const reply = await read({ from, through: to, sql: `SELECT id FROM txn WHERE posted_on BETWEEN '${from}' AND '${to}'`, time_zone: body.time_zone },
-        ({ snapshot, decisions, partial, as_of }) => partial && !last ? null
-          : paymentReply(search, snapshot, decisions, { period: { from, to }, partial, narrowed: step > 0, now, timeZone, as_of, scoped }));
+        ({ snapshot, decisions, partial, as_of, answers }) => partial && !last ? null
+          : paymentReply(search, snapshot, decisions, { period: { from, to }, partial, narrowed: step > 0, now, timeZone, as_of, scoped, answers }));
       if (reply) return reply;
     } catch (failure) {
       if (!NARROW.includes(failure?.code) || last) return unreadPaymentSearch(failure?.code ?? 'MONEY_QUERY_UNAVAILABLE');

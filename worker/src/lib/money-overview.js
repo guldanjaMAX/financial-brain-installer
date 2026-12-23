@@ -1,5 +1,6 @@
 import {withOwnerCorrections} from './save-anything.js';
 import { readBankBalanceChecks, moneyBankBalanceChecks, bankComparisonUnresolved } from './bank-balance-tie-out.js';
+import { bankAnswer, bankAnswerSql } from './bank-link-answers.js';
 import { cleanMoneyCtes } from './clean-money.js';
 import { latestBalances } from './money-balances.js';
 import { describeAccounts, fitOverview, OVERVIEW_DETAIL_MAX_BYTES, shortenUncertainAmounts } from './money-reply-fit.js';
@@ -41,7 +42,7 @@ function calendar(zone, instant) {
 const connectionSql = (environment, instant) => `SELECT a.tenant_id,a.account_slug,a.label,a.institution,a.mask,a.account_kind,a.balance_role,
   a.currency,a.status,a.feed_mode,a.opened_on,a.closed_on,${moneyAccountHistorySql(environment)} AS history_json,${accountKindReviewSql('a')} AS account_kind_review_json,
   EXISTS(SELECT 1 FROM bank_feed_items b WHERE ${assignedMoneyFeedSql(environment)}) AS connected,
-  ${assignedMoneyFeedSyncSql(environment, instant)} AS last_sync
+  ${assignedMoneyFeedSyncSql(environment, instant)} AS last_sync,${bankAnswerSql} AS bank_answer
   FROM fin_accounts a WHERE a.superseded_by_id IS NULL AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}
   ORDER BY a.tenant_id,a.account_slug LIMIT 1001`;
 
@@ -306,7 +307,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
         kind_review_state: a.account_kind_review?.state || 'unreviewed',
         kind_balance_conflict: Boolean(a.account_kind_balance_conflict), currency: a.currency,
         status: a.status, feed_mode: a.feed_mode, opened_on: a.opened_on, closed_on: a.closed_on, history: JSON.parse(a.history_json),
-        connected: a.connected === 1, last_sync: verifiedMoneySyncInstant(a.last_sync, instant) === null ? null : a.last_sync,
+        connected: a.connected === 1, last_sync: bankAnswer(a.bank_answer)?.answered_at ?? (verifiedMoneySyncInstant(a.last_sync, instant) === null ? null : a.last_sync),
         coverage_available: false, row_count: null, gaps: null };
     });
   };

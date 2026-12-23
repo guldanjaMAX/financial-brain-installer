@@ -3,6 +3,7 @@
 // read or shown, and no bank is asked.
 import { bankConnectionHealth, bankHealthRows } from './bank-feed-health.js';
 import { readBankBalanceChecks } from './bank-balance-tie-out.js';
+import { bankLinkAnswers } from './bank-link-answers.js';
 import { DISCOVERED_LEDGER_REFERENCE_SQL, DISCOVERED_PROVIDER_CONFLICT_SQL, MONEY_FEED_ASSIGNMENTS_SQL, moneyDataLabel,
   moneyItemEnvironmentSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { capital, count, list, monthWords } from './owner-status-words.js';
@@ -36,7 +37,7 @@ const waitingSql = environment => `SELECT count(*) AS n FROM (${MONEY_FEED_ASSIG
     AND ${moneyItemEnvironmentSql('b', environment)}
   WHERE p.tenant_id=?1 AND NOT (${DISCOVERED_PROVIDER_CONFLICT_SQL}) AND NOT EXISTS (SELECT 1 FROM main.fin_accounts a
     WHERE a.tenant_id=p.tenant_id AND a.superseded_by_id IS NULL AND ${DISCOVERED_LEDGER_REFERENCE_SQL})`;
-const connectionsSql = environment => `SELECT b.item_ref,b.institution_label,b.last_synced_at,h.state AS history,c.last_errlist_json AS notices
+const connectionsSql = environment => `SELECT b.item_ref,b.institution_label,b.last_synced_at,h.state AS history,c.last_errlist_json AS notices,c.backfill_next>c.backfill_end AS history_read
   FROM bank_feed_items b LEFT JOIN bank_feed_backfill h ON h.tenant_id=b.tenant_id AND h.item_ref=b.item_ref
   LEFT JOIN simplefin_connections c ON c.tenant_id=b.tenant_id AND c.item_ref=b.item_ref
   WHERE b.tenant_id=?1 AND ${moneyItemEnvironmentSql('b', environment)} ORDER BY b.item_ref LIMIT ${MAX_ACCOUNTS + 1}`;
@@ -70,9 +71,10 @@ function notice(json) {
 async function readBanks(env, now, year) {
   const environment = moneyPlaidEnvironment(env), tenant = String(env.BANK_FEED_TENANT || 'primary');
   const read = async (sql, ...binds) => (await env.DB.prepare(sql).bind(tenant, ...binds).all()).results;
-  const [rows, waiting, items, health, balances] = await Promise.all([
+  const [rows, waiting, items, health, balances, answers] = await Promise.all([
     read(accountsSql(environment), String(year).padStart(4, '0')), read(waitingSql(environment)), read(connectionsSql(environment)),
     bankHealthRows(env, { includeRetained: true }), readBankBalanceChecks(env, { now, owner: true }),
+    bankLinkAnswers(async (sql, binds) => (await env.DB.prepare(sql).bind(...binds).all()).results, tenant),
   ]);
   const at = value => { const ms = Date.parse(value ?? ''); return Number.isFinite(ms) && ms <= now ? ms : null; };
   const connections = new Map(items.map(item => {
@@ -80,14 +82,14 @@ async function readBanks(env, now, year) {
     const state = row ? bankConnectionHealth(row, now) : null, good = at(state?.last_successful_sync_at) ?? at(item.last_synced_at);
     const since = good ?? at(row?.connected_at), quiet = since !== null && now - since > 2 * DAY;
     // "Waiting" is fine for a new connection, not for one that has been silent for days.
-    return [item.item_ref, { bank: bankName(item.institution_label), state, removed: !row || Boolean(row.removed_at), history: item.history, good, since, quiet,
+    return [item.item_ref, { bank: bankName(item.institution_label), state, removed: !row || Boolean(row.removed_at), history: item.history, historyRead: item.history_read === 1, good, since, quiet,
       behind: state?.state === 'overdue' || state?.state === 'waiting' && quiet, notice: notice(item.notices), tried: at(state?.last_attempt_at) }];
   }));
   const accounts = rows.slice(0, MAX_ACCOUNTS).map(row => {
     const connection = connections.get(row.item_ref), bank = bankName(row.institution) ?? connection?.bank ?? null;
     const check = balances.checks.find(other => other.account_slug === row.account_slug), name = accountName(row, bank);
     return { slug: row.account_slug, bank, name, title: [bank, name].filter(Boolean).join(' '), mask: row.mask, live: row.feed_mode === 'live', linked: row.live_slug,
-      connection: connection && !connection.removed ? connection : null, closed: row.status === 'closed', opened: row.opened_on,
+      connection: connection && !connection.removed ? connection : null, answer: answers.get(row.account_slug) ?? null, closed: row.status === 'closed', opened: row.opened_on,
       first: row.first_row, last: row.last_row, statementEnd: row.statement_end, filled: new Set((row.filled ?? '').split(',').filter(Boolean).map(Number)), files: [],
       difference: Boolean(check && (check.unresolved_gap || check.state === 'gap')), balanceAt: at(check?.as_of),
       // Two equal balances around no rows at all prove nothing.
@@ -125,12 +127,24 @@ function emptyMonths(account, year, clock) {
     fromFile: fromFile.length ? `${monthWords(fromFile, running)} ${fromFile.length === 1 ? 'comes' : 'come'} from an older bank file` : '' };
 }
 
+/** One bank on a link where another bank did not answer: its own last good check, or that it is the one to sign in to. */
+function ownConnection(connection, members, now) {
+  const answers = members.map(account => account.answer).filter(Boolean);
+  if (!answers.length || connection.state?.needs_sign_in || connection.state?.needs_reconnect) return connection;
+  const silent = answers.filter(answer => !answer.answered_at);
+  if (silent.length) return silent.some(answer => answer.sign_in) ? { ...connection, signIn: true, notice: null } : connection;
+  const good = Date.parse(answers[0].answered_at), quiet = now - good > 2 * DAY;
+  return { ...connection, good, since: good, quiet, behind: quiet, notice: null, state: { ...connection.state, state: quiet ? 'overdue' : 'healthy' },
+    history: connection.historyRead ? null : connection.history };
+}
+
 function connectionLine(bank, connection, members, clock) {
   const { state, good, tried, history, since } = connection;
   const balance = Math.max(0, ...members.map(account => account.balanceAt ?? 0));
   const say = [good !== null ? `last good check ${clock.when(good)}.` : balance ? `last balance from the bank ${clock.when(balance)}.` : 'no good check yet.'];
   if (state?.needs_sign_in) say.push('The bank wants you to sign in again.');
   else if (state?.needs_reconnect) say.push('It has to be connected again. Everything saved is kept.');
+  else if (connection.signIn) say.push('This bank wants you to sign in again at SimpleFIN.');
   else if (connection.behind) say.push(good === null && since !== null ? `It was connected ${clock.when(since)}.` : 'It is behind: it should check every day.');
   else if (state?.state === 'error') say.push(`The last try${tried === null ? '' : `, ${clock.when(tried)},`} did not finish. It tries again by itself.`);
   else if (good === null) say.push('The first full check comes in by itself.');
@@ -154,22 +168,23 @@ export async function readBankStatus(env, { now, clock, origin, year, named = nu
     accounts = [...new Set(accounts.map(account => account.partOf ?? account).filter(account => named(account.bank, byAccount && account.name, account.connection?.bank)))];
     connections = connections.filter(connection => named(connection.bank) || accounts.some(account => account.connection === connection));
   }
-  const lines = [], needs = [], gaps = [], signIn = new Set(), reconnect = new Set(), late = new Set();
+  const lines = [], needs = [], gaps = [], signIn = new Set(), atSimpleFin = new Set(), reconnect = new Set(), late = new Set();
   const page = origin ? `Banks (${origin}/app?view=banks)` : 'Banks';
   const open = accounts.filter(account => !account.closed && !account.partOf);
-  for (const connection of connections) {
+  for (const link of connections) {
     // One connection can serve several banks. Each bank gets its own line.
     const groups = new Map();
-    for (const account of open.filter(row => row.connection === connection)) {
+    for (const account of open.filter(row => row.connection === link)) {
       const bank = account.bank ?? 'Your bank';
       groups.set(bank, [...groups.get(bank) ?? [], account]);
     }
-    if (!groups.size) groups.set(connection.bank ?? 'A bank connection', []);
+    if (!groups.size) groups.set(link.bank ?? 'A bank connection', []);
     for (const [bank, members] of groups) {
-      const { state, good, history } = connection;
+      const connection = ownConnection(link, members, now), { state, good, history } = connection;
       lines.push(connectionLine(bank, connection, members, clock));
       if (state?.needs_sign_in) signIn.add(bank);
       else if (state?.needs_reconnect) reconnect.add(bank);
+      else if (connection.signIn) atSimpleFin.add(bank);
       else if (connection.behind) { if (connection.quiet) late.add(bank); else gaps.push(`the newest ${bank} check is late`); }
       else if (state?.state === 'error') gaps.push(`the newest ${bank} check did not finish`);
       else if (good === null) gaps.push(`${bank} has no full check yet`);
@@ -179,6 +194,7 @@ export async function readBankStatus(env, { now, clock, origin, year, named = nu
     }
   }
   if (signIn.size) needs.push({ rank: 1, text: `sign in to ${list([...signIn])} again. Open ${page} and choose Sign in again` });
+  if (atSimpleFin.size) needs.push({ rank: 1, text: `sign in to ${list([...atSimpleFin])} again at SimpleFIN` });
   if (reconnect.size) needs.push({ rank: 1, text: `connect ${list([...reconnect])} again. Open ${page}; everything saved is kept` });
   if (late.size) needs.push({ rank: 2, text: `${list([...late])} had no good check for more than 2 days. Open ${page} to see why` });
   const loose = open.filter(account => !account.connection);

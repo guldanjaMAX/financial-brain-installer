@@ -10,6 +10,7 @@ import { FINANCIAL_CURRENCY_EXPONENTS } from "./financial-money.js";
 import { SIMPLEFIN_EXACT_MINOR_MARK } from "./simplefin-minor-unit-evidence.js";
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from "./bank-feed-profiles.js";
 import { bankConnectionRef } from "./bank-connection-ref.js";
+import { banksNotReached } from "./bank-link-answers.js";
 import { simpleFinCoverageStatements, simpleFinCoverageSummaryStatement } from "./simplefin-ledger.js";
 import { simpleFinInventoryGuard, simpleFinTransactionInventory, simpleFinRestoreStatements, simpleFinReconciliationPlan, simpleFinPromotionIntent } from "./simplefin-reconciliation.js";
 import {
@@ -1397,11 +1398,15 @@ async function pullWindow(env, connection, item, {
   });
   const partial = blockingIssueCount > 0;
   const others = partial && otherBanksAnswered(payload);
+  // Which bank did not answer is kept with the warning, so that the others are not called late with it.
+  const silent = others ? banksNotReached(payload, { advisory: isRangeAdvisory,
+    answered: account => Array.isArray(account.transactions) && !account[INCOMPLETE_PARTS] }) : null;
   await env.DB.batch([
     env.DB.prepare(
       `UPDATE simplefin_connections SET last_errlist_json=?,last_pull_partial=?,updated_at=?
         WHERE tenant_id=? AND item_ref=?`,
-    ).bind(JSON.stringify(providerIssues), partial ? 1 : 0, stamp, tenantId, item.item_ref),
+    ).bind(JSON.stringify(silent ? providerIssues.map((issue, n) => n ? issue : { ...issue, banks: silent }) : providerIssues),
+      partial ? 1 : 0, stamp, tenantId, item.item_ref),
     env.DB.prepare(
       // Attempts have their own health receipt. The money tools use this
       // date as a successful sync, including for a first connection.

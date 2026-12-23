@@ -4,6 +4,7 @@
 // nothing, starts nothing, and says so. Saved reports stay on the computer:
 // no remote connection has report authority (docs/SAVED-REPORTS.md).
 import { bankFeedEnabled, feedStatus } from './bank-feed.js';
+import { bankLinkAnswers } from './bank-link-answers.js';
 import { dailyHealthCauses } from './health-causes.js';
 import { PUBLIC_INSTALL_SMOKE_SOURCE } from './install-smoke.js';
 import { BRAIN_UPDATE_INSTRUCTIONS } from './brain-update-guidance.js';
@@ -123,12 +124,16 @@ function sourceRow(source, all, when, cloud, shared, distinct) {
   return row(tier === 'ok' ? 'ok' : tier === 'catching_up' ? 'loading' : delayed ? 'late' : 'check', said + (loaded && !said.includes(loaded) ? since : ''));
 }
 
+// A bank's name comes from outside. Show it only when it looks like a name.
+function bankLabel(value) {
+  const name = String(value ?? '');
+  return /^[\p{L}\d][\p{L}\d &.,'()-]{0,79}$/u.test(name) && !/\d(?:[ -]*\d){4}/.test(name) ? name : 'Your bank';
+}
+
 // The same saved status, in the same order, as the owner's own Connections page.
 function bankRow(bank, provider, when) {
   const { health = {}, replacement_state: replacement } = bank;
-  // A bank's name comes from outside. Show it only when it looks like a name.
-  const name = String(bank.institution_label ?? '');
-  const label = /^[\p{L}\d][\p{L}\d &.,'()-]{0,79}$/u.test(name) && !/\d(?:[ -]*\d){4}/.test(name) ? name : 'Your bank';
+  const label = bankLabel(bank.institution_label);
   const loaded = when(health.last_successful_sync_at);
   const since = loaded ? ` Last bank update ${loaded}.` : '';
   const accounts = Number(bank.accounts_needing_owner) || 0;
@@ -145,6 +150,23 @@ function bankRow(bank, provider, when) {
     : ['late', `${label}: the last try did not finish. It tries again by itself.${since}`];
   // Banks load in the owner's cloud, unless the owner chose the computer.
   return { bank: true, label, group, text, button, computer: bank.refresh_owner === 'laptop' };
+}
+
+/** One link can carry several banks. When only some of them are silent, each bank gets its own line. */
+function bankRows(bank, provider, when, now, answers) {
+  const row = bankRow(bank, provider, when), banks = new Map();
+  for (const answer of answers?.values() ?? []) {
+    const label = bankLabel(answer.bank);
+    if (answer.item_ref === bank.item_ref && (!banks.has(label) || !answer.answered_at)) banks.set(label, answer);
+  }
+  if (row.group !== 'late' || !banks.size) return [row];
+  return [...banks].map(([label, { answered_at, sign_in }]) => {
+    const loaded = when(answered_at ?? bank.health?.last_successful_sync_at), since = loaded ? ` Last bank update ${loaded}.` : '';
+    const [group, text, step] = answered_at && now - Date.parse(answered_at) <= 48 * HOUR ? ['ok', `${label} is up to date.${since}`]
+      : sign_in ? ['you', `${label} needs you to sign in again at SimpleFIN.${since}`, `Sign in at SimpleFIN, and sign in to ${label} again there.`]
+      : ['late', loaded ? `${label} has sent nothing new since ${loaded}.` : `${label} has not loaded yet.`];
+    return { ...row, label, group, text, step };
+  });
 }
 
 function verdict(rows) {
@@ -174,10 +196,12 @@ async function readBrain(env, { origin, canSeeMoney, now, fetchImpl, release }) 
   ]);
   const sources = report && !report.unavailable ? report.sources : null;
   const banks = feed?.connections?.filter(bank => bank.status !== 'removed' && ['none', undefined].includes(bank.revocation?.state)) ?? null;
+  const answers = feed?.provider === 'simplefin' ? await quiet(bankLinkAnswers(
+    async (sql, binds) => (await env.DB.prepare(sql).bind(...binds).all()).results, String(env.BANK_FEED_TENANT || 'primary'))) : null;
   // Each bank has its own line, so the shared summary of all banks has none.
   const shown = (sources || []).filter(source => source.kind !== 'bank_activity' && source.name !== PUBLIC_INSTALL_SMOKE_SOURCE);
   const shared = sourceStatusLabels(sources || []), distinct = distinctSourceNames();
-  const read = [...shown.map(source => sourceRow(source, shown, when, cloud || new Set(), shared.get(source), distinct)), ...(banks || []).map(bank => bankRow(bank, feed.provider, when))];
+  const read = [...shown.map(source => sourceRow(source, shown, when, cloud || new Set(), shared.get(source), distinct)), ...(banks || []).flatMap(bank => bankRows(bank, feed.provider, when, now, answers))];
   const order = Object.keys(GROUPS), kinds = Object.keys(KINDS);
   const place = row => order.indexOf(row.group) * 100 + (row.bank ? 99 : (kinds.indexOf(row.source.kind) + 1 || 98));
   const dailyAge = daily?.daily_last_run_age_h ?? null;
@@ -210,6 +234,7 @@ const FINISH = `If the update is not running on your computer now, ${then(onComp
 const WAIT = `Wait for the next load. If nothing has changed by tomorrow, ${then(HELP)}`;
 
 function ownerStep(row, { env, page }) {
+  if (row.step) return row.step;
   if (row.bank) return row.button && canConnectBank(env) ? `Open ${page}, sign in, and tap ${row.button} next to ${row.label}.` : HELP;
   if (!row.computer) return `Open ${page}, sign in, and sign in to ${row.label} again there.`;
   const provider = signInProvider(row.source.kind);

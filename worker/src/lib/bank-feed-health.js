@@ -1,4 +1,5 @@
 import { readBankBalanceChecks } from './bank-balance-tie-out.js';
+import { bankAnswerSql } from './bank-link-answers.js';
 import { DISCOVERED_LEDGER_REFERENCE_SQL, MONEY_FEED_ASSIGNMENTS_SQL,
   moneyItemEnvironmentSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { verifiedMoneySyncInstant } from './money-confidence.js';
@@ -7,6 +8,7 @@ import { providerHelpCode, providerHelpMessage } from './help-provider-diagnosti
 import { SIMPLEFIN_NO_ANSWER, SIMPLEFIN_PAYMENT_LINE, cloudSyncLine, cloudSyncStatus, simpleFinGaveNoAnswer, simpleFinNoAnswerLine,
   simpleFinNumberLine } from './cloud-sync-status.js';
 import { ownerLedgerDay } from './ledger-question.js';
+import { shownDigits } from './money-format.js';
 
 // Operational freshness is independent of webhook delivery and document writes.
 // Never copy provider payloads, credentials, or raw error text into this record.
@@ -288,7 +290,7 @@ export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,own
     SELECT h.*,NULL AS ledger_account FROM item_health h
     UNION ALL
     SELECT h.*,json_object('tenant_id',a.tenant_id,'account_slug',a.account_slug,'mask',a.mask,
-      'label',a.label,'institution',a.institution,'source_feed',a.source_feed,'item_ref',p.item_ref) AS ledger_account
+      'label',a.label,'institution',a.institution,'source_feed',a.source_feed,'item_ref',p.item_ref,'answer',json(${bankAnswerSql})) AS ledger_account
     FROM fin_accounts a LEFT JOIN item_health h ON 0
     LEFT JOIN (${MONEY_FEED_ASSIGNMENTS_SQL}) p
       ON p.tenant_id=a.tenant_id AND ${DISCOVERED_LEDGER_REFERENCE_SQL}
@@ -297,17 +299,21 @@ export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,own
       AND (a.source_feed GLOB 'bank-feed:*'
         OR (a.source_feed IS NULL AND a.feed_mode='live' AND p.item_ref IS NOT NULL))`,[tenantId,tenantId]);
   const rows=[];
-  const accounts=[];
+  const accounts=[], answers=new Map();
   for (const row of evidence) {
     if (row.ledger_account === null) rows.push(row);
-    else accounts.push(JSON.parse(row.ledger_account));
+    else {
+      const { answer, ...account } = JSON.parse(row.ledger_account);
+      accounts.push(account);
+      if (answer) answers.set(account.account_slug,answer);
+    }
   }
   // Posting predicates cannot exclude an account from a freshness warning.
   const accountFilters=Object.entries(scope?.filters || {}).filter(([field])=>['tenant_id','account_slug'].includes(field));
   const selected=accounts.filter(account=>(!scope?.accountSlugs || scope.accountSlugs.includes(account.account_slug)) &&
     accountFilters.every(([field,value])=>account[field]===value));
   const narrowed=Array.isArray(scope?.accountSlugs) || accountFilters.length>0;
-  const label=account=>/^\d{4}$/.test(account.mask||'') ? `the account ending ${account.mask}` : 'a selected bank-fed account';
+  const label=account=>shownDigits(account.mask,account.label) ? `the account ending ${shownDigits(account.mask,account.label)}` : 'a selected bank-fed account';
   const gaps=[];
   for (const account of selected) {
     if (account.item_ref == null) gaps.push({
@@ -316,8 +322,8 @@ export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,own
       histories: [{ account }],
     });
   }
-  if (!periodEnd && rows.length) return [...gaps,{reason:'The asked period and owner calendar could not be verified.',
-    missing:'Provide period_end for the asked period or configure the owner time zone.'}];
+  if (!periodEnd && rows.length) return {gaps:[...gaps,{reason:'The asked period and owner calendar could not be verified.',
+    missing:'Provide period_end for the asked period or configure the owner time zone.'}],answers};
   const instant=new Date(now).getTime();
   for (const row of rows) {
     // The ledger's saved Item can identify a gap even when the account has
@@ -344,11 +350,20 @@ export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,own
     const health=bankConnectionHealth(row,now);
     for (const account of historyAccounts.length ? historyAccounts : [null]) {
       const name = affected.length ? label(account) : 'a connected bank';
+      // Another bank on the same link did not answer. This one did, so its own rows are not late with it.
+      const own = answers.get(account?.account_slug);
+      const answered = own?.answered_at && verifiedMoneySyncInstant(own.answered_at,instant) !== null ? ownerDay?.(own.answered_at) : null;
+      if (through && answered > through) {
+        gaps.push({reason:`${name[0].toUpperCase()}${name.slice(1)} has its rows through ${answered}. The last complete check of its whole bank link was on ${through}.`,
+          missing:'A complete check of the whole bank link. Another bank on this link does not answer.',
+          histories:[{ account, data_through:answered, last_sync:answered, connection_unavailable:connectionUnavailable }] });
+        continue;
+      }
       gaps.push({reason:through
         ? `No bank data after ${through} for ${name}.${row.removed_at ? ' This bank connection is disconnected.' : ''}` : `No complete bank sync recorded for ${name}.`,
-      missing:`Bank activity after the last successful observation at ${row.last_successful_sync_at} through ${periodEnd}${unobservedTime ? ` (asked as of ${new Date(now).toISOString()})` : ''}. ${row.removed_at ? 'Reconnect this bank to check later activity; saved history remains available.' : health.action}`,
+      missing:`Bank activity after the last successful observation at ${row.last_successful_sync_at} through ${periodEnd}${unobservedTime ? ` (asked as of ${new Date(now).toISOString()})` : ''}. ${row.removed_at ? 'Reconnect this bank to check later activity; saved history remains available.' : own?.sign_in ? `Sign in to ${own.bank} again at SimpleFIN.` : health.action}`,
       ...(account && { histories:[{ account, data_through:through, last_sync:observedDay, connection_unavailable:connectionUnavailable }] }) });
     }
   }
-  return gaps;
+  return {gaps,answers};
 }

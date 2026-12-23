@@ -1322,6 +1322,8 @@ const expected = [
   // Existing owner-build helper: tenant-bound, one-way connection references.
   "worker/src/lib/bank-connection-ref.js",
   "worker/src/lib/bank-current.js",
+  // Which bank on a shared link did not answer: names and dates only.
+  "worker/src/lib/bank-link-answers.js",
   "worker/src/lib/public-health-flags.js",
   "worker/src/lib/bank-custody.js",
   "worker/src/lib/plaid-item-replacement.js",

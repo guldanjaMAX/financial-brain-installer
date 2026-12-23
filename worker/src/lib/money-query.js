@@ -12,6 +12,7 @@ import { ownerMoneyDay as ownerLedgerDay } from './money-format.js';
 import { moneyDayArguments } from './local-date-time.js';
 import { moneyBalances } from './money-balances.js';
 import { moneyBankFreshness } from './bank-feed-health.js';
+import { bankAnswer, bankAnswerSql, bankLinkAnswers } from './bank-link-answers.js';
 import { moneyQueryQuality } from './money-query-quality.js';
 import { PROCESSOR_SWEEP_LOOKBACK_DAYS } from './clean-money-transfers.js';
 import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor, boundMoneyQueryReply, MONEY_QUERY_OFFSET_MAX, moneyQueryPage, presetPage, MONEY_MCP_PAGE_HEADER, MONEY_QUERY_PAGE_ROWS, MONEY_QUERY_DEFAULT_ROWS } from './money-query-contract.js';
@@ -333,13 +334,13 @@ SELECT CASE WHEN c.identity_basis='owner_link' THEN c.account_identity END AS li
   m.first_row,m.last_row,c.identity_basis,c.coverage_verified,c.covered_from,c.covered_to,m.counts,
   (SELECT max(p.connected) FROM feed_accounts p WHERE a.feed_mode='live' AND p.tenant_id=a.tenant_id
     AND ${DISCOVERED_LEDGER_REFERENCE_SQL}) AS connected,
-  c.last_sync
+  c.last_sync,${bankAnswerSql} AS bank_answer
 FROM coverage c
 JOIN main.fin_accounts a ON a.tenant_id=c.tenant_id AND a.account_slug=c.account_slug AND a.superseded_by_id IS NULL
 LEFT JOIN year_counts m ON m.tenant_id=c.tenant_id AND m.account_slug=c.account_slug
 UNION ALL
 SELECT NULL,NULL,p.tenant_id,NULL,p.account_ref,COALESCE(NULLIF(p.account_label,''),NULLIF(p.institution_label,'')),NULL,p.currency,
-  NULL,NULL,NULL,0,NULL,NULL,NULL,p.connected,p.last_successful_sync_at
+  NULL,NULL,NULL,0,NULL,NULL,NULL,p.connected,p.last_successful_sync_at,NULL
 FROM feed_accounts p WHERE p.connected AND NOT EXISTS (
   SELECT 1 FROM main.fin_accounts a WHERE a.tenant_id=p.tenant_id AND a.superseded_by_id IS NULL
     AND ${DISCOVERED_LEDGER_REFERENCE_SQL}
@@ -380,14 +381,14 @@ async function readYearCoverage(body, read, as_of, started, environment) {
   const through = today < to ? today : to;
   const data = await read(yearCoverageSql(environment, started), [from, through, from, through]);
   if (data.length > 1000) throw error('MONEY_QUERY_UNAVAILABLE', 'coverage_inventory_limit');
-  const rows = linkedAsOne(data, today).map(({ counts: byMonth, ...account }) => {
+  const rows = linkedAsOne(data, today).map(({ counts: byMonth, bank_answer, ...account }) => {
     const months = YEAR_MONTHS.map((month, i) => ({ month, row_count: byMonth[String(i + 1).padStart(2, '0')] ?? 0 }));
     const holes = months.filter(month => month.row_count === 0).map(month => month.month);
     const coverageVerified = account.coverage_verified === 1 && account.covered_from <= today;
     return { ...account, label: account.label || account.account_slug || account.account_ref,
       connected: account.connected === 1,
       expected_from: account.account_slug === null ? 'connected_feed' : 'financial_map', expected_without_rows: holes.length === 12,
-      last_sync: verifiedMoneySyncInstant(account.last_sync, started) === null ? null : account.last_sync,
+      last_sync: bankAnswer(bank_answer)?.answered_at ?? (verifiedMoneySyncInstant(account.last_sync, started) === null ? null : account.last_sync),
       coverage_verified: coverageVerified, covered_from: coverageVerified ? account.covered_from : null,
       covered_to: coverageVerified ? [account.covered_to, today].sort()[0] : null, months, holes };
   });
@@ -741,7 +742,9 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
         }
         // A payment search reads the same frozen rows and decisions as the tax list.
         if (snapshotReading) {
-          const reply = snapshotReading({ snapshot, decisions, partial, as_of });
+          // For the words about each account only. Without it the older words stay.
+          const answers = await bankLinkAnswers(read, String(env.BANK_FEED_TENANT || 'primary')).catch(() => null);
+          const reply = snapshotReading({ snapshot, decisions, partial, as_of, answers });
           return reply && await withOwnerCorrections(env, reply, {read});
         }
         if (taxYear) {
@@ -1031,8 +1034,8 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       : askedSlugs;
     const periodEnd = [period?.to,window?.through,freshnessScope?.to,selection?.rewrites ? sqlPeriod?.to : null].filter(isoDay).sort().at(-1) ||
       (isoDay(body?.period_end)?body.period_end:null) || ownerLedgerDay(started,env.BRAIN_TIMEZONE)?.day || null;
-    let freshnessGaps, freshnessFailed = false;
-    try { freshnessGaps = await moneyBankFreshness(env, { read, periodEnd, now:started, scope:{...freshnessScope,accountSlugs:freshnessAccountSlugs}, ownerDay:value=>ownerLedgerDay(value,env.BRAIN_TIMEZONE)?.day }); }
+    let freshnessGaps, freshnessFailed = false, bankAnswers = new Map();
+    try { ({ gaps:freshnessGaps, answers:bankAnswers } = await moneyBankFreshness(env, { read, periodEnd, now:started, scope:{...freshnessScope,accountSlugs:freshnessAccountSlugs}, ownerDay:value=>ownerLedgerDay(value,env.BRAIN_TIMEZONE)?.day })); }
     catch {
       freshnessFailed = true;
       freshnessGaps = [{reason:'Bank connection freshness could not be verified.',missing:'A successful connection health read and bank activity through the asked period.'}];
@@ -1070,6 +1073,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
           qualityAccounts = evidence.confidence_accounts.map(a=>({
             ...a,
             last_sync: verifiedMoneySyncInstant(a.last_sync, started) === null ? null : a.last_sync,
+            bank_answered_at: bankAnswers.get(a.account_slug)?.answered_at ?? null,
             ...Object.fromEntries(['account','account_identity','entity','side'].map(k=>
               [k,evidence.coverage.find(c=>c.tenant_id===a.tenant_id && c.account_slug===a.account_slug)?.[k]])),
           }));
