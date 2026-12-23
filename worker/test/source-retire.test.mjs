@@ -450,3 +450,55 @@ test("retirement queries preserve insertion order without sorting multi-source e
     fixture.close();
   }
 });
+
+test("files dropped into the app are complete history; an unread photo or a loaded folder is not", async () => {
+  const fixture = await createProductFixture();
+  try {
+    seedOwnedEntity(fixture, "team-photos", "Team Photos");
+    const owner = await fixture.ownerHeaders();
+    const drop = async (name) => {
+      const uploaded = await json(await fixture.post("/api/owner/uploads", {
+        request_id: `dropped-${name}`, document_id: name, entity_slug: "team-photos",
+        media_type: "text/plain", file_name: `${name}.txt`,
+        envelope: { title: name, content: `Invented planning content of ${name}.` },
+      }, owner));
+      assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+    };
+    const unproven = async () => (await reports(fixture)).coverage.gaps
+      .some((gap) => gap.source === "upload" && gap.type === "history_unproven");
+    const remove = (title) => fixture.raw("UPDATE documents SET deleted_at=1 WHERE source='upload' AND title=?", title);
+
+    await drop("planning-note");
+    assert.equal(await unproven(), false, "the dropped file is all this source ever held");
+    const asked = await json(await fixture.post("/api/rag/unified", { q: "an unrelated question" }, ADMIN));
+    assert.equal(asked.status, 200);
+    assert.equal((asked.body.gaps || []).some((gap) => gap.source === "upload"), false, "a later search is not marked incomplete");
+
+    const reader = fixture.env.AI.run;
+    fixture.env.AI.run = async () => { throw new Error("no photo reading today"); };
+    const photo = await json(await fixture.post("/api/admin/brain/owner-save", {
+      kind: "photo", media_type: "image/png", title: "Invented receipt",
+      content_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    }, ADMIN));
+    fixture.env.AI.run = reader;
+    assert.equal(photo.body.saved, true, JSON.stringify(photo.body));
+    assert.equal(photo.body.extraction.method, "pending", "the photo is kept but not read");
+    assert.equal(await unproven(), true, "words that were never read are still missing");
+    await drop("second-note");
+    assert.equal(await unproven(), true, "a later file does not hide the unread photo");
+    remove("Invented receipt");
+    assert.equal(await unproven(), false);
+
+    // A folder is loaded under the same name by default.
+    await ingest(fixture, "upload", 1);
+    assert.equal(await unproven(), true, "a loaded record belongs to a history nobody has proven");
+    remove("Invented record 1");
+    assert.equal(await unproven(), false);
+    await receipt(fixture, "upload", "ready", {
+      run_id: "half-a-folder", lane: "sweep", walk_complete: false, completed_at: "2026-10-05T11:00:00.000Z",
+    });
+    assert.equal(await unproven(), true, "a folder that was not walked to its end stays unproven");
+  } finally {
+    fixture.close();
+  }
+});
