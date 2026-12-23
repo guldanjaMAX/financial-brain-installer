@@ -7,7 +7,7 @@ import { bankFeedEnabled, feedStatus } from './bank-feed.js';
 import { dailyHealthCauses } from './health-causes.js';
 import { PUBLIC_INSTALL_SMOKE_SOURCE } from './install-smoke.js';
 import { BRAIN_UPDATE_INSTRUCTIONS } from './brain-update-guidance.js';
-import { sourceStatusLabels } from './owner-source-status.js';
+import { distinctSourceNames, sourceStatusLabels } from './owner-source-status.js';
 import { phoneService } from './phone-request.js';
 import { signInProvider } from './provider-signin.js';
 import { freshnessReport } from './store-d1.js';
@@ -88,13 +88,13 @@ const OWN_NAMES = { 'microsoft outlook': 'Outlook', 'microsoft outlook-calendar'
 // computer, unless its own cloud connection has taken over.
 const ALWAYS_CLOUD = ['custom_api', 'zoom'];
 
-function sourceRow(source, all, when, cloud, shared) {
+function sourceRow(source, all, when, cloud, shared, distinct) {
   // Two accounts of one kind need their own names. Never show a long number.
   const typed = String(source.name ?? '').replace(/[-_]+/g, ' ').trim();
   const own = /^(?!.*\d{4})\p{L}[\p{L}\d .]{0,39}$/u.test(typed) ? typed : '', folder = source.kind === 'upload';
   const base = folder ? own ? `Folder "${capital(own)}"` : 'A folder' : OWN_NAMES[`${source.kind} ${source.name}`] || KINDS[source.kind] || capital(own) || 'Another source';
   const twin = source.kind === 'custom_api' || !folder && source.kind !== 'microsoft' && all.some(other => other !== source && other.kind === source.kind);
-  const label = twin && own && own.toLowerCase() !== base.toLowerCase() ? `${base} (${own})` : base;
+  const label = distinct(twin && own && own.toLowerCase() !== base.toLowerCase() ? `${base} (${own})` : base);
   const at = Math.max(...[source.last_good_run_at, source.last_complete_sweep_at, source.indexing_started_at ? null : source.coverage?.last_progress_at]
     .map(value => Date.parse(value ?? '')).filter(ms => when(ms)));
   const loaded = when(at);
@@ -176,8 +176,8 @@ async function readBrain(env, { origin, canSeeMoney, now, fetchImpl, release }) 
   const banks = feed?.connections?.filter(bank => bank.status !== 'removed' && ['none', undefined].includes(bank.revocation?.state)) ?? null;
   // Each bank has its own line, so the shared summary of all banks has none.
   const shown = (sources || []).filter(source => source.kind !== 'bank_activity' && source.name !== PUBLIC_INSTALL_SMOKE_SOURCE);
-  const shared = sourceStatusLabels(sources || []);
-  const read = [...shown.map(source => sourceRow(source, shown, when, cloud || new Set(), shared.get(source))), ...(banks || []).map(bank => bankRow(bank, feed.provider, when))];
+  const shared = sourceStatusLabels(sources || []), distinct = distinctSourceNames();
+  const read = [...shown.map(source => sourceRow(source, shown, when, cloud || new Set(), shared.get(source), distinct)), ...(banks || []).map(bank => bankRow(bank, feed.provider, when))];
   const order = Object.keys(GROUPS), kinds = Object.keys(KINDS);
   const place = row => order.indexOf(row.group) * 100 + (row.bank ? 99 : (kinds.indexOf(row.source.kind) + 1 || 98));
   const dailyAge = daily?.daily_last_run_age_h ?? null;

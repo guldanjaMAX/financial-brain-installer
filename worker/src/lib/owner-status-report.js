@@ -6,6 +6,7 @@
 // on its own. A part that cannot be read is named in the answer, so a failed
 // check can never look like "everything is up to date".
 import { freshnessReport, recentSourceItemDates } from './store-d1.js';
+import { distinctSourceNames } from './owner-source-status.js';
 import { readBankStatus } from './owner-status-banks.js';
 import { AREAS, HELP, isLoadedSource, readSource, savedSources } from './owner-status-sources.js';
 import { count, list, monthName, number, ownerClock, ownerZone } from './owner-status-words.js';
@@ -157,7 +158,8 @@ export async function readOwnerStatusReport(env, options = {}) {
     }
   }
   const unknown = [banks && !bank ? 'your bank accounts' : '', loads && !sources ? 'your email, calendar, files and other sources' : ''].filter(Boolean);
-  let entries = (sources ?? []).filter(source => source.state !== 'unregistered').map(source => readSource(source, saved.get(source.name), sources, { now, clock, origin }));
+  const distinct = distinctSourceNames();
+  let entries = (sources ?? []).filter(source => source.state !== 'unregistered').map(source => readSource(source, saved.get(source.name), sources, { now, clock, origin, distinct }));
   if (named) {
     entries = entries.filter(entry => named(entry.label, entry.source.name));
     // A bank the owner expects is not here: say so, and show the ones that are.

@@ -16,6 +16,18 @@ const LABELS = { gmail: "Gmail", drive: "Google Drive", calendar: "Calendar", im
   microsoft: "Microsoft 365", dropbox: "Dropbox", notion: "Notion", slack: "Slack", zoom: "Meeting recordings",
   quickbooks: "QuickBooks", hubspot: "HubSpot", custom_api: "Business data connection",
   granola: "Granola", plaid: "Bank connection", "iphone-backup": "iPhone backup" };
+// Phone and status answers already have their own readable names. Number
+// any that still coincide after the unsafe parts have been removed.
+export function distinctSourceNames() {
+  const seen = new Map();
+  return label => {
+    const key = label.toLowerCase();
+    const n = (seen.get(key) || 0) + 1;
+    seen.set(key, n);
+    return n === 1 ? label : label + ' (' + n + ')';
+  };
+}
+
 // Keep the connector kind authoritative. Only repeated labels need a name.
 // Use stable list positions for names that collide or cannot safely be shown.
 export function sourceStatusLabels(rows, base = row => LABELS[row.kind] || "This source") {

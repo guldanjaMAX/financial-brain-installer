@@ -423,6 +423,18 @@ test('names from outside stay names: no link, no order, no long number', async t
   assert.equal(answers[1].split('\n\n').length, 2, 'a name cannot add a paragraph');
 });
 
+test('two folder names that read the same on a phone get distinct lines', async t => {
+  const f = await phone(t);
+  for (const name of ['job-reports', 'job_reports']) {
+    f.source(name, 'upload', 3);
+    f.run(name, 3.2, { finished: 3 });
+  }
+  const answer = await f.guide();
+  const rows = answer.split('\n').filter(line => line.startsWith('- Folder "Job reports"'));
+  assert.equal(rows.length, 2);
+  assert.equal(new Set(rows).size, 2);
+});
+
 test('every answer above uses words an owner knows, and never a terminal', () => {
   assert.ok(SAID.length > 60, `${SAID.length} answers`);
   for (const answer of SAID) {

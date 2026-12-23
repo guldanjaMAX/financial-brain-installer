@@ -66,3 +66,19 @@ test('a stopped daily check says when it stopped without repeating the older ing
   assert.equal((entry.line.match(/last accepted records/g) ?? []).length, 1);
   assert.match(entry.line, /it should load every day/);
 });
+
+test('the status answer also distinguishes folders with the same plain spelling', async t => {
+  const { readOwnerStatusReport } = await import('../src/lib/owner-status-report.js');
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  for (const name of ['job_reports', 'job-reports', 'forms-12345678']) f.raw(
+    "INSERT INTO sources(name,kind,status,created_at,last_ingest_at,last_complete_sweep_at) VALUES (?,'upload','ready','2031-01-01',?,?)",
+    name, old, old);
+  const status = await readOwnerStatusReport(f.env, { now, timeZone: 'UTC', asked: { areas: ['files'] } });
+  const titles = status.citations.map(row => row.title);
+  assert.equal(titles.length, 3);
+  assert.equal(new Set(titles).size, 3);
+  assert.equal(titles.filter(title => title.includes('job reports')).length, 2);
+  assert.ok(titles.every(label => status.text.includes(label)));
+  assert.doesNotMatch(status.text, /12345678/);
+});

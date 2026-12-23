@@ -42,7 +42,7 @@ function placeOf(source, siblings) {
   const name = String(source.name ?? '').replace(/[-_]+/g, ' ').trim();
   const named = !source.setup_issue && (!KINDS[source.kind] || ['custom_api', 'upload'].includes(source.kind) ||
     siblings.some(other => other !== source && other.kind === source.kind));
-  return { areas: [area], label: named && /^\p{L}[\p{L}\p{N} .]{0,59}$/u.test(name) && name !== source.kind ? `${label} (${name})` : label };
+  return { areas: [area], label: named && /^(?!.*(?:\d *){4})\p{L}[\p{L}\p{N} .]{0,59}$/u.test(name) && name !== source.kind ? `${label} (${name})` : label };
 }
 
 /** source name => its last good load, its age, and the last count of what it could not read. */
@@ -58,8 +58,9 @@ export async function savedSources(env) {
  * { label, areas, line, needs?, gap?, stopped?, emailsOnly?, loading, files, reasons, attachments, held }
  * `needs` is set only when a person has to act. `gap` is what is not in yet.
  */
-export function readSource(source, saved, siblings, { now, clock, origin }) {
-  const { areas, label } = placeOf(source, siblings), unit = UNITS[areas[0]];
+export function readSource(source, saved, siblings, { now, clock, origin, distinct = label => label }) {
+  const { areas, label: base } = placeOf(source, siblings), unit = UNITS[areas[0]];
+  const label = distinct(base);
   const at = value => { const ms = Date.parse(value ?? ''); return Number.isFinite(ms) && ms <= now ? ms : null; };
   const code = source.issue_code || source.reason_code, tried = at(source.last_attempt_at);
   // Drive can finish checking a folder and still hold back single files.
