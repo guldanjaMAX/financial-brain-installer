@@ -140,3 +140,27 @@ for (const unreadable of [[], ['again']]) test(`a manual update that Drive fille
   assert.equal(peer.reason_code, 'daily_runtime_budget', 'the next source got no turn');
   assert.equal(daily.status, 'partial');
 });
+
+test('a Drive that changes all day still loads its older files and tries a waiting file', async t => {
+  const h = owner(t, { state: { drive_first_load: null, drive_failures: waiting('again') },
+    prepare(w, state) { delete state.drive_first_load; old(w, 'old', 60); w.add('again', 'text', { at: start - 9 * DAY }); files(w, 'new', 2500); } });
+  const { row } = await h.day();
+  assert.equal(row.drive_more, undefined, 'the waiting file is loaded, nothing waits any more');
+  assert.ok(h.w.stored.has('again'));
+  assert.ok([...h.w.stored.keys()].filter(id => id.startsWith('old')).length >= 10);
+  assert.ok([...h.w.stored.keys()].filter(id => id.startsWith('new')).length > 600, 'the new files keep most of the time');
+});
+
+test('old files that use up a whole minute do not end the day in the middle of a long list', async t => {
+  const stuck = Array.from({ length: 12 }, (_, i) => 'stuck' + i);
+  const h = owner(t, { state: { drive_failures: waiting(...stuck) }, prepare(w) { files(w, 'new', 1500); },
+    google: (drive, w) => ({ ...drive, async getFileMetadata(get, id, opts) {
+      if (!stuck.includes(id)) return drive.getFileMetadata(get, id, opts);
+      await w.clock.wait(61_000);
+      throw new Error('no answer');
+    } }) });
+  const { row, windows } = await h.day();
+  assert.ok(windows.length > 12, `the day ended after ${windows.length} minutes`);
+  assert.ok(h.w.stored.size > 400);
+  assert.equal(row.drive_waiting, 12);
+});

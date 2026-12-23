@@ -928,7 +928,9 @@ export async function runDriveIncremental({
       const page = state.drive_change_page;
       // The scheduled newest-first pass may span multiple minutes. A
       // partially consumed page still takes precedence over old retries.
-      feedFirst = (daily && newestFirst && page.offset < page.changes.length) ||
+      // A long list takes three turns of four. Without the fourth, a Drive that
+      // changes all day never loads its older files and never tries a retry.
+      feedFirst = (daily && newestFirst && page.offset < page.changes.length && !(page.newest_first && state.drive_history_turn)) ||
         !state.drive_history_turn && Boolean(page.changes.length ||
         prior && (page.nextToken !== page.token || page.root_verification || driveRepairPending(state) || budget.maxFiles === 1));
     }
@@ -1180,6 +1182,9 @@ export async function runDriveIncremental({
       // Even if every queued identity is in the unfinished page and hence
       // excluded from retryCandidates, it still awaits its feed admission.
       retriesDeferred = (daily && !result.feed_caught_up) || retryCandidates().length > 0;
+    } else if (daily && !feedFirst && !result.cause && state.drive_change_page?.newest_first) {
+      // The list goes on after this turn, whatever became of the old files.
+      retriesDeferred = true;
     }
     if (result.feed_caught_up) result.complete = canComplete();
     return result;
@@ -1672,6 +1677,7 @@ export async function driveIncrementalCommand({
       // An open folder walk, a saved list, a repair or photos are more than this queue.
       const more = firstLoadPending(state) || driveRepairPending(state) || photosWaiting(state) > 0 || Boolean(state.drive_change_page);
       result.drive_backlog = { waiting, more, retries: result.retryable_failures, read: result.created + result.updated,
+        open_list: state.drive_change_page?.offset < state.drive_change_page?.changes.length,
         feed_caught_up: result.feed_caught_up === true, file_errors: result.failed > (result.failed_retries || 0) };
     }
     return { ...result, unread_inputs: unreadInputSummary(state) };

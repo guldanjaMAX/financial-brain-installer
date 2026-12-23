@@ -674,7 +674,7 @@ export async function runDailyRefresh({
         let driveRead = 0, driveCaughtUp = false, driveFileErrors = false, driveBacklog;
         const gmailReadAttempts = isGmail ? new Set() : undefined;
         const gmailAttachmentTurn = isGmail ? {} : undefined;
-        let windowCheckpoint = checkpointBefore;
+        let windowCheckpoint = checkpointBefore, idle = 0;
         do {
           const dailyRecent = windows === 0 && (isGmail || isDrive);
           if (isGmail) gmailAttachmentTurn.last = windows === 31;
@@ -736,8 +736,10 @@ export async function runDailyRefresh({
           // One wait for the whole source is enough. The next update tries again.
           brainNotReady = selected?.brain_getting_ready === true;
           if (budgetContinuation || driveTimeout || brainNotReady) break;
-          // A quiet recent pass leaves the history checkpoint unchanged.
-          if (runResult?.more_history === true && unchangedCheckpoint && !(dailyRecent && selected?.recent_pass)) break;
+          idle = unchangedCheckpoint ? idle + 1 : 0;
+          // An older file can use up one turn. Give the open list its next turn.
+          if (runResult?.more_history === true && unchangedCheckpoint && !(dailyRecent && selected?.recent_pass) &&
+              !(driveBacklog?.open_list && idle < 2)) break;
         } while ((isDrive || (isGmail && !gmailCause && runResult?.gmail_quota_paused !== true && runResult?.gmail_window_stalled !== true && windows < 32)) && runResult?.more_history === true &&
           Date.parse(timestamp(now)) < sourceDeadlineAt);
         if (runResult?.refresh_owner_deferred === true) {
