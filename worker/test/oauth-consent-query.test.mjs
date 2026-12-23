@@ -248,7 +248,7 @@ test("the consent page hands its script a parseable query, not HTML-escaped text
     assert.match(html, /Answer that system prompt yourself/i);
     assert.match(html, /biometric data and device\s+PIN stay on your device/i);
     assert.doesNotMatch(html, /Approve with Face ID/i);
-    assert.match(html, /Disconnect any time in Access › Connected AI\./,
+    assert.match(html, /Disconnect any time in Settings › Sign-in &amp; Claude\./,
       "revocation guidance must point to the owner page that contains the connection");
     assert.match(html, /The passkey window was closed\. Nothing was connected\. Choose Approve with passkey to try again\./);
     assert.match(html, /This device doesn't have a passkey for this Brain\./);

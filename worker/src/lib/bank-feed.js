@@ -329,19 +329,18 @@ export function bankFeedRefusalReason(error) {
 export function bankFeedOwnerErrorMessage(data, status) {
   const code = data && typeof data.code === "string" ? data.code : null;
   if (data?.outcome_unknown === true && data?.retry_safe === false) {
-    const base = "The provider may have accepted this one-time step, but its result could not be confirmed. Keep this page open and ask a technician to review this connection before starting another one or retrying.";
+    const base = 'Your bank may have accepted this step, but we could not confirm it. Please do not try again yet. Say "Help with my Brain" in Claude.';
     return code ? `${base} Reference code: ${code}.` : base;
   }
   // Both refusals below happen before Plaid opens, so nothing was connected or
   // changed, and repeating the same click cannot succeed until the cause is fixed.
   if (code === "INVALID_API_KEYS" || data?.reason === "invalid_api_keys") {
-    const environment = data && typeof data.environment === "string" ? `${data.environment} ` : "";
-    const base = `Plaid did not accept the keys saved on this Brain for its ${environment}environment, so the connection could not start. Nothing was changed. The keys probably belong to a different Plaid environment. From a terminal, re-enter both keys with: brain connect bank <your manifest file> --replace-keys. Then return to this page.`;
+    const base = 'Plaid did not accept the two keys saved in your Brain, so your bank was not connected. Nothing was changed. Say "Help with my Brain" in Claude to enter the keys again.';
     return `${base} Reference code: ${code || "INVALID_API_KEYS"}.`;
   }
   if (data?.reason === "redirect_uri_not_allowed") {
     const address = data && typeof data.redirect_uri === "string" ? data.redirect_uri : "this page's address";
-    const base = `This page's address is not on the Allowed redirect URIs list in your Plaid dashboard, so Plaid would not open. Nothing was changed. In the Plaid dashboard for this environment, add exactly ${address} under Developers, API, Allowed redirect URIs. Then select Connect a bank again.`;
+    const base = `This page's address is not on the Allowed redirect URIs list in your Plaid dashboard, so Plaid would not open. Nothing was changed. In the Plaid dashboard for this environment, add exactly ${address} under Developers, API, Allowed redirect URIs. Then come back to this page and start again.`;
     return `${base} Reference code: ${code || "INVALID_FIELD"}.`;
   }
   const messages = {
@@ -350,7 +349,7 @@ export function bankFeedOwnerErrorMessage(data, status) {
     plaid_account_inventory_unavailable: "The bank is connected, but its account list is still arriving. Wait a moment and check again.",
     bank_account_status_unavailable: "We could not safely read the account list. Your connection is unchanged. Please check again.",
     bank_account_assignment_unavailable: "We could not safely save that choice. Nothing was moved. Please try the same choice again.",
-    bank_account_reassignment_requires_review: "This account already has financial history under another business. A technician should review it before anything moves.",
+    bank_account_reassignment_requires_review: 'Nothing was moved. This account already has history under another business. Say "Help with my Brain" in Claude.',
     bank_account_reassignment_scope_changed: "The account owner changed since this move was reviewed. Refresh the account list and review it again.",
     bank_account_reassignment_period_closed: "A closed financial period protects one of these owners. Nothing was moved.",
     bank_account_reassignment_reconciled: "This account has a saved reconciliation that must be reviewed before its owner can change.",
@@ -361,9 +360,9 @@ export function bankFeedOwnerErrorMessage(data, status) {
     plaid_duplicate_connection_review: "This bank may already be connected. Review the saved connections before adding another copy. If no connection is listed or these are separate accounts, contact support to review the overlap. We have not added another copy.",
     plaid_reconnect_support_required: "This disconnected bank has saved history or prior sync progress. Contact support before reconnecting it so that history is not counted twice. No replacement connection was added, and your saved history is unchanged.",
     plaid_connection_in_progress: "Another bank connection is still finishing. Check its result before starting another connection. Your saved accounts are unchanged.",
-    plaid_link_handoff_rejected: "That connection link is no longer usable. Your existing accounts are unchanged. Select Connect a bank to start again.",
+    plaid_link_handoff_rejected: "That connection link is no longer usable. Your existing accounts are unchanged. Start the bank sign-in again on this page.",
     plaid_update_not_needed: "Your bank is connected. There is no need to sign in again.",
-    LINK_SESSION_STALE: "This saved bank connection session is no longer usable. Select Connect a bank to start the connection again.",
+    LINK_SESSION_STALE: "This saved bank connection session is no longer usable. Start the bank sign-in again on this page.",
     BANK_WRITES_PAUSED: "Your Brain is finishing a verified update. Your bank connections and saved choices are safe. Please return to this step after the update finishes.",
     BANK_PROVIDER_TRANSITION_FENCED: "Your Brain is finishing a reviewed bank-provider change. No bank connection or saved financial history was changed. Please return after deployment finishes.",
   };
@@ -1607,8 +1606,8 @@ password or security codes. This connection reads your accounts and transactions
   <div id="connections" aria-live="polite"></div>
 </section>
 <footer class="note">
-  <p>${config.environment === "sandbox" ? "Test mode: practice banks, no real money." : "Environment: " + config.environment + "."}</p>
-  <p>To disconnect a bank later, open your Brain and go to Access &gt; Banks &gt; Disconnect. Disconnecting is not done on this page, and your saved history stays.</p>
+  ${config.environment === "sandbox" ? "<p>Test mode: practice banks, no real money.</p>" : ""}
+  <p>To disconnect a bank later, open your Brain and go to Settings &gt; More &gt; Banks. Your saved history stays.</p>
   <div class="actions"><button id="refresh" class="secondary" type="button">Check again</button><a href="/app?view=banks">Back to Banks</a></div>
 </footer>
 </main>
@@ -2326,7 +2325,9 @@ function bankRowOutcome(bank, now) {
     if (Number.isFinite(successAge) && successAge >= 0 && successAge <= 48 * 60 * 60 * 1000)
       return { kind: "current", line: "● Current · Last checked " + new Date(health.last_successful_sync_at).toLocaleString() };
   }
-  return { kind: "problem", line: "Your saved records are available. Choose “Check again” for an update." };
+  if (bank.status === "removed" || (bank.revocation && bank.revocation.state && bank.revocation.state !== "none"))
+    return { kind: "problem", line: "New records from this bank have stopped. Your saved records stay." };
+  return { kind: "problem", line: "New records from this bank are not confirmed yet. Your saved records are safe. Your Brain tries again by itself." };
 }
 let stepConnections = [];
 let connectionNotices = [];
@@ -2554,14 +2555,14 @@ async function start(existing) {
         say(e.message, true);
       } finally { finishLink(); }
     },
-    onExit: (err) => { if (err) say("The connection was not completed.", true); finishLink(); },
+    onExit: (err) => { if (err) say("The bank sign-in was not finished. Nothing changed. Choose " + el("start").textContent + " to try again.", true); finishLink(); },
   };
   // Many banks bounce the browser out to their own site and back. Both halves
   // of that return leg are required: without them every bank that uses its own
   // login page fails silently at the last step.
   if (window.location.search.indexOf("oauth_state_id") >= 0) config.receivedRedirectUri = window.location.href;
   const sdk = window[${JSON.stringify(global)}];
-  if (!sdk || typeof sdk.create !== "function") { say("The bank connection library is not available on this page.", true); finishLink(); return; }
+  if (!sdk || typeof sdk.create !== "function") { say("The bank window could not open. Check your internet, then reload this page.", true); finishLink(); return; }
   sdk.create(config).open();
 }
 el("start").onclick = () => start().catch((e) => { say(e.message, true); finishLink(); });
@@ -2662,7 +2663,7 @@ export async function handleBankFeed(env, request, url, path, ctx) {
 <meta http-equiv="refresh" content="10"><title>Getting your bank page ready</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:38rem;margin:3rem auto;padding:0 1.25rem;color:#202124}h1{font-size:1.5rem}p{color:#444}</style></head>
 <body><main><h1>STEP 1 of 3 · Getting your bank page ready</h1>
-<p>○ Almost ready. Your Brain is getting its bank keys. This page refreshes by itself; it usually takes under a minute. If it isn't ready in 10 minutes, tell your installer.</p>
+<p>○ Almost ready. Your Brain is getting its bank keys. This page refreshes by itself; it usually takes under a minute. If it isn't ready in 10 minutes, say "Help with my Brain" in Claude.</p>
 <p>Code: BANK_KEYS_NOT_SET</p></main></body></html>`, {
           status: 503,
           headers: {
@@ -3094,8 +3095,8 @@ export async function handleBankFeed(env, request, url, path, ctx) {
       const outcomeUnknown = error?.outcome_unknown === true;
       const code = outcomeUnknown ? "BANK_OUTCOME_UNKNOWN" : "BANK_FEED_REQUEST_FAILED";
       const message = outcomeUnknown
-        ? "We couldn't confirm the last step. Don't try again yet; your installer will check."
-        : "Your bank page could not be opened. Tell your installer.";
+        ? 'We could not confirm the last step. Please do not try again yet. Say "Help with my Brain" in Claude.'
+        : 'Your bank page could not be opened. Say "Help with my Brain" in Claude.';
       return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Getting your bank page ready</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:38rem;margin:3rem auto;padding:0 1.25rem;color:#202124}h1{font-size:1.5rem}p{color:#444}</style></head>

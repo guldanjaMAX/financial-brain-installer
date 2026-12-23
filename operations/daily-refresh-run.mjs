@@ -514,7 +514,7 @@ export async function runDailyRefresh({
         ...(!bankComplete && banksToReview ? { banks_to_review:banksToReview } : {}),
         reason_code:needsSlotProof ? "bank_slot_unverified" : bankComplete ? "bank_safety_net_checked" : "bank_sync_needs_attention",
         reason:needsSlotProof ? "A successful bank sync for this daily slot has not been verified."
-          : bankResult.message || 'Bank sync needs attention. Review Access > Banks.',
+          : bankResult.message || 'Your bank update needs a check. Open Connections in your Brain.',
         overdue_detected:bankResult.overdue_detected || 0,
         // SimpleFIN did not answer, and the Worker asks again by itself.
         ...(bankResult.try_again ? { reason_code:"bank_sync_retrying" } : {})});

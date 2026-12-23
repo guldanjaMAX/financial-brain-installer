@@ -43,7 +43,7 @@ export function dailySourceAttention({ source, issue_code, attention, cause }) {
     DAILY_SOURCE_DEFERRED: "will try again on the next scheduled update.",
     DAILY_SOURCE_PARTIAL: "finished checking with some items left to review.",
     DAILY_SOURCE_UNAVAILABLE: "could not be checked. Review its connection and try again.",
-    BANK_SYNC_NEEDS_ATTENTION: "needs a sync check. Open Access > Banks to review.",
+    BANK_SYNC_NEEDS_ATTENTION: "needs a check. Open Connections in your Brain.",
     INSTALL_DRIVE_SPACE_LOW: "needs more free disk space to continue.",
     RATE_LIMITED: "the provider asked us to slow down. The next scheduled update will try again.",
     NETWORK_UNREACHABLE: "could not connect. Check the network and try again.",

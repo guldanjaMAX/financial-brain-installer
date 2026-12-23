@@ -6650,7 +6650,7 @@ export async function cmdStatus(manifestPath, options = {}) {
   const reportWarning = options.warn ?? warn;
   if (m.corpora?.bank_feed?.enabled === true) {
     try { await cmdBankStatus(['status',manifestPath],{...options,loadManifest:()=>({m}),write}); }
-    catch { reportWarning('Bank connection health could not be verified. Review Access > Banks and restore the saved connection settings.'); }
+    catch { reportWarning('Your banks could not be checked. Open Connections in your Brain.'); }
   }
   const acct = await (options.resolveAccount ?? resolveAccount)(m);
   const queryDatabase = options.d1Query ?? d1Query;
