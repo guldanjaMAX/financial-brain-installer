@@ -43,6 +43,7 @@
  */
 
 import { zlibSync } from "fflate";
+import { inflateSync } from "node:zlib";
 import { getDocumentProxy, getResolvedPDFJS } from "unpdf";
 import { MIN_CHARS_PER_PAGE } from "./pdf-result.mjs";
 
@@ -87,6 +88,33 @@ function chunk(type, data) {
   out.set(data, 8);
   view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
   return out;
+}
+
+/**
+ * Fast path for a small, already-grey picture in the format written below.
+ * All other layouts go to the general decoder, including filtered rows,
+ * transparency and interlaced pictures. Bound decompression by the canvas.
+ */
+export function simpleGrayPng(bytes, side) {
+  const png = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (png.length < 57 || png.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452" ||
+      png.toString("hex", 24, 29) !== "0800000000" || png.toString("latin1", 37, 41) !== "IDAT" ||
+      png.toString("hex", png.length - 12) !== "0000000049454e44ae426082") return null;
+  const width = png.readUInt32BE(16), height = png.readUInt32BE(20), size = png.readUInt32BE(33);
+  if (!width || !height || width > side || height > side || size + 57 !== png.length ||
+      crc32(png.subarray(12, 29)) !== png.readUInt32BE(29) ||
+      crc32(png.subarray(37, 41 + size)) !== png.readUInt32BE(41 + size)) return null;
+  const stride = width + 1;
+  let rows;
+  try { rows = inflateSync(png.subarray(41, 41 + size), { maxOutputLength: stride * height }); }
+  catch { return null; }
+  if (rows.length !== stride * height) return null;
+  const gray = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    if (rows[y * stride] !== 0) return null;
+    gray.set(rows.subarray(y * stride + 1, (y + 1) * stride), y * width);
+  }
+  return { width, height, gray };
 }
 
 /**
@@ -533,7 +561,7 @@ function inLines(shapes) {
  * so a page photographed on a dark desk is counted. A photograph is full of
  * small shapes as well, but hardly ever do four of a size stand side by side.
  */
-function lettersOn(gray, width, height) {
+export function lettersOn(gray, width, height) {
   const PATCH = 100, ink = new Uint8Array(width * height), stack = [], shapes = [];
   for (let top = 0; top < height; top += PATCH) for (let left = 0; left < width; left += PATCH) {
     const right = Math.min(width, left + PATCH), bottom = Math.min(height, top + PATCH), all = (right - left) * (bottom - top);

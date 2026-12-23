@@ -487,17 +487,97 @@ register(".pdf", extractPdf, "pdf", { binary: true });
 
 /* -------------------------------------------------------- ooxml (zip based) */
 
-register(".docx", readWord, "word", { binary: true });
+const xmlAttribute = (tag, name) => tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1];
+const entryText = (entries, name) => new TextDecoder().decode(entries.get(name));
 
-register(".pptx", (buf) => {
+/** The picture files that a part shows on at least half of its page. One of no stated size counts as large. */
+function largePictures(xml, rels, media, page) {
+  const files = new Map((rels.match(/<Relationship\b[^>]*>/g) || [])
+    .filter((tag) => xmlAttribute(tag, "Type")?.endsWith("/image") && !/\.(?:emf|wmf|svg)"/i.test(tag))
+    .map((tag) => [xmlAttribute(tag, "Id"), media + xmlAttribute(tag, "Target")?.split("/").at(-1)]));
+  const found = new Set();
+  for (const [block] of xml.matchAll(/<(w:drawing|w:pict|p:pic)\b[\s\S]*?<\/\1>/g)) {
+    const emu = block.match(/\bcx="(\d+)" cy="(\d+)"/), points = block.match(/\bwidth:([\d.]+)pt;height:([\d.]+)pt/);
+    const area = emu ? emu[1] * emu[2] : points ? points[1] * points[2] * 12_700 ** 2 : page;
+    if (area * 2 < page) continue;
+    for (const [, id] of block.matchAll(/\br:(?:embed|id)="([^"]+)"/g)) if (files.has(id)) found.add(files.get(id));
+  }
+  return found;
+}
+
+/** Those of the named pictures that show print. A photograph or a cover has next to no lines of letters, a page of figures hundreds. */
+async function printedPictures(buf, names) {
+  if (!names.size) return names;
+  const PRINTED = 50;
+  const { simpleGrayPng, lettersOn } = await import("./page-image.mjs");
+  let decoder;
+  const { entries } = extractZipEntries(buf, { label: "Office archive", select: (name) => names.has(name) });
+  const started = Date.now(), printed = new Set();
+  for (const [name, bytes] of entries) {
+    let seen = null;
+    if (Date.now() - started < 20_000) {
+      if (/\.png$/i.test(name)) seen = simpleGrayPng(bytes, 1000);
+      if (!seen) {
+        // Failure to load the decoder must not erase the typed text.
+        decoder ??= import("./photo-pages.mjs").catch(() => null);
+        seen = await (await decoder)?.greyPicture(bytes, name, 1000);
+      }
+    }
+    // What cannot be looked at is named too: that is cheaper than losing it.
+    if (!seen || lettersOn(seen.gray, seen.width, seen.height) >= PRINTED ||
+        lettersOn(seen.gray.map((shade) => 255 - shade), seen.width, seen.height) >= PRINTED) printed.add(name);
+  }
+  return printed;
+}
+
+/**
+ * A scan pasted into a Word file or onto a slide is a picture, and only typed
+ * text is read here. Every such picture leaves a mark in the text, so what is
+ * on it is never missing without a word. The typed text is as reliable as ever.
+ */
+function withUnreadPictures(text, count, format) {
+  return {
+    text,
+    note: `${count} picture${count === 1 ? "" : "s"} with print, as large as a page, ${count === 1 ? "was" : "were"} not read; ` +
+      "only the typed text is stored. To have a scan read, save it as its own PDF",
+    incomplete: true,
+    observation: { state: "native_readable", format, reason_code: "provenance_unassessed", text_reliable: true, extraction_complete: false },
+  };
+}
+const UNREAD_PICTURE = "[[UNREADABLE]]\n";
+const holdsMedia = (buf, folder) => Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).includes(folder);
+
+register(".docx", async (buf, options) => {
+  const got = readWord(buf, options);
+  if (got.incomplete || !textQuality(got.text || "").ok || !holdsMedia(buf, "word/media/")) return got;
+  const { entries } = extractZipEntries(buf, { label: "Office archive",
+    select: (name) => ["word/document.xml", "word/_rels/document.xml.rels"].includes(name) });
+  const xml = entryText(entries, "word/document.xml");
+  const [, width, height] = xml.match(/<w:pgSz\b[^>]*\bw:w="(\d+)"[^>]*\bw:h="(\d+)"/) || [0, 12_240, 15_840];
+  const scans = await printedPictures(buf, largePictures(xml, entryText(entries, "word/_rels/document.xml.rels"), "word/media/", width * height * 635 ** 2));
+  return scans.size ? withUnreadPictures(`${got.text}\n\n${UNREAD_PICTURE.repeat(scans.size).trim()}`, scans.size, "docx") : got;
+}, "word", { binary: true });
+
+register(".pptx", async (buf) => {
   const { entries } = extractZipEntries(buf, {
     label: "Office archive",
-    select: isPptxSemanticEntry,
+    select: (name) => isPptxSemanticEntry(name) || name === "ppt/presentation.xml",
   });
   const rendered = renderPptxEntries(entries, ooxmlToText);
   if (!rendered.slideCount) return { text: null, error: "no slides found inside the .pptx" };
   if (!rendered.text) return { text: null, error: "the .pptx has no readable slide text" };
-  return { text: rendered.text };
+  if (!textQuality(rendered.text).ok || !holdsMedia(buf, "ppt/media/")) return { text: rendered.text };
+  const [, width, height] = entryText(entries, "ppt/presentation.xml").match(/<p:sldSz\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/) || [0, 9_144_000, 6_858_000];
+  const slides = [...entries.keys()].filter((name) => /^ppt\/slides\/[^/]+$/.test(name)).map((name) => [name,
+    largePictures(entryText(entries, name), entryText(entries, name.replace("slides/", "slides/_rels/") + ".rels"), "ppt/media/", width * height)]);
+  const scans = await printedPictures(buf, new Set(slides.flatMap(([, pictures]) => [...pictures])));
+  let count = 0;
+  for (const [name, pictures] of slides) {
+    const here = [...pictures].filter((picture) => scans.has(picture)).length;
+    if (here) entries.set(name, Buffer.from(`${entryText(entries, name)}<a:p>${UNREAD_PICTURE.repeat(here)}</a:p>`));
+    count += here;
+  }
+  return count ? withUnreadPictures(renderPptxEntries(entries, ooxmlToText).text, count, "pptx") : { text: rendered.text };
 }, "powerpoint", { binary: true });
 
 /* ------------------------------------------------------------- spreadsheets */
