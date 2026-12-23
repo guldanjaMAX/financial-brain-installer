@@ -195,54 +195,133 @@ function downscale(gray, width, height, maxDim) {
   return { gray: out, width: w, height: h, scale };
 }
 
+/** Ink painted through a one-bit stencil: a clear bit is ink, a set bit is nothing. */
+function stencilToGray({ width, height, data }) {
+  const rowBytes = Math.ceil(width / 8);
+  if (!data || data.length < rowBytes * height) return null;
+  const gray = new Uint8Array(width * height).fill(255);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (!(data[y * rowBytes + (x >> 3)] & (0x80 >> (x & 7)))) gray[y * width + x] = 0;
+  }
+  return gray;
+}
+
 /**
- * Every image object painted on one page, greyscaled.
+ * Every picture painted on one page, greyscaled, with the place it is painted.
+ *
+ * "Compact" scanners store a pale sheet of paper and paint the ink on it through
+ * stencils, so a stencil is a picture like any other. A piece that cannot be
+ * decoded comes back without pixels when it is large enough to hold a line of
+ * the page: the caller must know that something is missing. PDF.js drops a
+ * broken stencil without a word, and all it leaves is a place the size of a
+ * picture with nothing painted in it.
  *
  * Exported for testing without a child process.
  */
 export async function pageImagePlanes(pdf, pageNumber) {
-  const { OPS } = await getResolvedPDFJS();
+  const { OPS, Util } = await getResolvedPDFJS();
   const page = await pdf.getPage(pageNumber);
-  const operators = await page.getOperatorList();
-  const planes = [];
-  for (let i = 0; i < operators.fnArray.length; i++) {
-    if (operators.fnArray[i] !== OPS.paintImageXObject) continue;
-    const key = operators.argsArray[i][0];
-    if (typeof key !== "string") continue;
-    const store = key.startsWith("g_") ? page.commonObjs : page.objs;
-    const image = await new Promise((resolve) => store.get(key, resolve));
-    if (!image?.data || !image.width || !image.height) continue;
-    const gray = toGray(image);
-    if (!gray) continue;
-    planes.push({ gray, width: image.width, height: image.height, key });
+  const { fnArray, argsArray } = await page.getOperatorList();
+  const [left, bottom, right, top] = page.view;
+  const sheet = [right - left, top - bottom];
+  const fetched = (key) => new Promise((resolve) => (key.startsWith("g_") ? page.commonObjs : page.objs).get(key, resolve));
+  const planes = [], saved = [], seen = new Map();
+  // Where the unit square of a picture lands, in points from the top left corner.
+  const corner = [1, 0, 0, -1, -left, top];
+  let at = corner, ink = 0, look = {}, due = false, lostArea = 0, lostLine = false;
+  const lose = () => {
+    const wide = Math.abs(at[0]) + Math.abs(at[2]), high = Math.abs(at[1]) + Math.abs(at[3]);
+    lostArea += Math.abs(at[0] * at[3] - at[1] * at[2]) / (sheet[0] * sheet[1]);
+    if (Math.min(wide, high) > 4 && (wide * 2 >= sheet[0] || high * 2 >= sheet[1])) lostLine = true;
+  };
+  for (let i = 0; i < fnArray.length; i++) {
+    const fn = fnArray[i], args = argsArray[i];
+    if ([OPS.save, OPS.paintFormXObjectBegin, OPS.beginAnnotation].includes(fn)) {
+      saved.push([at, ink, look]);
+      if (fn === OPS.paintFormXObjectBegin && args[0]) at = Util.transform(at, args[0]);
+      if (fn === OPS.beginAnnotation) at = Util.transform(Util.transform(corner, args[2]), args[3]);
+    } else if ([OPS.restore, OPS.paintFormXObjectEnd, OPS.endAnnotation].includes(fn)) {
+      if (due) lose();
+      due = false;
+      [at, ink, look] = saved.pop() ?? [at, ink, look];
+    } else if (fn === OPS.setGState) {
+      look = { ...look, ...Object.fromEntries(args[0]) };
+    } else if (fn === OPS.transform) {
+      at = Util.transform(at, args);
+      due = true;
+    } else if (fn === OPS.setFillRGBColor) {
+      const colour = Number.parseInt(String(args[0]).slice(1), 16) || 0;
+      ink = Math.round((colour >> 16) * 0.299 + ((colour >> 8) & 255) * 0.587 + (colour & 255) * 0.114);
+      due = true;
+    } else if (fn === OPS.paintImageXObject || fn === OPS.paintImageMaskXObject) {
+      due = false;
+      const stencil = fn === OPS.paintImageMaskXObject;
+      const key = stencil ? args[0]?.data : args[0];
+      if (typeof key !== "string") continue;
+      if (!seen.has(key)) {
+        const image = await fetched(key);
+        const gray = image?.data && image.width && image.height
+          ? stencil ? stencilToGray(image) : toGray(image) : null;
+        seen.set(key, gray && { gray, width: image.width, height: image.height, key, sheet,
+          sheer: image.kind === RGBA_32BPP });
+      }
+      const picture = seen.get(key), spot = `${key} ${at}`;
+      if (!picture) lose();
+      // The same picture in the same place twice is still one picture.
+      else if (!seen.has(spot)) planes.push({ ...picture, at, ...(stencil ? { ink } : {}),
+        // Whatever lies below shows through a watermark or a stamp.
+        ...(look.ca < 1 || look.SMask || (look.BM && look.BM !== "source-over") ? { sheer: true } : {}) });
+      seen.set(spot, true);
+    } else if ([OPS.constructPath, OPS.showText, OPS.shadingFill, OPS.paintSolidColorImageMask,
+      OPS.paintInlineImageXObject].includes(fn)) due = false;
   }
+  if (due) lose();
+  if (planes.length && (lostLine || lostArea >= 0.03)) planes.push({ lost: true });
   return planes;
 }
 
+/** Longest side while drawing: a legal sheet at 300 dots an inch. */
+const MAX_DRAWN = 4200;
+
 /**
- * Combine the image objects on a page into one plane.
+ * Combine the pictures on a page into one plane.
  *
- * A scanner that splits a page into horizontal strips is common, and every
- * strip shares the page width. Those are stacked in paint order. Anything else
- * is not guessed at: the largest image wins and the number left out is
- * REPORTED, so a half-read page is visible rather than silently partial.
+ * One picture is the page and goes as it is stored. Several pieces (strips, a
+ * background with the ink on top, two pasted screenshots) are painted in order
+ * where the page puts them. A piece that is missing is REPORTED, so a half-read
+ * page is visible rather than silently partial.
  */
 export function composePage(planes) {
-  if (!planes.length) return null;
-  if (planes.length === 1) return { ...planes[0], omitted: 0 };
+  const pieces = planes.filter((p) => p.gray), omitted = planes.length - pieces.length;
+  if (!pieces.length) return null;
+  if (pieces.length === 1) return { ...pieces[0], omitted };
 
-  const width = planes[0].width;
-  if (planes.every((p) => p.width === width)) {
-    const height = planes.reduce((n, p) => n + p.height, 0);
-    const gray = new Uint8Array(width * height);
-    let at = 0;
-    for (const p of planes) { gray.set(p.gray, at); at += p.gray.length; }
-    return { gray, width, height, omitted: 0 };
+  const size = ({ at: [a, b, c, d] }) => Math.abs(a * d - b * c);
+  const [wide, high] = pieces[0].sheet;
+  // As fine as the finest piece, not counting a logo: no stroke gets lost here.
+  const main = pieces.filter((p) => size(p) > wide * high * 0.03);
+  const scale = Math.min(MAX_DRAWN / Math.max(wide, high),
+    Math.max(...(main.length ? main : pieces).map((p) => Math.sqrt((p.width * p.height) / (size(p) || 1)))));
+  const width = Math.max(1, Math.round(wide * scale)), height = Math.max(1, Math.round(high * scale));
+  const gray = new Uint8Array(width * height).fill(255);
+  for (const piece of pieces) {
+    const [a, b, c, d, e, f] = piece.at.map((v) => v * scale), det = a * d - b * c;
+    if (!det) continue;
+    const x0 = Math.max(0, Math.floor(e + Math.min(0, a) + Math.min(0, c)));
+    const x1 = Math.min(width, Math.ceil(e + Math.max(0, a) + Math.max(0, c)));
+    const y0 = Math.max(0, Math.floor(f + Math.min(0, b) + Math.min(0, d)));
+    const y1 = Math.min(height, Math.ceil(f + Math.max(0, b) + Math.max(0, d)));
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const u = ((x + 0.5 - e) * d - (y + 0.5 - f) * c) / det;
+      const v = 1 - ((y + 0.5 - f) * a - (x + 0.5 - e) * b) / det;
+      if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+      const shade = piece.gray[Math.floor(v * piece.height) * piece.width + Math.floor(u * piece.width)];
+      const spot = y * width + x;
+      if (piece.ink === undefined) gray[spot] = piece.sheer ? Math.min(gray[spot], shade) : shade;
+      else if (shade === 0) gray[spot] = piece.ink;
+    }
   }
-
-  let best = planes[0];
-  for (const p of planes) if (p.width * p.height > best.width * best.height) best = p;
-  return { ...best, omitted: planes.length - 1 };
+  return { gray, width, height, omitted };
 }
 
 /**
