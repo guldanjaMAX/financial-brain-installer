@@ -69,7 +69,7 @@ import { readCurrentIngestParts, revalidateIngestProgress } from "./operations/i
 
 import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync, appendFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { saveUpgradeBookmark, WINDOWS_UPGRADE_BOOKMARK_ACL_TIMEOUT_MS } from "./operations/upgrade-bookmark.mjs";
+import { newestUpgradeBookmark, saveUpgradeBookmark, WINDOWS_UPGRADE_BOOKMARK_ACL_TIMEOUT_MS } from "./operations/upgrade-bookmark.mjs";
 import {
   bankSelfcheckRows, captureUpdateSelfcheck, equivalentDailyBridgeReplacement, previewUpdateSelfcheck, summarizeUpdateSelfcheck,
   openUpdateSelfcheck, sourceSelfcheckRows, updateSelfcheckMessage, UPDATE_SELFCHECK_RECEIPT_FAILED,
@@ -25935,6 +25935,7 @@ export async function diagnoseStuckUpgrade(manifestPath, options = {}) {
   const queryDatabase = options.d1Query ?? d1Query;
 
   let lastRun = null;
+  let savedPoint = null;
   let installRow = null;
   let detailError = null;
   if (dbId) {
@@ -25944,9 +25945,24 @@ export async function diagnoseStuckUpgrade(manifestPath, options = {}) {
         acct.id, dbId,
         "SELECT started_at, finished_at, from_version, to_version, status, d1_bookmark, detail FROM upgrade_runs ORDER BY started_at DESC LIMIT 1",
       );
-      lastRun = runs?.results?.[0] || null;
+      const run = runs?.results?.[0] || null;
       const state = await queryDatabase(acct.id, dbId, "SELECT * FROM install_state WHERE id = 1");
       installRow = state?.results?.[0] || null;
+      // A killed update writes no history row, so the newest row can belong to
+      // an update before it. Restoring that bookmark would discard everything
+      // this Brain saved since. Only a failed run can own this pause, and only
+      // while no newer restore point, document or payment is known.
+      const saved = newestUpgradeBookmark({ accountId: acct.id, databaseId: dbId }, options.bookmarkOptions);
+      if (saved && saved.bookmark !== run?.d1_bookmark &&
+          !(Date.parse(saved.captured_at) < Date.parse(run?.started_at))) savedPoint = saved;
+      const ended = Date.parse(run?.finished_at);
+      const later = run?.status === "failed" && !savedPoint && Number.isFinite(ended) &&
+          ended >= Date.parse(run.started_at) ? await queryDatabase(
+        acct.id, dbId,
+        "SELECT EXISTS(SELECT 1 FROM documents WHERE ingested_at > ?) OR EXISTS(SELECT 1 FROM fin_transactions WHERE recorded_at > ?) AS found",
+        [ended, new Date(ended).toISOString()],
+      ) : null;
+      if (later?.results?.length === 1 && later.results[0].found === 0) lastRun = run;
     } catch (error) {
       detailError = String(error?.message || error).slice(0, 160);
     }
@@ -25960,7 +25976,7 @@ export async function diagnoseStuckUpgrade(manifestPath, options = {}) {
   const pausedSinceMs = lastRun?.started_at ? Date.parse(lastRun.started_at) : null;
   const pausedForMs = Number.isFinite(pausedSinceMs) ? Date.now() - pausedSinceMs : null;
 
-  return { ...probe, lastRun, installRow, stage, pausedSinceMs, pausedForMs, detailError };
+  return { ...probe, lastRun, savedPoint, installRow, stage, pausedSinceMs, pausedForMs, detailError };
 }
 
 function humanDuration(ms) {
@@ -25993,6 +26009,11 @@ function printStuckUpgradeDiagnosis(diagnosis) {
     console.log(`    paused since:         ${diagnosis.lastRun.started_at} (${humanDuration(diagnosis.pausedForMs)} ago)`);
   }
   if (diagnosis.lastRun?.d1_bookmark) console.log(`    D1 recovery bookmark: ${diagnosis.lastRun.d1_bookmark}`);
+  if (diagnosis.savedPoint) {
+    const { bookmark, captured_at: savedAt } = diagnosis.savedPoint;
+    console.log("    The update history does not identify a safe restore point for this pause.");
+    console.log(`    This computer last saved restore point ${bookmark} at ${savedAt} (${humanDuration(Date.now() - Date.parse(savedAt))} ago)`);
+  }
   if (diagnosis.detailError) console.log(`    (could not read the full upgrade_runs detail: ${diagnosis.detailError})`);
   console.log("");
 }
@@ -26041,7 +26062,10 @@ export async function cmdDoctorRepair(manifestPath, options = {}) {
         "this brain is paused, but no D1 restore bookmark could be found in upgrade_runs for the\n" +
           "      failed run, so an automatic rollback has no safe target.\n" +
           "      Resume instead: brain doctor <manifest> --repair --yes\n" +
-          "      Or find the bookmark yourself and run: brain rollback <manifest> <bookmark>",
+          (diagnosis.savedPoint
+            ? `      Or preview the restore point this computer saved at ${diagnosis.savedPoint.captured_at} with\n` +
+              `      brain rollback <manifest> ${diagnosis.savedPoint.bookmark}`
+            : "      Or find the bookmark yourself and run: brain rollback <manifest> <bookmark>"),
       );
     }
     if (!confirmed) {

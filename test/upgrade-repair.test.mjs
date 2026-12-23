@@ -19,9 +19,11 @@
 // accurately, and the repair path returns the install to a working state
 // with its corpus intact.
 
-import { writeFileSync, mkdtempSync, rmSync, realpathSync } from "node:fs";
+import { writeFileSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { renderCliCommands } from "../operations/cli-guidance.mjs";
+import { DatabaseSync } from "node:sqlite";
 import {
   probeUpgradePause,
   diagnoseStuckUpgrade,
@@ -139,6 +141,7 @@ try {
             }],
           };
         }
+        if (/FROM documents/.test(sql)) return { results: [{ found: 0 }] };
         if (/FROM install_state/.test(sql)) return { results: [{ client_slug: "fixture", product_version: "0.1.18" }] };
         return { results: [] };
       },
@@ -260,6 +263,84 @@ try {
       error?.message);
   }
 
+  /* ---- a killed update leaves no history row: never restore the update before it ---- */
+  {
+    const folder = join(sandbox, "upgrade-bookmarks");
+    const goBack = async ({ run = null, documentAt = 0, paymentAt = "", saved = [], missingProof = false }) => {
+      const database = new DatabaseSync(":memory:");
+      database.exec("CREATE TABLE documents(ingested_at INTEGER); CREATE TABLE fin_transactions(recorded_at TEXT)");
+      database.prepare("INSERT INTO documents VALUES (?)").run(documentAt);
+      database.prepare("INSERT INTO fin_transactions VALUES (?)").run(paymentAt);
+      rmSync(folder, { recursive: true, force: true });
+      mkdirSync(folder);
+      saved.forEach((row, index) => writeFileSync(join(folder, `${index}.json`), JSON.stringify({
+        account_id: "fixture-account", database_id: "fixture-database", ...row,
+      })));
+      let restored = null, message = "", historyReads = 0;
+      try {
+        await cmdDoctorRepair(manifestPath, {
+          action: "rollback",
+          confirmed: true,
+          cmdRollback: async (_path, bookmark) => { restored = bookmark; },
+          diagnoseOptions: {
+            http: fakeHttpOk(healthBody({ ok: false, vector_drain_mode: "paused-for-upgrade", accepting_documents: false })),
+            resolveAccount: async () => ({ id: "fixture-account" }),
+            bookmarkOptions: { directory: folder },
+            d1Query: async (_account, _database, sql, params) => {
+              if (/FROM upgrade_runs/.test(sql)) { historyReads++; return { results: run ? [run] : [] }; }
+              if (/FROM documents/.test(sql)) return { results: missingProof ? [] : database.prepare(sql).all(...params) };
+              return { results: [] };
+            },
+          },
+        });
+      } catch (error) { message = error.message; }
+      database.close();
+      check("the rollback consulted this Brain’s update history", historyReads === 1);
+      return { restored, message };
+    };
+    const earlier = {
+      started_at: "2026-11-01T09:00:00.000Z", finished_at: "2026-11-01T09:07:00.000Z",
+      from_version: "0.1.17", to_version: "0.1.18", status: "verified", d1_bookmark: "previous-update-bookmark", detail: null,
+    };
+    const failed = {
+      ...earlier, started_at: "2026-12-20T09:00:00.000Z", finished_at: "2026-12-20T09:07:00.000Z",
+      from_version: "0.1.18", to_version: "0.1.19", status: "failed", d1_bookmark: "failed-run-bookmark", detail: "stage:migration",
+    };
+    const later = "2026-12-20T10:00:00.000Z";
+
+    const killed = await goBack({ run: earlier, saved: [
+      { bookmark: "previous-update-bookmark", captured_at: "2026-11-01T09:00:01.000Z" },
+      { bookmark: "killed-run-bookmark", captured_at: later },
+    ] });
+    check("a killed update never restores the bookmark of the update before it", killed.restored === null, JSON.stringify(killed));
+    check("and the refusal names the restore point this computer saved for it",
+      renderCliCommands(killed.message).includes(renderCliCommands("brain rollback <manifest> killed-run-bookmark")), killed.message);
+    for (const status of ["verified", "rolled_back", "acceptance_failed"]) {
+      const elsewhere = await goBack({ run: { ...earlier, status } });
+      check(`without a saved restore point a ${status} run is refused too`,
+        elsewhere.restored === null && /no safe target/.test(elsewhere.message), JSON.stringify(elsewhere));
+    }
+    for (const [what, since] of [["a document", { documentAt: Date.parse(later) }], ["a payment", { paymentAt: later }]]) {
+      const used = await goBack({ run: failed, ...since });
+      check(`a failed run does not own the pause once ${what} was saved after it`, used.restored === null, JSON.stringify(used));
+    }
+    for (const options of [{ run: { ...failed, status: null } }, { run: { ...failed, finished_at: null } },
+      { run: failed, missingProof: true }]) {
+      const unknown = await goBack(options);
+      check("a missing run status, end time or later-write result cannot authorize a restore",
+        unknown.restored === null && /no safe target/.test(unknown.message), JSON.stringify(unknown));
+    }
+    const retried = await goBack({ run: failed, saved: [{ bookmark: "killed-run-bookmark", captured_at: later }] });
+    check("a failed run does not own the pause once a later update saved its own restore point",
+      retried.restored === null && retried.message.includes("killed-run-bookmark"), JSON.stringify(retried));
+    const own = await goBack({ run: failed, documentAt: Date.parse(failed.started_at), paymentAt: failed.started_at, saved: [
+      { bookmark: "failed-run-bookmark", captured_at: "2026-12-20T09:00:01.000Z" },
+      { bookmark: "other-brain-bookmark", captured_at: later, database_id: "another-database" },
+      { bookmark: "clean-bookmark", captured_at: later, purpose: "clean-my-brain" },
+    ] });
+    check("control: the failed run that is stuck still restores its own bookmark", own.restored === "failed-run-bookmark", JSON.stringify(own));
+  }
+
   /* ---- the acceptance criterion: kill a migration mid-flight, then detect and repair it ---- */
   {
     // A minimal fake deployed brain: paused, mid-migration, with a corpus that
@@ -293,6 +374,7 @@ try {
       }),
     });
     const fakeD1Query = async (_acct, _db, sql) => {
+      if (/FROM documents/.test(sql)) return { results: [{ found: 0 }] };
       if (/FROM upgrade_runs/.test(sql)) return { results: [fakeBrain.upgradeRuns[fakeBrain.upgradeRuns.length - 1]] };
       if (/FROM install_state/.test(sql)) return { results: [{ client_slug: "fixture", product_version: "0.1.18" }] };
       return { results: [] };
