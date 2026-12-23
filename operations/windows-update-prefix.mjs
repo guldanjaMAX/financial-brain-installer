@@ -9,8 +9,23 @@ const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 const FOREIGN = "Ask your installer to review the other app's tools folder before updating your Brain.";
 const FUTURE = "This computer has newer Brain tools; ask your installer to use the current update page.";
 const REVIEW = "Ask your installer to review the saved tools before trying this update again.";
+const LOCKED = "Another program, often a virus scan, is still using the new Brain tools. Wait ten minutes, then start the update again.";
+const lockedByWindows = error => process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(error?.code);
 const samePath = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 const refuse = () => { throw new Error(FOREIGN); };
+
+// Windows will not move a folder while a virus scan still reads a new file in it.
+// npm's own file library waits up to 60 seconds for that, so do the same:
+// https://github.com/isaacs/node-graceful-fs/blob/main/polyfills.js
+function moveFolder(from, to) {
+  for (let waited = 0; ; waited += 250) {
+    try { return renameSync(from, to); }
+    catch (error) {
+      if (!lockedByWindows(error) || waited >= 60_000 || !existsSync(from) || existsSync(to)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    }
+  }
+}
 
 function regular(path, directory = false) {
   const stat = lstatSync(path);
@@ -107,10 +122,10 @@ export function activateWindowsUpdatePrefix(plan, candidate) {
   const value = { ...plan, backup, replacement: `${backup}.replacement`, candidate: resolve(candidate),
     newHash: treeHash(candidate, { allowCompletionReceipt: true }) };
   writeFileSync(receipt, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600, flush: true });
-  if (actual !== null) renameSync(plan.prefix, backup);
-  try { renameSync(candidate, plan.prefix); }
+  if (actual !== null) moveFolder(plan.prefix, backup);
+  try { moveFolder(candidate, plan.prefix); }
   catch (error) {
-    if (actual !== null && !existsSync(plan.prefix)) renameSync(backup, plan.prefix);
+    if (actual !== null && !existsSync(plan.prefix)) moveFolder(backup, plan.prefix);
     throw error;
   }
   if (treeHash(plan.prefix, { allowCompletionReceipt: true }) !== value.newHash || (actual !== null && treeHash(backup) !== actual)) {
@@ -127,9 +142,9 @@ export function restoreWindowsUpdatePrefix(receipt) {
       !value.backup.startsWith(`${value.prefix}.repair-`) || receipt !== `${value.backup}.json` ||
       value.replacement !== `${value.backup}.replacement` || existsSync(value.replacement) ||
       treeHash(value.backup) !== value.priorHash || treeHash(value.prefix, { allowCompletionReceipt: true }) !== value.newHash) refuse();
-  renameSync(value.prefix, value.replacement);
-  try { renameSync(value.backup, value.prefix); }
-  catch (error) { renameSync(value.replacement, value.prefix); throw error; }
+  moveFolder(value.prefix, value.replacement);
+  try { moveFolder(value.backup, value.prefix); }
+  catch (error) { moveFolder(value.replacement, value.prefix); throw error; }
   if (treeHash(value.prefix) !== value.priorHash) refuse();
   return Object.freeze({ verified: true });
 }
@@ -147,7 +162,7 @@ export function runWindowsUpdatePrefixCli(argv) {
     const publicMessages = new Set([FOREIGN, FUTURE,
       "The tools folder changed while the update was preparing; please try updating again.",
       "The installed tools could not be verified; the saved tools are retained for your installer."]);
-    console.error(publicMessages.has(error.message) ? error.message : REVIEW);
+    console.error(publicMessages.has(error.message) ? error.message : lockedByWindows(error) ? LOCKED : REVIEW);
     process.exitCode = 1;
   }
 }
