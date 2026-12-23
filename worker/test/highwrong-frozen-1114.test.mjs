@@ -2014,7 +2014,25 @@ add('T34', 'lag', 'Same as T33 but both legs Oct 16',
   for(const [label,sql,right,pick,extra] of c.measures){
    const result=await f.q(sql,undefined,extra);const r={...result,percent:result.confidence.percent};
    const figure=pick?pick(r):r.rows[0]?.n??null;
-   assert.deepEqual(figure,beforeFigures[c.id+'/'+(live?'connected':'manual')+'/'+label],'primary figure unchanged from pinned source');
+   const pinned=beforeFigures[c.id+'/'+(live?'connected':'manual')+'/'+label];
+   // These four fixtures used to count the named card's settlement twice.
+   // Keep the old observations frozen and require the independent truth for
+   // every affected measure, including T13's paid amount and both recipes.
+   if (['T10','T11','T13','T19'].includes(c.id)) {
+    assert.equal(pinned,label==='P'?0:430000,'preserve the original observation');
+    assert.equal(right,label==='P'?200000:230000,'fixed independent amount');
+    assert.deepEqual(figure,right,'count the purchases once and keep the payment');
+    const matched=decisions.rows.filter(row=>row.estimate_reason==='card_payment_matched_credit_excluded');
+    assert.equal(matched.length,1);
+    assert.equal(matched[0].amount_minor,200000);
+    assert.equal(matched[0].estimated,1);
+    if(label!=='P'){
+     const gap=result.confidence.gaps.flatMap(g=>g.reasons||[]).find(reason=>reason.reason==='card_payment_matched_credit_excluded');
+     assert.equal(gap?.treatment,'left_out');
+     assert.equal(gap.outflow_minor,200000);
+     assert.match(gap.note,/bank.*names.*card.*left.*spending.*statement/i);
+    }
+   } else assert.deepEqual(figure,pinned,'primary figure unchanged from pinned source');
    t.diagnostic(JSON.stringify({transfer:c.id,mode:live?'live':'manual',measure:label,figure,truth:right,percent:r.percent,text:r.confidence_text}));
    assert.ok(figure===right||right===null&&figure===0||r.percent<90,'wrong replay remains below High');
   }
