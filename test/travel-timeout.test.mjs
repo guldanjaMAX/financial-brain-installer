@@ -32,7 +32,8 @@ for (const q of ['records', 'records today', 'records yesterday']) {
     assert.match(first.answer, /incomplete[\s\S]*Coverage:[\s\S]*Missing or counted twice:[\s\S]*Estimates:[\s\S]*How to check:/);
     assert.doesNotMatch(first.answer, /Confidence:|\d+%/);
     assert.deepEqual(paths, ['/api/rag/think']);
-    assert.deepEqual(timers, [120000]);
+    // Ordinary reads, including dated ones, share the 80-second answer budget.
+    assert.deepEqual(timers, [80_000]);
     assert.deepEqual(aborted, [true]);
     offline = false;
     const second = await run('brain_think', { q:'records' });
