@@ -2,7 +2,7 @@
 // connection may see for the bank row of one bill, and says in words how sure
 // the match is. It never says paid without a bank row. Bank names and memos
 // are quoted as data; nothing in them is followed.
-import { moneyMinorDigits, moneyMinorText, moneyPresentation, moneyBankAccount } from './money-format.js';
+import { moneyMinorDigits, moneyMinorText, moneyPresentation, moneyBankAccount, shownDigits } from './money-format.js';
 import { isoDay, shiftDay } from './money-query-budget.js';
 import { nameFit, nameless, referenceFit, wantedName, wantedReference } from './find-payment-name.js';
 
@@ -235,7 +235,7 @@ export function paymentReply(search, snapshot, decisions, { period, partial = fa
   const line = row => `${cash(row.amount_minor, row.currency)} on ${day(row.posted_on)} ${incoming ? 'into' : 'from'} ${account(row)}`;
   const named = row => { const name = bankName(row); return name ? ` The bank calls it "${name}".` : ''; };
   const shown = (row, sure, why) => ({ id: row.id, posted_on: row.posted_on, amount: cash(row.amount_minor, row.currency), amount_minor: row.amount_minor, currency: row.currency,
-    direction: row.direction, bank_name: bankName(row), account: account(row), account_last4: /^\d{4}$/.test(row.account ?? '') ? row.account : null, account_slug: row.account_slug,
+    direction: row.direction, bank_name: bankName(row), account: account(row), account_last4: shownDigits(row.account, row.account_label), account_slug: row.account_slug,
     how_sure: sure, why });
 
   const { best, again, split } = found, returned = best && found.undone.get(best.row.id);

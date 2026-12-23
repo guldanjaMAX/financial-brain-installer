@@ -10,6 +10,7 @@ import { confidenceText, unknownMoneyConfidence, limitMoneyConfidence, moneyAcco
 import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 import { assignedMoneyFeedSql, assignedMoneyFeedSyncSql, moneyDataLabel, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { importedCopyNotes } from './feed-import-copies.js';
+import { shownDigits } from './money-format.js';
 
 const unavailable = () => Object.assign(new Error('Could not read this part of the money overview.'),
   { code: 'MONEY_OVERVIEW_UNAVAILABLE' });
@@ -300,7 +301,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     return rows.map(raw => {
       const a = applyAccountKindReview(raw);
       // Only these reviewed fields may leave the trusted private projection.
-      return { tenant_id: a.tenant_id, account_slug: a.account_slug, label: a.label, bank: a.institution || undefined, last4: a.mask,
+      return { tenant_id: a.tenant_id, account_slug: a.account_slug, label: a.label, bank: a.institution || undefined, last4: shownDigits(a.mask, a.label),
         kind: a.account_kind, provider_kind: a.provider_account_kind, role: a.balance_role,
         kind_review_state: a.account_kind_review?.state || 'unreviewed',
         kind_balance_conflict: Boolean(a.account_kind_balance_conflict), currency: a.currency,

@@ -1,7 +1,7 @@
 import { hasTaxPaymentParty } from './clean-money-evidence.js';
 import { hasTaxPaymentWording } from './clean-money-risk.js';
 import { normalizeLedgerText } from './money-analysis.js';
-import { moneyMinorNumber } from './money-format.js';
+import { moneyMinorNumber, shownDigits } from './money-format.js';
 import { plaidOriginalText } from './transfer-group-label.js';
 
 const taxTypes = new Map([
@@ -55,7 +55,7 @@ export function taxPaymentRows(snapshot, decisions, { from, to }, possibleTaxYea
     const item = {
       id: row.id, tenant_id: row.tenant_id, txn_uid: row.txn_uid, posted_on: row.posted_on,
       payee: row.payee ?? null, amount_minor: row.amount_minor, amount: moneyMinorNumber(row.amount_minor, row.currency), currency: row.currency,
-      account_last4: /^\d{4}$/.test(row.account) ? row.account : null,
+      account_last4: shownDigits(row.account, row.account_label),
       type_status: type ? 'confirmed' : 'type_unproved', tax_type: type ?? null, ...(evidence && { found_by: evidence }),
     };
     if (!item.payee && row.description) item.description = row.description;

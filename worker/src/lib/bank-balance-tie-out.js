@@ -2,7 +2,7 @@ import { currentMoneyLinksSql } from './feed-replaces-import.js';
 import { openingEvidence, openingReviewGuard } from './simplefin-coverage-review.js';
 import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
 import { moneyFromDecimal } from './financial-money.js';
-import { moneyMinorText } from './money-format.js';
+import { moneyMinorText, namedDigits } from './money-format.js';
 import { moneyItemEnvironmentSql, moneyPlaidEnvironment, moneyLedgerScopeSql } from './money-feed-assignment.js';
 import { CONNECTOR_READ_SCOPE } from './connector-read-boundary.js';
 
@@ -339,7 +339,8 @@ export async function recordBankBalanceCheck(env, { itemRef, provider, balances 
 
 function accountLabel(row) {
   if (/^\d{4}$/.test(row.mask || '')) return `Account ending ${row.mask}${row.shared_mask ? ` (${row.label || row.account_slug})` : ''}`;
-  return `${row.label || row.provider_label || 'Bank account'} (${row.institution || row.bank_label || 'bank not recorded'}; last four not recorded)`;
+  const name = row.label || row.provider_label || 'Bank account';
+  return `${name} (${row.institution || row.bank_label || 'bank not recorded'}${namedDigits(name) ? '' : '; last four not recorded'})`;
 }
 function balanceDifference(row, state) {
   return gapState(state) ? datedDifference(row) : null;

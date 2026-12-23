@@ -24,11 +24,16 @@ const localParts = (value, timeZone) => {
       time: `${fields.hour}:${fields.minute} ${fields.dayPeriod}` };
   } catch { return null; }
 };
+// SimpleFIN puts the last four digits in the account's name, "Joint Savings (7002)", and nowhere else.
+export const namedDigits = label => /(?:\(|\.{2,}|…|[xX*•#]|- ?|\bending in )(\d{4})\)?\s*$/.exec(String(label ?? ''))?.[1] ?? null;
+/** The digits to show an owner. Never store them or match on them: only stored digits were approved. */
+export const shownDigits = (mask, label) => /^\d{4}$/.test(mask || '') ? mask : namedDigits(label);
 export function moneyAccount(account = {}, { label = false } = {}) {
   account = account && typeof account === 'object' ? account : {};
   const ending = /^\d{1,4}$/.test(account.mask || '') ? `your account ending ${account.mask}` : 'your account (ending unavailable)';
   const name = label ? String(account.label || '').replace(/\d(?:[\s-]*\d){4,}/g, '[redacted]')
     .replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  if (namedDigits(name) && namedDigits(name) === shownDigits(account.mask, name)) return name;
   return name ? `${name} (${ending})` : ending;
 }
 export const moneyAccounts = accounts => [...new Set(accounts.map(account => moneyAccount(account)))].join(', ');

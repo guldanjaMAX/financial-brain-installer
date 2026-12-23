@@ -2,7 +2,7 @@ import { moneyLinksSql, feedImportCtes } from './feed-replaces-import.js';
 import { importedCopyCtes, importedRowsLeftOutCte } from './feed-import-copies.js';
 import { linkedPostingMatchCtes, linkedFileCounts, linkedFileWindow, linkedFileHold, linkedCopy, reviewableBankPosting } from './ledger-reader.js';
 import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
-import { moneyMinorSql } from './money-format.js';
+import { moneyMinorSql, namedDigits } from './money-format.js';
 import { MONEY_KIND_DOUBTS } from './clean-money-evidence.js';
 import { coverageInPeriod } from './clean-money-period.js';
 import { moneyMovementReading, moneyProcessor, cleanPairEvidence, loanCardPaymentAccount, possibleOwnedMovement, unresolvedMovementFee, normalizeLedgerText, normalizeMerchantText, reversalForm, LEGACY_PAYMENT_REVERSAL, EXPENSE_CATEGORY_WORDS, PAYMENT_EXPENSE_DESCRIPTIONS } from './money-analysis.js';
@@ -529,9 +529,7 @@ function snapshotCte(name, fields, rows, binds, overrides = {}) {
 }
 
 
-// SimpleFIN puts the last four digits in the account's name, "Joint Savings (7002)", and nowhere else.
-// They are read here only: stored digits are part of what the owner approved for links and account kinds.
-const namedDigits = label => /(?:\(|\.{2,}|…|[xX*•#]|- ?|\bending in )(\d{4})\)?\s*$/.exec(String(label ?? ''))?.[1] ?? null;
+// The digits in an account's name are read here only: stored digits are part of what the owner approved for links and account kinds.
 // The only equal amount on both sides within three days, and each text names the other account by its digits.
 // Keep inferred digits local to this test. A conflicting direction or an outside payee vetoes the pair.
 const nameEachOther = (pair, accounts) => {

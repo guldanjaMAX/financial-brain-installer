@@ -1,4 +1,4 @@
-import { moneyBankAccount, moneyMinorNumber, moneyMinorText } from './money-format.js';
+import { moneyBankAccount, moneyMinorNumber, moneyMinorText, shownDigits } from './money-format.js';
 import { moneyOverlapGroups, moneyOverlapMinor } from './money-query-overlap.js';
 import { pendingInScope, pendingTotals, stalePending } from './money-pending.js';
 import { historyHoles, requiredMoneyCoverage } from './money-history.js';
@@ -118,7 +118,7 @@ export function moneyQueryEvidence({ snapshot, decisions = [], period = null, ac
       if (r.posted_on > e.last_row) e.last_row = r.posted_on;
       exclusions.set(k,e);
     }
-    evidence.accounts.push({ tenant_id:c.tenant_id,account_slug:c.account_slug,last4:c.account ?? null,label:c.account_label,
+    evidence.accounts.push({ tenant_id:c.tenant_id,account_slug:c.account_slug,last4:shownDigits(c.account,c.account_label),label:c.account_label,
       bank:account.institution ?? null, side:c.side,currency:c.currency,
       open_in_period:openInPeriod,status:account.status,opened_on:account.opened_on ?? null,closed_on:account.closed_on ?? null,
       period_days:periodDays,verified_days:verifiedDays,observed_through:observed.at(-1) ?? null,unverified_dates:unverified,
@@ -294,7 +294,7 @@ export function moneyQueryConfidence({ snapshot, decisions = [], raw = false, tr
     const scopedAccounts = balances;
     if (!scopedAccounts.length) { balancePercent=30; add('No accounts were recorded in the requested scope.','The expected-account inventory and dated balances for that scope.'); }
     for (const a of scopedAccounts) {
-      const name = accountName({...a,last4:a.mask,label:a.label,bank:a.institution},false,scopedAccounts.map(b=>({...b,last4:b.mask})));
+      const name = accountName({...a,last4:shownDigits(a.mask,a.label),label:a.label,bank:a.institution},false,scopedAccounts.map(b=>({...b,last4:shownDigits(b.mask,b.label)})));
       // An observation's date is not its identity. A same-date or later zero
       // cannot resolve another import's gaps or certify its correction. Keep
       // that history below High even for an exact-date SQL selection.
@@ -355,7 +355,7 @@ export function moneyQueryConfidence({ snapshot, decisions = [], raw = false, tr
       a.status==='closed' && isoDate(a.closed_on) && a.closed_on<=balanceAsOf) &&
       !(isoDate(a.opened_on) && a.opened_on>balanceAsOf && !a.as_of_date));
     for (const a of selected) {
-      const name = accountName({...a,last4:a.mask,label:a.label,bank:a.institution},false,selected.map(b=>({...b,last4:b.mask})));
+      const name = accountName({...a,last4:shownDigits(a.mask,a.label),label:a.label,bank:a.institution},false,selected.map(b=>({...b,last4:shownDigits(b.mask,b.label)})));
       if (a.account_kind_balance_conflict) {
         balancePercent=Math.min(balancePercent,80);
         add(`${name}: the saved deposit-account review conflicts with the provider's liability balance; a type review does not prove money owed became cash.`,

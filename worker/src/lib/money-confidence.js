@@ -1,6 +1,6 @@
 import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { bankCoverageGaps } from './bank-coverage-intervals.js';
-import { moneyMinorText } from './money-format.js';
+import { moneyMinorText, shownDigits } from './money-format.js';
 import { moneyOverlapGroups } from './money-query-overlap.js';
 import { openingRowSql, historyCoverageStartSql, historyHoles, requiredMoneyCoverage } from './money-history.js';
 import { pendingInScope } from './money-pending.js';
@@ -51,7 +51,7 @@ export function moneyAccountHistorySql(environment) {
 // the completed amount snapshot before it can certify anything. No credential
 // or provider identifier is selected.
 const confidenceSnapshotSql = (environment, instant) => `SELECT 'confidence_accounts' AS snapshot_kind,json_object(
-  'tenant_id',a.tenant_id,'account_slug',a.account_slug,'last4',a.mask,'currency',a.currency,'feed_mode',a.feed_mode,
+  'tenant_id',a.tenant_id,'account_slug',a.account_slug,'last4',a.mask,'label',a.label,'currency',a.currency,'feed_mode',a.feed_mode,
   'opened_on',a.opened_on,'closed_on',a.closed_on,'history',${moneyAccountHistorySql(environment)},
   'connected',EXISTS(SELECT 1 FROM bank_feed_items b WHERE ${assignedMoneyFeedSql(environment)}),
   'last_sync',${assignedMoneyFeedSyncSql(environment, instant)},
@@ -209,7 +209,7 @@ const dateValue = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d
   Number.isFinite(Date.parse(day + 'T12:00:00Z')) && new Date(day + 'T12:00:00Z').toISOString().slice(0, 10) === day;
 const days = (from, to) => Math.round((Date.parse(to + 'T12:00:00Z') - Date.parse(from + 'T12:00:00Z')) / DAY) + 1;
 const shift = (day, n) => new Date(Date.parse(day + 'T12:00:00Z') + n * DAY).toISOString().slice(0, 10);
-const identity = a => `Account ending ${/^\d{4}$/.test(a.last4) ? a.last4 : '(last four unknown)'}`;
+const identity = a => `Account ending ${shownDigits(a.last4, a.label) ?? '(last four unknown)'}`;
 // Same word normalization as ledger-analysis.js, kept local to avoid an import cycle.
 const normalizeLedgerText = value => (String(value || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ');
 const money = (currency, minor) => `${currency} ${currency === 'USD' ? '$' : ''}${moneyMinorText(minor, currency)}`;
