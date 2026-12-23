@@ -137,6 +137,19 @@ test("local all-configured status names held Google sources without reading the 
   assert.match(lines.join("\n"), /Source freshness was not read/);
   assert.doesNotMatch(lines.join("\n"), /warning|danger|refus|confidence|unscheduled/i);
   assert.equal(result.freshness.reason_code, "local_only");
+  const previousHost = buildDailyRefreshDefinition(plan, {
+    ...options.schedulerOptions, includeOwnerLogon: true, windowsLegacyPowerShell: true,
+  });
+  const older = memoryAdapter({ exists: true, owned: true, enabled: true, definition: previousHost });
+  const output = [];
+  const original = console.log;
+  try {
+    console.log = line => output.push(line);
+    await cmdScheduleAllConfigured(manifestPath, "status", { ...options, schedulerAdapter: older, localOnly: true });
+  } finally { console.log = original; }
+  assert.deepEqual(older.calls, [["read", plan.identity.id]]);
+  assert.match(output.join("\n"), /needs refresh \(windowless host\)/);
+  assert.doesNotMatch(output.join("\n"), /definition no longer matches/);
 });
 
 test("daily source coverage accounts for every task gate and preserves the usable registered Node path", () => {

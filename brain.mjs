@@ -33836,7 +33836,6 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
     else if (!schedule.installed) warn("Daily imports are not installed for this Brain and user.");
     else if (!schedule.enabled) warn("Daily imports are installed but paused.");
     else if (dailyTaskReadiness(plan, schedule)) warn(dailyTaskReadiness(plan, schedule).reason);
-    else if (!schedule.verified) warn("Daily imports are installed, but their definition no longer matches this manifest.");
     else ok("Daily imports are on and match this manifest.");
     const observedDefinition = schedule.definition || schedule.state?.definition;
     if (schedule.verified && schedule.enabled && observedDefinition?.native_contract?.logon_trigger) {
