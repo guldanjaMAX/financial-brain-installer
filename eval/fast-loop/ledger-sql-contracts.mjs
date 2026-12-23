@@ -1,6 +1,8 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // Linked file text may wrap the whole feed memo in bank bookkeeping. Same six binds, tenant, dates and 5,001-row cap.
+  ['1013e7fd48625068c87283de9ca70782fc7766ca3fb5b8e9bf7afc516eafe082', 'transactions'],
   // Six binds and the same account and date scope. Index the posting IDs and match named pairs outside the hold group.
   ['43a78edccd08948c0924b515b428b726d7ce764d1ecdf42e321f212fde7b5ef5', 'transactions'],
   // Same six binds and row limit. Named payment pairs reserve both ends before a reviewed bank hold.

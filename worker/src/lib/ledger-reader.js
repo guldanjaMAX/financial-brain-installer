@@ -44,6 +44,24 @@ export const linkedFileHold = `t.identity_basis='owner_link' AND t.amount_minor>
 export const linkedCopy = `t.source_duplicate AND
     (t.group_decided OR t.bank_count=0 OR t.file_count<=t.bank_count)`;
 
+// A bank's own download often wraps the text that the live feed shows in its own
+// bookkeeping: "ACH DEBIT <text> 1234567", "<text> CONF# 1234567". The text must
+// appear whole and unchanged. Anything around it that is not one of these words
+// or a plain number is a difference, and no match.
+const BOOKKEEPING_WORDS = ['ach', 'debit', 'credit', 'online', 'banking', 'pos', 'purchase', 'checkcard', 'withdrawal', 'deposit',
+  'teller', 'conf', 'confirmation', 'ref', 'reference', 'trace', 'ppd', 'ccd', 'web', 'id', 'no'];
+const withoutBookkeepingSql = text => {
+  // Two spaces between words let neighbouring words be removed one by one.
+  let sql = `(' '||replace(replace(${text},'#',''),' ','  ')||' ')`;
+  for (const word of BOOKKEEPING_WORDS) sql = `replace(${sql},' ${word} ','')`;
+  for (let digit = 0; digit < 10; digit++) sql = `replace(${sql},'${digit}','')`;
+  return `trim(${sql})`;
+};
+const bankWrapsTextSql = (file, feed) => {
+  const at = `instr(' '||${file}||' ',' '||${feed}||' ')`;
+  return `(${at}>0 AND ${withoutBookkeepingSql(feed)} GLOB '*[a-z]*'
+        AND ${withoutBookkeepingSql(`(substr(${file},1,${at}-1)||' '||substr(${file},${at}+length(${feed})))`)}='')`;
+};
 // Both the SQL tool and the owner ledger reader use the same posting proof.
 // Grouped row ids retain integer affinity for SQLite's endpoint indexes.
 export function linkedPostingMatchCtes(source) {
@@ -69,7 +87,8 @@ export function linkedPostingMatchCtes(source) {
     AND p.amount_minor=t.amount_minor AND p.direction=t.direction AND p.currency=t.currency
     AND p.posted_on BETWEEN date(t.posted_on,'-3 days') AND date(t.posted_on,'+3 days')
     AND CASE WHEN t.payee_key<>'' AND p.payee_key<>'' THEN t.payee_key=p.payee_key
-      ELSE t.description_key<>'' AND t.description_key=p.description_key END
+      ELSE t.description_key<>'' AND p.description_key<>'' AND (t.description_key=p.description_key
+        OR ${bankWrapsTextSql('t.description_key', 'p.description_key')}) END
 )`;
 }
 
