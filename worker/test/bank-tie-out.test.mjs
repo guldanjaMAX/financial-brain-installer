@@ -354,7 +354,7 @@ test('owner checkup prints the exact private balance gap with its opening date a
     reportChecklist:line => lines.push(line),
   });
   assert.equal(lines.filter(line => line === expected).length, 1, 'doctor renders the line exactly once');
-  assert.equal(lines.filter(line => /1 bank connection needs attention.*Open Banks/i.test(line)).length, 1);
+  assert.equal(lines.filter(line => /1 bank connection needs attention\. Open Connections in your Brain\./.test(line)).length, 1);
   assert.doesNotMatch(lines.join('\n'), /tie_out_gap|confidence|\d+%/i);
   // A later verified agreement clears the owner line; it must not keep an old gap.
   await s.capture('03',10000);
