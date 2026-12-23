@@ -15761,9 +15761,10 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       ...walkSkips.map(skip => String(skip.path).split(sep).join("/"))]);
     for (const [id, entry] of Object.entries(state.unread_inputs?.items || {})) {
       entry.original_available = observed.has(id);
-      // An unsupported file removed from the folder has no retry left to
-      // account for. Never infer absence below an unexamined subtree.
-      if (!entry.original_available && entry.reason === "unsupported" && walkComplete &&
+      // An unread file that left the folder has no retry left to account for,
+      // whatever kept it unread. A copy stored earlier keeps its own removal
+      // rules. Never infer absence below an unexamined subtree.
+      if (!entry.original_available && walkComplete &&
           !capture && !walkSkips.some(skip => skip.subtree || skip.waiting) && !Object.hasOwn(state.done, id)) {
         resolveUnreadInput(state, id);
         delete state.skipped[id];
@@ -16422,9 +16423,10 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       // A missing inventory cannot authorize cleanup.
     }
   }
-  const measuredWalk = localWalkComplete && !walkResult.bounded && !tally.failed &&
-    !reportFolder && !tally.refused && !rejectedOriginals.size && acceptedOriginals.size > 0 &&
+  const wholeWalk = localWalkComplete && !walkResult.bounded && !tally.failed &&
+    !reportFolder && !tally.refused && !rejectedOriginals.size &&
     !Object.keys(state.ingest_pending_families || {}).length;
+  const measuredWalk = wholeWalk && acceptedOriginals.size > 0;
   // A feed never plans deletions, but a prior indexed copy still rules out
   // treating a skipped replacement as a harmless omission.
   if (feedMode && measuredWalk && finalStatus === "ready" && skips.length && refusedFiles === skips.length) {
@@ -16529,7 +16531,9 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     docs_excluded: adjudicatedSkips + photosOff.length,
     ...(photosOff.length ? { photos_off: photosOff.length } : {}),
     ...(omissions ? { local_check:{source:sourceName, run_id:sourceRunId, reasons:omissions.reasons} } : {}),
-    ...(measuredWalk && failedReads > 0 ? { local_check:{source:sourceName, run_id:sourceRunId, failedReads} } : {}),
+    // A partly read sibling was stored too, so it proves the walk as well.
+    ...(wholeWalk && failedReads > 0 && tally.created + tally.updated + tally.unchanged + unchanged > 0
+      ? { local_check:{source:sourceName, run_id:sourceRunId, failedReads} } : {}),
     scanned,
     skipped: skips.filter(skip => !skip.waiting && !skip.bounded).length,
     waiting_for_cloud: cloudWaiting.files,

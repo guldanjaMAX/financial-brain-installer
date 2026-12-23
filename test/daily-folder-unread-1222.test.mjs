@@ -104,6 +104,12 @@ test('unreadable files in two folders are counted together', async t => {
   assert.equal(source.reason, sentence(3));
 });
 
+test('a partly read file beside an unreadable one still proves that the folder was checked', async t => {
+  const { source } = await world(t, { contracts: { files: ['partly.xlsx', 'broken-one.pdf'] } }).morning();
+  assert.equal(source.status, 'partial', JSON.stringify(source));
+  assert.equal(source.reason, sentence(1));
+});
+
 test('an unreadable file never excuses another folder that was not fully checked', async t => {
   const { source } = await world(t, { contracts: { files: ['good.txt', 'broken-one.pdf'] },
     notes: { files: ['good.txt'], complete: false } }).morning();
@@ -119,4 +125,14 @@ test('the same unreadable file keeps one calm sentence for four mornings', async
     assert.equal(source.reason, sentence(1), `morning ${day}`);
     assert.equal(result.status, 'partial', `morning ${day}`);
   }
+});
+
+test('a folder is fine again on the morning after the owner takes the unreadable file out', async t => {
+  const folders = { contracts: { files: ['good.txt', 'broken-one.pdf'] }, notes: { files: ['good.txt'] } };
+  const h = world(t, folders);
+  assert.equal((await h.morning()).source.status, 'partial');
+  folders.contracts.files.pop();
+  const { result, source } = await h.morning();
+  assert.equal(source.status, 'complete', JSON.stringify(source));
+  assert.equal(result.status, 'complete');
 });
