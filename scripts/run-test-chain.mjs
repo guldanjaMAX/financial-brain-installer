@@ -106,6 +106,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/crypto-ingest.test.mjs",
   "node --test worker/test/crypto-upload.test.mjs",
   "node --test worker/test/installed-tool-answers.test.mjs",
+  "node --test worker/test/consent-page-policy.test.mjs",
   "node --test worker/test/connector-supported-figure.test.mjs",
   "node --test worker/test/connector-joined-lifecycle.test.mjs",
   "node --test worker/test/connector-consent-pilot.test.mjs",

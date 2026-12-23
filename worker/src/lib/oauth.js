@@ -419,6 +419,9 @@ export async function handleAuthorizePage(env, url, request) {
     if ((error && error.name === "NotAllowedError") || code === "passkey_cancelled") {
       return "The passkey window was closed. Nothing was connected. Choose Approve with passkey to try again.";
     }
+    if (code === "consent_assertion_invalid" || code === "Passkey verification failed.") {
+      return "That passkey didn't work, so nothing was connected. Choose Approve with passkey to try again. If it still doesn't work, use the device where you first set up your passkey.";
+    }
     if (status === 401 || code === "unknown passkey") {
       return "This device doesn't have a passkey for this Brain. Sign in at " + location.origin + "/app on the device you set it up on, then choose Approve with passkey again.";
     }
