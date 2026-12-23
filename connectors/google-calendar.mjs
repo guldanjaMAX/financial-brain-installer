@@ -506,16 +506,31 @@ export async function syncCalendar({
       }
     }
   } catch (e) {
+    // Never save provider prose or the calendar identity in a failure reason.
+    const status = e instanceof SyncTokenExpired ? 410 : Number.isInteger(e?.status) &&
+      e.status >= 400 && e.status <= 599 ? e.status : null;
+    const issue = e?.needsReconsent || status === 401 ? "AUTH_EXPIRED"
+      : status === 429 || (status === 403 && RETRYABLE_403_REASONS.has(e.reason) && e.reason !== "backendError") ? "RATE_LIMITED"
+      : status === 403 && e.reason !== "backendError" ? "REMOTE_PERMISSION_DENIED"
+      : status === 404 ? "REMOTE_NOT_FOUND"
+      : status ? "REMOTE_UNAVAILABLE"
+      : e instanceof CalendarApiError && e.message === "calendar API returned an invalid events page"
+        ? "EXTRACTION_FAILED" : "NETWORK_UNREACHABLE";
+    const message = status === 410 ? "Calendar sync token expired."
+      : issue === "REMOTE_PERMISSION_DENIED" && e.reason === "insufficientPermissions"
+        ? "Calendar has insufficient authentication scopes."
+      : status ? `calendar API ${status}` : issue;
     result.error = {
-      message: e.message,
+      message, issue_code: issue,
       name: e.name,
-      status: e.status || null,
+      status,
       needsReconsent: Boolean(e.needsReconsent),
     };
     result.state = {
       ...prev,
       param_fingerprint: prev.param_fingerprint,
-      last_error: e.message,
+      last_error: message,
+      ...(tokenInvalidated ? {sync_token:null} : {}),
       consecutive_failures: (prev.consecutive_failures || 0) + 1,
     };
     return result;

@@ -1072,6 +1072,7 @@ export async function runDailyRefresh({
           started_at: sourceStartedAt,
           completed_at: timestamp(now),
           freshness_advanced: false,
+          ...(source.run_key === "calendar" ? { check_verified: false } : {}),
           issue_code: issueCode,
           ...driveStop,
           ...(repairAction && !removalReview ? { repair_action: repairAction } : {}),

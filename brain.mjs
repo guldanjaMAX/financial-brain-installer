@@ -17587,7 +17587,7 @@ async function cmdIngestCalendarRun(
     };
   }
 
-  const { saveState: saveCalendarState } = await ingestLib();
+  const saveCalendarState = options.saveCalendarCheckpoint ?? (await ingestLib()).saveState;
   const persistState = options.saveCalendarState ?? saveCalendarState;
   const saveState = (path, value) => {
     assertLockOwned?.();
@@ -17718,6 +17718,12 @@ async function cmdIngestCalendarRun(
   const completedAt = new Date().toISOString();
   const configuredFrom = config.fullSyncSince || null;
   const finalStatus = walkComplete && !deliveryIncomplete ? "ready" : "error";
+  const readFailure = result.calendars.find(calendar => calendar.error?.needsReconsent)?.error ??
+    result.calendars.find(calendar => calendar.error)?.error;
+  const calendarCause = readFailure ? {
+    issue_code: result.summary.needs_reconsent ? "AUTH_EXPIRED" : readFailure.issue_code ?? "INGEST_FAILED",
+    ...(Number.isInteger(readFailure.status) ? {http_status:readFailure.status} : {}),
+  } : null;
   const incompleteReason = [
     sent.errors.length ? `${sent.errors.length} event send(s) failed` : null,
     sent.refused.length ? `${sent.refused.length} event(s) were refused` : null,
@@ -17748,7 +17754,7 @@ async function cmdIngestCalendarRun(
       (completeSweep
         ? "every configured calendar completed a full traversal and returned an authoritative sync token"
         : "this run did not prove the configured history in full"),
-    ...(cancellationError || sent.errors.length ? { issue_code: "INGEST_FAILED" }
+    ...(calendarCause ? {issue_code:calendarCause.issue_code} : cancellationError || sent.errors.length ? { issue_code: "INGEST_FAILED" }
       : sent.refused.length ? { issue_code: "INPUT_REFUSED" } : {}),
     ...(finalStatus === "error" ? { error: incompleteReason || "calendar sync incomplete" } : {}),
     ...(finalStatus === 'error' && result.summary.needs_reconsent ? { provider_auth_code: 'invalid_grant' } : {}),
@@ -17763,7 +17769,7 @@ async function cmdIngestCalendarRun(
   if (safetyCount) warn(`${safetyCount} calendar event(s) held by the credential safety check. Remove credentials from those events so their next edit can be loaded; other readable events were checked.`);
   if (sent.errors.length) warn(`${sent.errors.length} event(s) failed to send and will be retried on the next run`);
   if (cancellationError) throw cancellationError;
-  return { result, sent, removed, removalPending, cancelled, withheld: safetyCount };
+  return { result, sent, removed, removalPending, cancelled, withheld: safetyCount, ...(calendarCause ? {cause:calendarCause} : {}) };
 }
 
 /**
@@ -19551,21 +19557,21 @@ export function describeLoadResult(result) {
       const s = result.sent;
       const counts = { created: s.created || 0, updated: s.updated || 0, unchanged: s.unchanged || 0 };
       const extra = [];
+      if (result.result?.summary?.calendars_failed) extra.push(`${result.result.summary.calendars_failed} calendar(s) could not be read`);
       if (result.cancelled) extra.push(`${result.cancelled} cancellation(s) kept and marked`);
       if (result.removed) extra.push(`${result.removed} cancellation(s) removed`);
       if (result.removalPending) extra.push(`${result.removalPending} cancellation removal(s) pending`);
       if (s.refused?.length) extra.push(`${s.refused.length} refused`);
       if (s.errors?.length) extra.push(`${s.errors.length} failed to send`);
       if (result.withheld) extra.push(`${result.withheld} held by credential safety; edit those events to remove credentials`);
+      const partial = !!(s.errors?.length || s.refused?.length || result.withheld || result.removalPending ||
+        result.result?.summary?.needs_reconsent || result.result?.ok === false);
       return {
         known: true,
         counts,
-        partial: !!(s.errors?.length || s.refused?.length || result.withheld || result.removalPending || result.result?.summary?.needs_reconsent),
-        outcome: outcomeOf(
-          s.errors?.length || s.refused?.length || result.withheld || result.removalPending || result.result?.summary?.needs_reconsent
-            ? "partial"
-            : "completed"
-        ),
+        ...(result.cause ? { cause:result.cause } : {}),
+        partial,
+        outcome: outcomeOf(partial ? "partial" : "completed"),
         text: `${counts.created} created, ${counts.updated} updated, ${counts.unchanged} unchanged`
           + (extra.length ? `, ${extra.join(", ")}` : ""),
       };
