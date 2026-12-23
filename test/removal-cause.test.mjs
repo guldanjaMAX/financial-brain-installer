@@ -204,7 +204,7 @@ async function calendarCase(arm, expected) {
   if (arm === 'event-type-scope') config.eventTypes = ['default'];
   let providerCalls = 0, itemCalls = 0, tombstones = 0, documents = 0, skipped = 0, failedCalendars = 0, authoritative = false;
   let markingDecisions = 0, markerWrites = 0, removalCalls = 0, cursorSaves = 0;
-  const cancelledIds = new Set();
+  const cancelledIds = new Set(), savedCalendarStates = [];
   const run = async () => {
     let page = 0;
     const result = await calendar.syncAll({ config, state: fixture.state,
@@ -245,7 +245,11 @@ async function calendarCase(arm, expected) {
       launchctl,
       resolveBaseUrl: async () => 'https://fixture.invalid', resolveAdminKey: () => readFileSync(keyFile, 'utf8'),
       getAccessToken: async () => secret, loadCalendarState: () => fixture.state,
-      saveCalendarState: (_path, state) => { cursorSaves++; assert.deepEqual(state, result.state); },
+      saveCalendarState: (_path, state) => {
+        assert.deepEqual(state, result.state);
+        savedCalendarStates.push(structuredClone(state));
+        if (!state.calendar_single_dates_read) cursorSaves++;
+      },
       googleCalendar: { syncAll: async () => result,
         ingestEnvelopes: async ({ envelopes }) => ({ created: 0, updated: 0,
           unchanged: envelopes.length, errors: [], refused: [] }) },
@@ -281,6 +285,13 @@ async function calendarCase(arm, expected) {
     assert.equal(fixture.counters.finish, 0);
     assert.equal(fixture.state.ingest_removal_plan, undefined);
     assert.equal(cursorSaves, 1, 'accepted cancellation markers never hold the sync position for removal');
+    // A complete first walk saves one additional fact about recurring
+    // cancellations. It cannot advance the cursor or remove anything.
+    const firstSweep = result.ok && !result.bounded && authoritative && result.calendars.every(c => c.mode === 'full');
+    const { calendar_single_dates_read, ...cursor } = result.state;
+    assert.deepEqual(savedCalendarStates[0], cursor);
+    assert.equal(calendar_single_dates_read, firstSweep ? true : undefined);
+    assert.deepEqual(savedCalendarStates, firstSweep ? [cursor, { ...cursor, calendar_single_dates_read: true }] : [cursor]);
     assert.equal(receipts.at(-1).status, result.ok ? 'ready' : 'error');
     const publicOutput = [...calendarOutput, JSON.stringify(receipts)].join('\n');
     assert.equal(publicOutput.includes(secret), false, 'Calendar never prints a provider credential');
