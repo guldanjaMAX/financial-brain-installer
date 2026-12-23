@@ -337,14 +337,14 @@ check("an empty or missing VTT parses to an empty string",
   const pending = [];
   const ctx = { waitUntil: (p) => pending.push(p) };
   const response = await routeFetch(signedRequest(transcriptEvent()), env, ctx);
-  check("with no webhook secret set, a signed event is refused 503", response.status === 503, String(response.status));
+  check("with no webhook secret set, a signed event is refused 401", response.status === 401, String(response.status));
   const challenge = await routeFetch(
     signedRequest({ event: "endpoint.url_validation", payload: { plainToken: "abc" } }),
     env, ctx,
   );
   const challengeBody = await challenge.json();
   check("with no webhook secret set, even the validation challenge is refused",
-    challenge.status === 503 && !challengeBody.encryptedToken, JSON.stringify(challengeBody));
+    challenge.status === 401 && challengeBody.error === "unauthorized" && !challengeBody.encryptedToken, JSON.stringify(challengeBody));
   check("a fail-closed refusal starts no background work", pending.length === 0);
 }
 

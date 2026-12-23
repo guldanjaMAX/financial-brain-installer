@@ -1,3 +1,4 @@
+import { privateException } from "./crypto-boundary.js";
 /**
  * zoom.js — the client-owned Zoom transcript door.
  *
@@ -497,7 +498,8 @@ function zoomFailureOutcome(error) {
 }
 
 function zoomFailureCode(error) {
-  return String(error?.code || error?.provider_code || error?.zoom_status || error?.name || "processing_error")
+  if (privateException(error)) return "processing_error";
+  return String(error?.code || error?.provider_code || error?.zoom_status || "processing_error")
     .replace(/[^a-zA-Z0-9_.:-]/g, "_")
     .slice(0, 100);
 }
@@ -771,12 +773,8 @@ export async function handleZoomWebhook(env, request, ctx, deps = {}) {
 
   // Fail closed BEFORE reading the body. An endpoint that triggers outbound
   // authenticated Zoom calls must never be reachable without its secret.
-  if (!secret) {
-    return jsonResponse({
-      error: "the Zoom webhook is not configured on this brain",
-      detail: "ZOOM_WEBHOOK_SECRET_TOKEN is not set. Run `brain connect zoom <manifest>` before adding this URL in Zoom.",
-    }, 503);
-  }
+  const unauthorized = () => jsonResponse({ error: "unauthorized" }, 401);
+  if (!secret) return unauthorized();
 
   const raw = await request.text();
   let payload;
@@ -793,7 +791,9 @@ export async function handleZoomWebhook(env, request, ctx, deps = {}) {
   // with this secret already set before the client pastes the URL.
   if (event === "endpoint.url_validation") {
     const plainToken = payload?.payload?.plainToken || "";
-    return jsonResponse({ plainToken, encryptedToken: await zoomHmacHex(secret, plainToken) });
+    try {
+      return jsonResponse({ plainToken, encryptedToken: await zoomHmacHex(secret, plainToken) });
+    } catch { return unauthorized(); }
   }
 
   // Leg two: every real event.
@@ -803,12 +803,8 @@ export async function handleZoomWebhook(env, request, ctx, deps = {}) {
     signature: request.headers.get("x-zm-signature"),
     timestamp: request.headers.get("x-zm-request-timestamp"),
     now,
-  });
-  if (!verified.ok) {
-    // One status, one body, for every failure reason. Which check failed is a
-    // hint an attacker can iterate against.
-    return jsonResponse({ error: "unauthorized" }, 401);
-  }
+  }).catch(() => null);
+  if (!verified?.ok) return unauthorized();
 
   // A paused install refuses corpus writes everywhere else; acknowledging here
   // would silently drop the transcript. 503 makes Zoom retry, and the recording

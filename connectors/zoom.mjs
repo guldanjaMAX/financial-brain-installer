@@ -343,6 +343,12 @@ export async function verifyLiveWebhookEndpoint(webhookUrl, secretToken, {
     };
   }
 
+  if (response.status === 401) {
+    return {
+      ok: false,
+      reason: "The Brain could not verify the Zoom webhook challenge. Check the Secret Token and try again. If the webhook is not configured, redeploy the Worker and rerun this check.",
+    };
+  }
   if (response.status === 503) {
     return {
       ok: false,

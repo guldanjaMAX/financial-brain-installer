@@ -286,6 +286,20 @@ const TOKEN_OK = reply(200, { access_token: "tok-live", expires_in: 3600 });
     noSecret.reason);
 }
 {
+  for (const status of [401, 503]) {
+    let challenges = 0;
+    const denied = await verifyLiveWebhookEndpoint("https://brain.example.test/api/webhooks/zoom", "s", {
+      fetchImpl: async (_url, init) => {
+        if (JSON.parse(init.body).event === "endpoint.url_validation") challenges++;
+        return reply(status, { error: "private fixture detail" });
+      },
+    });
+    check("challenge " + status + " gives setup guidance without repeating remote diagnostics",
+      challenges === 1 && !denied.ok && /not configured/.test(denied.reason) &&
+      /redeploy/i.test(denied.reason) && !denied.reason.includes("private fixture detail") &&
+      (status === 503 || /could not verify/i.test(denied.reason)), denied.reason);
+  }
+
   const old = await verifyLiveWebhookEndpoint("https://brain.example.test/api/webhooks/zoom", "s", {
     fetchImpl: async () => reply(404, { error: "not found" }),
   });
