@@ -550,7 +550,9 @@ section("document renderer");
   check("an owner decline is stated outright", /The calendar owner declined this invitation\./.test(declinedText));
 
   const rec = renderEvent(EVENT_RECURRING_MASTER, { calendar: CAL });
-  check("a series master states its span in English", /repeats weekly on Tuesday, from Tuesday, 7 April 2026 until Tuesday, 25 August 2026/.test(rec), rec);
+  // UNTIL=20260825T000000Z is 5 PM on Monday the 24th in Phoenix. This line used to
+  // expect the 25th, a Tuesday, and so promised one meeting that never was.
+  check("a series master states its span in English", /repeats weekly on Tuesday, from Tuesday, 7 April 2026 until Monday, 24 August 2026/.test(rec), rec);
   check("the raw RRULE never reaches the embedded text", !/RRULE/.test(rec));
 
   const exc = renderEvent(EVENT_RECURRING_EXCEPTION, { calendar: CAL });

@@ -462,52 +462,131 @@ const BYDAY_NAMES = { SU: "Sunday", MO: "Monday", TU: "Tuesday", WE: "Wednesday"
 const FREQ_UNIT = { DAILY: "day", WEEKLY: "week", MONTHLY: "month", YEARLY: "year" };
 const FREQ_ADVERB = { DAILY: "daily", WEEKLY: "weekly", MONTHLY: "monthly", YEARLY: "yearly" };
 
+const ORDINALS = ["", "first", "second", "third", "fourth", "fifth"];
+const nth = (n) => (n === -1 ? "last" : n < 0 ? `${nth(-n)} to last` : ORDINALS[n] || `number ${n}`);
+const inWords = (items, last = "and") => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} ${last} ${items[items.length - 1]}`);
+const TOLD_PARTS = new Set(["FREQ", "INTERVAL", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "UNTIL", "COUNT", "WKST"]);
+// Enough for the dates an owner still asks about; older ones are counted.
+const MAX_LISTED_DATES = 12;
+
 /**
- * Render an RRULE in English.
+ * Which days a rule lands on.
+ *
+ * "2TU" is the second Tuesday and BYSETPOS=-1 over Monday to Friday is the last
+ * working day (RFC 5545, 3.3.10). Without that word a board meeting on the
+ * second Tuesday reads as every Tuesday.
+ */
+function describeDays(parts, freq) {
+  const values = (name) => (parts[name] || "").split(",").filter(Boolean);
+  const days = values("BYDAY").map((token) => {
+    const m = /^([+-]?\d+)?([A-Z]{2})$/i.exec(token);
+    return { n: Number(m?.[1]) || 0, name: BYDAY_NAMES[m?.[2].toUpperCase()] || token };
+  });
+  const names = days.map((day) => day.name);
+  const months = values("BYMONTH").map((n) => MONTHS[n - 1] || n);
+  const monthDays = values("BYMONTHDAY").map(Number);
+  const positions = values("BYSETPOS").map(Number);
+  const inPeriod = freq === "MONTHLY" ? " of the month"
+    : freq === "YEARLY" ? (months.length ? ` of ${inWords(months)}` : monthDays.length ? " of the month" : " of the year")
+      : "";
+
+  let s = "";
+  if (days.length && positions.length) {
+    const set = [...names].sort().join();
+    const kind = days.length === 1 ? names[0]
+      : days.length === 7 ? "day"
+        : set === "Friday,Monday,Thursday,Tuesday,Wednesday" ? "weekday (Monday to Friday)"
+          : set === "Saturday,Sunday" ? "weekend day" : `day that is a ${inWords(names, "or")}`;
+    s = ` on the ${inWords(positions.map(nth))} ${kind}${inPeriod}`;
+  } else if (days.length && (inPeriod || days.some((day) => day.n))) {
+    s = ` on ${inWords(days.map(({ n, name }) => (n ? `the ${nth(n)} ${name}` : `every ${name}`)))}${inPeriod}`;
+  } else if (days.length) {
+    s = ` on ${inWords(names)}`;
+  }
+  if (days.length && monthDays.length) s += ` that falls on day ${inWords(monthDays.map(String), "or")}`;
+  else if (monthDays.length) s = ` on ${inWords(monthDays.map((n) => (n < 0 ? `the ${nth(n)} day` : `day ${n}`)))}${inPeriod}`;
+  if (months.length && freq !== "YEARLY") s += `, only in ${inWords(months)}`;
+  else if (months.length && !s) s = ` in ${inWords(months)}`;
+  return s;
+}
+
+/**
+ * Render a series in English.
  *
  * "RRULE:FREQ=WEEKLY;BYDAY=TU" embeds as noise: no query anyone types looks
  * like that. Since singleEvents is false, this sentence is the ONLY thing in
  * the document that says when the series actually ran, so it carries the whole
  * temporal signal for every recurring meeting in the corpus.
+ *
+ * `start` is what `readEventTime` made of the first date. Rules write their
+ * last day and many of their exceptions in UTC, so "ends 29 December" arrives as
+ * the 30th for every owner west of it. All days here are days in the zone the
+ * series was made in, because its weekdays are too.
  */
-export function describeRecurrence(recurrence, startDate) {
+export function describeRecurrence(recurrence, startDate, start = null) {
   if (!Array.isArray(recurrence) || !recurrence.length) return null;
-  const rule = recurrence.find((r) => String(r).toUpperCase().startsWith("RRULE"));
-  if (!rule) return null;
+  const lines = (name) => recurrence.map(String).filter((line) => new RegExp(`^${name}[:;]`, "i").test(line));
+  const rules = lines("RRULE");
+  if (!rules.length && !lines("RDATE").length) return null;
 
   const parts = {};
-  for (const kv of String(rule).replace(/^RRULE:/i, "").split(";")) {
+  for (const kv of (rules[0] || "").replace(/^RRULE:/i, "").split(";")) {
     const [k, v] = kv.split("=");
     if (k && v) parts[k.toUpperCase()] = v;
   }
 
+  const inSeriesZone = (instant) => {
+    try { if (start?.tz) return microsoftLocalDateTime(instant, start.tz); } catch { /* unknown name: the offset still holds */ }
+    const [, sign, h, m] = /^([+-])(\d{2}):(\d{2})$/.exec(start?.offset || "") || [];
+    if (!sign) return null;
+    return new Date(Date.parse(instant) + Number(`${sign}1`) * (h * 60 + Number(m)) * 60_000).toISOString().slice(0, 19);
+  };
+  const dayOf = (value) => {
+    const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/i.exec(String(value).trim());
+    if (!m) return null;
+    const day = `${m[1]}-${m[2]}-${m[3]}`;
+    const local = m[7] && !start?.allDay ? inSeriesZone(`${day}T${m[4]}:${m[5]}:${m[6]}Z`) : null;
+    return local ? { day: local.slice(0, 10), clock: local.slice(11, 16) } : { day, clock: m[4] && !m[7] ? `${m[4]}:${m[5]}` : null };
+  };
+  const dates = (name) => {
+    const days = [...new Set(lines(name).flatMap((line) => line.slice(line.lastIndexOf(":") + 1).split(","))
+      .map((value) => dayOf(value)?.day).filter(Boolean))].sort();
+    const earlier = Math.max(days.length - MAX_LISTED_DATES, 0);
+    return inWords([...(earlier ? [`${earlier} earlier dates`] : []), ...days.slice(earlier).map(humanDate)]);
+  };
+
+  const first = start?.offset && !start.allDay ? inSeriesZone(start.raw) : null;
   const freq = (parts.FREQ || "").toUpperCase();
   const interval = Math.max(parseInt(parts.INTERVAL, 10) || 1, 1);
   const unit = FREQ_UNIT[freq];
-  if (!unit) return "repeats on a recurring schedule";
+  let s = !rules.length ? "repeats on dates picked one by one"
+    : !unit ? "repeats on a recurring schedule"
+      : interval === 1 ? `repeats ${FREQ_ADVERB[freq]}` : `repeats every ${interval} ${unit}s`;
+  if (unit) s += describeDays(parts, freq);
 
-  let s = interval === 1 ? `repeats ${FREQ_ADVERB[freq]}` : `repeats every ${interval} ${unit}s`;
-
-  if (parts.BYDAY) {
-    const days = parts.BYDAY.split(",")
-      .map((d) => BYDAY_NAMES[d.replace(/^[+-]?\d+/, "").toUpperCase()] || d)
-      .filter(Boolean);
-    if (days.length === 1) s += ` on ${days[0]}`;
-    else if (days.length > 1) s += ` on ${days.slice(0, -1).join(", ")} and ${days[days.length - 1]}`;
-  } else if (parts.BYMONTHDAY) {
-    s += ` on day ${parts.BYMONTHDAY} of the month`;
-  }
-
-  if (startDate) s += `, from ${humanDate(startDate)}`;
-  if (parts.UNTIL) {
-    const u = String(parts.UNTIL);
-    const ymd = `${u.slice(0, 4)}-${u.slice(4, 6)}-${u.slice(6, 8)}`;
-    s += ` until ${humanDate(ymd)}`;
+  const firstDay = first?.slice(0, 10) || startDate;
+  if (firstDay) s += `, from ${humanDate(firstDay)}`;
+  const until = parts.UNTIL ? dayOf(parts.UNTIL) : null;
+  if (until) {
+    // The rule can end earlier in the day than the meeting starts: then that day has none.
+    const startClock = first?.slice(11, 16) || start?.time;
+    s += ` until ${humanDate(until.clock && startClock && until.clock < startClock ? shiftDate(until.day, -1) : until.day)}`;
+  } else if (parts.UNTIL) {
+    s += ", with an end date that could not be read";
   } else if (parts.COUNT) {
     s += `, ${parts.COUNT} times`;
-  } else {
+  } else if (rules.length) {
     s += ", with no end date";
   }
+
+  const removed = dates("EXDATE");
+  const added = dates("RDATE");
+  if (removed) s += `, except on ${removed}`;
+  if (added) s += `, and also on ${added}`;
+  if (rules.length > 1 || lines("EXRULE").length || Object.keys(parts).some((part) => !TOLD_PARTS.has(part))) {
+    s += ", with extra rules that are not told here";
+  }
+  if (first && first.slice(0, 10) !== start.date) s += ` (days as they fall in ${start.tz})`;
   return s;
 }
 
@@ -649,7 +728,7 @@ export function renderEvent(event, { calendar, config } = {}) {
   if (conf.solution) lines.push(`Video call: ${conf.solution}`);
 
   const startInfo = readEventTime(event.start);
-  const recurrenceWords = describeRecurrence(event.recurrence, startInfo ? startInfo.date : null);
+  const recurrenceWords = describeRecurrence(event.recurrence, startInfo ? startInfo.date : null, startInfo);
   if (recurrenceWords) lines.push(`Recurring: this is a series that ${recurrenceWords}.`);
   if (event.recurringEventId) {
     const orig = readEventTime(event.originalStartTime);
