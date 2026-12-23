@@ -83,6 +83,27 @@ test("a canonical Brain recovery fence blocks writers but permits the verified u
   control.release();
 });
 
+test("going back passes the fence of the update that stopped halfway; every other writer still waits", () => {
+  const { home, manifestPath, machineLockRoot } = fixture();
+  const transactionId = "c".repeat(32);
+  const lease = operation => acquireBrainLifecycleLock({ manifestPath, home, machineLockRoot, operation });
+  const update = lease("update");
+  writeBrainRecoveryFence({ manifestPath, machineLockRoot, transactionId });
+  assert.throws(() => lease("rollback"), { code: "brain_lifecycle_busy" }, "a running update is never interrupted");
+  update.release();
+
+  const back = lease("rollback");
+  assert.equal(back.assertOwned(), true);
+  back.release();
+
+  assert.equal(readBrainRecoveryFence({ manifestPath, machineLockRoot }).transaction_id, transactionId,
+    "going back does not settle the update");
+  for (const operation of ["ingest", "load", "clean"]) {
+    assert.throws(() => lease(operation), { code: "brain_lifecycle_recovery_required" }, operation);
+  }
+  assert.equal(clearBrainRecoveryFence({ manifestPath, machineLockRoot, transactionId }), true);
+});
+
 test("manifest lifecycle lock excludes update, load, and scheduled refresh", async () => {
   const { home, manifestPath, machineLockRoot } = fixture();
   const first = acquireBrainLifecycleLock({ manifestPath, home, machineLockRoot, operation: "update" });

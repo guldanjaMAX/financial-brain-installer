@@ -747,7 +747,10 @@ export function acquireBrainLifecycleLock(options = {}) {
       const alternate = acquireLifecycleSlot({ ...options, coordinates: { ...coordinates, root } });
       alternate.release();
     }
-    if (operation !== "update") {
+    // Going back is the documented way out of an update that stopped halfway,
+    // so that update's own fence must not refuse it. The fence itself stays:
+    // every other writer waits until a verified update clears it.
+    if (operation !== "update" && operation !== "rollback") {
       const fence = readRecoveryFenceAtPath(join(coordinates.root, `brain-update-recovery-${coordinates.identity}.json`)) ||
         (legacy && readRecoveryFenceAtPath(join(legacy.root, `brain-update-recovery-${coordinates.identity}.json`))) ||
         (platform === "win32" && readBrainRecoveryFenceReadOnly({ manifestPath, platform, machineLockRoot, lockRootOptions }));
