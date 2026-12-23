@@ -258,14 +258,18 @@ function withLogAppendLock(directory, options, append) {
       const bytes = Buffer.alloc(33);
       const count = readSync(fd, bytes, 0, bytes.length, 0);
       const value = bytes.subarray(0, count).toString("ascii");
-      if (!/^[1-9][0-9]{0,9}\n$/u.test(value)) throw new Error("the daily log lock is invalid");
-      pid = Number(value.trim());
+      // A daily that stops between creating this file and writing its number
+      // leaves it empty. No later daily could ever clear a lock without a number.
+      if (count !== 0 && !/^[1-9][0-9]{0,9}\n$/u.test(value)) throw new Error("the daily log lock is invalid");
+      pid = count === 0 ? null : Number(value.trim());
     } finally { closeSync(fd); }
     const alive = options.processAlive || ((ownerPid) => {
       try { process.kill(ownerPid, 0); return true; }
       catch (error) { return error.code !== "ESRCH"; }
     });
-    if (alive(pid) !== false) throw new Error("another writer owns the daily log");
+    // A live writer saves its number at once, so ten seconds is ample.
+    const held = pid === null ? Math.abs((options.lockNow ?? Date.now)() - prior.mtimeMs) <= 10_000 : alive(pid) !== false;
+    if (held) throw new Error("another writer owns the daily log");
     const current = lstatSync(path);
     if (current.dev !== prior.dev || current.ino !== prior.ino || current.mtimeMs !== prior.mtimeMs || current.size !== prior.size) {
       throw new Error("the daily log lock changed");
@@ -277,6 +281,9 @@ function withLogAppendLock(directory, options, append) {
   try {
     writeSync(fd, `${process.pid}\n`);
     fsyncSync(fd);
+    // A suspended writer may have lost its empty file before the PID write.
+    const published = lstatSync(path);
+    if (published.dev !== owned.dev || published.ino !== owned.ino) throw new Error("the daily log lock changed");
     return append();
   } finally {
     closeSync(fd);
