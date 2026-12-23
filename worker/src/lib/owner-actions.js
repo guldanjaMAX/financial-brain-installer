@@ -1029,14 +1029,14 @@ export async function uploadOwnerFile(env, body, ingestEnvelope, afterIngest, ex
         if (error?.code === "owner_upload_ocr_unavailable") {
           return unavailable(error.code);
         }
-        if (error?.code === "unsafe_upload_archive") {
+        if (error?.code === "unsafe_upload_archive" && error.archive_code !== "invalid_archive") {
           return respond({ uploaded: false, error: "unsafe archive", code: error.code,
             archive_code: error.archive_code || null }, 422);
         }
         if (error?.code === "owner_upload_pdf_needs_ocr") {
           return respond({ uploaded: false, error: "scanned PDF OCR is not available", code: error.code }, 422);
         }
-        return respond({ uploaded: false, error: "file could not be read", code: error?.code || "unreadable_upload" }, 422);
+        return respond({ uploaded: false, error: "file could not be read", code: error?.code === "upload_media_mismatch" ? error.code : "unreadable_upload" }, 422);
       }
       normalizedContent = extracted.content;
       ocrRequestId = OCR_REQUEST_ID.test(String(extracted.ocrRequestId || ""))

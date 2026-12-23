@@ -64,6 +64,6 @@ export async function extractGmailAttachment(bytes,name,options={}) {
       return nativePdfReading({...pdfResult(joined,result.totalPages),...labelPdfPages(result.text)},{pageLabels:true});
     } finally { if(doc)await doc.loadingTask.destroy(); }
   } catch(error) {
-    return ext==='.pdf'?pdfFailure(error?.name):{text:null,error:'The attachment could not be read.'};
+    return ext==='.pdf'?pdfFailure(error?.name === 'PasswordException' ? 'PasswordException' : undefined):{text:null,error:'The attachment could not be read.'};
   }
 }

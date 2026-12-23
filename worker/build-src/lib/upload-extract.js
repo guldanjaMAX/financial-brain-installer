@@ -7,6 +7,7 @@ import { extractZipEntries, ArchiveSafetyError } from "../../../ingest/archive.m
 import { isPptxSemanticEntry, renderPptxEntries } from "../../../ingest/pptx.mjs";
 import {
   handleOcr,
+  readOcrAdminKey,
   MAX_IMAGE_BASE64_BYTES,
   ocrModelFor,
   ocrPageReplayKey,
@@ -224,7 +225,7 @@ async function imageOcr(env, bytes, mediaType, {
   };
   const request = new Request("https://brain.invalid/api/admin/brain/ocr", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-admin-key": env.ADMIN_KEY || "" },
+    headers: { "content-type": "application/json", "x-admin-key": readOcrAdminKey(env, "ocr") || "" },
     body: savedPhotoBase64 ? undefined : JSON.stringify(body),
   });
   const response = await handleOcrImpl(env, request, { now, savedPhotoBody: savedPhotoBase64 ? body : undefined });

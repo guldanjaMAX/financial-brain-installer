@@ -16,13 +16,47 @@ const sourceHash = createHash("sha256").update(source).digest("hex");
 const banner = [
   "// GENERATED FILE. Edit worker/build-src/lib/upload-extract.js instead.",
   `// Source SHA-256: ${sourceHash}; esbuild ${esbuildVersion}.`,
+  "// Parser diagnostics may contain document data. Never change the global console.",
+  "const console = Object.freeze({ log() {}, info() {}, warn() {}, error() {} });",
 ].join("\n");
+
+// Check the parsed trailer and each actual local ZIP header, not arbitrary
+// byte sequences in document data. Both libraries can otherwise proceed with
+// plaintext when encryption metadata is malformed. Refuse a dependency change
+// that bypasses either checked parser location.
+const parserGuards = [
+  {
+    filter: /unpdf[\\/]dist[\\/]pdfjs\.mjs$/,
+    anchor: 'this.trailer=t;let n;try{n=t.get(`Encrypt`)}',
+    guarded: 'this.trailer=t;if(t.has("Encrypt"))throw Error();let n;try{n=t.get(`Encrypt`)}',
+  },
+  {
+    filter: /fflate[\\/]esm[\\/]browser\.js$/,
+    anchor: 'if (l > i + 30 + fnl + es) {',
+    guarded: 'if (l > i + 30 + fnl + es) { if (bf & 0x41) throw Error();',
+  },
+];
+const applied = new Set();
+const guardUploads = {
+  name: "guard-encrypted-uploads",
+  setup(builder) {
+    for (const guard of parserGuards) {
+      builder.onLoad({ filter: guard.filter }, ({ path }) => {
+        const text = readFileSync(path, "utf8");
+        if (text.split(guard.anchor).length !== 2) throw new Error("Review the changed upload parser");
+        applied.add(guard);
+        return { contents: text.replace(guard.anchor, () => guard.guarded), loader: "js" };
+      });
+    }
+  },
+};
 
 const result = await build({
   entryPoints: [sourcePath],
   outfile: outputPath,
   write: false,
   bundle: true,
+  plugins: [guardUploads],
   format: "esm",
   platform: "browser",
   target: "es2022",
@@ -33,6 +67,7 @@ const result = await build({
   metafile: true,
 });
 
+if (applied.size !== parserGuards.length) throw new Error("Missing upload parser guard");
 if (result.outputFiles?.length !== 1) {
   throw new Error(`expected one generated Worker module, received ${result.outputFiles?.length || 0}`);
 }

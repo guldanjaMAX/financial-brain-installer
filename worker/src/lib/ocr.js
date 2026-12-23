@@ -84,6 +84,21 @@ export function ocrEnabled(env) {
   return raw === undefined || raw === true || raw === "1" || raw === "true";
 }
 
+// The only binding and operations this internal handoff may record. Never
+// include the value, the image or request fields in the access event.
+export function readOcrAdminKey(env, operation) {
+  if (operation !== "ocr" && operation !== "authorization") throw new Error("Unknown OCR operation");
+  const value = env.ADMIN_KEY;
+  if (value) {
+    try {
+      console.warn("worker_secret_access", JSON.stringify({
+        version: 1, service: "brain-worker", binding: "ADMIN_KEY", operation, at: new Date().toISOString(),
+      }));
+    } catch { /* A logging outage must not interrupt credential use. */ }
+  }
+  return value;
+}
+
 /**
  * POST /api/admin/brain/ocr
  *
@@ -96,7 +111,10 @@ export function ocrEnabled(env) {
  * size that cannot be argued about.
  */
 export async function handleOcr(env, request, { now = () => new Date(), savedPhotoBody } = {}) {
-  if (!validateAdminKey(request, env)) return jsonResponse({ error: "unauthorized" }, 401);
+  if (!request.headers.get("X-Admin-Key") ||
+      !validateAdminKey(request, { ADMIN_KEY: readOcrAdminKey(env, "authorization") })) {
+    return jsonResponse({ error: "unauthorized" }, 401);
+  }
 
   let body;
   try {
