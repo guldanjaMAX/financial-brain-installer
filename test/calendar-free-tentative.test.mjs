@@ -1,5 +1,5 @@
 // "Am I free tomorrow afternoon" needs three facts Google and Outlook both send
-// and 0.4.81 dropped: is the entry marked free, is it only tentative, and what
+// and the earlier release dropped: is the entry marked free, is it only tentative, and what
 // did the owner answer.
 // https://developers.google.com/workspace/calendar/api/v3/reference/events
 //   (`transparency`, `status`, `attendees[].self`)

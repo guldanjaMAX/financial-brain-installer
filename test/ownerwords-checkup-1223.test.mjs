@@ -1,3 +1,4 @@
+import { PREVIOUS_VERSION } from "./helpers/package-version.mjs";
 // ENDOWNERWORDS-1223: the lines an owner reads after "Check my Brain".
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ test('a line that needs somebody names a step the owner has, not a person', () =
     ownerDoctorRow({ name: 'Bank feed', status: 'fail' }),
     ...ownerSelfcheckRows({ checks: [{ category: 'daily', status: 'changed' }, { category: 'bank', status: 'not_checked' }] }),
     ownerDailyRefreshRow({ requiredSources: ['gmail'], inspectionUnknown: true }),
-    ownerUpdateRows({ version: '0.4.81', bank: [{ state: 'reauth_required', ok: true }] }).at(-1),
+    ownerUpdateRows({ version: PREVIOUS_VERSION, bank: [{ state: 'reauth_required', ok: true }] }).at(-1),
   ];
   assert.equal(lines.length, 6);
   for (const line of lines) { assert.match(line, NEXT); assert.doesNotMatch(line, /installer/); }

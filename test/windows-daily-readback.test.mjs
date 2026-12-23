@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from "./helpers/package-version.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1042,14 +1043,14 @@ for (const enabled of [true, false]) test(`rollback to a release without WScript
   const inventory = `"\\Financial Brain\\Daily ${owned.identity.id}","N/A","Ready"\r\n`;
   const h = harness(t, { inventory, transform: ({ serialized }) => serialized });
   const bin = join(h.home, ".brain", "bin");
-  for (const version of ["0.4.80", "0.4.82"]) {
+  for (const version of ["0.4.80", CURRENT_VERSION]) {
     const root = join(h.home, version, "node_modules", "brain-installer");
     mkdirSync(join(root, "operations"), { recursive: true });
     mkdirSync(join(root, "components"));
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "brain-installer", version }));
     writeFileSync(join(root, "brain.mjs"), `console.log("${version}")`);
     for (const entry of ["components/brain-mcp.mjs", "operations/daily-refresh-run.mjs"]) writeFileSync(join(root, entry), "");
-    if (version === "0.4.82") writeFileSync(join(root, "operations/daily-refresh-host.js"), "");
+    if (version === CURRENT_VERSION) writeFileSync(join(root, "operations/daily-refresh-host.js"), "");
     activateStableRuntime({ runtimeRoot: root, home: h.home, platform: "win32" });
   }
   const { runnerPath, brainPath, ...settings } = options;

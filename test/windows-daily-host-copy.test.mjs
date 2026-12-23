@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from "./helpers/package-version.mjs";
 // The installed package registers the Windows daily task. The task then starts
 // the launcher's own copy of the same tools, from another folder. Both copies
 // must recognize the registered action, or every scheduled run refuses to start.
@@ -20,8 +21,8 @@ test("the launcher's copy recognizes the daily task that the installed package r
     timezone: "UTC", max_runtime_minutes: 45, enabled: true, ready: true, sources: [] };
   // A minimal installed package publishes the launcher the way an update does.
   const root = join(home, "node_modules", "brain-installer");
-  for (const [file, text] of [["package.json", JSON.stringify({ name: "brain-installer", version: "0.4.82" })],
-    ["brain.mjs", 'console.log("0.4.82");'], ["components/brain-mcp.mjs", ""], ["operations/daily-refresh-run.mjs", ""],
+  for (const [file, text] of [["package.json", JSON.stringify({ name: "brain-installer", version: CURRENT_VERSION })],
+    ["brain.mjs", `console.log(${JSON.stringify(CURRENT_VERSION)});`], ["components/brain-mcp.mjs", ""], ["operations/daily-refresh-run.mjs", ""],
     ["operations/daily-refresh-host.js", readFileSync(new URL("../operations/daily-refresh-host.js", import.meta.url))]]) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), text);

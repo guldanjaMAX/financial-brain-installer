@@ -1,3 +1,4 @@
+import { PREVIOUS_VERSION } from "./helpers/package-version.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +27,7 @@ for (const [key, name, kind, failure, code, extra={}] of [
   t.after(()=>rmSync(home,{recursive:true,force:true}));
   const path = join(home,"manifest.json");
   writeFileSync(path,JSON.stringify({manifest_version:1,client:{slug:"fixture",display_name:"Fixture",timezone:"America/Phoenix"},
-    brain:{version:"0.4.81",domain:"fixture.invalid",worker_name:"fixture"},
+    brain:{version:PREVIOUS_VERSION,domain:"fixture.invalid",worker_name:"fixture"},
     infrastructure:{cloudflare:{account_id:"acct",storage:"d1"}},corpora:{[key]:{enabled:true}}}));
   const names = key==="upload" ? ["files_a",name] : [name];
   let clock=start, day=0;

@@ -54,7 +54,7 @@ async function setup(t) {
       });
       return sent;
     },
-    // What an install on 0.4.81 has on disk: the same sync token, the older version.
+    // What an install on the earlier release has on disk: the same sync token, the older version.
     asIfLoadedBefore: () => {
       const state = JSON.parse(readFileSync(statePath, "utf8"));
       state.primary.param_fingerprint = state.primary.param_fingerprint.replace(/^v\d+/, "v1");

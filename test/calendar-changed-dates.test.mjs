@@ -1,7 +1,7 @@
 // One date of a repeating meeting that was called off or moved. Google sends it
 // as a separate stub with only an id, the series and the original start
 // (https://developers.google.com/workspace/calendar/api/v3/reference/events,
-// `status`). 0.4.81 threw the stub away and the series went on saying "every
+// `status`). The earlier release threw the stub away and the series went on saying "every
 // Wednesday". Every meeting, name and address here is made up.
 import test from "node:test";
 import assert from "node:assert/strict";
