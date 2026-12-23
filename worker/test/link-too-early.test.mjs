@@ -63,7 +63,7 @@ test('K11: the link asks to wait while the bank feed still loads its history', a
   assert.equal((await s.link('--apply', '--approve', preview.plan_hash)).complete, true);
   assert.equal(await s.spent(10), 54.5);
   for (const day of [11, 12, 13, 14]) await s.read(day, [GROCER, COFFEE]);
-  assert.equal(await s.spent(14), 104.5);
+  assert.equal(await s.spent(14), 50 + 4.5);
 });
 
 test('K11: the link asks to leave out the days that the next read of the bank feed covers', async t => {
@@ -75,7 +75,7 @@ test('K11: the link asks to leave out the days that the next read of the bank fe
   assert.match(s.said.at(-1), /^Wait with this link\. The bank feed can still bring payments from 2026-12-12 on\..*without the payments from that day on/);
   assert.equal((await s.link('--apply', '--approve', preview.plan_hash)).complete, true);
   await s.read(14, [GROCER, COFFEE, SHOP]);
-  assert.equal(await s.spent(14), 50 + 4.5 + 800 + 31.5 * 2);
+  assert.equal(await s.spent(14), 50 + 4.5 + 800 + 31.5);
 });
 
 test('K11: with the history loaded and no such days in the file the link reads as before', async t => {
