@@ -367,12 +367,12 @@ const snapshotSelections = (plaidEvidence, frozen = false, accountOrder = false)
     WHERE t.amount_minor IS NULL OR t.direction IS NULL OR date(t.posted_on,'+0 days') IS NOT t.posted_on OR t.posted_on IS NULL)`,
     ['id','tenant_id','account_slug','account','posted_on','amount_minor','direction','currency','side','entity','account_identity','readable_day']),
   // The five lead days are for one purchase that the file dates earlier than the feed. A file that ends before the
-  // feed starts and has no equal live debit there has nothing twice, so there is nothing to ask the owner. The base
+  // feed starts and has no equal live payment there has nothing twice, so there is nothing to ask the owner. The base
   // table is read here because every mention of an mq_ table adds its whole plan to this statement.
   snapshotRows('feed_imports',`(SELECT tenant_id,manual_account_slug,live_account_slug,mask,label,currency,posted_on,
     first_day,last_day,decided,twin,count(*) AS n,CAST(sum(amount_minor) AS TEXT) AS minor FROM mq_feed_imports i
     WHERE decided OR posted_on>=date(first_day,'+5 days') OR EXISTS (SELECT 1 FROM main.fin_transactions p
-      WHERE p.tenant_id=i.tenant_id AND p.account_slug=i.live_account_slug AND p.direction='outflow' AND p.currency=i.currency
+      WHERE p.tenant_id=i.tenant_id AND p.account_slug=i.live_account_slug AND p.direction=i.direction AND p.currency=i.currency
         AND p.amount_minor=i.amount_minor AND p.posted_on BETWEEN i.posted_on AND date(i.posted_on,'+5 days')
         AND p.pending=0 AND p.removed_at IS NULL AND p.superseded_by_id IS NULL)
     GROUP BY tenant_id,live_account_slug,posted_on,currency,twin ORDER BY tenant_id,live_account_slug,posted_on,currency,twin)`,
@@ -430,7 +430,7 @@ export function stagedMoneySnapshot(window, environment, instant, plaidEvidence,
     ['mq_history', ['tenant_id','account_slug','first_posted','last_posted','raw_row_count','unreadable_rows','unconfirmed_rows']],
     ['mq_coverage_proof', ['tenant_id','account_slug','mq_verified','covered_from','covered_to','computed_at','basis_state','coverage_status','basis_note']],
     ['mq_pending', ['id','tenant_id','account_slug','posted_on','amount_minor','direction','currency']],
-    ['mq_feed_imports', ['id','tenant_id','manual_account_slug','live_account_slug','mask','label','currency','posted_on','amount_minor','first_day','last_day','decided','twin']],
+    ['mq_feed_imports', ['id','tenant_id','manual_account_slug','live_account_slug','mask','label','direction','currency','posted_on','amount_minor','first_day','last_day','decided','twin']],
   ];
   const kinds = new Set(inputs.map(([name]) => name));
   const sql = compoundSnapshot([...inputs.map(([name,fields,table]) => snapshotRows(name, table || name, fields)),

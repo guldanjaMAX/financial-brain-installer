@@ -1,10 +1,10 @@
-// "Use only the bank feed for spending on those dates?" is a question about payments that may be in twice.
+// "Use only the bank feed for those dates?" is a question about payments that may be in twice.
 // It also came after a file that ended the day before the live link starts, where nothing can be twice.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBook, LAST_FILE_DAY, LIVE_FROM, shift } from './helpers/bank-months-fixture.mjs';
 
-const QUESTION = /^Your old file for .* overlaps your live bank feed .* Use only the bank feed for spending on those dates\? Yes \/ No$/;
+const QUESTION = /^Your old file for .* overlaps your live bank feed .* Use only the bank feed for those dates\? Yes \/ No$/;
 /** What an answer says about it, and how many payments it counts. */
 async function told(b) {
   const answer = await b.ask('SELECT COUNT(*) AS n FROM txn');
@@ -41,7 +41,7 @@ for (const days of [1, 3, 5]) test(`the question comes when the file dates a pur
 test('a yes that was given stays in view and can be taken back', async t => {
   const b = await filled(t, LAST_FILE_DAY);
   await b.useBankFeedOnly('house', '--yes');
-  assert.match((await told(b)).notes[0], /^Using the live bank feed for spending .* Say “undo” to reverse this choice\.$/);
+  assert.match((await told(b)).notes[0], /^Using the live bank feed for (?!spending ).+ from \d{4}-\d{2}-\d{2} through \d{4}-\d{2}-\d{2}\. .+ Say “undo” to reverse this choice\.$/);
   await b.useBankFeedOnly('house', '--undo');
   assert.deepEqual(await told(b), { notes: [], n: b.rows('house').length });
 });
