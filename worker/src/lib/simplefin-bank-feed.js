@@ -810,7 +810,8 @@ async function promoteWindow(env, tenantId, window, stamp) {
       }],
     };
     const inventory = await simpleFinTransactionInventory(env, { tenantId,
-      accountSlug: accountKey(account.account_ref), sourceFeed: feedScopeKey(window.item_ref) });
+      accountSlug: accountKey(account.account_ref), sourceFeed: feedScopeKey(window.item_ref),
+      from: window.window_start, to: window.window_end, ids: JSON.stringify(mapped.map(row => row.externalId)) });
     await identifySimpleFinTransactions(mapped, inventory, window);
     const intent = await simpleFinPromotionIntent(env,{inventory,current:mapped,accountRef:account.account_ref,window,stamp});
     await revisionBatch(env,tenantId,window,intent.statements);
