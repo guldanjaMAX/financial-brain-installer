@@ -200,6 +200,10 @@ for (const variant of ['legacy','generated','other-database','arbitrary-suffix']
       installerPause:code=>Object.assign(Error(code),{code}),closePrompts:()=>{},
       runCliCommandWithCredentialBoundary:async()=>{calls.push('dispatch');return {reached:true};}};
     vm.createContext(context);
+    const savedStart=source.indexOf('function setupFileSaved(');
+    const savedEnd=source.indexOf('\n}',savedStart)+2;
+    assert.ok(savedStart>=0 && savedEnd>savedStart,'real setup file check found');
+    vm.runInContext(source.slice(savedStart,savedEnd),context);
     vm.runInContext(source.slice(start,end).replace(/^export /,'')+';this.run=runNumberedKitSetup;',context);
     const kit={control:{build:f.state.build},choices:f.state.choices,choicesDigest:f.state.choicesDigest,
       folderIdentity:null,arguments:f.state.arguments,scopeDigest:'b'.repeat(64),costRevision:'c'.repeat(64)};
