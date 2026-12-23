@@ -142,7 +142,8 @@ function validateAccessUrl(value) {
 function providerRequest(value, method, accept, failureCode) {
   try {
     const url = new URL(value);
-    const headers = { Accept: accept };
+    // A Worker sends no name of its own, and some servers refuse a request without one.
+    const headers = { Accept: accept, "User-Agent": "FinancialBrain" };
     if (url.username || url.password) {
       const credentials = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`;
       headers.Authorization = `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(credentials)))}`;

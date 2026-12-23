@@ -4195,7 +4195,9 @@ request covers more than 45 days: SimpleFIN recommends that, and a longer answer
 that it cuts would look complete. The first 90 days, and an older 90-day window
 that is still open, are asked in two parts and kept as one answer. A payment
 that both parts show counts once, two parts that contradict each other are
-refused, and an account missing in one part keeps the window open.
+refused, and an account missing in one part keeps the window open. Every request
+names the program (`User-Agent: FinancialBrain`): a Worker sends no name of its
+own, and some servers refuse a request without one.
 The Worker owns bank refresh independently of the Google cloud-refresh flag.
 The PC daily task can wake that same Worker importer; it never imports bank
 data locally and needs no ownership switch. HTTP 429 retains the history

@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
-import { POSTED_HISTORY_REVISION, assignSimpleFinAccountEntity, claimSimpleFinAccess, runSimpleFinMaintenance } from '../src/lib/simplefin-bank-feed.js';
+import { POSTED_HISTORY_REVISION, assignSimpleFinAccountEntity, claimSimpleFinAccess, repairSimpleFinAccess, runSimpleFinMaintenance } from '../src/lib/simplefin-bank-feed.js';
 
 // SimpleFIN recommends at most 45 days for one request and says that a longer one may be cut. A cut
-// answer looks complete, so days would be missing without a word. This made-up SimpleFIN is strict
-// and refuses a longer request.
+// answer looks complete, so days would be missing without a word. This made-up SimpleFIN is strict:
+// it refuses a longer request, and one from a program that does not give its name.
 const TODAY = '2026-12-22', DAY = 86_400;
 const noon = day => Date.parse(`${day}T12:00:00Z`) / 1000, dayOf = epoch => new Date(epoch * 1000).toISOString().slice(0, 10);
 const later = (day, days) => dayOf(noon(day) + days * DAY), dollars = minor => (minor / 100).toFixed(2);
@@ -19,10 +19,10 @@ async function bank(t) {
   t.mock.method(globalThis, 'fetch', async () => { throw Error('No external calls'); });
   const f = await createProductFixture({ env: { BANK_FEED_PROVIDER: 'simplefin', BANK_FEED_ENV: 'production', BANK_FEED_WRAPPING_KEY_V2: 'v2.' + 'A'.repeat(43) } });
   t.after(() => f.close());
-  const access = new URL('https://bridge.invalid/access');
+  const access = new URL('https://bridge.invalid/access'), names = [];
   access.username = 'synthetic'; access.password = 'synthetic';
   await claimSimpleFinAccess(f.env, { requestId: 'short-request-claim-01', now: `${TODAY}T15:00:00.000Z`, setupToken: btoa('https://bridge.invalid/claim'),
-    fetchImpl: async () => new Response(access.href) });
+    fetchImpl: async request => { names.push(request.headers.get('user-agent')); return new Response(access.href); } });
   seedOwnedEntity(f, 'owner-business', 'Synthetic business');
   /** One daily read. `edit` changes what this answer shows, `asked` lists the first and last day of every request. */
   const run = async (day, { edit = accounts => accounts, clock = '16:00:00' } = {}) => {
@@ -31,7 +31,8 @@ async function bank(t) {
       const query = new URL(request.url).searchParams, start = Number(query.get('start-date')), end = Number(query.get('end-date'));
       const range = { from: dayOf(start), to: dayOf(end - 1) };
       asked.push(`${range.from} to ${range.to}`);
-      if (end - start > 45 * DAY) return new Response('', { status: 400 });
+      names.push(request.headers.get('user-agent'));
+      if (end - start > 45 * DAY || !request.headers.get('user-agent')) return new Response('', { status: 400 });
       const accounts = edit([{ id: 'main', name: 'Checking', currency: 'USD', balance: dollars(5_000_000 - LEDGER.reduce((sum, fee) => sum + fee.minor, 0)),
         'balance-date': noon(day), transactions: between(range.from, range.to).map(shown) }], range);
       return accounts instanceof Response ? accounts : Response.json({ errlist: [], accounts });
@@ -42,8 +43,18 @@ async function bank(t) {
     account_ref: f.first('SELECT account_ref FROM simplefin_account_assignments').account_ref }, { now: `${TODAY}T17:00:00.000Z` });
   const saved = () => f.rows('SELECT posted_on AS day,amount_minor AS minor FROM fin_transactions WHERE removed_at IS NULL AND superseded_by_id IS NULL ORDER BY posted_on').map(row => ({ ...row }));
   const history = (from, to) => f.raw('UPDATE simplefin_connections SET backfill_start=?,backfill_next=?,backfill_end=?', from, from, to);
-  return { f, run, assign, saved, history };
+  return { f, run, assign, saved, history, names };
 }
+
+test('every request to SimpleFIN gives the name of the program', async t => {
+  const s = await bank(t);
+  s.history('2026-12-20', '2026-12-21');
+  await s.run(TODAY);
+  await repairSimpleFinAccess(s.f.env, { itemRef: s.f.first('SELECT item_ref FROM simplefin_connections').item_ref, now: `${TODAY}T18:00:00.000Z`,
+    fetchImpl: async request => { s.names.push(request.headers.get('user-agent')); return new Response('', { status: 503 }); } }).catch(() => {});
+  assert.ok(s.names.length >= 3, 'the claim, the read and the repair of the sign-in');
+  assert.deepEqual([...new Set(s.names)], ['FinancialBrain']);
+});
 
 const PARTS = ['2026-09-24 to 2026-11-07', '2026-11-08 to 2026-12-22'];
 
