@@ -78,8 +78,14 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
           estimated=BigInt(a[direction+'_minor']);return Number((35n*estimated+(total||1n)-1n)/(total||1n));}));
       const penalty=Math.min(35,Math.max(11,...penalties));
       const reasons=[];
-      for(const reason of [...new Set(uncertain.map(r=>byId.get(r.id).estimate_reason))].sort()){
-        const group=uncertain.filter(r=>byId.get(r.id).estimate_reason===reason);
+      // A reason that says _counted or _excluded names its treatment. For any other the posting decides:
+      // what txn adds to income, spending or interest is in the figure and must not be called left out.
+      const treatment=r=>{const d=byId.get(r.id),named=/_(counted|excluded)$/.exec(d.estimate_reason||'');
+        return (named?named[1]==='counted':d.money_kind==='ordinary' && (r.direction==='outflow' || !['card','loan','line_of_credit'].includes(r.account_kind)) ||
+          d.income_adjust_minor || d.interest_expense_minor)?'counted':'left_out';};
+      const byReason=r=>JSON.stringify([byId.get(r.id).estimate_reason,treatment(r)]);
+      for(const key of [...new Set(uncertain.map(byReason))].sort()){
+        const [reason,treated]=JSON.parse(key),group=uncertain.filter(r=>byReason(r)===key);
         for(const amount of amounts(group)){
           const affected=group.filter(r=>r.currency===amount.currency);
           // The frozen classifier also sees bank categories. A generic issuer
@@ -117,7 +123,7 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
             payment_category_on_bank_deposit_counted:'Bank deposit counted as likely income despite the repayment category; an owned liability receipt is missing. Check the bank and processor statements.',
             processor_return_with_fee_unsplit_counted:'Combined returned-sales principal and fee remains counted in spending; the split is unproved. Obtain the processor statement to separate the fee from returned sales.',
           }[reason];
-          reasons.push({reason,treatment:reason?.endsWith('_counted')?'counted':'left_out',rows:affected.length,...amount,
+          reasons.push({reason,treatment:treated,rows:affected.length,...amount,
             ...(note||movementNote?{note:note||movementNote}:{}),...(covered?{possibly_repeated_sales_minor:covered.toString()}:{}),accounts:accounts(coverage.filter(c=>affected.some(r=>r.tenant_id===c.tenant_id && r.account_slug===c.account_slug))),
             from:affected.map(r=>r.posted_on).sort()[0],to:affected.map(r=>r.posted_on).sort().at(-1)});
         }
