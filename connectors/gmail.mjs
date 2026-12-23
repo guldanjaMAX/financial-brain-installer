@@ -658,8 +658,15 @@ export async function toEnvelope(
       continue;
     }
     if (!status && attachmentBudget?.expired?.()) break;
-    const loaded = msg.payload ? await loadGmailPart(getAccessToken, id, msg.payload, part, opts) : part;
-    attachments.push(...await extractEmailAttachments([loaded], context));
+    try {
+      const loaded = msg.payload ? await loadGmailPart(getAccessToken, id, msg.payload, part, opts) : part;
+      attachments.push(...await extractEmailAttachments([loaded], context));
+    } catch (error) {
+      // Only on the last of several tries: name the one broken file, so that
+      // the mail's other files are still stored.
+      if (!attachmentBudget?.giveUp?.(error)) throw error;
+      attachments.push({ mime_part_path:part.mimePartPath, status:'unreadable' });
+    }
   }
   if (prefix) attachments.unshift(...prefix.outcomes.map(({path, status}) => ({ mime_part_path: path, status })));
   // The MIME parser inventories attachments before their contents are read.

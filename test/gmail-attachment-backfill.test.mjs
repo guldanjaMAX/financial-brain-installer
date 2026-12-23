@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TEST_COMMANDS } from '../scripts/run-test-chain.mjs';
 import { recordUnreadInput } from '../ingest/unread-inputs.mjs';
-import { runGmailAttachmentBackfill } from '../operations/gmail-attachments.mjs';
+import { runGmailAttachmentBackfill, runWaitingGmailAttachments } from '../operations/gmail-attachments.mjs';
 import { csv, read } from './helpers/gmail-attachment-fixtures.mjs';
 import { dailyFixture, fixture as gmailFixture } from './helpers/gmail-batch-fixture.mjs';
 import { createProductFixture } from '../worker/test/product-contract-fixture.mjs';
@@ -140,17 +140,40 @@ test('whole-period backfill resumes its bounded page without changing normal bod
   assert.equal(f.calls.write.length,2,'completed reruns do not duplicate documents');
 });
 
-test('a failed child delivery cannot checkpoint its message, while successful siblings stay durable',async()=>{
+test('a failed child delivery leaves its message as saved waiting work, while successful siblings stay durable',async()=>{
   const f=fixture(); f.options.maxMessages=2;
+  f.options.list=async()=>({ids:['first','second','third'],nextPageToken:null});
   const deliver=f.options.deliver;
   f.options.deliver=async docs=>{if(docs[0].source_id.startsWith('second')){f.calls.write.push('failed-decision');throw new Error('synthetic write failure');}await deliver(docs);};
-  await assert.rejects(runGmailAttachmentBackfill(f.options),/synthetic write failure/);
+  assert.equal((await runGmailAttachmentBackfill(f.options)).complete,false);
   assert.ok(f.calls.write.includes('failed-decision'),'the failing writer decision was reached');
-  assert.equal(f.disk().gmail_attachment_backfill.remaining_ids[0],'second');
-  assert.equal(f.disk().gmail_attachment_messages['gmail:second'].pending,true);
+  assert.equal(f.disk().gmail_attachment_messages['gmail:second'].pending,true,'the failed message is owed durably');
+  assert.equal(f.disk().gmail_attachment_accepted_parts?.['gmail:second'],undefined,'and never counted as stored');
+  assert.deepEqual(f.disk().gmail_attachment_backfill.remaining_ids,['third'],'the messages behind it do not wait for it');
   f.options.deliver=deliver;f.restart();
+  const waiting=()=>runWaitingGmailAttachments({...f.options,deadlineAt:Infinity,budget:{},justInvalidated:new Set(),
+    yielded:()=>false,assertOwned(){}});
+  await waiting();
+  assert.equal(f.disk().gmail_attachment_messages['gmail:second'].pending,false);
   assert.equal((await runGmailAttachmentBackfill(f.options)).complete,true);
-  assert.equal(f.calls.write.filter(x=>x==='first#mime1.2').length,1);
+  f.restart();await waiting();
+  assert.deepEqual(f.calls.write.filter(x=>x.includes('#mime')).sort(),['first#mime1.2','second#mime1.2','third#mime1.2'],
+    'each file was stored exactly once');
+});
+
+test('a Brain or mailbox that does not answer stops the pass at its message',async()=>{
+  for (const stop of [Object.assign(new Error('synthetic deadline'),{reason:'requestDeadline'}),
+    Object.assign(new Error('synthetic pause'),{reason:'gmailQuotaWaitExhausted'}),
+    Object.assign(new Error('synthetic connection'),{transport:'connection',retryable:true})]) {
+    const f=fixture(); f.options.maxMessages=2;
+    const deliver=f.options.deliver;
+    f.options.deliver=async docs=>{if(docs[0].source_id.startsWith('second')) throw stop;await deliver(docs);};
+    await assert.rejects(runGmailAttachmentBackfill(f.options),stop);
+    assert.equal(f.disk().gmail_attachment_backfill.remaining_ids[0],'second');
+    f.options.deliver=deliver;f.restart();
+    assert.equal((await runGmailAttachmentBackfill(f.options)).complete,true);
+    assert.deepEqual(f.calls.write,['first#mime1.2','second#mime1.2']);
+  }
 });
 
 test('owner removals and out-of-bound provider results cannot admit attachment content',async()=>{
@@ -296,7 +319,7 @@ test('historical file proof clears only the matching former attachment omission'
     recordUnreadInput(state,key,'old',{unread:{reason:'attachment',attachments:1}},NOW);
   }
   const send=f.options.deliver;
-  f.options.deliver=async () => { throw Error('unconfirmed delivery'); };
+  f.options.deliver=async () => { throw Object.assign(Error('unconfirmed delivery'),{transport:'connection'}); };
   await assert.rejects(runGmailAttachmentBackfill(f.options), /unconfirmed delivery/);
   assert.ok(f.disk().unread_inputs.items['gmail:first']);
   f.options.deliver=send;

@@ -2,7 +2,7 @@
 import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/local-check.mjs";
 import { atStorageLimit, storageLine, storageHold, storageWait, STORAGE_FULL, isStorageFull } from "./worker/src/lib/storage.js";
 import { photoMime, isImageFile, PHOTOS_OFF_LINE } from "./worker/src/lib/folder-photo-format.js";
-import { gmailAttachmentBudget, deferGmailChildren, runWaitingGmailAttachments, gmailAttachmentSummary, runGmailAttachmentBackfill } from './operations/gmail-attachments.mjs';
+import { gmailAttachmentBudget, gmailFileFailures, deferGmailChildren, runWaitingGmailAttachments, gmailAttachmentSummary, runGmailAttachmentBackfill } from './operations/gmail-attachments.mjs';
 import { brainNotReadyMessage, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { activateMetadataIndexes } from "./operations/vectorize-metadata.mjs";
@@ -21999,6 +21999,14 @@ const cmdIngestRemoteRun = async (
       },
     };
     const justInvalidated = new Set();
+    const fileFailures = gmailFileFailures(policyFingerprint);
+    const isFileFailure = error => {
+      // A Brain that is full or closed is not this mail's problem. One that
+      // breaks off on this file alone may be: the mails behind it show which.
+      const brain = error instanceof Fatal || (error?.name !== "DriveError" && Number.isInteger(error?.status));
+      return brain ? Boolean(error.transport) || [400, 413, 422].includes(error.status)
+        : isGmailItemFailure(error) || Boolean(gmailMessageHttpFailure(error));
+    };
     const attachmentOptions = (deadlineAt = end) => {
       attachmentDeadline = deadlineAt;
       const attachmentBudget = gmailAttachmentBudget(gmailNow, deadlineAt, yielded);
@@ -22009,12 +22017,15 @@ const cmdIngestRemoteRun = async (
         onlyIds: supplemental ? new Set(activeGmailWindow?.ids || []) : null,
         maxMessages: options.gmailAttachmentBackfillMaxMessages,
         save: () => saveState(statePath, state), assertOwned: assertLockOwned || (() => {}),
-        yielded, refused: isRefusedPageMark,
+        yielded, refused: isRefusedPageMark, failures: fileFailures, itemFailure: isFileFailure,
         list: args => gmail.listMessagePage(getToken, { ...args, opts }),
         read: async (id, attachmentBudget, attachmentPrefix) => {
-          const decision = await gmail.messagePolicy(getToken, id, { ...opts, since: gmailSince });
+          // A mail that keeps answering with a server error is tried again by
+          // a later run. Waiting for it here would stop every file behind it.
+          const once = { ...opts, retryServerErrors: false };
+          const decision = await gmail.messagePolicy(getToken, id, { ...once, since: gmailSince });
           if (!decision.allowed) return decision;
-          return gmail.toEnvelope(getToken, id, { sourceName, trustedEligible: true, attachmentBudget, attachmentPrefix }, opts);
+          return gmail.toEnvelope(getToken, id, { sourceName, trustedEligible: true, attachmentBudget, attachmentPrefix }, once);
         },
         isOwnerRemoved: async id => {
           const uid = sourceName + ':' + id;
@@ -22044,13 +22055,19 @@ const cmdIngestRemoteRun = async (
       try { return await runGmailAttachmentBackfill(attachmentOptions(until)); }
       finally { turn.old = Math.max(0, turn.old - Math.max(0, gmailNow() - before)); }
     };
-    if (!dry) runGmailFiles = async () => {
+    const readGmailFiles = async () => {
       const fresh = await gmailWaitingRun();
       if (fresh.paused || yielded()) return;
       if (gmailAttachmentBackfillRun) await gmailAttachmentBackfillRun();
       if (fresh.spill && gmailNow() < end && !yielded() && state.gmail_attachment_queue?.length) {
         await runWaitingGmailAttachments(attachmentOptions(end));
       }
+    };
+    if (!dry) runGmailFiles = async () => {
+      // Most runs on a long list end in the middle of a request. What failed
+      // before that counts all the same, or a bad mail would never be settled.
+      try { await readGmailFiles(); }
+      finally { if (fileFailures.charge(state, gmailNow())) saveState(statePath, state); }
     };
     if (flags["attachments-only"]) {
       if (storageWait(remoteStorage,"history")) throw storageHold(remoteStorage);

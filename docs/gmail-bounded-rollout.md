@@ -57,6 +57,13 @@ For a longer pass run `brain ingest <manifest> --from gmail --attachments-only -
 Run the same command again to resume. This leaves the body window, approvals
 and history cursor in place. Exact child readback prevents duplicate writes.
 
+A message whose file cannot be read or stored steps aside, and the files behind
+it go on. It is tried again by later runs, at least an hour apart. A run counts
+as a try only when it also stored another message's file, or when no more than
+two messages failed; five failures in a row end the pass without blaming any of
+them. The fifth try stores the message's other files and records the bad one as
+unreadable. A changed message starts again.
+
 Google can refuse a saved page mark (HTTP 400 or 404). The run then drops that
 mark, reads the same list again from its start once, and passes what is already
 settled: in the newest-first pass, in the mailbox walk, in a history page and in
