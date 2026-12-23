@@ -337,12 +337,11 @@ test('health and help expose only attachment counts and closed reasons even for 
   const checkup = collectLocalHelpEvidence({manifestPath:f.manifestPath,home:dirname(f.manifestPath),now:NOW,
     checkup:{sources:[{name:'gmail',kind:'gmail',state:'ok'}]}});
   const note = buildHelpEvidence(checkup,NOW);
-  for (const text of [health,note]) {
-    assert.match(text,/attachments.*read 1.*waiting 1.*cannot be read 2.*unsupported 1.*type_mismatch 1/i);
-    assert.doesNotMatch(text,/private\.zip|delayed|private\.pdf|#mime/);
-  }
-  assert.match(health,/catching up/i);
-  assert.doesNotMatch(health,/failed|needs you/i);
+  assert.match(note,/attachments.*read 1.*waiting 1.*cannot be read 2.*unsupported 1.*type_mismatch 1/i);
+  assert.ok(health.includes('Gmail attachments: 1 read, 1 waiting. ' +
+    'Not read: 2 (1 of a type your Brain does not read; 1 could not be opened).'), health);
+  for (const text of [health,note]) assert.doesNotMatch(text,/private\.zip|delayed|private\.pdf|#mime/);
+  assert.doesNotMatch(health,/failed|needs you|type_mismatch/i);
   assert.ok(validHelpEvidence(note));
   assert.equal(validHelpEvidence(note.replace('type_mismatch','malicious')),false);
   assert.deepEqual(collectHelpBundle(checkup,NOW).sources[0].gmail_attachments,
@@ -501,9 +500,8 @@ test('a completed empty attachment inventory reports three zeros in health and h
   assert.deepEqual(f.calls,[['only-text']]);
   const checkup = collectLocalHelpEvidence({manifestPath:f.manifestPath,home:dirname(f.manifestPath),now:NOW,
     checkup:{sources:[{name:'gmail',kind:'gmail',state:'ok'}]}});
-  for (const text of [localUnreadInputHealth(f.manifestPath).join(' '),buildHelpEvidence(checkup,NOW)]) {
-    assert.match(text,/attachments.*read 0.*waiting 0.*cannot be read 0/i);
-  }
+  assert.match(buildHelpEvidence(checkup,NOW),/attachments.*read 0.*waiting 0.*cannot be read 0/i);
+  assert.ok(localUnreadInputHealth(f.manifestPath).includes('Gmail attachments: 0 read, 0 waiting.'));
 }));
 
 test('a fresh attachment deadline cannot take the reserved historical share', async () => fixture(async f => {

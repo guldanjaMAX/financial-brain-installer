@@ -2,7 +2,7 @@
 import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/local-check.mjs";
 import { atStorageLimit, storageLine, storageHold, storageWait, STORAGE_FULL, isStorageFull } from "./worker/src/lib/storage.js";
 import { photoMime, isImageFile, PHOTOS_OFF_LINE } from "./worker/src/lib/folder-photo-format.js";
-import { gmailAttachmentBudget, gmailFileFailures, deferGmailChildren, runWaitingGmailAttachments, gmailAttachmentSummary, runGmailAttachmentBackfill } from './operations/gmail-attachments.mjs';
+import { gmailAttachmentBudget, gmailFileFailures, deferGmailChildren, runWaitingGmailAttachments, gmailAttachmentOwnerLine, gmailAttachmentSummary, runGmailAttachmentBackfill } from './operations/gmail-attachments.mjs';
 import { brainNotReadyMessage, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { activateMetadataIndexes } from "./operations/vectorize-metadata.mjs";
@@ -404,7 +404,7 @@ import {
 } from "./support-journal.mjs";
 import { helpCheckupBinding, readHelpReviewInput, recordHelpCheckup, runSupportSend, runReadOnlyHelpCheckup } from "./support-send.mjs";
 import { helpEncryptionAvailable } from "./help-seal.mjs";
-import { gmailAttachmentFields, gmailAttachmentLine } from "./help-intake-contract.mjs";
+import { gmailAttachmentFields } from "./help-intake-contract.mjs";
 import { readGmailCounts, readHelpLocalJson, collectLocalHelpEvidence, discoverHelpCopies, helpEvidenceCode, helpOwnerReasonLines, helpSetupBinding, recordHelpRunEvidence, recordDriveHelpDryRun, sanitizeHelpRunLine } from "./help-evidence.mjs";
 import { helpLifecycleCode } from "./help-reasons.mjs";
 import { assertNotInRepair, REPAIR_IN_FLIGHT_ENV } from "./operations/repair/guard.mjs";
@@ -4778,7 +4778,7 @@ export function localUnreadInputHealth(manifestPath, { details = true } = {}) {
         const counts = readGmailCounts(path);
         const state = counts ? null : readHelpLocalJson(path);
         const files = counts?.gmail_attachments ?? (state?.gmail_attachment_messages ? gmailAttachmentSummary(state) : null);
-        if (files) rows.push(gmailAttachmentLine(files) + (files.waiting ? " · catching up" : ""));
+        if (files) rows.push(gmailAttachmentOwnerLine(files, counts ? counts.older : state.gmail_attachment_backfill?.complete === false));
         if (state?.ocr_spend_hold || state?.drive_last_spend_hold) rows.push(OCR_SPEND_HOLD);
         const summary = counts ? normalizeUnreadSummary(counts.unread) : unreadInputSummary(state);
         for (const key of ["count", "retrying", "review"]) total[key] += summary[key];
@@ -22083,7 +22083,7 @@ const cmdIngestRemoteRun = async (
       // A file pass can neither advance nor replace the daily mail check.
       runClosed = true;
       saveGmailCounts(gmailAttachments);
-      info(gmailAttachmentLine(gmailAttachments) + (pending ? " · catching up" : ""));
+      info(gmailAttachmentOwnerLine(gmailAttachments, !state.gmail_attachment_backfill?.complete));
       return { ...tally, attachments_pending:pending };
     }
     const verifyGmailAccepted = async (key, version) => {
@@ -23634,7 +23634,7 @@ const cmdIngestRemoteRun = async (
   if (gmailAttachments && !dry) {
     saveGmailCounts(gmailAttachments);
     if (state.gmail_attachment_messages || backfillPending)
-      info(gmailAttachmentLine(gmailAttachments) + (backfillPending || gmailAttachments.waiting ? " · catching up" : ""));
+      info(gmailAttachmentOwnerLine(gmailAttachments, backfillPending));
   }
   if (gmailReviewCount) info(renderCliCommands(GMAIL_REVIEW_ACTION));
   if (gmailSetAside?.count) info(`Gmail ${finalStatus === "ready" && !gmailMoreHistory ? "ok, " : ""}${gmailSetAsideOwnerCopy(gmailSetAsideFields(gmailSetAside))}`);

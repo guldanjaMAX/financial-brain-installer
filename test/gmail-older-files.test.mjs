@@ -3,8 +3,8 @@
 // result as reading them one by one. Made-up mail only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gmailAttachmentBudget, gmailFileFailures, deferGmailChildren, runGmailAttachmentBackfill,
-  runWaitingGmailAttachments } from '../operations/gmail-attachments.mjs';
+import { gmailAttachmentBudget, gmailAttachmentOwnerLine, gmailAttachmentSummary, gmailFileFailures, deferGmailChildren,
+  runGmailAttachmentBackfill, runWaitingGmailAttachments } from '../operations/gmail-attachments.mjs';
 import { fixture } from './helpers/gmail-batch-fixture.mjs';
 import { csv, read } from './helpers/gmail-attachment-fixtures.mjs';
 
@@ -223,3 +223,16 @@ test('a real run reads twenty older mails in a few requests and keeps every chec
   assert.equal(Object.keys(run.state.gmail_attachment_accepted_parts).length, 20);
   assert.equal(run.receipt.docs_failed, 0);
 }));
+
+test('the owner reads plain words: what is read, what waits and why some files are not read', () => {
+  const state = { gmail_attachment_messages: { 'gmail:a': { version: 1, revision: 'r', pending: false, outcomes: [
+    { path: '1.2', status: 'extracted' }, { path: '1.3', status: 'inline_excluded' }, { path: '1.4', status: 'unsupported' },
+    { path: '1.5', status: 'file_limit' }, { path: '1.6', status: 'message_limit' }, { path: '1.7', status: 'encrypted' },
+    { path: '1.8', status: 'scan_only' }, { path: '1.9', status: 'type_mismatch' }, { path: '1.10', status: 'credential_withheld' }] },
+  'gmail:b': { version: 1, revision: 'r', pending: true, outcomes: [{ path: '1.2', status: 'waiting' }] } } };
+  assert.equal(gmailAttachmentOwnerLine(gmailAttachmentSummary(state), true),
+    'Gmail attachments: 1 read, 1 waiting. Older ones are still loading. Not read: 8 (1 inside the mail text, like a logo; ' +
+    '1 of a type your Brain does not read; 2 too big; 1 locked with a password; 1 scanned without readable text; ' +
+    '1 could not be opened; 1 held back for safety).');
+  assert.equal(gmailAttachmentOwnerLine({ read: 12345, waiting: 0, cannot_read: 0, reasons: {} }), 'Gmail attachments: 12,345 read, 0 waiting.');
+});

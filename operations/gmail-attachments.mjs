@@ -146,6 +146,26 @@ export function gmailAttachmentSummary(state) {
 
 export const gmailAttachmentMissing = state => gmailAttachmentSummary(state).missing;
 
+const NOT_READ = [
+  ['inside the mail text, like a logo', 'inline_excluded'],
+  ['of a type your Brain does not read', 'unsupported'],
+  ['too big', 'file_limit', 'message_limit', 'file_count_limit', 'text_limit'],
+  ['locked with a password', 'encrypted'],
+  ['scanned without readable text', 'scan_only'],
+  ['could not be opened', 'type_mismatch', 'unreadable', 'incomplete', 'fetch_missing'],
+  ['held back for safety', 'credential_withheld'],
+];
+
+/** The same counts in the owner's words. The help note keeps the short codes. */
+export function gmailAttachmentOwnerLine({ read, waiting, cannot_read, reasons }, older = false) {
+  const number = value => value.toLocaleString('en-US');
+  const groups = NOT_READ.map(([words, ...codes]) => [codes.reduce((sum, code) => sum + (reasons[code] || 0), 0), words])
+    .filter(([count]) => count).map(([count, words]) => `${number(count)} ${words}`);
+  return `Gmail attachments: ${number(read)} read, ${number(waiting)} waiting.` +
+    (older ? ' Older ones are still loading.' : '') +
+    (cannot_read ? ` Not read: ${number(cannot_read)} (${groups.join('; ')}).` : '');
+}
+
 /** Every save writes the whole state file, and a large mailbox makes that file
  * large: the saves for one old mail then take longer than reading its files.
  * Let them take about a tenth of the time. A stop repeats the reading since the
