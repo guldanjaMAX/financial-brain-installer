@@ -1,6 +1,10 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // Same six binds and inventory snapshot. Completed postings set aside
+  // unreviewed replacements and the smaller linked bank/file group.
+  ['c95bd77cdfb2f167ac83da1219f4838aaa8c943c91fc010a355ed679630863ac', 'transactions'],
+  ['9643ca43ea96f8336027da63f4e3e32e92d0fea8c4376c856e48bfc5f0b35a8c', 'transactions'],
   // One-to-one approved debit allocation retains the same bounded six binds.
   ['a89d01315ea90b36aa8a117efed46e034e6857dcaef3a74e4e373111ad0436c7', 'transactions'],
   // Confirmed spending choices use only the linked feed in its approved interval.

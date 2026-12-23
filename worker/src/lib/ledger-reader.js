@@ -366,8 +366,8 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
     FROM json_each(?1) m CROSS JOIN fin_transactions t INDEXED BY idx_fin_transactions_account ON t.account_slug=json_extract(m.value,'$.slug')
     ${plaidEvidence ? 'LEFT JOIN fin_plaid_transaction_evidence p ON p.transaction_id=t.id' : ''}
     WHERE t.tenant_id=?2 AND t.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.pending=${pendingOnly ? 1 : 0}
-      AND NOT (${proposedSimpleFinRepeat})
-      AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}${plaidOnly ? `
+${pendingOnly || plaidOnly ? '' : `      AND NOT (${proposedSimpleFinRepeat})
+`}      AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}${plaidOnly ? `
       AND t.source_provider='plaid' AND t.source_feed=json_extract(m.value,'$.source_feed')` : ''}
 ${matchPostings ? `      AND NOT EXISTS (SELECT 1 FROM mq_file_holds h WHERE h.id=t.id)
       AND NOT EXISTS (SELECT 1 FROM mq_source_matches p
