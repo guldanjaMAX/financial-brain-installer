@@ -150,6 +150,11 @@ test("local all-configured status names held Google sources without reading the 
   assert.deepEqual(older.calls, [["read", plan.identity.id]]);
   assert.match(output.join("\n"), /needs refresh \(windowless host\)/);
   assert.doesNotMatch(output.join("\n"), /definition no longer matches/);
+  const plain = await cmdSchedule(manifestPath, { ...options, flags: { status: true }, localOnly: true,
+    schedulerAdapter: older, quiet: true });
+  assert.deepEqual(older.calls, [["read", plan.identity.id], ["read", plan.identity.id]]);
+  assert.deepEqual(plain.daily_coverage.scheduled_sources, ["gmail", "calendar"]);
+  assert.equal(inventoryReads, 0);
 });
 
 test("daily source coverage accounts for every task gate and preserves the usable registered Node path", () => {

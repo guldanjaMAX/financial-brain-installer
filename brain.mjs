@@ -34003,7 +34003,8 @@ export async function cmdSchedule(manifestPath, options = {}) {
   if (provider && !PROVIDER_CONNECTOR_IDS.includes(provider)) {
     die(`--provider must be one of ${PROVIDER_CONNECTOR_IDS.join(", ")}`);
   }
-  if (flags["all-configured"]) {
+  if (flags["all-configured"] || ((options.platform ?? process.platform) === "win32" &&
+      action === "status" && flags.status === true && !flags.folder && !flags.provider)) {
     return cmdScheduleAllConfigured(manifestPath, action, {
       ...options,
       json: flags.json === true,
