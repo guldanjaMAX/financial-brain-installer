@@ -24,6 +24,13 @@ async function slackCall(method, params, options) {
       code,
     });
   }
+  const rows = method === "conversations.list" ? data.channels : data.messages;
+  const next = data.response_metadata?.next_cursor;
+  if (!Array.isArray(rows) || (next != null && typeof next !== "string") ||
+      (data.has_more === true && !next?.trim()) ||
+      rows.some(row => method === "conversations.list" ? !row?.id : !row?.ts && !row?.deleted_ts)) {
+    throw new Error("Slack returned an incomplete page.");
+  }
   return data;
 }
 

@@ -397,3 +397,54 @@ test("only current, reliably dated items count across inventory pages", async t 
   assert.equal(source.newest_item_at, STARTED);
   assert.equal(source.last_check_at, FINISHED);
 });
+
+import { runProviderConnector } from "../../connectors/provider-runtime.mjs";
+import { syncQuickBooksOnline } from "../../connectors/quickbooks-online.mjs";
+import { syncSlack } from "../../connectors/slack.mjs";
+import { syncNotion } from "../../connectors/notion.mjs";
+import { syncHubSpot } from "../../connectors/hubspot.mjs";
+
+for (const [kind, adapter, page, bad] of [
+  ["quickbooks", syncQuickBooksOnline, { QueryResponse: {} }, { QueryResponse: { Invoice: "missing" } }],
+  ["slack", syncSlack, { ok: true, channels: [] }, { ok: true, channels: [], has_more: true }],
+  ["notion", syncNotion, { results: [], has_more: false }, { results: [], has_more: true }],
+  ["hubspot", syncHubSpot, { results: [] }, { results: [], paging: { next: {} } }],
+]) {
+  test(kind + " verifies an empty snapshot without asserting deletion authority", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOW });
+    const fixture = await createProductFixture();
+    t.after(() => fixture.close());
+    await post(fixture, "/api/admin/brain/source-expectation", { source: kind, kind, expected_refresh_seconds: 86400 });
+    let calls = 0, posts = 0;
+    const run = (response, at) => runProviderConnector({
+      provider: kind, now: () => new Date(at), resolveAccess: async () => ({}),
+      sync: () => adapter({ accessToken: fixture.env.ADMIN_KEY, realmId: "123456", entities: ["Invoice"],
+        fetchImpl: async () => { calls++; return Response.json(response); } }),
+      sendBatch: () => assert.fail("empty snapshot cannot send documents"),
+      saveState: () => assert.fail("no cursor exists"),
+      postReceipt: async (_, __, receipt) => { posts++; return post(fixture, "/api/admin/brain/source-receipt", receipt); },
+    });
+    const result = await run(page, FINISHED);
+    assert.ok(calls > 0);
+    assert.equal(posts, 2);
+    assert.equal(result.outcome.kind, "partial");
+    assert.equal(result.cursor_advanced, false);
+    const read = async () => (await sourceInventory(fixture.env, { now: NOW })).rows[0];
+    const row = await read();
+    assert.equal(row.receipt.latest_run.walk_complete, true);
+    assert.equal(row.receipt.last_successful_run_at, null);
+    assert.equal(row.receipt.complete_history_through, null);
+    assert.equal(row.receipt.last_check_at, FINISHED);
+    assert.equal(row.freshness.state, "ok");
+    assert.equal(dailyFreshnessRows({ sources: [{ key: kind }] }, { sources: [row], as_of: new Date(NOW).toISOString() })[0].current_state, "checked");
+    assert.ok((await coverageGapReport(fixture.env, { now: NOW })).gaps.some(g => g.type === "history_unproven"));
+    const prior = calls;
+    await assert.rejects(run(bad, NOW));
+    assert.ok(calls > prior);
+    assert.equal(posts, 4);
+    const failed = await read();
+    assert.equal(failed.freshness.state, "broken");
+    assert.equal(failed.receipt.last_check_at, FINISHED);
+    assert.equal(failed.receipt.last_successful_run_at, null);
+  });
+}

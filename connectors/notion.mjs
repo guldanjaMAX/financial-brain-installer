@@ -102,7 +102,12 @@ export async function syncNotion({
         ...(cursor === "__first__" ? {} : { start_cursor: cursor }),
       },
     });
-    pages.push(...(data.results || []).filter((page) => page?.id));
+    if (!Array.isArray(data?.results) || data.results.some(page => !page?.id) ||
+        typeof data.has_more !== "boolean" ||
+        (data.has_more && !(typeof data.next_cursor === "string" && data.next_cursor.trim()))) {
+      throw new Error("Notion returned an incomplete search page.");
+    }
+    pages.push(...data.results);
     cursor = data.has_more ? data.next_cursor : "";
   }
 

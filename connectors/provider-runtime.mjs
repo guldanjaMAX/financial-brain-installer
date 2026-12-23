@@ -11,7 +11,7 @@ import { storageWait, storageHold } from "../worker/src/lib/storage.js";
 import { createHash, randomBytes } from "node:crypto";
 import { batches, splitOversized } from "../ingest/envelope-batching.mjs";
 import { ingestionOutcome } from "../ingest/outcome.mjs";
-import { DROPBOX_COVERAGE_VERSION, parseProviderWithheldReason, providerWithheldReason, sourceReceiptIssueCode } from "../worker/src/lib/source-receipt.js";
+import { cursorlessSnapshotKind, DROPBOX_COVERAGE_VERSION, parseProviderWithheldReason, providerWithheldReason, sourceReceiptIssueCode } from "../worker/src/lib/source-receipt.js";
 import { providerAuthCode } from '../worker/src/lib/provider-signin.js';
 import { restampFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
 import { credentialRefusalReason } from "../worker/src/lib/secret-scan.js";
@@ -395,6 +395,8 @@ export async function runProviderConnector({
       } : {}),
     }));
     closeCheckpoint = normalized.close_checkpoint || null;
+    const emptyPageSet = normalized.documents.length === 0 && normalized.deletions.length === 0 &&
+      normalized.status_updates.length === 0;
     const coverageGapCount = normalized.dropbox_streamed ? normalized.coverage_gap_count : 0;
     const coverageGapReasons = normalized.dropbox_streamed
       ? Object.fromEntries(Object.entries(normalized.coverage_gap_reasons || {}).map(([code,count]) => [`dropbox_file_${code}`,count])) : {};
@@ -612,7 +614,15 @@ export async function runProviderConnector({
     // into a skipped provider window or a healthy source receipt.
     const cursorAdvanced = deliveryComplete && sourceComplete && sourceWalkComplete &&
       normalized.cursor_can_advance && normalized.proposed_cursor != null;
-    const providerCheckComplete = sourceWalkComplete && cursorAdvanced &&
+    // An empty, fully traversed snapshot can prove a check without any
+    // authority over removals. Keep the partial outcome and absence of cursor.
+    const emptySnapshot = emptyPageSet && cursorlessSnapshotKind(kind) && normalized.provider === kind && provider === kind &&
+      normalized.walk_complete === true && normalized.outcome.kind === "partial" &&
+      normalized.deletion_authority === "unavailable" && normalized.proposed_cursor === null &&
+      normalized.provider_check_complete !== false && !normalized.coverage_incomplete &&
+      !normalized.documents.length && !normalized.deletions.length && !normalized.deferred_count &&
+      !normalized.skipped_count && deliveryComplete && !deliveryTally.sent;
+    const providerCheckComplete = emptySnapshot || sourceWalkComplete && cursorAdvanced &&
       (normalized.provider_check_complete === true ||
         (deliveryTally.withheld > 0 && normalized.provider_check_complete !== false));
     const completedAt = now().toISOString();

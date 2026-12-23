@@ -51,12 +51,18 @@ export const SOURCE_RECEIPT_ISSUE_CODES = Object.freeze([
 const ISSUE_CODES = new Set(SOURCE_RECEIPT_ISSUE_CODES);
 export const DEFAULT_SOURCE_RECEIPT_ISSUE_CODE = "INGEST_FAILED";
 
+// These providers enumerate a snapshot without a durable delta cursor.
+// The runner must explicitly confirm a complete, measured empty walk.
+export const cursorlessSnapshotKind = kind => ["quickbooks", "slack", "notion", "hubspot"].includes(kind);
+
 /** A completed quiet walk is a check, never accepted work or history proof. */
 export function providerNoChangeCheckAt(kind, run) {
   // Upload is the durable kind for local_folder, upload, and --path loads.
   // Its terminal walk proves the folder was checked, including an empty folder;
   // it says nothing about the upstream service that produced an export.
-  if (!["drive", "gmail", "imap", "calendar", "microsoft", "dropbox", "imessage", "whatsapp", "upload"].includes(kind)) return null;
+  if (cursorlessSnapshotKind(kind)) {
+    if (run?.provider_check_complete !== true || run.outcome !== "empty") return null;
+  } else if (!["drive", "gmail", "imap", "calendar", "microsoft", "dropbox", "imessage", "whatsapp", "upload"].includes(kind)) return null;
   const unreadPartial = run?.outcome === "partial" && normalizeUnreadSummary(run.unread_inputs)?.count > 0;
   if ((!unreadPartial && run?.outcome !== "empty") || run.walk_complete !== true || run.metrics_version !== 1) return null;
   if ((run.status !== undefined && run.status !== "ready") || run.error || unreadInputsPrevious(run.refusal_reason)) return null;

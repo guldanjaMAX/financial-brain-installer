@@ -160,10 +160,18 @@ export async function syncQuickBooksOnline({
       if (minorVersion) url.searchParams.set("minorversion", String(minorVersion));
       const { data } = await providerJson("quickbooks", url, { accessToken, fetchImpl });
       const response = data?.QueryResponse;
-      const rows = Array.isArray(response?.[entity]) ? response[entity] : [];
+      // A legitimate empty query returns an empty object. A missing or
+      // malformed result must never generate an empty-snapshot check.
+      if (!response || typeof response !== "object" || Array.isArray(response) ||
+          (Object.hasOwn(response, entity) && !Array.isArray(response[entity])) ||
+          (!response[entity]?.length && (Number(response.maxResults ?? 0) !== 0 ||
+            Object.keys(response).some(key => ![entity, "startPosition", "maxResults", "totalCount"].includes(key))))) {
+        throw new Error("QuickBooks returned an incomplete query page.");
+      }
+      const rows = response[entity] ?? [];
       for (const row of rows) {
         const id = String(row?.Id || "").trim();
-        if (!id) continue;
+        if (!id) throw new Error("QuickBooks returned a record without an identity.");
         const changed = row?.MetaData?.LastUpdatedTime || row?.TxnDate || null;
         const sourceId = `${entity.toLowerCase()}:${id}`;
         const guarded = guardQuickBooksRecord(entity, row, { edition: "online" });
