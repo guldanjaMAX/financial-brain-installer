@@ -557,6 +557,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   if ($legacyUpdate) { $prefixPlan.action = 'stage' }
   if ($prefixPlan.action -eq 'reuse') {
+    # A power cut or a virus scan can damage saved tools. Tools that do not
+    # start are installed again; the damaged folder is kept beside the new one.
+    $savedVersion = & $node.Path (Join-Path $prefix 'node_modules\brain-installer\brain.mjs') --version
+    if ($LASTEXITCODE -ne 0 -or $savedVersion -cne $Version) {
+      $prefixPlan.action = 'stage'
+      $prefixPlanJson = $prefixPlan | ConvertTo-Json -Compress
+    }
+  }
+  if ($prefixPlan.action -eq 'reuse') {
     $candidate = $prefix
   } else {
     [Console]::WriteLine("I'm installing the verified Brain tools. This can take a few minutes.")

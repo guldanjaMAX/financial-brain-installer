@@ -149,13 +149,35 @@ export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnl
   const revision = `${pkg.version}-${createHash("sha256").update(inventory).digest("hex")}`;
   const releases = join(bin, "releases");
   const target = join(releases, revision);
-  if (!lstatSync(target, { throwIfNoEntry: false })) {
+  // Power that goes out right after the copy can leave empty files in it.
+  const existing = lstatSync(target, { throwIfNoEntry: false });
+  if (existing) requireOwnerDirectory(existing);
+  const damaged = existing && privateRuntimeInventory(target) !== inventory;
+  if (damaged || !existing) {
     const staging = mkdtempSync(join(releases, ".stage-"));
     try {
       cpSync(source, staging, { recursive: true, verbatimSymlinks: true });
       if (privateRuntimeInventory(staging) !== inventory) throw new Error("the copied Brain tools did not match the installed package");
-      try { publishDirectoryWithRetrySync(staging, target); }
-      catch (error) { if (!lstatSync(target, { throwIfNoEntry: false })) throw error; }
+      if (damaged) {
+        withSelectionLock(bin, () => {
+          const current = lstatSync(target);
+          requireOwnerDirectory(current);
+          if (privateRuntimeInventory(target) === inventory) return;
+          if (current.dev !== existing.dev || current.ino !== existing.ino) {
+            throw new Error("the Brain launcher changed during update");
+          }
+          const retained = `${target}.damaged-${randomBytes(6).toString("hex")}`;
+          publishDirectoryWithRetrySync(target, retained);
+          try { publishDirectoryWithRetrySync(staging, target); }
+          catch (error) {
+            if (!lstatSync(target, { throwIfNoEntry: false })) publishDirectoryWithRetrySync(retained, target);
+            throw error;
+          }
+        });
+      } else {
+        try { publishDirectoryWithRetrySync(staging, target); }
+        catch (error) { if (!lstatSync(target, { throwIfNoEntry: false })) throw error; }
+      }
     } finally {
       rmSync(staging, { force: true, recursive: true });
     }
