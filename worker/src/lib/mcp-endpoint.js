@@ -300,10 +300,13 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     }));
     const sources = citations.map(c => '['+c.n+'] '+c.title+(c.ts?' ('+c.ts+')':''));
     const rendered = ownerOutputText(shown + (sources.length ? '\n\nSources:\n'+sources.join('\n') : ''));
-    const projected = render({...base, answer:rendered, citations});
+    // The cut text sends the reader to the full records. A search reply has no
+    // citation list, so without its rows not one of them could be opened.
+    const projected = render({...base, results:search ? rows : [], answer:rendered, citations});
     if (fits(projected)) return projected;
     // Long titles are optional. Never substitute a shortened record identity.
-    const compact = render({...base,answer:shown,citations:citations.map(({n,source,ref,ts})=>({n,source,ref,ts}))});
+    const compact = render({...base,results:search ? rows.map(({id,date,ts})=>({id,date,ts})) : [],
+      answer:shown,citations:citations.map(({n,source,ref,ts})=>({n,source,ref,ts}))});
     if (fits(compact)) return compact;
   }
   // Pathological identifiers can exceed the entire envelope. Keep the
