@@ -139,12 +139,13 @@ import { installedSchemaVersion, acceleratedVectorBootstrap, drainOutbox, outbox
 import { embedText, embedTexts } from "./lib/supabase.js";
 import {
   currentEvidenceCandidates, hasExplicitCurrentIntent, newestCurrentEvidence,
-  questionMailDay, recordObservation, reliableRecordObservationTime,
+  questionMailDay, recordObservation, reliableRecordObservationTime, retrievalTimeZone,
   parseCanonicalEvidenceDate, reliableDocumentTime, retrievalTimeWindow,
 } from "./lib/query-intent.js";
 import { googleContentNotice } from "./lib/google-content-debt.js";
 import { mailAnswer, mailFrom, mailGaps, mailNotReady, mailWords, ownerClock } from "./lib/mail-answer.js";
 import { MAIL_CLOCKS, nameWords } from "./lib/mail-listing.js";
+import { isMoment } from "./lib/owner-times.js";
 import { mailQuestion } from "./lib/mail-question.js";
 import { microsoftStatusNotice } from "./lib/microsoft-retained-status.js";
 import { closedAuthCode, signInProvider, signInAttemptStatement, publicSignIns } from './lib/provider-signin.js';
@@ -432,7 +433,8 @@ function citationCandidateForResult(result, index) {
   return {
     n: index + 1,
     doc_uid: result.doc_uid || null,
-    ...(result.local_time ? { local_time: result.local_time, local_day: result.local_day } : {}),
+    ...(result.local_time ? { local_time: result.local_time } : {}),
+    ...(result.local_day ? { local_day: result.local_day } : {}),
     ...(result.whose_file ? { whose_file: result.whose_file } : {}),
     // The whole stored title; acceptance rebuilds it with the same helper.
     title: documentResultTitle(result.title),
@@ -476,7 +478,8 @@ function citationForDocument(document) {
   return {
     n: document.n, title: document.title, source: document.source,
     source_kind: document.source_kind,
-    ...(document.local_time ? { local_time: document.local_time, local_day: document.local_day } : {}),
+    ...(document.local_time ? { local_time: document.local_time } : {}),
+    ...(document.local_day ? { local_day: document.local_day } : {}),
     ...(document.whose_file ? { whose_file: document.whose_file } : {}),
     ...(document.write_provenance ? { write_provenance: document.write_provenance } : {}),
     ref: document.ref, ts: document.ts,
@@ -586,6 +589,14 @@ async function unifiedRetrieve(env, url, {
   }));
 
   const matches = measureQueryStage(timing, "authority_lineage", () => normalizeRetrievedDocuments(r.results));
+  // Date-only records stay on their original day. Keep the evidence instant
+  // intact and use the same local_day as the document answer reader.
+  const zone = retrievalTimeZone(env.BRAIN_TIMEZONE);
+  for (const row of matches) {
+    if (row.date_reliable && isMoment(row.date_source) && Number.isFinite(Date.parse(row.ts))) {
+      row.local_day = localWindowDay(row.ts, zone);
+    }
+  }
   return {
     matches,
     newestGmail: r.newestGmail,

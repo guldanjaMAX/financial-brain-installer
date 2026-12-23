@@ -23,6 +23,7 @@ import { moneyQuestionHandoff, moneyHandoffIdentityQuestion } from './money-hand
 import { readEffectiveAccounts } from './ledger-reader.js';
 import { moneyQuestionIdentityDecision, identityClarificationAnswer } from './answer-identity.js';
 import { questionMailDay, recordObservation } from './query-intent.js';
+import { ownerTimes } from './owner-times.js';
 import { boundMoneyMcpReply, moneyReplyBytes, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, MONEY_QUERY_PAGE_ROWS } from './money-query-contract.js';
 import { queryMoney } from './money-query.js';
 import { overviewMoney, validateOverviewArguments } from './money-overview.js';
@@ -411,7 +412,7 @@ async function runAsk(env, deps, args, profile, id) {
     return text(handoff.answer);
   }
   let body;
-  try { body = await deps.think({ q: question, limit: 12 }); }
+  try { body = ownerTimes(await deps.think({ q: question, limit: 12 }), env.BRAIN_TIMEZONE); }
   catch { body = null; }
   if (!reportQuestion && ['status','stores'].includes(body?.answer_contract?.kind)) return text(body.answer);
   if (reportQuestion) {
@@ -584,10 +585,10 @@ function newestSearchRecord(results) {
   };
 }
 
-async function runSearch(deps, args, origin) {
+async function runSearch(env, deps, args, origin) {
   const query = String(args?.query || "").trim();
   if (!query) return toolError("a query is required");
-  const found = await deps.search({ q: query, limit: 10 });
+  const found = ownerTimes(await deps.search({ q: query, limit: 10 }), env.BRAIN_TIMEZONE);
   const setAside = documentSetAsideCount(found);
   const answer = found.answer;
   const corrections = { owner_corrections: found.owner_corrections, owner_correction_notice: found.owner_correction_notice };
@@ -1311,9 +1312,13 @@ async function handleMcpImpl(env, request, url, deps) {
       if (name === "search") {
         if (profileHas(profile.name, "diagnostics:read")) deps.timing?.expose();
         deps.timing?.setRoute("mcp.search");
-        return rpcResult(id, boundedDocumentReply(id, await runSearch(deps, args, url.origin), true));
+        return rpcResult(id, boundedDocumentReply(id, await runSearch(env, deps, args, url.origin), true));
       }
-      if (name === "fetch") return rpcResult(id, await readOwnerDocumentPage(env, args, url.origin, {requireRevision:Boolean(deps.transport?.modern)}));
+      if (name === "fetch") {
+        const page = await readOwnerDocumentPage(env, args, url.origin, {requireRevision:Boolean(deps.transport?.modern)});
+        // Only the shown words change. The offsets still count the saved text.
+        return rpcResult(id, page.isError ? page : text(JSON.stringify(ownerTimes(JSON.parse(page.content[0].text), env.BRAIN_TIMEZONE))));
+      }
       // The former one-call deletion name is permanently inert. In particular,
       // prompt-injected `confirm:true` cannot be interpreted as owner approval.
       if (name === "forget") {

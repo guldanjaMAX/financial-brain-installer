@@ -1605,6 +1605,7 @@ const expected = [
   "worker/src/lib/documents-summary.js",
   "worker/src/lib/system-status.js",
   "worker/src/lib/owner-source-status.js",
+  "worker/src/lib/owner-times.js",
   "worker/src/lib/owner-status-answer.js",
   "worker/src/lib/store-answer.js",
   "worker/src/lib/store-question.js",
