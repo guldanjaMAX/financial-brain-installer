@@ -158,7 +158,11 @@ function retryableStatus(status) {
   return RETRYABLE_STATUS.has(status) || status >= 500;
 }
 
+// Fetch timers end at headers. Preserve the remaining read budget for the
+// body including non-2xx responses. A cancelled prefix is never a full page.
+const responseBudgets = new WeakMap();
 async function readBoundedBytes(response, maxBytes) {
+  const budget = responseBudgets.get(response);
   if (!response.body) return new Uint8Array();
   if (!response.body.getReader) {
     throw new ProviderSyncError("provider", "the provider response was not safely streamable", {
@@ -167,22 +171,39 @@ async function readBoundedBytes(response, maxBytes) {
   }
   const reader = response.body.getReader();
   const chunks = [];
+  let timer;
+  let expired = false;
+  if (budget) {
+    timer = budget.set(() => {
+      expired = true;
+      void reader.cancel().catch(() => {});
+    }, budget.ms);
+  }
   let size = 0;
   try {
     while (true) {
       const { value, done } = await reader.read();
+      if (expired) throw new ProviderSyncError(budget.provider, "the provider response timed out", {
+        kind: "retryable", status: response.status, code: "timeout",
+      });
       if (done) break;
       const bytes = value instanceof Uint8Array ? value : new Uint8Array(value || []);
       size += bytes.byteLength;
       if (size > maxBytes) {
-        await reader.cancel().catch(() => {});
+        void reader.cancel().catch(() => {});
         throw new ProviderSyncError("provider", "the provider response exceeded the safe byte limit", {
           kind: "retryable", status: response.status, code: "response_too_large",
         });
       }
       chunks.push(bytes);
     }
+  } catch (error) {
+    if (!budget || error instanceof ProviderSyncError) throw error;
+    throw new ProviderSyncError(budget.provider, "the provider response could not be read", {
+      kind: "retryable", status: response.status, code: "response_read_error", cause: error,
+    });
   } finally {
+    if (budget) budget.clear(timer);
     reader.releaseLock?.();
   }
   const joined = new Uint8Array(size);
@@ -337,13 +358,19 @@ export async function providerRequest(provider, url, {
 
     let retryAfterMs = null;
     if (response) {
+      if (provider === "plaid" || provider === "microsoft") {
+        responseBudgets.set(response, {provider, set:setTimeoutImpl, clear:clearTimeoutImpl,
+          ms:Math.max(1, Math.min(perAttempt, deadlineAt-nowImpl()))});
+      }
       if (response.ok) return response;
       let raw = "";
       try {
         raw = await readBoundedText(response, responseLimit);
       } catch (error) {
         if (error instanceof ProviderSyncError) {
-          const message = error.code === "response_not_streamable"
+          const message = ["timeout","response_read_error"].includes(error.code)
+            ? "the provider response could not be read in time"
+            : error.code === "response_not_streamable"
             ? "the provider response was not safely streamable"
             : "the provider response exceeded the safe byte limit";
           lastError = new ProviderSyncError(provider, message, {

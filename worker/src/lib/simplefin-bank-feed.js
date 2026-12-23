@@ -82,7 +82,7 @@ function rowsOf(result) { return Array.isArray(result?.results) ? result.results
 
 function changed(result) { return Number(result?.meta?.changes || 0); }
 
-async function boundedText(response, maxBytes) {
+async function boundedText(response, maxBytes, signal) {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     throw new SimpleFinError("simplefin_response_too_large", 502);
@@ -95,6 +95,8 @@ async function boundedText(response, maxBytes) {
     return text;
   }
   const reader = response.body.getReader();
+  const stop = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", stop, {once:true});
   const decoder = new TextDecoder();
   let size = 0;
   let text = "";
@@ -109,7 +111,9 @@ async function boundedText(response, maxBytes) {
     text += decoder.decode();
     return text;
   } finally {
-    if (size > maxBytes) await reader.cancel().catch(() => {});
+    signal?.removeEventListener("abort", stop);
+    if (size > maxBytes) stop();
+    reader.releaseLock();
   }
 }
 
@@ -1224,15 +1228,29 @@ async function pullWindow(env, connection, item, {
       endpoint.searchParams.set("end-date", String(Math.floor(Date.parse(`${addDays(part.end, 1)}T00:00:00Z`) / 1000)));
       const request = providerRequest(endpoint.href, "GET", "application/json", "simplefin_pull_request_invalid");
       asked = true;
-      const response = await fetchImpl(request);
-      httpStatus = response.status;
-      if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502,response.status);
-      if (response.status === 402) throw new SimpleFinError('simplefin_payment_required',502,response.status);
-      if (response.status === 429) throw new SimpleFinError('simplefin_rate_limited',429,response.status);
-      if ((response.status >= 300 && response.status < 400) || !response.ok) {
-        throw new SimpleFinError("simplefin_pull_refused", 502, response.status);
-      }
-      answers.push(JSON.parse(await boundedText(response, MAX_BODY_BYTES)));
+      // One deadline for headers and body of each part. Retain the existing
+      // retry schedule while recording the timeout separately for Help.
+      const controller = new AbortController();
+      let timer;
+      const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const failure = new SimpleFinError('simplefin_pull_unavailable', 504, httpStatus);
+          failure.causeCode = 'timeout';
+          reject(failure);
+          controller.abort();
+        }, 10_000);
+      });
+      try {
+        const response = await Promise.race([fetchImpl(new Request(request, { signal: controller.signal })), deadline]);
+        httpStatus = response.status;
+        if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502,response.status);
+        if (response.status === 402) throw new SimpleFinError('simplefin_payment_required',502,response.status);
+        if (response.status === 429) throw new SimpleFinError('simplefin_rate_limited',429,response.status);
+        if ((response.status >= 300 && response.status < 400) || !response.ok) {
+          throw new SimpleFinError("simplefin_pull_refused", 502, response.status);
+        }
+        answers.push(JSON.parse(await Promise.race([boundedText(response, MAX_BODY_BYTES, controller.signal), deadline])));
+      } finally { clearTimeout(timer); }
     }
   } catch (error) {
     // Before the request the trouble is the Brain's own, not SimpleFIN's.

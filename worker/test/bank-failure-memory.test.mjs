@@ -98,3 +98,28 @@ test('forged fields, invalid times and old bank events cannot escape via a saved
   const result=projectHelpBundle({sync_log:{bank_failures:input}},now);
   assert.deepEqual(result.sync_log.bank_failures,[row,{...row,code:'BANK_SYNC_FAILED'}]);
 });
+for (const provider of ['simplefin','plaid']) {
+  test(provider+' bounds a stalled response body and records the timeout',async t=>{
+    const f=await fixture(t,provider);
+    t.mock.timers.enable({apis:['setTimeout']});
+    let started,release,calls=0;
+    const entered=new Promise(resolve=>{started=resolve;});
+    const fetchImpl=async()=>{
+      calls++;
+      return new Response(new ReadableStream({
+        pull(controller){release=()=>{try { controller.close(); } catch { /* already cancelled */ }}; started();},
+      },{highWaterMark:0}));
+    };
+    const pending=provider==='simplefin' ?
+      runSimpleFinMaintenance(f.env,{now:stamp,scheduled:true,fetchImpl}) :
+      syncPlaidItem(f.env,'synthetic-bank',{now:stamp,actor:'cloud',fetchImpl});
+    await entered;
+    t.mock.timers.tick(31000);
+    const timedOut=await Promise.race([pending.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]);
+    release();
+    await pending;
+    assert.equal(calls,1);
+    assert.equal(timedOut,true);
+    await help(f,provider,'timeout',200);
+  });
+}
