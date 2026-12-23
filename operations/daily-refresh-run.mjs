@@ -14,13 +14,14 @@ import {createConfiguredDriveHistoryBridge} from './drive-history-refresh-bridge
 import {createConfiguredDriveBridge} from './drive-refresh-bridge.mjs';
 import { configuredRefreshClient, laptopOwnershipRunner } from "./refresh-ownership.mjs";
 /** Sequential execution and per-source proof for the daily machine-pull plan. */
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { LOCAL_FILE_LOCKED, replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { dailyRefreshIdentity, dailyRefreshPrincipal, registeredDailyPlan } from "./daily-refresh-plan.mjs";
 import { dailyActiveStore, dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
 import { runDailyHelpIntake } from "./daily-help-intake.mjs";
@@ -1249,8 +1250,18 @@ function dailyReceiptWriter(plan, { home = homedir() } = {}) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
     const staged = `${path}.tmp-${process.pid}`;
-    writeFileSync(staged, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    renameSync(staged, path);
+    // Our own left-over of an earlier failed write must not stop this one.
+    rmSync(staged, { force: true });
+    try {
+      writeFileSync(staged, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+      // A virus scan or a backup can hold the receipt open for a moment.
+      replaceFileWithRetrySync(staged, path);
+    } catch (error) {
+      // A source's receipt is only a step: the closing receipt names every source again and
+      // replaces it. A lock on the step must not cost the later sources their turn.
+      if (receipt.kind !== "daily_refresh_source" || error?.supportCode !== LOCAL_FILE_LOCKED) throw error;
+      return;
+    } finally { rmSync(staged, { force: true }); }
     chmodSync(path, 0o600);
   };
 }
