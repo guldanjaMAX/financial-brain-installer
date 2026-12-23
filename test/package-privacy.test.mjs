@@ -1383,6 +1383,7 @@ const expected = [
   "worker/src/lib/fin-d1.js",
   "worker/src/lib/ledger-question.js",
   "worker/src/lib/ledger-reader.js",
+  "worker/src/lib/ledger-digit-pairs.js",
   "worker/src/lib/clean-money.js",
   // Reviewed pure platform identity/types and request-local transfer proof.
   "worker/src/lib/money-platform.js",
@@ -1604,6 +1605,7 @@ const expected = [
   // pages private family identities inside the Worker and emits aggregates.
   "worker/src/lib/documents-summary.js",
   "worker/src/lib/system-status.js",
+  "worker/src/lib/brain-update-guidance.js",
   "worker/src/lib/owner-source-status.js",
   "worker/src/lib/owner-times.js",
   "worker/src/lib/owner-status-answer.js",
