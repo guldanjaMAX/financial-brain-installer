@@ -85,6 +85,15 @@ export function decideDailyCatchup({ plan, definitionHash, inventory, sourceName
   if (!coverageBlocked && coverage.length && coverage.every(Boolean)) return { reason: "daily_slot_already_checked" };
   // A local attempt alone can only defer a retry.
   const elapsed = checkedAt - Date.parse(attempt?.attempted_at);
+  // A one-hour clock correction can put a completed attempt ahead of us.
+  // A local folder still needs a walk on this computer. Never defer
+  // missing or unhealthy sources on the strength of a previous attempt.
+  if (!coverageBlocked && !localChecks?.size && sourceNames.length &&
+      sourceNames.every(name => inventory?.[name]?.status === "ready" && inventory[name].state === "ok") &&
+      elapsed < 0 && elapsed >= -60 * MINUTE && attempt.outcome === "complete" &&
+      attempt.identity === metadata.identity && attempt.definition_hash === definitionHash &&
+      attempt.source_plan_hash === metadata.source_plan_hash &&
+      attempt.slot === latestDailySlot(plan, new Date(attempt.attempted_at))) return { reason: "daily_clock_rewind" };
   if (sameAttempt &&
       ["started", "incomplete"].includes(attempt.outcome) && elapsed >= 0 && elapsed < COOLDOWN) {
     return { reason: "daily_slot_retry_cooldown" };

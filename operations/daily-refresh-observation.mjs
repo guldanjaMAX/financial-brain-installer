@@ -20,6 +20,7 @@ const ERRORS = new Set([DAILY_RUN_ERROR, "One or more daily sources failed or di
 export const DAILY_CATCHUP_REASONS = Object.freeze({
   daily_update_finishing: "The update was finishing. Sources will be checked at the next scheduled run.",
   daily_no_source_check: "No source check was confirmed in this run.",
+  daily_clock_rewind: "The clock moved back. The last update finished. The next scheduled update will check again.",
   daily_slot_already_checked: "Every eligible source was already checked for this daily slot.",
   daily_slot_retry_cooldown: "The daily slot was attempted recently and is eligible again after a 15-minute cooldown.",
   daily_lock_pid_reused: "The previous daily run's process ID was reused. No sources ran. The next scheduled run will check the lock again. You can also retry with brain daily run after the lock recovery window.",
