@@ -1,3 +1,4 @@
+import { imessageCaptureFailureReason } from "./operations/imessage-capture-proof.mjs";
 import { gmailAttachmentFields, gmailStopFields, projectHelpCloudConnections, helpBankTieOut, projectHelpDaily, projectHelpCalendar } from './help-intake-contract.mjs';
 import { buildHelpDiagnostics, HELP_SOURCE_KINDS, isHelpDiagnosticLine } from "./help-diagnostics.mjs";
 import { buildHelpEvidence, helpEvidenceCode, validHelpEvidence } from "./help-evidence.mjs";
@@ -51,6 +52,8 @@ export function projectHelpBundle(input, now = Date.now()) {
     return {
       row: index + 1, kind, state: states.has(row?.state) ? row.state : "unknown",
       issue_code: code(row?.issue_code), ...diagnosticError(row, provider),
+      ...(kind === "imessage" && row?.capture_reason
+        ? { capture_reason: imessageCaptureFailureReason({ reason: row.capture_reason }) } : {}),
       last_attempt_at: instant(row?.last_attempt_at, now), last_good_run_at: instant(row?.last_good_run_at, now),
       failed: count(row?.failed), refused: count(row?.refused),
       ...(kind === "gmail" ? {
@@ -139,7 +142,7 @@ export function collectHelpBundle(checkup, now) {
     sources: checkup.sources?.map((source, index) => {
       const attempt = attempts.get((index + 1) + "/" + instant(source.last_attempt_at, now));
       return {
-        kind: source.kind, state: source.state, issue_code: source.last_attempt_code ?? source.issue_code ?? source.reason_code,
+        kind: source.kind, state: source.state, capture_reason: source.capture_reason, issue_code: source.last_attempt_code ?? source.issue_code ?? source.reason_code,
         provider_error_code: source.provider_error_code ?? attempt?.provider_error_code ?? source.reason_code,
         provider_error_message: source.provider_error_message ?? attempt?.provider_error_message,
         last_attempt_at: source.last_attempt_at, last_good_run_at: source.last_good_run_at,

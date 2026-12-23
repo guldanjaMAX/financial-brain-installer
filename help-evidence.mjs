@@ -1,3 +1,4 @@
+import { captureIssueCode, imessageCaptureFailureReason } from "./operations/imessage-capture-proof.mjs";
 import { driveFailureDetail, sourceFailureDetailLine, isSourceFailureDetailLine } from './worker/src/lib/source-receipt.js';
 import { constants, closeSync, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync } from 'node:fs';
 import { release, homedir } from 'node:os';
@@ -256,6 +257,19 @@ export function readGmailCounts(path, readJson = readHelpLocalJson) {
   } catch { return null; }
 }
 
+function applyLocalIssue(s,issue,now){
+  const at=Date.parse(issue?.observed_at);
+  if(!s.name || issue?.source!==s.name || !(at<=now) || at<=Date.parse(s.last_attempt_at) ||
+    at<=Date.parse(s.last_good_run_at) || helpEvidenceCode(issue.issue_code)==='unknown')return false;
+  s.last_attempt_at=issue.observed_at;
+  s.last_attempt_code=s.reason_code=issue.issue_code;
+  delete s.provider_error_code;
+  delete s.provider_error_message;
+  delete s.last_attempt_refused;
+  delete s.failed_documents;
+  return true;
+}
+
 /** Reuse already-observed doctor data and local checkpoints, never rerun a check. */
 export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},daily,workerSchedule,now=Date.now(),readJson=readHelpLocalJson,installedCopies=[],home=checkup.helpHome,sealed=false}={}) {
   const d={...checkup.diagnostics,observed_at:new Date(now).toISOString(),brain_host:manifest.brain?.domain ?? checkup.diagnostics?.brain_host,
@@ -287,15 +301,7 @@ export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},da
     // A laptop failure can precede any Worker request. Project the newer
     // attempt into both forms of Help, preserving the last proven success.
     for(const issue of d.daily_proof?.issues??[]){
-      const at=Date.parse(issue?.observed_at);
-      if(!s.name || issue?.source!==s.name || !(at<=now) || at<=Date.parse(s.last_attempt_at) ||
-        at<=Date.parse(s.last_good_run_at) || helpEvidenceCode(issue.issue_code)==='unknown')continue;
-      s.last_attempt_at=issue.observed_at;
-      s.last_attempt_code=s.reason_code=issue.issue_code;
-      delete s.provider_error_code;
-      delete s.provider_error_message;
-      delete s.last_attempt_refused;
-      delete s.failed_documents;
+      applyLocalIssue(s,issue,now);
     }
     // Use the same exact identifier on both sides; no one-sided normalisation.
     if(daily?.replacementSources?.includes(s.name))s.schedule_present=true;
@@ -350,7 +356,19 @@ export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},da
   if(sources)mark('sources','ok','CHECK_OK');else mark('sources','failed','NOT_RECORDED');
   if(root && manifest.corpora?.imessage?.enabled===true){
     try{const proof=readJson(join(root,'.brain-ingest-imessage.json.capture-proof'));
-      d.messages=[{source:sources?.findIndex(s=>s.kind==='imessage')+1||null,
+      // The scheduled capture command always uses the default source.
+      let index=sources?.findIndex(s=>s.kind==='imessage' && s.name==='imessage') ?? -1;
+      const reason=imessageCaptureFailureReason(proof);
+      const issue_code=proof.complete===false ? captureIssueCode(reason) : null;
+      if(sources && issue_code && Date.parse(proof.observed_at)<=now){
+        if(index<0 && !sources.some(s=>s.name==='imessage')){
+          index=sources.push({name:'imessage',kind:'imessage',state:'unknown'})-1;
+        }
+        if(index>=0 && applyLocalIssue(sources[index],{source:'imessage',issue_code,observed_at:proof.observed_at},now)){
+          sources[index].capture_reason=reason;
+        }
+      }
+      d.messages=[{source:index+1||null,
         helper:proof.reason==='full_disk_access_denied'?'permission-denied':proof.complete===true?'completed':proof.reason==='credential_refused'?'blocked':'unverified',
         last_captured:proof.last_captured_at,blocked_by_message:proof.blocked_by_message,
         ...(proof.complete===false ? {failure_detail:proof.failure_detail} : {})}];mark('capture','ok','CHECK_OK');

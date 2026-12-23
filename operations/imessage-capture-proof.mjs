@@ -21,7 +21,16 @@ export function imessageCaptureFailureReason(error) {
     (typeof reason === "string" && /^capture_http_[45]\d{2}$/u.test(reason)) ? reason : "capture_unverified";
 }
 
-export function writeImessageCaptureProof(path, proof) {
+export function captureIssueCode(reason) {
+  if (/^capture_http_[45]\d{2}$/u.test(reason)) return sourceReceiptIssueCode({status:Number(reason.slice(-3))});
+  if (["full_disk_access_denied", "chat_db_missing"].includes(reason)) return "INPUT_REFUSED";
+  if (reason === "capture_transport_failed") return "NETWORK_UNREACHABLE";
+  if (["chat_db_unreadable", "capture_checkpoint_unreadable", "capture_response_invalid",
+    "capture_receipt_invalid"].includes(reason)) return "EXTRACTION_FAILED";
+  return reason === "backlog_pending" ? null : "INGEST_FAILED";
+}
+
+export function writeImessageCaptureProof(path, proof, { now = () => new Date() } = {}) {
   const id = randomUUID();
   const target = proofPath(path);
   const staged = `${target}.tmp-${id}`;
@@ -34,7 +43,7 @@ export function writeImessageCaptureProof(path, proof) {
     } catch { /* Old metadata must never stop the current capture proof. */ }
   }
   try {
-    writeFileSync(staged, JSON.stringify({ id, ...proof,
+    writeFileSync(staged, JSON.stringify({ id, ...proof, observed_at: now().toISOString(),
       ...(lastCaptured ? { last_captured_at: lastCaptured } : {}),
     }), { flag: "wx", mode: 0o600 });
     renameSync(staged, target);
