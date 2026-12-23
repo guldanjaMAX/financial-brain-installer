@@ -1352,7 +1352,18 @@ async function openDifference(env, tenantId, before, stamp, usualStart) {
         AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0
         AND NOT (t.direction='outflow' AND COALESCE(t.posted_on BETWEEN l.feed_replaces_import_from AND l.feed_replaces_import_through,0))`,
   ).bind(tenantId, check.account_slug, addDays(first, -3)).all());
-  return { before, check, inventory, saved, gap, first, settled, usualStart, opening, linked, early: lefts.slice(0, 3).flatMap(({ left, same }) => [left, same]) };
+  // After the uncertain opening days, a purchase and its refund can
+  // cancel out of today's gap. Compare only consecutive daily balances.
+  const changes = new Set();
+  const afterOpening = addDays(opening, 3);
+  for (let i = 1; i < lefts.length; i++) {
+    const { day, left } = lefts[i], previous = lefts[i - 1];
+    if (previous.day >= first && previous.day > afterOpening && day === addDays(previous.day, 1) && left !== previous.left) {
+      changes.add(left - previous.left);
+    }
+  }
+  const offsets = [...changes].filter(amount => changes.has(-amount));
+  return { before, check, inventory, saved, gap, first, settled, usualStart, opening, linked, offsets, early: lefts.slice(0, 3).flatMap(({ left, same }) => [left, same]) };
 }
 
 async function readOlderDays(env, tenantId, itemRef, { start, end }, fetchImpl) {
@@ -1390,7 +1401,7 @@ const TAKEN_BACK = "Absent from verified SimpleFIN posted history";
 const takenBack = row => row.removed_at !== null && row.superseded_by_id === null && row.removal_reason === TAKEN_BACK;
 
 /** What makes the difference zero, or null: the payments to add, and at most one of our own to take back. */
-async function missingPayments(account, { inventory, saved, gap: whole, first, settled, usualStart, opening, linked, early }, range, staged) {
+async function missingPayments(account, { inventory, saved, gap: whole, first, settled, usualStart, opening, linked, offsets, early }, range, staged) {
   const { currency } = account, ids = new Set(), listed = [];
   const epoch = value => value != null && Number.isSafeInteger(Number(value)) ? Number(value) : null;
   const text = (value, length) => value == null ? null : String(value).slice(0, length);
@@ -1430,8 +1441,15 @@ async function missingPayments(account, { inventory, saved, gap: whole, first, s
   const certain = fresh.filter(txn => !doubtful(txn)), sure = certain.filter(txn => !inFile(txn)), total = rows => rows.reduce((sum, txn) => sum + txn.rawAmountMinor, 0);
   // What the file holds stays out, and its part of the difference stays open. Only the rest is looked for.
   const gap = whole - total(certain.filter(inFile));
+  // Leave the difference open until both sides are listed. A posting
+  // taken back and now returned has its own proof for the opposite move.
+  const explained = rows => offsets.every(amount => rows.some(txn =>
+    txn.rawAmountMinor === amount || (txn.rawAmountMinor === -amount &&
+      inventory.rows.some(row => takenBack(row) && row.txn_uid === txn.uid && signedMinor(row) === txn.rawAmountMinor))));
   // Payments of the opening day only as far as one of the first balances after it was short: the opening may hold the others.
-  const fits = rows => total(rows) === gap && (own => !own.length || early.includes(total(own)))(rows.filter(txn => txn.postedOn === opening));
+  const fits = rows => total(rows) === gap &&
+    explained(rows) &&
+    (own => !own.length || early.includes(total(own)))(rows.filter(txn => txn.postedOn === opening));
   // All together, or all but those of the opening day.
   for (const all of [sure, sure.filter(txn => txn.postedOn > opening)]) if (all.length && fits(all)) return { add: all };
   // Only rows the usual read never saw on their date are our own. One that came back under a new reference is not gone.

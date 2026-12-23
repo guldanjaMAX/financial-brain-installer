@@ -846,3 +846,25 @@ for (const [name, stop, rows, ...either] of [
     assert.ok(s.asked(stop).length === 2 && s.asked(stop + 2).length === 1);
   }
 });
+
+test('A late list that fits today still leaves an earlier unexplained round trip open', async t => {
+  const s = await bank(t);
+  const rows = [pay('first', 4, -5), pay('tools', 6, -170, 16), pay('rent', 8, -55, 14),
+    pay('refund', 11, 170, 16), pay('credit', 12, 226, 14)];
+  await s.through(3, 14, rows);
+  assert.ok(s.asked(14).length === 2);
+  assert.deepEqual([state(s.check()), names(s)], [['gap', -5500, 1], ['first', 'credit']]);
+  await s.through(15, 17, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['first', 'tools', 'rent', 'refund', 'credit']]);
+});
+
+test('An earlier charge cannot fill the gap left by a second charge after a refund', async t => {
+  const s = await bank(t);
+  const rows = [pay('first', 4, -5), pay('tools', 6, -138, 10), pay('rent', 8, -54, 13),
+    pay('refund', 11, 138, 15), pay('other', 12, -138, 16), pay('credit', 12, 281, 13)];
+  await s.through(3, 13, rows);
+  assert.ok(s.asked(13).length === 2);
+  assert.deepEqual([state(s.check()), names(s)], [['gap', -19200, 1], ['first', 'credit']]);
+  await s.through(14, 17, rows);
+  assert.deepEqual([state(s.check()), names(s).sort()], [['match', 0, 0], ['credit', 'first', 'other', 'refund', 'rent', 'tools']]);
+});
