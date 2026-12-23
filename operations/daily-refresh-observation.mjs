@@ -1,5 +1,5 @@
 /** Bounded local run evidence. Never retain source output or raw exceptions. */
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync, chmodSync, unlinkSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync, chmodSync, unlinkSync } from "node:fs";
 import { validSourceProgress } from "./source-progress-policy.mjs";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
@@ -185,7 +185,7 @@ function dailyStateStore(identity, options, preparedDirectory, filename, maxByte
         try {
           // New files inherit the owner-only DACL of this directory. The
           // replacement is a rename within that same directory and volume.
-          writeSync(fd, JSON.stringify(record) + "\n");
+          writeComplete(fd, Buffer.from(JSON.stringify(record) + "\n"));
           fsyncSync(fd);
         } finally { closeSync(fd); }
         replaceFileWithRetrySync(temporary, path, { ...settings, revalidate: () => {
@@ -318,10 +318,54 @@ export function appendDailySourceFailure(identity, record, options = {}) {
   return appendDailyRecord(identity, bytes, settings);
 }
 
+function writeComplete(fd, bytes) {
+  for (let offset = 0; offset < bytes.length;) {
+    const count = writeSync(fd, bytes, offset, bytes.length - offset);
+    if (!count) throw new Error("daily record write made no progress");
+    offset += count;
+  }
+}
+
+// Only an unterminated final fragment of our own JSON-line format is
+// recoverable. Never skip a malformed closed line or rewrite a valid record.
+function tornTail(text) {
+  if (!text || text.endsWith("\n")) return false;
+  const tail = text.slice(text.lastIndexOf("\n") + 1);
+  const prefix = '{"schema_version":1,';
+  if (!(tail.startsWith(prefix) || prefix.startsWith(tail))) return false;
+  try { JSON.parse(tail); return false; } catch { return true; }
+}
+
+function repairTail(path, prior, settings) {
+  if (!prior?.size || prior.size > DAILY_LOG_MAX_BYTES) return prior;
+  const fd = openSync(path, constants.O_RDWR | (constants.O_NOFOLLOW || 0));
+  try {
+    const file = fstatSync(fd);
+    assertOwner(file, settings.platform);
+    if (file.ino !== prior.ino || file.dev !== prior.dev || !file.isFile() || file.nlink !== 1 ||
+        file.size !== prior.size) throw new Error("the daily log changed before recovery");
+    const last = Buffer.alloc(1);
+    if (readSync(fd, last, 0, 1, file.size - 1) !== 1) throw new Error("short daily log read");
+    if (last[0] === 10) return file;
+    const data = Buffer.alloc(file.size);
+    if (readSync(fd, data, 0, file.size, 0) !== file.size) throw new Error("short daily log read");
+    const offset = data.lastIndexOf(10) + 1;
+    const tail = data.subarray(offset).toString("utf8");
+    if (tornTail(tail)) ftruncateSync(fd, offset);
+    else {
+      JSON.parse(tail);
+      if (file.size === DAILY_LOG_MAX_BYTES || writeSync(fd, Buffer.from("\n"), 0, 1, file.size) !== 1)
+        throw new Error("cannot close daily record");
+    }
+    fsyncSync(fd);
+    return fstatSync(fd);
+  } finally { closeSync(fd); }
+}
+
 function appendDailyRecord(identity, bytes, settings) {
   const paths = prepare(identity, settings);
   return withLogAppendLock(paths.directory, settings, () => {
-    const prior = assertFile(paths.log_path, settings);
+    const prior = repairTail(paths.log_path, assertFile(paths.log_path, settings), settings);
     const history = assertFile(paths.history_path, settings);
     if (history && history.size > DAILY_LOG_MAX_BYTES) throw new Error("the daily log history exceeded its size contract");
     if (history) {
@@ -341,7 +385,7 @@ function appendDailyRecord(identity, bytes, settings) {
       if (!info.isFile() || info.nlink !== 1 || info.size + bytes.length > DAILY_LOG_MAX_BYTES) throw new Error("the daily log changed before append");
       if (settings.platform === "win32") restrictWindowsFileToCurrentUser(paths.log_path, settings);
       else fchmodSync(fd, 0o600);
-      writeSync(fd, bytes);
+      writeComplete(fd, bytes);
       fsyncSync(fd);
     } finally { closeSync(fd); }
     return paths;
@@ -365,6 +409,7 @@ export function readDailyObservation(identity, options = {}) {
     }
     const records = [];
     let sourceFailures = [];
+    let interrupted = false;
     let gmailCheckpoint;
     for (const path of [paths.history_path, paths.log_path]) {
       const info = assertFile(path, { platform: options.platform ?? process.platform });
@@ -378,9 +423,13 @@ export function readDailyObservation(identity, options = {}) {
         if (!opened.isFile() || opened.nlink !== 1 || opened.size > DAILY_LOG_MAX_BYTES) throw new Error("unsafe log file");
         const bytes = Buffer.alloc(DAILY_LOG_MAX_BYTES + 1);
         const count = readSync(fd, bytes, 0, bytes.length, 0);
-        if (count > DAILY_LOG_MAX_BYTES) throw new Error("oversized log");
+        if (count !== opened.size || count > DAILY_LOG_MAX_BYTES) throw new Error("incomplete log read");
         text = bytes.subarray(0, count).toString("utf8");
       } finally { closeSync(fd); }
+      if (path === paths.log_path && tornTail(text)) {
+        interrupted = true;
+        text = text.slice(0, text.lastIndexOf("\n") + 1);
+      }
       for (const line of text.trim().split("\n").filter(Boolean)) {
         const record = JSON.parse(line);
         if (record.kind === "source_failure") {
@@ -424,13 +473,14 @@ export function readDailyObservation(identity, options = {}) {
           ...(record.reason_code ? { reason_code: record.reason_code } : {}) });
       }
     }
-    const record = records.at(-1) ?? null;
+    const record = interrupted && records.at(-1)?.result !== "running" ? null : records.at(-1) ?? null;
     return {
       ...paths,
       record,
       last_error: record?.result === "complete" ? null : record?.error ?? null,
+      ...(interrupted ? { unreadable: true, last_error: "The final daily log entry was interrupted." } : {}),
       ...(sourceFailures.length ? { source_failures: sourceFailures } : {}),
-      ...(gmailCheckpoint ? { gmail_checkpoint: gmailCheckpoint } : {}),
+      ...(!interrupted && gmailCheckpoint ? { gmail_checkpoint: gmailCheckpoint } : {}),
     };
   } catch {
     return { ...paths, record: null, last_error: "Daily run diagnostics could not be read safely.", unreadable: true };
