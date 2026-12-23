@@ -2,6 +2,7 @@
  * live in the evaluator. Readers own bounded observations; a failed reader
  * becomes a named gap rather than hiding the other checks or exposing errors.
  */
+import { providerNoChangeCheckAt } from '../worker/src/lib/source-receipt.js';
 import { dailyTaskReadiness } from './daily-source-coverage.mjs';
 import {observeUpdateFinishCheck} from './update-finish-checks.mjs';
 
@@ -15,8 +16,10 @@ const labels = Object.freeze({
 const label = kind => Object.hasOwn(labels, kind) ? labels[kind] : 'A connected source';
 const timestamp = value => typeof value === 'string' &&
   /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value) && Number.isFinite(Date.parse(value));
+// A source whose own full check finished and found nothing counts as loaded.
 const loaded = row => [row.receipt?.first_stored_ingest_at, row.receipt?.last_stored_ingest_at,
-  row.receipt?.last_successful_run_at].some(timestamp);
+  row.receipt?.last_successful_run_at].some(timestamp) ||
+  timestamp(providerNoChangeCheckAt(row.kind, row.receipt?.latest_run));
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function readableConfiguration(manifest) {

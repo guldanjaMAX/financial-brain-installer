@@ -95,6 +95,33 @@ for (const [title, edit, code] of [
   assert.ok(result.missing.some(row => row.code === code), JSON.stringify(result));
 });
 
+// An empty calendar has nothing to store. Its own finished check is the proof.
+const emptyCheck = { outcome: 'empty', started_at: at, finished_at: '2026-12-01T00:00:05.000Z',
+  walk_complete: true, metrics_version: 1, provider_check_complete: true, files_seen: 0,
+  docs_added: 0, docs_updated: 0, docs_unchanged: 0, docs_refused: 0, docs_failed: 0 };
+const withSecondSource = (kind, run) => {
+  const evidence = healthy();
+  evidence.sources.sources.push({ name: kind, kind, registered: true, receipt: { latest_run: run } });
+  return evaluateFinishedBrain(manifest, evidence);
+};
+
+for (const kind of ['calendar', 'drive', 'upload']) test(`an empty ${kind} source whose own check finished counts as loaded`, () => {
+  assert.deepEqual(withSecondSource(kind, emptyCheck), { contract_version: 1, finished: true, missing: [] });
+});
+
+for (const [title, run] of [
+  ['the check did not finish', { ...emptyCheck, walk_complete: false }],
+  ['the calendar did not confirm its end', { ...emptyCheck, provider_check_complete: false }],
+  ['the run failed', { ...emptyCheck, outcome: 'failed', docs_failed: 1 }],
+  ['the run stopped early to go on later', { ...emptyCheck, outcome: 'partial', walk_complete: false, provider_check_complete: false }],
+  ['the run has no end', { ...emptyCheck, finished_at: null }],
+  ['there was no run', null],
+]) test(`an empty source is not loaded when ${title}`, () => {
+  const result = withSecondSource('calendar', run);
+  assert.equal(result.finished, false);
+  assert.deepEqual(result.missing, [{ code: 'source_not_loaded', message: 'Calendar has not loaded any records yet.', source_index: 2 }]);
+});
+
 test('each registered source, including a disabled provider, needs its own load proof', () => {
   const evidence = healthy();
   evidence.sources.sources.push({ name: 'second-private-source', kind: 'gmail', registered: true, receipt: {} });

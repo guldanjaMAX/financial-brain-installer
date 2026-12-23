@@ -17,8 +17,9 @@ It never returns confidence, raw errors, source names, paths, keys or URLs.
 Completion requires an installed, enabled daily task whose registered definition
 matches the current manifest and whose runtime and runner are usable; each
 registered source and each enabled manifest source must have a saved-document
-or successful-load receipt. A started run, registration, or empty success label
-alone is insufficient. A later failed refresh does not erase first-load proof.
+or successful-load receipt, or a finished full check of its own that found
+nothing to load, such as an empty calendar. A started run, registration, or
+empty success label alone is insufficient. A later failed refresh does not erase first-load proof.
 Full, bounded, stable source inventory is used rather than a first page or a
 freshness projection that omits first-load evidence.
 
