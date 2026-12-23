@@ -350,7 +350,8 @@ test("manual runs return fixed configuration reasons without including request d
   await check(clash, "CONFIG_SOURCE_NAME_CLASH",
     "Another source type already uses the custom API source name.");
 });
-test("freshness reports only the configured Worker source as active and honors the write pause", async () => {
+test("freshness reports only the configured Worker source as active and honors the write pause", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-28T12:00:00Z") });
   const settings = env();
   const prepare = settings.DB.prepare;
   const sourceNames = ["store-dashboard", "old-dashboard"];
@@ -387,7 +388,7 @@ test("freshness reports only the configured Worker source as active and honors t
     };
   };
   assert.deepEqual(await read(), { state: { "store-dashboard": "active", "old-dashboard": undefined },
-    retries: ["Catching up: Business data connection is catching up; the caught-up-through date has not been recorded; it will continue on its next scheduled run and finish on its own. The service asked us to wait."] });
+    retries: ["Catching up: Business data connection (store dashboard) is catching up; the caught-up-through date has not been recorded; it will continue on its next scheduled run and finish on its own. The service asked us to wait."] });
   finishedAt = new Date(Date.now() - 3 * 86400_000).toISOString();
   assert.deepEqual(await read(), { state: { "store-dashboard": "active", "old-dashboard": undefined }, retries: [] });
   finishedAt = currentCheck;
