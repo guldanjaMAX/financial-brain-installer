@@ -740,7 +740,10 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
           continue;
         }
         // A payment search reads the same frozen rows and decisions as the tax list.
-        if (snapshotReading) return snapshotReading({ snapshot, decisions, partial, as_of });
+        if (snapshotReading) {
+          const reply = snapshotReading({ snapshot, decisions, partial, as_of });
+          return reply && await withOwnerCorrections(env, reply, {read});
+        }
         if (taxYear) {
           const period = { from: window.from, to: window.through };
           const posted = taxPaymentRows(snapshot, decisions, period);

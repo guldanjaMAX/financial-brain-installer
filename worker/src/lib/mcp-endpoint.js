@@ -295,7 +295,7 @@ function boundedDocumentReply(id, result, search = false, original = null) {
   const confidence = ownerConfidence({percent:Math.min(89,reading.confidence?.percent ?? 0),missing:[gap]});
   // A shortened reading may drop excerpts, never the owner's correction of one.
   // In ask it is a sentence that closes the first section, where an excerpt cuts first.
-  const corrected = sections[0].match(/You corrected [^\n]*? remains unchanged\. \[\d+\]/g) || [];
+  const corrected = sections[0].match(/(?:You corrected |You told me(?: on [A-Z][a-z]{2} \d{1,2}, \d{4})? that “)[^\n]*? remains unchanged\. \[\d+\]/g) || [];
   const shorten = (section,i,max) => i ? excerpt(section,max)
     : [excerpt(section,max)].concat(corrected).filter((line,at,all) => !at || !all[0].includes(line)).join('\n');
   const base = {

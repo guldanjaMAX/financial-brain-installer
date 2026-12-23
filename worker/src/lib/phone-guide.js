@@ -281,6 +281,7 @@ function fileAnswer(brain, canSave) {
   return paragraphs(`I can't put a file into your Brain from this chat. ${onComputer('Load this folder into my Brain')}`,
     'Claude then asks you which folder the file is in.',
     drive && 'From your phone, you can save the file in Google Drive, in a folder that your Brain reads. It comes in with the next load.',
+    canSave && 'For a photo, attach it and ask me to save it. I can save the original if this chat sends me the picture.',
     canSave && 'I can also save the main points as a note right here. Just say: Save this to my Brain');
 }
 
