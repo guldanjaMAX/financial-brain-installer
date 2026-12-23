@@ -9,7 +9,7 @@ export function HelpDraft({ signedOut = false }: { signedOut?: boolean }) {
     {draft ? <>
       <label>Your draft<textarea value={draft} readOnly onFocus={e => e.target.select()} /></label>
       <div className="slice-actions"><button onClick={async () => {
-        try { await navigator.clipboard.writeText(draft); setCopyStatus(signedOut ? "Copied. You can share the draft with your installer." : "Copied. Paste this draft into your connected assistant."); }
+        try { await navigator.clipboard.writeText(draft); setCopyStatus(signedOut ? "Copied. Paste it into Claude." : "Copied. Paste this draft into your connected assistant."); }
         catch { setCopyStatus("Select the draft to copy it on your device."); }
       }}>Copy draft</button><button onClick={() => { setDraft(""); setCopyStatus(""); }}>Edit draft</button></div>
       <p role="status">{copyStatus || "Draft prepared on this device. Nothing shared."}</p>
