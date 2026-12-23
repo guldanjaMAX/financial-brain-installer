@@ -796,11 +796,15 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope) {
   const pairing = pairOwnTransfers(pairingRows, bySlug, { directedEvidence: inflowPairing });
   if ((intent.kind === 'expense_summary' || intent.kind === 'largest' && intent.direction === 'outflow') &&
       rows.some(row => accountKindReviewRequired(row, bySlug))) return { reason: 'ledger_account_kind_review_required' };
-  const eligiblePairs = pairing.pairs.filter(pair => [pair.out, pair.in].every(eligible));
+  // Two texts that name each other's digits are proof on their own; unverified
+  // history around them cannot turn the movement into spending or income.
+  const settledRow = row => readableRow(row) && usableAccount(bySlug.get(row.effective_account_slug));
+  const admits = (pair, row) => pair.namedByDigits ? settledRow(row) : eligible(row);
+  const eligiblePairs = pairing.pairs.filter(pair => [pair.out, pair.in].every(row => admits(pair, row)));
   // Candidate row markers and conditional figures describe eligible pairs.
   // Rejected pairs remain unmatched below, without acquiring pair authority.
   pairing.candidateRows = new Set(eligiblePairs.flatMap(pair => [pair.out.id, pair.in.id]));
-  const rejectedEndpoints = pairing.pairs.filter(pair => ![pair.out, pair.in].every(eligible)).flatMap(pair => [pair.out, pair.in]);
+  const rejectedEndpoints = pairing.pairs.filter(pair => ![pair.out, pair.in].every(row => admits(pair, row))).flatMap(pair => [pair.out, pair.in]);
   const pairs = eligiblePairs.filter(pair => intent.kind === "expense_summary"
     ? selected.has(pair.out.effective_account_slug) && inWindow(pair.out)
     : [pair.out, pair.in].some(row => selected.has(row.effective_account_slug) && inWindow(row))).filter(pair => {

@@ -194,6 +194,16 @@ export async function readUncertainScopeAccounts(env, { tenantId = env.BANK_FEED
   return accounts;
 }
 
+// Some feeds send no account number field; the digits stand only at the end of the
+// account name. Read them for the answer alone. The stored number stays empty: it is
+// part of the identity the owner approved for a link, and every link and collision
+// check has already used the stored value when this runs.
+const withNamedDigits = account => {
+  if (account.mask || account.feed_mode !== 'live') return account;
+  const digits = /(?:\(|\.{2,}|…|[xX*•#]|- ?|\bending in )(\d{4})\)?\s*$/.exec(String(account.label ?? ''))?.[1];
+  return digits ? { ...account, mask: digits } : account;
+};
+
 function groupAccounts(accounts) {
   if (accounts.length > MAX_ACCOUNTS) throw new Error("ledger account limit");
   // A missing independent gross-history comparison lowers completeness, not
@@ -240,7 +250,7 @@ function groupAccounts(accounts) {
   // Both approved links and unresolved collisions use provider observations.
   // A classification review cannot settle an independent identity question or
   // admit two copies of an expense by changing just one candidate's kind.
-  accounts = accounts.map(applyAccountKindReview);
+  accounts = accounts.map(applyAccountKindReview).map(withNamedDigits);
   for (const account of accounts) {
     const key = approved.get(account.account_slug) || account.account_slug;
     if (!groups.has(key)) groups.set(key, []);

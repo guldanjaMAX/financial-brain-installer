@@ -1,4 +1,5 @@
 import { vendorAliasesFor } from "./vendor-aliases.js";
+import { digitPairKind, digitPairs } from './ledger-digit-pairs.js';
 import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, normalizeTransferMemo, plaidTransferPairEvidence,
   possiblePlaidOwnCredit, transferCounterparty, transferGroupMemo } from './transfer-group-label.js';
 
@@ -565,6 +566,8 @@ export function accountKindReviewRequired(row, accounts) {
     [source, destinations[0]].some(account => account?.account_kind === 'other' || hasAccountKindConflict(account));
 }
 
+const digitPairRules = { normalize: normalizeLedgerText, outsidePayee: hasIndependentOutsidePayee, expenseCategory: hasExplicitExpenseCategory };
+
 // Advisory equal-amount matches are not enough to remove money. Both legs
 // must identify the unique owned counterparty without outside attribution.
 export function isDirectedOwnedTransfer(pair, accounts, { loanAdvance = false } = {}) {
@@ -576,6 +579,7 @@ export function isDirectedOwnedTransfer(pair, accounts, { loanAdvance = false } 
       pair.out.currency !== pair.in.currency) return false;
   if (!loanAdvance && ![pair.out, pair.in].some(hasExplicitExpenseCategory) &&
       plaidTransferPairEvidence(pair, accounts, resolvesExactAccount) === 'plaid_transfer_endpoint') return true;
+  if (!loanAdvance && digitPairKind(pair, accounts, digitPairRules)) return true;
   const unconflicted = (row, other) => {
     const text = normalizeLedgerText(`${row.description || ""} ${row.payee || ""} ${row.category || ""}`);
     if (/\b(?:customer|client|invoice|refund|refunded|reversal|reversed|reimbursement|chargeback|income|revenue|sale|sales)\b/.test(text)) return false;
@@ -692,7 +696,11 @@ export function classifyOwnedMovement(pair, accounts) {
   return null;
 }
 export function pairOwnTransfers(rows, accounts = new Map(), { directedEvidence = false } = {}) {
-  const candidates = rows.filter(row => row.amount_minor > 0);
+  // Settle the pairs that name each other's digits first. Money moved on through
+  // three own accounts puts one amount on each, and would otherwise pair with none.
+  const settled = digitPairs(rows, accounts, digitPairRules);
+  const taken = new Set(settled.flatMap(pair => [pair.out.id, pair.in.id]));
+  const candidates = rows.filter(row => row.amount_minor > 0 && !taken.has(row.id));
   const buckets = new Map();
   const bucketKey = (row, direction, day) => JSON.stringify([row.currency, row.amount_minor, direction, day]);
   for (const row of candidates) {
@@ -716,7 +724,8 @@ export function pairOwnTransfers(rows, accounts = new Map(), { directedEvidence 
     }
     if (count === 1) peers.set(row.id, peer);
   }
-  const pairs = [], candidateRows = new Set();
+  const pairs = settled.map(pair => ({ ...pair, namedByDigits: true, reason: 'equal amounts, opposite directions, dates within three days; the bank texts name the accounts by their last four digits' }));
+  const candidateRows = new Set(taken);
   for (const out of candidates.filter(row => row.direction === "outflow")) {
     const incoming = peers.get(out.id);
     // A deterministic tie-break would invent an ownership match in the

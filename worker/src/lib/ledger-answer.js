@@ -365,8 +365,8 @@ const matchesDescriptionKeyword = (row, keyword) => {
 // neither account of unconfirmed kind, the incoming leg selected and in the
 // window, and directed reciprocal owned-account evidence. Coincident amounts,
 // bank text alone or an attribution caveat never remove or admit a credit.
-function provedOwnInflowPair(pair, { eligible, excludedPayments, selected, inWindow, bySlug }) {
-  return [pair.out, pair.in].every(row => eligible(row) && !excludedPayments.has(row.id) &&
+function provedOwnInflowPair(pair, { admits, excludedPayments, selected, inWindow, bySlug }) {
+  return [pair.out, pair.in].every(row => admits(pair, row) && !excludedPayments.has(row.id) &&
       bySlug.get(row.effective_account_slug).account_kind !== "other") &&
     selected.has(pair.in.effective_account_slug) && inWindow(pair.in) && isDirectedOwnedTransfer(pair, bySlug);
 }
@@ -2039,11 +2039,15 @@ async function ledgerActivityAnswer({ env, intent, accounts, inventory, requeste
   // Ranking observed rows remains useful while account types are unconfirmed.
   // Qualification is applied after ranking so no candidate disappears.
   if (kindReviewRequired && intent.kind === 'largest') intent = { ...intent, accountTypeUnconfirmed: true };
-  const eligiblePairs = pairing.pairs.filter(pair => [pair.out, pair.in].every(row => eligible(row) && !excludedPayments.has(row.id)));
+  // Two texts that name each other's digits are proof on their own; unverified
+  // history around them cannot turn the movement into spending or income.
+  const settledRow = row => readableRow(row) && usableAccount(bySlug.get(row.effective_account_slug));
+  const admits = (pair, row) => pair.namedByDigits ? settledRow(row) : eligible(row);
+  const eligiblePairs = pairing.pairs.filter(pair => [pair.out, pair.in].every(row => admits(pair, row) && !excludedPayments.has(row.id)));
   // Candidate row markers and conditional figures describe eligible pairs.
   // Rejected pairs remain unmatched below, without acquiring pair authority.
   pairing.candidateRows = new Set(eligiblePairs.flatMap(pair => [pair.out.id, pair.in.id]));
-  const rejectedEndpoints = pairing.pairs.filter(pair => ![pair.out, pair.in].every(eligible)).flatMap(pair => [pair.out, pair.in]);
+  const rejectedEndpoints = pairing.pairs.filter(pair => ![pair.out, pair.in].every(row => admits(pair, row))).flatMap(pair => [pair.out, pair.in]);
   // A named recurring answer must not acquire citations from an unrelated
   // movement elsewhere in the authorized window. Pair competition above still
   // sees every row; only the displayed scope is narrowed here.
@@ -2066,7 +2070,7 @@ async function ledgerActivityAnswer({ env, intent, accounts, inventory, requeste
   // money in, so a credit money in subtracts is never a payer either.
   const payerReading = ["merchant", "category"].includes(intent.kind) && intent.direction === "inflow";
   const payerListing = payerReading && !intent.match;
-  const inflowMembership = { eligible, excludedPayments, selected, inWindow, bySlug };
+  const inflowMembership = { admits, excludedPayments, selected, inWindow, bySlug };
   const provedOwnInflow = payerReading ? pairOwnTransfers(pairingRows, bySlug, { directedEvidence: true }).pairs
     .filter(pair => provedOwnInflowPair(pair, inflowMembership)) : [];
   const provedOwnInflowIds = new Set(provedOwnInflow.map(pair => pair.in.id));
