@@ -319,7 +319,8 @@ const yearCoverageSql = (environment, instant) => `WITH fin_transactions AS MATE
   LEFT JOIN simplefin_account_assignments s ON p.is_plaid=0 AND s.tenant_id=p.tenant_id AND s.account_ref=p.account_ref
   WHERE NOT (${DISCOVERED_PROVIDER_CONFLICT_SQL})
 )
-SELECT c.tenant_id AS tenant_id,c.account_slug AS account_slug,NULL AS account_ref,c.account_label AS label,c.account AS last4,c.currency,
+SELECT CASE WHEN c.identity_basis='owner_link' THEN c.account_identity END AS linked_identity,a.feed_mode,
+  c.tenant_id AS tenant_id,c.account_slug AS account_slug,NULL AS account_ref,c.account_label AS label,c.account AS last4,c.currency,
   c.first_row,c.last_row,c.identity_basis,c.coverage_verified,c.covered_from,c.covered_to,m.counts,
   (SELECT max(p.connected) FROM feed_accounts p WHERE a.feed_mode='live' AND p.tenant_id=a.tenant_id
     AND ${DISCOVERED_LEDGER_REFERENCE_SQL}) AS connected,
@@ -328,13 +329,27 @@ FROM coverage c
 JOIN main.fin_accounts a ON a.tenant_id=c.tenant_id AND a.account_slug=c.account_slug AND a.superseded_by_id IS NULL
 LEFT JOIN year_counts m ON m.tenant_id=c.tenant_id AND m.account_slug=c.account_slug
 UNION ALL
-SELECT p.tenant_id,NULL,p.account_ref,COALESCE(NULLIF(p.account_label,''),NULLIF(p.institution_label,'')),NULL,p.currency,
+SELECT NULL,NULL,p.tenant_id,NULL,p.account_ref,COALESCE(NULLIF(p.account_label,''),NULLIF(p.institution_label,'')),NULL,p.currency,
   NULL,NULL,NULL,0,NULL,NULL,NULL,p.connected,p.last_successful_sync_at
 FROM feed_accounts p WHERE p.connected AND NOT EXISTS (
   SELECT 1 FROM main.fin_accounts a WHERE a.tenant_id=p.tenant_id AND a.superseded_by_id IS NULL
     AND ${DISCOVERED_LEDGER_REFERENCE_SQL}
 )
 ORDER BY tenant_id,account_slug,account_ref LIMIT 1001`;
+
+// The owner approved both halves as one account: add their months up under the live half.
+function linkedAsOne(data) {
+  const halves = new Map(), rows = [];
+  for (const { linked_identity, feed_mode, counts, ...account } of data) {
+    const row = { ...account, counts: JSON.parse(counts ?? '{}') }, other = linked_identity && halves.get(linked_identity);
+    if (!other) { rows.push(row); if (linked_identity) halves.set(linked_identity, row); continue; }
+    const months = { ...other.counts }, days = [other, row];
+    for (const [month, n] of Object.entries(row.counts)) months[month] = (months[month] ?? 0) + n;
+    Object.assign(other, feed_mode === 'live' ? row : {}, { counts: months, last4: other.last4 ?? row.last4,
+      first_row: days.map(r => r.first_row).filter(Boolean).sort()[0] ?? null, last_row: days.map(r => r.last_row).filter(Boolean).sort().at(-1) ?? null });
+  }
+  return rows;
+}
 
 async function readYearCoverage(body, read, as_of, started, environment) {
   if (body.preset !== 'year_coverage' || Object.keys(body).some(key => !['preset', 'year', 'time_zone'].includes(key)) ||
@@ -347,8 +362,7 @@ async function readYearCoverage(body, read, as_of, started, environment) {
   const through = today < to ? today : to;
   const data = await read(yearCoverageSql(environment, started), [from, through]);
   if (data.length > 1000) throw error('MONEY_QUERY_UNAVAILABLE', 'coverage_inventory_limit');
-  const rows = data.map(({ counts, ...account }) => {
-    const byMonth = JSON.parse(counts ?? '{}');
+  const rows = linkedAsOne(data).map(({ counts: byMonth, ...account }) => {
     const months = YEAR_MONTHS.map((month, i) => ({ month, row_count: byMonth[String(i + 1).padStart(2, '0')] ?? 0 }));
     const holes = months.filter(month => month.row_count === 0).map(month => month.month);
     const coverageVerified = account.coverage_verified === 1 && account.covered_from <= today;

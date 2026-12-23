@@ -93,7 +93,8 @@ function moneyInputCtes(environment, instant) {
 ), mq_accounts AS MATERIALIZED (
   -- SQLite expands both link endpoints before materialization. Keep the
   -- sync subqueries out of those copies to bound snapshot cursor use.
-  SELECT a.*,COALESCE(l.account_identity,a.base_identity) AS account_identity,
+  -- Both halves of an approved link carry the live account's name (first column wins).
+  SELECT COALESCE(l.label,a.label) AS label,a.*,COALESCE(l.account_identity,a.base_identity) AS account_identity,
     ${assignedMoneyFeedSyncSql(environment, instant)} AS last_sync,
     CASE WHEN l.account_identity IS NOT NULL THEN 'owner_link'
       WHEN EXISTS(SELECT 1 FROM fin_account_links stale WHERE stale.tenant_id=a.tenant_id AND stale.unlinked_at IS NULL
