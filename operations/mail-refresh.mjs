@@ -36,6 +36,9 @@ function switchedOff(m, manifestPath, on = MAIL_REFRESH_ON) {
   if (!on || existsSync(join(dirname(resolve(manifestPath)), ".brain-mail-refresh-off"))) return "off";
   if (m.operations?.daily_refresh?.enabled === false) return "daily_off";
   if (m.corpora?.gmail?.enabled !== true) return "no_gmail";
+  // A prior timer and spare daily time must both honor the current selection.
+  const selection = m.operations?.daily_refresh?.sources;
+  if (selection !== undefined && selection?.gmail?.state !== "selected") return "held";
   return m.operations?.cloud_google_enabled === true ? "cloud" : null;
 }
 
