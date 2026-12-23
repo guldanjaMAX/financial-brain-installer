@@ -6049,8 +6049,9 @@ function uncertainMigrationStatementMessage(index, total, migrationName) {
  * treating that exact statement as already applied. All other statements in
  * restart-sensitive migrations must themselves be idempotent.
  * cmdMigrate supplies durable statement intent; callers with injected database
- * adapters can supply their own store. An unresolved claim never grants resend
- * authority, including when the previous process died before its first reply.
+ * adapters can supply their own store. An unresolved claim alone never grants
+ * resend authority, including when the previous process died before its first
+ * reply. Only a claim 15 minutes old with the column still absent does.
  */
 export async function runRestartSafeMigrationStatements(
   statements,
@@ -6074,8 +6075,9 @@ export async function runRestartSafeMigrationStatements(
   }
   const interval = Math.max(1, Math.trunc(Number(pollIntervalMs) || 30_000));
   const deadline = Math.max(interval, Math.trunc(Number(pollDeadlineMs) || 15 * 60_000));
-  const waitForColumnInventory = async (descriptor, firstFailure, { returnWhenAbsent }) => {
-    const startedAt = now();
+  const waitForColumnInventory = async (descriptor, firstFailure, { returnWhenAbsent, statement }) => {
+    let startedAt = now();
+    let resent = false;
     log(
       `Checking an unconfirmed database change (adding ${descriptor.table}.${descriptor.column}). ` +
       `Its delivery and completion are not yet proved. Checking every ${migrationDuration(interval)} ` +
@@ -6122,6 +6124,20 @@ export async function runRestartSafeMigrationStatements(
         return "absent";
       }
       log(`column still absent (${migrationDuration(now() - startedAt)} so far)`);
+      // Only an exact, aged ADD COLUMN claim and a successful inventory
+      // identifying the table permit one retry. Still require exact readback
+      // even when the original request races this one and wins.
+      if (!resent && inspected.results.length && inspected.results.every(row => typeof row?.name === "string") &&
+          statementIntent?.age?.(statement) >= 15 * 60_000) {
+        resent = true;
+        log(`The column is still missing after 15 minutes. Trying once more to add ${descriptor.table}.${descriptor.column} again.`);
+        try {
+          await queryStatement(statement);
+        } catch (error) {
+          if (!["duplicate", "transient"].includes(migrationFailureKind(error))) throw error;
+        }
+        startedAt = now();
+      }
     }
     // An absent column proves neither dispatch nor provider progress: the
     // process may have died between durable intent and dispatch. All failed
@@ -6169,14 +6185,14 @@ export async function runRestartSafeMigrationStatements(
       } catch (error) {
         const kind = migrationFailureKind(error);
         if (!["transient", "duplicate", ...(unresolvedIntent ? ["unreachable"] : [])].includes(kind)) throw error;
-        const result = await waitForColumnInventory(descriptor, error, { returnWhenAbsent: !unresolvedIntent });
+        const result = await waitForColumnInventory(descriptor, error, { returnWhenAbsent: !unresolvedIntent, statement });
         skipped = result === "present";
         recoveredAfterSlowApply = skipped;
       }
     }
     if (descriptor && !skipped && statementIntent &&
         (unresolvedIntent || !statementIntent.claim(statement))) {
-      await waitForColumnInventory(descriptor, null, { returnWhenAbsent: false });
+      await waitForColumnInventory(descriptor, null, { returnWhenAbsent: false, statement });
       skipped = true;
       recoveredAfterSlowApply = true;
     }
@@ -6200,7 +6216,7 @@ export async function runRestartSafeMigrationStatements(
           throw error;
         }
 
-        const result = await waitForColumnInventory(descriptor, error, { returnWhenAbsent: false });
+        const result = await waitForColumnInventory(descriptor, error, { returnWhenAbsent: false, statement });
         skipped = result === "present";
         recoveredAfterSlowApply = skipped;
       }
