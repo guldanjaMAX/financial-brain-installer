@@ -6,6 +6,10 @@ import { assignSimpleFinAccountEntity, claimSimpleFinAccess, runSimpleFinMainten
 import { bankBalanceCheckReason, readBankBalanceChecks, reviewBankOpening } from '../src/lib/bank-balance-tie-out.js';
 import { maintainSimpleFinCoverage } from '../src/lib/simplefin-coverage-review.js';
 import { queryMoney } from '../src/lib/money-query.js';
+import { readBankExport } from '../../ingest/bank-export.mjs';
+import { importBankExport } from '../src/lib/fin-import.js';
+import { maintainAccountLink } from '../src/lib/fin-account-links.js';
+import { decideFeedReplacement } from '../src/lib/feed-replaces-import.js';
 
 // A payment the bank lists after the usual three days was never saved, and its
 // difference stayed open. While a difference is open, a second step asks once a
@@ -721,6 +725,69 @@ test('F13: a read cut to 45 days tells nothing about the last days: an equal pay
   const s = await bank(t), rows = [pay('coffee', 4, -4.75), pay('late', 10, -20, 46, 11), pay('same', 45, -20)];
   await s.through(3, 46, rows);
   assert.deepEqual([state(s.check()), names(s), s.asked(46)], [['match', 0, 0], ['coffee', 'late', 'same'], [3, 45]]);
+});
+
+// The owner fills the older months from a bank file: only what the live account does not have, then the link.
+const fill = async (s, day, rows) => {
+  const usd = amount => amount > 0 ? amount.toFixed(2) : '';
+  const csv = ['Date,Description,Debit,Credit', ...rows.map(([d, text, amount]) => [date(d), text, usd(-amount), usd(amount)].join()), ''].join('\n');
+  const envelope = readBankExport(csv, { name: 'older.csv', format: 'csv', accountHint: { accountKey: 'house-older', institution: 'Example Bank', accountKind: 'checking' } });
+  assert.equal((await importBankExport(s.f.env, envelope, { entitySlug: 'owner-business', now: at(day) })).imported, true);
+  const link = { manualSlug: 'house-older', liveSlug: s.check().account_slug, now: at(day) }, plan = await maintainAccountLink(s.f.env, link);
+  assert.equal((await maintainAccountLink(s.f.env, { ...link, dryRun: false, approve: plan.plan_hash })).complete, true);
+};
+for (const [name, late, older] of [
+  ['the words of the bank file', ['late'], [[6, 'POS PURCHASE 4411 STORE', -120]]],
+  ['the words of the bank file one day earlier', ['late'], [[5, 'POS PURCHASE 4411 STORE', -120]]],
+  ['the same words twice', ['late-a', 'late-b'], [[6, 'SYNTHETIC STORE', -120], [6, 'SYNTHETIC STORE', -120]]],
+]) test(`K4: a late payment that the linked older bank file already holds is counted once, with ${name}`, async t => {
+  const s = await bank(t), rows = [pay('coffee', 4, -4.5), ...late.map(id => pay(id, 6, -120, 14, 7, { text: 'SYNTHETIC STORE' })), pay('shop', 9, -31.5)];
+  const spent = async d => (await queryMoney(s.f.env, { sql: "SELECT SUM(amount_minor) AS cents FROM txn WHERE direction='outflow'",
+    period_from: date(-58), period_to: date(31) }, { now: () => Date.parse(at(d)) + 60_000 })).rows[0].cents / 100;
+  await s.through(3, 10, rows);
+  await fill(s, 10, [[-58, 'SYNTHETIC GROCER', -50], ...older]);
+  const right = 4.5 + 31.5 + 50 + 120 * late.length;
+  assert.equal(await spent(10), right);
+  await s.through(11, 16, rows);
+  // The live account is still short of it, and the page keeps saying so.
+  assert.deepEqual([await spent(16), state(s.check()), names(s)], [right, ['gap', -12000 * late.length, 1], ['coffee', 'shop']]);
+});
+
+test('K4: once the owner has chosen the bank feed for those dates, the late payment is added and counted once', async t => {
+  // Two real, equal purchases. The file holds only the late one, and the choice pairs it with the other one: one too few until the bank lists it.
+  const s = await bank(t), rows = [pay('coffee', 4, -4.5), pay('late', 6, -4.5, 14, 7), pay('shop', 9, -31.5)];
+  const spent = async d => (await queryMoney(s.f.env, { sql: "SELECT SUM(amount_minor) AS cents FROM txn WHERE direction='outflow'",
+    period_from: date(-58), period_to: date(31) }, { now: () => Date.parse(at(d)) + 60_000 })).rows[0].cents / 100;
+  await s.through(3, 10, rows);
+  await fill(s, 10, [[-58, 'SYNTHETIC GROCER', -50], [6, 'POS PURCHASE 4411 CAFE', -4.5]]);
+  await decideFeedReplacement(s.f.env, { selector: s.check().account_slug, undo: false, now: at(10) });
+  assert.equal(await spent(10), 50 + 4.5 + 31.5);
+  await s.through(11, 16, rows);
+  assert.deepEqual([await spent(16), state(s.check()), names(s)], [50 + 4.5 + 4.5 + 31.5, ['match', 0, 0], ['coffee', 'late', 'shop']]);
+});
+
+test('K4: a late payment that only the file holds does not keep the next late one out, and the choice of the bank feed ends the difference', async t => {
+  const s = await bank(t), rows = [pay('coffee', 4, -4.5), pay('late', 6, -120, 14, 7), pay('shop', 9, -31.5), pay('next', 18, -35, 26, 19), pay('fuel', 21, -40)];
+  const spent = async d => (await queryMoney(s.f.env, { sql: "SELECT SUM(amount_minor) AS cents FROM txn WHERE direction='outflow'",
+    period_from: date(-58), period_to: date(31) }, { now: () => Date.parse(at(d)) + 60_000 })).rows[0].cents / 100;
+  await s.through(3, 10, rows);
+  await fill(s, 10, [[-58, 'SYNTHETIC GROCER', -50], [6, 'POS PURCHASE 4411 STORE', -120]]);
+  await s.through(11, 25, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['gap', -15500, 1], ['coffee', 'shop', 'fuel']]);
+  await s.through(26, 27, rows);
+  assert.deepEqual([await spent(27), state(s.check()), names(s)], [50 + 4.5 + 120 + 31.5 + 35 + 40, ['gap', -12000, 1], ['coffee', 'shop', 'next', 'fuel']]);
+  await decideFeedReplacement(s.f.env, { selector: s.check().account_slug, undo: false, now: at(27) });
+  await s.day(28, rows);
+  assert.deepEqual([await spent(28), state(s.check()), names(s)], [50 + 4.5 + 120 + 31.5 + 35 + 40, ['match', 0, 0], ['coffee', 'late', 'shop', 'next', 'fuel']]);
+});
+
+test('K4: a late payment that the linked older bank file does not hold is still added', async t => {
+  // The file has the same amount four days earlier, and coming in instead of going out.
+  const s = await bank(t), rows = [pay('coffee', 4, -4.5), pay('shop', 9, -31.5), pay('late', 10, -120, 14, 11)];
+  await s.through(3, 10, rows);
+  await fill(s, 10, [[-58, 'SYNTHETIC GROCER', -50], [6, 'SYNTHETIC STORE', -120], [10, 'SYNTHETIC STORE', 120]]);
+  await s.through(11, 16, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['coffee', 'shop', 'late']]);
 });
 
 /* ---------- what must stay as it is ---------- */

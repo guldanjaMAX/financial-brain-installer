@@ -1336,7 +1336,16 @@ async function openDifference(env, tenantId, before, stamp, usualStart) {
   // Nothing older to ask for, or the same difference stood there too early for such a day:
   // a balance may move up to three days before the date of the payment.
   if (first >= usualStart || lefts.filter(balance => balance.day < addDays(first, -3)).at(-1)?.left === gap) return null;
-  return { before, check, inventory, saved, gap, first, settled, usualStart, opening, early: lefts.slice(0, 3).flatMap(({ left, same }) => [left, same]) };
+  // The older bank file the owner has linked to this account counts in every total. What it holds is not missing there.
+  // Where the owner has chosen the bank feed for spending, each payment added here already takes its copy in the file out.
+  const linked = rowsOf(await env.DB.prepare(
+    `SELECT t.posted_on,t.direction,t.amount_minor FROM fin_account_links l
+       JOIN fin_transactions t ON t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
+      WHERE l.tenant_id=? AND l.live_account_slug=? AND l.unlinked_at IS NULL AND t.posted_on>=?
+        AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0
+        AND NOT (t.direction='outflow' AND COALESCE(t.posted_on BETWEEN l.feed_replaces_import_from AND l.feed_replaces_import_through,0))`,
+  ).bind(tenantId, check.account_slug, addDays(first, -3)).all());
+  return { before, check, inventory, saved, gap, first, settled, usualStart, opening, linked, early: lefts.slice(0, 3).flatMap(({ left, same }) => [left, same]) };
 }
 
 async function readOlderDays(env, tenantId, itemRef, { start, end }, fetchImpl) {
@@ -1374,7 +1383,7 @@ const TAKEN_BACK = "Absent from verified SimpleFIN posted history";
 const takenBack = row => row.removed_at !== null && row.superseded_by_id === null && row.removal_reason === TAKEN_BACK;
 
 /** What makes the difference zero, or null: the payments to add, and at most one of our own to take back. */
-async function missingPayments(account, { inventory, saved, gap, first, settled, usualStart, opening, early }, range, staged) {
+async function missingPayments(account, { inventory, saved, gap: whole, first, settled, usualStart, opening, linked, early }, range, staged) {
   const { currency } = account, ids = new Set(), listed = [];
   const epoch = value => value != null && Number.isSafeInteger(Number(value)) ? Number(value) : null;
   const text = (value, length) => value == null ? null : String(value).slice(0, length);
@@ -1409,7 +1418,11 @@ async function missingPayments(account, { inventory, saved, gap, first, settled,
   const gone = saved.filter(row => row.posted_on >= range.start && row.posted_on <= range.end && !shown.has(row.txn_uid));
   const doubtful = txn => txn.postedOn < first || gone.some(row => signedMinor(row) === txn.rawAmountMinor && (row.posted_on >= from || row.posted_on > addDays(txn.postedOn, -7))) ||
     inventory.rows.some(row => !takenBack(row) && row.external_id === txn.externalId);
-  const sure = fresh.filter(txn => !doubtful(txn)), total = rows => rows.reduce((sum, txn) => sum + txn.rawAmountMinor, 0);
+  // The two sides may date one payment up to three days apart, as the reader of linked accounts allows.
+  const inFile = txn => linked.some(row => signedMinor(row) === txn.rawAmountMinor && row.posted_on >= addDays(txn.postedOn, -3) && row.posted_on <= addDays(txn.postedOn, 3));
+  const certain = fresh.filter(txn => !doubtful(txn)), sure = certain.filter(txn => !inFile(txn)), total = rows => rows.reduce((sum, txn) => sum + txn.rawAmountMinor, 0);
+  // What the file holds stays out, and its part of the difference stays open. Only the rest is looked for.
+  const gap = whole - total(certain.filter(inFile));
   // Payments of the opening day only as far as one of the first balances after it was short: the opening may hold the others.
   const fits = rows => total(rows) === gap && (own => !own.length || early.includes(total(own)))(rows.filter(txn => txn.postedOn === opening));
   // All together, or all but those of the opening day.
