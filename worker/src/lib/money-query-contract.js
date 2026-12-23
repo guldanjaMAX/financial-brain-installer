@@ -132,7 +132,8 @@ const TAX_PREP_PLAYBOOK = [
 ].join(' ');
 
 export const moneyInstructionsFor = hasMoneyTools =>
-  `${hasMoneyTools ? MONEY_ANSWER_INSTRUCTIONS : MONEY_NO_TOOLS_INSTRUCTIONS}\n${TAX_PREP_PLAYBOOK}`;
+  `${hasMoneyTools ? MONEY_ANSWER_INSTRUCTIONS : MONEY_NO_TOOLS_INSTRUCTIONS}\n${TAX_PREP_PLAYBOOK}` +
+  (hasMoneyTools ? '\nFor a required basics read, choose brain_money_guide section "sql" only if this connection lists it and the full answer contract and tax prep playbook above are still in context. Otherwise read basics. Other sections still apply.' : '');
 
 // Treatment follows signed economic contributions, including returns and
 // refunds. Certificate reasons do not carry the legacy _counted suffix.
@@ -202,16 +203,19 @@ const GUIDE_EXAMPLES = [GUIDE_TOTALS, GUIDE_PAYEES_AND_BALANCES, GUIDE_TRANSFERS
 // In-process readers can still use the full reference. Each wire reply uses one section.
 export const MONEY_GUIDE = [GUIDE_RULES, GUIDE_EVIDENCE, GUIDE_EXAMPLES, GUIDE_REFERENCE].join('\n');
 
-const GUIDE_SECTIONS = Object.freeze({
-  basics: [
-    GUIDE_RULES,
+// The initialized money profile already has GUIDE_RULES. Keep the original
+// default for clients without that context, including offline readers.
+const GUIDE_SQL = [
     'Use the relevant guide section before writing a query that needs it. Call brain_money_guide with {"section":"examples"} for balances, payer/vendor rankings, recurring movements, profit, debts, lifecycle and large-ledger reads, cash flow, categories, comparisons and due dates. Use {"section":"evidence"} for certificates, confidence and coverage rules, document payment evidence, summary interpretation and median. Use {"section":"reference"} for payment, transfer, interest, duplicate and processor rules, retry limits and the full column catalogue.',
     'Use one read-only SQLite statement and keep SQL in the request body. Query scoped aggregates by tenant, side and currency for headline figures. Use the assessment from that aggregate after any diagnostic reads. Keep signed reversals in income. Pass the requested dates and named account slugs. Use a unique outer ORDER BY and page.next_offset for detail. If truncated, explain the incomplete portion. For SQL errors, read the retry rules in reference and answer from completed observations.',
     'Pending, removed, superseded and unreadable rows are excluded from posted totals. Show relevant pending amounts and possible duplicate dollars separately. An unusually long silent run in a busy feed may be a gap. Treat quiet days as covered when coverage is confirmed. Use recorded opening evidence before treating the first Plaid posting as the account start. If a dated document proves money moved, pass its exact facts as payment_evidence and quote the document figure separately with its citation. Use the evidence section for the required fields and reconciliation limits.',
     GUIDE_TXN_COLUMNS,
     GUIDE_TOTALS,
     GUIDE_TRANSFERS,
-  ].join('\n'),
+  ].join('\n');
+const GUIDE_SECTIONS = Object.freeze({
+  basics: [GUIDE_RULES, GUIDE_SQL].join('\n'),
+  sql: GUIDE_SQL,
   evidence: GUIDE_EVIDENCE,
   examples: GUIDE_EXAMPLES,
   reference: GUIDE_REFERENCE,
