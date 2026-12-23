@@ -5,6 +5,8 @@ import { csv, read } from './helpers/gmail-attachment-fixtures.mjs';
 
 const NOW = Date.parse('2026-12-03T12:00:00Z');
 const ids = n => Array.from({length:n}, (_, i) => 'entry-' + i);
+// One request can carry the files of several mails, so time is counted by file.
+const filesIn = docs => docs.filter(doc => doc.source_id.includes('#mime')).length;
 function mailbox(f, parts) {
   f.options = { ingestNowMs: () => NOW, ingestDeadlineAt: NOW + 1800000, gmail: {
     GMAIL_ATTACHMENT_POLICY_VERSION: 1,
@@ -158,7 +160,7 @@ test('an early mail finish gives new files at least a minute and the remaining t
   f.options.ingestNowMs = () => time;
   const send = f.respond;
   f.respond = docs => {
-    if (docs.some(doc => doc.source_id.includes('#mime'))) time += 20000;
+    time += 20000 * filesIn(docs);
     return send(docs);
   };
   const run = await f.once();
@@ -258,15 +260,15 @@ test('120 minute attachment-only pass resumes its page and leaves body checkpoin
   };
   const send = f.respond;
   // Leave time for current readback. Stop immediately after the first
-  // confirmed child, not between a write and its proof.
+  // confirmed group, not between a write and its proof.
   f.respond = docs => { if (f.calls.length===1) clock+=7199900; return send(docs); };
   f.beforeSave = state => {
-    if (state.gmail_attachment_backfill?.remaining_ids.length === 14 && clock === NOW + 7199900) clock+=100;
+    if (state.gmail_attachment_backfill?.remaining_ids.length === 7 && clock === NOW + 7199900) clock+=100;
   };
   const flags = {'attachments-only':true,'max-minutes':'120'};
   const first = await f.once(flags);
   assert.ifError(first.error);
-  assert.equal(first.state.gmail_attachment_backfill.remaining_ids.length,14);
+  assert.equal(first.state.gmail_attachment_backfill.remaining_ids.length,7);
   const second = await f.once(flags);
   assert.ifError(second.error);
   assert.equal(second.state.gmail_attachment_backfill.complete,true);
@@ -393,13 +395,13 @@ test('unused historical seconds return to new files even at the last daily windo
     f.options.ingestNowMs = () => time;
     const send = f.respond;
     f.respond = docs => {
-      if (docs.some(doc=>doc.source_id.includes('#mime'))) time+=9999;
+      time += 9999 * filesIn(docs);
       return send(docs);
     };
     let confirmed = 0;
     f.beforeSave = state => {
       const count = Object.keys(state.gmail_attachment_accepted_parts || {}).length;
-      if (count > confirmed) { time++; confirmed=count; }
+      if (count > confirmed) { time += count - confirmed; confirmed=count; }
     };
     const run = await f.once();
     assert.ifError(run.error);

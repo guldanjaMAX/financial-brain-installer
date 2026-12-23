@@ -146,17 +146,74 @@ export function gmailAttachmentSummary(state) {
 
 export const gmailAttachmentMissing = state => gmailAttachmentSummary(state).missing;
 
-/** Settle already-scanned MIME children independently of their parent body.
- * The body credential decision remains intact; one unsafe body or filename
- * cannot silently discard readable siblings. A failed child leaves pending
- * inventory and the exact current-database proof makes replay idempotent. */
-export async function settleGmailAttachments({ state, key, result, readCurrentParts, deliver, save,
-  assertOwned = () => {}, policyFingerprint }) {
+/** Every save writes the whole state file, and a large mailbox makes that file
+ * large: the saves for one old mail then take longer than reading its files.
+ * Let them take about a tenth of the time. A stop repeats the reading since the
+ * last save, and the exact readback keeps a stored file from being sent again.
+ * A small file is still saved after every mail. */
+async function withPacedSaves(options, pass) {
+  const { save, now = Date.now } = options;
+  let next = -Infinity, owed = false;
+  const write = () => {
+    const started = now();
+    save();
+    owed = false;
+    next = now() + 9 * (now() - started);
+  };
+  try { return await pass({ ...options, save: () => { owed = true; if (now() >= next) write(); } }); }
+  finally { if (owed) write(); }
+}
+
+function childEnvelopes(key, result) {
   const id = result.envelope?.source_id;
   if (typeof id !== 'string' || key !== `${result.envelope.source_type}:${id}`) {
     throw new Error('Gmail attachment parent identity is unavailable');
   }
   if (!Array.isArray(result.attachments)) throw new Error('Gmail attachment inventory is unavailable');
+  return result.attachments.flatMap(part => part.envelope ? splitOversized(part.envelope) : []);
+}
+
+/** Send only what current readback does not show, then confirm every part. */
+async function storeChildren(envelopes, { readCurrentParts, deliver }) {
+  const current = await readCurrentParts({ envelopes });
+  const confirmed = new Set(current?.parts.map(part => part.source_id) || []);
+  const pending = envelopes.filter(envelope => !confirmed.has(envelope.source_id));
+  if (pending.length) await deliver(pending);
+  const fresh = await readCurrentParts({ envelopes });
+  if (fresh?.parts.length !== envelopes.length) throw new Error('Gmail attachment storage is not confirmed');
+  return fresh;
+}
+
+/** A missing child must never invalidate an accepted body. Audit the child
+ * proof independently, including historical and refused parents. */
+async function confirmChildren(proof, { readCurrentParts, policyFingerprint }) {
+  if (!/^[a-f0-9]{64}$/.test(policyFingerprint || '')) throw new Error('Gmail attachment proof policy is unavailable');
+  const complete = await readCurrentParts({ proof });
+  if (complete?.parts.length !== proof.parts.length) throw new Error('Gmail attachment family storage is not confirmed');
+  return complete;
+}
+
+function finishGmailAttachments(state, key, result, complete, policyFingerprint) {
+  if (complete) (state.gmail_attachment_accepted_parts ||= {})[key] = { ...complete, revision: result.version,
+    policy_fingerprint: policyFingerprint };
+  // A successful backfill can retire an older names-only receipt only
+  // after confirming every child. It cannot clear missing body evidence.
+  const previous = unreadEntry(state, key);
+  if (!previous || previous.reason === 'attachment') {
+    if (result.unread?.reason === 'attachment') recordUnreadInput(state, key, result.version, result);
+    else if (result.attachments.length && result.attachments.every(part =>
+      ['extracted', 'inline_excluded'].includes(part.status))) resolveUnreadInput(state, key);
+  }
+  recordGmailAttachments(state, key, result.attachments, result.version, false, complete ? null : policyFingerprint);
+}
+
+/** Settle already-scanned MIME children independently of their parent body.
+ * The body credential decision remains intact; one unsafe body or filename
+ * cannot silently discard readable siblings. A failed child leaves pending
+ * inventory and the exact current-database proof makes replay idempotent. */
+async function settleGmailAttachments({ state, key, result, readCurrentParts, deliver, save,
+  assertOwned = () => {}, policyFingerprint }) {
+  const envelopes = childEnvelopes(key, result);
   const previousParts = state.gmail_attachment_messages?.[key]?.outcomes || [];
   recordGmailAttachments(state, key, result.attachments, result.version, true);
   const inventory = state.gmail_attachment_messages[key];
@@ -164,15 +221,9 @@ export async function settleGmailAttachments({ state, key, result, readCurrentPa
     inventory.outcomes.push(...previousParts.slice(result.attachments.length));
   }
   assertOwned(); save();
-  const envelopes = result.attachments.flatMap(part => part.envelope ? splitOversized(part.envelope) : []);
   let proof = result.attachmentProof;
   if (envelopes.length) {
-    const current = await readCurrentParts({ envelopes });
-    const confirmed = new Set(current?.parts.map(part => part.source_id) || []);
-    const pending = envelopes.filter(envelope => !confirmed.has(envelope.source_id));
-    if (pending.length) await deliver(pending);
-    const fresh = await readCurrentParts({ envelopes });
-    if (fresh?.parts.length !== envelopes.length) throw new Error('Gmail attachment storage is not confirmed');
+    const fresh = await storeChildren(envelopes, { readCurrentParts, deliver });
     proof = proof ? { ...fresh, parts: [...proof.parts, ...fresh.parts] } : fresh;
   }
   if (result.attachmentsPending) {
@@ -182,26 +233,96 @@ export async function settleGmailAttachments({ state, key, result, readCurrentPa
     assertOwned(); save();
     return;
   }
-  if (proof) {
-    // A missing child must never invalidate an accepted body. Audit the
-    // child proof independently, including historical and refused parents.
-    if (!/^[a-f0-9]{64}$/.test(policyFingerprint || '')) throw new Error('Gmail attachment proof policy is unavailable');
-    const complete = await readCurrentParts({ proof });
-    if (complete?.parts.length !== proof.parts.length) throw new Error('Gmail attachment family storage is not confirmed');
-    state.gmail_attachment_accepted_parts ||= {};
-    state.gmail_attachment_accepted_parts[key] = { ...complete, revision: result.version,
-      policy_fingerprint: policyFingerprint };
-  }
-  // A successful backfill can retire an older names-only receipt only
-  // after confirming every child. It cannot clear missing body evidence.
-  const previous = unreadEntry(state, key);
-  if (!previous || previous.reason === 'attachment') {
-    if (result.unread?.reason === 'attachment') recordUnreadInput(state, key, result.version, result);
-    else if (result.attachments.length && result.attachments.every(part =>
-      ['extracted', 'inline_excluded'].includes(part.status))) resolveUnreadInput(state, key);
-  }
-  recordGmailAttachments(state, key, result.attachments, result.version, false, proof ? null : policyFingerprint);
+  const complete = proof ? await confirmChildren(proof, { readCurrentParts, policyFingerprint }) : null;
+  finishGmailAttachments(state, key, result, complete, policyFingerprint);
   assertOwned(); save();
+}
+
+const GROUP_MAILS = 8;
+const GROUP_READS = 4;
+const GROUP_MS = 45_000;
+
+/** The files of the next few mails together. Each request to the Brain and each
+ * wait for Google then serves up to eight mails instead of one. No check is
+ * left out: removed mail, exact readback before the write, after it, and the
+ * final audit. Until the caller saves, all these mails are still owed.
+ *
+ * Only mail without a history is taken. The group ends in front of the first
+ * mail that is anything but plain: the single path knows how to wait and count
+ * tries. When the group's time is over inside a mail, the files read so far are
+ * stored and the single path reads the rest. `settled` counts mails from the
+ * front of `ids`; `alone` says how many after them go through one by one. A
+ * failure that is thrown belongs to the first mail. `drop` handles mail that
+ * has no place in this pass. */
+async function settleTogether(ids, { state, sourceName, policyFingerprint, now, deadlineAt, budget, read, readCurrentParts,
+  deliver, ownersRemoved, save, assertOwned = () => {}, itemFailure, failures, outside = () => false, drop }) {
+  if (!ownersRemoved) return { settled: 0, alone: 1 };
+  const keyOf = id => sourceName + ':' + id;
+  let plain = ids.slice(0, GROUP_MAILS);
+  const known = plain.findIndex(id => {
+    const record = state.gmail_attachment_messages?.[keyOf(id)];
+    return state.gmail_attachment_prefix?.[keyOf(id)] || (record && (!record.pending || record.tries));
+  });
+  if (known >= 0) plain = plain.slice(0, known);
+  const until = Math.min(now() + GROUP_MS, deadlineAt - STORE_MS);
+  if (plain.length < 2 || until - now() < STORE_MS) return { settled: 0, alone: 1 };
+  const gone = await ownersRemoved(plain);
+  const together = { expired: () => budget.expired?.() || now() >= until };
+  const answers = new Map(), toRead = plain.filter(id => !gone.has(id));
+  const readNext = async () => {
+    const id = toRead.shift();
+    try { answers.set(id, { result: await read(id, together, null) }); }
+    catch (error) { toRead.length = 0; answers.set(id, { error }); }
+  };
+  // One request first. A mailbox that does not answer is asked only once, and
+  // a run that must end or give way asks for no further mail.
+  if (toRead.length) await readNext();
+  await Promise.all(Array.from({ length: GROUP_READS }, async () => { while (toRead.length && !together.expired()) await readNext(); }));
+  assertOwned();
+  const mails = [];
+  let half = null;
+  for (const id of plain) {
+    const { result, error } = answers.get(id) ?? {};
+    if (gone.has(id) || result?.source_deleted || result?.policy_skip) { mails.push({ id }); continue; }
+    if (error && (!mails.length || stops(error) || !itemFailure(error))) throw error;
+    if (!result?.envelope || result.skip) break;
+    try {
+      if (outside(result)) { mails.push({ id }); continue; }
+      if (result.attachmentsPending) {
+        if (result.attachments.length) half = { key: keyOf(id), result };
+        break;
+      }
+      mails.push({ id, result, envelopes: childEnvelopes(keyOf(id), result) });
+    } catch { break; }
+  }
+  const envelopes = mails.flatMap(mail => mail.envelopes ?? []);
+  let complete = null;
+  if (envelopes.length) {
+    const brain = { readCurrentParts, deliver, policyFingerprint };
+    try { complete = await confirmChildren(await storeChildren(envelopes, brain), brain); }
+    catch (error) {
+      if (stops(error) || !itemFailure(error)) throw error;
+      return { settled: 0, alone: mails.length };
+    }
+  }
+  assertOwned();
+  for (const mail of mails) {
+    if (!mail.result) { drop(mail.id); continue; }
+    const own = new Set(mail.envelopes.map(envelope => envelope.source_id));
+    finishGmailAttachments(state, keyOf(mail.id), mail.result,
+      own.size ? { ...complete, parts: complete.parts.filter(part => own.has(part.source_id)) } : null, policyFingerprint);
+    failures.worked(mail.result);
+  }
+  if (half) {
+    try {
+      await settleGmailAttachments({ state, ...half, readCurrentParts, deliver, save, assertOwned, policyFingerprint });
+      failures.worked(half.result);
+    } catch (error) {
+      // The mail is still owed, and the single path meets the same trouble.
+      if (!stops(error) && !itemFailure(error)) throw error;
+    }
+  }
+  return { settled: mails.length, alone: 0 };
 }
 
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\s\x00-\x1f\x7f]/.test(value);
@@ -224,7 +345,9 @@ function validateCheckpoint(value) {
 /** A distinct, fixed-bound pass. It never changes done, history_id, the body
  * window or the body policy. Its queue contains provider ids only. A saved
  * child inventory and exact current readback must precede queue advancement. */
-export async function runGmailAttachmentBackfill(options) {
+export const runGmailAttachmentBackfill = options => withPacedSaves(options, backfillPages);
+
+async function backfillPages(options) {
   const { now = Date.now, deadlineAt = Infinity, maxMessages = Infinity, yielded = () => false } = options;
   const failures = options.failures ?? gmailFileFailures();
   let processed = 0, startedOver = -1;
@@ -243,7 +366,7 @@ export async function runGmailAttachmentBackfill(options) {
 
 async function attachmentPage({ state, sourceName, policyFingerprint, query, since = null,
   now = Date.now, deadlineAt = Infinity, maxMessages = Infinity, budget = gmailAttachmentBudget(), list, read, deliver, readCurrentParts,
-  isOwnerRemoved, save, assertOwned = () => {}, failures, refused = () => false, mayStartOver, itemFailure = isGmailItemFailure }) {
+  isOwnerRemoved, ownersRemoved, save, assertOwned = () => {}, failures, refused = () => false, mayStartOver, itemFailure = isGmailItemFailure }) {
   if (maxMessages !== Infinity && (!Number.isSafeInteger(maxMessages) || maxMessages < 1)) throw new TypeError('Invalid attachment backfill bound');
   let checkpoint = state.gmail_attachment_backfill;
   if (checkpoint !== undefined) validateCheckpoint(checkpoint);
@@ -287,7 +410,12 @@ async function attachmentPage({ state, sourceName, policyFingerprint, query, sin
     checkpoint.pages++;
     assertOwned(); save();
   }
-  let processed = 0, stop = false, unsaved = false;
+  let processed = 0, stop = false, alone = 0;
+  const outside = result => {
+    const received = Date.parse(result.envelope?.occurred_at || '');
+    if (!Number.isFinite(received)) throw new Error('Gmail attachment backfill needs a verified received date');
+    return received < checkpoint.lower_ms || received >= checkpoint.upper_ms;
+  };
   const readFiles = async (id, key) => {
     const inventory = state.gmail_attachment_messages?.[key];
     const proof = state.gmail_attachment_accepted_parts?.[key];
@@ -311,9 +439,7 @@ async function attachmentPage({ state, sourceName, policyFingerprint, query, sin
       };
       return true;
     }
-    const received = Date.parse(result.envelope?.occurred_at || '');
-    if (!Number.isFinite(received)) throw new Error('Gmail attachment backfill needs a verified received date');
-    if (received < checkpoint.lower_ms || received >= checkpoint.upper_ms) { checkpoint.excluded++; return true; }
+    if (outside(result)) { checkpoint.excluded++; return true; }
     await settleGmailAttachments({ state, key, result, readCurrentParts, deliver, save, assertOwned, policyFingerprint });
     failures.worked(result);
     return !result.attachmentsPending;
@@ -323,14 +449,28 @@ async function attachmentPage({ state, sourceName, policyFingerprint, query, sin
     const id = checkpoint.remaining_ids[0], key = `${sourceName}:${id}`;
     if (checkpoint.started_over && settledBefore(state, key, policyFingerprint)) {
       // This list began again at its start. Pass what was settled before that
-      // without a request or a save for each, also files that cannot be read: a
-      // mark may be refused every day, and each run has to get behind them.
+      // without a request, also files that cannot be read: a mark may be
+      // refused every day, and each run still has to get behind them.
       checkpoint.remaining_ids.shift();
-      unsaved = true;
       continue;
     }
-    try { if (!await readFiles(id, key)) break; }
-    catch (error) {
+    try {
+      if (alone) alone--;
+      else {
+        const group = await settleTogether(checkpoint.remaining_ids.slice(0, Math.min(GROUP_MAILS, maxMessages - processed)), {
+          state, sourceName, policyFingerprint, now, deadlineAt, budget, read, readCurrentParts, deliver,
+          ownersRemoved, save, assertOwned, itemFailure, failures, outside, drop: () => { checkpoint.excluded++; } });
+        if (group.settled) {
+          checkpoint.remaining_ids.splice(0, group.settled);
+          processed += group.settled;
+          assertOwned(); save();
+          continue;
+        }
+        alone = Math.max(0, group.alone - 1);
+        if (budget.expired?.()) break;
+      }
+      if (!await readFiles(id, key)) break;
+    } catch (error) {
       assertOwned();
       if (stops(error) || !itemFailure(error)) throw error;
       // One bad mail must not hold back every older file. Its files become
@@ -343,11 +483,11 @@ async function attachmentPage({ state, sourceName, policyFingerprint, query, sin
     // A crash before this save may replay reads, but current exact proof
     // prevents successful child writes from being replayed.
     checkpoint.remaining_ids.shift();
-    processed++; unsaved = false;
+    processed++;
     assertOwned(); save();
   }
-  if (unsaved && checkpoint.remaining_ids.length) { assertOwned(); save(); }
-  if (!checkpoint.remaining_ids.length) {
+  if (checkpoint.remaining_ids.length) { assertOwned(); save(); }
+  else {
     checkpoint.complete = checkpoint.next_page_token === null;
     checkpoint.page_token = checkpoint.next_page_token;
     checkpoint.next_page_token = null;
@@ -413,13 +553,19 @@ export function deferGmailChildren(state, key, result) {
   }
 }
 
-export async function runWaitingGmailAttachments(options) {
+export const runWaitingGmailAttachments = options => withPacedSaves(options, waitingFiles);
+
+async function waitingFiles(options) {
   const { state, sourceName, read, budget, now, deadlineAt, isOwnerRemoved, save, assertOwned,
     failures = gmailFileFailures(), itemFailure = isGmailItemFailure } = options;
   if (!state.gmail_attachment_messages) return;
   refill(state, sourceName);
   const attempted = new Set();
   let paused = false, cutoff = false;
+  const forget = id => {
+    delete state.gmail_attachment_messages[sourceName + ':' + id];
+    if (state.gmail_attachment_prefix) delete state.gmail_attachment_prefix[sourceName + ':' + id];
+  };
   do {
     // Page past attempted items in memory. Checkpoints always retain the
     // unfiltered queue and its overflow pointer, even if an item throws.
@@ -429,27 +575,40 @@ export async function runWaitingGmailAttachments(options) {
         gmail_attachment_prefix:state.gmail_attachment_prefix };
       refill(view, sourceName, attempted, options.onlyIds);
     }
-    const ids = new Set(view.gmail_attachment_queue.map(entry => entry.id));
+    const queue = [...new Set(view.gmail_attachment_queue.map(entry => entry.id))]
+      .filter(id => !options.justInvalidated.has(sourceName + ':' + id) && !attempted.has(id));
     const before = attempted.size;
-    for (const id of ids) {
-      const key = sourceName + ':' + id;
-      if (options.justInvalidated.has(key) || attempted.has(id)) continue;
+    let alone = 0;
+    while (queue.length) {
       if (now() >= deadlineAt || budget.expired?.() || options.yielded()) break;
-      attempted.add(id);
+      const id = queue[0], key = sourceName + ':' + id;
       assertOwned();
       try {
+        if (alone) alone--;
+        else {
+          const group = await settleTogether(queue, { ...options, failures, itemFailure, drop: forget });
+          if (group.settled) {
+            for (const done of queue.splice(0, group.settled)) attempted.add(done);
+            assertOwned(); save();
+            continue;
+          }
+          alone = Math.max(0, group.alone - 1);
+          if (budget.expired?.()) break;
+        }
+        queue.shift();
+        attempted.add(id);
         const removed = await isOwnerRemoved(id);
         const result = removed ? null : await read(id, triesLeft(state, key, budget, itemFailure),
           await gmailAttachmentPrefix(state, key, options));
         if (removed || result?.source_deleted || result?.policy_skip) {
-          delete state.gmail_attachment_messages[key];
-          if (state.gmail_attachment_prefix) delete state.gmail_attachment_prefix[key];
+          forget(id);
           assertOwned(); save();
         } else if (result?.envelope) {
           await settleGmailAttachments({ ...options, key, result });
           failures.worked(result);
         } else if (result) failures.failed(key);
       } catch (error) {
+        if (!attempted.has(id)) { queue.shift(); attempted.add(id); }
         // Keep the exact work for replay. A broken lock or checkpoint is fatal
         // even after the mail itself has committed.
         assertOwned();

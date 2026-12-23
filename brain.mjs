@@ -21987,11 +21987,12 @@ const cmdIngestRemoteRun = async (
       deliver: async envelopes => {
         for await (const group of batchStream(envelopes, envelope => ({ envelopes: [envelope],
           stateKey: `${sourceName}:${envelope.source_id}`, deferState: true }))) {
+          // An accepted file changes nothing in the saved state until its mail
+          // is settled, and the pass saves that. A save here only costs time.
           const part = await sendPreparedBatches({ base, adminKey, groups: [group], state, statePath, skips,
-            quiet: true, saveState, assertOwned: assertLockOwned, retryFinalization: true,
+            quiet: true, saveState: () => {}, assertOwned: assertLockOwned, retryFinalization: true,
             retrySleep: options.ingestRetrySleep, retryBudget: finalizationRetryBudget,
             deadlineAt: attachmentDeadline, now: gmailNow,
-            onAccepted: () => saveState(statePath, state),
           });
           if (part.failed || part.refused) throw new Error('Gmail attachment delivery remains incomplete');
           addTally(part);
@@ -22011,6 +22012,13 @@ const cmdIngestRemoteRun = async (
       attachmentDeadline = deadlineAt;
       const attachmentBudget = gmailAttachmentBudget(gmailNow, deadlineAt, yielded);
       const opts = { now: gmailNow, deadlineAt, quota };
+      const ownersRemoved = async ids => {
+        const uid = id => sourceName + ':' + id;
+        const removed = await (options.listOwnerRemovedFamilies ?? listOwnerRemovedFamilies)({
+          base, adminKey, source: sourceName, uids: ids.map(uid), ...opts,
+        });
+        return new Set(ids.filter(id => removed.has(uid(id))));
+      };
       return {
         state, sourceName, policyFingerprint, query: gmailFullQuery, since: gmailSince,
         now: gmailNow, deadlineAt, budget: attachmentBudget, justInvalidated,
@@ -22027,13 +22035,8 @@ const cmdIngestRemoteRun = async (
           if (!decision.allowed) return decision;
           return gmail.toEnvelope(getToken, id, { sourceName, trustedEligible: true, attachmentBudget, attachmentPrefix }, once);
         },
-        isOwnerRemoved: async id => {
-          const uid = sourceName + ':' + id;
-          const removed = await (options.listOwnerRemovedFamilies ?? listOwnerRemovedFamilies)({
-            base, adminKey, source: sourceName, uids: [uid], ...opts,
-          });
-          return removed.has(uid);
-        },
+        ownersRemoved,
+        isOwnerRemoved: async id => (await ownersRemoved([id])).has(id),
         ...attachmentDelivery,
       };
     };

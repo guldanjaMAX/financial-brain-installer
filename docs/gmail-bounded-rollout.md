@@ -27,9 +27,9 @@ that removed message. Cross-source byte matching with folder/Drive copies remain
 follow-up. Raw attachment bytes are not persisted.
 
 The Mac reader keeps the 8 MiB per-file limit, shared 5,000-row table cap
-and ZIP safety preflight. It reads one structured message at a time, checks
-MIME descriptors before any separate file request and serializes MIME, Office
-and PDF parsing. Gmail can embed small files in the body response. Signatures, inline images and
+and ZIP safety preflight. It reads one structured message at a time (up to four
+in the pass for older files), checks MIME descriptors before any separate file
+request and serializes file downloads and MIME, Office and PDF parsing. Gmail can embed small files in the body response. Signatures, inline images and
 unsupported files have explicit outcomes. Attached messages are read without
 recursively following their attachments. VBA is never loaded or executed.
 Encrypted, scan-only, mismatched, omitted and partial readings remain missing
@@ -53,6 +53,17 @@ turn remains for mail. A short turn shares what fits. After mail finishes,
 new files can use all remaining time, including unused historical seconds.
 The historical pass freezes an upper bound and covers the configured mail
 period, including when the previous 90-day scan was marked complete.
+Waiting files and older mail with files are read in groups of up to eight
+messages: at most four message requests at once, one owner-removal check, one
+write and the same three exact readbacks for the whole group. A message with a
+saved history (half read, tried before, settled) goes through alone, and so does
+a group whose write failed. When the time of a group ends inside a message, the
+files read so far are stored and the rest follows at once. Every run stops
+reading ten seconds before its end and stores what it has read, so a message
+with more files than one run can read still gets on. The saved state is written
+after each step while that is quick. A large mailbox has a large state file, so
+its saves are spaced to about a tenth of the time; a stop repeats the reads
+since the last save and stores nothing twice.
 For a longer pass run `brain ingest <manifest> --from gmail --attachments-only --max-minutes 120`.
 Run the same command again to resume. This leaves the body window, approvals
 and history cursor in place. Exact child readback prevents duplicate writes.
