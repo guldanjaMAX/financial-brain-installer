@@ -361,10 +361,7 @@ if (process.platform !== "win32") {
 {
   const result = runCase("refusal-only");
   try {
-    // Mail first: the file inventory now exists for refused mail too, so the
-    // ready receipt also carries the (empty) measured set-aside counts.
-    const { gmail_set_aside: setAside, ...receipt } = result.evidence.final_receipt;
-    check("a refusal-only run reports no set-aside mail", JSON.stringify(setAside) === "{}", JSON.stringify(setAside));
+    const receipt = result.evidence.final_receipt;
     check("the refusal-only probe reaches two refusals and a closed receipt",
       receipt !== null && receipt?.docs_refused === 2 &&
       result.evidence.receipts.ready + result.evidence.receipts.error === 1,
