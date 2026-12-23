@@ -170,8 +170,128 @@ function toGray(image) {
   return null;
 }
 
-/** Box-average downscale. Averaging, not sampling: dropping rows drops strokes. */
+/* ---------------------------------------------------------- which way up */
+
+/** The box [left, top, right, bottom] of every dark shape on a light page; none for a photo or a dot pattern. */
+function inkShapes(gray, width, height) {
+  const pixels = width * height, shades = new Uint32Array(256);
+  for (let i = 0; i < pixels; i++) shades[gray[i]]++;
+  // Paper: a quarter of the page is at least this light. Ink: the darkest 1 in 500.
+  let paper = 255, ink = 0;
+  for (let seen = shades[255]; paper > 0 && seen < pixels / 4;) seen += shades[--paper];
+  for (let seen = shades[0]; ink < 255 && seen < pixels / 500;) seen += shades[++ink];
+  if (paper < 120 || paper - ink < 60) return [];
+  const dark = paper - (paper - ink) * 0.27, parent = [], box = [];
+  const root = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+  let above = [];
+  for (let y = 0; y < height; y++) {
+    const here = [], start = y * width;
+    let next = 0;
+    if (box.length > 400_000) return [];
+    for (let x = 0; x < width; x++) {
+      if (gray[start + x] >= dark) continue;
+      const from = x;
+      while (x < width && gray[start + x] < dark) x++;
+      const id = parent.push(parent.length) - 1;
+      box.push([from, y, x, y + 1]);
+      here.push([from, x, id]);
+      // Dark runs that touch from row to row are one shape.
+      while (next < above.length && above[next][1] < from) next++;
+      for (let i = next; i < above.length && above[i][0] <= x; i++) {
+        const a = root(above[i][2]), b = root(id);
+        if (a === b) continue;
+        parent[b] = a;
+        box[a] = [Math.min(box[a][0], box[b][0]), Math.min(box[a][1], box[b][1]),
+          Math.max(box[a][2], box[b][2]), Math.max(box[a][3], box[b][3])];
+      }
+    }
+    above = here;
+  }
+  const shapes = box.filter((b, i) => parent[i] === i && (b[2] - b[0] > 1 || b[3] - b[1] > 1));
+  return shapes.length > 20_000 ? [] : shapes;
+}
+
+/** How many full stops stand at the foot of a letter, and how many dots stand on the stem of an i. */
+function marksInPlace(shapes) {
+  const CELL = 64, grid = new Map();
+  const cell = (x, y) => Math.floor(y / CELL) * 4096 + Math.floor(x / CELL);
+  for (const s of shapes) {
+    if (Math.max(s[2] - s[0], s[3] - s[1]) > 160) continue; // a rule, a bar, a frame
+    const key = cell((s[0] + s[2]) / 2, (s[1] + s[3]) / 2);
+    if (!grid.has(key)) grid.set(key, []);
+    if (grid.get(key).length < 100) grid.get(key).push(s);
+  }
+  let stops = 0, dots = 0;
+  for (const s of shapes) {
+    const [left, top, right, bottom] = s, size = Math.max(right - left, bottom - top), middle = (left + right) / 2;
+    if (size > 24) continue;
+    const near = [];
+    for (const dy of [-CELL, 0, CELL]) for (const dx of [-CELL, 0, CELL]) {
+      for (const n of grid.get(cell(left + dx, top + dy)) ?? []) if (n !== s) near.push(n);
+    }
+    let letter = null, stem = 0;
+    for (const n of near) {
+      const high = n[3] - n[1];
+      if (high < 6 || high < size * 2) continue;
+      if (n[2] <= left + 1 && n[2] >= left - high * 0.9 && top >= n[1] && top <= n[3] && !(letter?.[2] >= n[2])) letter = n;
+      if (n[2] - n[0] <= size * 2 + 1 && n[1] >= bottom - 1 && n[1] <= bottom + high * 0.5 &&
+          middle > n[0] - 1 && middle < n[2] + high * 0.35) stem = high;
+    }
+    if (stem) {
+      // The dot of an i is alone on its height; a dotted line under the text is not.
+      if (!near.some((n) => Math.max(n[2] - n[0], n[3] - n[1]) <= size * 2 && Math.abs(n[1] + n[3] - top - bottom) <= size * 2 &&
+          Math.abs(n[0] + n[2] - left - right) <= stem * 1.8)) dots++;
+      continue;
+    }
+    if (!letter) continue;
+    const high = letter[3] - letter[1];
+    // Round and small, so no apostrophe and no degree sign; low on the letter, so no hyphen;
+    // and nothing right above or below it, so no colon.
+    if (size <= Math.min(right - left, bottom - top) * 1.6 && size * 3 <= high && top >= letter[1] + high * 0.6 &&
+        bottom >= letter[3] - high * 0.15 && bottom <= letter[3] + high * 0.45 &&
+        !near.some((n) => n !== letter && (n[3] <= top + 1 || n[1] >= bottom - 1) &&
+          n[3] > letter[1] - high * 0.35 && n[1] < letter[3] + high * 0.35 && n[0] < right + high * 0.35 && n[2] > left - high * 0.35)) stops++;
+  }
+  return [stops, dots];
+}
+
+/**
+ * How far to turn a page picture clockwise (0, 90, 180 or 270) to stand its text upright.
+ *
+ * A sheet fed upside down or sideways is stored that way, and a reader that is
+ * handed it like that leaves lines out and makes figures up. Two small things
+ * tell which way up a page is, in any font and also when it holds figures only:
+ * a full stop stands at the foot of a letter, and an i has its dot on top. The
+ * page is turned only when both agree, by at least 8 marks and four to one.
+ */
+export function turnToUpright(gray, width, height) {
+  const shapes = inkShapes(gray, width, height);
+  const seen = [0, 90, 180, 270].map((turn) => [turn, ...marksInPlace(shapes.map(([l, t, r, b]) =>
+    turn === 90 ? [height - b, l, height - t, r] : turn === 180 ? [width - r, height - b, width - l, height - t]
+      : turn === 270 ? [t, width - r, b, width - l] : [l, t, r, b]))]);
+  const [best, next] = [...seen].sort((a, b) => b[1] + b[2] - a[1] - a[2]);
+  const opposite = seen.find(([turn]) => turn === (best[0] + 180) % 360);
+  return best[1] + best[2] >= Math.max(8, 4 * (next[1] + next[2])) && best[1] >= opposite[1] && best[2] >= opposite[2] ? best[0] : 0;
+}
+
+function upright(picture) {
+  const { gray, width, height } = picture, turn = turnToUpright(gray, width, height);
+  if (!turn) return picture;
+  const [w, h] = turn === 180 ? [width, height] : [height, width], out = new Uint8Array(w * h);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const to = turn === 90 ? x * w + height - 1 - y : turn === 180 ? (height - 1 - y) * w + width - 1 - x : (width - 1 - x) * w + y;
+    out[to] = gray[y * width + x];
+  }
+  return { ...picture, gray: out, width: w, height: h };
+}
+
+/** The page as the reader gets it: small enough, and upright. */
 function downscale(gray, width, height, maxDim) {
+  return upright(shrink(gray, width, height, maxDim));
+}
+
+/** Box-average downscale. Averaging, not sampling: dropping rows drops strokes. */
+function shrink(gray, width, height, maxDim) {
   const longest = Math.max(width, height);
   if (longest <= maxDim) return { gray, width, height, scale: 1 };
   const scale = maxDim / longest;
