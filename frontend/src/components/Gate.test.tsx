@@ -156,7 +156,7 @@ describe("calm passkey recovery", () => {
     expect(harness.fetch).toHaveBeenCalledWith("/auth/register/options", expect.anything());
     const html = harness.html();
     expect(html).toContain("This setup link can&#x27;t be used");
-    expect(html).toContain("ask your installer for a new link");
+    expect(html).toContain("say “I need a new passkey for my Brain” in Claude");
     expect(html).not.toContain("Here is what happens next");
     expect(html).not.toContain("Usually");
     expect(html).not.toContain("Last step:");
@@ -247,7 +247,7 @@ describe("calm passkey recovery", () => {
     await harness.button("Create my owner passkey").props.onClick();
     expect(harness.create).toHaveBeenCalledOnce();
     expect(harness.fetch).toHaveBeenCalledWith("/auth/register/verify", expect.anything());
-    expect(harness.onIn).toHaveBeenCalledExactlyOnceWith("✓ Passkey saved. Sign in with Touch ID from now on.");
+    expect(harness.onIn).toHaveBeenCalledExactlyOnceWith("✓ Passkey saved. Use it to sign in from now on.");
   });
 });
 
@@ -307,7 +307,7 @@ describe("passkey ceremony context", () => {
     expect(html).toContain("normal passkey window only after you choose the button below");
     expect(html).toContain("answer the system prompt yourself");
     expect(html).toContain("Use your passkey");
-    expect(html).toContain("New computer? In the passkey window choose to use your phone, then scan the code with the phone you set up. Lost your phone? Ask for a new setup link.");
+    expect(html).toContain("New computer? In the passkey window choose to use your phone, then scan the code with the phone you set up. Lost your phone? Say “I need a new passkey for my Brain” in Claude on the computer where your Brain was set up.");
     expect(html).not.toContain("Welcome back, Fixture");
   });
 
@@ -388,7 +388,7 @@ describe("passkey ceremony context", () => {
 
     expect(gate.unavailable).toBe(true);
     expect(gate.message).toContain("No passkey was enrolled");
-    expect(gate.message).toContain("Ask your installer for a fresh private setup link");
+    expect(gate.message).toContain("Say “I need a new passkey for my Brain” in Claude");
     expect(gate.message).not.toContain("404");
     expect(documentGate.unavailable).toBe(true);
     expect(documentGate.message).toContain("No passkey was created, no document was opened");
@@ -397,7 +397,7 @@ describe("passkey ceremony context", () => {
     expect(documentGate.message).not.toContain("404");
     expect(add.unavailable).toBe(true);
     expect(add.message).toContain("No passkey was added");
-    expect(add.message).toContain("Reload Access once");
+    expect(add.message).toContain("Reload this page and try once more");
     expect(add.message).not.toContain("404");
   });
 
@@ -420,7 +420,7 @@ describe("passkey ceremony context", () => {
 
     for (const expired of expiredLinks) {
       expect(expired).toEqual({
-        message: "This setup link has expired or was already used. Links work once and expire 15 minutes after they're made. If you already made a passkey on this device, choose Sign in instead. Otherwise ask your installer for a new link.",
+        message: "This setup link has expired or was already used. Links work once and expire 15 minutes after they're made. If you already made a passkey on this device, choose Sign in instead. Otherwise say “I need a new passkey for my Brain” in Claude on the computer where your Brain was set up.",
         unavailable: true,
         allowSignIn: true,
       });
@@ -441,7 +441,7 @@ describe("passkey ceremony context", () => {
     expect(gatePasskeyFailure(refused, { enrolling: true, enrollmentKind: "document", rehearsal: false })).toEqual(notSaved);
     expect(addPasskeyFailure(refused, false)).toEqual(notSaved);
     expect(gatePasskeyFailure(refused, { enrolling: false, rehearsal: false })).toEqual({
-      message: "That sign-in didn't work. Please try again, or use another passkey. If it still doesn't work, ask for a new setup link.",
+      message: "That sign-in didn't work. Please try again, or use another passkey. If it still doesn't work, say “I need a new passkey for my Brain” in Claude on the computer where your Brain was set up.",
       unavailable: false,
     });
   });
@@ -562,7 +562,7 @@ describe("passkey ceremony context", () => {
     expect(settings).toContain("Reads only");
     expect(settings).toContain("Claude Code and Codex on your computer use a separate connection.");
     expect(settings).not.toContain("brain_remember");
-    expect(settings).toContain("Your installer also holds a recovery key. At handoff, ask them to replace it and tell you where the new one is kept.");
+    expect(settings).toContain("If someone else set up your Brain, ask them to replace the recovery key at handoff and tell you where the new one is kept.");
     expect(settings).not.toContain("Display-currency conversion and fiscal-year grouping");
     expect(settings).not.toContain("Your move, and it is a real one");
   });

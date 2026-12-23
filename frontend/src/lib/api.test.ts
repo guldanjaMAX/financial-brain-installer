@@ -174,7 +174,7 @@ describe("owner API response decoding", () => {
     });
     expect(ownerError(new ApiError(422, { code: "owner_upload_pdf_needs_ocr" }))).toEqual({
       status: 422,
-      message: "This PDF appears to be scanned, but text recognition is not available. Nothing was added. Upload a searchable copy or ask your installer for help.",
+      message: "This PDF looks like a scan, and your Brain could not read text from it. Nothing was added. Add a copy with real text, or say “Help with my Brain” in Claude.",
     });
   });
 

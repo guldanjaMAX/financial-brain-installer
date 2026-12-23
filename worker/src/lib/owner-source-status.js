@@ -179,7 +179,11 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
         : `; the last one was saved ${days} ${days === 1 ? "day" : "days"} ago`;
       return { tier: null, label: "Saved copy", sentence: `Notes you saved are kept as you wrote them${age}.` };
     }
-    return { tier: null, label: "Saved copy", sentence: `${label} is a saved copy${Number.isSafeInteger(days) && days >= 0 ? ` last loaded ${days} days ago` : ""}; add it again when you want newer records.` };
+    const age = Number.isSafeInteger(days) && days >= 0 ? ` last checked ${days} ${days === 1 ? "day" : "days"} ago` : "";
+    return { tier: null, label: "Saved copy", sentence: `${label} is a saved copy${age}. Add it again when you want newer records.` };
+  }
+  if (source.kind === "imessage" && source.reason_code === "IMESSAGE_OPEN_CONVERSATIONS" && source.state === "stale") {
+    return { ...make("needs_you", "Some Messages conversations are still on the capture Mac and have not been delivered yet."), delayed: true };
   }
   const aside = omissions(source);
   const needs = action => make("needs_you", `${label}: ${action}` + (aside.text && !action.includes(aside.text) ? ` ${aside.text}.` : ""));
@@ -392,6 +396,20 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   return make("ok", (olderScheduledCheck || checkedCopy) + (attachmentNote ? ` ${OUTLOOK_ATTACHMENT_NOTE}` : "") + (aside.text ? ` ${aside.text}${omissionFollowup}` : ""));
 }
 
+// Date of the stored record, not when we imported it or how far history goes.
+// CLI diagnostics continue to carry the exact accepted-work timestamp.
+export function sourceTiming({ last_check_at, newest_item_at, last_successful_run_at } = {}, now = Date.now(),
+  { quiet = false, showItem = true } = {}) {
+  const format = ms => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  const checked = time(last_check_at, now);
+  const item = time(newest_item_at, Infinity);
+  const check = checked === null ? "Last check unknown." : quiet
+    ? `Last checked ${last_check_at}; no changes; last ingest ${last_successful_run_at || "never"}.`
+    : `Last checked ${format(checked)}.`;
+  if (!showItem) return check;
+  return check + (item === null ? " Newest item date unknown." : ` Newest dated item ${format(item)}.`);
+}
+
 export function ownerStatusLine(status) {
   return status.delayed || status.label === "Skipped" ? status.sentence : `${status.label}: ${status.sentence}`;
 }
@@ -421,17 +439,25 @@ export function sourceStatusSummary(counts) {
     : "No overdue source refresh was reported; this does not confirm complete history.";
 }
 
+// Keep historical metrics in inventory. Do not attach a superseded local
+// run's "no changes" or set-aside counts to a newer cloud observation.
+export function currentInventoryRun(row) {
+  const run = row?.receipt?.latest_run;
+  return ["calendar", "microsoft"].includes(row?.kind) &&
+    Date.parse(row.receipt?.last_check_at) > Date.parse(run?.finished_at) ? null : run;
+}
+
 /** Adapt the existing exact inventory without changing any receipt or count. */
 export function inventoryOwnerSourceStatus(row, options = {}) {
   const now = options.now ?? Date.now();
-  const run = row.receipt?.latest_run;
+  const run = currentInventoryRun(row);
   const attention = driveFileAttentionPresentation(row.last_failure,
     { ...run, error: row.receipt?.status === "error" ? "INGEST_FAILED" : null }, now);
   return ownerSourceStatus({ ...row.freshness, ...row.receipt, ...run,
     kind: row.kind, source_status: row.receipt?.status,
     documents: row.storage?.physical_documents ?? row.freshness?.documents,
     documents_with_searchable_text: row.storage?.readable_documents ?? row.freshness?.documents_with_searchable_text,
-    last_good_run_at: row.receipt?.last_successful_run_at,
+    last_good_run_at: row.receipt?.last_check_at ?? (row.kind === "imessage" ? null : row.receipt?.last_successful_run_at),
     last_failure: row.last_failure,
     failed_documents: run?.docs_failed,
     only_partly_read: onlyPartlyRead(row.kind, run),

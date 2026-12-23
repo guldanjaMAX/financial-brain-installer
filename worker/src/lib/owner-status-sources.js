@@ -64,7 +64,8 @@ export function readSource(source, saved, siblings, { now, clock, origin }) {
   const code = source.issue_code || source.reason_code, tried = at(source.last_attempt_at);
   // Drive can finish checking a folder and still hold back single files.
   const checked = source.kind === 'drive' && source.state === 'review' && source.last_failure?.feed_caught_up === true ? tried : null;
-  const good = Math.max(at(saved?.last_ingest_at) ?? 0, at(source.last_good_run_at) ?? 0, checked ?? 0) || null;
+  const accepted = at(saved?.last_ingest_at);
+  const good = Math.max(accepted ?? 0, at(source.last_good_run_at) ?? 0, checked ?? 0, at(source.last_check_at) ?? 0) || null;
   const every = source.expected_every_days > 0 ? source.expected_every_days : null, daily = every === 1 ? 'every day' : `every ${every} days`;
   const loading = source.state === 'indexing' || LOADING.has(code) || source.content_pending_count > 0 ||
     ['catching_up', 'checking_saved_mail'].includes(source.continuation);
@@ -81,7 +82,8 @@ export function readSource(source, saved, siblings, { now, clock, origin }) {
     entry.line = `${label}: kept as it was and still searchable, but no longer updated${good === null ? '' : ` (last load ${clock.when(good)})`}.`;
     return entry;
   }
-  say.push(good === null ? (loading ? 'still loading for the first time.' : 'nothing has loaded yet.')
+  if (accepted && good > accepted) say.push(`last accepted records ${clock.when(accepted)}.`);
+  else say.push(good === null ? (loading ? 'still loading for the first time.' : 'nothing has loaded yet.')
     : source.kind === 'upload' && every === null ? `last added ${clock.when(good)}. New files come in when you add them.` : `last good load ${clock.when(good)}.`);
 
   const provider = signInProvider(source.kind);
@@ -93,7 +95,8 @@ export function readSource(source, saved, siblings, { now, clock, origin }) {
     say.push('It cannot load until it is repaired.');
     entry.needs = { rank: 3, text: `${label} needs a repair; ${HELP}` };
   } else if (stopped) {
-    say.push(good === null ? `It was connected ${clock.when(since)}.` : `That is too long ago: it should load ${daily}.`);
+    if (accepted && good > accepted) say.push(`last accepted records ${clock.when(accepted)}.`);
+  else say.push(good === null ? `It was connected ${clock.when(since)}.` : `That is too long ago: it should load ${daily}.`);
     entry.stopped = true;
   } else if (source.continuation === 'rate_limited' || code === 'RATE_LIMITED') {
     say.push('The service asked the Brain to wait. It goes on by itself.');
@@ -143,6 +146,10 @@ export function readSource(source, saved, siblings, { now, clock, origin }) {
       !unread?.count && !entry.files && !entry.held && !source.gmail_set_aside_count) {
     say.push('The last check found something that needs a look.');
     entry.needs = { rank: 4, text: `${label} needs a look; ${HELP}` };
+  }
+  if (code === OPEN_TEXTS && source.state === 'stale') {
+    say.push('Some conversations are still on the capture Mac and have not been delivered yet.');
+    entry.gap ||= `${label} has conversations that are not loaded yet`;
   }
   entry.line = `${label}: ${say.join(' ')}`;
   return entry;

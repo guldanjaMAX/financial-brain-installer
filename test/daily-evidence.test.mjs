@@ -99,6 +99,7 @@ async function dailyCase(t, { mutate = x => x, inventoryMutation = x => x, runMu
         { status: providerFailure ? 403 : 200 });
     },
     loadCalendarState: () => calendarState, saveCalendarState() {},
+    saveCalendarCheckpoint: () => assert.fail("empty calendar cannot checkpoint a document"),
     postSourceReceipt: async (_base, _key, row) => f.postReceipt(mutate(row)),
   }) };
   const probes = { calendar: async () => ({ connected: true }) };
@@ -1040,3 +1041,18 @@ for (const kind of ["microsoft", "slack", "notion", "dropbox", "hubspot", "quick
     }
   });
 }
+
+test("completed Zoom reconciliation reaches owner status without borrowing a delivery date", async t => {
+  const { freshnessReport } = await import("../worker/src/lib/store-d1.js");
+  const f = await zoomCase(t, { pages: [{ meetings: [] }] });
+  assert.equal(f.seen.provider, 1);
+  assert.equal(f.row.receipt.zoom.state, "checked");
+  assert.equal(f.row.receipt.last_check_at, NOW);
+  assert.equal(f.row.freshness.state, "ok");
+  for (const [age, state] of [[0, "ok"], [86400001, "stale"]]) {
+    const [source] = (await freshnessReport(f.env, { now: Date.parse(NOW) + age })).sources;
+    assert.equal(source.state, state);
+    assert.equal(source.last_check_at, NOW);
+    assert.equal(source.last_complete_sweep_at, null);
+  }
+});

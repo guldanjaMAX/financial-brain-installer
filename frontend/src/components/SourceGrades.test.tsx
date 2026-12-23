@@ -36,3 +36,16 @@ it("the visible answer caution names the gap without repeating the technician li
   expect(html).toContain("could not be fully read");
   expect(html).not.toMatch(/6 too large|4 unsupported|confidence|\d+%/i);
 });
+
+import { ConnectionSource } from "./OwnerConnections";
+it("shows a check separately from a dated record on both source lists, even when there are no documents", () => {
+  const timing = "Last checked 2027-01-16 12:00 UTC. Newest dated item 2026-11-30 12:00 UTC.";
+  for (const documents of [0, 3]) {
+    const source = { ...system.sources![0], documents, days_since_ingest: 46, timing };
+    for (const html of [renderToStaticMarkup(<ConnectionSource source={source} />),
+      renderToStaticMarkup(<SourceCoverage status={{ ...system, sources: [source] }} />)]) {
+      expect(html).toContain(timing);
+      expect(html).not.toMatch(/Last received records|read 46 days ago/);
+    }
+  }
+});

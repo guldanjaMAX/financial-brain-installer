@@ -25,6 +25,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { printGuidance } from "./cli-guidance.mjs";
+import { readImessageCaptureProof } from "./imessage-capture-proof.mjs";
 import { ensureImessageRuntime, imessageRuntimePath } from "./imessage-runtime.mjs";
 import {
   buildSchedulerPlan,
@@ -142,6 +143,20 @@ function printSupportReceipt(eventId) {
   printGuidance("Review the exact safe record with: brain support --preview");
 }
 
+// A bounded child also exits zero. Only its own fresh proof distinguishes
+// the end of a page from the end of the local Messages database.
+export function captureLogMessage(result, proof) {
+  if (result.status !== "complete") return result.reason || `iMessage capture ${result.status}`;
+  const observed = Date.parse(proof?.observed_at);
+  if (proof?.schedulerPid === process.pid && observed >= Date.parse(result.startedAt) && observed <= Date.parse(result.finishedAt)) {
+    if (proof.complete === false && proof.reason === "backlog_pending") return "iMessage capture backlog pending";
+    if (proof.complete === true) return "iMessage capture complete" +
+      (proof.open > 0 ? ", conversations waiting for delivery" : "") +
+      (proof.withheld > 0 || proof.history !== "verified" ? ", history needs review" : "");
+  }
+  return "iMessage capture unverified";
+}
+
 async function main(argv = process.argv.slice(2)) {
   const [command, manifestPath] = argv;
   if (!command || !manifestPath || !["install", "status", "remove", "run"].includes(command)) {
@@ -153,7 +168,11 @@ async function main(argv = process.argv.slice(2)) {
   const options = { brainPath, expectedConfigHash };
   if (command === "run") {
     const result = runImessageCapture(manifestPath, options);
-    const message = result.reason || `iMessage capture ${result.status}`;
+    let proof;
+    if (result.status === "complete") {
+      try { proof = readImessageCaptureProof(manifestPath); } catch { /* log as unverified */ }
+    }
+    const message = captureLogMessage(result, proof);
     console.log(`[${new Date().toISOString()}] ${message}`);
     printSupportReceipt(recordDriveSchedulerResult(result, {
       productRelativeLocation: "operations/imessage-scheduler.mjs#main",

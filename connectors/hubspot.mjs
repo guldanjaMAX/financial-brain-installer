@@ -22,7 +22,11 @@ async function objectPages(type, properties, archived, auth) {
     if (archived) url.searchParams.set("archived", "true");
     if (after !== "__first__") url.searchParams.set("after", after);
     const { data } = await providerJson("hubspot", url, auth);
-    rows.push(...(data.results || []));
+    if (!Array.isArray(data?.results) || data.results.some(row => !row?.id) ||
+        (data.paging?.next != null && !String(data.paging.next.after ?? "").trim())) {
+      throw new Error("HubSpot returned an incomplete results page.");
+    }
+    rows.push(...data.results);
     after = data?.paging?.next?.after || "";
   }
   return rows;

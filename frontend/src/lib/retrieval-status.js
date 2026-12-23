@@ -181,6 +181,24 @@ export function coverageIncompleteNotice(unavailable = false, candidatesFound = 
     : `${outcome} One or more source histories are not yet proven complete, so treat this result as provisional while records may still be loading.`;
 }
 
+// List searches do not ask for an answer. Keep assistant instructions out
+// of the page while preserving the reason that a search is incomplete.
+export function searchNotice(body, found) {
+  const cause = degradedCause(body?.degraded);
+  if (retrievalUnavailable(body) || !Array.isArray(body?.results)) {
+    const why = cause ? ` because ${cause}` : "";
+    return `The search could not be completed${why}. This does not mean your brain is empty. Try again. If it keeps happening, say "Help with my Brain" in Claude.`;
+  }
+  if (body.status === COVERAGE_INCOMPLETE) {
+    const first = found ? "These are the records found so far." : "Nothing was found yet.";
+    return Array.isArray(body.gaps) && body.gaps.some(gap => gap?.type === "coverage_unavailable")
+      ? `${first} Your Brain could not check that everything is loaded, so there may be more.`
+      : `${first} Some of your records may still be loading, so there may be more.`;
+  }
+  if (body.status === ANSWER_WITHHELD) return "Your Brain could not confirm these results. Check the original records.";
+  return cause ? `This search may have missed records because ${cause}.` : "";
+}
+
 /**
  * The instruction a consuming model follows.
  *

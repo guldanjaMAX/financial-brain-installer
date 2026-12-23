@@ -34,6 +34,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/kill-source-lock.test.mjs",
   "node --test test/kill-recovery-guard.test.mjs",
   "node --test test/kill-daily-log-lock.test.mjs",
+  "node --test worker/test/ownerwords-search-notice-1223.test.mjs",
   "node --test worker/test/speed-snapshot.test.mjs",
   "node --test worker/test/speed-summary.test.mjs",
   "node --test worker/test/speed-guide.test.mjs",

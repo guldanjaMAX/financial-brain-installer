@@ -145,6 +145,7 @@ for (const { label, expected = "review", ...arm } of negativeArms) {
     assert.ok(f.gaps.some(g => g.type === (expected === "broken" ? "sync_broken" : "sync_review")));
     assert.equal(f.row.last_ingest_at, ACCEPTED);
     assert.equal(providerNoChangeCheckAt(arm.kind, f.item.receipt.latest_run), null);
+    assert.equal(f.fresh.last_check_at, ACCEPTED, "the unverified walk is not an owner check");
   });
 }
 
@@ -337,3 +338,146 @@ for (const kind of ["imap", "iphone-backup", "imessage", "whatsapp", "microsoft"
   const control = await freshnessReport(f.env, { now: NOW });
   assert.equal(control.sources[0].state, "ok");
 });
+
+for (const kind of ["gmail", "drive", "calendar", "microsoft", "imap", "dropbox", "whatsapp", "upload"]) {
+  test(kind + " error preserves its last quiet check separately from older work", async t => {
+    const f = await scenario(t, { kind, provider_check_complete: true });
+    const failedAt = new Date(f.now - 1000).toISOString();
+    await post(f.fixture, "/api/admin/brain/source-receipt", {
+      source: f.source, kind, status: "error", run_id: "failed-check", walk_complete: false,
+      started_at: failedAt, completed_at: failedAt, docs_refused: 0, docs_failed: 1,
+    });
+    const [row] = (await sourceInventory(f.fixture.env, { now: f.now })).rows;
+    assert.equal(row.receipt.latest_run.outcome, "failed");
+    assert.equal(row.freshness.state, "broken");
+    assert.equal(row.receipt.last_successful_run_at, ACCEPTED);
+    assert.equal(row.receipt.last_check_at, FINISHED);
+  });
+}
+
+for (const kind of ["bank_activity", "custom_api", "calendar", "microsoft"]) {
+  test(kind + " without a document run uses its source observation", async t => {
+    const fixture = await createProductFixture();
+    t.after(() => fixture.close());
+    fixture.raw("INSERT INTO sources(name,kind,status,created_at,last_ingest_at,expected_refresh_seconds) VALUES(?,?,'ready',?,?,86400)",
+      kind, kind, ACCEPTED, FINISHED);
+    const [row] = (await sourceInventory(fixture.env, { now: NOW })).rows;
+    assert.equal(row.receipt.last_ingest_receipt_at, FINISHED);
+    assert.equal(row.receipt.latest_run, null);
+    assert.equal(row.receipt.last_check_at, FINISHED);
+    const [status] = (await freshnessReport(fixture.env, { now: NOW })).sources;
+    assert.equal(status.last_check_at, FINISHED);
+    assert.equal(status.newest_item_at, null);
+    const [daily] = dailyFreshnessRows({ sources: [{ key: kind }] }, { sources: [row], as_of: new Date(NOW).toISOString() });
+    assert.equal(daily.current_state, "ok");
+  });
+}
+
+test("only current, reliably dated items count across inventory pages", async t => {
+  const { sourceInventoryScanPage } = await import("../src/lib/source-inventory-scan.js");
+  const { createInventoryAccumulator } = await import("../src/lib/source-inventory-merge.js");
+  const f = await scenario(t, { kind: "gmail" });
+  for (const [index, stamp, reliable, deleted] of [[1, ACCEPTED, 1, null], [2, STARTED, 1, null],
+    [3, FINISHED, 0, null], [4, FINISHED, 1, NOW]]) {
+    f.fixture.raw(`INSERT INTO documents(doc_uid,source,source_id,ingested_at,content_hash,document_date,date_reliable,deleted_at)
+      VALUES(?,?,?,?,?,?,?,?)`, f.source + ":" + index, f.source, String(index), NOW, String(index), Date.parse(stamp), reliable, deleted);
+  }
+  const merge = createInventoryAccumulator();
+  let after = 0;
+  for (let i = 0; i < 4; i++) {
+    const page = await sourceInventoryScanPage(f.fixture.env, { now: NOW, after, limit: 1 });
+    assert.equal(page.scan.scanned, 1);
+    after = page.scan.through;
+    merge.add({ sources: page.rows, families: page.families });
+  }
+  const [result] = merge.finish();
+  assert.equal(result.storage.physical_documents, 3);
+  assert.equal(result.receipt.newest_item_at, STARTED);
+  const [source] = (await freshnessReport(f.fixture.env, { now: NOW })).sources;
+  assert.equal(source.newest_item_at, STARTED);
+  assert.equal(source.last_check_at, FINISHED);
+});
+
+import { runProviderConnector } from "../../connectors/provider-runtime.mjs";
+import { syncQuickBooksOnline } from "../../connectors/quickbooks-online.mjs";
+import { syncSlack } from "../../connectors/slack.mjs";
+import { syncNotion } from "../../connectors/notion.mjs";
+import { syncHubSpot } from "../../connectors/hubspot.mjs";
+
+for (const [kind, adapter, page, bad] of [
+  ["quickbooks", syncQuickBooksOnline, { QueryResponse: {} }, { QueryResponse: { Invoice: "missing" } }],
+  ["slack", syncSlack, { ok: true, channels: [] }, { ok: true, channels: [], has_more: true }],
+  ["notion", syncNotion, { results: [], has_more: false }, { results: [], has_more: true }],
+  ["hubspot", syncHubSpot, { results: [] }, { results: [], paging: { next: {} } }],
+]) {
+  test(kind + " verifies an empty snapshot without asserting deletion authority", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOW });
+    const fixture = await createProductFixture();
+    t.after(() => fixture.close());
+    await post(fixture, "/api/admin/brain/source-expectation", { source: kind, kind, expected_refresh_seconds: 86400 });
+    let calls = 0, posts = 0;
+    const run = (response, at) => runProviderConnector({
+      provider: kind, now: () => new Date(at), resolveAccess: async () => ({}),
+      sync: () => adapter({ accessToken: fixture.env.ADMIN_KEY, realmId: "123456", entities: ["Invoice"],
+        fetchImpl: async () => { calls++; return Response.json(response); } }),
+      sendBatch: () => assert.fail("empty snapshot cannot send documents"),
+      saveState: () => assert.fail("no cursor exists"),
+      postReceipt: async (_, __, receipt) => { posts++; return post(fixture, "/api/admin/brain/source-receipt", receipt); },
+    });
+    const result = await run(page, FINISHED);
+    assert.ok(calls > 0);
+    assert.equal(posts, 2);
+    assert.equal(result.outcome.kind, "partial");
+    assert.equal(result.cursor_advanced, false);
+    const read = async () => (await sourceInventory(fixture.env, { now: NOW })).rows[0];
+    const row = await read();
+    assert.equal(row.receipt.latest_run.walk_complete, true);
+    assert.equal(row.receipt.last_successful_run_at, null);
+    assert.equal(row.receipt.complete_history_through, null);
+    assert.equal(row.receipt.last_check_at, FINISHED);
+    assert.equal(row.freshness.state, "ok");
+    assert.equal(dailyFreshnessRows({ sources: [{ key: kind }] }, { sources: [row], as_of: new Date(NOW).toISOString() })[0].current_state, "checked");
+    assert.ok((await coverageGapReport(fixture.env, { now: NOW })).gaps.some(g => g.type === "history_unproven"));
+    const prior = calls;
+    await assert.rejects(run(bad, NOW));
+    assert.ok(calls > prior);
+    assert.equal(posts, 4);
+    const failed = await read();
+    assert.equal(failed.freshness.state, "broken");
+    assert.equal(failed.receipt.last_check_at, FINISHED);
+    assert.equal(failed.receipt.last_successful_run_at, null);
+  });
+}
+
+for (const kind of ["calendar", "microsoft"]) {
+  test(kind + " uses a later cloud observation without attributing an earlier quiet local run to it", async t => {
+    const f = await scenario(t, { kind, provider_check_complete: true, reportAfterHours: 48 });
+    assert.equal(f.item.freshness.state, "stale");
+    const latest = f.now - 3600000;
+    const stamp = new Date(latest).toISOString();
+    f.fixture.raw("UPDATE sources SET last_ingest_at=? WHERE name=?", stamp, f.source);
+    f.fixture.raw(`INSERT INTO refresh_sources(source,kind,binding,cursor_format,bridge_version,cursor,mode,last_success_at,outcome)
+      VALUES(?,?,'{}','v1','v1','{}','cloud',?,'complete')`, f.source, kind, latest);
+    const [row] = (await sourceInventory(f.fixture.env, { now: f.now })).rows;
+    const [owner] = (await freshnessReport(f.fixture.env, { now: f.now })).sources;
+    assert.equal(row.receipt.latest_run.finished_at, FINISHED);
+    assert.equal(row.receipt.last_successful_run_at, ACCEPTED);
+    assert.equal(owner.last_check_at, stamp);
+    assert.equal(row.receipt.last_check_at, stamp);
+    assert.equal(row.freshness.state, "ok");
+    assert.equal(row.freshness.reason, "ran " + stamp);
+    assert.doesNotMatch(row.freshness.reason, /no changes/);
+    const [daily] = dailyFreshnessRows({ sources: [{ key: f.source }] }, { sources: [row], as_of: new Date(f.now).toISOString() });
+    assert.equal(daily.last_check_at, stamp);
+    assert.equal(daily.current_state, "ok");
+    assert.equal(daily.owner_status.tier, "ok");
+    assert.equal(daily.docs_failed, null, "a cloud check carries no local document counters");
+    for (const [provider, at] of [["other", latest], [kind, f.now + 1]]) {
+      f.fixture.raw("UPDATE refresh_sources SET kind=?,last_success_at=? WHERE source=?", provider, at, f.source);
+      const [unconfirmed] = (await sourceInventory(f.fixture.env, { now: f.now })).rows;
+      assert.equal(unconfirmed.receipt.latest_run.finished_at, FINISHED);
+      assert.equal(unconfirmed.receipt.last_check_at, FINISHED);
+      assert.equal(unconfirmed.freshness.state, "stale");
+    }
+  });
+}

@@ -93,7 +93,7 @@ function mergeReceipt(a, b) {
     a.last_withheld = structuredClone(b.last_withheld);
   }
   // A successful ingest may lie beyond page one; its check proof must follow it.
-  for (const field of ["first_stored_ingest_at", "last_stored_ingest_at", "last_successful_run_at", "last_check_at"]) {
+  for (const field of ["first_stored_ingest_at", "last_stored_ingest_at", "newest_item_at", "last_successful_run_at", "last_check_at"]) {
     const values = [a[field], b[field]].filter(Boolean).sort();
     a[field] = (field.startsWith("first") ? values[0] : values.at(-1)) || null;
   }

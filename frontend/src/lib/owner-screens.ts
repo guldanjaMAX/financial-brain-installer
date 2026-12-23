@@ -54,7 +54,6 @@ export function overview(banks: BankStatus | undefined, system: SystemStatus | u
   if (needs || items?.some(b => b.action || b.accounts_needing_owner || b.health?.needs_sign_in || b.health?.needs_reconnect) ||
       (unassigned ?? 0) > 0) return "A connection needs your attention.";
   if (!banks || !sources || !items || !connections || system?.unavailable?.includes("freshness")) return "Connection status is still unconfirmed.";
-  if (!claudeGrant(connections)) return "Claude is waiting to connect.";
   if (unassigned === null) return "Account assignments could not be confirmed.";
   if (banks.writes_paused || system?.drain_mode === "paused-for-upgrade" ||
       items.some(b => b.status !== "removed" && bankRowOutcome(b, Date.now(), banks.needs_attention?.some(n => n.item_ref === b.item_ref)) !== "CURRENT") ||

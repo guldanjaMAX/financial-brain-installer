@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { api, type BankAccount, type BankStatus, type FinAccount, type FinDocument, type FinSnapshot, type SourceRow } from "../lib/api";
 import { dateLabel as financeDate, documentDetail, entityLabel } from "../lib/finance";
 import { dateLabel, sourceLabel } from "../lib/words";
-import { coverageIncompleteNotice, retrievalUnavailable, unavailableNotice } from "../lib/retrieval-status.js";
+import { retrievalUnavailable, searchNotice } from "../lib/retrieval-status.js";
 import { isQuestion, matchesSearch, readLedgerAccounts, readRecords, repairLink, sourceGroup, sourceTitle, useOwnerRead, type AccountList } from "../lib/owner-screens";
 import { useFinanceScope } from "./FinanceScope";
 import { ClaudeLine, ConnectionSource } from "./OwnerConnections";
@@ -117,11 +117,11 @@ export function OwnerSearch({ accounts, banks, sources, connections, summary, se
     request.current = controller;
     setEvidence({ busy: true, hits: [], notice: "" });
     try {
-      const body = await api<{ results?: Evidence[]; notice?: string; status?: string; degraded?: string }>("/api/rag/unified", { q, limit: 25 }, controller.signal);
+      const body = await api<{ results?: Evidence[]; gaps?: Array<{ type?: string }>; status?: string; degraded?: string }>("/api/rag/unified", { q, limit: 25 }, controller.signal);
       if (controller.signal.aborted) return;
       const unavailable = retrievalUnavailable(body) || !Array.isArray(body.results);
       const hits = unavailable ? [] : (body.results || []).filter((hit, i, rows) => hit.doc_uid && rows.findIndex(h => h.doc_uid === hit.doc_uid) === i);
-      const notice = body.notice || (unavailable ? unavailableNotice(body.degraded) : body.status === "coverage_incomplete" ? coverageIncompleteNotice(false, hits.length > 0) : !hits.length ? "No matching passages were returned." : "");
+      const notice = searchNotice(body, hits.length > 0) || (unavailable ? "Saved evidence could not be searched." : !hits.length ? "Nothing was found. Try a name, a date or other words." : "");
       setEvidence({ busy: false, hits, notice });
       if (openSingleHit.current && hits.length === 1 && hits[0].title?.trim().toLocaleLowerCase() === q.toLocaleLowerCase()) {
         select({ kind: "evidence", row: hits[0] });

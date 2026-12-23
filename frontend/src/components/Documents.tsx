@@ -7,7 +7,7 @@ import { sourceLabel, dateLabel } from "../lib/words";
 import { Attention, Badge, Chip, NextStep, Note, Row, TruthNote } from "./ui";
 import { FinanceScopeBar, useFinanceScope } from "./FinanceScope";
 import {
-  COVERAGE_INCOMPLETE, coverageIncompleteNotice, retrievalUnavailable, unavailableNotice,
+  absenceUnproven, retrievalUnavailable, searchNotice,
 } from "../lib/retrieval-status.js";
 
 type Hit = {
@@ -240,25 +240,24 @@ function EvidenceSearch() {
         limit: 25,
         ...(scope ? { entity_slug: scope } : {}),
       });
-      if (retrievalUnavailable(body)) {
+      if (retrievalUnavailable(body) || !Array.isArray(body.results)) {
         setHits(null);
-        setNotice(body.notice || unavailableNotice(body.degraded));
+        setNotice(searchNotice(body, false));
       } else if (scope && (body.filter_not_applied || body.entity_scope?.applied !== true || body.entity_scope.entity_slug !== scope)) {
         setHits(null);
         setNotice(`The Brain could not prove that this search was narrowed to ${activeLabel}. No whole-Brain results are being shown as narrowed to that selection.`);
       } else {
         const rows = body.results || [];
-        const coverageIncomplete = body.status === COVERAGE_INCOMPLETE;
+        const coverageIncomplete = absenceUnproven(body);
         // A zero-row search with partial source history is not a completed
         // absence. Keep the result list closed so the summary below cannot say
         // "Nothing matched" while records may still be loading.
         setHits(coverageIncomplete && rows.length === 0 ? null : rows);
         setSearchedScope(scope ? `${activeLabel} only` : "whole brain · all evidence");
-        if (coverageIncomplete) {
-          const coverageUnavailable = body.gaps?.some((gap) => gap.type === "coverage_unavailable") === true;
-          setNotice(body.notice || coverageIncompleteNotice(coverageUnavailable, rows.length > 0));
-        } else if (scope && body.degraded === "vector" && body.degraded_reason === "entity-vector-authority-unindexed") {
+        if (!coverageIncomplete && scope && body.degraded === "vector" && body.degraded_reason === "entity-vector-authority-unindexed") {
           setNotice(`Exact financial-entity filtering was applied for ${activeLabel}, but meaning-based search for that selection is still being indexed. These keyword results may miss differently phrased evidence.`);
+        } else {
+          setNotice(searchNotice(body, rows.length > 0));
         }
       }
       setSearched(q);

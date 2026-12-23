@@ -96,11 +96,11 @@ describe("opening and first Home", () => {
     harness.effects[0]();
     await vi.waitFor(() => expect(harness.render()?.type).toBe(Gate));
     const gate = harness.render() as React.ReactElement<React.ComponentProps<typeof Gate>>;
-    await gate.props.onIn("✓ Passkey saved. Sign in with Touch ID from now on.");
+    await gate.props.onIn("✓ Passkey saved. Use it to sign in from now on.");
     await vi.waitFor(() => expect(harness.render()?.type).toBe(FinanceScopeProvider));
     expect(fetch).toHaveBeenCalledTimes(2);
     const workspace = () => (harness.render() as React.ReactElement<{ children: React.ReactElement<React.ComponentProps<typeof OwnerWorkspace>> }>).props.children;
-    expect(workspace().props.notice).toBe("✓ Passkey saved. Sign in with Touch ID from now on.");
+    expect(workspace().props.notice).toBe("✓ Passkey saved. Use it to sign in from now on.");
     expect(workspace().props.view).toBe("home");
     workspace().props.setView("access");
     expect(workspace().props.notice).toBeNull();
@@ -109,7 +109,7 @@ describe("opening and first Home", () => {
   });
 
   it("renders the success notice as a calm status on Home only", () => {
-    const props = { owner: "Fixture Owner", me: ownerMe, setView: () => undefined, refresh: async () => undefined, notice: "✓ Passkey saved. Sign in with Touch ID from now on." };
+    const props = { owner: "Fixture Owner", me: ownerMe, setView: () => undefined, refresh: async () => undefined, notice: "✓ Passkey saved. Use it to sign in from now on." };
     const home = renderToStaticMarkup(<FinanceScopeProvider><OwnerWorkspace {...props} view="home" /></FinanceScopeProvider>);
     expect(home).toContain(props.notice);
     expect(home).toMatch(/role="status"[^>]*bg-good-bg/);

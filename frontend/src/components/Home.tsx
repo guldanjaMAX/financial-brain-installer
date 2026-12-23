@@ -586,13 +586,13 @@ export function SourceCoverage({ status }: { status: SystemStatus | null }) {
             {source.documents > 0 && (
               <span className="block text-[13px] text-ink-soft mt-0.5">
                 {source.documents.toLocaleString()} {source.documents === 1 ? "document" : "documents"}
-                {typeof source.days_since_ingest === "number" && ` · read ${dayPhrase(source.days_since_ingest)}`}
               </span>
             )}
             <span className={`block mt-1 text-[12.5px] ${COVERAGE_TONE_CLASS[zone.tone]}`}>
               {zone.text}
             </span>
             {source.owner_status && <p className="mt-1 text-[13px] text-ink-soft">{source.owner_status.sentence}</p>}
+            {source.timing && <p className="mt-1 text-[13px] text-ink-soft">{source.timing}</p>}
             {source.coverage && <SourceCoverageDetailView label={source.label} coverage={source.coverage} />}
             {source.cloud_checks?.map((check, checkIndex) => check.line && (
               <p key={checkIndex} className="mt-1 text-[13px] text-ink-soft">{check.label} · {check.line}</p>
@@ -669,7 +669,7 @@ export function PhaseNotice({ phase, status }: { phase: BrainPhase; status: Syst
           <> <a href="#brain-status" className="inline-flex min-h-11 items-center text-accent underline">See Brain status below.</a></>
         )}
       </p>
-      {phase === "empty" && <p className="mt-2 text-[14px] text-ink-soft">Your installer can connect your first source. Once it has been read, ask a question in Explore.</p>}
+      {phase === "empty" && <p className="mt-2 text-[14px] text-ink-soft">To add your first files or email, say “Help with my Brain” in Claude. Once your Brain has read them, ask your first question.</p>}
       {phase === "indexing" && <p className="mt-2 text-[14px] text-ink-soft">You can ask questions now. Meaning search is still catching up.</p>}
       {phase === "indexing" && searchLine && (
         <p className="text-[12.5px] text-ink-soft mt-2">

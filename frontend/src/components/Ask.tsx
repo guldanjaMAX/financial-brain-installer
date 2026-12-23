@@ -16,7 +16,7 @@ import { legacyDocumentResponse } from "../../../worker/src/lib/document-answer-
 import { MONTHLY_REPORT_ANSWER, MONTHLY_REPORT_CITATION_PATH, MONTHLY_REPORT_REFERENCE } from "../../../worker/src/lib/monthly-report-contract.js";
 
 export const SCOPED_SEARCH_UNAVAILABLE =
-  "Search is temporarily unavailable. This does not mean the shared documents have no matches. Nothing was changed. Try again, and if it keeps happening, ask the owner who shared this access to contact their Financial Brain installer.";
+  "Search is temporarily unavailable. This does not mean the shared documents have no matches. Nothing was changed. Try again, and if it keeps happening, tell the owner who shared this access. They can say “Help with my Brain” in Claude.";
 const OWNER_ASK_DRAFT = "financial-brain:owner-ask-draft";
 
 export function readAskDraft(): string {

@@ -4504,6 +4504,8 @@ export const sourceFreshnessSql = ({
 } = {}) => `
   ${includeStorageCounts ? `WITH source_storage AS (
     SELECT d.source, COUNT(*) AS stored_documents,
+           MAX(CASE WHEN d.date_reliable=1 AND typeof(d.document_date)='integer'
+             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN d.document_date END) AS newest_item_at,
            SUM(EXISTS (SELECT 1 FROM chunks c WHERE c.doc_uid=d.doc_uid AND trim(c.text) <> '')) AS text_documents
       FROM documents d
      WHERE d.deleted_at IS NULL${customApiVisibilitySql('d', includeCurrentCustomApi)}${freshnessSourceFilter('d.source', sourceCount)}
@@ -4511,6 +4513,7 @@ export const sourceFreshnessSql = ({
   )` : ''}
   SELECT inventory.*${includeStorageCounts ? `,
          COALESCE(storage.stored_documents,0) AS stored_documents,
+         storage.newest_item_at,
          COALESCE(storage.text_documents,0) AS text_documents` : ''}
     FROM (
       SELECT s.name, s.kind, s.zone, s.status, s.last_ingest_at, ${completeHistorySql} AS last_complete_sweep_at,
@@ -5019,6 +5022,46 @@ async function successfulSourceObservations(env, rows, now) {
   return observations;
 }
 
+// Bank feeds and store jobs publish their checks directly. Cloud Calendar
+// and Outlook can also finish without writing a document sync run.
+function registryCheck(row, run, now) {
+  const at = timestampMs(row.last_ingest_at);
+  if (!Number.isFinite(at) || at > now) return null;
+  if (["bank_activity", "custom_api"].includes(row.kind) ||
+      (!run && ["calendar", "microsoft"].includes(row.kind))) return new Date(at).toISOString();
+  // A retry can replace a run under the same ID. Never let its timestamp
+  // alone validate an invalid terminal receipt.
+  if (timestampMs(row.last_walk_at) !== at) return null;
+  return at < timestampMs(run?.started_at) ? new Date(at).toISOString() : null;
+}
+
+// A recording delivery never proves a rolling reconciliation. Preserve an
+// explicit error, retirement or review even when a prior check is recent.
+function zoomObservation(row, status, state) {
+  if (row.name !== "zoom" || row.kind !== "zoom" || !status ||
+      ["broken", "review", "indexing", "unregistered"].includes(state)) return null;
+  if (status.state === "checked") return { state: "ok", reason: "Meeting recordings were checked for changes." };
+  if (status.state === "stale") return { state: "stale", reason: "The check for meeting recordings is overdue." };
+  if (status.state === "not_configured" && !status.last_check_at) return null;
+  return { state: "review", reason: "The latest check for meeting recordings is unconfirmed." };
+}
+
+// The owner status question must not force a full corpus or chunk census.
+// Start with the newest indexed dates, then discard hidden and unreliable
+// records. A source outside this window gets no date, never an ingest proxy.
+export async function recentSourceItemDates(env) {
+  const result = await readWithCustomApiVisibility(env, async present => env.DB.prepare(`
+    WITH recent AS MATERIALIZED (
+      SELECT rowid AS id FROM documents INDEXED BY idx_documents_date ORDER BY document_date DESC LIMIT 5000
+    )
+    SELECT d.source, MAX(d.document_date) AS newest FROM recent
+      CROSS JOIN documents d ON d.rowid=recent.id
+      WHERE d.deleted_at IS NULL AND d.date_reliable=1 AND typeof(d.document_date)='integer'
+        AND d.document_date BETWEEN -62135596800000 AND 253402300799999${customApiVisibilitySql("d", present)}
+      GROUP BY d.source`).all(), { probe: false });
+  return new Map((result.results || []).map(row => [row.source, inventoryTimestamp(row.newest)]));
+}
+
 /** Source status for health views and bounded, supplemental answer metadata. */
 export async function freshnessReport(env, { now = Date.now(), sourceNames = null, includeStorageCounts = true } = {}) {
   if (sourceNames?.length === 0) return { sources: [] };
@@ -5088,6 +5131,8 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
   }
   const cloudFailures = await cloudGoogleRefreshFailures(env, sourceNames);
   const sourceSuccesses = await successfulSourceObservations(env, rows, now);
+  const zoomStatus = rows.some(s => s.name === "zoom" && s.kind === "zoom")
+    ? await zoomSourceStatus(env, { now }).catch(() => null) : null;
   const latestRuns = new Map();
   try {
     let result;
@@ -5098,9 +5143,12 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
       ELSE unixepoch(${column},'subsec')*1000 END`;
     const started = runTime("started_at");
     const finished = runTime("finished_at");
+    // A measured walk can still lack its provider boundary. A check cannot
+    // be later than the observation actually committed by the receipt route.
+    const registered = runTime("registry.last_ingest_at");
     const lastGood = `strftime('%Y-%m-%dT%H:%M:%fZ',
       MAX(CASE WHEN walk_complete=1 AND metrics_version=1 AND docs_failed=0 AND error IS NULL
-        AND (${finished})>=(${started}) THEN (${finished}) END)
+        AND (${finished})>=(${started}) AND round(${finished})<=round(${registered}) THEN (${finished}) END)
       OVER (PARTITION BY source)/1000.0,'unixepoch') AS last_good_run_at`;
     const selectedRuns = freshnessSourceFilter('sr.source', sourceCount, 'WHERE');
     const currentRunSql =
@@ -5112,7 +5160,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
            SELECT sr.*,
                   ${lastGood},
                   ROW_NUMBER() OVER (PARTITION BY source ORDER BY (${started}) DESC, run_id DESC) AS source_rank
-             FROM sync_runs sr${selectedRuns}
+             FROM sync_runs sr LEFT JOIN sources registry ON registry.name=sr.source${selectedRuns}
          )
         WHERE source_rank=1`;
     const coverageRunSql =
@@ -5123,7 +5171,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
            SELECT sr.*,
                   ${lastGood},
                   ROW_NUMBER() OVER (PARTITION BY source ORDER BY (${started}) DESC, run_id DESC) AS source_rank
-             FROM sync_runs sr${selectedRuns}
+             FROM sync_runs sr LEFT JOIN sources registry ON registry.name=sr.source${selectedRuns}
          )
         WHERE source_rank=1`;
     const legacyRunSql =
@@ -5202,6 +5250,8 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
       else if (!unregistered && !Number.isFinite(last)) state = "never_synced";
       else if (!unregistered && (now - last) / 1000 > expected * 1.5) state = "stale";
       const latestRun = latestRuns.get(s.name) || null;
+      const zoom = !retirement.retired && zoomObservation(s, zoomStatus, state);
+      if (zoom) ({ state, reason } = zoom);
       // Store pulls use source_events, independently of document sync_runs.
       const lastAttempt = timestampMs(s.kind === "custom_api" ? s.custom_api_attempt_at : latestRun?.started_at);
       const lastFailure = latestRun?.error
@@ -5287,6 +5337,8 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           SOURCE_RECEIPT_ISSUE_CODES.includes(latestRun.error) ? latestRun.error : "other",
         last_attempt_refused: latestRun?.metrics_version === 1 ? latestRun.docs_refused : null,
         last_good_run_at: successfulAt,
+        last_check_at: zoom ? zoomStatus.last_check_at : registryCheck(s, latestRun, now) || successfulAt,
+        newest_item_at: inventoryTimestamp(s.newest_item_at),
         last_complete_sweep_at: s.last_complete_sweep_at || null,
         indexing_started_at: Number.isFinite(timestampMs(effectiveIndexingStartedAt))
           ? new Date(timestampMs(effectiveIndexingStartedAt)).toISOString()
@@ -5346,6 +5398,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           }, now, expected || 86400) : null;
       return { ...projected, owner_status: ownerSourceStatus({ ...projected,
         only_partly_read: onlyPartlyRead(s.kind, { ...latestRun, ...unreadInputsFields(latestRun?.refusal_reason) }),
+        ...(zoom ? { checked_at: zoomStatus.last_check_at } : {}),
         ...(ownerFileCheck?.state === "review" ? { checked_at: new Date(timestampMs(latestRun.finished_at)).toISOString() } : {}),
         ...(withheld ? { docs_withheld: withheld.count, withheld_reasons: withheld.reasons } : {}),
       }, { now }) };
@@ -5583,6 +5636,8 @@ const inventoryDocumentCtesSql = ({ includeCurrentCustomApi = true, bounded = fa
            d.doc_uid,
            d.source AS physical_source,
            d.source_id,
+           CASE WHEN d.date_reliable=1 AND typeof(d.document_date)='integer'
+             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN d.document_date END AS item_date,
            d.ingested_at,
            d.text_source,
            d.text_reliable,
@@ -5614,6 +5669,7 @@ const inventoryDocumentCtesSql = ({ includeCurrentCustomApi = true, bounded = fa
            live_documents.doc_uid,
            live_documents.physical_source,
            live_documents.source_id,
+           live_documents.item_date,
            live_documents.ingested_at,
            live_documents.text_source,
            live_documents.text_reliable,
@@ -5656,6 +5712,7 @@ const inventoryDocumentCtesSql = ({ includeCurrentCustomApi = true, bounded = fa
            a.doc_uid,
            a.physical_source,
            a.source_id,
+           a.item_date,
            a.ingested_at,
            a.text_source,
            a.text_reliable,
@@ -5733,6 +5790,7 @@ export const sourceInventorySql = ({
            ${bounded ? "json_group_array(DISTINCT family_doc_uid) AS inventory_families," : ""}
            MIN(ingested_at) AS first_stored_ingest_at,
            MAX(ingested_at) AS last_stored_ingest_at,
+           MAX(item_date) AS newest_item_at,
            SUM(chunk_count) AS chunks,
            SUM(CASE WHEN nonblank_chunk_count > 0 THEN 1 ELSE 0 END) AS readable_documents,
            SUM(CASE WHEN nonblank_chunk_count = 0 THEN 1 ELSE 0 END) AS unreadable_documents,
@@ -5778,6 +5836,11 @@ export const sourceInventorySql = ({
   run_rollup AS (
     SELECT source,
            MIN(started_at) AS first_run_started_at,
+           -- The current-end proof survives later failures and bounded
+           -- pages. Held Messages rows require explicit end-of-walk proof.
+           MAX(CASE WHEN metrics_version=1 AND walk_complete=1 AND docs_failed=0
+                     AND ((docs_refused=0 AND refusal_reason IS NULL) OR ${includeProviderCheck ? "provider_check_complete" : "0"}=1)
+                     AND error IS NULL AND finished_at>=started_at THEN finished_at END) AS last_walk_at,
            -- A bounded run may successfully ingest every item it attempted
            -- without proving a whole-source walk. Keep that operational
            -- success distinct from the latest-run and history-completeness
@@ -5838,6 +5901,7 @@ export const sourceInventorySql = ({
          ${bounded ? "d.inventory_families," : ""}
          d.first_stored_ingest_at,
          d.last_stored_ingest_at,
+         d.newest_item_at,
          COALESCE(d.readable_documents,0) AS readable_documents,
          COALESCE(d.unreadable_documents,0) AS unreadable_documents,
          COALESCE(d.empty_documents,0) AS empty_documents,
@@ -5864,6 +5928,7 @@ export const sourceInventorySql = ({
          e.first_ingest_event_at,
          e.last_ingest_event_at,
          rr.first_run_started_at,
+         rr.last_walk_at,
          rr.last_successful_run_at,
          rr.last_drive_partial_at,
          r.run_id AS run_id,
@@ -6018,6 +6083,10 @@ export async function sourceInventorySlice(env, {
   // referencing tables that do not exist yet.
   const result = await readWithCustomApiVisibility(env, readInventory, { probe: false });
   const rawRows = await attachGoogleContentCounts(env, Array.isArray(result?.results) ? result.results : []);
+  // After a switch to cloud refresh, local runs remain in sync_runs. Use
+  // the exact source/kind success receipt, never a cloud attempt or lease.
+  const handovers = rawRows.filter(row => row.run_id && ["calendar", "microsoft"].includes(row.kind));
+  const cloudChecks = handovers.length ? await successfulSourceObservations(env, handovers, now) : new Map();
   const zoomStatus = rawRows.some(row => row.name === "zoom" && row.kind === "zoom" && Number(row.registered) === 1)
     ? await zoomSourceStatus(env, { now }) : null;
   // Retirement is an append-only event decision by id, not event timestamp.
@@ -6133,9 +6202,18 @@ export async function sourceInventorySlice(env, {
         latestRun.outcome = "partial";
       }
     }
-    const withheldCheckAt = providerWithheldCheckAt(row.kind, latestRun);
-    const quietCheckAt = providerNoChangeCheckAt(row.kind, latestRun);
-    if (registered && !retirement.retired && row.status === "ready" && quietCheckAt) {
+    const cloudAt = cloudChecks.get(sourceId);
+    const cloudCheck = timestampMs(cloudAt) > Math.max(timestampMs(row.last_walk_at) || 0,
+      timestampMs(row.last_successful_run_at) || 0) ? cloudAt : null;
+    if (cloudCheck && state === "ok" && registered && !retirement.retired && row.status === "ready") {
+      reason = `ran ${cloudCheck}`;
+    }
+    const withheldCheckAt = cloudCheck ? null : providerWithheldCheckAt(row.kind, latestRun);
+    const quietCheckAt = cloudCheck ? null : providerNoChangeCheckAt(row.kind, latestRun);
+    const zoom = !retirement.retired && zoomObservation(row, zoomStatus, state);
+    if (zoom) ({ state, reason } = zoom);
+    const waitingForMessages = row.kind === "imessage" && row.stale_reason === "IMESSAGE_OPEN_CONVERSATIONS";
+    if (registered && !retirement.retired && row.status === "ready" && !operational.state && quietCheckAt) {
       const age = now - Date.parse(quietCheckAt);
       state = !expectedSeconds ? (automatable ? "unscheduled" : "manual")
         : age >= 0 && age <= expectedSeconds * 1000 * 1.5 ? "ok" : "stale";
@@ -6169,6 +6247,7 @@ export async function sourceInventorySlice(env, {
       !row.run_had_error && latestRun && !latestRun.provider_check_complete &&
       sourceRefreshContinuation(row, { ...latestRun, refusal_reason: row.run_refusal_reason }, lastFailure, now);
     const freshness = {
+      ...(waitingForMessages ? { reason_code: row.stale_reason } : {}),
       ...(state === "broken" ? gmailRetryFields(row, { ...latestRun, error: row.run_error_code }, lastFailure, now) : {}),
       ...(gmailContinuation ? { continuation: gmailContinuation } : {}),
       ...(row.stale_reason===GOOGLE_CONTENT_PENDING?{content_pending_count:row.content_pending_count,continuation:"catching_up"}:{}),
@@ -6365,16 +6444,21 @@ export async function sourceInventorySlice(env, {
             first_ingest_evidence: firstIngest.evidence,
             first_stored_ingest_at: inventoryTimestamp(row.first_stored_ingest_at),
             last_stored_ingest_at: inventoryTimestamp(row.last_stored_ingest_at),
+            newest_item_at: inventoryTimestamp(row.newest_item_at),
             last_ingest_receipt_at: inventoryTimestamp(row.last_ingest_at),
             // Bank activity freshness is the slowest successful connection sync,
             // independently fenced from derived document writes.
             last_successful_run_at: inventoryTimestamp(kind === 'bank_activity' ? row.last_ingest_at
               : kind === "drive" ? Math.max(row.last_successful_run_at, row.last_drive_partial_at) || null
                 : row.last_successful_run_at),
-            last_check_at: sourceCheckpointPending(row.stale_reason)
+            // A bounded Messages page can deliver records without reaching
+            // the current end. A held but completed walk proves the opposite.
+            last_check_at: kind === "imessage" && latestRun?.metrics_version === 1
+              ? (timestampMs(row.last_walk_at) <= now ? inventoryTimestamp(row.last_walk_at) : null)
+              : zoom ? zoomStatus.last_check_at : sourceCheckpointPending(row.stale_reason)
               ? inventoryTimestamp(row.last_ingest_at)
-              : attention?.checked_at || providerNoChangeCheckAt(kind, latestRun) || withheldCheckAt ||
-                localReadProgressAt(kind, latestRun) || inventoryTimestamp(row.last_successful_run_at),
+              : attention?.checked_at || cloudCheck || quietCheckAt || withheldCheckAt ||
+                localReadProgressAt(kind, latestRun) || registryCheck(row, latestRun, now) || inventoryTimestamp(row.last_successful_run_at),
             ...(sourceId === "zoom" && kind === "zoom" && zoomStatus ? { zoom: zoomStatus } : {}),
             complete_history_through: inventoryTimestamp(row.last_complete_sweep_at),
             reported_logical_documents: inventoryCount(row.reported_logical_documents),

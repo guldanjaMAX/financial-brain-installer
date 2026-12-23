@@ -5,7 +5,7 @@
 // It reads what is already saved and never asks a provider. Each part is read
 // on its own. A part that cannot be read is named in the answer, so a failed
 // check can never look like "everything is up to date".
-import { freshnessReport } from './store-d1.js';
+import { freshnessReport, recentSourceItemDates } from './store-d1.js';
 import { readBankStatus } from './owner-status-banks.js';
 import { AREAS, HELP, isLoadedSource, readSource, savedSources } from './owner-status-sources.js';
 import { count, list, monthName, number, ownerClock, ownerZone } from './owner-status-words.js';
@@ -165,6 +165,25 @@ export async function readOwnerStatusReport(env, options = {}) {
       ? readOwnerStatusReport(env, { ...options, asked: { want, year: asked.year, areas: ['bank'], absent: asked.name } }) : null;
   } else if (areas) entries = entries.filter(entry => entry.areas.some(wanted) || asked.attachments && entry.areas.includes('mail'));
 
+  // Owner dates come from the bounded inventory, never from document ingest
+  // order. Limit the annotation to the sources selected for this answer.
+  if (entries.length && want === 'status') {
+    const newest = await attempt(() => recentSourceItemDates(env));
+    const zone = ownerZone(timeZone, env.BRAIN_TIMEZONE);
+    for (const entry of entries) {
+      const { source } = entry;
+      const checked = Date.parse(source.last_check_at ?? '');
+      const at = Number.isFinite(checked) && checked <= now ? new Date(checked).toISOString() : null;
+      const item = newest?.get(source.name);
+      const date = value => zone || areas || named ? clock.when(Date.parse(value)) : value.slice(0, 10);
+      const checkLine = at ? 'Last checked ' + date(at) + '.' : 'Last check unknown.';
+      const itemLine = item ? 'Newest dated item ' + date(item) + '.' : 'Newest item date unknown.';
+      entry.line += ' ' + checkLine + ' ' + itemLine;
+      const n = citations.length + 1;
+      citations.push({ n, source: 'status', source_kind: 'status', ref: 'status:source:' + n, title: entry.label, ts: at,
+        date_reliable: Boolean(at), text_source: 'native', text_reliable: true });
+    }
+  }
   const wants = { files: !named && wanted('files'), mail: !named && (wanted('mail') || Boolean(asked.attachments)) };
   const unread = sources && ['status', 'unread'].includes(want) ? await readUnread(env, now, entries, wants) : { files: new Map(), unknown: [] };
   unknown.push(...unread.unknown);

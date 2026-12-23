@@ -157,7 +157,7 @@ try {
   const unavailableText = await unavailablePage.locator("body").innerText();
   check("a missing passkey route explains the safe result and next step without raw HTTP",
     !unavailableText.includes("HTTP 404")
-    && unavailableText.includes("Ask your installer for a fresh private setup link")
+    && unavailableText.includes("Say “I need a new passkey for my Brain” in Claude")
     && await unavailablePage.getByRole("button", { name: "Sign in instead", exact: true }).isEnabled());
   check("a missing passkey route never opens the device prompt",
     await unavailablePage.evaluate(() => window.__passkeyPromptCalls) === 0);

@@ -31,7 +31,7 @@ export function gatePasskeyFailure(error: unknown, {
     serverError === "the enrollment link is invalid, expired, or already used";
   if (enrolling && enrollmentKind !== "document" && invalidEnrollment) {
     return {
-      message: "This setup link has expired or was already used. Links work once and expire 15 minutes after they're made. If you already made a passkey on this device, choose Sign in instead. Otherwise ask your installer for a new link.",
+      message: "This setup link has expired or was already used. Links work once and expire 15 minutes after they're made. If you already made a passkey on this device, choose Sign in instead. Otherwise say “I need a new passkey for my Brain” in Claude on the computer where your Brain was set up.",
       unavailable: true,
       allowSignIn: true,
     };
@@ -43,13 +43,13 @@ export function gatePasskeyFailure(error: unknown, {
     return {
       message: enrolling
         ? PASSKEY_NOT_SAVED
-        : "That sign-in didn't work. Please try again, or use another passkey. If it still doesn't work, ask for a new setup link.",
+        : "That sign-in didn't work. Please try again, or use another passkey. If it still doesn't work, say “I need a new passkey for my Brain” in Claude on the computer where your Brain was set up.",
       unavailable: false,
     };
   }
   if (!enrolling && serverError === "unknown passkey") {
     return {
-      message: "This Brain doesn't recognize this passkey. Try another passkey or ask for a new setup link.",
+      message: "This Brain doesn't recognize this passkey. Try another passkey. If you have no other, say “I need a new passkey for my Brain” in Claude on the computer where your Brain was set up.",
       unavailable: false,
     };
   }
@@ -76,8 +76,8 @@ export function gatePasskeyFailure(error: unknown, {
     message: enrolling
       ? enrollmentKind === "document"
         ? "This private shared-access link could not start or finish passkey creation. No passkey was created, no document was opened, and nothing changed here. Ask the Brain owner for a fresh private shared-access link, then open it at this Brain's normal web address."
-        : "This private setup link could not start or finish passkey creation. No passkey was enrolled in this Brain, and nothing changed here. Ask your installer for a fresh private setup link, then open it at your Brain's normal web address."
-      : "Passkey sign-in is unavailable at this address. Nothing changed. Open your Brain at its normal web address and try again. If you are already there, ask your installer to check that the Brain is up to date.",
+        : "This private setup link could not start or finish passkey creation. No passkey was enrolled in this Brain, and nothing changed here. Say “I need a new passkey for my Brain” in Claude on the computer where your Brain was set up."
+      : "Passkey sign-in is unavailable at this address. Nothing changed. Open your Brain at its normal web address and try again. If you are already there, say “Help with my Brain” in Claude.",
     unavailable: true,
     allowSignIn: enrolling,
   };
@@ -149,7 +149,7 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
       if (enrolling) {
         await enroll(inviteCode!, enrollmentKind || "owner");
         history.replaceState(null, "", "/app");
-        onIn(documentEnrollment ? undefined : "✓ Passkey saved. Sign in with Touch ID from now on.");
+        onIn(documentEnrollment ? undefined : "✓ Passkey saved. Use it to sign in from now on.");
       } else {
         await signIn();
         finishSignIn();
@@ -234,7 +234,7 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
           </h1>
           <p className="mt-3 text-base leading-relaxed text-[#52647d]">
             {setupUnavailable
-              ? documentEnrollment ? "Ask the Brain owner for a fresh shared-access link, or sign in with a saved passkey." : "Sign in with a saved passkey, or ask your installer for a new setup link."
+              ? documentEnrollment ? "Ask the Brain owner for a fresh shared-access link, or sign in with a saved passkey." : "Sign in with a saved passkey, or ask Claude on the setup computer for help creating a new passkey."
               : documentEnrollment
               ? "The Brain owner invited you to a private workspace containing only the exact documents they chose. You will not get owner controls or anything else in this Brain."
               : enrolling
@@ -346,10 +346,10 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
           {!enrolling && (
             <div className="mt-5 text-sm leading-relaxed text-[#52647d]">
               <p><strong className="font-semibold text-[#0b1f3a]">Trouble signing in?</strong></p>
-              <p className="mt-1">New computer? In the passkey window choose to use your phone, then scan the code with the phone you set up. Lost your phone? Ask for a new setup link.</p>
+              <p className="mt-1">New computer? In the passkey window choose to use your phone, then scan the code with the phone you set up. Lost your phone? Say “I need a new passkey for my Brain” in Claude on the computer where your Brain was set up.</p>
               <details className="owner-slice mt-2">
                 <summary className="cursor-pointer py-3 font-medium">Can't sign in?</summary>
-                <p>Describe what happened for your installer. If you received a private recovery link, open it on this device.</p>
+                <p>Write what happened, then paste it into Claude. If you received a private recovery link, open it on this device.</p>
                 <HelpDraft signedOut />
               </details>
               <p className="mt-4 border-t border-[#dbe4f0] pt-4 text-[13px]">Financial Brain never receives your biometric data or device PIN.</p>

@@ -4,14 +4,14 @@ import { COVERAGE_DIMENSIONS } from "../lib/source-coverage";
 import { claudeGrant, GOOGLE_MANAGE, repairLink, sourceGroup, sourceTitle, unassignedCount, type AccountList } from "../lib/owner-screens";
 import { bankAction, bankPresentation, CompleteSync } from "./BankConnectionRow";
 import { useBankGapCatchUp } from "./Banks";
-import { dayPhrase, SourceCoverageDetailView } from "./Home";
+import { SourceCoverageDetailView } from "./Home";
 import { isLocalRehearsalPage } from "./Settings";
 import { ago } from "./ui";
 
 export function ClaudeLine({ connections, link = true }: { connections?: Connection[]; link?: boolean }) {
   const grant = claudeGrant(connections);
   return <p className="slice-claude">{!connections ? "Claude status could not be checked." : grant ?
-    <>Claude is connected{grant.last_used_at ? ` · Last used ${ago(grant.last_used_at)}` : ""}</> : "No Claude web connection listed."}
+    <>Claude is connected{grant.last_used_at ? ` · Last used ${ago(grant.last_used_at)}` : ""}</> : "No Claude web connection listed. This list does not check Claude on your computer."}
     {link && connections && !grant && <> <a href="?view=signin#connector">Connect Claude</a></>}</p>;
 }
 
@@ -39,7 +39,7 @@ export function ConnectionSource({ source }: { source: SourceRow }) {
     <div className="slice-line"><strong>{label}</strong>{link && <a href={link} aria-label={`Reconnect ${label}`}>Reconnect</a>}</div>
     <p>{source.owner_status?.sentence || source.reason || "Refresh status could not be confirmed."}</p>
     {(localGoogle || localMicrosoft || folder) && <small>{folder ? "Folder source on your computer" : "Sign-in is managed on your computer"}</small>}
-    {typeof source.days_since_ingest === "number" && source.days_since_ingest >= 0 && <small>Last received records · {dayPhrase(source.days_since_ingest)}</small>}
+    {source.timing && <small>{source.timing}</small>}
     {source.kind === "upload" && <small>Saved files from folder imports or uploads</small>}
     {Number.isSafeInteger(source.documents) && source.documents > 0 && <small>{source.documents.toLocaleString()} saved {source.documents === 1 ? "record" : "records"}</small>}
     {source.coverage?.waiting_on_owner_machine && <small>Waiting for the owner computer</small>}
