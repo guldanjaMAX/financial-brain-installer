@@ -1,4 +1,5 @@
 import { withFirstPartySourceProvenance } from "./provenance-receipt.js";
+import { microsoftLocalDateTime } from "./microsoft-time.js";
 
 export const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly";
 export const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -396,6 +397,34 @@ export function humanTime(hhmm) {
 }
 
 /**
+ * What stands behind a clock time, so that it can be read in only one way.
+ *
+ * `dateTime` and `timeZone` are two different facts. Google writes the clock in
+ * the CALENDAR's zone and names the zone the EVENT was made in, so a call made
+ * in New York reaches a Phoenix owner as "14:00:00-07:00" and
+ * "America/New_York". Side by side they said 2 PM in New York, two hours off.
+ * The name stands alone only when that zone really shows this clock; otherwise
+ * the offset says whose clock it is and the other clock is spelled out.
+ *
+ * A series keeps the clock AND the weekdays of the zone it was made in, so the
+ * owner's hour moves whenever only one of the two places changes its clocks.
+ */
+function clockLabel(at, word, isSeries) {
+  if (!at.offset) return at.tz ? ` (${at.tz})` : "";
+  const utc = at.offset === "Z" ? "UTC" : `UTC${at.offset}`;
+  let there = null;
+  // A zone name this runtime does not know throws; the offset is still true.
+  try { there = at.tz && microsoftLocalDateTime(at.raw, at.tz); } catch { there = null; }
+  if (!there) return ` (${utc})`;
+  const [day, clock] = there.slice(0, 16).split("T");
+  if (day === at.date && clock === at.time) return ` (${at.tz})`;
+  const their = `${humanTime(clock)}${day === at.date ? "" : ` on ${day}`}`;
+  return isSeries
+    ? ` (${utc} on this first date; the series follows ${at.tz}, where this starts ${their}, so work out later dates and weekdays from there)`
+    : ` (${utc}; ${word} ${their} in ${at.tz})`;
+}
+
+/**
  * The "When" line.
  *
  * Both the spelled month and the ISO date go in, because a person asks "in
@@ -409,9 +438,6 @@ export function describeWhen(event) {
   const end = readEventTime(event.end);
   if (!start) return "When: not recorded";
 
-  const zone = start.tz || (end && end.tz) || null;
-  const zoneLabel = zone ? ` (${zone})` : start.offset && start.offset !== "Z" ? ` (UTC${start.offset})` : "";
-
   if (start.allDay) {
     const lastDay = end && end.date ? shiftDate(end.date, -1) : start.date;
     if (!end || lastDay <= start.date) {
@@ -420,10 +446,14 @@ export function describeWhen(event) {
     return `When: ${humanDate(start.date)} (${start.date}) through ${humanDate(lastDay)} (${lastDay}), all day`;
   }
 
+  const zone = start.tz || (end && end.tz) || null;
+  const label = clockLabel({ ...start, tz: zone }, "starts", Array.isArray(event.recurrence) && event.recurrence.length > 0);
   const startBit = `${humanDate(start.date)} (${start.date}), ${humanTime(start.time)}`;
-  if (!end || !end.time) return `When: ${startBit}${zoneLabel}`;
-  if (end.date === start.date) return `When: ${startBit} to ${humanTime(end.time)}${zoneLabel}`;
-  return `When: ${startBit} to ${humanDate(end.date)} (${end.date}), ${humanTime(end.time)}${zoneLabel}`;
+  if (!end || !end.time) return `When: ${startBit}${label}`;
+  const endBit = `${end.date === start.date ? "" : `${humanDate(end.date)} (${end.date}), `}${humanTime(end.time)}`;
+  // A flight starts in one zone and ends in another: each end gets its own label.
+  if (end.tz && end.tz !== zone) return `When: ${startBit}${label} to ${endBit}${clockLabel(end, "ends")}`;
+  return `When: ${startBit} to ${endBit}${label}`;
 }
 
 /* -------------------------------------------------------------- recurrence */
