@@ -139,6 +139,23 @@ export async function readOwnerStatusReport(env, options = {}) {
     attempt(async () => storagePercent((await env.DB.prepare('SELECT 1').all()).meta)),
   ]);
   const sources = saved && Array.isArray(fresh?.sources) && !fresh.unavailable ? fresh.sources.filter(isLoadedSource) : null;
+  // Some installations only have the registry receipt. Never replace a
+  // bank's own check with an aggregate or show bank data to a restricted caller.
+  const citations = [], savedNotes = [];
+  if (sources && want === 'status' && !areas && !named) {
+    for (const source of fresh.sources) {
+      if (source.kind === 'owner-notes' && source.state === 'manual') savedNotes.push(source.owner_status.sentence);
+      if (bank && !bank.found && source.kind === 'bank_activity') {
+        const at = Date.parse(saved.get(source.name)?.last_ingest_at);
+        const ts = Number.isFinite(at) && at <= now ? new Date(at).toISOString() : null;
+        citations.push({ n: 1, source: 'status', source_kind: 'status', ref: 'status:bank_activity',
+          title: 'Bank activity', ts, date_reliable: Boolean(ts), text_source: 'native', text_reliable: true });
+        bank.found = true;
+        bank.lines.push(source.owner_status.sentence + ' Last successful update ' + (ts?.slice(0, 10) || 'unknown') + ' [1].');
+        if (!ts || source.owner_status.tier !== 'ok') bank.gaps.push('bank activity needs a fresh check');
+      }
+    }
+  }
   const unknown = [banks && !bank ? 'your bank accounts' : '', loads && !sources ? 'your email, calendar, files and other sources' : ''].filter(Boolean);
   let entries = (sources ?? []).filter(source => source.state !== 'unregistered').map(source => readSource(source, saved.get(source.name), sources, { now, clock, origin }));
   if (named) {
@@ -208,6 +225,7 @@ export async function readOwnerStatusReport(env, options = {}) {
       unread.attachments.names.map(row => `"${row.name}" (${reasonOf(row.reason)}, ${clock.dayOf(row.at)})`).join(', ')}.`);
     if (lines.length) blocks.push([AREAS[area], lines]);
   }
+  if (savedNotes.length) blocks.push(['Notes', savedNotes]);
   const loose = named || areas || want !== 'status' ? [] : (sources ?? []).filter(source => source.state === 'unregistered').map(source => plainName(source.name.replace(/[-_]+/g, ' '), 40)).filter(Boolean);
   const tail = [!areas && absent, loose.length && `Also saved, but not loaded by themselves: ${list(loose)}.`,
     percent >= 85 && !tight && want === 'status' && !areas && !named && `The storage of your Brain is ${percent}% full.`,
@@ -220,5 +238,5 @@ export async function readOwnerStatusReport(env, options = {}) {
   ];
   const text = [head, ...blocks.map(([title, lines]) => [title, ...lines.map(line => `- ${line}`)]), checks, tail]
     .map(lines => lines.filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
-  return { text, needs_owner: Boolean(first), complete };
+  return { text, needs_owner: Boolean(first), complete, ...(citations.length ? { citations } : {}) };
 }

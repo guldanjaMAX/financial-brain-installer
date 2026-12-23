@@ -14,7 +14,8 @@ const HELP = 'Say "Help with my Brain" in Claude.';
 const LABELS = { gmail: "Gmail", drive: "Google Drive", calendar: "Calendar", imap: "Email",
   imessage: "Messages", whatsapp: "Messages", upload: "Saved files", bank_activity: "Bank activity",
   microsoft: "Microsoft 365", dropbox: "Dropbox", notion: "Notion", slack: "Slack", zoom: "Meeting recordings",
-  quickbooks: "QuickBooks", hubspot: "HubSpot", custom_api: "Business data connection" };
+  quickbooks: "QuickBooks", hubspot: "HubSpot", custom_api: "Business data connection",
+  granola: "Granola", plaid: "Bank connection", "iphone-backup": "iPhone backup" };
 const time = (value, now) => {
   const ms = typeof value === "string" ? Date.parse(value) : NaN;
   return Number.isFinite(ms) && ms <= now ? ms : null;
@@ -172,6 +173,12 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   const make = (tier, sentence) => ({ tier, label: { ok: "OK", catching_up: "Catching up", needs_you: "Needs you" }[tier], sentence });
   const days = source.days_since_ingest;
   if (source.state === "manual") {
+    // Notes the owner had saved have no other copy to load again.
+    if (source.kind === "owner-notes") {
+      const age = !Number.isSafeInteger(days) || days < 0 ? "" : days === 0 ? "; the last one was saved within the past day"
+        : `; the last one was saved ${days} ${days === 1 ? "day" : "days"} ago`;
+      return { tier: null, label: "Saved copy", sentence: `Notes you saved are kept as you wrote them${age}.` };
+    }
     return { tier: null, label: "Saved copy", sentence: `${label} is a saved copy${Number.isSafeInteger(days) && days >= 0 ? ` last loaded ${days} days ago` : ""}; add it again when you want newer records.` };
   }
   const aside = omissions(source);

@@ -74,9 +74,9 @@ async function statusReport(env, question, now, options) {
   if (!report) return null;
   const missing = report.complete ? 'A good load cannot prove that a source sent every record.'
     : 'Some sources are not fully loaded, not connected or could not be checked.';
-  return { mode: 'think', answer: report.text, citations: [], results: [],
+  return { mode: 'think', answer: report.text, citations: report.citations ?? [], results: [],
     gaps: [{ type: 'status_coverage_unverified', detail: missing, missing }],
-    evidence_gate: { evidence: [], supported: true, complete: false, partial: !report.complete, reason: missing },
+    evidence_gate: { evidence: report.citations?.map(row => row.n) ?? [], supported: true, complete: false, partial: !report.complete, reason: missing },
     confidence: ownerConfidence({ percent: 0, basis: ['Saved source loads and bank checks.'], missing: [missing] }),
     answer_contract: { version: 1, kind: 'status' } };
 }

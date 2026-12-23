@@ -5246,7 +5246,10 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
       }
       if (s.name === 'outlook' && s.kind === 'microsoft' && s.stale_reason === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ') reason = [reason, OUTLOOK_ATTACHMENT_NOTE].filter(Boolean).join(' ');
       const providerCode = parseStoredHelpProvider(helpProviderForSource(s.kind), latestRun?.failure_evidence)?.code;
-      const successfulTimes = [latestRun?.last_good_run_at, sourceSuccesses.get(s.name)]
+      // Bank activity has no document run. Its receipt holds the slowest
+      // connection's last successful sync, as the source inventory reads it.
+      const successfulTimes = [latestRun?.last_good_run_at, sourceSuccesses.get(s.name),
+        s.kind === "bank_activity" ? s.last_ingest_at : null]
         .map(timestampMs).filter(time => Number.isFinite(time) && time <= now);
       const successfulAt = successfulTimes.length ? new Date(Math.max(...successfulTimes)).toISOString() : null;
       const signIn = signIns.get(s.name);
