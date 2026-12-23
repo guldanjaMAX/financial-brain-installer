@@ -90,7 +90,12 @@ for(const [name,path,destination] of [
     ?replaceOnce(original,original.match(/^ *\/\/ \w+ keys and values by adding space between these two$/m)[0],
       '    // Line up keys and values by adding space between these two')
     :name==='unpdf'&&path==='dist/index.mjs'
-    ?replaceOnce(original,'import("unpdf/pdfjs")','import("./gmail-pdfjs.mjs")'):original;
+    ?replaceOnce(original,'import("unpdf/pdfjs")','import("./gmail-pdfjs.mjs")')
+    // A damaged encryption entry must not fall back to plain text. A valid one
+    // stays: bank statements that open for anyone are declared encrypted too.
+    :name==='unpdf'&&path==='dist/pdfjs.mjs'
+    ?replaceOnce(original,'this.trailer=t;let n;try{n=t.get(`Encrypt`)}',
+      'this.trailer=t;if(t.has(`Encrypt`)&&typeof t.get(`Encrypt`)?.getRaw!==`function`)throw Error();let n;try{n=t.get(`Encrypt`)}'):original;
   output('worker/src/vendor/'+destination,'node_modules/'+name+'/'+path,content,original);
 }
 files.set('worker/src/vendor/gmail-inventory.json',JSON.stringify({schema_version:1,

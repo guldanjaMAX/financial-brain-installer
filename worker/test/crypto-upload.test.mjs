@@ -227,3 +227,9 @@ test('flagged Office ZIP is refused before XML extraction',async()=>{
   header.writeUInt16LE(1,6);
   await assert.rejects(run());
 });
+test('a damaged encryption entry in a Gmail attachment is refused like an upload',async()=>{
+  const {extractGmailAttachment}=await import('../src/lib/gmail-attachment-extract.js');
+  assert.match((await extractGmailAttachment(pdf(),'a.pdf')).text,/Fixture/);
+  for(const entry of ['null','42','(text)','99 0 R','[1 2]'])
+    assert.equal((await extractGmailAttachment(pdf('/Encrypt '+entry),'a.pdf')).text,null,entry);
+});

@@ -180,7 +180,7 @@
       "path": "worker/src/vendor/gmail-pdfjs.mjs",
       "source": "node_modules/unpdf/dist/pdfjs.mjs",
       "source_sha256": "6c826bd6198f20a1ac5c7bf99649cee30a0cc5d0a0730f15f238d5523dcd30b8",
-      "output_sha256": "2dbbece6b83f6e231f33ed8bc464cd32e1921458b074cd1cb9b59ce3ae4ce3e2"
+      "output_sha256": "ac9db9128a250ec275ee8b7428db23a5dc4f9f385696c8232327a5a41407365b"
     },
     {
       "path": "worker/src/vendor/gmail-fflate.LICENSE.txt",
