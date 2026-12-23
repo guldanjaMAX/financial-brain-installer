@@ -86,13 +86,20 @@ export async function readWithOptionalPlaidTransferEvidence(read) {
   }
 }
 
+// Zelle prints a new code after the name on every payment, Wells Fargo a date,
+// a reference and a note, Bank of America a quoted note. The person is still
+// one group. A name that starts with a phone number keeps its whole text: the
+// label hides long numbers, which would merge two people. Readers of the note
+// get the whole memo: only this label is trimmed.
+const zelleTail = /^(zelle\b.*?\b(?:to|from) (?=\S*[a-z])\S.*?)(?: on \d{1,2}\/\d{1,2} ref\b.*| for ".*"| (?=\S*\d)[a-z0-9]{8,})$/i;
+
 export function transferGroupMemo(row) {
   const raw = bankTransferMemo(row);
   const payee = words(row.payee);
   if (payee && payee !== words(raw) && !genericTransfer.test(payee)) return null;
   const counterparty = transferCounterparty(row);
   if (counterparty) return safeLabel(counterparty);
-  const memo = normalizeTransferMemo(raw);
+  const memo = normalizeTransferMemo(raw).replace(zelleTail, '$1');
   return transferLead.test(memo) && memo !== row.description?.trim() ? safeLabel(memo) : null;
 }
 
