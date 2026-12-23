@@ -45,7 +45,7 @@ async function connectionCard(status) {
   }
   const { html } = simpleFinConnectPageHtml({}), nodes = new Map([...html.matchAll(/id="([^"]+)"/g)].map(([, id]) => [id, new Element('div')]));
   const answers = { '/api/bank-feed/status': status, '/api/bank-feed/accounts': { accounts: [] }, '/api/fin/snapshot': { entities: [] } };
-  vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], vm.createContext({ URLSearchParams, crypto, window: { location: { search: '' } },
+  vm.runInContext(html.match(/<script nonce="[\w-]{20,}">([\s\S]*?)<\/script>/)[1], vm.createContext({ URLSearchParams, crypto, window: { location: { search: '' } },
     document: { getElementById: id => nodes.get(id), createElement: tag => new Element(tag) }, fetch: async path => Response.json(answers[path]) }));
   for (const end = Date.now() + 5000; Date.now() < end && !nodes.get('connections').children.length;) await new Promise(done => setTimeout(done, 5));
   return nodes.get('connections').children[0].children.map(line => line.textContent);

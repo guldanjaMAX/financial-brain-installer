@@ -1835,10 +1835,11 @@ export async function disconnectSimpleFinConnection(env, itemRef, { now = null }
 /** Owner-only setup and account-assignment page. No provider script is loaded. */
 export function simpleFinConnectPageHtml(_config, { ownerEntityCount = null } = {}) {
   const open = ownerEntityCount === 0 ? " open" : "";
+  const nonce = crypto.randomUUID();
   const csp = [
     "default-src 'none'",
-    "script-src 'unsafe-inline'",
-    "style-src 'unsafe-inline'",
+    `script-src 'nonce-${nonce}'`,
+    `style-src 'nonce-${nonce}'`,
     "connect-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'none'",
@@ -1846,7 +1847,7 @@ export function simpleFinConnectPageHtml(_config, { ownerEntityCount = null } = 
   ].join("; ");
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect SimpleFIN</title>
-<style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1.25rem;color:#202124}h1{font-size:1.55rem;margin-bottom:.4rem}h2{font-size:1.15rem}p{color:#444}.panel{margin:1.5rem 0;border:1px solid #d7dce1;border-radius:.8rem;padding:1rem}.note{font-size:.92rem;color:#62676d}.err{color:#9b1c1c}.ok{color:#285c35}.account{border-top:1px solid #eee;padding:1rem 0}.account:first-child{border-top:0}button,input,select{font:inherit;padding:.7rem;border-radius:.55rem;box-sizing:border-box}input{width:100%;border:1px solid #999}button{border:0;background:#1f2937;color:#fff;cursor:pointer}button:disabled{opacity:.55}.assign{display:flex;gap:.6rem;flex-wrap:wrap}.assign select{min-width:14rem}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(max-width:36rem){body{margin:1.5rem auto}.assign>*{width:100%}}</style></head><body>
+<style nonce="${nonce}">body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1.25rem;color:#202124}h1{font-size:1.55rem;margin-bottom:.4rem}h2{font-size:1.15rem}p{color:#444}.panel{margin:1.5rem 0;border:1px solid #d7dce1;border-radius:.8rem;padding:1rem}.note{font-size:.92rem;color:#62676d}.err{color:#9b1c1c}.ok{color:#285c35}.account{border-top:1px solid #eee;padding:1rem 0}.account:first-child{border-top:0}button,input,select{font:inherit;padding:.7rem;border-radius:.55rem;box-sizing:border-box}input{width:100%;border:1px solid #999}button{border:0;background:#1f2937;color:#fff;cursor:pointer}button:disabled{opacity:.55}.assign{display:flex;gap:.6rem;flex-wrap:wrap}.assign select{min-width:14rem}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(max-width:36rem){body{margin:1.5rem auto}.assign>*{width:100%}}</style></head><body>
 <h1>Connect SimpleFIN Bridge</h1>
 <p>SimpleFIN reads account balances and transactions. It cannot move money. Financial Brain never receives your bank password or verification code.</p>
 <p class="note">Daily bank checks run in your Cloudflare account, even when this computer is off.</p>
@@ -1868,7 +1869,7 @@ export function simpleFinConnectPageHtml(_config, { ownerEntityCount = null } = 
 <p>After assigning every account, confirm its type below. Then compare the full transaction list in your bank for the dates you want to ask about, including transfers and repayments. Matching balances alone is not enough. SimpleFIN supplies a subset and cannot certify complete history.</p><div id="reviews"></div><p id="review-status" role="status" aria-live="polite"></p></section>
 <section class="panel"><h2>Connection status</h2><div id="connections" aria-live="polite">Checking status…</div></section>
 <p><a href="/app?view=banks">Back to Banks</a></p>
-<script>
+<script nonce="${nonce}">
 const byId=(id)=>document.getElementById(id);const headers={"Content-Type":"application/json","X-Brain-App":"1"};
 async function request(path,init){const response=await fetch(path,{credentials:"same-origin",...init,headers});const body=await response.json().catch(()=>({}));if(!response.ok){const error=new Error(body.code||"This step did not finish.");error.code=body.code;error.http=body.http_status;throw error}return body}
 const get=(path)=>request(path,{method:"GET"});const post=(path,body)=>request(path,{method:"POST",body:JSON.stringify(body||{})});

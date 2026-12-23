@@ -389,7 +389,7 @@ class Element {
 
 async function renderConnectionStatus(statusBody) {
   const { html } = simpleFinConnectPageHtml({});
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  const script = html.match(/<script nonce="[\w-]{20,}">([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script, "the owner page script was found");
   const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)]
     .map(([, id]) => [id, new Element(id === "entity-kind" ? "select" : "div")]));
@@ -531,4 +531,20 @@ test("SimpleFIN provider objects remain readable through maintenance, status, an
     assert.deepEqual((await simpleFinFeedStatus(fixture.env)).connections[0]?.provider_issues,
       [{ kind: "blocking", text: expected }]);
   }
+});
+
+test("the SimpleFIN page runs only its own script and style, with a new code for every view", () => {
+  const view = () => {
+    const { html, csp } = simpleFinConnectPageHtml({});
+    const nonce = csp.match(/script-src 'nonce-([\w-]{20,})';/)?.[1];
+    assert.ok(nonce);
+    assert.match(csp, new RegExp("style-src 'nonce-" + nonce + "';"));
+    assert.doesNotMatch(csp, /unsafe-inline/);
+    assert.deepEqual([...html.matchAll(/<(?:script|style)\b[^>]*>/g)].map(([tag]) => tag),
+      ['<style nonce="' + nonce + '">', '<script nonce="' + nonce + '">']);
+    // The code does not cover these two forms, so the page must not use them.
+    assert.doesNotMatch(html.split("<script")[0], /<[^>]*\s(?:on[a-z]+|style)=/);
+    return nonce;
+  };
+  assert.notEqual(view(), view());
 });

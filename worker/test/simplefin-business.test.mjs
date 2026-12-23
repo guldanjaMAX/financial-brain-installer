@@ -972,7 +972,7 @@ test('SF owner page: actual rendered handlers require preview and source compari
       if(path.endsWith('/simplefin/review'))calls.push(JSON.parse(init.body));
       return path.startsWith('/api/bank-feed/')?handleBankFeed(f.env,request,new URL(request.url),path,{bankFeedNow:NOW}):f.worker.fetch(request,f.env,{});
     }});
-  vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],context,{timeout:1000});
+  vm.runInContext(html.match(/<script nonce="[\w-]{20,}">([\s\S]*?)<\/script>/)[1],context,{timeout:1000});
   // Wait on the rendered state, not a tick count: slower CI runners need more turns for the page's fetch chain.
   for(const end=Date.now()+10000;Date.now()<end && all(nodes.get('reviews'),'ARTICLE').length!==1;)await new Promise(resolve=>setTimeout(resolve,5));
   let card=all(nodes.get('reviews'),'ARTICLE')[0];assert.ok(card,'actual owner inventory populated the review controls');
