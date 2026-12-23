@@ -1467,7 +1467,9 @@ async function openDifference(env, tenantId, before, stamp, usualStart) {
   const afterOpening = addDays(opening, 3);
   for (let i = 1; i < lefts.length; i++) {
     const { day, left } = lefts[i], previous = lefts[i - 1];
-    if (previous.day >= first && previous.day > afterOpening && day === addDays(previous.day, 1) && left !== previous.left) {
+    // The last possible opening day is a valid starting balance for the
+    // first movement after it. Skipping that pair can hide a later refund.
+    if (previous.day >= first && previous.day >= afterOpening && day === addDays(previous.day, 1) && left !== previous.left) {
       changes.add(left - previous.left);
     }
   }

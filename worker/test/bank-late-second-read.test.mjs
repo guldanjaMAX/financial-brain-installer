@@ -931,3 +931,13 @@ test('a longer read cannot use a renamed reference to pay for an unseen debit', 
   assert.deepEqual([s.check().gap_minor, names(s)], [-2000, ['original']]);
   assert.match(await s.told(12), /possible repeat.*USD 20\.00.*2026-12-04.*statement/i);
 });
+
+test('a return across the first full pair of daily balances cannot hide the earlier purchase', async t => {
+  const s = await bank(t);
+  const rows = [pay('first', 4, -86), pay('tools', 5, -64.20, 10), pay('rent', 6, -35, 10),
+    pay('return', 8, 64.20, 13), pay('credit', 10, 15.35)];
+  await s.through(3, 18, rows);
+  assert.ok(s.asked(10).length === 2);
+  assert.deepEqual(names(s), ['first', 'tools', 'rent', 'return', 'credit']);
+  assert.equal(s.check().gap_minor, 0);
+});
