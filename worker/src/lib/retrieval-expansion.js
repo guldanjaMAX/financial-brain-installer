@@ -1,45 +1,80 @@
 import { reliableDocumentTime } from './query-intent.js';
 
 const HISTORY = /\b(?:history|historical|previous|prior|earlier|before|backups?|versions?|compare|changes?|changed)\b|\b(?:as of|during|in)\s+(?:19|20)\d{2}\b/i;
+const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+const MONTH = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/gi;
+const NAMED_TIME = /\byesterday\b|\b\d{4}-\d{2}\b|\blast\s+(?:week|month|quarter|year)\b/i;
 const FILE = /\.(?:md|txt|pdf|docx?|xlsx?|csv|pptx?)$/i;
+// So many files of one series may lead. The next ones share the page, or two
+// years of statements would hide the one mail that also answers the question.
+const SERIES_LEAD = 4;
 export function titleFamily(row) {
   const title = String(row?.title || '');
   if (!FILE.test(title) || /^(?:gmail|imap|email|calendar|zoom|imessage)$/i.test(row?.source_kind || '')) return null;
-  const backup = /^(?:copy of\s+)|\(backup\b|\bBACKUP\s+\d{4}|\(\d+\)(?=\.[^.]+$)/i.test(title);
-  const normalized = title.replace(/^copy of\s+/i, '')
+  // A .md note is one running state: its newest copy stands for the others. A
+  // business file is not. The date or number in "Invoice 2026-11-01.pdf",
+  // "eStmt_2026-10-31.pdf" or "invoice (1).pdf" names another bill, and many
+  // vendors send "invoice.pdf". Hiding one of those answers with the wrong bill.
+  const note = /\.md$/i.test(title);
+  const copied = /^copy of\s+|\(\d+\)(?=\.[^.]+$)/i.test(title);
+  const backup = /\(backup\b|\bBACKUP\s+\d{4}/i.test(title) || (note && copied);
+  const plain = title.replace(/^copy of\s+/i, '')
     .replace(/\s*\(backup[^)]*\)/gi, '')
     .replace(/\s+BACKUP\s+\d{4}-\d{2}-\d{2}(?:-\d{4,6})?/gi, '')
-    .replace(/\s*\(\d+\)(?=\.[^.]+$)/g, '')
+    .replace(/\s*\(\d+\)(?=\.[^.]+$)/g, '');
+  const normalized = plain
     .replace(/\s*[-_( ]*\d{4}-\d{2}-\d{2}\)?(?=\.[^.]+$)/g, '')
     .replace(/\s+/g, ' ').trim().toLowerCase();
   if (!normalized.replace(FILE, '').trim()) return null;
   // Never merge one client's similarly titled file with another's, or merge
   // across source/folder boundaries. This is ranking only, never deletion.
-  return { key: JSON.stringify([row.source, row.entity_slug, row.client, row.top_folder, normalized]), backup };
+  return { key: JSON.stringify([row.source, row.entity_slug, row.client, row.top_folder, normalized]), backup, note, copied,
+    day: plain.match(/\d{4}-\d{2}-\d{2}(?=\)?\.[^.]+$)/)?.[0] || '', text: row.content_hash || row.text || row.doc_uid };
 }
 
 export function collapseTitleFamilies(rows, query) {
   if (HISTORY.test(String(query || ''))) return rows;
+  const months = new Set((String(query || '').match(MONTH) || []).map(name =>
+    String(MONTHS.indexOf(name.slice(0, 3).toLowerCase()) + 1).padStart(2, '0')));
+  const namedTime = months.size > 0 || NAMED_TIME.test(String(query || ''));
+  const asked = family => months.has(family.day.slice(5, 7));
   const groups = new Map();
   for (const row of rows) {
     const family = titleFamily(row);
     if (!family) continue;
     const prior = groups.get(family.key);
     const time = reliableDocumentTime(row) ?? -Infinity;
-    if (!prior || (prior.backup && !family.backup) || (prior.backup === family.backup && time > prior.time)) {
-      groups.set(family.key, { row, backup: family.backup, time });
+    // The month in the question leads its series, otherwise the newest does. Two
+    // vendors' "invoice.pdf" keep their rank; an untouched copy yields to its original.
+    const better = prior && (family.note || family.day
+      ? (asked(family) === asked(prior) ? time > prior.time : asked(family))
+      : prior.copied && !family.copied && prior.text === family.text);
+    if (!prior || (prior.backup && !family.backup) || (prior.backup === family.backup && better)) {
+      groups.set(family.key, { ...family, row, time });
     }
   }
-  const seen = new Set(), canonical = [], backups = [];
+  // The same text under the same name and day is a copy, not another bill.
+  const copyKey = family => [family.key, family.day, family.text].join('\n');
+  const seen = new Set(), places = new Map(), canonical = [], waiting = [], backups = [];
+  const place = (row, series) => {
+    const taken = places.get(series) || 0;
+    if (series && taken >= SERIES_LEAD) { waiting.push(row); return; }
+    places.set(series, taken + 1);
+    canonical.push(row, ...waiting.splice(0, 1));
+  };
   for (const row of rows) {
     const family = titleFamily(row);
-    if (!family) { canonical.push(row); continue; }
-    if (seen.has(family.key)) continue;
-    seen.add(family.key);
+    if (!family) { place(row); continue; }
     const best = groups.get(family.key);
-    (best.backup ? backups : canonical).push(best.row);
+    if (!seen.has(family.key)) {
+      seen.add(family.key).add(copyKey(best));
+      if (best.backup) backups.push(best.row); else place(best.row, family.key + asked(best));
+    }
+    if ((family.note && !namedTime) || family.backup || seen.has(copyKey(family))) continue;
+    seen.add(copyKey(family));
+    place(row, family.key + asked(family));
   }
-  return [...canonical, ...backups];
+  return [...canonical, ...waiting, ...backups];
 }
 
 const DOMAINS = [

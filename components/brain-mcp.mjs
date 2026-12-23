@@ -73,10 +73,10 @@ import {
   LOCAL_OWNER_AGENT_PROFILE, normalizeAgentProfile, profileDescription, profileHas,
 } from "../worker/src/lib/agent-authority.js";
 import {
-  rememberInputSchema, renderLesson, validateRememberReceipt, validateRememberRequest,
+  ownerNoteRefusal, rememberInputSchema, renderLesson, validateRememberReceipt, validateRememberRequest,
 } from "../worker/src/lib/remember-contract.js";
 import {
-  OWNER_NOTES_KIND, OWNER_NOTES_ROUTE, OWNER_NOTES_SOURCE,
+  OWNER_NOTES_KIND, OWNER_NOTES_ROUTE, OWNER_NOTES_SOURCE, ownerNoteSavedLabel,
 } from "../worker/src/lib/owner-note-contract.js";
 import { withFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
 import {
@@ -270,6 +270,26 @@ async function call(path, { method = "GET", body, moneyErrors = false, timeoutMs
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The JSON of a failed save, at most 4 KB of it. Callers compare it with reviewed values and never repeat its text. */
+async function failedSaveReply(res) {
+  const reader = res.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length <= 4096) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(text + decoder.decode());
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch { /* No reviewed code: the outcome stays unknown. */ }
+  finally {
+    try { await reader.cancel(); } catch { /* The status is still available. */ }
+    reader.releaseLock();
+  }
+  return null;
 }
 
 async function callMoneyQuery(body) {
@@ -1195,6 +1215,7 @@ async function runTool(name, args = {}, queryTiming = null) {
         documents_set_aside: setAside,
         confidence,
         confidence_text:ownerConfidenceLine(confidence),
+        ...ownerCorrectionFields(d),
         answer, answer_contract:d.answer_contract,
         ...(answer && d.answer_contract?.kind === 'document' ? { citations: d.citations || [] } : {}),
         retrieval_coverage:d.retrieval_coverage,
@@ -1304,12 +1325,15 @@ case "brain_remember": {
             ...(L.tags.length ? { tags: L.tags } : {}),
           },
         }, { textSource: "native", textReliable: true });
-        let res;
+        let res, refused = null;
         try {
-          res = await call(OWNER_NOTES_ROUTE, { method: "POST", body: envelope });
+          res = await call(OWNER_NOTES_ROUTE, { method: "POST", body: envelope }, null, async (failed) => {
+            refused = ownerNoteRefusal(await failedSaveReply(failed));
+          });
         } catch (error) {
           return {
             written: confirmed.length > 0,
+            ...(refused ? { refused: true } : {}),
             confirmed: false,
             complete: false,
             batch: checked.batch,
@@ -1318,7 +1342,9 @@ case "brain_remember": {
             records: confirmed,
             failed_record: record.index + 1,
             source_id: L.source_id,
-            note: `The Brain did not return a receipt for record ${record.index + 1}. Stop here. Earlier records listed above are confirmed; this record may or may not have reached storage. An exact retry is idempotent. ${renderCliCommands(safeMcpError(error))}`,
+            note: refused
+              ? `Record ${record.index + 1} was refused. ${refused}${confirmed.length ? ' Earlier records listed above are confirmed.' : ''} Fix this record, then ask the owner to approve the changed write.`
+              : `The Brain did not return a receipt for record ${record.index + 1}. Stop here. Earlier records listed above are confirmed; this record may or may not have reached storage. An exact retry is idempotent. ${renderCliCommands(safeMcpError(error))}`,
           };
         }
         const receipt = validateRememberReceipt(res, envelope);
@@ -1499,6 +1525,12 @@ const MCP_RESULT_MAX_BYTES = 64000;
 const MCP_READ_MAX_BYTES = 20000;
 const READ_SHORTENED_NOTE = "This reply was shortened to fit. To read a whole record, call brain_fetch with its id and continue with page.next_offset. For more results, call brain_search again with a smaller limit or the next offset.";
 
+// A shortened reply may drop excerpts, never the owner's correction of one.
+function ownerCorrectionFields(value) {
+  return Object.fromEntries(['owner_corrections', 'owner_correction_notice']
+    .filter(field => value?.[field] !== undefined).map(field => [field, value[field]]));
+}
+
 function replyTextPrefix(text, length) {
   const splitsPair = text.codePointAt(length - 1) > 0xffff;
   return text.slice(0, length - Number(splitsPair));
@@ -1594,7 +1626,7 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
   const notShown = omitted + allCitations.filter(c => !mentioned.has(c.n)).length +
     citations.filter(c => c.title_shortened || c.metadata_omitted).length;
   const note = `Some sources and details are not shown. ${notShown} more sources/sections not shown. Further qualifications may change applicability; completeness remains unverified. Continue the same finalized reading with brain_fetch using the returned continuation (available only in this connection).`;
-  const reply = { answer: kept.join('\n\n') + '\n\n' + note, citations,
+  const reply = { ...ownerCorrectionFields(value), answer: kept.join('\n\n') + '\n\n' + note, citations,
     // The base supplied usable evidence even when it could not supply an answer.
     // Keep that evidence beside this bounded five-part reading as well.
     results: (value.results || []).slice(0, 1).map(row => ({ ...readingCitation(row),
@@ -1678,6 +1710,8 @@ function boundSearchReply(value, measure, max, omitAnswer = false) {
       // The local tool exposes the Worker's record key as ref.
       return {
         n, date, title, source, source_kind, ref, ref_key, source_id, ts, date_reliable, uri,
+        // An owner note has no other date: without its saved day two notes about one fact look equal.
+        record_observation: ownerNoteSavedLabel(result) ? result.record_observation : undefined,
         snippet: shorten ? readingExcerpt(snippet, 1500, false) : snippet,
         snippet_shortened: shorten ? true : snippet_shortened,
       };
@@ -1775,6 +1809,7 @@ function capReadResults(reply, rows, measure, max) {
   let records = rows.map(row => ({
     id: row?.id ?? (row?.source && (row.source_id ?? row.ref) ? `${row.source}:${row.source_id ?? row.ref}` : null),
     title: typeof row?.title === "string" ? readingExcerpt(row.title, 120, false) : row?.title, ts: row?.ts ?? row?.date,
+    ...(ownerNoteSavedLabel(row) ? { record_observation: row.record_observation } : {}),
   })).filter(record => record.id);
   const shortened = new Set(reply.reply_shortened || []);
   let base = reply;

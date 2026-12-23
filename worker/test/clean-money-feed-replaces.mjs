@@ -57,7 +57,7 @@ test('confirmed spending replaces only the linked March debits and undo restores
   const direction=(r,d)=>r.rows.filter(x=>x.direction===d).map(x=>[x.n,x.cents]);
   assert.deepEqual(direction(before,'outflow'),[[119,5254842],[8,3222820]]);
   assert.equal(before.feed_replacement_notes.length,2);
-  assert.match(before.feed_replacement_notes[0],/overlaps your live bank feed from 2026-03-04 through 2026-03-11\. Use only the bank feed for spending on those dates\? Yes \/ No$/);
+  assert.match(before.feed_replacement_notes[0],/overlaps your live bank feed from 2026-03-04 through 2026-03-11\. Use only the bank feed for those dates\? Yes \/ No$/);
   const ledger=async ()=>readEffectiveTransactions(f.env,await readEffectiveAccounts(f.env),{from,to:through});
   const beforeLedger=await ledger();
   for(const mask of ['1111','2222']) {

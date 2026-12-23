@@ -2,8 +2,8 @@
 // asks use ledger-analysis.js at the shipped reader boundary; do not couple
 // their counting to changes in the clean SQL snapshot.
 import { vendorAliasesFor } from "./vendor-aliases.js";
-import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, normalizeTransferMemo, plaidTransferPairEvidence,
-  possiblePlaidOwnCredit, transferCounterparty, transferGroupMemo } from './transfer-group-label.js';
+import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, namesOutsideSender, normalizeTransferMemo, plaidOriginalText, plaidTransferPairEvidence,
+  plaidPosting, possiblePlaidOwnCredit, transferCounterparty, transferGroupMemo } from './transfer-group-label.js';
 import { platformIdentity, payoutAnnotation, platformTransaction, platformCategory, accountProcessor } from './money-platform.js';
 export { platformIdentity, accountProcessor } from './money-platform.js';
 
@@ -558,7 +558,18 @@ export const cleanPlaidTransferEvidence = (pair, accounts) =>
   [pair.out, pair.in].some(row => hasExplicitExpenseCategory(row) || cleanFee(row)) ? null
     : plaidTransferPairEvidence(pair, accounts, resolvesExactAccount);
 
+// Plaid's merchant name replaces the bank's text in description: AMAZON.COM
+// REFUND is stored as "Amazon". Read the bank's text when it alone names money
+// back. A payout net of refunds is income, and tax money has its own reading.
+function hiddenReturnText(row) {
+  if (row.direction !== 'inflow' || !row.payee || moneyProcessor(row)) return null;
+  const original = plaidOriginalText(row), text = normalizeLedgerText(original);
+  return returnedMoney.test(text) && !/\btax(?:es)?\b/.test(text) && !returnedMoney.test(normalizeLedgerText(row.description)) ? original : null;
+}
+
 function cleanMoneyMovementReading(row, accounts, pairs, options) {
+  const returnText = hiddenReturnText(row);
+  if(returnText)row={...row,description:returnText};
   // The provider's detailed category outranks its primary one for every reader below.
   if(row.category_detailed || row.category_primary)row={...row,category:row.category_detailed || row.category_primary};
   const annotation = payoutAnnotation(row, accounts);
@@ -596,6 +607,18 @@ function cleanMoneyMovementReading(row, accounts, pairs, options) {
   // prove gross sales or withheld components; the query assessment names
   // those separate missing records without doubting every ordinary payout.
   return reading;
+}
+
+// Plaid keeps the purchase code on a shop's refund and gives a card payment its
+// own code, so a purchase code on money in is a refund unless the bank's own
+// words name a payment. A host or driver is paid by a company with a purchase
+// code too: in a bank account only the shop's own terminal settles it.
+const paymentWords = /\b(?:payments?|paymt|pymt|pymnt|pmt|e ?pay|auto ?pay|direct ?pay|bill ?pay|transfer|thank you)\b/;
+function purchaseCodedRefund(row, source) {
+  if (row.provenance !== 'feed' || row.direction !== 'inflow' || !hasExplicitExpenseCategory(row) || /^income\b/.test(platformCategory(row))) return false;
+  const { text, inStore } = plaidPosting(row);
+  return !paymentWords.test(text) && (source.account_kind === 'card' ||
+    ['checking','savings'].includes(source.account_kind) && inStore && Boolean(row.payee));
 }
 
 function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
@@ -669,6 +692,7 @@ function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
     if(/\bbalance transfer\b/.test(text))return read('unknown','liability_credit','balance_transfer_credit_unproved');
     if(/\b(?:statement credit|adjustment credit|fee waived)\b/.test(text))return read('unknown','liability_credit','liability_credit_without_repayment_evidence');
     const legacy = moneyMovementReading(row, accounts, pairs);
+    if(!pair && legacy.money_kind==='card_payment' && purchaseCodedRefund(row,source))return read('refund','refund');
     return {...legacy, money_kind: legacy.money_kind === 'ordinary' ? 'liability_credit' : legacy.money_kind};
   }
   // Confirmed movement codes outrank a processor name or its payout wording.
@@ -703,7 +727,7 @@ function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
   let legacy = moneyMovementReading(evidence,accounts,pairs);
   const endpoint = possibleOwnedMovement(evidence,accounts);
   if (!pair && legacy.money_kind === 'ordinary' && endpoint &&
-      possiblePlaidOwnCredit(row, source, accounts, resolvesExactAccount))
+      possiblePlaidOwnCredit(row, source, accounts, resolvesExactAccount) && !namesOutsideSender(row, options.owners))
     return read('unknown', 'own_transfer', 'own_transfer_counter_entry_missing_excluded');
   if (!pair && row.direction === 'inflow' && ['merchant','point_of_sale'].includes(accounts.get(endpoint?.counterpart)?.account_kind)) return read('unknown','ordinary','processor_account_history_missing_counted');
   // An unproved/contradictory pair vetoes a unilateral endpoint exclusion. It
@@ -727,7 +751,7 @@ function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
     return read('refund','refund');
   }
   if(legacy.money_kind==='loan_proceeds')return read(legacy.classification,'loan_proceeds');
-  if (pair && row.clean_transfer_reason && legacy.money_kind==='own_transfer')
+  if (pair && row.clean_transfer_reason && ['own_transfer','card_payment'].includes(legacy.money_kind))
     return {...legacy,estimated:true,estimate_reason:row.clean_transfer_reason};
   // A unilateral bank locator supplies a likely endpoint, never counter-entry
   // proof. Keep the observed figure but disclose the unmatched dollars.
@@ -779,6 +803,7 @@ function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
     if(!liability && investmentContributionText.test(text))return read('unknown','ordinary','possible_investment_transfer_counted');
     return read('spending','ordinary');
   }
+  if(purchaseCodedRefund(row,source))return read('refund','refund');
   const contrary=incomeContraryEvidence(row,legacy,options);
   if(contrary)return read('unknown','ordinary',contrary);
   if (legacy.classification === 'income' || row.payee && !isOwnedMovementChannel(row.payee) || moneyProcessor(row)) return read('income','ordinary');

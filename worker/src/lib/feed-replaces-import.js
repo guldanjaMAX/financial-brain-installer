@@ -2,8 +2,9 @@ import { moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignm
 import { bankActivityInvalidationStatements } from './fin-account-links.js';
 import { moneyAccount, moneyMinorText } from './money-format.js';
 
-const identity = a => `json_array(${['id','account_slug','entity_slug','mask','account_kind','institution',
-  'currency','balance_role','feed_mode','external_ref','source_feed'].map(k=>a+'.'+k).join(',')})`;
+// The same fields as sameAccountLink: without the kind on both sides and without the bank name typed for a file.
+const identity = (a, ...bank) => `json_array(${['id','account_slug','entity_slug','mask',...bank,
+  'currency','feed_mode','external_ref','source_feed'].map(k=>a+'.'+k).join(',')})`;
 
 // SQLite keeps the first occurrence of each column name in a subquery. Before
 // migration 105 the trailing NULLs supply the old, undecided read semantics.
@@ -20,11 +21,12 @@ export const currentMoneyLinksSql = `SELECT l.id,l.tenant_id,l.manual_account_sl
     AND m.superseded_by_id IS NULL AND v.superseded_by_id IS NULL
     AND m.basis_state='confirmed' AND v.basis_state='confirmed'
     AND e.relationship='owned' AND e.basis_state='confirmed'
-    AND m.currency=v.currency AND m.entity_slug=v.entity_slug AND m.balance_role=v.balance_role
-    AND l.identity_json=json_array(${identity('m')},${identity('v')})`;
+    AND m.currency=v.currency AND m.entity_slug=v.entity_slug
+    AND json_remove(l.identity_json,'$[0][7]','$[0][5]','$[0][4]','$[1][7]','$[1][4]')=
+      json_array(${identity('m')},${identity('v','institution')})`;
 
-const legacyDebit = t => `${t}.direction='outflow' AND ${t}.provenance<>'feed'
-  AND ${t}.source_provider IS NULL AND ${t}.amount_minor>0`;
+// Money in counts here too: a deposit or refund that both the file and the feed show is one payment.
+const fileEntry = t => `${t}.provenance<>'feed' AND ${t}.source_provider IS NULL AND ${t}.amount_minor>0`;
 
 // links is a current, owner-approved account pair. The first and last feed
 // postings must be computed before any question window or amount selection.
@@ -33,13 +35,13 @@ function feedHistoryCtes(links, environment) {
     SELECT p.id,l.id AS link_id,l.tenant_id,l.live_account_slug AS account_slug,
       p.posted_on,p.direction,p.currency,p.amount_minor,p.account_slug=l.live_account_slug AS live,
       l.feed_replaces_import_from AS since,l.feed_replaces_import_through AS until_day,
-      (${legacyDebit('p')}) AS legacy
+      (${fileEntry('p')}) AS legacy
     FROM ${links} l CROSS JOIN main.fin_transactions p INDEXED BY idx_fin_transactions_account
       ON p.tenant_id=l.tenant_id AND p.account_slug IN (l.live_account_slug,
         CASE WHEN l.feed_replaces_import_from IS NOT NULL THEN l.manual_account_slug END)
     WHERE p.pending=0 AND p.removed_at IS NULL AND p.superseded_by_id IS NULL
       AND ((p.account_slug=l.live_account_slug AND (p.provenance='feed' OR p.source_provider IN ('simplefin','plaid')))
-        OR (p.account_slug=l.manual_account_slug AND p.direction='outflow'))
+        OR p.account_slug=l.manual_account_slug)
       AND p.amount_minor IS NOT NULL AND p.direction IS NOT NULL AND p.currency IS NOT NULL
       AND date(p.posted_on,'+0 days')=p.posted_on AND ${moneyLedgerScopeSql('fin_transactions','p',environment)}
   ), mq_feed_span AS MATERIALIZED (
@@ -59,18 +61,22 @@ export function feedImportCtes(links, imports, environment) {
     -- A file row outside this choice can still use the original three-day
     -- mirror rule. Reserve any live posting it could have claimed.
     SELECT *,max(NOT live AND NOT (legacy AND in_span)) OVER (
-      PARTITION BY link_id,currency,amount_minor ORDER BY julianday(posted_on)
+      PARTITION BY link_id,direction,currency,amount_minor ORDER BY julianday(posted_on)
       RANGE BETWEEN 3 PRECEDING AND 3 FOLLOWING) AS reserved
-    FROM mq_feed_interval WHERE direction='outflow' AND amount_minor>0
+    FROM mq_feed_interval WHERE amount_minor>0
   ), mq_feed_ordered AS MATERIALIZED (
-    SELECT id,link_id,currency,amount_minor,live,julianday(posted_on) AS day,
-      row_number() OVER postings AS position,lead(id) OVER postings AS next_id
-    FROM mq_feed_debits
-    WHERE in_span AND ((NOT live AND legacy) OR (live AND NOT reserved))
-    WINDOW postings AS (PARTITION BY link_id,currency,amount_minor,live ORDER BY posted_on,id)
+    -- Equal amounts that both sources date on one day are the same payments, so they pair first. Only the rest may
+    -- pair with a near day. Without this a daily fare from before the feed began takes the place of a later one.
+    SELECT *,row_number() OVER postings AS position,lead(id) OVER postings AS next_id
+    FROM (SELECT id,link_id,direction,currency,amount_minor,live,julianday(posted_on) AS day,
+        row_number() OVER (PARTITION BY link_id,direction,currency,amount_minor,posted_on,live ORDER BY id)<=min(
+          count(*) FILTER (WHERE live) OVER one_day,count(*) FILTER (WHERE NOT live) OVER one_day) AS same_day
+      FROM mq_feed_debits WHERE in_span AND ((NOT live AND legacy) OR (live AND NOT reserved))
+      WINDOW one_day AS (PARTITION BY link_id,direction,currency,amount_minor,posted_on))
+    WINDOW postings AS (PARTITION BY link_id,direction,currency,amount_minor,live,same_day ORDER BY day,id)
   ), mq_feed_walk(old_id,bank_id,matched_id,peer_id) AS (
     SELECT max(CASE WHEN NOT live THEN id END),max(CASE WHEN live THEN id END),NULL,NULL
-    FROM mq_feed_ordered WHERE position=1 GROUP BY link_id,currency,amount_minor HAVING count(*)=2
+    FROM mq_feed_ordered WHERE position=1 AND NOT same_day GROUP BY link_id,direction,currency,amount_minor HAVING count(*)=2
     UNION ALL
     -- Consume both heads on a match. Otherwise only the earlier head
     -- expires, since it cannot match any later row on the opposite side.
@@ -80,15 +86,16 @@ export function feedImportCtes(links, imports, environment) {
       CASE WHEN abs(i.day-b.day)<=5 THEN b.id END
     FROM mq_feed_walk w JOIN mq_feed_ordered i ON i.id=w.old_id JOIN mq_feed_ordered b ON b.id=w.bank_id
   ), mq_feed_imports AS MATERIALIZED (
-    SELECT t.id,l.tenant_id,l.manual_account_slug,l.live_account_slug,l.mask,l.label,t.currency,t.posted_on,t.amount_minor,
+    SELECT t.id,l.tenant_id,l.manual_account_slug,l.live_account_slug,l.mask,l.label,t.direction,t.currency,t.posted_on,t.amount_minor,
       coalesce(l.feed_replaces_import_from,s.first_day) AS first_day,
       coalesce(l.feed_replaces_import_through,s.last_day) AS last_day,
       l.feed_replaces_import_from IS NOT NULL AS decided,
-      w.peer_id IS NOT NULL AS twin
+      w.peer_id IS NOT NULL OR coalesce(o.same_day,0) AS twin
     FROM ${links} l JOIN mq_feed_span s ON s.tenant_id=l.tenant_id AND s.account_slug=l.live_account_slug
     JOIN ${imports} t ON t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
+    LEFT JOIN mq_feed_ordered o ON o.id=t.id
     LEFT JOIN mq_feed_walk w ON w.matched_id=t.id
-    WHERE ${legacyDebit('t')} AND t.currency IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on
+    WHERE ${fileEntry('t')} AND t.currency IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on
       AND t.posted_on BETWEEN s.first_day AND s.last_day
       AND (l.feed_replaces_import_from IS NULL OR t.posted_on BETWEEN l.feed_replaces_import_from AND l.feed_replaces_import_through)
   )`;
@@ -122,8 +129,8 @@ export function feedReplacementNotes(groups, period, accounts, currency = null) 
   return [...links.values()].map(link => {
     const account = moneyAccount({mask:link.mask,label:link.label},{label:true});
     const dates = `from ${link.first_day} through ${link.last_day}`;
-    if (!link.decided) return `Your old file for ${account} overlaps your live bank feed ${dates}. Use only the bank feed for spending on those dates? Yes / No`;
-    const lines = [`Using the live bank feed for spending on ${account} ${dates}.`];
+    if (!link.decided) return `Your old file for ${account} overlaps your live bank feed ${dates}. Use only the bank feed for those dates? Yes / No`;
+    const lines = [`Using the live bank feed for ${account} ${dates}.`];
     if (link.replaced) lines.push(`For the dates asked, ${link.replaced} old file ${link.replaced===1?'entry':'entries'} (${amountList(link.replacedAmounts)}) ${link.replaced===1?'was':'were'} excluded.`);
     else lines.push('This choice excluded zero old file entries for the dates asked.');
     if (link.kept) {
@@ -147,14 +154,14 @@ export async function decideFeedReplacement(env, {selector, undo, now=new Date()
       'through',l.feed_replaces_import_through,'at',d.feed_replaces_decided_at,'by',d.feed_replaces_decided_by,
       'overlap',EXISTS(SELECT 1 FROM fin_transactions t WHERE t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
         AND t.posted_on BETWEEN s.first_day AND s.last_day AND date(t.posted_on,'+0 days')=t.posted_on
-        AND t.currency IS NOT NULL AND ${legacyDebit('t')} AND t.pending=0 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+        AND t.currency IS NOT NULL AND ${fileEntry('t')} AND t.pending=0 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
         AND ${moneyLedgerScopeSql('fin_transactions','t',environment)})) AS state
     FROM mq_links l JOIN fin_account_links d ON d.id=l.id LEFT JOIN mq_feed_span s
       ON s.tenant_id=l.tenant_id AND s.account_slug=l.live_account_slug LIMIT 2`;
   const rows=(await env.DB.prepare(target).bind(tenant,selector).all()).results;
   if (rows?.length!==1) throw Error('Select one current account link.');
   const state=JSON.parse(rows[0].state);
-  if (!undo && !state.from && !state.overlap) throw Error('No overlapping spending was found.');
+  if (!undo && !state.from && !state.overlap) throw Error('No overlapping payments were found.');
   const changed=undo ? state.from!==null : state.from===null;
   const since=undo ? null : state.from ?? state.first, through=undo ? null : state.through ?? state.last;
   const at=undo ? null : state.at ?? now, by=undo ? null : 'owner';

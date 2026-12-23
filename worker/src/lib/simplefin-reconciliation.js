@@ -10,6 +10,8 @@ const protectedSql = `t.category_basis_state='confirmed'
   OR EXISTS(SELECT 1 FROM fin_period_closes p JOIN fin_accounts a
     ON a.tenant_id=p.tenant_id AND a.entity_slug=p.entity_slug AND a.superseded_by_id IS NULL
     WHERE a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug)`;
+// D1 refuses a text over 2,000,000 bytes, about 4,200 payments. Saving one window needs only the
+// payments dated in it, those without a date, and those whose bank reference is in the new list.
 const inventorySql = `SELECT json_group_array(json_object('id',t.id,'txn_uid',t.txn_uid,'external_id',t.external_id,
   'locator',substr(t.source_locator,instr(t.source_locator,'#')+1),
   'posted_on',t.posted_on,'raw_amount_minor',t.raw_amount_minor,'amount_minor',t.amount_minor,
@@ -17,17 +19,19 @@ const inventorySql = `SELECT json_group_array(json_object('id',t.id,'txn_uid',t.
   'pending',t.pending,'basis_state',t.basis_state,'removed_at',t.removed_at,'removal_reason',t.removal_reason,
   'superseded_by_id',t.superseded_by_id,'protected',(${protectedSql})))
   FROM (SELECT * FROM fin_transactions WHERE tenant_id=?1 AND account_slug=?2
-    AND (source_provider='simplefin' OR (source_provider IS NULL AND provenance='feed')) AND source_feed=?3 ORDER BY id LIMIT 10001) t`;
-export async function simpleFinTransactionInventory(env, { tenantId, accountSlug, sourceFeed }) {
-  const snapshot = await env.DB.prepare(inventorySql).bind(tenantId,accountSlug,sourceFeed).first();
+    AND (source_provider='simplefin' OR (source_provider IS NULL AND provenance='feed')) AND source_feed=?3
+    AND (?4 IS NULL OR posted_on IS NULL OR posted_on BETWEEN ?4 AND ?5 OR external_id IN (SELECT value FROM json_each(?6)))
+    ORDER BY id LIMIT 10001) t`;
+export async function simpleFinTransactionInventory(env, { tenantId, accountSlug, sourceFeed, from = null, to = null, ids = '[]' }) {
+  const snapshot = await env.DB.prepare(inventorySql).bind(tenantId,accountSlug,sourceFeed,from,to,ids).first();
   if (!snapshot || typeof Object.values(snapshot)[0] !== 'string') throw Error('SimpleFIN reconciliation inventory unavailable');
   const json = Object.values(snapshot)[0], rows = JSON.parse(json);
   if (rows.length > 10000) throw Error('SimpleFIN reconciliation inventory limit');
-  return { json, rows, tenantId, accountSlug, sourceFeed };
+  return { json, rows, tenantId, accountSlug, sourceFeed, from, to, ids };
 }
-const guard = (env, inventory) => env.DB.prepare(`SELECT CASE WHEN (${inventorySql})=?4
+const guard = (env, inventory) => env.DB.prepare(`SELECT CASE WHEN (${inventorySql})=?7
   THEN 1 ELSE json_extract('simplefin reconciliation snapshot changed','$') END AS verified`)
-  .bind(inventory.tenantId,inventory.accountSlug,inventory.sourceFeed,inventory.json);
+  .bind(inventory.tenantId,inventory.accountSlug,inventory.sourceFeed,inventory.from,inventory.to,inventory.ids,inventory.json);
 export { guard as simpleFinInventoryGuard };
 
 // The intent and affected-date revocations commit together before import. The
@@ -37,7 +41,10 @@ export async function simpleFinPromotionIntent(env, { inventory, current, accoun
   const sql = `SELECT before_json FROM simplefin_promotion_intents
     WHERE tenant_id=? AND item_ref=? AND account_ref=? AND window_start=? AND window_end=? AND revision=?`;
   const prior = await env.DB.prepare(sql).bind(...binds).first();
-  const before = prior ? { ...inventory,json:prior.before_json,rows:JSON.parse(prior.before_json) } : inventory;
+  // An intent kept by an earlier version holds the whole account.
+  const ids = new Set(JSON.parse(inventory.ids)), inScope = row => inventory.from === null || row.posted_on === null ||
+    (row.posted_on >= inventory.from && row.posted_on <= inventory.to) || ids.has(row.external_id);
+  const before = prior ? { ...inventory,json:prior.before_json,rows:JSON.parse(prior.before_json).filter(inScope) } : inventory;
   const changedDays = new Set();
   const liveBefore = new Map(before.rows.filter(row => row.superseded_by_id === null).map(row => [row.txn_uid,row]));
   for (const row of current) {

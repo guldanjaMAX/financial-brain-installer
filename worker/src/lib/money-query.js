@@ -1296,7 +1296,9 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       timer = setTimeout(expire, Math.min(remaining(), 2000));
     }
     const reply = summary ? moneySummaryReply(summary, result, summaryExample) : boundMoneyQueryReply(result);
-    return await withOwnerCorrections(env, reply, {read});
+    // A saved note about these months travels beside the total it may change.
+    const asked = scored?.from ? scored : readPeriod || sqlPeriod;
+    return await withOwnerCorrections(env, reply, {read, notes:!confidenceScope && (usesClean || readsRaw) ? {from:asked?.from,to:asked?.to} : null});
   } catch (e) {
     if (e?.[internalError] && (e.reason === 'function_not_allowed' && e.detail === 'median' ||
       e.reason === 'sql_error' && e.detail === 'no such function: median')) {

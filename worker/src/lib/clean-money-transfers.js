@@ -1,7 +1,7 @@
 import { normalizeLedgerText, cleanBankMemo, cleanPairEvidence, cleanPlaidTransferEvidence, transferEndpoints, resolvesExactAccount,
   hasExplicitExpenseCategory, cleanFee, trustedCode, hasIndependentOutsidePayee, isOwnedMovementChannel } from './money-analysis.js';
 import { platformIdentity, accountProcessor, platformCategory } from './money-platform.js';
-import { bankTransferMemo } from './transfer-group-label.js';
+import { bankOriginalText, bankTransferMemo, plaidInstitutionNames } from './transfer-group-label.js';
 
 const bank = a => ['checking','savings'].includes(a?.account_kind);
 const merchant = a => ['merchant','point_of_sale'].includes(a?.account_kind);
@@ -48,6 +48,26 @@ function outsidePayee(row,self,other,accounts,side) {
   // Some feeds repeat the directed channel and kind while omitting the mask.
   // Require that whole payee to name the actual counterpart kind.
   return !['exact','kind'].includes(legLocator({...row,description:row.payee},self,other,accounts,side));
+}
+// The bank types both postings of one card payment alike but names no account.
+// Equal cents then read as one likely payment, unless the debit names another
+// issuer or another card number: that payment went to a card not seen here.
+const cardPaymentCode = row => trustedCode(row) && platformCategory(row) === 'loan payments credit card payment';
+const cardNumbers = text => [...text.matchAll(/(?:\b(?:ending(?: in)?|card|x+)|[.*•]{2,})\s*(\d{4})\b/gi)].map(match => match[1]);
+const issuerWords = values => new Set(values.flatMap(value => normalizeLedgerText(value).split(' '))
+  .map(word => word.replace(/(?:bank|card|s)$/, ''))
+  .filter(word => word.length > 2 && !/^(?:credit|payment|autopay|online|automatic|mobile|internet|cardmember|service|serv|financial|national|company|the|and)$/.test(word)));
+function codedCardPayment(pair, accounts) {
+  const from = accounts.get(pair.out.effective_account_slug), card = accounts.get(pair.in.effective_account_slug);
+  if (!bank(from) || card?.account_kind !== 'card' || from.account_kind_balance_conflict || card.account_kind_balance_conflict ||
+      [pair.out, pair.in].some(row => row.basis_state !== 'confirmed' || !cardPaymentCode(row))) return false;
+  const [debit, credit] = [pair.out, pair.in].map(row => ({ ...row, description: bankOriginalText(row) }));
+  if (outside(debit) || outside(credit)) return false;
+  const members = [card, ...(card.members || [])], numbers = cardNumbers(debit.description);
+  if (numbers.length && !numbers.some(number => members.some(member => member.mask === number))) return false;
+  const named = issuerWords([debit.payee, ...plaidInstitutionNames(debit)]);
+  const issuer = issuerWords(members.flatMap(member => [member.institution, member.label]));
+  return !named.size || !issuer.size || [...named].some(word => issuer.has(word));
 }
 function namedEntity(row, entity, entities) {
   const payee=normalizeLedgerText(row.payee);
@@ -128,6 +148,15 @@ export function refineTransferPairs(snapshot,rows,accounts) {
   for(const p of exact)if(exactOut.get(p.out_id)===1 && exactIn.get(p.in_id)===1) {
     p.proved=1;p.evidence='reciprocal_bank_locators';
     resolvedOut.set(p.out_id,p);resolvedIn.set(p.in_id,p);
+  }
+  // Only postings coded as this card payment compete for it. An equal savings
+  // move or another issuer's card must not leave the payment in spending.
+  const coded=tenantPairs.filter(p=>!p.proved && !resolvedOut.has(p.out_id) && !resolvedIn.has(p.in_id) && codedCardPayment(asPair(p),accounts));
+  const codedOut=counts(coded,'out_id'),codedIn=counts(coded,'in_id');
+  for(const p of coded)if(codedOut.get(p.out_id)===1 && codedIn.get(p.in_id)===1) {
+    p.proved=1;p.evidence='bank_coded_card_payment';
+    resolvedOut.set(p.out_id,p);resolvedIn.set(p.in_id,p);
+    for(const id of [p.out_id,p.in_id])likelyPairs.set(id,'card_payment_bank_code_only_excluded');
   }
   for(const p of tenantPairs)if(resolvedOut.has(p.out_id) && resolvedOut.get(p.out_id)!==p || resolvedIn.has(p.in_id) && resolvedIn.get(p.in_id)!==p)dropped.add(p);
   snapshot.pairs=snapshot.pairs.filter(p=>!dropped.has(p));

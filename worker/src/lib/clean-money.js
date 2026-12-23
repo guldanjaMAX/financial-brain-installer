@@ -14,6 +14,7 @@ import { refineTransferPairs, processorSweepEstimates, ownedEntityTransferReadin
 import { refineLoanDrawPairs, loanDrawReading } from './clean-money-loan-proceeds.js';
 import { PLAID_LEDGER_REFERENCE_SQL, SIMPLEFIN_LEDGER_REFERENCE_SQL, assignedMoneyFeedSyncSql, moneyLedgerScopeSql } from './money-feed-assignment.js';
 import { transferGroupMemo } from './transfer-group-label.js';
+import { hasExplicitExpenseCategory, cleanFee, hasIndependentOutsidePayee } from './money-analysis.js';
 
 // Request-local definitions shared by the money route and available to other
 // SQL readers. Nothing creates a stored view or changes owner truth.
@@ -367,12 +368,12 @@ const snapshotSelections = (plaidEvidence, frozen = false, accountOrder = false)
     WHERE t.amount_minor IS NULL OR t.direction IS NULL OR date(t.posted_on,'+0 days') IS NOT t.posted_on OR t.posted_on IS NULL)`,
     ['id','tenant_id','account_slug','account','posted_on','amount_minor','direction','currency','side','entity','account_identity','readable_day']),
   // The five lead days are for one purchase that the file dates earlier than the feed. A file that ends before the
-  // feed starts and has no equal live debit there has nothing twice, so there is nothing to ask the owner. The base
+  // feed starts and has no equal live payment there has nothing twice, so there is nothing to ask the owner. The base
   // table is read here because every mention of an mq_ table adds its whole plan to this statement.
   snapshotRows('feed_imports',`(SELECT tenant_id,manual_account_slug,live_account_slug,mask,label,currency,posted_on,
     first_day,last_day,decided,twin,count(*) AS n,CAST(sum(amount_minor) AS TEXT) AS minor FROM mq_feed_imports i
     WHERE decided OR posted_on>=date(first_day,'+5 days') OR EXISTS (SELECT 1 FROM main.fin_transactions p
-      WHERE p.tenant_id=i.tenant_id AND p.account_slug=i.live_account_slug AND p.direction='outflow' AND p.currency=i.currency
+      WHERE p.tenant_id=i.tenant_id AND p.account_slug=i.live_account_slug AND p.direction=i.direction AND p.currency=i.currency
         AND p.amount_minor=i.amount_minor AND p.posted_on BETWEEN i.posted_on AND date(i.posted_on,'+5 days')
         AND p.pending=0 AND p.removed_at IS NULL AND p.superseded_by_id IS NULL)
     GROUP BY tenant_id,live_account_slug,posted_on,currency,twin ORDER BY tenant_id,live_account_slug,posted_on,currency,twin)`,
@@ -430,7 +431,7 @@ export function stagedMoneySnapshot(window, environment, instant, plaidEvidence,
     ['mq_history', ['tenant_id','account_slug','first_posted','last_posted','raw_row_count','unreadable_rows','unconfirmed_rows']],
     ['mq_coverage_proof', ['tenant_id','account_slug','mq_verified','covered_from','covered_to','computed_at','basis_state','coverage_status','basis_note']],
     ['mq_pending', ['id','tenant_id','account_slug','posted_on','amount_minor','direction','currency']],
-    ['mq_feed_imports', ['id','tenant_id','manual_account_slug','live_account_slug','mask','label','currency','posted_on','amount_minor','first_day','last_day','decided','twin']],
+    ['mq_feed_imports', ['id','tenant_id','manual_account_slug','live_account_slug','mask','label','direction','currency','posted_on','amount_minor','first_day','last_day','decided','twin']],
   ];
   const kinds = new Set(inputs.map(([name]) => name));
   const sql = compoundSnapshot([...inputs.map(([name,fields,table]) => snapshotRows(name, table || name, fields)),
@@ -490,6 +491,33 @@ function snapshotCte(name, fields, rows, binds, overrides = {}) {
     parameters.map(p => '(' + p + ')').join(',') + ') AS chunks, json_each(chunks.column1))';
 }
 
+
+// SimpleFIN puts the last four digits in the account's name, "Joint Savings (7002)", and nowhere else.
+// They are read here only: stored digits are part of what the owner approved for links and account kinds.
+const namedDigits = label => /(?:\(|\.{2,}|…|[xX*•#]|- ?|\bending in )(\d{4})\)?\s*$/.exec(String(label ?? ''))?.[1] ?? null;
+// The only equal amount on both sides within three days, and each text names the other account by its digits.
+// Keep inferred digits local to this test. A conflicting direction or an outside payee vetoes the pair.
+const nameEachOther = (pair, accounts) => {
+  const out=accounts.get(pair.out.effective_account_slug),into=accounts.get(pair.in.effective_account_slug);
+  if (![pair.out, pair.in].every(row => row.source_provider === 'simplefin' && row.provenance === 'feed')) return false;
+  const locator = member => member.mask || namedDigits(member.label);
+  const names = (row, account) => {
+    const mask = locator(account);
+    if (!/^\d{4}$/.test(mask || '') || hasIndependentOutsidePayee(row, accounts)) return false;
+    const digits = /(?<![0-9])(\d{4})(?![0-9])/g;
+    const refs = [...String(row.description || '').matchAll(digits)];
+    if (!refs.some(ref => ref[1] === mask)) return false;
+    for (const ref of refs) {
+      const word = [...ref.input.slice(0, ref.index).matchAll(/\b(to|into|from)\b/gi)].at(-1)?.[1];
+      if (word && ref[1] === mask && /^from$/i.test(word) !== (row.direction === 'inflow')) return false;
+    }
+    return [...accounts.values()].filter(a => a.members.some(m => locator(m) === mask)).length === 1;
+  };
+  return [out,into].every(a=>['checking','savings'].includes(a?.account_kind) && !a.account_kind_balance_conflict) &&
+    names(pair.out,into) && names(pair.in,out) &&
+    [pair.out,pair.in].every(r=>r.basis_state==='confirmed' && !hasExplicitExpenseCategory(r) && !cleanFee(r) &&
+      !/\b(?:customer|client|invoice|refund|refunded|returned|reversal|reversed|chargeback|charge|fee|interest)\b/.test(normalizeLedgerText(r.description)));
+};
 
 export function moneyMembershipDecisions(snapshot) {
   const decisions = [], readingRows=[], depositOriginal=new Map(),transferOriginal=new Map();
@@ -560,6 +588,9 @@ export function moneyMembershipDecisions(snapshot) {
         ![pair.out,pair.in].some(r=>r.payee && r.payee!==r.description)){
         conflictingPairIds.add(p.out_id);conflictingPairIds.add(p.in_id);
       }
+      if(!snapshot.partial && !p.proved && p.unique_match && nameEachOther(pair,accounts)) {
+        p.proved=1;p.evidence='reciprocal_bank_locators';conflictingPairIds.delete(p.out_id);conflictingPairIds.delete(p.in_id);
+      }
       if(p.proved)pairs.push(pair);
     }
     const dates=new Map();for(const row of rows){const key=row.effective_account_slug;const days=dates.get(key)||[];days.push(row.posted_on);dates.set(key,days);}
@@ -571,7 +602,8 @@ export function moneyMembershipDecisions(snapshot) {
       row.clean_transfer_reason=likelyPairs.get(row.id);
       row.clean_processor_sweep=processorSweeps.get(row.id);
       const reading = ownedEntityTransferReading(row,
-        moneyMovementReading(row, accounts, pairs, {clean:true,candidateIds,conflictingPairIds,possiblePayments,hasRowsNear,payeeFlow,depositOriginal,incomplete:snapshot.partial}),
+        moneyMovementReading(row, accounts, pairs, {clean:true,candidateIds,conflictingPairIds,possiblePayments,hasRowsNear,payeeFlow,depositOriginal,incomplete:snapshot.partial,
+          owners:(snapshot.entities ?? []).filter(e=>e.tenant_id===tenant)}),
         accounts,snapshot.entities,snapshot.partial || candidateIds.has(row.id));
       const {classification,money_kind,estimated,estimate_reason,uncertain_kind} = loanDrawReading(row,reading,accounts,pairs);
       const transferGroup = money_kind === 'own_transfer' ? null : transferGroupMemo(row);

@@ -593,18 +593,32 @@ function documentAttribution(doc, question, limit) {
   };
 }
 
+// These words say what the owner asks about a record, not which record. Half an inbox says
+// "and you can pay online": ranked on "and" or "pay", those mails buried the invoice itself.
+const PAYMENT_ASKED = new Set('pay pays paid paying payment payments owe owes owed'.split(' '));
 // Presentation only: retrieval order is not answer relevance. Keep the evidence
 // population and its confidence inputs unchanged, including contrary records.
 function questionOrderedRecords(records, question, cited) {
   if (question===INSTALL_SMOKE_QUESTION) return records;
-  const words = terms(question);
+  const words = terms(question).filter(word => !SUBJECT_STOP.has(word) && !PAYMENT_ASKED.has(word));
   const sets = records.map(doc => new Set(terms(`${doc.title || ''} ${sourceText(doc)}`)));
   const identifiers=value=>new Set(text(value).toLowerCase().match(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)+/gu)||[]);
   const asked=identifiers(question),named=records.map(doc=>identifiers(`${doc.title || ''} ${sourceText(doc)}`));
   const weight = new Map(words.map(word => [word, 1 / Math.max(1, sets.filter(set => set.has(word)).length)]));
-  return records.map((doc, i) => ({doc, i, identifiers:[...asked].filter(id=>named[i].has(id)).length,
+  const ordered = records.map((doc, i) => ({doc, i, identifiers:[...asked].filter(id=>named[i].has(id)).length,
     score:words.reduce((sum, word) => sum + (sets[i].has(word) ? weight.get(word) : 0), 0)}))
-    .sort((a,b) => b.identifiers-a.identifiers || b.score-a.score || Number(cited.has(b.doc.n))-Number(cited.has(a.doc.n)) || a.i-b.i).map(item=>item.doc);
+    .sort((a,b) => b.identifiers-a.identifiers || b.score-a.score || Number(cited.has(b.doc.n))-Number(cited.has(a.doc.n)) || a.i-b.i);
+  // "Invoice attached" and the attachment that states the amount are one message. A long
+  // reading is cut at its end, so the two stay together, at the place of the better one. At most
+  // three move up, or one mail with ten attachments would fill the top of the reading alone.
+  const messages = new Map();
+  ordered.forEach((item, i) => {
+    const key = item.doc.ref ? `${item.doc.source}:${String(item.doc.ref).split('#mime')[0]}` : i;
+    const message = messages.get(key) || {at:i, read:0};
+    messages.set(key, message);
+    item.at = message.read++ < 4 ? message.at : i;
+  });
+  return ordered.sort((a,b) => a.at-b.at).map(item=>item.doc);
 }
 
 // Keep table boundaries before the route flattens the primary record for

@@ -74,12 +74,12 @@ import { financialMapGuidanceLines } from "./financial-map-question.js";
 // The same contract the local MCP server enforces. Two surfaces writing to one
 // brain under two standards is how a record quietly becomes untrustworthy.
 import {
-  rememberInputSchema, renderLesson, validateRememberReceipt, validateRememberRequest,
+  ownerNoteRefusal, rememberInputSchema, renderLesson, validateRememberReceipt, validateRememberRequest,
 } from "./remember-contract.js";
 import { profileDescription, profileHas } from "./agent-authority.js";
 import { evidenceLineageFor } from "./evidence-lineage.js";
 import {
-  OWNER_NOTES_KIND, OWNER_NOTES_SOURCE, publicOwnerNoteProvenance,
+  OWNER_NOTES_KIND, OWNER_NOTES_SOURCE, ownerNoteObservation, ownerNoteSavedLabel, publicOwnerNoteProvenance,
 } from "./owner-note-contract.js";
 import {
   storedProvenanceAssessment, withFirstPartySourceProvenance,
@@ -255,7 +255,9 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     if (fits(intact)) return intact;
   }
   // Try dropping only duplicate snippets before touching the reading.
-  const rows = (reading.results || []).map(({id,title,date,ts}) => ({id,title,date,ts}));
+  // An owner note has no other date: without its saved day two notes about one fact look equal.
+  const rows = (reading.results || []).map(row => ({id:row.id, title:row.title, date:row.date, ts:row.ts,
+    ...(ownerNoteSavedLabel(row) ? { record_observation:row.record_observation } : {})}));
   const brief = render({...reading, results:rows, retrieval_coverage:undefined, snippets_omitted:true});
   if (fits(brief)) return brief;
 
@@ -277,14 +279,20 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     return head + ' … (excerpt)' + (marker ? ' '+marker : '');
   }
   const confidence = ownerConfidence({percent:Math.min(89,reading.confidence?.percent ?? 0),missing:[gap]});
+  // A shortened reading may drop excerpts, never the owner's correction of one.
+  // In ask it is a sentence that closes the first section, where an excerpt cuts first.
+  const corrected = sections[0].match(/You corrected [^\n]*? remains unchanged\. \[\d+\]/g) || [];
+  const shorten = (section,i,max) => i ? excerpt(section,max)
+    : [excerpt(section,max)].concat(corrected).filter((line,at,all) => !at || !all[0].includes(line)).join('\n');
   const base = {
+    owner_corrections:reading.owner_corrections, owner_correction_notice:reading.owner_correction_notice,
     answer_kind:reading.answer_kind, documents_set_aside:reading.documents_set_aside,
     answer_contract:{version:contract.version,kind:'document',rung:contract.rung,
       read_count:contract.read_count,retrieved_count:contract.retrieved_count,bounded_reading:true},
     confidence, results:[], snippets_omitted:true,
   };
   for (const scale of [1, 0.5, 0.25, 0.125, 0.0625]) {
-    const parts = sections.map((part,i) => excerpt(part,[3200,3200,1800,1000,1000][i]*scale));
+    const parts = sections.map((part,i) => shorten(part,i,[3200,3200,1800,1000,1000][i]*scale));
     parts[2] += ' '+gap;
     const shown = parts.join('\n\n');
     const refs = new Set([...shown.matchAll(/\[(\d+)\]/g)].map(m => Number(m[1])));
@@ -294,15 +302,18 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     }));
     const sources = citations.map(c => '['+c.n+'] '+c.title+(c.ts?' ('+c.ts+')':''));
     const rendered = ownerOutputText(shown + (sources.length ? '\n\nSources:\n'+sources.join('\n') : ''));
-    const projected = render({...base, answer:rendered, citations});
+    // The cut text sends the reader to the full records. A search reply has no
+    // citation list, so without its rows not one of them could be opened.
+    const projected = render({...base, results:search ? rows : [], answer:rendered, citations});
     if (fits(projected)) return projected;
     // Long titles are optional. Never substitute a shortened record identity.
-    const compact = render({...base,answer:shown,citations:citations.map(({n,source,ref,ts})=>({n,source,ref,ts}))});
+    const compact = render({...base,results:search ? rows.map(({id,date,ts,record_observation})=>({id,date,ts,record_observation})) : [],
+      answer:shown,citations:citations.map(({n,source,ref,ts})=>({n,source,ref,ts}))});
     if (fits(compact)) return compact;
   }
   // Pathological identifiers can exceed the entire envelope. Keep the
   // reading with the original marker numbers and state the mapping gap.
-  const parts = sections.map((part,i) => excerpt(part,i===0?240:120));
+  const parts = sections.map((part,i) => shorten(part,i,i===0?240:120));
   parts[2] += ' '+gap+' The source list did not fit. Search by the quoted words to check each original.';
   return render({...base, answer:parts.join('\n\n'), citations:[], source_list_omitted:true});
 }
@@ -320,6 +331,7 @@ function citationProvenance(citation, timeZone) {
   if (citation?.write_provenance?.label) {
     parts.push(String(citation.write_provenance.label));
   }
+  if (ownerNoteSavedLabel(citation)) parts.push(ownerNoteSavedLabel(citation));
   if (citation?.ts) {
     const day = questionMailDay(citation, timeZone) || String(citation.ts).slice(0, 10);
     parts.push(citation.date_reliable === true ? day : `possible date ${day}`);
@@ -553,6 +565,7 @@ async function runSearch(deps, args, origin) {
   const found = await deps.search({ q: query, limit: 10 });
   const setAside = documentSetAsideCount(found);
   const answer = found.answer;
+  const corrections = { owner_corrections: found.owner_corrections, owner_correction_notice: found.owner_correction_notice };
   const results = (found.results || []).map((r, index) => {
     const { snippet, read_coverage } = documentEvidenceForAssistant(r, query, index);
     return {
@@ -591,6 +604,7 @@ async function runSearch(deps, args, origin) {
     return text(JSON.stringify({
       confidence,
       documents_set_aside: setAside,
+      ...corrections,
       results: found.status === COVERAGE_INCOMPLETE ? results : [],
       ...(found.status === COVERAGE_INCOMPLETE ? newestSearchRecord(results) : {}),
       note: found.status === COVERAGE_INCOMPLETE
@@ -606,6 +620,7 @@ async function runSearch(deps, args, origin) {
   return text(JSON.stringify({
     confidence,
     documents_set_aside: setAside,
+    ...corrections,
     results,
     ...newestSearchRecord(results),
     retrieval_coverage: found.retrieval_coverage,
@@ -635,7 +650,7 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
   let doc;
   let chunks;
   const projection = `SELECT doc_uid, source_id, title, uri, source, content_hash, document_date, date_source, date_reliable,
-                              text_source, text_reliable, meta, meta AS authority_meta,
+                              text_source, text_reliable, meta, meta AS authority_meta, ingested_at,
                               COALESCE((SELECT kind FROM sources WHERE name = documents.source), 'unregistered') AS source_kind
                          FROM documents`;
   const fetchDocument = async (withCurrentPointer) => {
@@ -729,6 +744,7 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
     ? new Date(timestamp).toISOString()
     : null;
   const writeProvenance = publicOwnerNoteProvenance(doc?.source, doc?.meta);
+  const noteSaved = ownerNoteObservation(doc?.source, doc?.ingested_at, env.BRAIN_TIMEZONE);
   const storedProvenance = storedProvenanceAssessment(doc || {});
   const memoryHistory = await memoryHistoryForDocument(env, docUid, {
     source: doc?.source,
@@ -761,6 +777,7 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
       source_kind: doc?.source_kind || "unregistered",
       ...(doc.google_content_obligation?{google_content_obligation:doc.google_content_obligation}:{}),
       ...(writeProvenance ? { write_provenance: writeProvenance } : {}),
+      ...(noteSaved ? { record_observation: noteSaved } : {}),
       ...(memoryHistory ? { memory_history: memoryHistory } : {}),
       date,
       date_source: doc?.date_source || null,
@@ -871,7 +888,7 @@ async function runRemember(deps, args, profile) {
           ? "The record was refused because it contains a credential. (Support code: MCP_WRITE_CREDENTIAL_REFUSED)"
           : result.code === "corpus_writes_paused"
             ? "Writes are paused for an upgrade. (Support code: MCP_CORPUS_WRITES_PAUSED)"
-            : "The record was refused. (Support code: MCP_WRITE_REFUSED)";
+            : `${ownerNoteRefusal(result) || "The record was refused."} (Support code: MCP_WRITE_REFUSED)`;
         return toolError(`Saved: no. ${reason}\nRecord id: ${id}\nTitle: ${title}`);
       }
       return toolError(JSON.stringify({
@@ -884,7 +901,9 @@ async function runRemember(deps, args, profile) {
         status: "refused",
         note: result.error === "refused: content carries live credential(s)"
           ? "The record was refused because it contains a credential. Stop here; earlier records listed above are confirmed. (Support code: MCP_WRITE_CREDENTIAL_REFUSED)"
-          : "The record was refused. Stop here; earlier records listed above are confirmed. Ask your installer to check the refusal. (Support code: MCP_WRITE_REFUSED)",
+          : ownerNoteRefusal(result)
+            ? `The record was refused. ${ownerNoteRefusal(result)} Stop here; earlier records listed above are confirmed. (Support code: MCP_WRITE_REFUSED)`
+            : "The record was refused. Stop here; earlier records listed above are confirmed. Ask your installer to check the refusal. (Support code: MCP_WRITE_REFUSED)",
       }));
     }
     const receipt = validateRememberReceipt(result, envelope);

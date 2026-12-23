@@ -71,3 +71,33 @@ test('every cut across a signed, grouped, scaled or percent amount backs up safe
     assert.equal(connector.readingExcerpt(first+' More words about $900 billion', first.length+20).trimEnd(), first.trimEnd());
   }
 });
+
+test('a cut search reply still names every record, so each one can be opened', async () => {
+  const rows = Array.from({length:10}, (_, i) => ({ n:i+1, source:'records', source_id:`reference-${i+1}`, ref:`reference-${i+1}`,
+    doc_uid:`records:reference-${i+1}`, title:`Synthetic record ${i+1}`, snippet:`The record states ${'alpha '.repeat(600)}${i+1} units of capacity.`,
+    ts:'2026-12-06', date_reliable:true, text_source:'native', text_reliable:true, lineage:{status:'known',kind:'source_record',derived:false} }));
+  const url = new URL('https://fixture.invalid/mcp');
+  const search = async results => {
+    const { usedDocs, ...reading } = finalizeDocumentAnswer({ question, docs:results, searchComplete:true, asOf:'2026-12-07' });
+    const response = await handleMcp({}, new Request(url, {method:'POST', body:JSON.stringify({
+      jsonrpc:'2.0', id:1, method:'tools/call', params:{name:'search', arguments:{query:question}},
+    })}), url, {grant:{profile:'librarian'}, search:async () => ({...reading, results, gaps:[]})});
+    const { content } = (await response.json()).result;
+    assert.ok(Buffer.byteLength(JSON.stringify({jsonrpc:'2.0', id:1, result:{content}})) <= 20000, 'the reply keeps its limit');
+    return JSON.parse(content[0].text);
+  };
+  const out = await search(rows);
+  assert.ok(out.answer_contract.bounded_reading, 'the reading itself had to be cut');
+  assert.match(out.answer, /Read the full records/);
+  assert.deepEqual(out.results.map(row => row.id), rows.map(row => row.doc_uid), 'in the order of the numbers in the text');
+  assert.equal(out.results[0].title, 'Synthetic record 1');
+  // Titles are optional when they are what does not fit. The identity is not.
+  const long = await search(rows.map(row => ({...row, title:row.title + ' ' + '漢'.repeat(400)})));
+  assert.deepEqual(long.results.map(row => row.id), rows.map(row => row.doc_uid));
+  const saved = { ts:'2026-11-28', date_reliable:true, date_source:'owner_note:saved' };
+  const notes = rows.map(row => ({ ...row, source:'owner-notes', doc_uid:'owner-notes:'+row.source_id,
+    ts:null, record_observation:saved, title:row.title + ' ' + '漢'.repeat(900) }));
+  const compact = await search(notes);
+  assert.deepEqual(compact.results.map(row => row.id), notes.map(row => row.doc_uid));
+  assert.deepEqual(compact.results.map(row => row.record_observation), notes.map(() => saved));
+});

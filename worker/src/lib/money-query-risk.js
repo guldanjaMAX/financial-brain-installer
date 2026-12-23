@@ -181,7 +181,7 @@ export function moneyRiskMateriality({tokens=[],result=[],rows=[],decisions=[],c
   const currencies=new Set(rows.map(r=>r.currency));if(currencies.size!==1)return false;
   const currency=[...currencies][0];if(currency!=='USD')return false;
   const byId=new Map(decisions.map(d=>[d.id,d]));
-  const ids=new Set(moneyOverlapGroups(rows).flatMap(group=>group.slice(1).map(r=>r.id)));
+  const ids=new Set(moneyOverlapGroups(rows,null,contextRows).flatMap(group=>group.slice(1).map(r=>r.id)));
   const risky=rows.filter(r=>ids.has(r.id) || byId.get(r.id)?.estimated || byId.get(r.id)?.kind_unproved);
   if(!risky.length)return false;
   // Materiality covers unresolved dollars, not a headline contradicted by

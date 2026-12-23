@@ -2190,9 +2190,15 @@ entries before advancing its cursor. It deletes no records and performs no
 provider calls. A caller resumes with the returned cursor; a blocked receipt
 requires review. This is not an automatic migration or a new CLI command.
 
-File-title families collapse before the result limit within source, entity,
-client and folder boundaries. The newest canonical file wins; backup-only
-families move below canonical results. Explicit history queries retain versions.
+File-title families are formed before the result limit within source, entity,
+client and folder boundaries. Only `.md` notes collapse to the newest canonical
+file. Dated business files (`Invoice 2026-11-01.pdf`), numbered downloads
+(`invoice (1).pdf`) and equal names stay separate records, because each can be
+another bill: the month named in the question leads its series, otherwise the
+newest does, and after four files a series alternates with other records. An
+untouched copy and a labelled backup give way to the original; backup-only
+families move below canonical results. A question that names a month or a day
+also retains the older notes, and explicit history queries retain versions.
 Domain synonyms add a separate keyword lane alongside the unchanged original
 query. Capitalized name misses can try a unique edit-distance-one spelling from
 a bounded page of 500 authorized metadata records plus retrieval candidates.
@@ -3340,6 +3346,12 @@ ordering use that observation, never the scheduled day. Missing modification
 evidence stays undated; retrieval time does not invent a revision timestamp.
 An explicit latest-scheduled-event request retains occurrence ordering; that
 ordering never supplies its record attribution or freshness date.
+
+An owner note has no date of its own unless its words give one. The owner's
+calendar day on which it was saved travels in the same field, with
+`date_source: owner_note:saved`, so that a reader can tell two live notes about
+one fact apart. It never becomes the document date, and it changes no ranking,
+filter or freshness rule.
 
 Search presentation and source text also remain separate. Composed retrieval
 keeps pure `source_excerpts` beside its labelled snippet. A complete authorized

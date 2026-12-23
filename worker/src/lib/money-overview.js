@@ -402,7 +402,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
   }
   const feedNotes = (result.confidence.caveats || []).filter(c => c.code === 'feed_replaces_import').map(c => c.why);
   if (feedNotes.length) result.coverage_text += '\n' + feedNotes.join('\n');
-  return withOwnerCorrections(env,result);
+  return withOwnerCorrections(env,result,{notes:{from:result.window?.from,to:result.today}});
 }
 
 export function validateOverviewArguments(body) {

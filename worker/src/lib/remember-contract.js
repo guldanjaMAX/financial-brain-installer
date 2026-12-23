@@ -54,7 +54,9 @@ const OVERGENERALISED =
   /\b(always|every ?time|never fails?|keeps? failing|invariably|in every case|without fail)\b/i;
 const VOLATILE =
   /(\$[\d,]+|\b\d[\d,._]*\s*(%|users?|customers?|clients?|leads?|per month|\/mo|per day|\/day)\b)/i;
-const DATE_ANCHOR = /\bas of\b|\b\d{4}-\d{2}-\d{2}\b/i;
+// "October 3, 2026", "in March 2026" and "10/3/2026" say when, just as an ISO day does. A month
+// without its year, or a year alone, does not: the owner's next reader cannot place the figure.
+const DATE_ANCHOR = /\bas of\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/(?:(?:19|20)\d{2}|\d{2})\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(?:\d{1,2}(?:st|nd|rd|th)?,?\s+|of\s+)?(?:19|20)\d{2}\b/i;
 const MAX_DERIVED_FROM = 16;
 const MAX_DERIVED_FROM_CHARS = 512;
 const DERIVED_FROM_CONTROL = /[\u0000-\u001f\u007f]/;
@@ -111,8 +113,11 @@ export function rememberInputSchema({bankOpening=false}={}) {
     description:
       "Use kind=correction for a dated corrected figure, or kind=photo for actual PNG/JPEG/HEIC bytes. Ordinary text notes use one record with title, body, and confidence, or records for one owner-approved batch. Never mix forms.",
     properties: {
+      // Several forms share a field name, and the last one here is what a client
+      // shows. The bank opening's 32-character statement must not cut the owner's
+      // words in a correction, so the forms that carry text come last.
+      ...Object.assign({}, ...forms.map(s => s.properties).reverse()),
       ...recordProperties,
-      ...Object.assign({}, ...forms.map(s => s.properties)),
       kind: { enum: forms.map(s => s.properties.kind.const) },
       records: {
         type: "array",
@@ -393,6 +398,29 @@ export async function validateRememberRequest(input, identityContext = {}) {
       warnings: record.warnings,
     })),
   };
+}
+
+// All of these are decided before anything is stored. One sentence covers every
+// problem with supersedes, so a refusal never tells whether some record exists.
+const SUPERSEDES_REFUSED = "supersedes must be the exact id of a current note that was saved from a chat. Search for that note again, or leave supersedes out. For a wrong figure in an email, file or bank row use kind=correction and put that record's id in target_id.";
+const OWNER_NOTE_REFUSALS = Object.freeze({
+  ...Object.fromEntries(["target_required", "target_not_found", "target_not_live", "target_ambiguous", "target_stale", "target_unsafe", "cross_category", "self_reference"]
+    .map(reason => ["memory_supersession_" + reason, SUPERSEDES_REFUSED])),
+  owner_note_lineage_reference_unavailable: "A record named in derived_from could not be found or read here. Use exact ids from search, or leave derived_from out.",
+  owner_note_lineage_too_large: "The records named in derived_from lead to too many others. Name fewer of them.",
+});
+
+/**
+ * Why the Brain refused a note, or null when the outcome is unknown. Only the
+ * code of the failed reply is used. The sentence is written here, so a refusal
+ * says what to change and never carries stored or hostile text into the chat.
+ */
+export function ownerNoteRefusal(reply) {
+  if (!reply || typeof reply !== "object" || reply.may_have_written === true) return null;
+  const reason = reply.error === "refused: content carries live credential(s)"
+    ? "The note contains a password, key or token. Take it out first."
+    : Object.hasOwn(OWNER_NOTE_REFUSALS, reply.code) ? OWNER_NOTE_REFUSALS[reply.code] : null;
+  return reason && reason + " Nothing was written.";
 }
 
 /**

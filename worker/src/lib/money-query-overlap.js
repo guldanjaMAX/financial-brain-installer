@@ -19,10 +19,29 @@ function monthlyCadence(rows) {
   return ordered.every(r=>Number(r.posted_on.slice(8,10))===Math.min(scheduled,monthDays(r)));
 }
 
+// Pay, rent and bills in a live feed repeat on a weekly, half-monthly or
+// monthly beat. The feed's categories are never owner-confirmed, so the rule
+// above cannot see them. A copy follows its original by days and breaks the
+// beat; three postings with their own bank ids are needed to show one.
+const beats=[[5,9],[12,19],[26,36]];
+function steadyPairs(history) {
+  const series=new Map(),steady=new Set();
+  for(const r of history)if(r.provenance==='feed' && r.external_id && norm(r.payee)) {
+    const k=key(r.tenant_id,account(r),r.currency,r.direction,r.amount_minor,norm(r.payee)),list=series.get(k)||[];
+    list.push(r);series.set(k,list);
+  }
+  for(const list of series.values()) {
+    list.sort((a,b)=>day(a)-day(b) || a.id-b.id);
+    const found=list.slice(1).map((r,i)=>beats.findIndex(([least,most])=>day(r)-day(list[i])>=least && day(r)-day(list[i])<=most));
+    found.forEach((beat,i)=>{if(beat>=0 && (found[i-1]===beat || found[i+1]===beat))steady.add(key(list[i].id,list[i+1].id));});
+  }
+  return steady;
+}
+
 // Match the full read history BEFORE selecting affected answer rows. Source
 // formats, transaction IDs, account records and a calendar boundary do not
 // establish separate cash movements. This nominates risk; it never drops rows.
-export function moneyOverlapGroups(rows, selectedIds=null) {
+export function moneyOverlapGroups(rows, selectedIds=null, history=rows) {
   const parents=rows.map((_,i)=>i),buckets=new Map(),cadences=new Map();
   const find=i=>{while(parents[i]!==i){parents[i]=parents[parents[i]];i=parents[i];}return i;};
   const join=(a,b)=>{parents[find(b)]=find(a);};
@@ -37,7 +56,7 @@ export function moneyOverlapGroups(rows, selectedIds=null) {
     }
     if(r.external_id)add(key('source',r.tenant_id,account(r),r.currency,r.direction,r.external_id),i);
   }
-  const recurring=new Set([...cadences.values()].filter(monthlyCadence).flat());
+  const recurring=new Set([...cadences.values()].filter(monthlyCadence).flat()),steady=steadyPairs(history);
   for(const [k,indices] of buckets) {
     const kind=JSON.parse(k)[0],ordered=indices.sort((a,b)=>day(rows[a])-day(rows[b]) || a-b);
     for(let i=1;i<ordered.length;i++) {
@@ -45,7 +64,8 @@ export function moneyOverlapGroups(rows, selectedIds=null) {
       if(kind==='mask' && gap>3 || kind==='party' && gap>31)continue;
       // Recurrence evidence never exempts same-day observations, same-mask
       // mirrors or reused provider IDs. It applies to its own recorded account.
-      if(kind==='party' && gap>3 && account(rows[a])===account(rows[b]) && recurring.has(rows[a]) && recurring.has(rows[b]))continue;
+      if(kind==='party' && gap>3 && (steady.has(key(rows[a].id,rows[b].id)) ||
+        account(rows[a])===account(rows[b]) && recurring.has(rows[a]) && recurring.has(rows[b])))continue;
       join(a,b);
     }
   }

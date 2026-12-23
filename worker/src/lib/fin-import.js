@@ -294,6 +294,7 @@ export function prepareBankExportImport(envelope, {
       const ordinal = (seen.get(shapeKey) || 0);
       seen.set(shapeKey, ordinal + 1);
       const uid = uidForTransaction(accountKey, txn, ordinal);
+      if (uid === null) { receipt.already_in_ledger = (receipt.already_in_ledger || 0) + 1; continue; }
       transactionUids.push(uid);
       if (txn.unparsedReason) receipt.unread_lines++;
       else receipt.transactions++;
@@ -301,6 +302,56 @@ export function prepareBankExportImport(envelope, {
     }
   }
   return { receipt, statements, transactionUids };
+}
+
+/**
+ * A second download of one account can name the same payment in other words, on its purchase day, or under a new bank
+ * number. That is not a second payment. So a row the ledger does not know takes the place of one stored row of the
+ * same amount and direction that this file does not name: the same day first, then in order within five days. Pairs
+ * are one to one and never inside one file, so repeated purchases stay: a day ends with the larger of the two counts,
+ * not with their sum. One of the two days must lie in the time the other file covers, so the next month is all new.
+ */
+export async function rowsAlreadyStored(env, envelope, options = {}) {
+  const known = new Set(), rows = [];
+  prepareBankExportImport(envelope, { ...options, uidForTransaction: (key, txn, ordinal) => {
+    const uid = transactionUid(key, txn, ordinal);
+    if (!txn.unparsedReason && txn.postedOn && txn.amountMinor) rows.push({ key, txn, uid, day: txn.postedOn, kind: `${txn.amountMinor}|${txn.direction}` });
+    return uid;
+  } });
+  for (const key of new Set(rows.map(r => r.key))) {
+    const mine = rows.filter(r => r.key === key), days = mine.map(r => r.day).sort(), first = days[0], last = days.at(-1);
+    const read = async sql => (await env.DB.prepare(sql).bind(options.tenantId || DEFAULT_TENANT, key).all()).results;
+    const stored = await read(`SELECT txn_uid AS uid,posted_on AS day,amount_minor || '|' || direction AS kind FROM fin_transactions
+      WHERE tenant_id=? AND account_slug=? AND provenance='extracted' AND removed_at IS NULL AND superseded_by_id IS NULL
+        AND amount_minor>0 AND posted_on IS NOT NULL ORDER BY posted_on,id`);
+    const earlier = await read(`SELECT period_start,period_end FROM fin_statements
+      WHERE tenant_id=? AND account_slug=? AND provenance='extracted' AND superseded_by_id IS NULL`);
+    const inFile = day => day >= first && day <= last, inEarlier = day => earlier.some(p => day >= p.period_start && day <= p.period_end);
+    // The same account shows the same amounts on the same days. A file without most of them is another account's.
+    const amounts = new Set(stored.filter(r => inFile(r.day)).map(r => r.kind)), here = new Set(mine.map(r => r.kind));
+    const seen = [...amounts].filter(kind => here.has(kind)).length;
+    if (amounts.size >= 5 && seen < amounts.size / 2) return { known, refusal: { imported: false, refused: true, code: "bank_export_other_account",
+      reason: `Nothing from this import was written. "${key}" already holds ${amounts.size} different amounts from ${first} to ${last}, and only ${seen} of them are in this file. It looks like the file of another account. Load it under that account's own name.` } };
+    const named = new Set(mine.map(r => r.uid)), held = new Set(stored.map(r => r.uid)), free = new Map(), fresh = new Map();
+    const add = (map, r) => map.has(r.kind) ? map.get(r.kind).push(r) : map.set(r.kind, [r]);
+    for (const r of stored) if (!named.has(r.uid)) add(free, r);
+    for (const r of mine) if (!held.has(r.uid)) add(fresh, r);
+    for (const [kind, news] of fresh) {
+      const olds = free.get(kind) || [];
+      const left = news.filter(r => {
+        const at = olds.findIndex(s => s.day === r.day);
+        if (at >= 0) { olds.splice(at, 1); known.add(r.txn); }
+        return at < 0;
+      }).sort((a, b) => (a.day > b.day) - (a.day < b.day));
+      for (let i = 0, j = 0; i < left.length && j < olds.length;) {
+        const apart = (Date.parse(left[i].day) - Date.parse(olds[j].day)) / 86400000;
+        if (Math.abs(apart) <= 5 && (inFile(olds[j].day) || inEarlier(left[i].day))) { known.add(left[i++].txn); j++; }
+        else if (apart < 0) i++;
+        else j++;
+      }
+    }
+  }
+  return { known, refusal: null };
 }
 
 /**
@@ -313,8 +364,12 @@ export function prepareBankExportImport(envelope, {
  * multi-batch behavior.
  */
 export async function importBankExport(env, envelope, options = {}) {
-  const plan = prepareBankExportImport(envelope, options);
+  const stored = options.origin?.provenance === "feed" ? null : await rowsAlreadyStored(env, envelope, options);
+  const plan = prepareBankExportImport(envelope, stored
+    ? { ...options, uidForTransaction: (key, txn, ordinal) => stored.known.has(txn) ? null : transactionUid(key, txn, ordinal) }
+    : options);
   if (!plan.receipt.imported) return plan.receipt;
+  if (stored?.refusal) return stored.refusal;
   if (options.origin?.provenance !== "feed" &&
       await bankExportIdentityNeedsReview(env, envelope, options.tenantId)) {
     return { imported: false, refused: true, code: "bank_export_identity_review_required",
@@ -322,6 +377,10 @@ export async function importBankExport(env, envelope, options = {}) {
   }
   if (options.origin?.provenance !== "feed" &&
       await bankExportOverlapNeedsReview(env, envelope, options.tenantId)) return overlapRefusal();
+  if (options.origin?.provenance !== "feed") {
+    const refusal = await fileAccountRefusal(env, envelope, options);
+    if (refusal) return refusal;
+  }
   // Every extracted-import caller shares this authority. Keep projection debt
   // in the first batch that can change account or transaction inventory so a
   // failed fence cannot leave a ready document describing the old inventory.
@@ -331,6 +390,37 @@ export async function importBankExport(env, envelope, options = {}) {
     : [...bankActivityInvalidationPlan({ at: nowIso(options.now) }), ...plan.statements];
   await runAll(env, statements);
   return plan.receipt;
+}
+
+/**
+ * A file lands under the company and the account name a person types. A slip there would be taken without a word and
+ * show up later as doubled months or as a tie that cannot be made, so the slips that can be seen are refused here.
+ */
+async function fileAccountRefusal(env, envelope, { tenantId = DEFAULT_TENANT, entitySlug, entityLabel = null } = {}) {
+  const refused = (code, reason) => ({ imported: false, refused: true, code, reason: `Nothing from this import was written. ${reason}` });
+  const read = async (sql, ...binds) => (await env.DB.prepare(sql).bind(tenantId, ...binds).all()).results;
+  const companies = (await read("SELECT entity_slug FROM fin_entities WHERE tenant_id=? AND superseded_by_id IS NULL ORDER BY entity_slug")).map(e => e.entity_slug);
+  if (companies.length && !companies.includes(entitySlug) && !entityLabel) {
+    return refused("company_unknown", `There is no company "${entitySlug}" here, only: ${companies.join(", ")}. Use one of these. For a new company add --entity-label "<its name>".`);
+  }
+  const accounts = await read("SELECT account_slug,entity_slug,feed_mode FROM fin_accounts WHERE tenant_id=? AND superseded_by_id IS NULL");
+  for (const account of envelope.accounts) {
+    const name = account.accountKey, held = accounts.find(a => a.account_slug === name);
+    if (held?.feed_mode === "live") return refused("account_is_live", `"${name}" is the live bank link itself. Load the file under a name of its own, then tie the two with brain ledger link-accounts.`);
+    if (held?.entity_slug && held.entity_slug !== entitySlug) {
+      return refused("account_has_other_company", `"${name}" is kept under the company "${held.entity_slug}", not "${entitySlug}". Use --entity ${held.entity_slug}, or take it out first with brain ledger remove-import.`);
+    }
+    // A name that is not here yet: are these payments here already, under the name of another file account?
+    const rows = account.transactions.filter(t => t.postedOn && t.amountMinor && !t.unparsedReason), days = rows.map(t => t.postedOn).sort();
+    if (held || new Set(rows.map(t => t.amountMinor)).size < 5) continue;
+    const mine = new Set(rows.map(t => `${t.postedOn}|${t.amountMinor}|${t.direction}`)), shared = new Map();
+    for (const r of await read(`SELECT DISTINCT account_slug,posted_on || '|' || amount_minor || '|' || direction AS payment FROM fin_transactions
+      WHERE tenant_id=? AND provenance='extracted' AND removed_at IS NULL AND superseded_by_id IS NULL AND amount_minor>0 AND posted_on BETWEEN ? AND ?`,
+    days[0], days.at(-1))) if (mine.has(r.payment)) shared.set(r.account_slug, (shared.get(r.account_slug) || 0) + 1);
+    const twin = [...shared].find(([, n]) => n >= mine.size * 0.8);
+    if (twin) return refused("file_already_loaded", `${twin[1]} of its ${mine.size} payments are already here under the name "${twin[0]}". One bank account keeps one name: load this file as ${twin[0]}.`);
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------ row builders */

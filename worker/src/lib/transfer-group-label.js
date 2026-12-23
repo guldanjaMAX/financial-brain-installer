@@ -1,7 +1,7 @@
 const transferVerb = '(?:(?:(?:online|mobile|internet)(?: banking)?|automatic|scheduled|recurring|internal|account|bank|funds|ach) )?(?:transfers?|xfer|xfr|trf|tfr)|(?:incoming |outgoing )?wire(?: transfer)?(?: in| out)?|ach (?:credit|debit)|zelle(?: payment| transfer)?';
 const transferLead = new RegExp('^(?:' + transferVerb + ')(?=\\s|$)', 'i');
 const directedTransfer = new RegExp('^(' + transferVerb + ') (to|from|into) (.+)$');
-const genericTransfer = new RegExp('^(?:' + transferVerb + ')(?: in| out| credit| debit)?$');
+const genericTransfer = new RegExp('^(?:' + transferVerb + ')(?: in| out| credit| debit| withdrawal| deposit)?$');
 const reference = '(?:ref(?:erence)?|conf(?:irmation)?|trace|transaction(?: id)?|trn|id)\\.?(?: (?:number|no\\.?))?(?:\\s*[:#]+\\s*|\\s+)';
 const code = '(?=[a-z0-9/-]*\\d)[a-z0-9]+(?:[-/][a-z0-9]+)*';
 const leadingReference = new RegExp('^(' + transferVerb + ') ' + reference + code + ' (?=(?:to|from|into) )', 'i');
@@ -39,6 +39,8 @@ function plaidDetails(row) {
   return row.plaid_details_json ? JSON.parse(row.plaid_details_json) || {} : {};
 }
 
+export const plaidOriginalText = row => plaidDetails(row).original_description || null;
+
 export function bankTransferMemo(row) {
   const original = plaidDetails(row).original_description;
   return transferLead.test(normalizeTransferMemo(original)) ? original : row.description;
@@ -50,12 +52,24 @@ function outsideParties(details) {
   return (details.counterparties || []).filter(party => ['merchant', 'income_source'].includes(party.type));
 }
 
+// Plaid's merchant name replaces the bank's own text in description.
+export const bankOriginalText = row => plaidDetails(row).original_description || row.description || '';
+export const plaidInstitutionNames = row => (plaidDetails(row).counterparties || [])
+  .filter(party => party.type === 'financial_institution').map(party => party.name);
+
 export function transferCounterparty(row) {
   const parties = new Set(outsideParties(plaidDetails(row)).map(party => party.name));
   return parties.size === 1 ? [...parties][0] : null;
 }
 
 export const hasPlaidOutsideParty = row => Boolean(row.plaid_details_json && outsideParties(plaidDetails(row)).length);
+
+// Plaid stores the merchant name as the description, so the bank's own words
+// and the shop terminal are only left in the evidence beside the posting.
+export function plaidPosting(row) {
+  const details = plaidDetails(row);
+  return { text: words(details.original_description || row.description), inStore: details.payment_channel === 'in store' };
+}
 
 export function missingPlaidTransferEvidence(error) {
   return [error?.message, error?.cause?.message].some(message =>
@@ -72,13 +86,20 @@ export async function readWithOptionalPlaidTransferEvidence(read) {
   }
 }
 
+// Zelle prints a new code after the name on every payment, Wells Fargo a date,
+// a reference and a note, Bank of America a quoted note. The person is still
+// one group. A name that starts with a phone number keeps its whole text: the
+// label hides long numbers, which would merge two people. Readers of the note
+// get the whole memo: only this label is trimmed.
+const zelleTail = /^(zelle\b.*?\b(?:to|from) (?=\S*[a-z])\S.*?)(?: on \d{1,2}\/\d{1,2} ref\b.*| for ".*"| (?=\S*\d)[a-z0-9]{8,})$/i;
+
 export function transferGroupMemo(row) {
   const raw = bankTransferMemo(row);
   const payee = words(row.payee);
   if (payee && payee !== words(raw) && !genericTransfer.test(payee)) return null;
   const counterparty = transferCounterparty(row);
   if (counterparty) return safeLabel(counterparty);
-  const memo = normalizeTransferMemo(raw);
+  const memo = normalizeTransferMemo(raw).replace(zelleTail, '$1');
   return transferLead.test(memo) && memo !== row.description?.trim() ? safeLabel(memo) : null;
 }
 
@@ -100,6 +121,31 @@ function plaidTransferCode(row) {
   return code;
 }
 
+// Banks print a product name or the holder before an account's digits, and use
+// verbs outside the closed list. After "to" or "from" the digits of the actual
+// counterpart still name it. Other digits, or a wrong kind, veto the match.
+const accountDigits = /(?:x{2,}|[*•.]{2,}|\b(?:account|acct|checking|chk|savings|sav|ending)\b[^\d;]{0,12})\d*(\d{4})(?!\d)/gi;
+const masksOf = account => [account, ...(account.members || [])].map(a => a.mask).filter(mask => /^\d{4}$/.test(mask || ''));
+
+function namedCounterpart(row, self, other, accounts) {
+  const details = plaidDetails(row), theirs = masksOf(other);
+  const shared = [...accounts.values()].some(a => a !== other && masksOf(a).some(mask => theirs.includes(mask)));
+  const wrongKind = other.account_kind === 'savings' ? /\b(?:checking|chk)\b/i : /\b(?:savings|sav)\b/i;
+  let named = null;
+  for (const text of [details.original_description, row.description].filter(Boolean)) for (const match of text.matchAll(accountDigits)) {
+    if (!shared && masksOf(self).includes(match[1])) continue;
+    const [, toward, between] = /.*\b(to|into|from)\b(.*)$/i.exec(text.slice(0, match.index) + match[0]) || [];
+    if (shared || !theirs.includes(match[1]) || !toward || wrongKind.test(between) ||
+        /from/i.test(toward) !== (row.direction === 'inflow')) return null;
+    named = 'exact';
+  }
+  if (named) return named;
+  // A transfer between two banks often names only the other bank. A wire names
+  // a bank as its route, so there it says nothing about whose money it is.
+  const bank = words(other.institution), said = words([details.original_description, row.description, row.payee].filter(Boolean).join(' '));
+  return bank && bank !== words(self.institution) && !/\b(?:\w*wire|wt|via)\b/.test(said) && (' ' + said + ' ').includes(' ' + bank + ' ') ? 'other_bank' : null;
+}
+
 function transferLeg(row, self, other, accounts, resolves) {
   if (!plaidTransferCode(row)) return null;
   const details = plaidDetails(row);
@@ -113,14 +159,13 @@ function transferLeg(row, self, other, accounts, resolves) {
   const endpoint = directedTransferEndpoints(memo);
   if (endpoint?.form === 'bilateral') {
     const [posting, peer] = row.direction === 'outflow' ? [endpoint.source, endpoint.destination] : [endpoint.destination, endpoint.source];
-    return resolves(posting, self, accounts) && belongsToOther(peer) ? 'exact' : null;
-  }
-  if (endpoint) {
+    if (resolves(posting, self, accounts) && belongsToOther(peer)) return 'exact';
+  } else if (endpoint) {
     if (endpoint.direction !== (row.direction === 'outflow' ? 'to' : 'from')) return null;
     if (belongsToOther(endpoint.locator)) return 'exact';
-    return namesBank(endpoint.locator) ? 'bank' : null;
-  }
-  return genericTransfer.test(text) ? 'generic' : null;
+    if (namesBank(endpoint.locator)) return 'bank';
+  } else if (genericTransfer.test(text)) return 'generic';
+  return other ? namedCounterpart(row, self, other, accounts) : null;
 }
 
 export function possiblePlaidOwnCredit(row, self, accounts, resolves) {
@@ -132,6 +177,36 @@ export function possiblePlaidOwnCredit(row, self, accounts, resolves) {
   return Boolean(transferLeg(row, self, null, accounts, resolves) ||
     /_(?:ACCOUNT_TRANSFER|SAVINGS)$/.test(code) && !row.payee &&
     !directedTransferEndpoints(bankTransferMemo(row)));
+}
+
+// Wires and ACH credits print their sender in a fixed place: after B/O (by
+// order of), ORG, ORIG or ORIG CO NAME, or before DES. Other bank lines only
+// show a company by its legal form.
+const senderField = /(?:^|[\s/])(?:b\/o|orig(?:inator|inating)?(?: (?:co|company))?(?: name)?)\s*:(.*)|[\s/]org\s*=(.*)|^(.+?)\s+des\s*:/i;
+const legalForm = /\b(?:inc|incorporated|llc|llp|corp|corporation|ltd|pllc)\b/;
+const nameFiller = /^(?:inc|incorporated|llc|llp|lp|corp|corporation|co|company|ltd|limited|pllc|the|and|of|household|family|personal|trust|[a-z])$/;
+// These senders, and an ACH entry called a transfer, often carry the owner's
+// own or borrowed money. A wire's rail name is not such an entry.
+const moneyHouse = /\b(?:bank|credit union|bkg|brokerage|securities|investments?|loans?|lending|lenders?|mortgage|funding|capital|financ(?:e|ial|ing)|title|escrow|schwab|fidelity|vanguard|robinhood|coinbase|merrill|ally|sofi|marcus|goldman sachs|discover|citi|chase|wells fargo|american express|amex)\b/;
+const transferEntry = /(?<!\b(?:real time|book|\w*wire) )\b\w*(?:transf|trnsf|xfe?r|tfr)\w*|\bp2p\b/;
+
+// True when the bank's own text names a sender who is neither the owner nor a
+// money house. That receipt is somebody's payment, not unlabelled own money.
+export function namesOutsideSender(row, owners = []) {
+  const text = String(plaidDetails(row).original_description || row.description || '').normalize('NFKC');
+  if (transferEntry.test(words(text))) return false;
+  const own = owners.flatMap(owner => [owner.legal_name, owner.display_label]).map(words)
+    .map(name => ({ name, key: name.split(' ').filter(word => word && !nameFiller.test(word)) })).filter(owner => owner.key.length);
+  const field = senderField.exec(text);
+  if (field) {
+    // The name ends where the next bank field starts. ACH cuts it at 16 letters.
+    const sender = words((' ' + (field.slice(1).find(Boolean) || '')).replace(/\s+(?:orig\s+)?\S*[:=#].*$/i, '')), parts = sender.split(' ');
+    return Boolean(sender) && !moneyHouse.test(sender) &&
+      !own.some(owner => owner.name.startsWith(sender) || owner.key.every(word => parts.includes(word)));
+  }
+  // Without a sender field the owner can stand beside the payer as receiver.
+  const others = own.reduce((rest, owner) => rest.replaceAll(owner.name, ' ').replaceAll(owner.key.join(' '), ' '), words(text));
+  return legalForm.test(others) && !moneyHouse.test(others);
 }
 
 export function plaidTransferPairEvidence(pair, accounts, resolves) {
@@ -155,6 +230,6 @@ export function plaidTransferPairEvidence(pair, accounts, resolves) {
   }
   // The caller already established a unique exact-cents/date match. Without
   // a locator, paired account-transfer codes still yield an estimated reading.
-  return debit === 'generic' && credit === 'generic' &&
-    [pair.out, pair.in].every(row => /_ACCOUNT_TRANSFER$/.test(plaidTransferCode(row))) ? 'plaid_transfer_categories' : null;
+  return [debit, credit].every(leg => ['generic', 'other_bank'].includes(leg)) &&
+    [pair.out, pair.in].every(row => /_(?:ACCOUNT_TRANSFER|SAVINGS)$/.test(plaidTransferCode(row))) ? 'plaid_transfer_categories' : null;
 }

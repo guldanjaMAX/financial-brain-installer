@@ -648,3 +648,71 @@ test('a checked consent retains remember after renewal and audits the approved w
   assert.ok(audit.some(event => event.kind === 'consent' && event.action === 'consent_approve' && event.outcome === 'committed'));
   assert.ok(audit.some(event => event.kind === 'tool' && event.tool === 'remember' && event.phase === 'complete' && event.outcome === 'success'));
 });
+
+async function bothSavers(t) {
+  const f = await setup(t);
+  const token = await f.approve(await f.page(), { save: true });
+  const local = await localChatClient(f);
+  const mail = await f.post('/api/admin/brain/ingest', { source_type: 'synthetic-mail', source_id: 'invoice-3317',
+    title: 'PRIVATE MAIL TITLE', content: 'Invoice 3317 is for $1,860.00.' }, { 'X-Admin-Key': f.env.ADMIN_KEY });
+  assert.equal(mail.status, 200, 'the emailed invoice is stored');
+  return { f, notes: () => f.first("SELECT COUNT(*) AS n FROM documents WHERE source='owner-notes'").n, clients: {
+    installed: args => local('tools/call', rpc('brain_remember', args)),
+    remote: args => f.mcp(token, 'tools/call', rpc('remember', args)),
+  } };
+}
+const MAIL = 'synthetic-mail:invoice-3317';
+const PLAIN_NOTE = { title: 'Invoice 3317 should read 1,850', confidence: 'verified', verification: 'The owner said it in this conversation.',
+  body: 'As of 2026-12-06 the owner says invoice 3317 should read $1,850.00, not $1,860.00.' };
+const NAME_A_NOTE = /exact id of a current note that was saved from a chat.*kind=correction.*target_id.*Nothing was written\./;
+
+test('a refused note says what to change and that nothing was written, on both connections', async t => {
+  const { f, notes, clients } = await bothSavers(t);
+  for (const [surface, save] of Object.entries(clients)) for (const [label, change, reason] of [
+    ['an email in supersedes', { supersedes: MAIL }, NAME_A_NOTE],
+    ['an unknown note in supersedes', { supersedes: 'owner-notes:lesson/absent' }, NAME_A_NOTE],
+    ['an unknown record in derived_from', { derived_from: ['synthetic-mail:absent'] }, /derived_from could not be found or read here.*Nothing was written\./],
+  ]) {
+    const text = (await save({ ...PLAIN_NOTE, ...change })).content[0].text;
+    assert.match(text, reason, `${surface}: ${label}`);
+    assert.doesNotMatch(text, /may or may not|exact retry|same (?:record|save|note) once more/i, `${surface}: a retry can never repair ${label}`);
+    assert.doesNotMatch(text, /PRIVATE MAIL TITLE/);
+    assert.equal(notes(), 0);
+  }
+  const key = (await clients.installed({ ...PLAIN_NOTE, body: `As of 2026-12-06 the owner pasted this: sk-ant-api03-${'A'.repeat(95)}` })).content[0].text;
+  assert.match(key, /password, key or token.*Nothing was written\./);
+  assert.equal(notes(), 0);
+  // An outcome the Brain cannot know is still reported as unknown.
+  f.control.failOn = /SELECT content_hash, title, uri, document_date/;
+  assert.match((await clients.installed(PLAIN_NOTE)).content[0].text, /may or may not have reached storage/);
+  assert.match((await clients.remote(PLAIN_NOTE)).content[0].text, /may or may not be saved/);
+  f.control.failOn = null;
+});
+
+test('a refused correction names the way out, and that way works', async t => {
+  const { clients } = await bothSavers(t);
+  const correction = { kind: 'correction', figure: 'Invoice 3317', previous_value: '$1,860.00', corrected_value: '$1,850.00', as_of: '2026-12-06', statement: 'Invoice 3317 is 1,850.' };
+  for (const [surface, save] of Object.entries(clients)) {
+    const refused = data(await save({ ...correction, supersedes: MAIL }));
+    assert.equal(refused.saved, false, surface);
+    assert.equal(refused.refused, true, surface);
+    assert.match(refused.note, NAME_A_NOTE);
+    assert.equal(data(await save({ ...correction, target_id: MAIL })).saved, true, surface);
+  }
+});
+
+test('a refused record in a batch keeps the earlier receipt and says why', async t => {
+  const { notes, clients } = await bothSavers(t);
+  let saved = 0;
+  for (const [surface, save] of Object.entries(clients)) {
+    const reply = data(await save({ records: [
+      { ...PLAIN_NOTE, title: `Weekly recap, ${surface}`, body: `The owner wants a short weekly recap every Friday, said on the ${surface} connection.` },
+      { ...PLAIN_NOTE, supersedes: MAIL },
+    ] }));
+    assert.equal(reply.confirmed_count, 1, surface);
+    assert.equal(reply.failed_record, 2, surface);
+    assert.match(reply.note, NAME_A_NOTE, surface);
+    assert.match(reply.note, /[Ee]arlier records listed above are confirmed/);
+    assert.equal(notes(), ++saved);
+  }
+});

@@ -77,7 +77,7 @@ import { sourceCoverageFromEvidence } from "./source-coverage.js";
 import { zoomSourceStatus } from "./zoom-deliveries.js";
 import { scopeIsUnrestricted } from "./grants.js";
 import { probeStalledVectorFence, isUnconfirmedVectorProbe } from "./vector-fence-probe.js";
-import { OWNER_NOTES_SOURCE, publicOwnerNoteProvenance } from "./owner-note-contract.js";
+import { OWNER_NOTES_SOURCE, ownerNoteObservation, publicOwnerNoteProvenance } from "./owner-note-contract.js";
 import { REMEMBER_LIMITS } from "./remember-contract.js";
 import {
   legacyNativeStoredAssessment,
@@ -736,6 +736,7 @@ function retrievalRecordFields(metadata) {
     platform:metadata + '.platform', source_id:'d.source_id', entity_slug:'d.entity_slug',
     date_source:'d.date_source', text_source:'d.text_source',
     document_date:metadata + '.document_date', date_reliable:'d.date_reliable', text_reliable:'d.text_reliable',
+    note_saved_at:`CASE WHEN d.source='${OWNER_NOTES_SOURCE}' THEN d.ingested_at END`,
   };
 }
 
@@ -1727,12 +1728,14 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
       _authority_document_head: _internalLegacyAuthorityDocumentHead,
       [UNREADABLE_SOURCE_CHUNK]: _internalUnreadableSourceChunk,
       scanned: _unverifiedScanned,
+      note_saved_at: noteSavedAt,
       ...publicRow
     } = row;
     const writeProvenance = publicOwnerNoteProvenance(
       row.source,
       row.authority_meta ?? row._authority_meta,
     );
+    const noteSaved = ownerNoteObservation(row.source, noteSavedAt, env.BRAIN_TIMEZONE);
     const publicSourceId = customApiLogicalSourceId(
       row.authority_meta ?? row._authority_meta,
       publicRow.source_id,
@@ -1742,6 +1745,7 @@ async function projectSearchPage(env, fused, { query, filters, limit, now, proje
       ...calendarCancellationPresentation(row),
       ...(/^calendar:(?:event_start|all_day_start)$/.test(row.date_source || '')
         ? { record_observation:recordObservation(row) } : {}),
+      ...(noteSaved ? { record_observation:noteSaved } : {}),
       source_id: publicSourceId,
       evidence_revision: await documentEvidenceRevision(row.doc_uid, row.content_hash),
       ...(authority.scanned === true ? { scanned: true } : {}),
@@ -4578,6 +4582,19 @@ function gmailRetryFields(source, run, failure, now) {
 
 // Event insertion order is the lifecycle authority. MAX(id) preserves that
 // rule without making SQLite sort every event for a long-lived source.
+// Files dropped into the app have no remote corpus to walk: each is here because
+// the app wrote it, so together they are the whole history, as owner notes are.
+// Without this one dropped file marked every later search as incomplete, and no
+// command could clear it. "upload" is also the usual name for a loaded folder;
+// a loader's run or document, or a photo still waiting to be read, keeps the
+// stored receipt (or its absence) as the answer.
+const completeHistorySql = `COALESCE(s.last_complete_sweep_at, CASE WHEN s.name='upload' AND s.kind='upload' AND s.status='ready'
+               AND NOT EXISTS (SELECT 1 FROM sync_runs own_run WHERE own_run.source=s.name)
+               AND NOT EXISTS (SELECT 1 FROM documents own_doc WHERE own_doc.source=s.name AND own_doc.deleted_at IS NULL
+                 AND (CASE WHEN json_valid(own_doc.meta) THEN json_extract(own_doc.meta,'$.owner_upload_payload_hash') END IS NULL
+                   OR json_extract(own_doc.meta,'$.extraction_method')='pending'))
+             THEN s.last_ingest_at END)`;
+
 export const sourceFreshnessSql = ({
   ordered = false,
   includeDetails = false,
@@ -4599,7 +4616,7 @@ export const sourceFreshnessSql = ({
          COALESCE(storage.stored_documents,0) AS stored_documents,
          COALESCE(storage.text_documents,0) AS text_documents` : ''}
     FROM (
-      SELECT s.name, s.kind, s.zone, s.status, s.last_ingest_at, s.last_complete_sweep_at,
+      SELECT s.name, s.kind, s.zone, s.status, s.last_ingest_at, ${completeHistorySql} AS last_complete_sweep_at,
              s.expected_refresh_seconds, s.stale_reason, s.document_count,
              ${includeDetails
                ? `${gmailIngestDetailSql}, ${includeGmailOmissions ? gmailPreviousGoodSql : "NULL AS gmail_previous_good"},

@@ -753,3 +753,58 @@ test("the credential scanner runs before an owner-notes source is registered", a
   assert.equal(fixture.first("SELECT count(*) AS n FROM sources").n, 0);
   assert.equal(fixture.first("SELECT count(*) AS n FROM documents").n, 0);
 });
+
+test("two live notes about one fact each say the day the owner saved them", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-05-04T17:00:00Z") });
+  const fixture = await createProductFixture({ env: { BRAIN_TIMEZONE: "America/Phoenix" } });
+  t.after(() => fixture.close());
+  const save = async (title, body) => {
+    const response = await fixture.post(OWNER_NOTES_ROUTE, await ownerEnvelope({ title, body }), ownerHeaders(fixture));
+    const saved = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(saved));
+    return saved.doc_uid;
+  };
+  const older = await save("The lantern shop bookkeeper is Violet", "The owner said the bookkeeper for the lantern shop is Violet Sample.");
+  // Eight in the evening on 22 December where the owner lives, already the 23rd in UTC.
+  t.mock.timers.setTime(Date.parse("2026-12-23T03:00:00Z"));
+  const newer = await save("The lantern shop bookkeeper is Amber", "The owner said the bookkeeper for the lantern shop is now Amber Sample.");
+  const file = await ingestFixtureDocument(fixture, {
+    sourceId: "bookkeeper-letter", title: "Lantern shop bookkeeper letter",
+    content: "A letter to the bookkeeper for the lantern shop about the new shelves.",
+  });
+  const saved = { [older]: "2026-05-04", [newer]: "2026-12-22" };
+  const question = "who is the bookkeeper for the lantern shop";
+
+  const token = addRemoteContributor(fixture);
+  const remote = JSON.parse((await mcp(fixture, token, "search", { query: question })).content[0].text);
+  const unified = await (await fixture.post("/api/rag/unified", { q: question }, ownerHeaders(fixture))).json();
+  for (const [uid, day] of Object.entries(saved)) {
+    const observed = { ts: day, date_reliable: true, date_source: "owner_note:saved" };
+    for (const [surface, rows] of [["remote", remote.results], ["app", unified.results]]) {
+      const hit = rows.find((row) => (row.doc_uid || row.id) === uid);
+      assert.ok(hit, `${surface} must find ${uid}`);
+      assert.deepEqual(hit.record_observation, observed, surface);
+      assert.equal(hit.ts ?? hit.date ?? null, null, "the save day is not the date of the fact");
+      assert.equal(hit.note_saved_at, undefined, "the raw column stays inside");
+    }
+    const fetched = JSON.parse((await mcp(fixture, token, "fetch", { id: uid })).content[0].text);
+    assert.deepEqual(fetched.metadata.record_observation, observed);
+  }
+  assert.equal(unified.results.find((row) => row.doc_uid === file).record_observation, undefined, "a file keeps its own date rule");
+  assert.equal(JSON.parse((await mcp(fixture, token, "fetch", { id: file })).content[0].text).metadata.record_observation, undefined);
+
+  // The reader of the prepared documents sees the same day beside each note.
+  const prompts = [];
+  fixture.env.AI.run = async (model, input) => {
+    if (String(model).includes("bge-")) return { data: [[0.1, 0.2, 0.3]] };
+    prompts.push(JSON.stringify(input));
+    return { response: "The notes name Violet and later Amber [1][2]." };
+  };
+  const thought = await (await fixture.post("/api/rag/think", { q: question }, ownerHeaders(fixture))).json();
+  assert.ok(prompts.some((prompt) => prompt.includes("saved 2026-05-04") && prompt.includes("saved 2026-12-22")), prompts.join("\n").slice(0, 4000));
+  assert.ok(prompts.every((prompt) => !/saved 2026-12-23|record last modified|event scheduled/.test(prompt)), "the owner's own day, and no calendar wording");
+  for (const [uid, day] of Object.entries(saved)) {
+    const citation = thought.citations.find((item) => item.doc_uid === uid);
+    if (citation) assert.equal(citation.record_observation?.ts, day);
+  }
+});

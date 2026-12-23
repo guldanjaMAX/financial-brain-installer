@@ -1,6 +1,8 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // Pair linked postings by direction, same day first. Same tenant, date, amount and row bounds across six binds.
+  ['09d13fbb14c1adb96e10508523a1d9d64ab71ac1eb5e1e6cd97b667e87a7b771', 'transactions'],
   // One-to-one approved debit allocation retains the same bounded six binds.
   ['a89d01315ea90b36aa8a117efed46e034e6857dcaef3a74e4e373111ad0436c7', 'transactions'],
   // Confirmed spending choices use only the linked feed in its approved interval.

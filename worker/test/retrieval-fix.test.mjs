@@ -171,6 +171,80 @@ test('family selection keeps newest canonical, separates sources and leaves unre
   assert.deepEqual(collapseTitleFamilies(controls, 'setting'), controls);
 });
 
+test('a dated bill, a numbered download and another vendor\'s same-name file stay separate documents', async () => {
+  const { collapseTitleFamilies } = await import('../src/lib/retrieval-expansion.js');
+  const ids = (rows, question) => collapseTitleFamilies(rows, question).map(r => r.source_id);
+  const bill = (id, title, extra = {}) => row(id, title, 'text of ' + id, { content_hash: 'hash-' + id, ...extra });
+  const dated = (id, day, extra) => bill(id, `Vendor Invoice ${day}.pdf`, { document_date: Date.parse(day), ...extra });
+  assert.deepEqual(ids([dated('nov', '2026-11-14'), dated('dec', '2026-12-14'), dated('oct', '2026-10-14')], 'vendor invoice'),
+    ['dec', 'nov', 'oct'], 'the newest leads and no month is hidden');
+  assert.deepEqual(ids([bill('roof', 'invoice (1).pdf'), bill('supply', 'invoice.pdf', { document_date: Date.parse('2026-12-01') }),
+    bill('sign', 'invoice (2).pdf'), bill('print', 'invoice.pdf')], 'roof invoice'),
+  ['roof', 'supply', 'sign', 'print'], 'four vendors keep their own rank');
+  assert.deepEqual(ids([bill('one', 'Copy of Invoice.xlsx'), bill('two', 'Invoice.xlsx')], 'invoice'), ['one', 'two'],
+    'an edited copy is another invoice');
+  // Listing an untouched second download again invites counting the bill twice.
+  assert.deepEqual(ids([bill('first', 'invoice.pdf'), bill('again', 'invoice (1).pdf', { content_hash: 'hash-first' }), bill('roof', 'invoice (2).pdf')], 'invoice'),
+    ['first', 'roof'], 'the same text is one bill');
+  assert.deepEqual(ids([bill('again', 'Vendor Invoice 2026-11-14 (1).pdf', { content_hash: 'hash-nov' }), dated('nov', '2026-11-14')], 'vendor invoice'),
+    ['nov'], 'a dated bill downloaded twice is one bill too');
+  assert.deepEqual(ids([dated('sep', '2026-09-01', { content_hash: 'printed' }), dated('aug', '2026-08-01', { content_hash: 'printed' })], 'rent receipt'),
+    ['sep', 'aug'], 'the same printed text on another day is another receipt');
+  assert.deepEqual(ids([bill('backup', 'Books (backup 2026-12-01).xlsx'), bill('books', 'Books.xlsx')], 'books'), ['books'],
+    'a labelled backup still gives way');
+});
+
+test('a question that names a month reaches that month\'s note', async () => {
+  const { collapseTitleFamilies } = await import('../src/lib/retrieval-expansion.js');
+  const notes = [row('nov', 'Vendor call 2026-11-14.md', 'november', { document_date: Date.parse('2026-11-14') }),
+    row('dec', 'Vendor call 2026-12-14.md', 'december', { document_date: Date.parse('2026-12-14') })];
+  const ids = question => collapseTitleFamilies(notes, question).map(r => r.source_id);
+  assert.deepEqual(ids('what did we agree with the vendor'), ['dec']);
+  assert.deepEqual(ids('what did we agree with the vendor in november'), ['nov', 'dec']);
+});
+
+test('a long statement series shares the page, and the month in the question leads it', async () => {
+  const { collapseTitleFamilies } = await import('../src/lib/retrieval-expansion.js');
+  const series = Array.from({ length: 24 }, (_, i) => {
+    const day = new Date(Date.UTC(2026, 11 - i, 0)).toISOString().slice(0, 10);
+    return row(day, `eStmt_${day}.pdf`, 'statement ' + day, { document_date: Date.parse(day) });
+  });
+  const others = ['fee mail', 'fee schedule', 'banker mail'].map(id => row(id, id, id));
+  const ranked = [...series, ...others], ids = question => collapseTitleFamilies(ranked, question).map(r => r.source_id);
+  const plain = ids('any fees on my bank statement');
+  assert.deepEqual([...plain].sort(), ranked.map(r => r.source_id).sort(), 'every statement stays reachable');
+  assert.equal(plain[0], '2026-11-30', 'the newest leads');
+  assert.deepEqual(others.map(r => plain.indexOf(r.source_id)), [4, 6, 8], 'a long series cannot fill the first page');
+  for (const [name, month] of [['march', '03-31'], ['sept', '09-30'], ['may', '05-31']]) {
+    const page = ids(`ending balance on my ${name} statement`).slice(0, 10);
+    assert.equal(page[0], '2026-' + month, 'the asked month leads its series');
+    assert.ok(page.includes('2025-' + month), 'and the same month a year earlier is on the page');
+  }
+});
+
+test('search and the prepared answer read every month of a statement series', async t => {
+  const { createProductFixture } = await import('./product-contract-fixture.mjs');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-08T12:00:00Z') });
+  t.mock.method(globalThis, 'fetch', () => assert.fail('external transport forbidden'));
+  const f = await createProductFixture(), admin = { 'X-Admin-Key': f.env.ADMIN_KEY };
+  t.after(() => f.close());
+  for (const [day, month, balance] of [['2026-09-30', 'September', '$18,204.11'], ['2026-10-31', 'October', '$21,377.52'], ['2026-11-30', 'November', '$16,940.08']]) {
+    const stored = await f.post('/api/admin/brain/ingest', { source_type: 'drive', source_id: 'statement-' + month, title: `eStmt_${day}.pdf`,
+      content: `Synthetic Bank\nChecking statement for ${month} 2026\nEnding balance ${balance}`, occurred_at: day + 'T00:00:00Z', date_source: 'filename', date_reliable: true,
+      text_source: 'native', text_reliable: true, metadata: { platform: 'drive', top_folder: 'Statements' } }, admin);
+    assert.equal(stored.status, 200);
+  }
+  const ask = async path => {
+    const response = await f.post(path, { q: 'what was the ending balance on my september bank statement' }, admin);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const found = await ask('/api/rag/unified');
+  assert.deepEqual(found.results.map(r => r.source_id).sort(), ['statement-November', 'statement-October', 'statement-September']);
+  assert.match(found.results.find(r => r.source_id === 'statement-September').snippet, /\$18,204\.11/);
+  assert.match((await ask('/api/rag/think')).answer, /\$18,204\.11/, 'the requested month reaches the answer');
+});
+
 test('exact and ambiguous names do not silently select a variant', async () => {
   const exactRows = [row('exact', 'Vendor review', 'Vendor review')];
   const exact = fixture(exactRows);

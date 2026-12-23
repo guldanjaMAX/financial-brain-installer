@@ -12,6 +12,7 @@ import {
 import { OWNER_NOTES_ROUTE, OWNER_NOTES_SOURCE } from "../src/lib/owner-note-contract.js";
 import { withFirstPartySourceProvenance } from "../src/lib/provenance-receipt.js";
 import { renderLesson, validateLesson } from "../src/lib/remember-contract.js";
+import { OWNER_SAVE_DESCRIPTION } from "../src/lib/save-anything-schema.js";
 import { expectedD1ContentHash, storeFor } from "../src/lib/store.js";
 import { createProductFixture } from "./product-contract-fixture.mjs";
 
@@ -200,6 +201,30 @@ test("a verified correction becomes current, preserves fetchable history, chains
   assert.match(retryAfterChain.body.error, /current memory/i);
   assert.doesNotMatch(retryAfterChain.body.error, /is current|status.?current/i);
   assert.equal(fixture.first("SELECT count(*) AS n FROM memory_supersessions").n, 2);
+});
+
+test("the save tools say how to take a note back, and a note taken back leaves the answers", async (t) => {
+  const fixture = await createProductFixture();
+  t.after(() => fixture.close());
+  const token = await connectorToken(fixture);
+  const listed = await fixture.post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { Authorization: `Bearer ${token}` });
+  const remote = (await listed.json()).result.tools.find((tool) => tool.name === "remember").description;
+  // The installed tool builds its text from the same shared sentence.
+  for (const text of [OWNER_SAVE_DESCRIPTION, remote]) assert.match(text, /take back a saved note.*exact id of the old note in supersedes.*Nothing is deleted/);
+
+  const said = await writeOwnerNote(fixture, await ownerEnvelope({
+    title: "The spring deposit was a loan", body: "The owner said the spring deposit was a loan from a relative, token lentmarker.",
+    confidence: "verified", verification: "stated directly by the owner in this conversation",
+  }));
+  assert.equal(said.response.status, 200, JSON.stringify(said.body));
+  const takenBack = await writeOwnerNote(fixture, await ownerEnvelope({
+    title: "The owner took back the note about the spring deposit", body: "The owner asked to forget what was said about the spring deposit. Its origin is open again.",
+    confidence: "verified", verification: "stated directly by the owner in this conversation", supersedes: said.body.doc_uid,
+  }));
+  assert.equal(takenBack.response.status, 200, JSON.stringify(takenBack.body));
+  const found = (await unified(fixture, "was the spring deposit a loan")).results.map((row) => row.doc_uid);
+  assert.ok(found.includes(takenBack.body.doc_uid));
+  assert.equal(found.includes(said.body.doc_uid), false);
 });
 
 test("unsafe, missing, cross-category, and ambiguous targets are refused before an owner-note document is written", async (t) => {

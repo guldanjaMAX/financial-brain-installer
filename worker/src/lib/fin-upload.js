@@ -65,6 +65,7 @@ export const KNOWN_SIGN_CONVENTIONS = Object.freeze({
   csv_paired_debit_and_credit_columns: "signed",
   csv_signed_amount_with_type_column: "signed",
   csv_signed_amount_verified_against_running_balance: "per_file",
+  csv_bank_layout_negative_is_outflow: "signed",
 });
 
 const ACCOUNT_KINDS = new Set([
@@ -237,7 +238,7 @@ export async function handleBankExportImport(env, request) {
     try {
       return jsonResponse(await decideFeedReplacement(env,{selector:body.account,undo:body.undo}));
     } catch (error) {
-      const known=['Invalid account choice.','Select one current account link.','No overlapping spending was found.'];
+      const known=['Invalid account choice.','Select one current account link.','No overlapping payments were found.'];
       return jsonResponse({reason:known.includes(error.message) ? error.message : 'The account choice could not be verified.'},409);
     }
   }

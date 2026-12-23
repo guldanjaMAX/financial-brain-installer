@@ -401,6 +401,22 @@ test("think reply drops uncited rows by source and reference before cutting its 
   assert.deepEqual(reply.reply_shortened, ["results", "answer"]);
 });
 
+test("a shortened search reply still says the day each owner note was saved", async () => {
+  const saved = (day) => ({ ts: day, date_reliable: true, date_source: "owner_note:saved" });
+  const note = (id, day) => ({ source: "owner-notes", source_id: id, title: "Lantern shop bookkeeper", ts: null,
+    record_observation: saved(day), snippet: "x".repeat(1500) });
+  const probe = await localReplyProbe({
+    call: async () => ({ results: [note("lesson/older", "2026-05-04"),
+      ...Array.from({ length: 23 }, (_, index) => ({ source: "mail", source_id: `mail-${index}`, title: "Synthetic proof",
+        ts: "2026-11-01", snippet: "x".repeat(1500) })), note("lesson/newer", "2026-12-22")] }),
+  });
+  const reply = JSON.parse(await probe.reply("brain_search", { q: "who is the bookkeeper", limit: 25 }));
+  assert.ok(reply.reply_shortened.includes("results"), "the fixture must be large enough to be shortened");
+  assert.deepEqual(reply.results[0].record_observation, saved("2026-05-04"));
+  assert.ok(reply.results.length < 25, "the last note is listed by its identity only");
+  assert.deepEqual(reply.records.at(-1), { id: "owner-notes:lesson/newer", title: "Lantern shop bookkeeper", record_observation: saved("2026-12-22") });
+});
+
 test("the full money guide fits the desktop reply budget", async t => {
   const probe = await localReplyProbe({ localAsOf: () => ({ date: "2026-11-26", time_zone: "UTC" }) });
   const text = await probe.reply("brain_money_guide", {});

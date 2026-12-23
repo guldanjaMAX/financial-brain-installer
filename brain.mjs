@@ -42469,6 +42469,9 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
         ? `        ${unread} line(s) could not be read and ${dry ? "would land" : "landed"} as unread, each with its reason`
         : `        0 line(s) could not be read`,
     );
+    if (account.pendingLeftOut) {
+      console.log(`        ${account.pendingLeftOut} line(s) are still pending at the bank and were left out; load a newer file once they have posted`);
+    }
     if (account.ledgerBalanceMinor !== null && account.balanceAsOf) {
       console.log(`        statement balance ${formatMinor(account.ledgerBalanceMinor, account.currency)} as of ${account.balanceAsOf}`);
     }
@@ -42526,7 +42529,9 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
   if (!res.ok || receipt?.imported !== true) {
     die(
       `the brain refused this import (HTTP ${res.status}): ${receipt?.reason || receipt?.error || "no reason given"}\n` +
-      "      Nothing in the ledger changed."
+      (res.status >= 500
+        ? "      The load broke off, so part of this file may already be in. Load the same file again: what is in is not added twice."
+        : "      Nothing in the ledger changed.")
     );
   }
 
@@ -42537,6 +42542,7 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
     `${receipt.unread_lines} unread line(s) · ${receipt.statements} statement(s) · ` +
     `${receipt.balance_snapshots} balance snapshot(s)`
   );
+  if (receipt.already_in_ledger) info(`${receipt.already_in_ledger} more line(s) are payments that an earlier file already brought in under other words; they stay counted once`);
   // The identity property, said out loud, because the alternative is an
   // operator who is afraid to re-run a command that is safe to re-run.
   info("importing this same file again updates those rows in place; it does not add a second copy");

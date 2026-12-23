@@ -2,7 +2,7 @@ import { decisionLinkTable, feedImportCtes } from './feed-replaces-import.js';
 import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { DEFAULT_TENANT } from "./fin-d1.js";
 import { ledgerDay, shiftLedgerDay } from "./ledger-question.js";
-import { accountLinkIdentity } from "./fin-account-links.js";
+import { sameAccountLink } from "./fin-account-links.js";
 import { accountKindReviewSql, applyAccountKindReview } from "./fin-account-kinds.js";
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from "./bank-feed-profiles.js";
 import { assignedMoneyFeedSyncSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
@@ -154,7 +154,7 @@ function groupAccounts(accounts) {
     const manual = bySlug.get(a.link_manual), live = bySlug.get(a.link_live);
     if (manual && live && manual.feed_mode === 'manual' && live.feed_mode === 'live' &&
         manual.basis_state === 'confirmed' && live.basis_state === 'confirmed' &&
-        a.link_identity === JSON.stringify([accountLinkIdentity(manual), accountLinkIdentity(live)])) {
+        sameAccountLink(a.link_identity, manual, live)) {
       approved.set(manual.account_slug, live.account_slug);
     } else addUnresolved({ manual: manual || { account_slug: a.link_manual }, live: live || { account_slug: a.link_live } });
   }
@@ -186,7 +186,7 @@ function groupAccounts(accounts) {
     const links = new Map(members.flatMap(a => [...(unresolved.get(a.account_slug) || [])]));
     const linkRequired = links.size ? [...links.values()] : null;
     const ambiguous = members.length > 1 && !(members.length === 2 && live.length === 1 && manual.length === 1 &&
-      members.every(a => a.currency === primary.currency && a.balance_role === primary.balance_role));
+      members.every(a => a.currency === primary.currency));
     return { ...primary, members, live: live[0] || null, ambiguous, linkRequired };
   });
 }
