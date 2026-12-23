@@ -4194,6 +4194,9 @@ The Worker owns bank refresh independently of the Google cloud-refresh flag.
 The PC daily task can wake that same Worker importer; it never imports bank
 data locally and needs no ownership switch. HTTP 429 retains the history
 checkpoint and reports the provider limit on Banks until the next daily retry.
+HTTP 402 waits for the next day too, and 401 or 403 for the owner's new sign-in.
+After any other refusal, or an outage, the Worker asks again 1, 3 and 6 hours
+after the first failure, inside the same daily limit.
 The native scheduled-path gate is
 `node --test worker/test/simplefin-cloud-runtime.test.mjs`; it requires the
 lockfile's Miniflare/workerd installation and uses only a fake outbound provider.

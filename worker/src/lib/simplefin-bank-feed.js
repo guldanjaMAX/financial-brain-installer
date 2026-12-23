@@ -1,6 +1,6 @@
 import { recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
 import { BANK_SYNC_SECONDS, bankAttemptStatement, bankSuccessStatement, bankErrorStatement, bankHealthMap, reconcileBankFeedHealth } from './bank-feed-health.js';
-import { SIMPLEFIN_PAYMENT_LINE } from './cloud-sync-status.js';
+import { SIMPLEFIN_PAYMENT_LINE, simpleFinGaveNoAnswer } from './cloud-sync-status.js';
 import { accountKindReviewSql, applyAccountKindReview } from "./fin-account-kinds.js";
 import { balanceRoleFor, prepareBankExportImport } from "./fin-import.js";
 import { FINANCIAL_CURRENCY_EXPONENTS } from "./financial-money.js";
@@ -1147,6 +1147,7 @@ async function pullWindow(env, connection, item, {
   const revision = await beginWindowRevision(env, tenantId, item.item_ref, window, stamp, reservation);
   let payload;
   let accessUrl;
+  let asked = false;
   try {
     accessUrl = await readAccessUrl(env, item);
     const endpoint = new URL(accessUrl);
@@ -1158,6 +1159,7 @@ async function pullWindow(env, connection, item, {
     // second of the final day, including transactions at 23:59:59.
     endpoint.searchParams.set("end-date", String(Math.floor(Date.parse(`${addDays(window.end, 1)}T00:00:00Z`) / 1000)));
     const request = providerRequest(endpoint.href, "GET", "application/json", "simplefin_pull_request_invalid");
+    asked = true;
     const response = await fetchImpl(request);
     if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502,response.status);
     if (response.status === 402) throw new SimpleFinError('simplefin_payment_required',502,response.status);
@@ -1167,7 +1169,8 @@ async function pullWindow(env, connection, item, {
     }
     payload = JSON.parse(await boundedText(response, MAX_BODY_BYTES));
   } catch (error) {
-    if (error instanceof SimpleFinError) throw error;
+    // Before the request the trouble is the Brain's own, not SimpleFIN's.
+    if (error instanceof SimpleFinError || !asked) throw error;
     throw new SimpleFinError("simplefin_pull_unavailable", 502);
   }
   const { blockingIssueCount, providerIssues, ...staged } = await stageResponse(env, {
@@ -1476,18 +1479,19 @@ export async function runSimpleFinMaintenance(env, options = {}) {
   return result;
 }
 
-/** SimpleFIN was down or out of reach: ask again 1, 3 and 6 hours after the first
- * failure. After the last of these tries, and after any other answer, tomorrow at
- * the hour of that first try: a bad day must not move the daily read. */
+/** SimpleFIN refused the read, was down or out of reach: ask again 1, 3 and 6 hours
+ * after the first failure. A sign-in, a payment and a request limit wait for
+ * tomorrow, because an hour does not mend them. After the last of these tries, and
+ * after any other answer, tomorrow at the hour of that first try: a bad day must not
+ * move the daily read. */
 function nextTry(connection, stamp, error = null) {
-  const down = error instanceof SimpleFinError &&
-    (error.code === "simplefin_pull_unavailable" || error.http === 408 || error.http >= 500);
+  const again = error instanceof SimpleFinError && simpleFinGaveNoAnswer(error.code);
   const hoursAfter = (time, hours) => new Date(Date.parse(time) + hours * 3_600_000).toISOString();
   // The hours this link had to wait for this try tell how many had failed before it.
   const waits = [1, 2, 3];
   const waited = (Date.parse(connection.next_pull_at) - Date.parse(connection.last_error_at)) / 3_600_000;
   const failed = waits.indexOf(waited) + 1;
-  if (down && failed < waits.length) return hoursAfter(stamp, waits[failed]);
+  if (again && failed < waits.length) return hoursAfter(stamp, waits[failed]);
   let next = failed ? hoursAfter(connection.last_error_at, -[0, 1, 3][failed - 1]) : stamp;
   do next = tomorrow(next); while (next <= stamp);
   return next;

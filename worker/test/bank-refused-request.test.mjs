@@ -98,7 +98,7 @@ test('the check after a repair names the plan and the number too', async t => {
 });
 
 const down = { 'HTTP 500': refused(500), 'HTTP 503': refused(503), 'HTTP 524': refused(524), 'a time-out': () => { throw new DOMException('The operation timed out.', 'TimeoutError'); },
-  'HTTP 408': refused(408), 'a broken connection': () => { throw new TypeError('Network connection lost.'); }, 'an answer that breaks off': () => new Response('{"errlist":[],"acc') };
+  ...Object.fromEntries([302, 307, 308, 400, 404, 405, 408, 410, 422].map(status => ['HTTP ' + status, refused(status)])), 'a broken connection': () => { throw new TypeError('Network connection lost.'); }, 'an answer that breaks off': () => new Response('{"errlist":[],"acc') };
 for (const [name, answer] of Object.entries(down)) test(`${name} is tried again 1, 3 and 6 hours later, then tomorrow at the usual hour`, async t => {
   const s = await bank(t), tries = [];
   // A timer that wakes every ten minutes for two and a half days.
@@ -119,10 +119,10 @@ for (const [hours, name] of [[[0], 'second'], [[0, 1], 'third'], [[0, 1, 3], 'la
   assert.equal(s.next(), 25);
 });
 
-test('a refusal after an outage waits for the usual hour tomorrow, and a late timer never leads to a time that has passed', async t => {
+test('a request limit after an outage waits for the usual hour tomorrow, and a late timer never leads to a time that has passed', async t => {
   const s = await bank(t);
   assert.equal(await s.wake(0, refused(503)), 'simplefin_pull_refused');
-  assert.equal(await s.wake(1, refused(404)), 'simplefin_pull_refused');
+  assert.equal(await s.wake(1, refused(429)), 'simplefin_rate_limited');
   assert.equal(s.next(), 24);
   assert.equal(await s.wake(24, refused(503)), 'simplefin_pull_refused');
   // Nothing woke for two days.
@@ -164,7 +164,7 @@ test('a second try that works does the whole work of the day, also the look for 
   assert.deepEqual(days, [3, 3]);
 });
 
-for (const status of [307, 400, 401, 402, 403, 404, 429]) test(`HTTP ${status} is tried again tomorrow and not before`, async t => {
+for (const status of [401, 402, 403, 429]) test(`HTTP ${status} is not mended by an hour: not before tomorrow`, async t => {
   const s = await bank(t);
   assert.ok(await s.wake(0, refused(status)));
   assert.equal(s.next(), 24);
@@ -185,5 +185,12 @@ test('an error of the Brain itself is not a reason to ask the bank again the sam
   s.f.control.failOn = /INSERT INTO simplefin_stage_accounts|simplefin_stage/;
   assert.ok(await s.wake(0, () => Response.json({ errlist: [], accounts: [{ id: 'a', name: 'Checking', currency: 'USD', balance: '1.00', 'balance-date': START / 1000, transactions: [] }] })));
   s.f.control.failOn = null;
+  assert.equal(s.next(), 24);
+});
+
+test('saved access that the Brain cannot open is its own trouble: SimpleFIN is not asked, and not the same day again', async t => {
+  const s = await bank(t);
+  s.f.env.BANK_FEED_WRAPPING_KEY_V2 = 'v2.' + 'B'.repeat(43);
+  assert.equal(await s.wake(0, good), null);
   assert.equal(s.next(), 24);
 });

@@ -5,6 +5,8 @@ export const OUTLOOK_ATTACHMENT_NOTE = 'Attachment contents are not read; email 
 export const SIMPLEFIN_PAYMENT_LINE = 'SimpleFIN says your plan needs payment. Sign in at SimpleFIN and check your plan.';
 const failureCodes = {...HELP_CLOUD_FAILURE_CODES,
   simplefin: {...HELP_CLOUD_FAILURE_CODES.simplefin, payment: ['simplefin_payment_required']}};
+/** Every refusal but a sign-in, a payment or a request limit, and every answer that never came or broke off. */
+export const simpleFinGaveNoAnswer = code => HELP_CLOUD_FAILURE_CODES.simplefin.unavailable.includes(code);
 
 function isoTime(value) {
   const time = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;

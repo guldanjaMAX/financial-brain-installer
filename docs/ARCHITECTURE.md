@@ -2968,8 +2968,11 @@ injected request bound. With no history debt, a current read needs no extra slot
 The daily timer safety net bypasses a future due time only when no successful
 check exists or the last success is at least 24 hours old. Its existing
 15-minute attempt cooldown still applies to missing-success retries. Healthy
-minute-by-minute timer wakes therefore cannot spend the daily request allowance;
-recorded errors retain their next-day retry time.
+minute-by-minute timer wakes therefore cannot spend the daily request allowance.
+A recorded error waits for its own retry time. When SimpleFIN refused the read
+(any answer but 401, 402, 403 and 429), was down or could not be reached, that
+is 1, 3 and 6 hours after the first failure, then the next day at the usual
+hour. Every other error waits for the next day.
 An explicit laptop daily wake keeps the existing 15-minute attempt cooldown,
 so it can prove its local daily slot even after a recent healthy timer pull.
 Only the shared timer sets the additional scheduled-cadence restriction.
