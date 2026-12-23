@@ -157,6 +157,10 @@ export function coseToJwk(cose) {
     const n = cose.get(-1);
     const e = cose.get(-2);
     if (!(n instanceof Uint8Array) || !(e instanceof Uint8Array)) throw new Error("malformed RSA key");
+    // RFC 8812 section 2: RS256 needs a key of 2048 bits or more. Only a new
+    // passkey comes through here, so no passkey already saved stops working.
+    const start = n.findIndex((byte) => byte !== 0);
+    if (start < 0 || n.length - start < 256 || (n.length - start === 256 && n[start] < 128)) throw new Error("RSA key is too small");
     return { alg: RS256, jwk: { kty: "RSA", n: b64uEncode(n), e: b64uEncode(e) } };
   }
   throw new Error("unsupported credential algorithm; only ES256 and RS256 are accepted");
