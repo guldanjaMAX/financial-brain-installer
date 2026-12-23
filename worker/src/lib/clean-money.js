@@ -1,6 +1,6 @@
 import { currentMoneyLinksSql, feedImportCtes } from './feed-replaces-import.js';
-import { linkedPostingMatchCtes } from './ledger-reader.js';
-import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
+import { linkedPostingMatchCtes, linkedFileCounts, linkedFileWindow, linkedFileHold } from './ledger-reader.js';
+import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
 import { moneyMinorSql } from './money-format.js';
 import { MONEY_KIND_DOUBTS } from './clean-money-evidence.js';
 import { coverageInPeriod } from './clean-money-period.js';
@@ -111,6 +111,7 @@ function moneyInputCtes(environment, instant) {
   FROM fin_transactions t JOIN mq_accounts a
     ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug
   WHERE t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0 AND ${scope('fin_transactions', 't')}
+    AND NOT (${proposedSimpleFinRepeat})
 ), mq_pending AS MATERIALIZED (
   SELECT t.* FROM fin_transactions t JOIN mq_base_accounts a
     ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug
@@ -163,22 +164,26 @@ export function cleanMoneyCtes(window = null, frozenMembership = false, environm
 ), ${linkedPostingMatchCtes('mq_posted')}, mq_decisions AS MATERIALIZED (
   SELECT t.*,own.first_posted AS effective_from,own.last_posted AS effective_to,own.verified AS coverage_verified,
     coalesce(f.decided AND f.twin,0) AS owner_replaced,
-    (SELECT json_object('source_duplicate',(f.decided IS NOT 1) AND EXISTS(SELECT 1 FROM mq_source_matches p
-      WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1))
-    ) AS precedence
+    ${linkedFileCounts},
+    -- Build the set of unique matches once, outside the same-day window.
+    json_object('source_duplicate',(f.decided IS NOT 1) AND t.id IN (
+      SELECT id FROM mq_source_matches WHERE row_matches=1 AND peer_matches=1
+    )) AS precedence
   FROM mq_posted t JOIN mq_ranges own ON own.tenant_id=t.tenant_id AND own.account_slug=t.account_slug
   LEFT JOIN mq_feed_imports f ON f.id=t.id
+  ${linkedFileWindow}
 ), mq_row_status AS MATERIALIZED (
   -- Keep the dollars behind every lifecycle/coverage refusal. A smaller clean
   -- total is not evidence that those posted rows had no financial impact.
   SELECT t.*,CASE WHEN t.owner_replaced THEN 'owner_replaced_by_feed'
+    WHEN (${linkedFileHold}) THEN 'possible_file_overlap'
     WHEN json_extract(t.precedence,'$.source_duplicate')=1 THEN 'duplicate_feed'
     WHEN t.opened_on IS NOT NULL AND t.posted_on<t.opened_on THEN 'before_opened'
     WHEN t.closed_on IS NOT NULL AND t.posted_on>t.closed_on THEN 'after_closed'
     WHEN t.account_status='closed' AND t.closed_on IS NULL THEN 'closed_without_date'
     WHEN t.feed_mode='live' AND t.posted_on NOT BETWEEN t.effective_from AND t.effective_to THEN 'outside_confirmed_coverage'
     END AS reason,
-    CASE WHEN NOT t.owner_replaced AND json_extract(t.precedence,'$.source_duplicate')=0
+    CASE WHEN NOT t.owner_replaced AND NOT (${linkedFileHold}) AND json_extract(t.precedence,'$.source_duplicate')=0
     THEN 1 ELSE 0 END AS kept
   FROM mq_decisions t
   WHERE t.amount_minor IS NOT NULL AND t.direction IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on

@@ -36,6 +36,7 @@ async function bank(t, { accounts = [{ id: 'main', opening: 10000 }], hour = 9 }
   const requests = [];
   const shown = (rows, day, start, end) => rows.filter(r => r.listed <= day && (r.gone ?? Infinity) > day && noon(r.day) >= start && noon(r.day) < end)
     .map(r => ({ id: r.id, posted: noon(r.day), amount: r.amount.toFixed(2), description: r.text ?? 'SYNTHETIC ' + r.id,
+      ...(r.transacted && { transacted_at: noon(r.transacted) }),
       ...(r.pending !== undefined && { pending: r.pending }) }));
   // `longer` answers the extra read of that day instead of the bank.
   const day = async (d, rows, { longer = null, options = {} } = {}) => {
@@ -80,7 +81,7 @@ for (const late of [4, 5, 10, 20, 30, 45]) test(`a payment listed ${late} days a
   await s.day(listed, rows);
   assert.deepEqual(state(s.check()), ['match', 0, 0]);
   assert.deepEqual(s.saved(), [['rent', date(4), -900], ['late', date(5), -20], ['card', date(6), -31.5]]);
-  assert.match(await s.told(listed), new RegExp(`Matches the bank as of ${date(listed)}`));
+  assert.match(await s.told(listed), new RegExp(`The totals add up[.] The difference is USD 0[.]00 as of ${date(listed)}.*statement yet`));
   assert.equal(await bankBalanceCheckReason(s.f.env), null);
   await s.through(listed + 1, listed + 4, rows);
   assert.equal(s.saved().length, 3);
@@ -867,4 +868,134 @@ test('An earlier charge cannot fill the gap left by a second charge after a refu
   assert.deepEqual([state(s.check()), names(s)], [['gap', -19200, 1], ['first', 'credit']]);
   await s.through(14, 17, rows);
   assert.deepEqual([state(s.check()), names(s).sort()], [['match', 0, 0], ['credit', 'first', 'other', 'refund', 'rent', 'tools']]);
+});
+
+test('opposite omissions leave a useful balance and subtotal without certifying either gross total', async t => {
+  const s = await bank(t);
+  const rows = [pay('listed', 4, -20), pay('unlisted', 6, -81.43, 99), pay('unlisted-return', 6, 81.43, 99)];
+  await s.through(3, 12, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['listed']]);
+  const now = Date.parse(at(12)) + 60_000;
+  const answer = await queryMoney(s.f.env, { sql: 'SELECT SUM(amount_minor) AS cents FROM fin_transactions',
+    period_end: date(12) }, { now: () => now });
+  assert.equal(answer.rows[0].cents, 2000);
+  assert.ok(answer.confidence.percent < 90);
+  const owner = await readBankBalanceChecks(s.f.env, { now, owner: true });
+  assert.equal(owner.checks[0].state, 'net_only');
+  assert.equal(owner.reason, null);
+  assert.deepEqual(owner.checkup_lines, []);
+  for (const text of [owner.coverage_text, answer.bank_tie_out.coverage_text]) {
+    assert.match(text, /add up.*USD 0\.00.*2026-12-12.*statement/i);
+    assert.doesNotMatch(text, /Matches the bank|off by|confidence|\d+%/i);
+  }
+});
+
+test('a current statement comparison proves the postings only while those exact rows are covered', async t => {
+  const s = await bank(t);
+  await s.through(3, 12, [pay('listed', 4, -20), pay('received', 6, 40)]);
+  const scope = { accountRef: s.ref('main'), from: date(2), to: date(12), now: at(12, 16) };
+  const preview = await maintainSimpleFinCoverage(s.f.env, scope);
+  assert.equal(preview.transaction_count, 2);
+  const approved = await maintainSimpleFinCoverage(s.f.env, { ...scope, dryRun: false, approve: preview.plan_hash, confirmSourceComparison: true });
+  assert.equal(approved.mutation_count, 1);
+  const read = async () => (await readBankBalanceChecks(s.f.env, {now: Date.parse(at(12, 17)), owner: true})).checks[0];
+  const checked = await read();
+  assert.equal(checked.state, 'match');
+  assert.match(checked.text, /Matches the bank as of 2026-12-12/);
+  s.f.raw("UPDATE fin_transactions SET description='Edited after comparison' WHERE external_id='listed'");
+  const changed = await read();
+  assert.equal(changed.state, 'net_only');
+  assert.match(changed.text, /statement/);
+  assert.doesNotMatch(changed.text, /Matches the bank/);
+});
+
+test('a different bank reference stays visible outside spending until both payments appear together', async t => {
+  const s = await bank(t), first = pay('original', 5, -120), next = pay('second', 5, -120, 7);
+  await s.through(3, 6, [first]);
+  assert.deepEqual(names(s), ['original']);
+  await s.day(7, [{ ...first, gone: 7 }, next]);
+  assert.equal(s.f.first("SELECT COUNT(*) n FROM simplefin_stage_transactions WHERE provider_transaction_id='second'").n, 1);
+  assert.deepEqual(names(s), ['original']);
+  assert.equal(s.check().gap_minor, -12000);
+  assert.match(await s.told(7), /possible repeat.*USD 120\.00.*2026-12-05.*statement/i);
+  await s.day(8, [first, next]);
+  assert.deepEqual(names(s), ['original', 'second']);
+  assert.equal(s.check().gap_minor, 0);
+  assert.doesNotMatch(await s.told(8), /possible repeat|Matches the bank/i);
+});
+
+test('a longer read cannot use a renamed reference to pay for an unseen debit', async t => {
+  const s = await bank(t), first = pay('original', 4, -20);
+  const rows = [{...first, gone: 10}, {...first, id: 'renamed', listed: 10, counted: 99}, pay('missing', 8, -20, 99)];
+  await s.through(3, 12, rows);
+  assert.equal(s.asked(12).length, 2);
+  assert.deepEqual([s.check().gap_minor, names(s)], [-2000, ['original']]);
+  assert.match(await s.told(12), /possible repeat.*USD 20\.00.*2026-12-04.*statement/i);
+});
+
+test('a return across the first full pair of daily balances cannot hide the earlier purchase', async t => {
+  const s = await bank(t);
+  const rows = [pay('first', 4, -86), pay('tools', 5, -64.20, 10), pay('rent', 6, -35, 10),
+    pay('return', 8, 64.20, 13), pay('credit', 10, 15.35)];
+  await s.through(3, 18, rows);
+  assert.ok(s.asked(10).length === 2);
+  assert.deepEqual(names(s), ['first', 'tools', 'rent', 'return', 'credit']);
+  assert.equal(s.check().gap_minor, 0);
+});
+
+test('a linked file arriving after equal purchases and a credit keeps each movement once in both money readers', async t => {
+  const { readEffectiveAccounts, readEffectiveTransactions } = await import('../src/lib/ledger-reader.js');
+  const s = await bank(t);
+  await s.through(3, 9, [pay('one', 5, -120), pay('two', 5, -120), pay('back', 6, 120.01)]);
+  await fill(s, 9, [[5, 'OLDER PURCHASE', -120], [5, 'OLDER PURCHASE', -120], [6, 'OLDER CREDIT', 120.01]]);
+  assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n, 6);
+  const args = {from:date(1), through:date(9), sql:"SELECT id,amount_minor,direction FROM txn ORDER BY id"};
+  const answer = await queryMoney(s.f.env,args,{now:()=>Date.parse(at(9))+60000});
+  const ledger = await readEffectiveTransactions(s.f.env, await readEffectiveAccounts(s.f.env), {from:date(1),to:date(9)});
+  assert.deepEqual(answer.rows.map(r=>[r.amount_minor,r.direction]), [[12000,'outflow'],[12000,'outflow'],[12001,'inflow']]);
+  assert.deepEqual(ledger.map(r=>r.id).sort(), answer.rows.map(r=>r.id).sort());
+  assert.match(answer.bank_tie_out.coverage_text,/possible repeat.*file.*statement/i);
+  assert.ok(answer.confidence.percent < 90);
+});
+
+test('an exact replacement proposal retains both source rows but contributes only one payment', async t => {
+  const s = await bank(t);
+  const original = pay('before', 5, -120, 6, 6, { transacted: 4, text: 'CARD PAYMENT' });
+  const rows = [{ ...original, gone: 7 }, { ...original, id: 'after', listed: 7, counted: 99 }];
+  await s.through(3, 7, rows);
+  assert.equal(s.f.first('SELECT COUNT(*) n FROM simplefin_transaction_lineage WHERE revoked_at IS NULL').n, 1);
+  assert.equal(s.saved().length, 2);
+  const query = async () => queryMoney(s.f.env, { sql: 'SELECT SUM(amount_minor) AS cents FROM txn',
+    from:date(1), through:date(8) }, { now: () => Date.parse(at(7)) + 60000 });
+  const answer = await query();
+  assert.equal(answer.rows[0].cents, 12000);
+  assert.match(answer.bank_tie_out.coverage_text, /possible repeat.*USD 120\.00.*statement/i);
+  assert.ok(answer.confidence.percent < 90);
+});
+
+test('the repeat notice names the one bank payment set aside when the file lists two', async t => {
+  const s = await bank(t);
+  await s.through(3, 9, [pay('one', 5, -120)]);
+  await fill(s, 9, [[5, 'OLDER PURCHASE', -120], [5, 'OLDER PURCHASE', -120]]);
+  assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n, 3);
+  const answer = await queryMoney(s.f.env, { sql: 'SELECT SUM(amount_minor) AS cents FROM txn',
+    from: date(1), through: date(9) }, { now: () => Date.parse(at(9)) + 60_000 });
+  assert.equal(answer.rows[0].cents, 24000);
+  assert.match(answer.bank_tie_out.coverage_text, /Bank payments totaling USD 120\.00 on 2026-12-05/);
+  assert.doesNotMatch(answer.bank_tie_out.coverage_text, /240\.00/);
+});
+
+test('a late bank reference set aside for a linked file is visible until the owner selects the feed', async t => {
+  const s = await bank(t);
+  const rows = [pay('coffee', 4, -4.5), pay('late', 6, -120, 14, 7), pay('shop', 9, -31.5)];
+  await s.through(3, 10, rows);
+  await fill(s, 10, [[6, 'OLDER PURCHASE', -120]]);
+  await s.through(11, 16, rows);
+  assert.equal(s.asked(16).length, 2);
+  assert.deepEqual([s.check().gap_minor,names(s)], [-12000,['coffee','shop']]);
+  assert.match(await s.told(16), /Bank payments totaling USD 120\.00 on 2026-12-06/);
+  await decideFeedReplacement(s.f.env, { selector: s.check().account_slug, undo: false, now: at(16) });
+  await s.through(17, 18, rows);
+  assert.deepEqual([s.check().gap_minor,names(s)], [0,['coffee','late','shop']]);
+  assert.doesNotMatch(await s.told(18), /possible repeats/i);
 });

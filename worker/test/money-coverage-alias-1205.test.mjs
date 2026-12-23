@@ -71,7 +71,7 @@ async function verifyIndependentBankBalances(f) {
     }
   }
   const { checks } = await readBankBalanceChecks(f.env, {now: NOW});
-  assert.deepEqual(checks.map(check => check.state), ['match', 'match', 'match']);
+  assert.deepEqual(checks.map(check => check.state), ['net_only', 'net_only', 'net_only']);
 }
 
 test('CONFOLD: owner-linked empty imports and a recorded later opening do not create period gaps', async t => {

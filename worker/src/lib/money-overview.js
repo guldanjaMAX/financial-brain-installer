@@ -1,5 +1,5 @@
 import {withOwnerCorrections} from './save-anything.js';
-import { readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
+import { readBankBalanceChecks, moneyBankBalanceChecks, bankComparisonUnresolved } from './bank-balance-tie-out.js';
 import { cleanMoneyCtes } from './clean-money.js';
 import { queryMoney } from './money-query.js';
 import { accountKindReviewSql, applyAccountKindReview } from './fin-account-kinds.js';
@@ -375,7 +375,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     'The owner calendar uses a UTC fallback; the requested local dates are unverified.', 'Configure the owner time zone and verify the requested period.');
   const bankTieOut = await readBankBalanceChecks(env,{now:instant});
   result.bank_tie_out = moneyBankBalanceChecks(bankTieOut);
-  const unresolvedTieOut = bankTieOut.checks.filter(check => check.state !== 'match');
+  const unresolvedTieOut = bankTieOut.checks.filter(bankComparisonUnresolved);
   if (unresolvedTieOut.length)
     result.confidence = limitMoneyConfidence(result.confidence,'Bank balance comparisons remain unverified; see coverage.','Compare the bank balance and posted transactions for this account.',69);
   if (result.bank_tie_out.unavailable) result.confidence = limitMoneyConfidence(result.confidence,

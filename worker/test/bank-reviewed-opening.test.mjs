@@ -71,7 +71,8 @@ test('a reviewed standing difference clears once and a later missing payment sta
   assert.equal(match.gap_minor,0);
   assert.equal(await bankBalanceCheckReason(f.env),null);
   const check = await read('19');
-  assert.equal(check.state,'match');
+  assert.equal(check.state,'net_only');
+  assert.match(check.text,/add up.*2026-12-19.*statement yet/);
   assert.ok(check.text.includes(disclosure),check.text);
   const query = await queryMoney(f.env,{sql:'SELECT SUM(amount_minor) AS amount FROM fin_transactions',period_end:'2026-12-19'},
     {now:()=>Date.parse(stamp('19'))});

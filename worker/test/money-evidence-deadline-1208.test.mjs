@@ -33,7 +33,7 @@ test('readable bank evidence survives a later confidence deadline without changi
   const f = await fixture(t);
   const control = await queryMoney(f.env, BODY, {now:()=>NOW});
   assert.deepEqual(control.rows.map(r=>({...r})), [{currency:'USD',received_minor:100000,spending_minor:11340}]);
-  assert.match(control.bank_tie_out.coverage_text, /Matches the bank/);
+  assert.match(control.bank_tie_out.coverage_text, /The totals add up\. The difference is USD 0\.00 as of 2026-12-08.*statement yet/);
   assert.doesNotMatch(control.confidence.reasons.join(' '), /confidence evidence could not|freshness could not/);
   t.mock.timers.enable({apis:['setTimeout']});
   let entered, stalls=0, databaseReads=0;

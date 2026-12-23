@@ -37,7 +37,7 @@ export async function compareFixtureBankBalances(db, env, now, comparisons) {
   const accountSlugs = comparisons.map(({ itemRef, accountSlug = itemRef }) => accountSlug);
   const { checks } = await readBankBalanceChecks(writable, { now, accountSlugs });
   for (const slug of accountSlugs) {
-    assert.deepEqual(checks.filter(check => check.account_slug === slug).map(check => check.state), ['match'],
-      `verified bank comparison for ${slug}`);
+    assert.deepEqual(checks.filter(check => check.account_slug === slug).map(check => check.state), ['net_only'],
+      `two positions without a statement for ${slug}`);
   }
 }

@@ -1,5 +1,6 @@
+import { currentMoneyLinksSql } from './feed-replaces-import.js';
 import { openingEvidence, openingReviewGuard } from './simplefin-coverage-review.js';
-import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
+import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
 import { moneyFromDecimal } from './financial-money.js';
 import { moneyMinorText } from './money-format.js';
 import { moneyItemEnvironmentSql, moneyPlaidEnvironment, moneyLedgerScopeSql } from './money-feed-assignment.js';
@@ -94,6 +95,7 @@ async function ledgerSnapshot(read, a, environment, asOf) {
   const rows = await read(`SELECT id,posted_on,amount_minor,direction,currency,pending,basis_state,recorded_at
     FROM fin_transactions t WHERE tenant_id=? AND account_slug=? AND removed_at IS NULL AND superseded_by_id IS NULL
       AND (t.posted_on>=? OR t.posted_on IS NULL OR t.pending=1)
+      AND NOT (${proposedSimpleFinRepeat})
       AND ${moneyLedgerScopeSql('fin_transactions','t',environment)}
     ORDER BY id LIMIT ${MAX_ROWS + 1}`, [a.tenant_id,a.account_slug,fromDay]);
   if (rows.length > MAX_ROWS || rows.some(r => !exact(r.id) || !exact(r.amount_minor) || r.amount_minor < 0 ||
@@ -192,6 +194,11 @@ export async function reserveBankBalanceCheck(env,itemRef,now,retry=null) {
     RETURNING attempt_day`).bind(tenant(env),itemRef,slot,day,prior).first();
   return result?.attempt_day === slot;
 }
+
+// Net agreement settles the balance question only. The money readers
+// assess transaction history independently from this arithmetic check.
+export const bankComparisonUnresolved = check =>
+  check.unresolved_gap || check.review_required || !['match','net_only'].includes(check.state);
 
 // Coverage retains each dated amount and missing check once; repeated per-account
 // prose in internal confidence must not crowd a readable figure out of MCP.
@@ -339,11 +346,66 @@ function datedDifference(row) {
     ', ' + amount(Math.abs(row.gap_minor)) + (row.gap_minor < 0 ? ' less' : ' more') +
     ' than the expected balance of ' + amount(row.computed_position_minor) + '.';
 }
+// Group only alike amounts and dates. Neither provider descriptions nor
+// references belong in the answer, and opposite observations must not net.
+async function referenceNotice(read, a, environment) {
+  const items = await read(`WITH mq_base_accounts AS (SELECT * FROM fin_accounts a
+      WHERE a.tenant_id=?1 AND a.superseded_by_id IS NULL AND ${moneyLedgerScopeSql('fin_accounts','a',environment)}),
+    links AS (${currentMoneyLinksSql}),
+    files AS MATERIALIZED (
+      SELECT t.posted_on,t.direction,t.currency,t.amount_minor,COUNT(*) AS file_count
+      FROM links l JOIN fin_transactions t ON t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
+      WHERE l.live_account_slug=?2 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+        AND t.pending=0 AND t.amount_minor>0 AND ${moneyLedgerScopeSql('fin_transactions','t',environment)}
+      GROUP BY t.posted_on,t.direction,t.currency,t.amount_minor
+      HAVING NOT MAX(t.direction='outflow' AND t.provenance<>'feed' AND t.source_provider IS NULL
+        AND coalesce(t.posted_on BETWEEN l.feed_replaces_import_from AND l.feed_replaces_import_through,0))
+    ), overlaps AS MATERIALIZED (
+      SELECT f.*,(SELECT COUNT(*) FROM fin_transactions t WHERE t.tenant_id=?1 AND t.account_slug=?2
+        AND t.source_provider='simplefin' AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0
+        AND t.posted_on=f.posted_on AND t.amount_minor=f.amount_minor AND t.currency=f.currency AND t.direction=f.direction
+        AND NOT (${proposedSimpleFinRepeat}) AND ${moneyLedgerScopeSql('fin_transactions','t',environment)}) AS bank_count
+      FROM files f
+    )
+    SELECT 'Bank' AS origin,txn_date AS day,amount_minor,currency,issue,1 AS copies FROM fin_exceptions
+    WHERE tenant_id=?1 AND txn_account_slug=?2 AND source_feed=?3 AND resolved_at IS NULL
+      AND exception_uid GLOB 'bank-reference:*'
+    UNION ALL
+    SELECT 'Bank',t.posted_on,t.amount_minor,t.currency,
+      CASE t.direction WHEN 'inflow' THEN 'Check repeated deposit' ELSE 'Check repeated payment' END,1
+    FROM fin_transactions t WHERE t.tenant_id=?1 AND t.account_slug=?2 AND t.source_feed=?3
+      AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0 AND ${proposedSimpleFinRepeat}
+    UNION ALL
+    -- The readers retain the larger group, preferring the bank on ties.
+    SELECT CASE WHEN file_count>bank_count THEN 'Bank' ELSE 'File' END,posted_on,amount_minor,currency,
+      CASE direction WHEN 'inflow' THEN 'Check repeated deposit' ELSE 'Check repeated payment' END,
+      min(file_count,bank_count) FROM overlaps WHERE bank_count>0
+    ORDER BY day LIMIT ${MAX_ROWS+1}`, [a.tenant_id,a.account_slug,a.source_feed]);
+  if (!items.length) return '';
+  if (items.length > MAX_ROWS || items.some(r => !exact(r.amount_minor))) {
+    return ' Possible repeats need review. Check your statement for the amounts.';
+  }
+  const groups = new Map();
+  for (const row of items) {
+    const label = row.origin + (row.issue === 'Check repeated deposit' ? ' deposits' : ' payments');
+    const key = label + row.currency;
+    const group = groups.get(key) || { label,currency:row.currency,amount:0n,first:row.day };
+    group.amount += BigInt(row.amount_minor) * BigInt(row.copies);
+    group.last = row.day;
+    groups.set(key,group);
+  }
+  return ' Possible repeats held for review. ' + [...groups.values()].map(g =>
+    `${g.label} totaling ${g.currency} ${moneyMinorText(g.amount,g.currency)} ` +
+    (g.first === g.last ? `on ${g.first}.` : `from ${g.first} through ${g.last}.`)).join(' ') +
+    ' Compare the references on your statement before adding these again.';
+}
+
 function describe(row, owner) {
   const date = instant(row.as_of) ? row.as_of.slice(0,10) : 'an unavailable date';
   const money = n => `${row.currency} ${moneyMinorText(Math.abs(n),row.currency)}`;
   const label = accountLabel(row);
   let text = row.state === 'match' ? `Matches the bank as of ${date}.`
+    : row.state === 'net_only' ? `The totals add up. The difference is ${money(0)} as of ${date}. I haven’t checked every entry against a statement yet.`
     : gapState(row.state) ? `Off by ${money(row.gap_minor)} as of ${date}.`
     : ({opening_required:'A saved opening bank observation is available; the next same-time daily comparison is missing.',
       account_missing:'This provider account is missing from the Brain ledger.',provider_unavailable:'The provider current balance is unavailable.',
@@ -370,8 +432,11 @@ function describe(row, owner) {
     : ` Pending holds are excluded from the computed balance${exact(row.pending_net_minor) ? ` (${row.pending_count} holds, net ${row.currency} ${moneyMinorText(row.pending_net_minor,row.currency)})` : '; their amount is unknown'}.`;
   if (row.anchor_json) {
     const {asOf:opening, reviewedOpening} = JSON.parse(row.anchor_json);
-    if (reviewedOpening && row.state === 'match') {
+    if (reviewedOpening && ['match','net_only'].includes(row.state)) {
       text += ` Based on your review, I counted the ${money(reviewedOpening.adjustment)} difference for ${opening.slice(0,10)} as part of the opening balance.`;
+    }
+    if (row.state === 'net_only' && row.provider === 'simplefin') {
+      return `${label}: ${text} Net change checked since ${opening.slice(0,10)}.`;
     }
     text += owner
       ? ` Net change checked since ${opening.slice(0,10)}. Matching net balances do not prove every deposit or payment was recorded.`
@@ -405,6 +470,20 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
         else if (['match','opening_required'].includes(state) && (!instant(a.checked_at) || Date.parse(a.checked_at)>now || now-Date.parse(a.checked_at)>86400000 ||
           !instant(a.as_of) || now-Date.parse(a.as_of)>86400000)) state = gapState(a.state) ? a.state : 'stale';
       }
+      const notice = a.provider === 'simplefin' && a.id && a.identity_json === identity(a)
+        ? await referenceNotice(read,a,moneyPlaidEnvironment(env)) : '';
+      // The stored state is the arithmetic checkpoint used by both bank
+      // readers. Even two independent balances cannot distinguish a missing
+      // payment and refund from no movement. Only certify the covered rows,
+      // through this cut, while their independent comparison is still valid.
+      if (state === 'match') {
+        const anchor = a.anchor_json && JSON.parse(a.anchor_json);
+        if (notice || a.unresolved_gap || a.gap_minor !== 0 || !exact(a.bank_position_minor) ||
+            a.computed_position_minor !== a.bank_position_minor || anchor?.identity !== a.identity_json ||
+            !instant(anchor.asOf) || !await reviewedHistory(read,a,anchor.asOf.slice(0,10),a.as_of.slice(0,10))) {
+          state = 'net_only';
+        }
+      }
       a.shared_mask = (masks.get(a.mask)?.size || 0)>1;
       if (gapState(state) || a.unresolved_gap) {
         // An incomplete pull retains the last comparable pair. It is historical
@@ -422,9 +501,10 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
           : 'A bank difference remains open. Check the account and its dated balances before comparing posted entries.');
       }
       checks.push({ label:accountLabel(a),tenant_id:a.tenant_id,...(includeConnectionRefs ? {item_ref:a.item_ref} : {}),account_slug:a.account_slug || null,state,
-        ...(!owner && a.unresolved_gap ? {owner_text:describe({...a,state},true)} : {}),
+        ...(notice ? {review_required:true} : {}),
+        ...(!owner && a.unresolved_gap ? {owner_text:describe({...a,state},true)+notice} : {}),
         ...(owner ? { difference:balanceDifference(a, state) } : {}),
-        unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state},owner) });
+        unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state},owner)+notice });
     }
     return { checks, checkup_lines:checkupLines, reason:checks.some(c => gapState(c.state) || c.unresolved_gap) ? 'tie_out_gap' : null,
       coverage_text:checks.map(c => c.text).join('\n') };
@@ -445,7 +525,7 @@ export async function bankBalanceCheckReason(env) {
   } catch { return null; }
 }
 
-/** A match certifies only the observed net comparison, never complete history. */
+/** Public help cannot report verification from a zero difference alone. */
 export async function helpBankTieOutStatus(env, {now = Date.now()} = {}) {
   if (await bankBalanceCheckReason(env) === 'tie_out_gap') return 'gap';
   const observed = await readBankBalanceChecks(env, {now});

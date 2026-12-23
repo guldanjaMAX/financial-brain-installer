@@ -119,11 +119,11 @@ test('matching posted change uses the fixed opening and never certifies gross hi
   s.row('posted',500);
   await s.capture('02',9500);
   const check = (await s.read()).checks[0];
-  assert.equal(check.state,'match');
-  assert.match(check.text,/Matches the bank as of 2026-12-02/);
+  assert.equal(check.state,'net_only');
+  assert.match(check.text,/The totals add up\. The difference is USD 0\.00 as of 2026-12-02.*statement yet/);
   assert.match(check.text,/matching net balances do not prove complete income or spending history/);
   assert.equal(await bankBalanceCheckReason(s.f.env),null);
-  assert.equal(await helpBankTieOutStatus(s.f.env,{now:Date.parse(stamp('02'))}),'verified');
+  assert.equal(await helpBankTieOutStatus(s.f.env,{now:Date.parse(stamp('02'))}),'unavailable');
   assert.equal(await helpBankTieOutStatus(s.f.env,{now:Date.parse(stamp('04'))}),'unavailable','a stale match cannot certify a current tie-out');
 });
 
@@ -290,7 +290,7 @@ test('migration 0090 replays without changing the opening checkpoint or ledger',
   s.f.sqlite.exec(readFileSync(new URL('../../migrations/d1/0093_bank_balance_checks.sql',import.meta.url),'utf8'));
   assert.deepEqual(s.f.first('SELECT anchor_json,bank_position_minor,computed_position_minor,state FROM bank_balance_checks'),before);
   assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n,rows);
-  assert.equal((await s.read()).checks[0].state,'match');
+  assert.equal((await s.read()).checks[0].state,'net_only');
 });
 
 test('backfilled history before the opening does not move the computed current balance', async t => {
@@ -301,7 +301,7 @@ test('backfilled history before the opening does not move the computed current b
   s.row('current-posted',500,'outflow',0,'03');
   await s.capture('03',9500);
   assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n,3,'both history and current posting were recorded');
-  assert.equal((await s.read('03')).checks[0].state,'match','pre-opening backfill is already contained in the opening bank position');
+  assert.equal((await s.read('03')).checks[0].state,'net_only','pre-opening backfill is already contained in the opening bank position');
 });
 
 test('the real comparison writes diagnostics and leaves every financial row unchanged', async t => {
@@ -311,7 +311,7 @@ test('the real comparison writes diagnostics and leaves every financial row unch
   const before = ledger(); s.f.seen.sql.length = 0;
   assert.equal((await s.capture('01')).accounts,1,'the bank/account comparison was reached');
   await s.capture('02');
-  assert.equal((await s.read()).checks[0].state,'match');
+  assert.equal((await s.read()).checks[0].state,'net_only');
   assert.ok(s.f.seen.sql.some(sql => /FROM fin_transactions/.test(sql)),'the real ledger was read');
   assert.equal(ledger(),before);
   assert.ok(s.f.seen.sql.every(sql => !/\b(?:INSERT INTO|UPDATE|DELETE FROM)\s+(?:main\.)?fin_/i.test(sql)),
@@ -643,7 +643,7 @@ test('owner coverage keeps cited spending separate from a scoped bank gap and la
   row('late',1000);
   await capture(day,8500);
   const recovered = await ask(4000);
-  assert.match(recovered.answer,/Matches the bank as of 2026-12-09.*Matching net balances do not prove every deposit or payment was recorded/);
+  assert.match(recovered.answer,/The totals add up\. The difference is USD 0\.00 as of 2026-12-09.*statement yet.*Matching net balances do not prove every deposit or payment was recorded/);
   assert.doesNotMatch(recovered.answer,/Off by/);
   assert.doesNotMatch(recovered.answer,/less than|more than/);
 });
@@ -777,7 +777,7 @@ for (const provider of ['simplefin','plaid']) {
     assert.equal((await s.read('04')).checks[0].gap_minor,-2000);
     s.row('arrived',2000);
     await s.capture('05',8000);
-    assert.equal((await s.read('05')).checks[0].state,'match');
+    assert.equal((await s.read('05')).checks[0].state,'net_only');
   });
 
   for (const scenario of ['duplicate','overwrite','missing']) test(provider+' retains '+scenario+' across a balanced new interval',async t=>{
@@ -785,7 +785,7 @@ for (const provider of ['simplefin','plaid']) {
     await s.capture('01');
     s.row('first',2000);
     await s.capture('02',8000);
-    assert.equal((await s.read()).checks[0].state,'match');
+    assert.equal((await s.read()).checks[0].state,'net_only');
     if (scenario==='duplicate') s.row('copy',2000);
     if (scenario==='overwrite') s.f.raw("UPDATE fin_transactions SET amount_minor=700, posted_on='2026-12-03' WHERE txn_uid='first'");
     const bank = scenario==='duplicate' ? 8000 : scenario==='overwrite' ? 7300 : 6000;

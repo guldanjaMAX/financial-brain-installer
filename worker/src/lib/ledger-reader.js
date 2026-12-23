@@ -1,5 +1,5 @@
 import { decisionLinkTable, feedImportCtes } from './feed-replaces-import.js';
-import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
+import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
 import { DEFAULT_TENANT } from "./fin-d1.js";
 import { ledgerDay, shiftLedgerDay } from "./ledger-question.js";
 import { sameAccountLink } from "./fin-account-links.js";
@@ -16,12 +16,25 @@ const postingTextSql = column => {
   for (let n = 0; n < 3; n++) sql = `replace(${sql},'  ',' ')`;
   return `trim(${sql})`;
 };
+// The signed same-day group on an approved link may have different
+// references in the file. Keep the larger group (live on ties). Compute
+// counts on the existing reader input, without expanding another copy of
+// the whole money query or overriding an explicit owner spending decision.
+export const linkedFileCounts = `count(*) FILTER (WHERE t.feed_mode='manual') OVER same_day AS file_count,
+      count(*) FILTER (WHERE t.feed_mode='live' AND t.source_provider='simplefin') OVER same_day AS bank_count,
+      max(coalesce(f.decided,0)) OVER same_day AS group_decided`;
+export const linkedFileWindow = `WINDOW same_day AS
+    (PARTITION BY t.tenant_id,t.account_identity,t.posted_on,t.direction,t.currency,t.amount_minor)`;
+export const linkedFileHold = `t.identity_basis='owner_link' AND t.amount_minor>0
+    AND (t.feed_mode='manual' OR t.source_provider='simplefin')
+    AND NOT t.group_decided AND t.bank_count>0 AND t.file_count>0 AND (t.feed_mode='live')=(t.file_count>t.bank_count)`;
+
 // Both the SQL tool and the owner ledger reader use the same posting proof.
 // Grouped row ids retain integer affinity for SQLite's endpoint indexes.
 export function linkedPostingMatchCtes(source) {
   return `mq_posting_identity AS MATERIALIZED (
   SELECT CAST(min(id) AS INTEGER) AS id,count(*) AS posting_count,
-    tenant_id,account_identity,account_slug,feed_mode,posted_on,amount_minor,direction,currency,
+    max(source_provider='simplefin') AS simplefin,tenant_id,account_identity,account_slug,feed_mode,posted_on,amount_minor,direction,currency,
     ${postingTextSql('description')} AS description_key,${postingTextSql('payee')} AS payee_key
   FROM ${source} WHERE identity_basis='owner_link' AND amount_minor>0
     AND direction IS NOT NULL AND currency IS NOT NULL AND date(posted_on,'+0 days')=posted_on
@@ -35,6 +48,7 @@ export function linkedPostingMatchCtes(source) {
   FROM mq_posting_identity t JOIN mq_posting_identity p
     ON p.tenant_id=t.tenant_id AND p.account_identity=t.account_identity AND p.account_slug<>t.account_slug
     AND t.feed_mode<>'live' AND p.feed_mode='live'
+    AND (p.simplefin IS NOT 1 OR p.posted_on<>t.posted_on)
     AND p.amount_minor=t.amount_minor AND p.direction=t.direction AND p.currency=t.currency
     AND p.posted_on BETWEEN date(t.posted_on,'-3 days') AND date(t.posted_on,'+3 days')
     AND CASE WHEN t.payee_key<>'' AND p.payee_key<>'' THEN t.payee_key=p.payee_key
@@ -320,7 +334,7 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
       json_extract(m.value,'$.feed_mode') AS feed_mode,'owner_link' AS identity_basis
     FROM json_each(?1) m CROSS JOIN fin_transactions t INDEXED BY idx_fin_transactions_account
       ON t.account_slug=json_extract(m.value,'$.slug')
-    WHERE json_extract(m.value,'$.linked')=1 AND t.tenant_id=?2
+    WHERE json_extract(m.value,'$.linked')=1 AND t.tenant_id=?2 AND NOT (${proposedSimpleFinRepeat})
       AND t.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.pending=0
       AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
       AND t.posted_on BETWEEN date(?3,'-6 days') AND date(?4,'+6 days')
@@ -329,7 +343,13 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
       ON l.tenant_id=?2 AND l.manual_account_slug=json_extract(m.value,'$.slug')
       AND l.live_account_slug=json_extract(m.value,'$.effective')
     WHERE json_extract(m.value,'$.linked')=1 AND l.unlinked_at IS NULL AND l.feed_replaces_import_from IS NOT NULL
-  ), ${feedImportCtes('mq_decided_links','mq_linked_posted',environment)} ` : '';
+  ), ${feedImportCtes('mq_decided_links','mq_linked_posted',environment)}, mq_file_holds AS MATERIALIZED (
+    SELECT t.id FROM (
+      SELECT t.*, ${linkedFileCounts}
+      FROM mq_linked_posted t LEFT JOIN mq_feed_imports f ON f.id=t.id
+      ${linkedFileWindow}
+    ) t WHERE ${linkedFileHold}
+  ) ` : '';
   const select = plaidEvidence => `SELECT t.id,t.account_slug AS source_account_slug,
       json_extract(m.value,'$.effective') AS effective_account_slug,
       json_extract(m.value,'$.last_synced_at') AS last_synced_at,
@@ -346,9 +366,11 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
     FROM json_each(?1) m CROSS JOIN fin_transactions t INDEXED BY idx_fin_transactions_account ON t.account_slug=json_extract(m.value,'$.slug')
     ${plaidEvidence ? 'LEFT JOIN fin_plaid_transaction_evidence p ON p.transaction_id=t.id' : ''}
     WHERE t.tenant_id=?2 AND t.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.pending=${pendingOnly ? 1 : 0}
-      AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}${plaidOnly ? `
+${pendingOnly || plaidOnly ? '' : `      AND NOT (${proposedSimpleFinRepeat})
+`}      AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}${plaidOnly ? `
       AND t.source_provider='plaid' AND t.source_feed=json_extract(m.value,'$.source_feed')` : ''}
-${matchPostings ? `      AND NOT EXISTS (SELECT 1 FROM mq_source_matches p
+${matchPostings ? `      AND NOT EXISTS (SELECT 1 FROM mq_file_holds h WHERE h.id=t.id)
+      AND NOT EXISTS (SELECT 1 FROM mq_source_matches p
         WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1
           AND NOT EXISTS (SELECT 1 FROM mq_feed_imports f WHERE f.id=t.id AND f.decided))
       AND NOT EXISTS (SELECT 1 FROM mq_feed_imports f WHERE f.id=t.id AND f.decided AND f.twin)` : ''}
