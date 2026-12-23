@@ -64,6 +64,13 @@ export function transferCounterparty(row) {
 
 export const hasPlaidOutsideParty = row => Boolean(row.plaid_details_json && outsideParties(plaidDetails(row)).length);
 
+// Plaid stores the merchant name as the description, so the bank's own words
+// and the shop terminal are only left in the evidence beside the posting.
+export function plaidPosting(row) {
+  const details = plaidDetails(row);
+  return { text: words(details.original_description || row.description), inStore: details.payment_channel === 'in store' };
+}
+
 export function missingPlaidTransferEvidence(error) {
   return [error?.message, error?.cause?.message].some(message =>
     /no such table:\s*(?:main\.)?fin_plaid_transaction_evidence\b/i.test(message || ''));

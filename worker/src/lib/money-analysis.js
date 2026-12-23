@@ -3,7 +3,7 @@
 // their counting to changes in the clean SQL snapshot.
 import { vendorAliasesFor } from "./vendor-aliases.js";
 import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, namesOutsideSender, normalizeTransferMemo, plaidOriginalText, plaidTransferPairEvidence,
-  possiblePlaidOwnCredit, transferCounterparty, transferGroupMemo } from './transfer-group-label.js';
+  plaidPosting, possiblePlaidOwnCredit, transferCounterparty, transferGroupMemo } from './transfer-group-label.js';
 import { platformIdentity, payoutAnnotation, platformTransaction, platformCategory, accountProcessor } from './money-platform.js';
 export { platformIdentity, accountProcessor } from './money-platform.js';
 
@@ -609,6 +609,18 @@ function cleanMoneyMovementReading(row, accounts, pairs, options) {
   return reading;
 }
 
+// Plaid keeps the purchase code on a shop's refund and gives a card payment its
+// own code, so a purchase code on money in is a refund unless the bank's own
+// words name a payment. A host or driver is paid by a company with a purchase
+// code too: in a bank account only the shop's own terminal settles it.
+const paymentWords = /\b(?:payments?|paymt|pymt|pymnt|pmt|e ?pay|auto ?pay|direct ?pay|bill ?pay|transfer|thank you)\b/;
+function purchaseCodedRefund(row, source) {
+  if (row.provenance !== 'feed' || row.direction !== 'inflow' || !hasExplicitExpenseCategory(row) || /^income\b/.test(platformCategory(row))) return false;
+  const { text, inStore } = plaidPosting(row);
+  return !paymentWords.test(text) && (source.account_kind === 'card' ||
+    ['checking','savings'].includes(source.account_kind) && inStore && Boolean(row.payee));
+}
+
 function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
   if(row.category_detailed || row.category_primary)row={...row,category:row.category_detailed || row.category_primary};
   const text = normalizeLedgerText(row.description), category = moneyEvidenceCategory(row);
@@ -680,6 +692,7 @@ function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
     if(/\bbalance transfer\b/.test(text))return read('unknown','liability_credit','balance_transfer_credit_unproved');
     if(/\b(?:statement credit|adjustment credit|fee waived)\b/.test(text))return read('unknown','liability_credit','liability_credit_without_repayment_evidence');
     const legacy = moneyMovementReading(row, accounts, pairs);
+    if(!pair && legacy.money_kind==='card_payment' && purchaseCodedRefund(row,source))return read('refund','refund');
     return {...legacy, money_kind: legacy.money_kind === 'ordinary' ? 'liability_credit' : legacy.money_kind};
   }
   // Confirmed movement codes outrank a processor name or its payout wording.
@@ -790,6 +803,7 @@ function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
     if(!liability && investmentContributionText.test(text))return read('unknown','ordinary','possible_investment_transfer_counted');
     return read('spending','ordinary');
   }
+  if(purchaseCodedRefund(row,source))return read('refund','refund');
   const contrary=incomeContraryEvidence(row,legacy,options);
   if(contrary)return read('unknown','ordinary',contrary);
   if (legacy.classification === 'income' || row.payee && !isOwnedMovementChannel(row.payee) || moneyProcessor(row)) return read('income','ordinary');
