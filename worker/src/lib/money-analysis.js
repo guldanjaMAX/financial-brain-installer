@@ -727,7 +727,7 @@ function cleanMoneyMovementReadingBase(row, accounts, pairs, options) {
     return read('refund','refund');
   }
   if(legacy.money_kind==='loan_proceeds')return read(legacy.classification,'loan_proceeds');
-  if (pair && row.clean_transfer_reason && legacy.money_kind==='own_transfer')
+  if (pair && row.clean_transfer_reason && ['own_transfer','card_payment'].includes(legacy.money_kind))
     return {...legacy,estimated:true,estimate_reason:row.clean_transfer_reason};
   // A unilateral bank locator supplies a likely endpoint, never counter-entry
   // proof. Keep the observed figure but disclose the unmatched dollars.

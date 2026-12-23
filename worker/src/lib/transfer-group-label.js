@@ -50,6 +50,11 @@ function outsideParties(details) {
   return (details.counterparties || []).filter(party => ['merchant', 'income_source'].includes(party.type));
 }
 
+// Plaid's merchant name replaces the bank's own text in description.
+export const bankOriginalText = row => plaidDetails(row).original_description || row.description || '';
+export const plaidInstitutionNames = row => (plaidDetails(row).counterparties || [])
+  .filter(party => party.type === 'financial_institution').map(party => party.name);
+
 export function transferCounterparty(row) {
   const parties = new Set(outsideParties(plaidDetails(row)).map(party => party.name));
   return parties.size === 1 ? [...parties][0] : null;
