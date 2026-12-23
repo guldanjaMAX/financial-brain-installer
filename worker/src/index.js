@@ -3322,7 +3322,7 @@ const receiptCount = (value) => {
 };
 
 const RECEIPT_COUNT_FIELDS = Object.freeze([
-  "files_seen", "docs_added", "docs_updated", "docs_unchanged", "docs_resumed",
+  "files_seen", "docs_added", "docs_updated", "docs_unchanged", "docs_resumed", "calendar_cancellations_checked",
   "docs_refused", "docs_failed", "proposed_deletes",
 ]);
 
@@ -3648,11 +3648,18 @@ async function handleSourceReceipt(env, request) {
     walkComplete && metricsVersion === 1 && verifiedWork &&
     receiptCount(body?.docs_refused) === 0 && receiptCount(body?.docs_failed) === 0 &&
     !body?.refusal_reason && (!unreadInputs?.count || allStored);
+  // A Setup checkpoint can account for the entire next walk by exact
+  // revision readback. Preserve that proof in the existing disposition
+  // column without inventing a write or changing the accepted-work date.
+  const retained = resumed + receiptCount(body.calendar_cancellations_checked);
+  const calendarCheck = kind === "calendar" && status === "ready" && walkComplete &&
+    body.provider_check_complete === true && retained > 0 && retained === body.files_seen &&
+    ["docs_added", "docs_updated", "docs_unchanged", "docs_failed", "docs_refused"].every(key => body[key] === 0);
   // Gmail failure evidence has its own closed durable contract. Do not let a
   // connector route a provider message, remote id, path, or token around that
   // contract through older free-form receipt fields.
-  const deleteAction = failureEvidence
-    ? null
+  const deleteAction = failureEvidence ? null
+    : kind === "calendar" ? (calendarCheck ? `calendar_kept_v1:${retained}` : null)
     : body?.delete_action ? String(body.delete_action).slice(0, 64) : null;
   const previousRefusal = failureEvidence ? null : body?.refusal_reason ? String(body.refusal_reason).slice(0, 500) : null;
   const closedCompanion = parseLocalCloudWaiting(previousRefusal, kind) || parseProviderWithheldReason(previousRefusal, kind, body?.docs_refused)
@@ -3663,7 +3670,7 @@ async function handleSourceReceipt(env, request) {
     metricsVersion === 1 && body.docs_failed === 0 && withheld?.count === body.docs_refused && withheld?.count > 0 &&
     (receiptCount(body.files_seen) > 0 || (kind === "drive" && body.files_seen === 0));
   const quietCheck = providerNoChangeCheckAt(kind, {
-    status, outcome: "empty", metrics_version: metricsVersion,
+    status, outcome: "empty", metrics_version: metricsVersion, delete_action: deleteAction,
     walk_complete: walkComplete, provider_check_complete: body?.provider_check_complete === true,
     files_seen: receiptCount(body?.files_seen), docs_added: receiptCount(body?.docs_added),
     docs_updated: receiptCount(body?.docs_updated), docs_unchanged: receiptCount(body?.docs_unchanged),

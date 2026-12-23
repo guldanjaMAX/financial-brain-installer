@@ -17820,7 +17820,12 @@ async function cmdIngestCalendarRun(
       }
     }
   }
-  const singleDatesRead = !deliveryIncomplete && await readSingleDatesOnce({
+  // Pagination reaching its end proves a walk. Google's terminal
+  // nextSyncToken separately proves the authoritative snapshot boundary and
+  // supplies deletion continuity for later incremental runs.
+  const authoritativeSnapshot = result.calendars.every((calendar) =>
+    calendar.ok && calendar.authoritative_snapshot === true);
+  const singleDatesRead = authoritativeSnapshot && !deliveryIncomplete && await readSingleDatesOnce({
     config, result, list: listEvents, save: () => saveState(statePath, result.state),
     mark: cancellations => (options.markCalendarCancellations ?? markCalendarCancellations)({ base, adminKey, source: sourceName, cancellations,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}), assertOwned: assertLockOwned }),
@@ -17830,16 +17835,14 @@ async function cmdIngestCalendarRun(
 
   const walkComplete = result.ok;
   const fullTraversal = result.calendars.every((calendar) => calendar.ok && calendar.mode === "full");
-  // Pagination reaching its end proves a walk. Google's terminal
-  // nextSyncToken separately proves the authoritative snapshot boundary and
-  // supplies deletion continuity for later incremental runs.
-  const authoritativeSnapshot = result.calendars.every((calendar) =>
-    calendar.ok && calendar.authoritative_snapshot === true);
   const completeSweep = walkComplete && !deliveryIncomplete && safetyCount === 0 && result.summary.skipped === 0 &&
     fullTraversal && authoritativeSnapshot;
   const completedAt = new Date().toISOString();
   const configuredFrom = config.fullSyncSince || null;
-  const finalStatus = walkComplete && !deliveryIncomplete ? "ready" : "error";
+  // An empty walk without a token already fails the quiet-check gate. Do
+  // not let writes from earlier pages bypass that gate via accepted work.
+  const unconfirmedWork = walkComplete && !result.bounded && !authoritativeSnapshot && result.documents.length > 0;
+  const finalStatus = walkComplete && !deliveryIncomplete && !unconfirmedWork ? "ready" : "error";
   const readFailure = result.calendars.find(calendar => calendar.error?.needsReconsent)?.error ??
     result.calendars.find(calendar => calendar.error)?.error;
   const calendarCause = readFailure ? {
@@ -17847,6 +17850,7 @@ async function cmdIngestCalendarRun(
     ...(Number.isInteger(readFailure.status) ? {http_status:readFailure.status} : {}),
   } : null;
   const incompleteReason = [
+    unconfirmedWork ? "the calendar read did not earn a terminal sync token" : null,
     sent.errors.length ? `${sent.errors.length} event send(s) failed` : null,
     sent.refused.length ? `${sent.refused.length} event(s) were refused` : null,
     cancellationError ? "cancellation marking was not confirmed; retry the refresh" : null,
@@ -17859,9 +17863,13 @@ async function cmdIngestCalendarRun(
     files_seen: result.summary.events_seen + safetyCount - safety.withheld,
     docs_added: sent.created, docs_updated: sent.updated, docs_unchanged: sent.unchanged,
     docs_resumed: sent.resumed_skipped,
+    // Count only this walk's verified cancellations, never old local observations.
+    ...(finalStatus === "ready" && authoritativeSnapshot && result.deletions.length
+      ? { calendar_cancellations_checked: result.deletions.length } : {}),
     docs_refused: sent.refused.length + result.summary.skipped + safetyCount,
     docs_failed: sent.errors.length,
-    walk_complete: walkComplete,
+    // Setup's sample saves real events, but cannot cover a scheduled walk.
+    walk_complete: walkComplete && !result.bounded,
     provider_check_complete: authoritativeSnapshot,
     complete_sweep: completeSweep,
     ...(safetyCount > 0 && finalStatus === "ready" && authoritativeSnapshot && result.summary.skipped === 0
@@ -17891,6 +17899,7 @@ async function cmdIngestCalendarRun(
   if (safetyCount) warn(`${safetyCount} calendar event(s) held by the credential safety check. Remove credentials from those events so their next edit can be loaded; other readable events were checked.`);
   if (sent.errors.length) warn(`${sent.errors.length} event(s) failed to send and will be retried on the next run`);
   if (cancellationError) throw cancellationError;
+  if (unconfirmedWork) result.ok = false;
   return { result, sent, removed, removalPending, cancelled, withheld: safetyCount, ...(calendarCause ? {cause:calendarCause} : {}) };
 }
 

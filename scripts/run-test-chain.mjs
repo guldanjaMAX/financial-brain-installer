@@ -67,6 +67,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/travel-sales.test.mjs",
   "node --test test/travel-timeout.test.mjs",
   "node --test test/calendar-failure-retry.test.mjs",
+  "node --test test/calendar-empty.test.mjs",
   "node --test worker/test/bank-failure-memory.test.mjs",
   "node --test test/provider-body-deadline.test.mjs",
   "node --test test/onedrive-reason.test.mjs",

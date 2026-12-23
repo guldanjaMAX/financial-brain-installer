@@ -77,7 +77,10 @@ export function providerNoChangeCheckAt(kind, run) {
   if (!Number.isSafeInteger(run.files_seen) || run.files_seen < 0) return null;
   // Gmail can finish a label/deletion-only window without accepting a body.
   // Nonempty policy-only checks need the explicit saved cursor boundary.
-  if (!["imessage", "whatsapp", "upload"].includes(kind) && run.files_seen !== 0 &&
+  // Nonzero Calendar rows must all be explained by exact readbacks or
+  // verified cancellations. A terminal token alone cannot account for them.
+  const calendarKept = kind === "calendar" && run.delete_action === `calendar_kept_v1:${run.files_seen}`;
+  if (!calendarKept && !["imessage", "whatsapp", "upload"].includes(kind) && run.files_seen !== 0 &&
       !(["drive", "gmail"].includes(kind) && run.provider_check_complete === true)) return null;
   if (!["docs_added", "docs_updated", "docs_unchanged", "docs_refused", "docs_failed"]
     .every(field => run[field] === 0)) return null;
