@@ -3816,6 +3816,19 @@ The day reservation can append two pipe-separated UTC retry timestamps.
 Older Workers still see the day as spent. Available balances never replace
 current balances. Provider failures remain missing proof.
 
+A SimpleFIN account that began the day with an unresolved gap, and still has it
+after a complete daily read, gets one look at the older days: one more request
+per connection and day under the same reservation, for at most 45 days and at
+most 20 seconds, after the usual read has done its work. A payment that the bank
+listed late is added only when the saved postings reproduce the gap, the reply
+shows the compared balance, and the new payments together, or exactly one
+combination of them, close it. Days before the opening and days that the owner
+compared with the bank stay as they are. The only saved row that this step may
+change is one that it added itself: it takes it back when the bank's newer
+complete list no longer has it and the gap is exactly that payment. One batch
+behind the unchanged ledger inventory and comparison writes everything. A
+payment that stays missing for longer than 45 days remains an unresolved gap.
+
 The first usable observation freezes an opening bank position and the signed
 posted ledger total at that cut. Later checks compare that fixed opening plus
 posted changes with the independent current balance. A same-day balance used by
