@@ -1,7 +1,7 @@
 const transferVerb = '(?:(?:(?:online|mobile|internet)(?: banking)?|automatic|scheduled|recurring|internal|account|bank|funds|ach) )?(?:transfers?|xfer|xfr|trf|tfr)|(?:incoming |outgoing )?wire(?: transfer)?(?: in| out)?|ach (?:credit|debit)|zelle(?: payment| transfer)?';
 const transferLead = new RegExp('^(?:' + transferVerb + ')(?=\\s|$)', 'i');
 const directedTransfer = new RegExp('^(' + transferVerb + ') (to|from|into) (.+)$');
-const genericTransfer = new RegExp('^(?:' + transferVerb + ')(?: in| out| credit| debit)?$');
+const genericTransfer = new RegExp('^(?:' + transferVerb + ')(?: in| out| credit| debit| withdrawal| deposit)?$');
 const reference = '(?:ref(?:erence)?|conf(?:irmation)?|trace|transaction(?: id)?|trn|id)\\.?(?: (?:number|no\\.?))?(?:\\s*[:#]+\\s*|\\s+)';
 const code = '(?=[a-z0-9/-]*\\d)[a-z0-9]+(?:[-/][a-z0-9]+)*';
 const leadingReference = new RegExp('^(' + transferVerb + ') ' + reference + code + ' (?=(?:to|from|into) )', 'i');
@@ -107,6 +107,31 @@ function plaidTransferCode(row) {
   return code;
 }
 
+// Banks print a product name or the holder before an account's digits, and use
+// verbs outside the closed list. After "to" or "from" the digits of the actual
+// counterpart still name it. Other digits, or a wrong kind, veto the match.
+const accountDigits = /(?:x{2,}|[*•.]{2,}|\b(?:account|acct|checking|chk|savings|sav|ending)\b[^\d;]{0,12})\d*(\d{4})(?!\d)/gi;
+const masksOf = account => [account, ...(account.members || [])].map(a => a.mask).filter(mask => /^\d{4}$/.test(mask || ''));
+
+function namedCounterpart(row, self, other, accounts) {
+  const details = plaidDetails(row), theirs = masksOf(other);
+  const shared = [...accounts.values()].some(a => a !== other && masksOf(a).some(mask => theirs.includes(mask)));
+  const wrongKind = other.account_kind === 'savings' ? /\b(?:checking|chk)\b/i : /\b(?:savings|sav)\b/i;
+  let named = null;
+  for (const text of [details.original_description, row.description].filter(Boolean)) for (const match of text.matchAll(accountDigits)) {
+    if (!shared && masksOf(self).includes(match[1])) continue;
+    const [, toward, between] = /.*\b(to|into|from)\b(.*)$/i.exec(text.slice(0, match.index) + match[0]) || [];
+    if (shared || !theirs.includes(match[1]) || !toward || wrongKind.test(between) ||
+        /from/i.test(toward) !== (row.direction === 'inflow')) return null;
+    named = 'exact';
+  }
+  if (named) return named;
+  // A transfer between two banks often names only the other bank. A wire names
+  // a bank as its route, so there it says nothing about whose money it is.
+  const bank = words(other.institution), said = words([details.original_description, row.description, row.payee].filter(Boolean).join(' '));
+  return bank && bank !== words(self.institution) && !/\b(?:\w*wire|wt|via)\b/.test(said) && (' ' + said + ' ').includes(' ' + bank + ' ') ? 'other_bank' : null;
+}
+
 function transferLeg(row, self, other, accounts, resolves) {
   if (!plaidTransferCode(row)) return null;
   const details = plaidDetails(row);
@@ -120,14 +145,13 @@ function transferLeg(row, self, other, accounts, resolves) {
   const endpoint = directedTransferEndpoints(memo);
   if (endpoint?.form === 'bilateral') {
     const [posting, peer] = row.direction === 'outflow' ? [endpoint.source, endpoint.destination] : [endpoint.destination, endpoint.source];
-    return resolves(posting, self, accounts) && belongsToOther(peer) ? 'exact' : null;
-  }
-  if (endpoint) {
+    if (resolves(posting, self, accounts) && belongsToOther(peer)) return 'exact';
+  } else if (endpoint) {
     if (endpoint.direction !== (row.direction === 'outflow' ? 'to' : 'from')) return null;
     if (belongsToOther(endpoint.locator)) return 'exact';
-    return namesBank(endpoint.locator) ? 'bank' : null;
-  }
-  return genericTransfer.test(text) ? 'generic' : null;
+    if (namesBank(endpoint.locator)) return 'bank';
+  } else if (genericTransfer.test(text)) return 'generic';
+  return other ? namedCounterpart(row, self, other, accounts) : null;
 }
 
 export function possiblePlaidOwnCredit(row, self, accounts, resolves) {
@@ -192,6 +216,6 @@ export function plaidTransferPairEvidence(pair, accounts, resolves) {
   }
   // The caller already established a unique exact-cents/date match. Without
   // a locator, paired account-transfer codes still yield an estimated reading.
-  return debit === 'generic' && credit === 'generic' &&
-    [pair.out, pair.in].every(row => /_ACCOUNT_TRANSFER$/.test(plaidTransferCode(row))) ? 'plaid_transfer_categories' : null;
+  return [debit, credit].every(leg => ['generic', 'other_bank'].includes(leg)) &&
+    [pair.out, pair.in].every(row => /_(?:ACCOUNT_TRANSFER|SAVINGS)$/.test(plaidTransferCode(row))) ? 'plaid_transfer_categories' : null;
 }
