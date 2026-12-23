@@ -605,6 +605,24 @@ test('F3: pay, a purchase and its own refund, all listed late, are the whole dif
   assert.deepEqual([state(s.check()), names(s).sort()], [['match', 0, 0], ['coffee', 'payroll', 'tools', 'tools-back']]);
 });
 
+test('K2: a listed payment is not left out while its refund is still on the way', async t => {
+  // On day 13 the refund of the tools is in the balance but not in the list, so the rent alone makes the difference.
+  const s = await bank(t), rows = [pay('coffee', 4, -4.75), pay('tools', 8, -64.2, 13, 9), pay('rent', 9, -35, 13, 10), pay('tools-back', 12, 64.2, 16, 13)];
+  await s.through(3, 15, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['gap', -3500, 1], ['coffee']]);
+  await s.through(16, 18, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['coffee', 'tools', 'rent', 'tools-back']]);
+});
+
+test('K2: a payment the opening balance may have held does not hold up a later one', async t => {
+  // The opening balance of day 2 held the payment dated day 5. It is listed late, and so is the one that is missing.
+  const s = await bank(t), rows = [pay('coffee', 4, -4.75), held('early', 5, -12, 9), pay('late', 8, -20, 12, 9)];
+  await s.through(3, 11, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['gap', -2000, 1], ['coffee']]);
+  await s.through(12, 14, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['coffee', 'late']]);
+});
+
 test('F4: saved payments that get new references do not hide a late payment', async t => {
   const s = await bank(t), plain = [];
   for (let d = 3; d < 24; d++) plain.push(pay('a' + d, d, -5 - d / 100), pay('b' + d, d, -60 - d / 100));

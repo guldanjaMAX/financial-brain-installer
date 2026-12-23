@@ -1427,7 +1427,9 @@ async function missingPayments(account, { inventory, saved, gap, first, settled,
     if (only) return null;
     only = chosen;
   }
-  return only && fits(only) ? { add: only } : null;
+  // Only a payment the opening may already have held can be left out. Any other one has moved the balance too,
+  // and what evens it out is not listed yet: a part that fits before that is an accident.
+  return only && fits(only) && sure.every(txn => only.includes(txn) || txn.postedOn <= addDays(opening, 3)) ? { add: only } : null;
 }
 
 async function saveMissingPayments(env, tenantId, { before, check, inventory, gap }, { add: payments, back }, stamp) {
