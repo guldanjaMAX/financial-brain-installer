@@ -3,7 +3,7 @@ import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/l
 import { atStorageLimit, storageLine, storageHold, storageWait, STORAGE_FULL, isStorageFull } from "./worker/src/lib/storage.js";
 import { photoMime, isImageFile, PHOTOS_OFF_LINE } from "./worker/src/lib/folder-photo-format.js";
 import { gmailAttachmentBudget, gmailAttachmentPrefix, recordGmailAttachments, gmailAttachmentSummary, runGmailAttachmentBackfill, settleGmailAttachments } from './operations/gmail-attachments.mjs';
-import { inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
+import { brainNotReadyMessage, inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { activateMetadataIndexes } from "./operations/vectorize-metadata.mjs";
 import { withSetupTimings, setupTimingStep, isReadinessRetry } from "./operations/setup-timings.mjs";
@@ -498,7 +498,10 @@ import {
 import { d1ResetDuringRemovalMessage, isD1TransientFaultBody } from "./operations/d1-transient-fault.mjs";
 import {
   requestSourceFamilyPageWithRetry,
+  sourceFamilyIndexWait,
   sourceFamilyInventoryRetryNotice,
+  SOURCE_FAMILY_INDEX_NOT_READY,
+  SOURCE_FAMILY_INDEX_WAIT_NOTICE,
   SOURCE_FAMILY_INVENTORY_RETRY_DELAYS_MS,
 } from "./operations/source-family-inventory-retry.mjs";
 import {
@@ -16873,7 +16876,9 @@ export async function listStoredSourceFamilies({
     let body = null;
     try { body = JSON.parse(raw); } catch { /* validated below */ }
     if (requireIndexed && (!res.ok || body?.indexed !== true)) {
-      throw new Error("A bounded inventory of stored files requires the completed family projection and a matching Worker; no compatibility scan was attempted");
+      throw Object.assign(new Error("A bounded inventory of stored files requires the completed family projection and a matching Worker; no compatibility scan was attempted"),
+        // A matching Worker that is still preparing its list says so. Only that answer is worth waiting for.
+        res.status === 409 && body?.code === SOURCE_FAMILY_INDEX_NOT_READY ? { code: SOURCE_FAMILY_INDEX_NOT_READY } : {});
     }
     if (cursor === "" && requestLabels && res.status === 400 &&
         body?.code === "unknown_field" && body?.field === "include_labels") {
@@ -19584,7 +19589,8 @@ export function describeLoadResult(result) {
       // completed provider check. Only this narrow, gap-free result may use
       // the Drive continuation exit policy below.
       const firstLoadStarted = result.complete === false &&
-        (result.seeded === true || result.more_history === true && result.first_load?.checked > 0) &&
+        (result.seeded === true || result.more_history === true && (result.first_load?.checked > 0 ||
+          result.first_load && result.brain_getting_ready === true)) &&
         !refused && !excluded && !heldForRetry && !result.failed && !result.failures &&
         !result.review_required && !result.pending_removals && !result.recovery_pending &&
         !result.first_load_error && !result.cause && !result.unread_inputs?.count;
@@ -19617,6 +19623,7 @@ export function describeLoadResult(result) {
         gmail_progress_deferred: result.gmail_progress_deferred === true,
         gmail_window_stalled: result.gmail_window_stalled === true,
         ...(result.gmail_quota_paused === true ? { gmail_quota_paused: true } : {}),
+        ...(result.brain_getting_ready === true ? { brain_getting_ready: true } : {}),
         ...(result.cause ? { cause: result.cause } : {}),
         review_required: result.review_required === true,
         pending_removals: result.pending_removals || 0,
@@ -19907,6 +19914,7 @@ export async function cmdLoad(manifestPath, options = {}) {
       Object.assign(entry, gmailSetAsideFields(normalizeGmailSetAside(legResults[0].gmail_set_aside_reasons)));
     }
     if (legResults.some(result => result.gmail_quota_paused === true)) entry.gmail_quota_paused = true;
+    if (legResults.some(result => result.brain_getting_ready === true)) entry.brain_getting_ready = true;
     const cause = legResults.find(result => result.cause)?.cause;
     if (cause) entry.cause = cause;
     entry.review_required = legResults.some(result => result.review_required === true);
@@ -20074,7 +20082,7 @@ export async function cmdLoad(manifestPath, options = {}) {
     !entry.review_required && !(options.deferGmailRemovals && entry.manifestKey === "gmail" &&
       (entry.pending_removals || entry.gmail_review_count || entry.gmail_progress_deferred)));
   const unexpectedPartial = entries.some(entry => entry.status === "partial" && !entry.gmail_quota_paused &&
-    !entry.gmail_catching_up && !entry.drive_first_load_started);
+    !entry.gmail_catching_up && !entry.drive_first_load_started && !entry.brain_getting_ready);
   if (unavailableCount || (!dryRun && partialCount &&
       (options.allowPartialRefresh !== true ? unexpectedPartial :
         (incompleteRefresh && !summary.more_history)))) {
@@ -20374,6 +20382,13 @@ const cmdIngestRemoteRun = async (
   const applyPreparedRemovals = options.applyDriveRemovals ?? applyDriveRemovals;
   const paceSleep = options.paceSleep ?? ((milliseconds) =>
     new Promise((resolve) => setTimeout(resolve, milliseconds)));
+  // One wait for this whole run, however often it asks for the stored files.
+  const brainReady = sourceFamilyIndexWait({
+    now: which === "drive" ? options.driveNow : options.ingestNowMs,
+    sleep: options.brainReadySleep,
+    stop: () => options.lifecycleYieldRequested?.() === true,
+    onWait: () => info(SOURCE_FAMILY_INDEX_WAIT_NOTICE),
+  });
   // IMAP holds its own mailbox credential and never touches the Google store.
   // Resolving googleAuth unconditionally would refuse an IMAP sync on a machine
   // that has deliberately never connected Google, which is most of them.
@@ -20538,7 +20553,7 @@ const cmdIngestRemoteRun = async (
           if (options.allowPartialRefresh === true && error.transport === "timeout" && error.retryable === true) error.driveRequestTimeout = true;
           throw error;
         }),
-        readStoredFamilies, firstLoadInventory:readStoredFamilies,
+        readStoredFamilies, firstLoadInventory:readStoredFamilies, brainReady,
         readStoredInventory: ({deadlineAt, now}) => listPreparedSourceFamilies({base, adminKey, source:sourceName,
           requireIndexed:true, includeServerObservedAt:true, deadlineAt, now}),
         readStoredPage: pageCursor => listPreparedSourceFamilies({base,adminKey,source:sourceName,
@@ -21877,6 +21892,19 @@ const cmdIngestRemoteRun = async (
         gmailWindowPaused = true; gmailMoreHistory = true; return null;
       }
     };
+    // The first load of a new Brain waits here for the list of stored mail. A
+    // Brain that is not ready in time ends the window like a deadline does, and
+    // takes the calm path of a run that yielded: nothing failed or was lost.
+    const readStoredMail = request => gmailRead(async opts => {
+      for (;;) {
+        try { return await listPreparedSourceFamilies({ base, adminKey, source: sourceName, requireIndexed: true, ...request, ...opts }); }
+        catch (error) {
+          if (await brainReady.again(error, options.ingestDeadlineAt)) continue;
+          if (brainReady.ended) gmailYielded = true;
+          throw error;
+        }
+      }
+    });
     // Checkpoint changes that the next durable save must carry. Declared
     // before the first saved-window check below can run.
     let resolvedSinceSave = 0;
@@ -22019,10 +22047,9 @@ const cmdIngestRemoteRun = async (
           let nextRecovery;
           if (recovery.stage === "stored") {
             const storedPage = dry ? { families: new Set(), nextCursor: null }
-              : await listPreparedSourceFamilies({ base, adminKey, source: sourceName,
-                requireIndexed: true, singlePage: true, pageCursor: recovery.page_cursor || "" });
-            page = { ids: [...storedPage.families].map(uid => uid.slice(sourceName.length + 1)), nextPageToken: null };
-            nextRecovery = { ...recovery, page_cursor: storedPage.nextCursor,
+              : await readStoredMail({ singlePage: true, pageCursor: recovery.page_cursor || "" });
+            page = storedPage && { ids: [...storedPage.families].map(uid => uid.slice(sourceName.length + 1)), nextPageToken: null };
+            nextRecovery = storedPage && { ...recovery, page_cursor: storedPage.nextCursor,
               pages_completed: recovery.pages_completed + 1, complete: storedPage.nextCursor === null };
           } else {
             page = await gmailRead(opts => gmail.listMessagePage(getToken, { query: gmailFullQuery, pageToken: recovery.page_token, opts }));
@@ -22162,8 +22189,7 @@ const cmdIngestRemoteRun = async (
       if (walked && gmailNow() >= inventoryDeadline) break;
       const selected = inventory.ids.slice(inventory.next, inventory.next + Math.min(97, inventory.ids.length - walked));
       const requested = selected.map(id => `${sourceName}:${id}`);
-      const found = await gmailRead(opts => listPreparedSourceFamilies({ base, adminKey, source: sourceName,
-        uids: requested, requireIndexed: true, ...opts }));
+      const found = await readStoredMail({ uids: requested });
       if (!found) break;
       for (const uid of found) {
         if (!requested.includes(uid)) throw new Error("bounded Gmail inventory returned an unrequested identity");
@@ -23450,6 +23476,7 @@ const cmdIngestRemoteRun = async (
   if (gmailRetryBacklog) info(`${gmailRetryBacklog} held for retry; ${gmailNewRetryFailures} newly held. This ingest remains incomplete.`);
   if (which === "gmail" && state.gmail_last_batch_at) info(`Last successful Gmail batch: ${state.gmail_last_batch_at}`);
   if (gmailQuotaPaused) info(GMAIL_QUOTA_PAUSE);
+  else if (brainReady.ended) info(brainNotReadyMessage("Gmail"));
   else if (gmailYielded) info(GMAIL_YIELD_NOTE);
   else if (gmailMoreHistory) info("The bounded Gmail window was saved; more history remains for the next run.");
   if (totalRefused) {
@@ -23557,7 +23584,7 @@ const cmdIngestRemoteRun = async (
       gmail_window_stalled: gmailStalled,
       complete: !hasRemoteGap && !gmailMoreHistory, more_history: gmailMoreHistory,
       ...(gmailQuotaPaused ? { gmail_quota_paused: true } : {}),
-      ...(gmailYielded ? { gmail_yielded_to_daily: true } : {}),
+      ...(brainReady.ended ? { brain_getting_ready: true } : gmailYielded ? { gmail_yielded_to_daily: true } : {}),
       last_batch_at: state.gmail_last_batch_at || null, pending_removals: gmailOwnerPending } : {}),
   };
   } catch (error) {

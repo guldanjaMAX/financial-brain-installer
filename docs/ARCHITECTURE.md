@@ -551,6 +551,10 @@ bounded Drive feed retains its own admission budget. Healthy siblings continue.
 Changing the original revision or approved OCR policy permits a fresh attempt.
 A complete readable replacement clears its entry only after stored acceptance.
 Existing closed Drive reader failures join the queue on the next quiet check.
+A folder walk that finished apart from a few unreadable files keeps the files it
+saved, reports how many are left and leaves the daily slot open for another try.
+A file that was never stored leaves the queue once a whole walk no longer finds
+it in the folder.
 An explicit owner reset can request one retry per held identity in that run;
 ordinary retries remain bounded. A complete OCR reading clears unread work
 while its machine-derived text remains unverified in answer scoring.
@@ -658,7 +662,8 @@ provider continuation tokens stay in private state, and the mailbox marker
 stays before unread work. Accepted batches atomically checkpoint their suffix.
 The runner verifies stored identities only in groups of 97 with `require_index`;
 an older Worker or unfinished projection cannot widen this read or use the
-legacy documents scan. Scanner/policy recovery first walks mailbox pages,
+legacy documents scan. The first load of a new Brain waits for its projection
+(see Indexed source-family inventory). Scanner/policy recovery first walks mailbox pages,
 then walks stored families in separately checkpointed indexed 1,000-family
 pages, classifying omitted old items without inferring deletion from absence.
 
@@ -1131,6 +1136,8 @@ budget exceeds one; at one, checkpointed turns alternate retries and the feed.
 A held-item retry failure remains durable and incomplete while unrelated feed
 work continues. Before retry admission, a pending feed turn is saved; if recovery
 exhausts the time budget or is interrupted, the next run starts with the feed.
+Every daily reads new change pages before held retries, restores and the
+first-load walk, newest change first, and reports how many files still wait.
 The same entry boundary handles current-page and held work, including typed
 OCR pending-page retries. A failed current item also saves a feed turn so a slow
 PDF cannot own the saved-page suffix on every restart. Family readback errors
@@ -1604,6 +1611,19 @@ candidates retain the document primary-key range and all provenance checks.
 Work is proportional to page members, including label aggregation; a family
 with many physical documents necessarily costs more than a one-row family.
 Neither preparation nor the fast path changes the CLI's D1-only retry rule.
+
+A new Brain has no completion receipt until its first scheduled pass, some time
+after Setup. A bounded read with `require_index` answers HTTP 409
+`family_index_not_ready` until then. The first Gmail and Drive load treats that
+one answer as a wait: `sourceFamilyIndexWait` in
+`operations/source-family-inventory-retry.mjs` asks again every ten seconds for
+at most three minutes per import run. It ends sooner at the run's own deadline
+or when the daily is waiting for its turn. A Drive window gets the waited time
+back, never beyond the end of the run. Any other answer, an older Worker
+included, keeps its earlier path. When the wait ends too early, the source keeps
+its saved place, its receipt claims neither a failure nor a finished check, and
+the daily reports `brain_getting_ready` and tries again at the next update.
+Drive change pages do not need the projection and never wait for it.
 Recovery inventories include both derived tables but omit them from exports;
 target triggers and a fresh local walk rebuild them from restored documents.
 

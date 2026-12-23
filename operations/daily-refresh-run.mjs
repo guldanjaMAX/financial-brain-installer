@@ -1,6 +1,6 @@
 import { isStorageFull, STORAGE_FULL, storageLine } from "../worker/src/lib/storage.js";
 import { LocalCheckTimeout } from "./local-check.mjs";
-import { CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
+import { brainNotReadyMessage, CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
 import { sourceProgress, sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.mjs';
@@ -648,6 +648,7 @@ export async function runDailyRefresh({
         let gmailCause = null;
         let budgetContinuation;
         let driveTimeout = false;
+        let brainNotReady = false;
         let driveRead = 0, driveCaughtUp = false, driveFileErrors = false, driveBacklog;
         const gmailReadAttempts = isGmail ? new Set() : undefined;
         let windowCheckpoint = checkpointBefore;
@@ -706,7 +707,9 @@ export async function runDailyRefresh({
           }
           lock.assertOwned();
           driveTimeout = isDrive && selected?.cause?.stage === "brain_request_timeout";
-          if (budgetContinuation || driveTimeout) break;
+          // One wait for the whole source is enough. The next update tries again.
+          brainNotReady = selected?.brain_getting_ready === true;
+          if (budgetContinuation || driveTimeout || brainNotReady) break;
           // A quiet recent pass leaves the history checkpoint unchanged.
           if (runResult?.more_history === true && unchangedCheckpoint && !(dailyRecent && selected?.recent_pass)) break;
         } while ((isDrive || (isGmail && !gmailCause && runResult?.gmail_quota_paused !== true && runResult?.gmail_window_stalled !== true && windows < 32)) && runResult?.more_history === true &&
@@ -742,7 +745,7 @@ export async function runDailyRefresh({
           !runResult.failed && !runResult.unavailable && !runResult.review_required;
         // A queue still making progress without any retry errors keeps its
         // ordinary continuation status. Both outcomes show the remaining count.
-        const partialDrive = backlog && (driveFileErrors || driveBacklog.retries > 0 || !runResult.more_history);
+        const partialDrive = !brainNotReady && backlog && (driveFileErrors || driveBacklog.retries > 0 || !runResult.more_history);
         if ((isDrive || isGmail) && (runResult?.more_history === true || partialDrive)) {
           const cause = partialDrive && driveFileErrors ? { issue_code: "INGEST_FAILED", stage: "file_failed" } :
             isDrive && runResult.entries?.find(entry =>
@@ -750,7 +753,7 @@ export async function runDailyRefresh({
           const completedAt = timestamp(now);
           const storage = isDrive && storageLine(runResult.entries?.find(entry => entry.key === source.run_key)?.storage_wait);
           const waiting = backlog && !storage ? driveBacklog.waiting : 0;
-          const continuationReason = waiting ? driveBacklogMessage(driveRead, waiting, driveFileErrors) : storage || (driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
+          const continuationReason = brainNotReady ? brainNotReadyMessage(isDrive ? "Google Drive" : "Gmail") : waiting ? driveBacklogMessage(driveRead, waiting, driveFileErrors) : storage || (driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
             cause ? dailySourceAttention({ source: source.source_names?.[0] || source.key, issue_code: cause.issue_code, cause }) : gmailCause ? "Gmail could not check saved messages. Ask your installer to check it." :
             isGmail && runResult.gmail_quota_paused ? GMAIL_QUOTA_PAUSE :
             isGmail && runResult.gmail_window_stalled ? "Gmail could not finish this window and will retry from its saved checkpoint." :
@@ -763,7 +766,7 @@ export async function runDailyRefresh({
             ...(waiting ? { drive_files_read: driveRead, drive_waiting: waiting } : {}),
             ...gmailCause, ...gmailOmissions, ...gmailReview,
             freshness_advanced: false, ...recent, more_history: true, windows_completed: windows,
-            reason_code: partialDrive ? (driveFileErrors ? "drive_file_errors" : "drive_backlog") :
+            reason_code: brainNotReady ? "brain_getting_ready" : partialDrive ? (driveFileErrors ? "drive_file_errors" : "drive_backlog") :
               driveTimeout ? "brain_request_timeout" : isDrive ? "drive_continuation_budget" : "gmail_continuation_budget",
             ...(partialDrive ? { check_verified: false } : isDrive ? { check_verified: false, drive_stop_reason: cause?.stage ??
               (driveTimeout ? "brain_request_timeout" : Date.parse(completedAt) >= sourceDeadlineAt ? "budget" : "checkpoint_unchanged") } : {}),
@@ -1094,8 +1097,8 @@ export async function runDailyRefresh({
           skipped: "DAILY_SOURCE_UNAVAILABLE", unavailable: "DAILY_SOURCE_UNAVAILABLE",
         }[entry.status] || "DAILY_SOURCE_INCOMPLETE"),
       };
-      const fixedReason = ["local_read_failed", "drive_backlog", "drive_file_errors", "brain_request_timeout", "drive_owner_review", "bank_slot_unverified", "gmail_read_review", "gmail_proof_deferred", "gmail_continuation_budget", "source_progress_stalled", "source_progress_checkpoint_unavailable", "source_progress_provider_cooldown"].includes(entry.reason_code);
-      const ownerReason = ["local_read_failed", "drive_backlog", "drive_file_errors", "drive_owner_review", "bank_slot_unverified"].includes(entry.reason_code) ? entry.reason : issue.source + ": " + entry.reason;
+      const fixedReason = ["brain_getting_ready", "local_read_failed", "drive_backlog", "drive_file_errors", "brain_request_timeout", "drive_owner_review", "bank_slot_unverified", "gmail_read_review", "gmail_proof_deferred", "gmail_continuation_budget", "source_progress_stalled", "source_progress_checkpoint_unavailable", "source_progress_provider_cooldown"].includes(entry.reason_code);
+      const ownerReason = ["brain_getting_ready", "local_read_failed", "drive_backlog", "drive_file_errors", "drive_owner_review", "bank_slot_unverified"].includes(entry.reason_code) ? entry.reason : issue.source + ": " + entry.reason;
       const ownerAttention = entry.reason_code === "local_google_connection_required" ? entry.attention
         : ["drive_owner_review", "bank_slot_unverified"].includes(entry.reason_code) ? entry.reason
         : entry.reason_code === "source_inventory_unavailable"
@@ -1113,7 +1116,7 @@ export async function runDailyRefresh({
     const mixedCoverage = (previouslyCovered || sourceResults.some(entry => entry.status === "complete" || entry.check_verified)) &&
       sourceResults.some(entry => entry.status !== "complete");
     const resumesAfterBudget = sourceResults.some(entry => entry.more_history === true &&
-      ["brain_request_timeout", "drive_continuation_budget", "drive_owner_review", "source_continuation_budget"].includes(entry.reason_code));
+      ["brain_getting_ready", "brain_request_timeout", "drive_continuation_budget", "drive_owner_review", "source_continuation_budget"].includes(entry.reason_code));
     // An unattended slot can end before any source proves freshness. Keep its
     // receipts and retry eligibility without turning that gap into a failed task.
     const failed = scheduledInvocation ? sourceResults.some(entry => entry.status === "failed")

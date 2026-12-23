@@ -141,6 +141,11 @@ export function localReadFailureMessage(files, label = LABELS.upload) {
     `Open ${one ? "that file" : "each one"} and save it again, or take it out of the folder. The next update will try again.`;
 }
 
+// A new Brain prepares its list of stored files a little after Setup.
+export function brainNotReadyMessage(label = "This source") {
+  return `${label} is waiting because your Brain is still getting ready. The next update will try again.`;
+}
+
 // A bank with an open problem needs the owner. An unfinished check does not.
 export function bankAttentionMessage(banks = 0, label = LABELS.bank_activity) {
   return `${label}: ` + (banks > 0
@@ -189,6 +194,9 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   if (source.kind === "gmail" && (["SOURCE_PROGRESS_STALLED", "source_progress_stalled", "source_progress_checkpoint_unavailable"].includes(code) ||
       (validSourceProgress(source.progress) && source.progress.reason_code === "stalled"))) {
     return needs("Ask your installer to check the saved Gmail checkpoint.");
+  }
+  if (source.reason_code === "brain_getting_ready" && source.status === "deferred" && !source.issue_code) {
+    return make("catching_up", brainNotReadyMessage(label));
   }
   const driveErrors = source.reason_code === "drive_file_errors" && source.cause?.stage === "file_failed";
   if (source.kind === "drive" && positive(source.drive_waiting) &&

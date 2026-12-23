@@ -76,3 +76,57 @@ export async function requestSourceFamilyPageWithRetry(request, {
     await sleep(delayMs);
   }
 }
+
+/**
+ * A new Brain cannot list its own stored files yet. The Worker's every-minute
+ * timer prepares that list a little after Setup and answers HTTP 409
+ * "family_index_not_ready" until then. That is a wait and not a fault, so the
+ * first mail and Drive load asks again inside the same run.
+ *
+ * ONE ALLOWANCE PER IMPORT RUN. Every read of the run shares it, so waits never
+ * add up. It ends at its own limit, at the run's deadline or when another
+ * update is waiting for its turn, whichever comes first. The error then carries
+ * the reason both loaders already use for their own deadline: stop here, keep
+ * the saved place and claim nothing.
+ *
+ * ONLY THIS ANSWER IS WAITED FOR. An older Worker, a refused key and every
+ * other failure keep the path they had.
+ */
+export const SOURCE_FAMILY_INDEX_NOT_READY = "family_index_not_ready";
+export const SOURCE_FAMILY_INDEX_WAIT_LIMIT_MS = 180_000;
+export const SOURCE_FAMILY_INDEX_WAIT_DELAY_MS = 10_000;
+export const SOURCE_FAMILY_INDEX_WAIT_NOTICE = "Your Brain is still getting ready. This can take a few minutes.";
+
+export function sourceFamilyIndexWait({
+  limitMs = SOURCE_FAMILY_INDEX_WAIT_LIMIT_MS,
+  delayMs = SOURCE_FAMILY_INDEX_WAIT_DELAY_MS,
+  now = Date.now,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  stop = () => false,
+  onWait = () => {},
+} = {}) {
+  let until = null;
+  let waited = 0;
+  let ended = false;
+  return {
+    /** True after a pause: ask again. False: another answer, or no time left. */
+    async again(error, deadlineAt = Infinity) {
+      if (error?.code !== SOURCE_FAMILY_INDEX_NOT_READY) return false;
+      if (until === null) {
+        until = now() + limitMs;
+        onWait();
+      }
+      const next = now() + delayMs;
+      // Count the pauses too: a clock that stands still must not wait forever.
+      if (waited + delayMs > limitMs || next > until || next >= deadlineAt || stop()) {
+        ended = true;
+        error.reason = "requestDeadline";
+        return false;
+      }
+      waited += delayMs;
+      await sleep(delayMs);
+      return true;
+    },
+    get ended() { return ended; },
+  };
+}

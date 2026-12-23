@@ -1323,7 +1323,9 @@ immutable message body again when its D1 family and scanner receipt are proven.
 Gmail runs save an identity-only pending window before sending. Each accepted
 batch saves its remaining queue and last batch time. Stored truth checks are
 strictly filtered, indexed groups of 97; `require_index` fails visibly until the
-schema-59 projection is ready and never falls back to a full-source walk.
+schema-59 projection is ready and never falls back to a full-source walk. The
+first Gmail and Drive load of a new Brain waits for that projection inside the
+same run, for at most three minutes, and then ends calmly with its place saved.
 One invocation reads at most 256 KiB of history JSON before parsing, slicing
 that bounded page into at most 1,000 actions, with up to 100 durable retries.
 A larger response is cancelled and enters checkpointed mailbox recovery. Its private page
@@ -2362,9 +2364,17 @@ fails, hits a provider limit, is deferred, or needs approval, the run reports
 `partial`. Successful sources retain their verified freshness. A saved Gmail
 continuation also reports `partial` and resumes on the next daily run. When
 an unattended run has no confirmed check and only holds, readiness gaps, or
-deferrals, it reports `deferred` and retains each source outcome. A failed
-source attempt without verified coverage still reports `failed`. A fully
-checked run reports `complete`.
+deferrals, it reports `deferred` and retains each source outcome. `failed` is
+kept for a run in which nothing worked: a source attempt failed, no source was
+verified, none except the bank was partly loaded, and no finished window saved a
+new or changed record. A fully checked run reports `complete`.
+
+One source receipt tells the owner what is left. `local_read_failed` counts the
+files a finished folder walk could not read and saves the other files.
+`drive_backlog` counts the Drive files that still wait. `brain_getting_ready`
+means a new Brain had not finished its list of stored files in time. A bank with
+an open problem asks for a look; a bank check that did not finish only says so.
+Owner lines show times in the time zone of this computer.
 Daily status, its freshness rows, and local `brain health` name sources that
 need attention. The scheduled runner exits 0 for `partial` and `deferred` on
 Windows Task Scheduler and macOS launchd, and exits 1 for `failed`. Native

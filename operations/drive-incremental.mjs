@@ -321,6 +321,8 @@ export async function runDriveIncremental({
   // The same answer for up to 97 waiting files in one request.
   ownerRemovedAmong = null,
   readStoredFamilies, readStoredPage, firstLoadInventory, runStartedAt, storagePercent,
+  // Waits for a new Brain that is still preparing its list of stored files.
+  brainReady = { again: async () => false },
 }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) throw new TypeError("Drive concurrency must be from 1 through 8");
   if (!Number.isInteger(bootstrapLimit) || bootstrapLimit < 0 || bootstrapLimit > 3) throw new TypeError("Setup Drive sample must be bounded by three");
@@ -388,7 +390,7 @@ export async function runDriveIncremental({
     }
     if (result.photos_off) save();
   }
-  const windowDeadline = Math.min(deadlineAt, started + budget.timeBudgetMs);
+  let windowDeadline = Math.min(deadlineAt, started + budget.timeBudgetMs);
   const withinBudget = () => result.scanned < budget.maxFiles && now() < windowDeadline;
   // Side by side, a feed turn is bounded by its minute. One page of files that
   // are settled at a glance must not use the turn up. A caller's limit stays.
@@ -838,9 +840,23 @@ export async function runDriveIncremental({
         }
       };
       try {
-        await runDriveFirstLoad({drive,getToken,state,sourceName,policy,process,readStoredFamilies:inventory,save,now,
-          deadlineAt:end,maxFiles,maxPages:budget.maxPages});
+        for (;;) {
+          try {
+            await runDriveFirstLoad({drive,getToken,state,sourceName,policy,process,readStoredFamilies:inventory,save,now,
+              deadlineAt:end,maxFiles,maxPages:budget.maxPages});
+            break;
+          } catch (error) {
+            // The listed page is saved. Waiting for a new Brain is not work, so
+            // this window gets the same time back, up to the end of the run.
+            const before = now();
+            if (!await brainReady.again(error, deadlineAt)) throw error;
+            const waited = now() - before;
+            end = Math.min(deadlineAt, end + waited);
+            windowDeadline = Math.min(deadlineAt, windowDeadline + waited);
+          }
+        }
       } catch (error) {
+        if (brainReady.ended && error.reason === 'requestDeadline') result.brain_getting_ready = true;
         if (error.reason === 'requestDeadline' || now() >= end && ['AbortError','TimeoutError'].includes(error.name)) return;
         if (error.code === 'storage_full' || error.driveRequestTimeout || error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' || result.seeded) throw error;
         result.first_load_error = display(error.message || 'Drive could not finish checking an approved folder.');
@@ -1279,7 +1295,7 @@ export async function driveIncrementalCommand({
   concurrency = 1, newestFirst = false, photosLater = false, photos = true,
   isOwnerRemoved = async () => false, ownerRemovedAmong = null,
   readDriveFamily = readDriveSingleFamily, readCurrentParts = readCurrentIngestParts, request = fetch,
-  readStoredFamilies, readStoredPage, firstLoadInventory, readStoredInventory, rerunAnswerSelfcheck,
+  readStoredFamilies, readStoredPage, firstLoadInventory, readStoredInventory, rerunAnswerSelfcheck, brainReady,
 }) {
   checkpoint = checkpointWriter(checkpoint);
   save = checkpointWriter(save);
@@ -1548,7 +1564,7 @@ export async function driveIncrementalCommand({
         priorTerminalToken: drainingRestores && result?.feed_caught_up && !result.recovery_pending &&
           !result.progress_checked ? state.sync_token : undefined,
         folderLoadCounts, folderLoadId,
-        readStoredFamilies, readStoredPage, firstLoadInventory,
+        readStoredFamilies, readStoredPage, firstLoadInventory, brainReady,
         onWindow: (window, changesScanned) => {
           if (window.photos_off) totals.photos_off ??= 0;
           for (const key of Object.keys(totals)) totals[key] += window[key] ?? 0;
@@ -1574,7 +1590,7 @@ export async function driveIncrementalCommand({
         (drainingRestores && result.more_history && (result.recovery_pending ||
           (!result.progress_checked && (proofAdvanced || result.created + result.updated > 0))));
       if (result.feed_caught_up && continueAfterFeed) requested.clear();
-    } while (drain && !bootstrapLimit && !result.first_load_error && (!result.seeded || result.first_load) &&
+    } while (drain && !bootstrapLimit && !result.first_load_error && !result.brain_getting_ready && (!result.seeded || result.first_load) &&
       (!result.feed_caught_up || (continueAfterFeed && !storageWait(storagePercent,"history"))) && now() < deadlineAt);
     windowsFinished = true;
     Object.assign(result, totals);
