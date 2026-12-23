@@ -5076,6 +5076,7 @@ export async function cmdHealth(manifestPath, {
   const documentsUrl = `${base}/api/admin/brain/documents`;
   let documentsTransportRetryAvailable = true;
   let projectionReadinessPrepared = false;
+  let rebuildAhead = false;
   const requestDocuments = async () => {
     try {
       return await request(documentsUrl, {
@@ -5198,7 +5199,7 @@ export async function cmdHealth(manifestPath, {
         // paused Worker generation. Perform the update's one exact D1 rebase
         // only at this point, then refresh the authenticated receipt before
         // accepting or refusing projection readiness.
-        await prepareProjectionReadiness();
+        rebuildAhead = (await prepareProjectionReadiness(inventory.vector_readiness))?.rebuild === true;
         projectionReadinessPrepared = true;
         if (i >= receiptAttempts) {
           die(
@@ -5306,6 +5307,9 @@ export async function cmdHealth(manifestPath, {
               "      Health cannot pass from queue depth alone because Vectorize mutations are asynchronous."
           );
         }
+        // The update rebuilds this index itself after its database step, under
+        // the same pause. Asking for a finished index here stops every retry.
+        if (rebuildAhead) return;
         if (backlog.pending > 0) {
           const pendingLabel = backlog.pending_is_capped === true
             ? "over 10,000 pieces"
@@ -8365,10 +8369,10 @@ export async function cmdUpgrade(manifestPath, options = {}) {
             reachOnly: true,
             requireProjectionReady: true,
             prepareProjectionReadiness: Number(before?.schema_version || 0) >= 13
-              ? async () => {
+              ? async (readiness) => {
                   const context = { accountId, databaseId: dbId, queryDatabase };
                   const cut = await rebasePausedVerifiedProjection(context);
-                  if (cut.reason !== "vector_work_queued") return cut;
+                  if (cut.rebased) return cut;
                   // The authenticated health boundary has already proved this
                   // exact paused generation and backend. Only the existing v2
                   // lease/receipt protocol may finish accepted pause-window
@@ -8379,8 +8383,27 @@ export async function cmdUpgrade(manifestPath, options = {}) {
                             vector_projection_bootstrap_protocol AS protocol
                        FROM install_state WHERE id = 1`);
                   const row = state?.results?.[0];
+                  const queued = cut.reason === "vector_work_queued";
+                  // Going back, or a rebuild that was cut off, asks for a full
+                  // rebuild: that is this update's own step after the database
+                  // step. An empty queue whose last check was not made yet is
+                  // finished here, because a paused Worker never makes it.
+                  // Neither can remove a vector that D1 no longer knows.
+                  const rebuild = state?.results?.length === 1 && row.status === "bootstrap_required";
+                  if (rebuild || (!queued && readiness?.reason !== "accepted_mutation_processing")) {
+                    const exact = (await queryDatabase(accountId, dbId,
+                      `SELECT (SELECT COUNT(*) FROM chunks) AS expected_vectors,
+                              (SELECT COUNT(*) FROM vector_outbox WHERE op = 'delete') AS deletes`))?.results?.[0];
+                    if (![exact?.expected_vectors, exact?.deletes].every(value => Number.isSafeInteger(value) && value >= 0)) {
+                      throw new Error("the paused projection corpus count is invalid");
+                    }
+                    if (readiness?.actual_vectors - exact.deletes > exact.expected_vectors) {
+                      die(vectorCountMismatchFailure(exact.expected_vectors, readiness.actual_vectors, { pausedForUpgrade: true }));
+                    }
+                  }
+                  if (rebuild) return { ...cut, rebuild };
                   if (state?.results?.length !== 1 || !Number.isSafeInteger(Number(row?.schema_version)) ||
-                      Number(row.schema_version) < 13 || row.protocol !== "bootstrap-v2" ||
+                      Number(row.schema_version) < 13 || (queued && row.protocol !== "bootstrap-v2") ||
                       !["pending", "verified"].includes(row.status)) {
                     throw new Error("the paused queue cannot be completed from this unverified projection state; keep its recovery checkpoint");
                   }
