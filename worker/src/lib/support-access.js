@@ -903,7 +903,8 @@ export function supportSystemProjection(status) {
   if (Array.isArray(status.sources)) {
     out.sources = status.sources.map((source) => {
       const projected = {
-        label: [
+        // Keep the connector type, never an owner's account-specific suffix.
+        label: source.kind === "quickbooks" ? "QuickBooks" : [
         "Files you uploaded", "Google Drive", "Messages", "Email", "Calendar",
         "Meeting recordings", "QuickBooks", "Slack", "Notion",
         "Microsoft 365", "Dropbox", "Box", "HubSpot", "Banking transactions", "Custom business API", "Another source",

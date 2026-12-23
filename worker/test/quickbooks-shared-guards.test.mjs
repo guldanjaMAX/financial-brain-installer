@@ -266,7 +266,7 @@ test("relationship claims use registered kind through actual citation candidates
   }
 });
 
-test("owner and support status label either QuickBooks source generically", async () => {
+test("owner status distinguishes repeated QuickBooks sources and support keeps both labels generic", async () => {
   const status = await ownerSystemStatus({}, {
     health: () => ({ status: "ok" }),
     diagnose: async () => ({}), vectorReadiness: async () => ({}),
@@ -277,7 +277,7 @@ test("owner and support status label either QuickBooks source generically", asyn
     ] }),
   });
   assert.equal(status.sources.length, 3, "both label paths reached source projection");
-  assert.deepEqual(status.sources.map((source) => source.label), ["QuickBooks", "QuickBooks", "Files you uploaded"]);
+  assert.deepEqual(status.sources.map((source) => source.label), ["QuickBooks (quickbooks)", "QuickBooks (quickbooks desktop)", "Files you uploaded"]);
   const support = supportSystemProjection(status);
   assert.deepEqual(support.sources.map((source) => source.label), ["QuickBooks", "QuickBooks", "Files you uploaded"]);
 });
