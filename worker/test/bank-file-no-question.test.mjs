@@ -23,9 +23,12 @@ test('nothing is asked when the file ends before the live days and no payment ca
 });
 
 test('the question comes when the file reaches into the live days', async t => {
-  const { notes } = await told(await filled(t, '2026-08-20'));
-  assert.equal(notes.length, 1);
-  assert.match(notes[0], QUESTION);
+  const b = await filled(t, '2026-08-20');
+  const { notes, n } = await told(b);
+  assert.equal(n, b.rows('house').length);
+  assert.equal(notes.length, 2);
+  assert.match(notes[0], /^4 older copies left out for these dates \(\$67\.38 going out and \$5,024\.98 coming in\)/);
+  assert.match(notes[1], QUESTION);
 });
 
 for (const days of [1, 3, 5]) test(`the question comes when the file dates a purchase ${days} day(s) before the live link does`, async t => {
@@ -33,9 +36,17 @@ for (const days of [1, 3, 5]) test(`the question comes when the file dates a pur
     const first = all.find(row => row.day >= LIVE_FROM && row.minor < 0);
     return [...rows, { ...first, day: shift(first.day, -days) }].filter(row => row.day <= '2026-08-12').sort((a, b) => a.day.localeCompare(b.day));
   });
-  const { notes } = await told(b);
-  assert.equal(notes.length, 1);
-  assert.match(notes[0], QUESTION);
+  const { notes, n } = await told(b);
+  if (days === 5) {
+    // Outside the three-day named-payment window there is only a question.
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], QUESTION);
+  } else {
+    assert.equal(n, b.rows('house').length);
+    assert.equal(notes.length, 2);
+    assert.match(notes[0], /^1 older copy left out for these dates \(\$22\.35 going out\)/);
+    assert.match(notes[1], QUESTION);
+  }
 });
 
 test('a yes that was given stays in view and can be taken back', async t => {
