@@ -531,7 +531,11 @@ async function gmailCase(arm, expected) {
     assert.equal(commandFailure.supportCode, 'INGEST_FAILED');
     if (providerStatus) {
       const issue = { 401: 'AUTH_EXPIRED', 403: 'REMOTE_PERMISSION_DENIED', 429: 'RATE_LIMITED', 503: 'REMOTE_UNAVAILABLE' }[providerStatus] || 'INGEST_FAILED';
-      assert.deepEqual({ ...commandFailure.sourceCause }, { issue_code: issue, http_status: providerStatus }, arm);
+      const { gmail_stop: stop, ...cause } = commandFailure.sourceCause;
+      assert.deepEqual(cause, { issue_code: issue, http_status: providerStatus }, arm);
+      // The help note may also name the place: an error class and a line in our own code, nothing else.
+      assert.deepEqual(stop, { class_name: 'DriveError', file: 'google-drive.mjs', line: stop?.line }, arm);
+      assert.ok(Number.isSafeInteger(stop.line) && stop.line > 0, arm);
     }
     if (arm.startsWith('preview-')) {
       assert.equal(fixture.counters.preview, 1, 'the failed authenticated preview decision was reached');

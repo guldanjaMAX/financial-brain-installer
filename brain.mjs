@@ -23467,6 +23467,34 @@ const cmdIngestRemoteRun = async (
   // Body settlement is already durable. This separate bounded pass can never
   // move the normal body cursor or discard its pending window.
   const gmailBodiesSaved = tally.created + tally.updated;
+  const totalRefused = tally.refused + localRefused;
+  const gmailRetryBacklog = which === "gmail" ? gmailRetryMessageIds(state, sourceName).length : 0;
+  if (gmailRetryBacklog) gmailMoreHistory = true;
+  const gmailNewRetryFailures = which === "gmail"
+    ? gmailRetryMessageIds(state, sourceName).filter((id) => !gmailRetriesAtStart.has(id)).length : 0;
+  const driveReviewRequired = which === "drive" &&
+    (protectedDriveUids().size > 0 || malformedDriveIdentityCount > 0);
+  const gmailRemovalReviews = which === "gmail" ? Object.values(state.gmail_owner_removals || {}) : [];
+  const gmailPendingFamilies = which === "gmail" ? Object.keys(state.ingest_pending_families || {}).length : 0;
+  const gmailOwnerPending = gmailRemovalReviews.length + gmailPendingFamilies;
+  // Provider receipts count unreadable messages. The load also carries
+  // genuine attachment failures so the daily check cannot clear them.
+  const gmailUnreadableCount = which === "gmail" ? Object.keys(state.gmail_unreadable || {}).length : 0;
+  const gmailReviewCount = which === "gmail" ? Object.keys(state.gmail_retry_review || {}).length : 0;
+  const itemGap = sourceReceiptHasRemoteGap({
+    source: which, tally, totalRefused, coverageGaps, driveReviewRequired, retryableSkips: retryableOcrSkips,
+    durableRetries: gmailRetryBacklog,
+  });
+  const hasRemoteGap = itemGap || gmailMoreHistory || gmailReviewCount > 0 || !gmailProgressChecked;
+  const gmailStalled = which === "gmail" && !gmailRecent && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
+    JSON.stringify([...gmailRetriesAtStart]) === JSON.stringify(gmailRetryMessageIds(state, sourceName));
+  const gmailSweepReady = Boolean(state.gmail_sweep_pending) && !state.gmail_sweep_pending.blocked;
+  if (which === "gmail") {
+    if (!gmailMoreHistory && !hasRemoteGap && state.gmail_sweep_pending) {
+      delete state.gmail_sweep_pending;
+      saveState(statePath, state);
+    }
+  }
   // Check removals before any child request. Keep a nonempty preview
   // private until it is bound to the last saved state and database marker.
   const previewGmailRemovals = async () => {
@@ -23491,41 +23519,6 @@ const cmdIngestRemoteRun = async (
       gmailChildrenChecked = false;
     }
   }
-  const totalRefused = tally.refused + localRefused;
-  const gmailRetryBacklog = which === "gmail" ? gmailRetryMessageIds(state, sourceName).length : 0;
-  if (gmailRetryBacklog) gmailMoreHistory = true;
-  const gmailNewRetryFailures = which === "gmail"
-    ? gmailRetryMessageIds(state, sourceName).filter((id) => !gmailRetriesAtStart.has(id)).length : 0;
-  const driveReviewRequired = which === "drive" &&
-    (protectedDriveUids().size > 0 || malformedDriveIdentityCount > 0);
-  const gmailRemovalReviews = which === "gmail" ? Object.values(state.gmail_owner_removals || {}) : [];
-  const gmailPendingFamilies = which === "gmail" ? Object.keys(state.ingest_pending_families || {}).length : 0;
-  const gmailOwnerPending = gmailRemovalReviews.length + gmailPendingFamilies;
-  if (which === "gmail") gmailAttachments = gmailAttachmentSummary(state);
-  const backfillPending = which === "gmail" && state.gmail_attachment_backfill?.complete === false;
-  // Provider receipts count unreadable messages. The load also carries
-  // genuine attachment failures so the daily check cannot clear them.
-  const gmailUnreadableCount = which === "gmail" ? Object.keys(state.gmail_unreadable || {}).length : 0;
-  const gmailSetAside = which === "gmail" ? gmailSetAsideSummary(state) : null;
-  if (gmailAttachments?.unsupported) {
-    gmailSetAside.reasons.unsupported_attachment = gmailAttachments.unsupported;
-    gmailSetAside.count += gmailAttachments.unsupported;
-  }
-  const gmailReviewCount = which === "gmail" ? Object.keys(state.gmail_retry_review || {}).length : 0;
-  const itemGap = sourceReceiptHasRemoteGap({
-    source: which, tally, totalRefused, coverageGaps, driveReviewRequired, retryableSkips: retryableOcrSkips,
-    durableRetries: gmailRetryBacklog,
-  });
-  const hasRemoteGap = itemGap || gmailMoreHistory || gmailReviewCount > 0 || !gmailProgressChecked;
-  const gmailStalled = which === "gmail" && !gmailRecent && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
-    JSON.stringify([...gmailRetriesAtStart]) === JSON.stringify(gmailRetryMessageIds(state, sourceName));
-  const gmailSweepReady = Boolean(state.gmail_sweep_pending) && !state.gmail_sweep_pending.blocked;
-  if (which === "gmail") {
-    if (!gmailMoreHistory && !hasRemoteGap && state.gmail_sweep_pending) {
-      delete state.gmail_sweep_pending;
-      saveState(statePath, state);
-    }
-  }
   if (gmailReviewPlan) {
     const { ingest_removal_plan, ...checkpoint } = state;
     // Never re-sign a stale preview. A changed checkpoint requires the same
@@ -23541,6 +23534,13 @@ const cmdIngestRemoteRun = async (
       info(renderCliCommands(`Review this plan, then run: brain ingest <manifest> --from gmail --source ${sourceName} ` +
         `--apply-removals ${plan.fingerprint}` + (approval ? ` --approve-removals ${approval}` : "")));
     }
+  }
+  if (which === "gmail") gmailAttachments = gmailAttachmentSummary(state);
+  const backfillPending = which === "gmail" && state.gmail_attachment_backfill?.complete === false;
+  const gmailSetAside = which === "gmail" ? gmailSetAsideSummary(state) : null;
+  if (gmailAttachments?.unsupported) {
+    gmailSetAside.reasons.unsupported_attachment = gmailAttachments.unsupported;
+    gmailSetAside.count += gmailAttachments.unsupported;
   }
   // A manual handoff can clear multipart replacements during the preview.
   // Keep the original coverage hold, but use the remaining work for progress.
