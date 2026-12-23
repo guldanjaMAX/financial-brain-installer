@@ -730,7 +730,10 @@ function expenseSummary({ intent, accounts, requestedAccounts, omittedAccounts, 
   if (ledger.omitted_category_group_count) answer += `\nOther (${ledger.other_categories.count} categories): ${money(ledger.other_categories.total_minor)} ${ledger.other_categories.citations.map(n => `[${n}]`).join(" ")}.`;
   if (intent.showExcludedTransfers || (intent.interpretation && ledger.excluded_own_transfer_minor > 0)) answer += `\nExcluded detected own-account transfers: ${money(ledger.excluded_own_transfer_minor)}.`;
   else if (!moneyOut && ledger.excluded_own_transfer_minor > 0)
-    answer += `\nTransfers between your accounts, not counted as spending: ${money(ledger.excluded_own_transfer_minor)}.`;
+    // With no purchases, the only unsolicited figure should be zero.
+    answer += ordinary.length
+      ? `\nTransfers between your accounts, not counted as spending: ${money(ledger.excluded_own_transfer_minor)}.`
+      : "\nTransfers between your accounts are not counted as spending.";
   answer += `\nEvidence: ${citations.length} of ${ordinary.length} expense rows cited${omittedRowCount ? `, and ${omittedRowCount} more rows` : ""}.`;
   answer += coverageComplete
     ? `\nBank history: all ${accounts.length} accounts include ${intent.presentation.period(intent.from, intent.to)}.`

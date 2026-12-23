@@ -387,6 +387,7 @@ test("EA-R2 expense movement pairs require an in-window outgoing leg", async t =
     assert.equal(result.body.ledger.own_account_payments.total_minor, arm.paymentMinor);
     assert.equal(result.body.ledger.own_account_payments.count, arm.paymentCount);
     if (arm.paymentCount === 0) assert.doesNotMatch(result.body.answer, /\$512\.34/);
+    if (arm.transferMinor > 0) assert.match(result.body.answer, /transfers between your accounts are not counted as spending/i);
     assert.equal(f.modelCalls(), 0);
   }
 });
