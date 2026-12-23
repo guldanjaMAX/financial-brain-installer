@@ -754,6 +754,7 @@ test("Plaid durable runtime closes response-loss, sync, webhook, fallback, and r
     });
     assert.equal(updateReceipt.exchanged, false);
     assert.equal(updateReceipt.health_verified, true);
+    assert.equal(updateReceipt.verified_at, stamp, "the page can distinguish checks before and after sign-in");
     assert.equal(provider.count("/item/get"), 2);
     assert.equal(provider.count("/item/public_token/exchange"), 1);
     assert.equal(fixture.first(

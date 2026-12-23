@@ -112,7 +112,8 @@ async function run({ accounts = [], connections = [], entities = [], failAccount
 
 const ownedEntity = { entity_slug: "fixture-owner", label: "Owner", status: "active", relationship: "owned" };
 const repairSearch = "?mode=reauthorise&item_ref=fixture-bank";
-const repairReceipt = { item_ref: "fixture-bank", updated: true, exchanged: false, health_verified: true };
+const repairReceipt = { item_ref: "fixture-bank", updated: true, exchanged: false, health_verified: true,
+  verified_at: "2026-11-01T11:35:00Z" };
 async function completeLink(p, mode) {
   const start = p.nodes.get("start");
   assert.ok(visible(start) && !start.disabled, "the real Link action can be clicked");
@@ -396,6 +397,78 @@ test("normal first connect still reaches an explicit owner pick and verified Don
   assert.equal(visible(p.nodes.get("another")), true);
 });
 
+test("a matching verified sign-in waits for a strictly newer complete check of that login", async () => {
+  const checked = stamp => bank({ health: { state: "healthy", last_successful_sync_at: stamp } });
+  const later = checked("2026-11-01T11:50:00Z");
+  const p = await run({ accounts: [account(true)], connections: [currentBank()], search: repairSearch,
+    onExchange: () => ({ ...repairReceipt, verified_at: undefined }) });
+  await completeLink(p, "reauthorise");
+  const status = p.nodes.get("status");
+  assert.ok(visible(status));
+  assert.doesNotMatch(status.textContent, /sign-in is repaired/i, "sign-in alone is not a completed check");
+  for (const row of [
+    { ...later, item_ref: "other-login" }, checked("2026-11-01T11:15:00Z"),
+    checked("2026-11-01T12:30:00+01:00"), checked("2026-11-01T12:01:00Z"),
+    { ...later, history: { partial: true } }, { ...later, reconciliation: { refresh_pending: true } },
+  ]) {
+    p.state.connections = [row]; await p.reload();
+    assert.equal(p.nodes.get("connections").children.length, 1);
+    assert.doesNotMatch(status.textContent, /sign-in is repaired/i);
+    assert.equal(visible(p.nodes.get("another")), false);
+  }
+  p.state.connections = [later]; await p.reload();
+  assert.match(status.textContent, /Your bank sign-in is repaired/);
+  assert.equal(visible(p.nodes.get("another")), true);
+});
+
+test("a newer sync cannot confirm an unverified or different sign-in", async () => {
+  for (const change of [{ item_ref: "other-login" }, { updated: false }, { health_verified: false }, { exchanged: true }]) {
+    const p = await run({ accounts: [account(true)], connections: [currentBank()], search: repairSearch,
+      onExchange(state) {
+        state.connections = [bank({ health: { state: "healthy", last_successful_sync_at: NOW } })];
+        return { ...repairReceipt, ...change };
+      } });
+    await completeLink(p, "reauthorise");
+    assert.ok(p.calls.filter(call => call.path.endsWith("/status")).length > 1);
+    assert.doesNotMatch(p.nodes.get("status").textContent, /sign-in is repaired/i);
+    assert.equal(visible(p.nodes.get("another")), false);
+  }
+});
+
+test("a missing prior check and an undated sign-in cannot prove a later check", async () => {
+  const p = await run({ accounts: [account(true)], connections: [bank()], search: repairSearch,
+    onExchange(state) {
+      state.connections = [currentBank()];
+      return { ...repairReceipt, verified_at: null };
+    } });
+  await completeLink(p, "reauthorise");
+  assert.ok(p.calls.filter(call => call.path.endsWith("/status")).length > 1);
+  assert.doesNotMatch(p.nodes.get("status").textContent, /sign-in is repaired/i);
+  assert.equal(visible(p.nodes.get("another")), false);
+});
+
+test("a check that advanced before sign-in verification cannot finish a repair, including an OAuth return", async () => {
+  for (const restored of [false, true]) {
+    const p = await run({ accounts: [account(true)], connections: [currentBank()],
+      search: restored ? "?oauth_state_id=fixture" : repairSearch,
+      savedLink: restored ? { mode: "reauthorise", item_ref: "fixture-bank", session_ref: "fixture-session" } : null,
+      onExchange(state) {
+        state.connections = [bank({ health: { state: "healthy", last_successful_sync_at: "2026-11-01T11:45:00Z" } })];
+        return { ...repairReceipt, verified_at: "2026-11-01T11:55:00Z" };
+      } });
+    if (restored) {
+      assert.equal(p.links.length, 1);
+      await p.links[0].onSuccess("fixture-public", {}); await flush();
+      assert.equal(p.calls.filter(call => call.path.endsWith("/exchange")).length, 1);
+    } else await completeLink(p, "reauthorise");
+    assert.equal(visible(p.nodes.get("another")), false);
+    assert.doesNotMatch(p.nodes.get("status").textContent, /sign-in is repaired/i);
+    p.state.connections = [bank({ health: { state: "healthy", last_successful_sync_at: NOW } })];
+    await p.reload();
+    assert.match(p.nodes.get("status").textContent, /Your bank sign-in is repaired/);
+  }
+});
+
 test("normal repair of assigned accounts still requires a fresh sync for Done (green control)", async () => {
   const p = await run({ accounts: [account(true)], connections: [currentBank()], search: repairSearch,
     onExchange: () => repairReceipt });
@@ -421,6 +494,7 @@ test("Connect another bank after a completed repair requests a fresh connect wit
   assert.ok(p.nodes.get("sync-heading").textContent.includes("Done ✓"), "the repair reached its completed page");
   assert.equal(visible(p.nodes.get("another")), true);
   p.nodes.get("another").onclick();
+  assert.doesNotMatch(p.nodes.get("status").textContent, /sign-in is repaired/i);
   await completeLink(p, "connect");
   assert.equal(p.nodes.get("start").textContent, "Connect my bank");
   assert.equal(p.context.location.search, "", "the old repair URL state was cleared");

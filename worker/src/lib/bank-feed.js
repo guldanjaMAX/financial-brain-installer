@@ -2350,6 +2350,14 @@ let progressTimer = null;
 const gapWakes = new Map();
 const progressStartedAt = Date.now();
 const repairParams = new URLSearchParams(location.search);
+let savedLink = null;
+if (repairParams.has("oauth_state_id")) {
+  try { savedLink = JSON.parse(sessionStorage.getItem("bank_link_session")); } catch (e) {}
+  if (savedLink?.mode === "reauthorise" && savedLink.item_ref) {
+    repairParams.set("mode", "reauthorise");
+    repairParams.set("item_ref", savedLink.item_ref);
+  }
+}
 let repairRequested = repairParams.get("mode") === "reauthorise";
 let repairSyncAt;
 let repairSignInFinished = false;
@@ -2402,6 +2410,7 @@ function scheduleBankProgress() {
 async function loadConnections() {
   if (connectionLoadBusy) return;
   connectionLoadBusy = true;
+  const checkingRepair = repairSignInFinished;
   const root = el("connections");
   try {
     const data = await get("/api/bank-feed/status");
@@ -2410,7 +2419,7 @@ async function loadConnections() {
     connectionNotices = [];
     for (const bank of stepConnections) {
       if (bankRowOutcome(bank, Date.now()).kind !== "catching_up") continue;
-      if (repairRequested && bank.item_ref === repairParams.get("item_ref")) repairRequested = false;
+      if (repairRequested && repairSyncAt === undefined && !linkBusy && bank.item_ref === repairParams.get("item_ref")) repairRequested = false;
       // Status polls are not sync requests. Wake once on arrival and only
       // again for a newly due scheduled comparison while the page is open.
       if (data.writes_paused || data.setup_available === false || (data.provider && data.provider !== "plaid")) continue;
@@ -2422,15 +2431,6 @@ async function loadConnections() {
       post("/api/bank-feed/catch-up", { item_ref: bank.item_ref }).catch(() => {});
     }
     if (addingBank && stepConnections.length > addingBankCount) addingBank = false;
-    if (repairRequested) {
-      const target = stepConnections.find((bank) => bank.item_ref === repairParams.get("item_ref"));
-      const successAt = target?.health?.last_successful_sync_at || null;
-      if (repairSyncAt === undefined) repairSyncAt = successAt;
-      // Keep Link reachable for a real repair.
-      // A fresh sync can finish a restored repair; a sign-in receipt alone
-      // never proves transactions loaded or makes STEP 3 Done.
-      else if (successAt !== repairSyncAt && target && bankRowOutcome(target, Date.now()).kind === "current") repairFinished = true;
-    }
     el("saved-connections").hidden = data.connections.length === 0;
     root.replaceChildren();
     const titles = new Map();
@@ -2469,6 +2469,15 @@ async function loadConnections() {
     const progress = await get("/api/bank-feed/accounts");
     if (!Array.isArray(progress.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
     stepAccounts = progress.accounts;
+    // A poll already in flight at sign-in cannot confirm the repair.
+    if (repairRequested && checkingRepair && !repairFinished) {
+      const target = stepConnections.find(bank => bank.item_ref === repairParams.get("item_ref"));
+      if (target && bankRowOutcome(target, Date.now()).kind === "current" &&
+          Date.parse(target.health.last_successful_sync_at) > repairSyncAt) {
+        repairFinished = true;
+        say("Your bank sign-in is repaired. Your saved history stays in place.");
+      }
+    }
     for (const [ref, group] of bankAccountGroups(stepAccounts)) {
       if (titles.has(ref)) titles.get(ref).textContent = group.title;
     }
@@ -2484,9 +2493,9 @@ async function loadConnections() {
   } finally { connectionLoadBusy = false; scheduleBankProgress(); }
 }
 el("another").onclick = () => {
-  // start() reads the URL for its fenced request identity. Leave the repaired
-  // Item behind before showing the action for an independent new connection.
+  // Leave the repair behind before starting an independent new connection.
   window.history.replaceState(null, "", "/app/connect/bank");
+  say("");
   repairRequested = false;
   repairSignInFinished = false;
   repairFinished = false;
@@ -2521,15 +2530,15 @@ async function start(existing) {
         bankRowOutcome(bank, Date.now()).kind === "catching_up")) return finishLink();
   }
   say("Preparing a secure connection…");
-  const params = new URLSearchParams(window.location.search);
-  const requestedMode = params.get("mode") === "reauthorise" ? "reauthorise" : "connect";
-  const retry = linkRequestId(requestedMode, requestedMode === "reauthorise" ? params.get("item_ref") : null);
+  const requestedMode = repairRequested ? "reauthorise" : "connect";
+  const itemRef = repairRequested ? repairParams.get("item_ref") : null;
+  const retry = linkRequestId(requestedMode, itemRef);
   let begun = existing;
   try {
     begun = begun || await post("/api/bank-feed/link-token", {
       request_id: retry.value,
       mode: requestedMode,
-      item_ref: requestedMode === "reauthorise" ? params.get("item_ref") : null,
+      item_ref: itemRef,
     });
   } catch (error) {
     if (error.code === "plaid_link_handoff_rejected") {
@@ -2538,12 +2547,13 @@ async function start(existing) {
     throw error;
   }
   const token = begun.link_token;
-  try { sessionStorage.setItem("bank_link_session", JSON.stringify({ ...begun, item_ref: params.get("item_ref") })); } catch (e) {}
+  try { sessionStorage.setItem("bank_link_session", JSON.stringify({ ...begun, item_ref: itemRef })); } catch (e) {}
   const config = {
     token,
     onSuccess: async (publicToken, meta) => {
       say("Finishing up…");
       try {
+        const previous = stepConnections.find(bank => bank.item_ref === itemRef)?.health?.last_successful_sync_at;
         const done = await post("/api/bank-feed/exchange", {
           session_ref: begun.session_ref,
           public_token: publicToken,
@@ -2557,11 +2567,18 @@ async function start(existing) {
           sessionStorage.removeItem("bank_link_session");
           sessionStorage.removeItem(retry.key);
         } catch (e) {}
-        if (requestedMode === "reauthorise" && done.updated === true && done.health_verified === true &&
-            done.item_ref === params.get("item_ref")) repairSignInFinished = true;
-        say(requestedMode === "reauthorise"
-          ? "Your bank sign-in is repaired. We’re checking for updates. Your saved history stays in place."
-          : "Connected. We’re finding your accounts now. Choose who owns each one before its transactions are added.");
+        if (requestedMode === "reauthorise") {
+          repairSignInFinished = Boolean(itemRef) && done.item_ref === itemRef && done.updated === true &&
+            done.health_verified === true && done.exchanged !== true;
+          // A check can finish while Link is open. Use the Worker's verification
+          // time as well as the previous check, including on a replay.
+          // Older receipts have only the pre-repair check. With neither
+          // timestamp, no check can be proved newer.
+          const verified = done.verified_at ?? previous;
+          repairSyncAt = Math.max(Date.parse(verified), Date.parse(previous ?? verified));
+          say(repairSignInFinished ? "Sign-in returned. We’re checking for new records."
+            : "We couldn’t confirm this bank sign-in. Check the saved connection before trying again.", !repairSignInFinished);
+        } else say("Connected. We’re finding your accounts now. Choose who owns each one before its transactions are added.");
         loadConnections();
         waitForAccounts();
       } catch (e) {
@@ -2582,13 +2599,13 @@ async function start(existing) {
   sdk.create(config).open();
 }
 el("start").onclick = () => start().catch((e) => { say(e.message, true); finishLink(); });
-if (new URLSearchParams(window.location.search).get("mode") === "reauthorise") el("start").textContent = "Repair connection";
+if (repairRequested) el("start").textContent = "Repair connection";
 el("refresh").onclick = () => { loadAccounts(); loadConnections(); };
 loadAccounts();
 const initialConnections = loadConnections();
-if (window.location.search.indexOf("oauth_state_id") >= 0) {
-  let saved = null; try { saved = JSON.parse(sessionStorage.getItem("bank_link_session")); } catch (e) {}
-  if (saved) initialConnections.then(() => {
+if (savedLink) {
+  const saved = savedLink;
+  initialConnections.then(() => {
     if ((saved.mode === "reauthorise" && !stepConnections.length) || stepConnections.some(bank =>
         (!saved.item_ref || bank.item_ref === saved.item_ref) && bankRowOutcome(bank, Date.now()).kind === "catching_up")) {
       try { sessionStorage.removeItem("bank_link_session"); } catch (e) {}

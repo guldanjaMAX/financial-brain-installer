@@ -584,6 +584,7 @@ export async function completePlaidLink(env, {
       updated: true,
       exchanged: false,
       health_verified: true,
+      verified_at: nowIso(now),
       replayed: false,
     };
     await env.DB.batch([
