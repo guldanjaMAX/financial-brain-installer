@@ -8,7 +8,7 @@ let activeRequests = 0;
 import { FOLDER_PHOTO_MAX_BYTES } from "./lib/folder-photo-format.js";
 import { SAVE_IMAGE_BASE64_CHARS } from "./lib/save-anything-schema.js";
 import { validateFolderPhoto, retainFolderPhoto, reclaimPhotoCopies, PHOTO_CLEANUP_ENABLED } from "./lib/folder-photo-original.js";
-import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets} from './lib/save-anything.js';
+import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets,correctionsForResults} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
 import { isD1Busy, isD1Pressure, d1BusyResponse, d1FaultLine } from "./lib/d1-busy.js";
 import { recordFailure } from "./lib/crypto-boundary.js";
@@ -536,6 +536,13 @@ async function mailRead(run, until, fallback) {
     })]);
   } finally { clearTimeout(timer); }
 }
+
+// Keep the existing unavailable-correction disclosure on a slow read.
+const boundedCorrectionRead = (env, deadline) => async (sql, args = []) => {
+  const page = await mailRead(() => env.DB.prepare(sql).bind(...args).all(), mailStepEnd(deadline));
+  if (page?.success === false || !Array.isArray(page?.results)) throw new Error('Incomplete correction read');
+  return page.results;
+};
 
 function prepareMailDocs(docs, rows, receipt) {
   for (const [i, doc] of docs.entries()) {
@@ -1123,9 +1130,13 @@ async function handleUnified(
   const prepared = finalizeDocumentAnswer({question:q,docs,...timeWindow?.reportDays,gmailReceipt:receipt?.dated || Boolean(receipt && setAside && !docs.length),
     gaps:truth.gaps || [],coverage,degraded,retrievedCount:rows.length,screenedCount:setAside,
     searchComplete:!degraded && !truth.status});
+  // Same boundary as think: a scoped guest never receives an owner statement.
+  const corrections = access || scopePrincipalKind !== "owner" || !scopeIsUnrestricted(grantScope) ? {}
+    : await correctionsForResults(env, results, deadline ? { read: boundedCorrectionRead(env, deadline) } : {});
 
   return jsonResponse({
     mode: "unified", entity_scope: entityScope, ...(timeWindow ? { time_window: timeWindow.public } : {}),
+    ...corrections,
     ...(degraded === "fts" ? {} : { reranked: doRerank }),
     degraded: degraded || undefined, ...truth, answer:prepared.answer, confidence:prepared.confidence,
     confidence_text:prepared.confidence_text, answer_contract:prepared.answer_contract, results,
@@ -1414,14 +1425,7 @@ async function handleThink(env, request, ...rest) {
   const targetIds = body.answer_contract?.kind === 'ledger' ? null : correctionTargets(body);
   if (targetIds && !targetIds.length) return finalized;
   const options = targetIds ? { targetIds } : {};
-  if (targetIds && deadline) {
-    // Keep the existing unavailable-correction deduction on a slow read.
-    options.read = async (sql, args = []) => {
-      const page = await mailRead(() => env.DB.prepare(sql).bind(...args).all(), mailStepEnd(deadline));
-      if (page?.success === false || !Array.isArray(page?.results)) throw new Error('Incomplete correction read');
-      return page.results;
-    };
-  }
+  if (targetIds && deadline) options.read = boundedCorrectionRead(env, deadline);
   const annotated = await withOwnerCorrections(env, body, options);
   return annotated === body ? finalized : privateNoStore(jsonResponse(annotated));
 }

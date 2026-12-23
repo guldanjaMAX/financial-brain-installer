@@ -1195,6 +1195,7 @@ async function runTool(name, args = {}, queryTiming = null) {
         documents_set_aside: setAside,
         confidence,
         confidence_text:ownerConfidenceLine(confidence),
+        ...ownerCorrectionFields(d),
         answer, answer_contract:d.answer_contract,
         ...(answer && d.answer_contract?.kind === 'document' ? { citations: d.citations || [] } : {}),
         retrieval_coverage:d.retrieval_coverage,
@@ -1499,6 +1500,12 @@ const MCP_RESULT_MAX_BYTES = 64000;
 const MCP_READ_MAX_BYTES = 20000;
 const READ_SHORTENED_NOTE = "This reply was shortened to fit. To read a whole record, call brain_fetch with its id and continue with page.next_offset. For more results, call brain_search again with a smaller limit or the next offset.";
 
+// A shortened reply may drop excerpts, never the owner's correction of one.
+function ownerCorrectionFields(value) {
+  return Object.fromEntries(['owner_corrections', 'owner_correction_notice']
+    .filter(field => value?.[field] !== undefined).map(field => [field, value[field]]));
+}
+
 function replyTextPrefix(text, length) {
   const splitsPair = text.codePointAt(length - 1) > 0xffff;
   return text.slice(0, length - Number(splitsPair));
@@ -1594,7 +1601,7 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
   const notShown = omitted + allCitations.filter(c => !mentioned.has(c.n)).length +
     citations.filter(c => c.title_shortened || c.metadata_omitted).length;
   const note = `Some sources and details are not shown. ${notShown} more sources/sections not shown. Further qualifications may change applicability; completeness remains unverified. Continue the same finalized reading with brain_fetch using the returned continuation (available only in this connection).`;
-  const reply = { answer: kept.join('\n\n') + '\n\n' + note, citations,
+  const reply = { ...ownerCorrectionFields(value), answer: kept.join('\n\n') + '\n\n' + note, citations,
     // The base supplied usable evidence even when it could not supply an answer.
     // Keep that evidence beside this bounded five-part reading as well.
     results: (value.results || []).slice(0, 1).map(row => ({ ...readingCitation(row),

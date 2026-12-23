@@ -234,3 +234,20 @@ export async function withOwnerCorrections(env,result,options={}){
  }
  return next;
 }
+
+/**
+ * Search is the default reading route, and a record's old figure must not stand
+ * alone there while fetch and think show the owner's correction of it. The
+ * search text keeps its own numbering, so these travel as a separate field.
+ * A mail and its attachments are one message: a correction of the message also
+ * belongs beside the attachment that carries the figure.
+ */
+export async function correctionsForResults(env,results,options={}){
+ const ids=correctionTargets({results});
+ const targetIds=[...new Set(ids.flatMap(id=>id.includes('#mime')?[id,id.slice(0,id.indexOf('#mime'))]:[id]))];
+ if(!targetIds.length)return {};
+ const found=await ownerCorrections(env,{...options,targetIds});
+ if(found.unavailable)return {owner_correction_notice:'Owner corrections could not be checked; a figure in these records may have been corrected since.'};
+ if(!found.records.length)return {};
+ return {owner_corrections:found.records,owner_correction_notice:'The owner corrected a figure in a record listed here. Give the corrected figure and the original one, each with its date, and say when they are not reconciled yet.'+(found.truncated?' Only the newest 8 owner corrections were read; older corrections remain unchecked.':'')};
+}

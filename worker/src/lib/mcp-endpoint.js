@@ -277,14 +277,20 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     return head + ' … (excerpt)' + (marker ? ' '+marker : '');
   }
   const confidence = ownerConfidence({percent:Math.min(89,reading.confidence?.percent ?? 0),missing:[gap]});
+  // A shortened reading may drop excerpts, never the owner's correction of one.
+  // In ask it is a sentence that closes the first section, where an excerpt cuts first.
+  const corrected = sections[0].match(/You corrected [^\n]*? remains unchanged\. \[\d+\]/g) || [];
+  const shorten = (section,i,max) => i ? excerpt(section,max)
+    : [excerpt(section,max)].concat(corrected).filter((line,at,all) => !at || !all[0].includes(line)).join('\n');
   const base = {
+    owner_corrections:reading.owner_corrections, owner_correction_notice:reading.owner_correction_notice,
     answer_kind:reading.answer_kind, documents_set_aside:reading.documents_set_aside,
     answer_contract:{version:contract.version,kind:'document',rung:contract.rung,
       read_count:contract.read_count,retrieved_count:contract.retrieved_count,bounded_reading:true},
     confidence, results:[], snippets_omitted:true,
   };
   for (const scale of [1, 0.5, 0.25, 0.125, 0.0625]) {
-    const parts = sections.map((part,i) => excerpt(part,[3200,3200,1800,1000,1000][i]*scale));
+    const parts = sections.map((part,i) => shorten(part,i,[3200,3200,1800,1000,1000][i]*scale));
     parts[2] += ' '+gap;
     const shown = parts.join('\n\n');
     const refs = new Set([...shown.matchAll(/\[(\d+)\]/g)].map(m => Number(m[1])));
@@ -302,7 +308,7 @@ function boundedDocumentReply(id, result, search = false, original = null) {
   }
   // Pathological identifiers can exceed the entire envelope. Keep the
   // reading with the original marker numbers and state the mapping gap.
-  const parts = sections.map((part,i) => excerpt(part,i===0?240:120));
+  const parts = sections.map((part,i) => shorten(part,i,i===0?240:120));
   parts[2] += ' '+gap+' The source list did not fit. Search by the quoted words to check each original.';
   return render({...base, answer:parts.join('\n\n'), citations:[], source_list_omitted:true});
 }
@@ -553,6 +559,7 @@ async function runSearch(deps, args, origin) {
   const found = await deps.search({ q: query, limit: 10 });
   const setAside = documentSetAsideCount(found);
   const answer = found.answer;
+  const corrections = { owner_corrections: found.owner_corrections, owner_correction_notice: found.owner_correction_notice };
   const results = (found.results || []).map((r, index) => {
     const { snippet, read_coverage } = documentEvidenceForAssistant(r, query, index);
     return {
@@ -591,6 +598,7 @@ async function runSearch(deps, args, origin) {
     return text(JSON.stringify({
       confidence,
       documents_set_aside: setAside,
+      ...corrections,
       results: found.status === COVERAGE_INCOMPLETE ? results : [],
       ...(found.status === COVERAGE_INCOMPLETE ? newestSearchRecord(results) : {}),
       note: found.status === COVERAGE_INCOMPLETE
@@ -606,6 +614,7 @@ async function runSearch(deps, args, origin) {
   return text(JSON.stringify({
     confidence,
     documents_set_aside: setAside,
+    ...corrections,
     results,
     ...newestSearchRecord(results),
     retrieval_coverage: found.retrieval_coverage,

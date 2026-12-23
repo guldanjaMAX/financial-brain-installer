@@ -481,3 +481,92 @@ test('the shared tool describes the decoded limit, resize advice and unchanged a
   assert.match(OWNER_SAVE_DESCRIPTION,/10 MiB decoded.*2000 px.*long side/);
   assert.match(OWNER_SAVE_DESCRIPTION,/Keep the host's normal tool approval/);
 });
+
+// Search is the reading Claude does first, and often the only one. The record's
+// old figure must not stand there alone while fetch and think show the correction.
+for(const surface of ['local','remote']){
+ test(`${surface}: search shows the owner's correction beside the record it corrects`,async t=>{
+  const f=await setup(t,surface);
+  const search=()=>surface==='local'?f.invoke('brain_search',{q:'reserve balance'}):f.invoke('search',{query:'reserve balance'});
+  const before=await search();
+  assert.ok(before.results.some(row=>row.id==='fixture:balance'),'the record is a search result');
+  assert.equal(before.owner_corrections,undefined);assert.equal(before.owner_correction_notice,undefined);
+  const first=await f.invoke('remember',correction);assert.equal(first.saved,true);
+  let found=await search();
+  assert.match(JSON.stringify(found.results),/\$120/,'the record keeps its own figure');
+  assert.deepEqual((found.owner_corrections||[]).map(c=>[c.doc_uid,c.target_id,c.corrected_value,c.previous_value,c.as_of]),
+   [[first.doc_uid,'fixture:balance','$125','$120','2026-12-08']]);
+  assert.match(found.owner_correction_notice,/corrected figure and the original one/);
+  const later=await f.invoke('remember',{...correction,corrected_value:'$130',previous_value:'$125',
+   statement:'No, the reserve balance is $130 as of 2026-12-08. Save that to my Brain.',supersedes:first.doc_uid});
+  assert.equal(later.saved,true,JSON.stringify(later));
+  found=await search();
+  assert.deepEqual(found.owner_corrections.map(c=>[c.doc_uid,c.corrected_value]),[[later.doc_uid,'$130']],'only the newest correction is live');
+ });
+ test(`${surface}: search returns its records and says so when corrections cannot be read`,async t=>{
+  const f=await setup(t,surface);assert.equal((await f.invoke('remember',correction)).saved,true);
+  f.control.failOn=/owner_correction\.version/;
+  const found=surface==='local'?await f.invoke('brain_search',{q:'reserve balance'}):await f.invoke('search',{query:'reserve balance'});
+  assert.ok(found.results.some(row=>row.id==='fixture:balance'),'a failed side read never removes the evidence');
+  assert.equal(found.owner_corrections,undefined);
+  assert.match(found.owner_correction_notice,/could not be checked/);
+ });
+}
+
+test('a corrected mail also carries its correction beside the attachment that holds the figure',async t=>{
+ const f=await setup(t,'local'),id='synthetic-mail',day='2026-12-07T15:00:00Z';
+ const attachment=async(message,amount)=>assert.equal((await f.post('/api/admin/brain/ingest',{source_type:'gmail',source_id:message+'#mime1.2',
+  title:'attachment premium-notice.pdf in email from Synthetic Insurer <billing@example.invalid> on 2026-12-07',content:'Premium notice for the synthetic policy. Amount due '+amount+'.',occurred_at:day,date_source:'gmail_internal',date_reliable:true,text_source:'native',text_reliable:true,
+  metadata:{category:'gmail',extracted_as:'gmail_attachment',family_of:'gmail:'+message,attachment:{policy_version:1,parent_message_id:message,mime_part_path:'1.2',filename:'premium-notice.pdf',mime_type:'application/pdf',status:'complete'}}},
+  {'X-Admin-Key':f.env.ADMIN_KEY})).status,200);
+ await attachment(id,'$310');await attachment(id+'2','$555');
+ const saved=await f.invoke('remember',{...correction,figure:'premium',previous_value:'$310',corrected_value:'$290',statement:'The premium in that mail is $290, not $310. Save that.',target_id:'gmail:'+id});
+ assert.equal(saved.saved,true,JSON.stringify(saved));
+ const found=await f.invoke('brain_search',{q:'premium notice'});
+ for(const message of [id,id+'2'])assert.ok(found.results.some(row=>row.id==='gmail:'+message+'#mime1.2'),'both notices were read');
+ assert.deepEqual(found.owner_corrections.map(c=>[c.target_id,c.corrected_value]),[['gmail:'+id,'$290']],'the longer id of another mail is not this mail');
+ const other=await f.invoke('brain_search',{q:'reserve balance'});
+ assert.ok(other.results.some(row=>row.id==='fixture:balance'));
+ assert.equal(other.owner_corrections,undefined,'a correction stays with its own record');
+});
+
+test('a shortened reading keeps the correction it was finalized with on both connections',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:at});
+ const owner_corrections=[{doc_uid:'owner-notes:synthetic',figure:'reserve balance',previous_value:'$120',corrected_value:'$125',as_of:'2026-12-08',target_id:'fixture:balance'}];
+ const text=Array.from({length:900},(_,n)=>`Line ${n} of the synthetic record lists one more reserve entry. [1]`).join('\n');
+ const reading={mode:'unified',status:undefined,owner_corrections,owner_correction_notice:'The owner corrected a figure in a record listed here.',
+  results:[{doc_uid:'fixture:balance',source:'fixture',ref_key:'balance',title:'Reserve balance',snippet:'Reserve balance is $120.',ts:'2026-12-08T00:00:00Z',date_reliable:true}],
+  citations:[{n:1,title:'Reserve balance',source:'fixture',ref:'balance',ts:'2026-12-08T00:00:00Z'}],gaps:[],confidence:{percent:80,level:'Medium',reasons:[],missing:[]},
+  answer:text+'\nCoverage: One record.\nMissing or counted twice: None established.\nEstimates: None.\nHow to check: Read the record.',
+  answer_contract:{version:1,kind:'document',rung:'answer',read_count:1,retrieved_count:1,read_coverage:[]}};
+ const replies=[];
+ await(await harness)({PROFILE:'owner-assistant',call:async()=>structuredClone(reading),ok:(_id,reply)=>replies.push(reply)},
+  'handle('+JSON.stringify({id:1,method:'tools/call',params:{name:'brain_search',arguments:{q:'reserve balance'}}})+')').result;
+ const reply=JSON.parse(replies[0].content[0].text);
+ assert.ok(reply.reply_shortened?.includes('finalized_reading'),'the shortened form was reached');
+ assert.deepEqual(reply.owner_corrections,owner_corrections);assert.ok(reply.owner_correction_notice);
+ const {handleMcp}=await import('../src/lib/mcp-endpoint.js');
+ const url=new URL('https://brain.invalid/mcp');
+ const response=await handleMcp({},new Request(url,{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'search',arguments:{query:'reserve balance'}}})}),url,{
+  grant:{profile:'librarian'},search:async()=>structuredClone(reading)});
+ const remote=JSON.parse((await response.json()).result.content[0].text);
+ assert.equal(remote.answer_contract.bounded_reading,true,'the shortened form was reached');
+ assert.deepEqual(remote.owner_corrections,owner_corrections);assert.ok(remote.owner_correction_notice);
+ const sentence='You corrected reserve balance to $125 on 2026-12-08; the prior figure in your statement was $120. The original record above remains unchanged. [1]';
+ const asked=await handleMcp({},new Request(url,{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'ask',arguments:{question:'What is the reserve balance?'}}})}),url,{
+  grant:{profile:'librarian'},think:async()=>({...structuredClone(reading),answer:reading.answer.replace('\nCoverage:',' '+sentence+'\nCoverage:')})});
+ const spoken=(await asked.json()).result;
+ assert.equal(spoken.structuredContent.answer_contract.bounded_reading,true,'the shortened form was reached');
+ assert.equal(spoken.content[0].text.split(sentence).length,2,'the correction is said once');
+});
+
+test('a guest who can read the record never receives the owner statement about it',async t=>{
+ const f=await setup(t,'remote'),saved=await f.invoke('remember',correction);assert.equal(saved.saved,true);
+ f.raw(`INSERT INTO grants (grant_id,display_name,capabilities,created_at,created_by,scope_include,scope_exclude) VALUES ('g_reader','Synthetic reviewer','["ask"]',?,'owner','{"all":true}','[]')`,at);
+ const search=async headers=>{const r=await f.post('/api/rag/unified',{q:'reserve balance'},headers);assert.equal(r.status,200);return r.json();};
+ const owner=await search(await f.ownerHeaders());
+ assert.deepEqual(owner.owner_corrections.map(c=>c.doc_uid),[saved.doc_uid],'the signed-in owner reads it');
+ const guest=await search(await f.ownerHeaders({grantId:'g_reader',credentialId:'synthetic-reviewer'}));
+ assert.ok(guest.results.some(row=>row.doc_uid==='fixture:balance'),'the guest reads the record');
+ assert.equal(guest.owner_corrections,undefined);assert.equal(guest.owner_correction_notice,undefined);
+});
