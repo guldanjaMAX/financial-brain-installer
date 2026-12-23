@@ -190,8 +190,12 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
   // A window without the paged mark came from a version that listed one page
   // only. Saved mail in front of its waiting mail is not the far edge: walk on
   // until a page holds none of that waiting mail. This happens once.
-  const waiting = new Set(prior && !prior.paged && !resuming ? pending : []);
-  let met = false;
+  // A time slice can end before the previous release's one page is reached.
+  // Keep its remaining boundary IDs with the page, even if the mail is saved meanwhile.
+  const legacy = resuming ? page.legacy_waiting ?? [] : prior && !prior.paged ? pending : [];
+  if (!ids(legacy)) invalid();
+  const waiting = new Set(legacy);
+  let met = resuming && page.legacy_met === true;
   // Resume from the parked page before testing for a saved item. The last
   // run's newly saved page would otherwise hide the unsaved page behind it.
   while ((daily || token || startedOver) && now() < deadlineAt && pages < RECENT_PAGES &&
@@ -205,7 +209,7 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
       // A second refusal in one run ends the list, not the run: load what was
       // listed. The saved mark makes the next run start over again.
       if (startedOver) break;
-      startedOver = true; resuming = false; token = null;
+      startedOver = true; resuming = false; met = false; token = null;
       passing += listed; listed = 0; pages = 0;
       tokens.clear();
       continue;
@@ -218,15 +222,16 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
     if (met && !here) waiting.clear();
     met ||= here;
     for (const id of next.ids) {
-      waiting.delete(id);
-      if (saved(id) && !waiting.size && !passing) { reached = true; break; }
+      const boundary = waiting.delete(id);
+      if (!boundary && saved(id) && !waiting.size && !passing) { reached = true; break; }
       if (passing && known(id)) passing--;
       if (unseen(id)) additions.add(id);
     }
     listed += next.ids.length;
     token = reached ? null : next.nextPageToken ?? null;
     if (token !== null && (typeof token !== 'string' || !token.length || token.length > 8192)) invalid();
-    if (token) state.gmail_recent_page = { policy: policyFingerprint, anchor, token, listed, ...(passing ? { passing } : {}) };
+    if (token) state.gmail_recent_page = { policy: policyFingerprint, anchor, token, listed, ...(passing ? { passing } : {}),
+      ...(waiting.size ? { legacy_waiting: [...waiting], legacy_met: met } : {}) };
     else delete state.gmail_recent_page;
     const admitted = resuming ? [...pending, ...additions] : [...additions, ...pending];
     window = openRecentGmailWindow({ history_id: state.history_id }, [...new Set(admitted)], policyFingerprint, anchor, unseen);
