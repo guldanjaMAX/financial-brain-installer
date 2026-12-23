@@ -2,6 +2,7 @@ import { test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { createProductFixture } from './product-contract-fixture.mjs';
+import { handleOwnerAuth } from '../src/lib/owner-auth.js';
 import { validateConnectorToken } from '../src/lib/oauth.js';
 
 const NOW = Date.parse('2026-12-01T10:00:00Z');
@@ -223,9 +224,24 @@ test('failed signout rolls code revocation and generation back together', async 
     const code = await f.code();
     const before = f.seen.sql.length;
     f.control.failOn = /DELETE FROM oauth_codes/;
-    await assert.rejects(f.post('/api/app/signout-all', {}, await f.owner()),
+    // The handler still rejects the failed transaction. At the fetch boundary
+    // the same failure must be private, with no successful signout cookie.
+    const url = new URL('/api/app/signout-all', ORIGIN);
+    const request = new Request(url, { method: 'POST', body: '{}',
+      headers: { 'Content-Type': 'application/json', ...await f.owner() } });
+    await assert.rejects(handleOwnerAuth(f.env, request, url, url.pathname),
       { message: 'fixture database unavailable' });
-    assert.ok(f.seen.sql.slice(before).some(sql => /DELETE FROM oauth_codes/.test(sql)), 'revocation fault reached');
+    assert.ok(f.seen.sql.slice(before).some(sql => /DELETE FROM oauth_codes/.test(sql)), 'handler fault reached');
+    assert.equal(f.first('SELECT session_generation FROM install_state').session_generation, 1);
+    assert.equal(f.first('SELECT COUNT(*) AS n FROM oauth_codes').n, 1);
+    const httpStart = f.seen.sql.length;
+    const failure = await f.post(url.pathname, {}, await f.owner());
+    assert.equal(failure.status, 500);
+    assert.deepEqual(await failure.json(), { error: 'Internal request failure' });
+    assert.match(failure.headers.get('Cache-Control'), /no-store/);
+    assert.equal(failure.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(failure.headers.has('Set-Cookie'), false);
+    assert.ok(f.seen.sql.slice(httpStart).some(sql => /DELETE FROM oauth_codes/.test(sql)), 'revocation fault reached');
     assert.equal(f.first('SELECT session_generation FROM install_state').session_generation, 1);
     assert.equal(f.first('SELECT COUNT(*) AS n FROM oauth_codes').n, 1);
     f.control.failOn = null;

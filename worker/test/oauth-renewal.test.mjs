@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { handleToken } from '../src/lib/oauth.js';
+import { revokeConnection } from '../src/lib/connections.js';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { makeCredential, signAssertion } from './webauthn-fixtures.mjs';
@@ -208,8 +210,15 @@ test('a failed disconnect rolls back the epoch, tokens and families together', a
     const before = f.first('SELECT authorization_epoch FROM oauth_clients WHERE client_id = ?', client).authorization_epoch;
     f.control.failOn = /UPDATE oauth_refresh_families/;
     const count = f.seen.sql.length;
-    await assert.rejects(() => f.disconnect(client), /fixture database unavailable/);
+    await assert.rejects(() => revokeConnection(f.env, client), /fixture database unavailable/);
     assert.ok(f.seen.sql.slice(count).some(s => /UPDATE oauth_clients/.test(s)), 'epoch mutation reached before rollback');
+    assert.equal(f.first('SELECT authorization_epoch FROM oauth_clients WHERE client_id = ?', client).authorization_epoch, before);
+    const route = f.seen.sql.length;
+    const failed = await f.post('/api/app/connections/revoke', { client_id: client }, await f.owner());
+    assert.ok(f.seen.sql.slice(route).some(s => f.control.failOn.test(s)), 'HTTP disconnect reached the family fault');
+    assert.equal(failed.status, 500);
+    assert.deepEqual(await failed.json(), { error: 'Internal request failure' });
+    assert.match(failed.headers.get('Cache-Control'), /no-store/);
     assert.equal(f.first('SELECT authorization_epoch FROM oauth_clients WHERE client_id = ?', client).authorization_epoch, before);
     f.control.failOn = null;
     await f.read(token.access_token, true);
@@ -360,8 +369,17 @@ test('failed issuance rolls back code consumption; a retry returns a usable gran
     const client = await f.register(), code = await f.code(client);
     f.control.failOn = /INSERT INTO oauth_refresh_families/;
     const before = f.seen.sql.length;
-    await assert.rejects(() => f.exchange(code), /fixture database unavailable/);
+    const request = new Request(ORIGIN + '/oauth/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(code),
+    });
+    await assert.rejects(() => handleToken(f.env, request), /fixture database unavailable/);
     assert.ok(f.seen.sql.slice(before).some(s => /UPDATE oauth_codes/.test(s)), 'claim point reached before forced failure');
+    const route = f.seen.sql.length;
+    const failed = await f.exchange(code);
+    assert.ok(f.seen.sql.slice(route).some(s => f.control.failOn.test(s)), 'HTTP issuance reached the family fault');
+    assert.equal(failed.response.status, 500);
+    assert.deepEqual(failed.body, { error: 'Internal request failure' });
+    assert.match(failed.response.headers.get('Cache-Control'), /no-store/);
     assert.equal(f.first('SELECT used_at FROM oauth_codes WHERE code_hash = ?', hash(code.code)).used_at, null);
     assert.equal(f.first('SELECT COUNT(*) AS n FROM oauth_tokens').n, 0);
     f.control.failOn = null;

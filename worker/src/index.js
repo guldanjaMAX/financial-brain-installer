@@ -4260,8 +4260,7 @@ function pausedDeletionRefusal() {
 
 export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRefresh = {}, plaidRefresh = {}, calendarRefresh = {} } = {}) {
   const sourceRefreshAdapters = {plaid:plaidRefreshRegistration(plaidRefresh),microsoft:options=>options.row.source==='outlook-calendar'?createOutlookCalendarRefreshAdapter(options):createOutlookRefreshAdapter(options),drive:driveRefreshRegistration(driveRefresh),calendar:calendarRefreshRegistration(calendarRefresh),...refreshAdapters};
-return {
-  async fetch(request, env, ctx, timingOptions = {}) {
+  async function dispatch(request, env, ctx, timingOptions) {
     env = auditRequestEnv(env, ctx);
     if (env.STORAGE === 'd1' && env.VECTOR_DRAIN_MODE !== 'paused-for-upgrade') {
       env = resilientEnv(env);
@@ -5591,16 +5590,28 @@ return {
         ["/api/admin/brain/freshness", "/api/admin/brain/documents", "/api/admin/brain/diagnose"].includes(path)) ||
         (request.method === "POST" && path === "/api/admin/brain/documents/report");
       if (updateRead && isD1Busy(e)) return d1BusyResponse();
-      const response = jsonResponse({ error: e.message }, 500);
-      if (path === "/api/admin/brain/source-families" ||
-          path === "/api/admin/brain/documents" ||
-          path === "/api/admin/brain/documents/report") {
-        return privateNoStore(response);
-      }
-      return response;
+      throw e;
     }
     })().finally(() => { activeRequests--; });
     return queryTimingResponse(timing, response);
+  }
+
+return {
+  async fetch(request, env, ctx, timingOptions = {}) {
+    // Include setup (audit and timing IDs) and rejections from returned
+    // handler promises. Unexpected errors must never become wire diagnostics.
+    let result;
+    try {
+      result = await dispatch(request, env, ctx, timingOptions);
+    } catch {
+      result = privateNoStore(jsonResponse({ error: "Internal request failure" }, 500));
+    }
+    // Redirects and upstream responses can have immutable headers. Preserve
+    // the body stream, status, cookies and timing headers without buffering.
+    if (result.headers.get("X-Content-Type-Options") === "nosniff") return result;
+    const secured = new Response(result.body, result);
+    secured.headers.set("X-Content-Type-Options", "nosniff");
+    return secured;
   },
 
   /**
@@ -5691,6 +5702,8 @@ return {
         if (!result?.skipped && result?.outcome?.kind !== "completed") {
           console.warn(`zoom delivery maintenance: ${result?.outcome?.kind || "unavailable"}`);
         }
+      }).catch(() => {
+        console.warn("zoom delivery maintenance: unavailable");
       }),
       env.BANK_FEED_PROVIDER === "simplefin" && bankFeedEnabled(env)
         ? runSimpleFinMaintenance(env, { daily: true, scheduled: true }).then((result) => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createGrant } from '../src/lib/auth-store.js';
+import { handleToken } from '../src/lib/oauth.js';
 import { handleMcp } from '../src/lib/mcp-endpoint.js';
 import worker from '../src/index.js';
 import { revokeConnection } from '../src/lib/connections.js';
@@ -336,14 +337,21 @@ test('real OAuth exchange records atomic code/token mutations and denied replay'
   env.DB.sql.prepare(`INSERT INTO oauth_codes
     (code_hash, client_id, redirect_uri, code_challenge, scope, expires_at)
     VALUES (?, ?, ?, ?, ?, ?)`).run(await sha256Hex(code), 'fixture-client', ORIGIN + '/callback', challenge, 'librarian', 8_640_000_000_000_000);
-  const exchange = () => worker.fetch(new Request(ORIGIN + '/oauth/token', {
+  const tokenRequest = () => new Request(ORIGIN + '/oauth/token', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ grant_type: 'authorization_code', code, code_verifier: verifier,
       client_id: 'fixture-client', redirect_uri: ORIGIN + '/callback' }),
-  }), env, {});
+  });
+  const exchange = () => worker.fetch(tokenRequest(), env, {});
   env.DB.failAudit = true;
-  await assert.rejects(exchange());
+  await assert.rejects(handleToken(env, tokenRequest()));
   assert.ok(env.DB.calls.audit > 0);
+  const { audit: attempts, rollback } = env.DB.calls;
+  const failure = await exchange();
+  assert.ok(env.DB.calls.audit > attempts && env.DB.calls.rollback > rollback, 'HTTP exchange reached the audit fault and rolled back');
+  assert.equal(failure.status, 500);
+  assert.match(failure.headers.get('Cache-Control'), /no-store/);
+  assert.deepEqual(await failure.json(), { error: 'Internal request failure' });
   assert.equal(env.DB.sql.prepare('SELECT count(*) AS n FROM oauth_codes').get().n, 1, 'code not consumed without receipt');
   assert.equal(env.DB.sql.prepare('SELECT count(*) AS n FROM oauth_tokens').get().n, 0);
   env.DB.failAudit = false;
