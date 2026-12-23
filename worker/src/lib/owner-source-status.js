@@ -127,11 +127,12 @@ function catchingUp(label, source, count) {
   return `${label} is catching up with ${number(count)} ${unit}${count === 1 ? "" : "s"} left${batch} for the next scheduled update.`;
 }
 
-export function driveBacklogMessage(read, waiting, fileErrors = false, label = LABELS.drive, { more = false } = {}) {
+export function driveBacklogMessage(read, waiting, fileErrors = false, label = LABELS.drive, { more = false, reviews = 0 } = {}) {
   const progress = (read ? `${number(read)} ${read === 1 ? "file" : "files"} came in` : "No new files came in") +
     (more ? ", and more are still to load." : ".");
   return `${label} is partly loaded. ${progress} ${number(waiting)} more ${waiting === 1 ? "is" : "are"} still waiting and will be tried again at the next update.` +
-    (fileErrors ? " Some files could not be read this time." : "");
+    (fileErrors ? " Some files could not be read this time." : "") +
+    (reviews ? ` ${number(reviews)} ${reviews === 1 ? "file is" : "files are"} awaiting removal review. Review the pending removal${reviews === 1 ? "" : "s"} with your installer.` : "");
 }
 
 // A folder check can finish while a few files stay unreadable. Saving a file
@@ -203,8 +204,9 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   if (source.kind === "drive" && positive(source.drive_waiting) &&
       (source.status === "partial" && (code === "drive_backlog" || driveErrors) ||
        source.status === "deferred" && code === "drive_continuation_budget")) {
-    return make(driveErrors ? "needs_you" : "catching_up",
-      driveBacklogMessage(positive(source.drive_files_read), source.drive_waiting, driveErrors, label, { more: source.drive_more === true }));
+    const reviews = positive(source.drive_removal_reviews);
+    return make(driveErrors || reviews ? "needs_you" : "catching_up",
+      driveBacklogMessage(positive(source.drive_files_read), source.drive_waiting, driveErrors, label, { more: source.drive_more === true, reviews }));
   }
   const drivePending = source.kind === "drive" && !source.issue_code && (
     driveFirstLoadContinuing(source) ||

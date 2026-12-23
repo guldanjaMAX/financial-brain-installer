@@ -164,3 +164,15 @@ test('old files that use up a whole minute do not end the day in the middle of a
   assert.ok(h.w.stored.size > 400);
   assert.equal(row.drive_waiting, 12);
 });
+
+test('a waiting file does not hide that deleted files wait for a removal review', async t => {
+  const h = owner(t, { unreadable: ['again'], state: { drive_failures: waiting('again') }, prepare(w, state) {
+    loaded(w, state, 5);
+    for (let i = 0; i < 5; i++) { w.files.delete('kept' + i); w.change('kept' + i, start - 1000, { removed: true }); }
+  } });
+  const { row, told } = await h.day();
+  assert.equal(h.w.stored.size, 5, 'the deleted files still answer in the Brain');
+  assert.equal(row.drive_removal_reviews, 5);
+  assert.equal(told.tier, 'needs_you');
+  assert.match(told.sentence, /1 more is still waiting.*5 files are awaiting removal review\. Review the pending removals with your installer\./);
+});

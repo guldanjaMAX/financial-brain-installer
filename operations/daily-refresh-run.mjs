@@ -782,7 +782,8 @@ export async function runDailyRefresh({
           const storage = isDrive && storageLine(runResult.entries?.find(entry => entry.key === source.run_key)?.storage_wait);
           const waiting = backlog && !storage ? driveBacklog.waiting : 0;
           const more = waiting > 0 && (driveBacklog.more === true || !driveCaughtUp);
-          const continuationReason = brainNotReady ? brainNotReadyMessage(isDrive ? "Google Drive" : "Gmail") : waiting ? driveBacklogMessage(driveRead, waiting, driveFileErrors, undefined, { more }) : storage || (driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
+          const reviews = waiting ? driveBacklog.reviews : 0;
+          const continuationReason = brainNotReady ? brainNotReadyMessage(isDrive ? "Google Drive" : "Gmail") : waiting ? driveBacklogMessage(driveRead, waiting, driveFileErrors, undefined, { more, reviews }) : storage || (driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
             cause ? dailySourceAttention({ source: source.source_names?.[0] || source.key, issue_code: cause.issue_code, cause }) : gmailCause ? "Gmail could not check saved messages. Ask your installer to check it." :
             isGmail && runResult.gmail_quota_paused ? GMAIL_QUOTA_PAUSE :
             isGmail && runResult.gmail_window_stalled ? "Gmail could not finish this window and will retry from its saved checkpoint." :
@@ -792,7 +793,8 @@ export async function runDailyRefresh({
           const receipt = Object.freeze({ schema_version: 1, kind: "daily_refresh_source",
             identity: plan.identity.id, source: source.source_names?.[0] || source.key,
             status: partialDrive ? "partial" : "deferred", started_at: sourceStartedAt, completed_at: completedAt,
-            ...(waiting ? { drive_files_read: driveRead, drive_waiting: waiting, ...(more ? { drive_more: true } : {}) } : {}),
+            ...(waiting ? { drive_files_read: driveRead, drive_waiting: waiting, ...(more ? { drive_more: true } : {}),
+              ...(reviews ? { drive_removal_reviews: reviews } : {}) } : {}),
             ...gmailCause, ...gmailOmissions, ...gmailReview,
             freshness_advanced: false, ...recent, more_history: true, windows_completed: windows,
             reason_code: brainNotReady ? "brain_getting_ready" : partialDrive ? (driveFileErrors ? "drive_file_errors" : "drive_backlog") :

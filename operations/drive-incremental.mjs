@@ -1678,6 +1678,7 @@ export async function driveIncrementalCommand({
       const more = firstLoadPending(state) || driveRepairPending(state) || photosWaiting(state) > 0 || Boolean(state.drive_change_page);
       result.drive_backlog = { waiting, more, retries: result.retryable_failures, read: result.created + result.updated,
         open_list: state.drive_change_page?.offset < state.drive_change_page?.changes.length,
+        reviews: driveFailureDetail(state).reason_counts.removal_hold || 0,
         feed_caught_up: result.feed_caught_up === true, file_errors: result.failed > (result.failed_retries || 0) };
     }
     return { ...result, unread_inputs: unreadInputSummary(state) };
