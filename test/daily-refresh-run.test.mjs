@@ -2439,7 +2439,15 @@ test("daily CLI suites keep the ambient home log canary byte-identical", () => {
         const identities = allIdentities.filter(name => readdirSync(join(logs,name)).includes("daily.log"));
         for (const name of allIdentities.filter(name => !identities.includes(name))) {
           assert.equal(name, suite.file === "test/daily-refresh-scheduler.test.mjs" ? "v1-0123456789abcdef" : "v1-0123456789abcdef", "the injected plan owns the additional progress directory");
-          assert.deepEqual(readdirSync(join(logs,name)), ["progress.json"], "only the new atomic progress ledger was added");
+          const ran = results.includes("complete");
+          assert.deepEqual(readdirSync(join(logs, name)).sort(), ran ? ["active.json", "progress.json"] : ["progress.json"],
+            "only the progress ledger and the active marker of a run reaching a source belong here");
+          if (ran) {
+            const marker = JSON.parse(readFileSync(join(logs, name, "active.json"), "utf8"));
+            assert.equal(marker.identity, name);
+            assert.equal(marker.source, null, "a completed source clears its active marker");
+            assert.deepEqual(Object.keys(marker).sort(), ["identity", "observed_at", "source", "started_at"]);
+          }
         }
         assert.equal(identities.length, 1, "the real journal writer reached its explicit fixture home");
         const records = readFileSync(join(logs, identities[0], "daily.log"), "utf8")

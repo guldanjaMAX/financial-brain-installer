@@ -22,7 +22,7 @@ import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dailyRefreshIdentity, dailyRefreshPrincipal, registeredDailyPlan } from "./daily-refresh-plan.mjs";
-import { dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
+import { dailyActiveStore, dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
 import { runDailyHelpIntake } from "./daily-help-intake.mjs";
 import { dailySlotCovered, decideDailyCatchup } from "./daily-catchup.mjs";
 import { acquireBrainLifecycleLock } from "./brain-lifecycle-lock.mjs";
@@ -487,7 +487,7 @@ export async function runDailyRefresh({
     if (checkBanks) {
       lock.assertOwned();
       let bankResult;
-      try { bankResult=typeof runBankFeed==='function' ? await runBankFeed() : {complete:false}; }
+      try { bankResult=typeof runBankFeed==='function' ? await runBankFeed({assertOwned:lock.assertOwned}) : {complete:false}; }
       catch (error) { bankResult={complete:false,...bankRequestFailure(error)}; }
       lock.assertOwned();
       let needsSlotProof = false;
@@ -1292,7 +1292,7 @@ export async function runDailyRefreshCli(manifestPath, options = {}) {
   }
 }
 
-async function executeDailyRefreshCli(path, m, options, beginObservation, preparedDirectory) {
+async function executeDailyRefreshCli(path, m, options, beginObservation, preparedDirectory, observationStart) {
   const brain = options.brainModule ?? await import("../brain.mjs");
   const buildPlan = options.buildPlan ?? brain.buildConfiguredDailyPlan;
   if (typeof buildPlan !== "function") throw new TypeError("the shared daily plan builder is unavailable");
@@ -1344,7 +1344,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       options = { ...options, expectedDefinitionHash: definition.definition_hash };
     }
   }
-  const execute = async (begin, getPreparedDirectory) => {
+  const execute = async (begin, getPreparedDirectory, runStart) => {
     const receiptWriter = options.writeReceipt ?? dailyReceiptWriter(plan, options);
     const readUpdateTransaction = options.readUpdateTransaction ?? readDailyRefreshUpdateTransaction;
     const expectedDefinitionHash = options.expectedDefinitionHash || null;
@@ -1456,6 +1456,18 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
     const runSource = (source, lease) => m.operations?.cloud_google_enabled === true ||
       (source.run_key === 'calendar' && m.operations?.cloud_google_sources?.calendar)
       ? managedRunSource(source, lease) : legacyRunSource(source, lease);
+    const active = dailyActiveStore(plan.identity, options, getPreparedDirectory);
+    const observeSource = async (source, run, assertOwned) => {
+      const mark = name => {
+        try {
+          active.write({identity:plan.identity.id, started_at:runStart, source:name,
+            observed_at:timestamp(options.now ?? (() => new Date()))}, {assertOwned});
+        } catch { /* A failed diagnostic write must never stop an approved source. */ }
+      };
+      mark(source);
+      assertOwned();
+      try { return await run(); } finally { mark(null); }
+    };
     let result = await runDailyRefresh({
       plan,
       validatePlan: async () => {
@@ -1472,8 +1484,10 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
         return plan;
       },
       acquireLock: options.acquireLock,
-      runSource,
-      runBankFeed: options.runBankFeed ?? (() => brain.refreshDailyBankFeed(path)),
+      runSource: (source, lease) => observeSource(source.source_names?.length === 1 ? source.source_names[0]
+        : source.source_names?.length ? null : source.key, () => runSource(source, lease), lease.assertOwned),
+      runBankFeed: lease => observeSource("bank_activity",
+        options.runBankFeed ?? (() => brain.refreshDailyBankFeed(path)), lease.assertOwned),
       readFreshness,
       writeReceipt: receiptWriter,
       progressStore: options.progressStore ?? dailySourceProgressStore(plan.identity, options, getPreparedDirectory),
@@ -1652,7 +1666,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
     }
     return result;
   };
-  return beginObservation ? execute(beginObservation, preparedDirectory) : observeDailyRun(plan.identity, execute, options);
+  return beginObservation ? execute(beginObservation, preparedDirectory, observationStart) : observeDailyRun(plan.identity, execute, options);
 }
 
 async function main(argv = process.argv.slice(2)) {

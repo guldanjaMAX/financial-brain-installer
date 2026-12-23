@@ -210,6 +210,14 @@ export function dailyCatchupAttemptStore(identity, options = {}, preparedDirecto
 }
 
 /** Progress metadata shares the private, atomic daily-state boundary. */
+// Only an exact, single active source can be named after a hard stop.
+// This observation never grants ownership or proves a successful read.
+export function dailyActiveStore(identity, options = {}, preparedDirectory = () => undefined) {
+  return dailyStateStore(identity, options, preparedDirectory, "active.json", 1024, record =>
+    record?.identity === identity.id && validTime(record.started_at) && validTime(record.observed_at) &&
+    (record.source === null || (typeof record.source === "string" && /^[A-Za-z0-9_-]{1,128}$/u.test(record.source))));
+}
+
 export function dailySourceProgressStore(identity, options = {}, preparedDirectory = () => undefined) {
   return dailyStateStore(identity, options, preparedDirectory, "progress.json", 64 * 1024, record =>
     record?.schema_version === 1 && record.identity === identity.id && Object.keys(record).length === 3 &&
@@ -501,7 +509,7 @@ export async function observeDailyRun(identity, run, options = {}) {
   };
   if (!options.expectedDefinitionHash) begin();
   try {
-    const result = await run(begin, () => preparedDirectory);
+    const result = await run(begin, () => preparedDirectory, started_at);
     if (Object.hasOwn(DAILY_CATCHUP_REASONS, result?.reason_code)) {
       write(identity, { started_at, completed_at: now().toISOString(), result: "deferred",
         error: null, reason_code: result.reason_code }, options);
@@ -574,6 +582,15 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
     next = date.toISOString();
   }
   const latestIssues = newerNativeRun ? [] : observed.source_failures || [];
+  if (!newerNativeRun && row?.result === "running" && runtime?.known === true && runtime.running === false) {
+    const active = dailyActiveStore(plan.identity, settings).read();
+    if (active?.source && active.started_at === row.started_at && Date.parse(active.observed_at) >= Date.parse(row.started_at) &&
+        !latestIssues.some(issue => issue.source === active.source)) {
+      latestIssues.push({ source: active.source, observed_at: active.observed_at, issue_code: "COMMAND_FAILED",
+        detail: "The daily process stopped during this source check.",
+        attention: "The daily check stopped before it finished. Newer records may be missing." });
+    }
+  }
   const sourceIssues = latestIssues.map(({ attention, http_status, ...issue }) => issue);
   const scheduleAttention = [...new Set(latestIssues.map(dailySourceAttention))];
   // A native nonzero exit can replace the last error line. Keep the remedy
