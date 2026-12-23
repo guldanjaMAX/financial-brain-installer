@@ -451,7 +451,9 @@ function boundMoneyRows(input, measure, maxBytes) {
     const compact = compactMoneyEvidence(input);
     if (measure(compact) <= maxBytes) return compact;
   }
-  const dataLabel = input.data_label ? { data_label: input.data_label } : {};
+  // Evidence can be paged. What the owner said about these figures cannot be guessed back.
+  const always = Object.fromEntries(['data_label', 'owner_corrections', 'owner_correction_notice', 'owner_money_notes', 'owner_money_notes_notice']
+    .filter(key => input[key]).map(key => [key, input[key]]));
   let result = { ...input, rows: [...(input.rows || [])], byte_limited: true,
     note: `The complete reply reached the ${maxBytes.toLocaleString("en-US")}-byte output budget. Any omitted rows, text or supporting evidence remain unverified; check truncated for row loss. Select fewer columns and use ordered, explicit account/date or id pages to read the remaining detail; never treat this slice as the whole-book total.` };
   delete result.certificate;
@@ -468,7 +470,7 @@ function boundMoneyRows(input, measure, maxBytes) {
   // Keep the figure, dates and score ceiling, and explicitly mark the absent
   // evidence rather than shipping an unbounded or silently incomplete proof.
   if (measure({ ...result, rows: [], row_count: 0 }) > maxBytes / 2) {
-    result = { ...dataLabel, complete: input.complete, rows: result.rows, row_count: result.rows.length,
+    result = { ...always, complete: input.complete, rows: result.rows, row_count: result.rows.length,
       truncated: input.truncated, truncated_reason: input.truncated_reason, byte_limited: true, note: result.note, as_of: input.as_of, window: input.window,
       ...(input.bank_history_gaps && { bank_history_gaps:input.bank_history_gaps }),
       evidence: { detail_omitted: true, account_count: input.evidence?.accounts?.length ?? null,
@@ -510,7 +512,7 @@ function boundMoneyRows(input, measure, maxBytes) {
     // with no result rows. Retain its exact missing-row count and dates, and
     // name the omitted currency detail instead of overflowing or losing the
     // successfully read figure. No currencies or risk amounts are added.
-    result = { ...dataLabel, complete:input.complete, rows, row_count:rows.length, byte_limited:true,
+    result = { ...always, complete:input.complete, rows, row_count:rows.length, byte_limited:true,
       truncated:input.truncated, truncated_reason:input.truncated_reason, note:result.note,
       as_of:input.as_of, window:input.window,
       ...(input.bank_history_gaps && { bank_history_gaps:input.bank_history_gaps }),
