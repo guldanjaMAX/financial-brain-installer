@@ -274,6 +274,7 @@ export function assembleOcr(pages, { totalPages, model } = {}) {
   }
 
   const partial = unreadable.length > 0;
+  const gaps = read.filter((p) => p.metrics.unreadable_marks).map((p) => p.page);
   const digits = read.map((p) => p.metrics.digit_ratio ?? 0);
 
   return {
@@ -299,9 +300,10 @@ export function assembleOcr(pages, { totalPages, model } = {}) {
         ...(p.reason ? { reason: p.reason.slice(0, 160) } : {}),
       })),
     },
-    note: partial
+    note: (partial
       ? `read by OCR from a scanned image; ${unreadable.length} of ${total} page${total === 1 ? "" : "s"} could not be read and ${unreadable.length === 1 ? "is" : "are"} marked in the text`
-      : `read by OCR from a scanned image, so the text is a machine's reading of a picture and can be wrong`,
+      : `read by OCR from a scanned image, so the text is a machine's reading of a picture and can be wrong`) +
+      (gaps.length ? `; page${gaps.length === 1 ? "" : "s"} ${gaps.slice(0, 20).join(", ")}${gaps.length > 20 ? ` and ${gaps.length - 20} more` : ""} could only be read in part and the gaps are marked in the text` : ""),
   };
 }
 

@@ -133,6 +133,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/drive-nested-roots-1220.test.mjs",
   "node --test test/gate-cache.test.mjs",
   "node --test test/daily-many-damaged.test.mjs",
+  "node --test test/half-read-page.test.mjs",
   "node --test test/partly-read-status.test.mjs",
   "node --test test/scanned-pages.test.mjs",
   "node --test test/never-worse-gate.test.mjs",

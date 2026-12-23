@@ -570,6 +570,7 @@ const expected = [
   "ingest/unread-inputs.mjs",
   "ingest/message-session.mjs",
   "ingest/page-image.mjs",
+  "ingest/page-print.mjs",
   "ingest/pdf-child.mjs",
   "ingest/quality.mjs",
   "ingest/rtf.mjs",
