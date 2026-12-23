@@ -85,8 +85,14 @@ export function ownerOutputText(answer) {
   };
   // The ledger also uses its missing check as the default gap in incomplete
   // readings. Match only that generated footer, leaving cited prose intact.
-  if (answer.includes('\nEstimates: Unproved movements are likely classifications based on the recorded ledger,')) {
-    answer = answer.replace('\nMissing or counted twice: ' + bankGap, '\nMissing or counted twice: ' + bankCheck);
+  const estimates = answer.lastIndexOf('\nEstimates: ');
+  if (estimates >= 0 && (answer.startsWith('\nEstimates: Unproved movements are likely classifications based on the recorded ledger,', estimates)
+      || answer.startsWith('\nEstimates: Transaction categories may be estimates. I have not checked for missing records', estimates))) {
+    const missing = answer.lastIndexOf('\nMissing or counted twice: ', estimates);
+    if (missing >= 0 && answer.startsWith('\nMissing or counted twice: ' + bankGap, missing)
+        && answer.indexOf('\n', missing + 1) === estimates) {
+      answer = answer.slice(0, missing) + answer.slice(missing).replace(bankGap, bankCheck);
+    }
   }
   return answer.split(/(?<=\n)/).filter(line => !isServerLine(line)).join('');
 }

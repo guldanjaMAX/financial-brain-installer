@@ -831,3 +831,22 @@ test('R6 cited compatibility metadata retains its source words through the note 
   }
   assert.equal(JSON.stringify(body), before, 'canonical metadata remains unchanged');
 });
+
+test('both ledger footers explain the missing bank check without rewriting an earlier quotation', async () => {
+  const { finalizeOwnerLedgerAnswer } = await import('../worker/src/lib/document-answer.js');
+  const gap = 'The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements.';
+  const quoted = 'Statement [1]\nMissing or counted twice: ' + gap;
+  const body = finalizeOwnerLedgerAnswer({ answer: quoted, ledger: {}, evidence_gate: { complete: false } });
+  assert.ok(body.confidence.missing.includes(gap));
+  const legacy = body.answer.replace(/\nEstimates: [^\n]+/, '\nEstimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons.');
+  assert.notEqual(legacy, body.answer);
+  for (const answer of [body.answer, legacy]) {
+    assert.equal(answer.split(gap).length, 3);
+    const plain = hideConfidenceLine(answer);
+    assert.ok(plain.startsWith(quoted + '\n\nCoverage:'));
+    assert.equal(plain.split(gap).length, 2);
+    assert.match(plain, /Missing or counted twice: I have not checked when bank records were last updated/);
+    assert.match(plain, /Missing or duplicate dollar impact is unknown\./);
+    assert.equal(hideConfidenceLine(plain), plain);
+  }
+});
