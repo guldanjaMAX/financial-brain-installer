@@ -1587,12 +1587,17 @@ async function runUsualReads(env, {
   return { provider: PROVIDER, ran: report.length, items: report, health_attention:health?.needs_attention || 0 };
 }
 
+// The dates on the Banks page. The part that the balances prove starts again after almost every payment.
+const savedDaySql = pick => `(SELECT ${pick}(t.posted_on) FROM fin_transactions t WHERE t.tenant_id=f.tenant_id
+              AND t.account_slug=f.account_slug AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0)`;
+
 export async function simpleFinOwnerAccountStatus(env) {
   const { tenantId } = tenantReference(env);
   const accounts = rowsOf(await env.DB.prepare(
     `SELECT a.account_ref,a.item_ref,a.account_label,a.institution_label,a.currency,a.entity_slug,
             e.display_label,e.legal_name,f.account_slug,f.account_kind,f.balance_role,
-            ${accountKindReviewSql('f')} AS account_kind_review_json,c.coverage_status,c.covered_from,c.covered_to
+            ${accountKindReviewSql('f')} AS account_kind_review_json,c.coverage_status,c.covered_from,c.covered_to,
+            ${savedDaySql('MIN')} AS first_saved,${savedDaySql('MAX')} AS last_saved
        FROM simplefin_account_assignments a
        JOIN bank_feed_items i ON i.tenant_id=a.tenant_id AND i.item_ref=a.item_ref
         AND i.removed_at IS NULL
@@ -1611,7 +1616,11 @@ export async function simpleFinOwnerAccountStatus(env) {
     account_slug: row.account_slug || null,
     account_kind: row.account_kind || null,
     account_kind_review: row.account_kind_review || null,
-    coverage: { status:row.coverage_status || null,from:row.covered_from || null,to:row.covered_to || null },
+    // from and to are dates the owner reviewed. The page shows covered_from and covered_to first: the first and the last saved payment.
+    coverage: { status:row.coverage_status || null,
+      from:row.coverage_status === "complete" ? row.covered_from || null : null,
+      to:row.coverage_status === "complete" ? row.covered_to || null : null,
+      covered_from:row.first_saved || null,covered_to:row.last_saved || null },
     assignment: row.entity_slug && row.legal_name ? {
       state: "assigned",
       entity_slug: row.entity_slug,
