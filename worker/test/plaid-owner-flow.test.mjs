@@ -272,6 +272,7 @@ async function until(check, message) {
 }
 
 const unassigned = (index) => ({
+  connection_ref: "bank_" + "1".repeat(32),
   account_ref: `acct_${String(index).padStart(32, "0")}`,
   masked_identifier: `Synthetic checking ending 000${index}`,
   institution_label: "Synthetic Bank",
@@ -677,7 +678,7 @@ test("every account load shows waiting progress per bank and for the whole page"
       ...unassigned(1),
       assignment: { state: "assigned", entity_scope: { entity_slug: "fixture-household" }, entity_label: "Fixture Household" },
     };
-    const secondBank = { ...unassigned(4), institution_label: "Example Credit Union" };
+    const secondBank = { ...unassigned(4), connection_ref: "bank_" + "2".repeat(32), institution_label: "Example Credit Union" };
     const nodes = await runPage(html, {
       entities: [{ entity_slug: "fixture-household", label: "Fixture Household", status: "active", relationship: "owned" }],
       accounts: [assigned, unassigned(2), unassigned(3), secondBank],

@@ -2072,7 +2072,7 @@ function appendBankOwnerPick(group, bankKey, accounts, entities) {
     const label = make("label", null, "assign owner-choice");
     const radio = make("input");
     radio.type = "radio";
-    radio.name = "bank-owner-" + accounts[0].account_ref;
+    radio.name = "bank-owner-" + bankKey;
     radio.value = mode;
     radio.checked = pick.mode === mode;
     radio.disabled = bankPickBusy.has(bankKey);
@@ -2209,20 +2209,33 @@ function appendBankOwnerPick(group, bankKey, accounts, entities) {
     if (save && !save.disabled) save.onclick();
   }
 }
+function bankAccountGroups(accounts) {
+  const groups = new Map();
+  for (const account of accounts) {
+    // Without a shared login reference only an individual choice is safe.
+    const ref = account.connection_ref;
+    const key = typeof ref === "string" && ref ? ref : "account:" + account.account_ref;
+    if (!groups.has(key)) groups.set(key, { label: account.institution_label || "Saved bank connection", accounts: [] });
+    groups.get(key).accounts.push(account);
+  }
+  const rows = [...groups.values()];
+  for (const row of rows) {
+    const same = rows.filter(other => other.label === row.label);
+    row.title = row.label;
+    if (same.length < 2) continue;
+    const endings = row.accounts.map(account => / ending (\\d{1,4})$/.exec(account.masked_identifier)?.[1]).filter(Boolean);
+    row.title += " · Login " + (same.indexOf(row) + 1) + (endings.length ? " · Ending in " + endings.join(", ") : "");
+  }
+  return groups;
+}
 function renderAccounts(accounts, entities) {
   accountRenderVersion += 1;
   const root = el("accounts");
   root.replaceChildren();
   el("entity-details").hidden = entities.length === 0;
-  const groups = new Map();
-  for (const account of accounts) {
-    const bankKey = account.institution_label || "Saved bank connection";
-    if (!groups.has(bankKey)) groups.set(bankKey, []);
-    groups.get(bankKey).push(account);
-  }
-  for (const [bankKey, bankAccounts] of groups) {
+  for (const [bankKey, { title, accounts: bankAccounts }] of bankAccountGroups(accounts)) {
     const group = make("section", null, "bank-group");
-    group.append(make("h3", bankKey));
+    group.append(make("h3", title));
     const pending = bankAccounts.filter((account) => !account.assignment || account.assignment.state !== "assigned");
     group.append(make("p", pending.length + " of " + bankAccounts.length + " " +
       (bankAccounts.length === 1 ? "account" : "accounts") + " still " +
@@ -2423,9 +2436,12 @@ async function loadConnections() {
     }
     el("saved-connections").hidden = data.connections.length === 0;
     root.replaceChildren();
+    const titles = new Map();
     for (const connection of data.connections) {
       const row = make("div", null, "connection-row");
-      row.append(make("h3", connection.institution_label || "Saved bank connection"));
+      const title = make("h3", connection.institution_label || "Saved bank connection");
+      if (connection.connection_ref) titles.set(connection.connection_ref, title);
+      row.append(title);
       if (connection.health?.cloud_sync_line) row.append(make("p", connection.health.cloud_sync_line, "note"));
       if (connection.refresh_status_line) {
         row.append(make("p", connection.refresh_status_line, "note"));
@@ -2456,6 +2472,9 @@ async function loadConnections() {
     const progress = await get("/api/bank-feed/accounts");
     if (!Array.isArray(progress.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
     stepAccounts = progress.accounts;
+    for (const [ref, group] of bankAccountGroups(stepAccounts)) {
+      if (titles.has(ref)) titles.get(ref).textContent = group.title;
+    }
     // Only reload the existing owner UI when the account inventory changes.
     // Status polling must not reset an owner's unsaved per-account choices.
     if (el("accounts").querySelectorAll("article").length !== stepAccounts.length) await loadAccounts({ quiet: true });

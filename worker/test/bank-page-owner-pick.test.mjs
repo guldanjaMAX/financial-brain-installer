@@ -45,6 +45,7 @@ class Node {
 const person = { entity_slug: "owner-person", label: "Owner", kind: "person", status: "active", relationship: "owned" };
 const business = { ...person, entity_slug: "owner-business", label: "Owner Business", kind: "business" };
 const account = (n, name = "Checking") => ({ account_ref: "acct_" + String(n).padStart(32, "0"),
+  connection_ref: "bank_" + "1".repeat(32),
   institution_label: "Example Bank", masked_identifier: name + " ending " + String(n).padStart(4, "0"),
   assignment: { state: "assignment_required" } });
 const flush = async () => { for (let i = 0; i < 35; i++) await new Promise(setImmediate); };
@@ -52,7 +53,7 @@ const all = (p, tag) => p.nodes.get("accounts").querySelectorAll(tag);
 const byClass = (p, tag, cls) => all(p, tag).filter((n) => n.className.split(" ").includes(cls));
 const button = (p, label) => all(p, "button").find((n) => n.textContent === label);
 const writes = (p, suffix) => p.calls.filter((c) => c.path.endsWith(suffix));
-async function run({ accounts = [account(1)], entities = [], failRef = null, holdAssign = null, failCreate = false, omitCreatedOwner = false } = {}) {
+async function run({ accounts = [account(1)], entities = [], connections, failRef = null, holdAssign = null, failCreate = false, omitCreatedOwner = false } = {}) {
   const { html } = renderPage({ provider: "plaid", environment: "sandbox", linkGlobal: "Plaid",
     linkSdkUrl: "https://cdn.plaid.com/link/v2/stable/link-initialize.js", apiBase: "https://sandbox.plaid.com" }, { ownerEntityCount: entities.length });
   const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => [m[1], new Node("div")]));
@@ -72,7 +73,7 @@ async function run({ accounts = [account(1)], entities = [], failRef = null, hol
       if (path === "/api/fin/snapshot") data = { entities: structuredClone(state.entities) };
       else if (path === "/api/bank-feed/accounts") data = { accounts: structuredClone(state.accounts),
         summary: { assignment_required: state.accounts.filter((a) => a.assignment.state !== "assigned").length } };
-      else if (path === "/api/bank-feed/status") data = { connections: [{ item_ref: "fixture-bank", institution_label: "Example Bank",
+      else if (path === "/api/bank-feed/status") data = { connections: connections ?? [{ item_ref: "fixture-bank", institution_label: "Example Bank",
         status: "connected", connected_at: "2026-11-01T11:00:00Z",
         accounts_needing_owner: state.accounts.filter((a) => a.assignment.state !== "assigned").length,
         health: { state: "never_synced" } }] };
@@ -359,8 +360,51 @@ test("a redraw preserves a typed name and rejects a stale save; the current save
   await save(p); assert.equal(writes(p, "/accounts/assign").length, 1);
 });
 
+test("one Save files only the reviewed login, even when two banks have the same name", async () => {
+  for (const label of ["Example Credit Union", "Example Bank"]) {
+    const other = { ...account(2), connection_ref: "bank_" + "2".repeat(32), institution_label: label };
+    const p = await run({ accounts: [account(1), other, account(3)], entities: [person] });
+    const questions = all(p, "fieldset").length;
+    const headings = byClass(p, "section", "bank-group").map(group => group.children[0].textContent);
+    await pick(p, "person"); await choose(p, person.entity_slug);
+    assert.equal(writes(p, "/accounts/assign").length, 0, "review precedes any assignment");
+    await save(p);
+    const posted = writes(p, "/accounts/assign").map(call => call.body.account_ref);
+    assert.deepEqual({ questions, posted }, { questions: 2, posted: [account(1).account_ref, account(3).account_ref] });
+    assert.equal(other.assignment.state, "assignment_required");
+    assert.equal(all(p, "fieldset").length, 1);
+    assert.ok(all(p, "input").filter(n => n.type === "radio").every(n => !n.checked), "no draft crosses logins");
+    if (label === "Example Bank") {
+      assert.match(headings[0], /Example Bank.*0001.*0003/);
+      assert.match(headings[1], /Example Bank.*0002/);
+      assert.doesNotMatch(headings.join(" "), /bank_|acct_/);
+    }
+  }
+});
+
+test("saved login headings follow the connection reference even in reverse order", async () => {
+  const accounts = [account(1), { ...account(2), connection_ref: "bank_" + "2".repeat(32) }];
+  const connections = accounts.map(({ institution_label, connection_ref }) => ({ institution_label, connection_ref })).reverse();
+  accounts.push({ ...account(3), institution_label: null });
+  const p = await run({ accounts, connections });
+  assert.equal(all(p, "fieldset").length, 2, "a missing display label cannot split a login");
+  const titles = p.nodes.get("connections").querySelectorAll("h3").map(node => node.textContent);
+  assert.equal(titles.length, 2);
+  assert.match(titles[0], /Example Bank.*0002/);
+  assert.match(titles[1], /Example Bank.*0001.*0003/);
+});
+
+test("missing connection references and identical endings never combine unrelated accounts", async () => {
+  const rows = [account(1), account(2)].map(row => ({ ...row, connection_ref: null, masked_identifier: "Card ending 1111" }));
+  const p = await run({ accounts: rows, entities: [person] });
+  const headings = byClass(p, "section", "bank-group").map(group => group.children[0].textContent);
+  assert.equal(new Set(headings).size, 2);
+  await pick(p, "person"); await choose(p, person.entity_slug); await save(p);
+  assert.deepEqual(writes(p, "/accounts/assign").map(c => c.body.account_ref), [rows[0].account_ref]);
+});
+
 test("each bank gets one question and a redraw cannot hide another bank's missing-owner form", async () => {
-  const p = await run({ accounts: [account(1), { ...account(2), institution_label: "Example Credit Union" }] });
+  const p = await run({ accounts: [account(1), { ...account(2), connection_ref: "bank_" + "2".repeat(32), institution_label: "Example Credit Union" }] });
   assert.equal(all(p, "input").filter((n) => n.type === "radio").length, 6, "both bank questions reached the page");
   await pick(p, "mixed");
   assert.equal(p.nodes.get("entity-details").hidden, false, "mixed with no owners exposes the add-owner action");
