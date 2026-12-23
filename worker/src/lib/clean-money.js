@@ -508,7 +508,9 @@ const nameEachOther = (pair, accounts) => {
   const locator = member => member.mask || namedDigits(member.label);
   const names = (row, account) => {
     const mask = locator(account);
-    if (!/^\d{4}$/.test(mask || '') || hasIndependentOutsidePayee(row, accounts)) return false;
+    const said = new Set(normalizeLedgerText(row.description).split(' '));
+    const repeats = normalizeLedgerText(row.payee).split(' ').every(word => said.has(word));
+    if (!/^\d{4}$/.test(mask || '') || (!repeats && hasIndependentOutsidePayee(row, accounts))) return false;
     const digits = /(?<![0-9])(\d{4})(?![0-9])/g;
     const refs = [...String(row.description || '').matchAll(digits)];
     if (!refs.some(ref => ref[1] === mask)) return false;
@@ -521,7 +523,7 @@ const nameEachOther = (pair, accounts) => {
   return [out,into].every(a=>['checking','savings'].includes(a?.account_kind) && !a.account_kind_balance_conflict) &&
     names(pair.out,into) && names(pair.in,out) &&
     [pair.out,pair.in].every(r=>r.basis_state==='confirmed' && !hasExplicitExpenseCategory(r) && !cleanFee(r) &&
-      !/\b(?:customer|client|invoice|refund|refunded|returned|reversal|reversed|chargeback|charge|fee|interest)\b/.test(normalizeLedgerText(r.description)));
+      !/\b(?:customer|client|invoice|refund|refunded|returned|reversal|reversed|reimbursement|chargeback|charge|fee|interest|income|revenue|sale|sales|reward|cashback|bonus)\b/.test(normalizeLedgerText([r.description,r.category].join(' '))));
 };
 
 export function moneyMembershipDecisions(snapshot) {
@@ -529,8 +531,20 @@ export function moneyMembershipDecisions(snapshot) {
   const endpoints = new Map();
   for (const tenant of new Set(snapshot.rows.map(r => r.tenant_id))) {
     const accounts = new Map(), effective = new Map(), identities = new Map(), postingKinds = new Map();
-    for (const raw of snapshot.accounts.filter(a => a.tenant_id === tenant)) {
-      const a = applyAccountKindReview(raw);
+    const simpleFin = new Set(snapshot.rows.filter(r => r.tenant_id === tenant &&
+      r.provenance === 'feed' && r.source_provider === 'simplefin').map(r => r.account_slug));
+    const tenantAccounts = snapshot.accounts.filter(a => a.tenant_id === tenant);
+    const labels = new Map();
+    for (const account of tenantAccounts) {
+      const digits = account.mask || namedDigits(account.label);
+      if (digits) labels.set(digits, (labels.get(digits) || 0) + 1);
+    }
+    for (const raw of tenantAccounts) {
+      const reviewed = applyAccountKindReview(raw);
+      const digits = namedDigits(reviewed.label);
+      // Include idle accounts in the ambiguity check even if they have no postings here.
+      const a = !reviewed.mask && simpleFin.has(reviewed.account_slug) && labels.get(digits) === 1
+        ? { ...reviewed, mask: digits } : reviewed;
       // Kind evidence survives loss of ownership; endpoint authority does not.
       postingKinds.set(a.account_slug,a.account_kind);
       if (a.relationship !== 'owned' || a.entity_basis !== 'confirmed' || a.basis_state !== 'confirmed') continue;
