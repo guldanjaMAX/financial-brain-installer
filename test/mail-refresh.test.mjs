@@ -1,0 +1,668 @@
+// New Gmail between daily runs. Uses the real Gmail reader, lifecycle lock,
+// daily runner and Worker with a fake transport, a fixed clock and scratch folders.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { fixture, storeReadableGmail } from "./helpers/gmail-batch-fixture.mjs";
+import { isolatedLifecycleOptions } from "./fixtures/isolated-update-schedulers.mjs";
+import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
+import { cmdIngestRemote, cmdScheduleAllConfigured, credentialScannerFingerprint } from "../brain.mjs";
+import { gmailPolicyFingerprint } from "../connectors/gmail.mjs";
+import { batchStream, saveState } from "../ingest/run.mjs";
+import { acquireBrainLifecycleLock } from "../operations/brain-lifecycle-lock.mjs";
+import { acquireSourceIngestLock } from "../operations/source-ingest-lock.mjs";
+import { dailySlotCovered } from "../operations/daily-catchup.mjs";
+import { dailyRefreshIdentity } from "../operations/daily-refresh-plan.mjs";
+import { runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
+import { buildDailyRefreshDefinition, statusDailyRefreshSchedule } from "../operations/daily-refresh-scheduler.mjs";
+import { inventoryOwnerSourceStatus } from "../worker/src/lib/owner-source-status.js";
+import { freshnessReport, sourceInventory } from "../worker/src/lib/store-d1.js";
+
+const refresh = await import("../operations/mail-refresh.mjs").catch(error => ({ missing: error }));
+const RUNNER = fileURLToPath(new URL("../operations/daily-refresh-run.mjs", import.meta.url));
+const MINUTE = 60_000;
+// The fixture has no saved time, so the daily is at 09:00 and mail runs at :15 and :45.
+const SLOT = new Date(2026, 11, 22, 14, 15, 1).getTime();
+const scanner = credentialScannerFingerprint(true);
+const policy = gmailPolicyFingerprint({ credentialScannerFingerprint: scanner });
+const quietHistory = { ids: [], deletedIds: [], historyId: "prior", hasMore: false };
+
+function scratch(t) {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "mail-refresh-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  return home;
+}
+
+/** One mailbox at rest: two known messages, a saved history position, no debt. */
+const atRest = (run) => fixture(async f => {
+  const home = join(dirname(f.manifestPath), "home");
+  const statePath = join(dirname(f.manifestPath), ".brain-ingest-gmail.json");
+  const lifecycle = isolatedLifecycleOptions(home);
+  mkdirSync(lifecycle.machineLockRoot, { recursive: true });
+  f.setState({ ...f.state(), history_id: "prior",
+    done: { "gmail:known-1": "revision", "gmail:known-2": "revision" } });
+  const x = { f, home, statePath, lifecycle, clock: SLOT, newest: ["known-1", "known-2"], lists: [], sleeps: [] };
+  f.history = () => quietHistory;
+  f.messagePage = (_token, options) => { x.lists.push(options); return { ids: x.newest, nextPageToken: null }; };
+  x.bytes = () => readFileSync(statePath, "utf8");
+  x.lock = operation => acquireBrainLifecycleLock({ manifestPath: f.manifestPath, operation, ...lifecycle });
+  x.free = () => { x.lock("load").release(); return true; };
+  x.brainModule = { cmdIngestRemote: async (_m, path, flags, options) => {
+    assert.equal(path, f.manifestPath);
+    assert.deepEqual(flags, { from: "gmail" });
+    f.options = { ...x.extra, ...options };
+    const outcome = await f.once();
+    x.output = outcome.output;
+    if (outcome.error) throw outcome.error;
+    return outcome.result;
+  } };
+  x.extra = { ingestNowMs: () => x.clock };
+  x.options = { home, uid: 501, now: () => x.clock, sleep: async ms => { x.sleeps.push(ms); x.clock += ms; },
+    brainModule: x.brainModule, lockOptions: lifecycle };
+  x.mail = (over = {}) => {
+    const options = { ...x.options, ...over };
+    const manifest = JSON.parse(readFileSync(f.manifestPath, "utf8"));
+    return refresh.runMailRefresh(f.manifestPath, {
+      expectedHash: refresh.buildMailRefreshTask(manifest, f.manifestPath, options).definition_hash, ...options });
+  };
+  x.id = () => dailyRefreshIdentity(JSON.parse(readFileSync(f.manifestPath, "utf8")), "uid:501").id;
+  x.log = () => readFileSync(join(home, ".brain", "mail-refresh", `${x.id()}.log`), "utf8");
+  x.untouched = before => {
+    assert.equal(x.bytes(), before, "the saved Gmail progress is byte for byte the same");
+    assert.equal(f.receipts.length, 0, "no record was opened");
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.partProofCalls, undefined);
+    assert.equal(f.inventoryCalls, undefined);
+  };
+  await run(x);
+});
+
+test("T1 a quiet half hour costs one mailbox list and writes nothing", async () => atRest(async x => {
+  const before = x.bytes();
+  const result = await x.mail();
+  assert.equal(result.result, "idle");
+  assert.equal(x.lists.length, 1);
+  assert.equal(x.lists[0].pageSize, 50);
+  assert.equal(x.f.historyReads, 0);
+  assert.deepEqual(x.f.reads, []);
+  x.untouched(before);
+  assert.match(x.log(), /^\S+ idle\b.*\n$/u);
+  assert.ok(x.free());
+}));
+
+test("T1 the first mailbox list works with the real Gmail reader, not only with the test one", async t => {
+  // Every other test hands the reader a stand-in. A real mail run has none.
+  const root = scratch(t);
+  const manifestPath = join(root, "fixture.manifest.json");
+  const manifest = { corpora: { gmail: { enabled: true } }, client: { slug: "fixture" }, brain: { domain: "fixture.invalid" },
+    safety: { credential_scanner: { enabled: true }, ocr: { enabled: false } } };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  saveState(join(root, ".brain-ingest-gmail.json"), { version: 1, done: { "gmail:known-1": "revision" }, skipped: {}, history_id: "prior",
+    credential_scanner_fingerprint: scanner, gmail_policy_fingerprint: policy });
+  const asked = [];
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    asked.push(new URL(url).pathname);
+    return new Response(JSON.stringify({ messages: [{ id: "known-1", threadId: "thread-1" }] }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const result = await cmdIngestRemote(manifest, manifestPath, { from: "gmail" }, {
+    recentOnly: true, dailyRecent: true, ingestDeadlineAt: Date.now() + 5 * MINUTE, deferGmailRemovals: true, allowPartialRefresh: true,
+    withSourceIngestLock: async (_options, task) => task({ assertOwned: () => true }),
+    resolveBaseUrl: async () => "https://fixture.invalid", resolveAdminKey: () => "synthetic-offline-value",
+    getAccessToken: async () => "synthetic-token" });
+  assert.deepEqual(result, { recent_only: "idle" });
+  assert.deepEqual(asked, ["/gmail/v1/users/me/messages"], "one mailbox list and nothing else");
+});
+
+test("T2 new mail is saved, and history, the saved-mail check and old attachments wait for the daily", async () => atRest(async x => {
+  x.newest = ["new-2", "new-1", "known-1", "known-2"];
+  const result = await x.mail();
+  assert.equal(result.result, "saved");
+  assert.equal(result.saved, 2);
+  assert.deepEqual(x.f.calls.flat().sort(), ["new-1", "new-2"]);
+  const state = x.f.state();
+  assert.equal(state.history_id, "prior", "the history position did not move");
+  assert.equal(state.done["gmail:new-1"], "revision");
+  assert.equal(state.done["gmail:new-2"], "revision");
+  assert.equal(state.gmail_recent_window, undefined);
+  assert.equal(state.gmail_batch_window, undefined);
+  assert.equal(state.gmail_progress_recheck, undefined);
+  assert.equal(state.gmail_attachment_backfill, undefined);
+  assert.equal(x.lists.length, 1, "the list was not asked twice");
+  assert.equal(x.f.historyReads, 0);
+  assert.equal(x.f.fullLists ?? 0, 0);
+  assert.equal(x.f.profileReads ?? 0, 0);
+  assert.equal(x.f.previews, 0);
+  assert.deepEqual(x.f.receipts, [], "clean additions cannot supersede a daily proof");
+  assert.doesNotMatch(x.log(), /new-1|Synthetic|@/u, "the log holds counts only");
+  // The next start finds nothing new.
+  x.clock += 30 * MINUTE;
+  assert.equal((await x.mail()).result, "idle");
+}));
+
+test("T3 the owner's Gmail line after an hour with new mail", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: SLOT - 5 * 60 * MINUTE });
+  const product = await createProductFixture();
+  t.after(() => product.close());
+  await atRest(async x => {
+    product.raw(`INSERT INTO sources(name,kind,status,created_at,expected_refresh_seconds) VALUES ('gmail','gmail','ready','2026-01-01',86400)`);
+    for (const id of ["known-1", "known-2"]) storeReadableGmail(product, id);
+    const post = async receipt => assert.equal((await product.post("/api/admin/brain/source-receipt", receipt,
+      { "X-Admin-Key": product.env.ADMIN_KEY })).status, 200);
+    const lines = async () => {
+      const page = (await freshnessReport(product.env, { now: Date.now() })).sources.find(row => row.name === "gmail" || row.source === "gmail");
+      const row = (await sourceInventory(product.env, { now: Date.now() })).rows.find(entry => entry.name === "gmail");
+      return { page: page.owner_status, list: inventoryOwnerSourceStatus(row, { now: Date.now(), scheduled: true }), row };
+    };
+    // This morning's daily: a complete, quiet check.
+    x.f.options = { ingestNowMs: Date.now, ingestDeadlineAt: Date.now() + 45 * MINUTE, deferGmailRemovals: true };
+    const daily = await x.f.once();
+    assert.equal(daily.error, null, daily.error?.stack);
+    for (const receipt of x.f.receipts) await post(receipt);
+    const morning = await lines();
+    t.diagnostic("OWNER LINE after the daily: " + JSON.stringify([morning.page, morning.list]));
+
+    t.mock.timers.setTime(SLOT);
+    x.newest = ["new-1", "known-1", "known-2"];
+    x.f.receipts.length = 0;
+    x.f.history = () => assert.fail("the mail run must not read history");
+    assert.equal((await x.mail()).result, "saved");
+    storeReadableGmail(product, "new-1");
+    assert.deepEqual(x.f.receipts, [], "no history result is claimed for the additions pass");
+    const added = await lines();
+    assert.equal(morning.page.tier, "ok");
+    assert.equal(added.page.tier, "ok");
+    assert.equal(added.list.tier, "ok");
+    assert.match(added.page.sentence, /3 records/);
+    assert.deepEqual(added.row.receipt.latest_run, morning.row.receipt.latest_run);
+    const slot = SLOT - MINUTE;
+    const covered = row => dailySlotCovered("gmail", { ...row.receipt, kind: row.kind, state: row.freshness?.state }, slot, Date.now());
+    assert.equal(covered(added.row), false, "only the earlier daily slot is covered");
+
+    // A real interruption must still publish both incomplete receipts.
+    t.mock.timers.setTime(SLOT + MINUTE);
+    x.clock = SLOT + MINUTE;
+    x.newest = ["queued-1","queued-2","new-1"];
+    x.f.onEnvelope = () => { x.clock += 3 * MINUTE; };
+    await x.mail();
+    const [opened,closed] = x.f.receipts;
+    assert.equal(opened.status, "indexing");
+    assert.equal(closed.walk_complete, false);
+    assert.equal(closed.complete_sweep, false);
+    assert.equal(closed.provider_check_complete, false);
+    await post(opened); await post(closed);
+    const paused = await lines();
+    assert.equal(paused.page.tier,"catching_up");
+    assert.equal(covered(paused.row),false);
+  });
+});
+
+const recovery = { version: 1, policy_fingerprint: policy, anchor_history_id: "anchor", page_token: "2500",
+  pages_completed: 5, review_stored: true, complete: false };
+for (const [name, patch] of Object.entries({
+  "the first load never started": { history_id: undefined },
+  "a recovery walk is saved": { gmail_recovery: recovery },
+  "a first-load window is saved": { gmail_batch_window: { version: 1, from_history_id: "prior", to_history_id: "anchor",
+    policy_fingerprint: policy, mode: "bootstrap", policy_all: false, continuation: null, recovery, ids: ["old-1"], deleted_ids: [],
+    removal_causes: {}, has_more: true, remaining_ids: ["old-1"], completed_batches: 0, last_processed_at: null } },
+  "one message is saved for retry": { gmail_retry: { "gmail:held-1": true } },
+  "one message is in review": { gmail_retry_review: { "gmail:held-1": true } },
+  "the mail rules changed": { gmail_policy_fingerprint: "old-policy" },
+  "the safety scan changed": { credential_scanner_fingerprint: "old-scan" },
+})) test(`T4 not at rest, ${name}: no Google call, no record, no change`, async () => atRest(async x => {
+  x.newest = ["new-1"];
+  x.f.setState({ ...x.f.state(), ...patch });
+  const before = x.bytes();
+  assert.equal((await x.mail()).result, "not_at_rest");
+  assert.equal(x.lists.length, 0);
+  x.untouched(before);
+}));
+
+test("T4 a finished but unsaved recent window never falls through to a history window", async () => atRest(async x => {
+  x.f.setState({ ...x.f.state(), gmail_recent_window: { version: 1, from_history_id: "prior", to_history_id: "prior",
+    policy_fingerprint: policy, mode: "history", policy_all: false, continuation: null, recovery: null, ids: ["known-1"], deleted_ids: [],
+    removal_causes: {}, has_more: true, remaining_ids: ["known-1"], completed_batches: 0, last_processed_at: null } });
+  const before = x.bytes();
+  assert.equal((await x.mail()).result, "idle");
+  assert.equal(x.f.historyReads, 0);
+  x.untouched(before);
+}));
+
+test("T5 the daily's own newest-first call is unchanged", async () => atRest(async x => {
+  x.newest = ["new-1", "known-1", "known-2"];
+  x.f.options = { ingestNowMs: () => x.clock, dailyRecent: true, deferGmailRemovals: true, ingestDeadlineAt: x.clock + 45 * MINUTE };
+  const first = await x.f.once();
+  assert.equal(first.error, null, first.error?.stack);
+  assert.equal(first.result.recent_pass, true);
+  assert.deepEqual(x.f.calls, [["new-1"]]);
+  assert.deepEqual([x.lists.length, x.f.historyReads], [1, 0]);
+  assert.deepEqual(x.f.receipts.map(row => row.status), ["indexing", "ready"]);
+  // With nothing unseen the daily goes on to its history window and saved-mail check.
+  const second = await x.f.once();
+  assert.equal(second.error, null, second.error?.stack);
+  assert.equal(second.result.recent_pass, undefined);
+  assert.deepEqual([x.lists.length, x.f.historyReads], [2, 1]);
+  assert.equal(x.f.receipts.at(-1).walk_complete, true);
+  assert.equal(x.f.receipts.length, 4);
+}));
+
+for (const waiter of ["daily-refresh", "update"]) test(`T6 a waiting ${waiter} gets the Brain after one message`, async () => atRest(async x => {
+  x.newest = ["new-1", "new-2"];
+  x.f.ingestOverrides = { batchStream: (files, prepare, options) => batchStream(files, prepare, { ...options, maxDocs: 1 }) };
+  const respond = x.f.respond;
+  let asked = 0;
+  x.f.respond = docs => {
+    if (!asked++) assert.throws(() => x.lock(waiter), { code: "brain_lifecycle_busy" });
+    return respond(docs);
+  };
+  const first = await x.mail();
+  assert.equal(first.result, "stepped_aside");
+  assert.equal(x.f.calls.length, 1, "nothing more was sent once the other run was waiting");
+  const [sent] = x.f.calls[0];
+  const left = sent === "new-1" ? "new-2" : "new-1";
+  assert.deepEqual(x.f.state().gmail_recent_window.remaining_ids, [left]);
+  assert.equal(x.f.receipts.at(-1).status, "ready");
+  x.lock(waiter).release();
+  x.clock += 30 * MINUTE;
+  assert.equal((await x.mail()).result, "saved");
+  assert.deepEqual(x.f.calls, [[sent], [left]], "nothing was sent twice");
+}));
+
+test("T6 a run asked to step aside before its first message still closes as catching up", async () => atRest(async x => {
+  x.newest = ["new-1", "new-2"];
+  const list = x.f.messagePage;
+  x.f.messagePage = (...args) => { assert.throws(() => x.lock("update"), { code: "brain_lifecycle_busy" }); return list(...args); };
+  const result = await x.mail();
+  assert.equal(result.result, "stepped_aside");
+  assert.equal(result.saved, 0);
+  assert.equal(x.f.calls.length, 0);
+  assert.deepEqual(x.f.state().gmail_recent_window.remaining_ids.sort(), ["new-1", "new-2"]);
+  const closed = x.f.receipts.at(-1);
+  assert.equal(closed.status, "ready");
+  assert.match(closed.detail, /catching up; .*; more_history=1; /u, "the owner's page reads this as catching up, not as needing help");
+}));
+
+test("T7 an update asks a Gmail run to step aside, and asks nobody else", async () => atRest(async x => {
+  const note = lock => `${lock.path}.daily-waiting`;
+  for (const waiter of ["update", "daily-refresh"]) {
+    const mail = x.lock("ingest");
+    assert.equal(mail.yieldRequested(), false);
+    assert.throws(() => x.lock(waiter), { code: "brain_lifecycle_busy" });
+    assert.equal(mail.yieldRequested(), true, `${waiter} left its note`);
+    mail.release();
+    const next = x.lock(waiter);
+    assert.equal(existsSync(note(next)), false, `${waiter} cleared its note once in`);
+    next.release();
+    const load = x.lock("load");
+    assert.throws(() => x.lock(waiter), { code: "brain_lifecycle_busy" });
+    assert.equal(load.yieldRequested(), false);
+    load.release();
+  }
+  const mail = x.lock("ingest");
+  assert.throws(() => x.lock("load"), { code: "brain_lifecycle_busy" });
+  assert.equal(mail.yieldRequested(), false);
+  mail.release();
+}));
+
+for (const [name, seconds] of [["after some messages", 10], ["before its first message", 20]]) test(`T8 a slow mailbox ends at the limit ${name}, calmly, and lets go of the Brain`, async () => atRest(async x => {
+  x.newest = Array.from({ length: 40 }, (_, i) => `slow-${i}`);
+  x.f.onEnvelope = () => { x.clock += seconds * 1000; };
+  const started = x.clock;
+  const result = await x.mail();
+  assert.equal(result.result, "saved");
+  assert.ok(seconds === 10 ? result.saved > 0 && result.saved < 40 : result.saved === 0, `saved ${result.saved}`);
+  assert.ok(x.clock - started <= 5 * MINUTE, `ran ${(x.clock - started) / 1000} s`);
+  assert.equal(x.f.state().gmail_recent_window.remaining_ids.length, 40 - result.saved, "the rest is saved for the next start");
+  // Running out of time is not a failure: the record must not turn the owner's Gmail line to "Needs you".
+  const closed = x.f.receipts.at(-1);
+  assert.equal(closed.status, "ready");
+  assert.equal(closed.issue_code, undefined);
+  assert.match(closed.detail, /catching up; .*; more_history=1; /u);
+  assert.ok(x.free());
+  // The next start goes on where this one stopped and sends nothing twice.
+  x.f.onEnvelope = null;
+  x.clock += 30 * MINUTE;
+  assert.equal((await x.mail()).result, "saved");
+  assert.equal(x.f.state().gmail_recent_window, undefined);
+  assert.equal(new Set(x.f.calls.flat()).size, 40);
+  assert.equal(x.f.calls.flat().length, 40);
+}));
+
+test("T9 every reason to stop ends quietly before the network", async t => atRest(async x => {
+  x.newest = ["new-1"];
+  const manifest = JSON.parse(readFileSync(x.f.manifestPath, "utf8"));
+  const save = change => writeFileSync(x.f.manifestPath, JSON.stringify({ ...manifest, ...change }));
+  const off = join(dirname(x.f.manifestPath), ".brain-mail-refresh-off");
+  const at = (hour, minute) => () => new Date(2026, 11, 22, hour, minute, 0).getTime();
+  const before = x.bytes();
+  const stops = async (word, over = {}) => {
+    const result = await x.mail(over);
+    assert.equal(result.result, word);
+    assert.notEqual(result.status, "failed", "a mail run never ends as a failed command");
+    assert.equal(x.lists.length, 0, word);
+    x.untouched(before);
+  };
+  writeFileSync(off, ""); await stops("off"); rmSync(off);
+  await stops("off", { on: false });
+  save({ operations: { daily_refresh: { enabled: false } } }); await stops("daily_off");
+  save({ corpora: { gmail: { enabled: false } } }); await stops("no_gmail");
+  save({ operations: { cloud_google_enabled: true } }); await stops("cloud");
+  save({});
+  await stops("stale", { expectedHash: `sha256:${"0".repeat(64)}` });
+  await stops("update", { readTransaction: () => ({ phase: "paused" }) });
+  await stops("update", { readTransaction: () => { throw new Error("unreadable"); } });
+  for (const now of [at(8, 48), at(8, 59), at(9, 0), at(9, 1)]) await stops("daily_soon", { now });
+  const load = x.lock("load");
+  await stops("busy");
+  load.release();
+  writeFileSync(x.f.manifestPath, "{");
+  assert.equal((await refresh.runMailRefresh(x.f.manifestPath, x.options)).result, "failed");
+}));
+
+test("T9 a failure waits longer each time, and an offline computer simply tries again", async () => atRest(async x => {
+  x.newest = ["new-1"];
+  let failure = Object.assign(new Error("private provider words"), { needsReauth: true });
+  x.f.messagePage = () => { x.lists.push(1); throw failure; };
+  const before = x.bytes();
+  assert.equal((await x.mail()).result, "failed");
+  x.untouched(before);
+  assert.doesNotMatch(x.log(), /private provider words/u);
+  const calls = [];
+  for (let slot = 1; slot <= 16; slot++) {
+    x.clock += 30 * MINUTE;
+    if (new Date(x.clock).getHours() === 8 || new Date(x.clock).getHours() === 9) break;
+    const seen = x.lists.length;
+    await x.mail();
+    calls.push(x.lists.length > seen ? 1 : 0);
+  }
+  assert.deepEqual(calls.slice(0, 15), [1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1], "30 min, 1 h, 2 h, 4 h");
+  // A finished daily clears the wait.
+  refresh.clearMailRefreshWait({ id: x.id() }, x.options);
+  failure = Object.assign(new Error("offline"), { code: "NETWORK_UNREACHABLE", supportCode: "NETWORK_UNREACHABLE" });
+  for (let slot = 0; slot < 3; slot++) {
+    const seen = x.lists.length;
+    assert.equal((await x.mail()).result, "offline");
+    assert.equal(x.lists.length, seen + 1);
+    x.clock += 30 * MINUTE;
+  }
+}));
+
+test("T9 another Google reader on this computer is a busy Brain, not a failure", async t => atRest(async x => {
+  // The real lease gives the sentence; the mail run must read exactly that one as busy.
+  const root = scratch(t);
+  const other = join(root, "other.manifest.json");
+  writeFileSync(other, "{}");
+  const held = acquireSourceIngestLock({ manifestPath: other, sourceName: "gmail", home: root });
+  let sentence;
+  try { acquireSourceIngestLock({ manifestPath: other, sourceName: "gmail", home: root }); }
+  catch (error) { sentence = error.message; }
+  finally { held.release(); }
+  assert.match(sentence, /already running on this computer/u);
+  for (let slot = 0; slot < 3; slot++) {
+    const result = await x.mail({ brainModule: { cmdIngestRemote: async () => { throw new Error(sentence); } } });
+    assert.equal(result.result, "busy", "no growing wait after a busy Google reader");
+    x.clock += 30 * MINUTE;
+  }
+  assert.ok(x.free());
+}));
+
+test("T9 a run that could not save one message says so in its log", async () => atRest(async x => {
+  x.newest = ["new-2", "new-1", "known-1", "known-2"];
+  x.f.respond = docs => new Response(JSON.stringify({ results: docs.map(doc => doc.source_id.startsWith("new-1")
+    ? { source_id: doc.source_id, status: "failed", error: "synthetic" } : { source_id: doc.source_id, status: "created", chunks: 1 }) }), { status: 200 });
+  const result = await x.mail();
+  assert.equal(result.result, "held");
+  assert.match(x.log(), /^\S+ held saved=1 /mu);
+  // Until the daily has dealt with that message, later starts stand down without a Google call.
+  const lists = x.lists.length;
+  x.clock += 30 * MINUTE;
+  assert.equal((await x.mail()).result, "not_at_rest");
+  assert.equal(x.lists.length, lists);
+}));
+
+test("T9 a start after sleep lets a waking daily go first", async () => atRest(async x => {
+  await x.mail();
+  assert.deepEqual(x.sleeps, [], "an on-time start does not wait");
+  x.clock = new Date(2026, 11, 22, 14, 52, 0).getTime();
+  assert.equal((await x.mail()).result, "idle");
+  assert.deepEqual(x.sleeps, [90_000]);
+}));
+
+test("T9 the installed command reaches the mail run and exits 0; other words are still refused", { skip: process.platform !== "darwin" }, async () => atRest(async x => {
+  const start = (...args) => spawnSync(process.execPath, [RUNNER, "run", x.f.manifestPath, ...args], {
+    encoding: "utf8", env: { HOME: x.home, PATH: "/usr/bin:/bin", BRAIN_NO_WRANGLER_LOGIN: "1" } });
+  const stale = start("--mail-definition-hash", `sha256:${"0".repeat(64)}`);
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.equal(stale.stdout + stale.stderr, "");
+  assert.equal(existsSync(join(x.home, ".brain", "logs")), false, "no daily record was made");
+  const other = start("--other-definition-hash", `sha256:${"0".repeat(64)}`);
+  assert.equal(other.status, 1);
+}));
+
+/** launchd as this module sees it: files on disk, a loaded set and a disabled set. */
+function launchd(home) {
+  const seen = { loaded: new Set(), disabled: new Set(), running: new Set(), calls: [] };
+  const answer = (status, stdout = "") => ({ status, stdout, stderr: "" });
+  seen.spawn = (command, args) => {
+    assert.equal(command, "/bin/launchctl");
+    seen.calls.push(args[0]);
+    const name = String(args[1]).split("/").at(-1);
+    if (args[0] === "print-disabled") return answer(0, `disabled services = {\n${[...seen.disabled].map(label => `\t"${label}" => disabled\n`).join("")}}\n`);
+    if (args[0] === "print") return seen.loaded.has(name) ? answer(0, seen.running.has(name) ? "\tstate = running\n" : "\tstate = not running\n") : answer(113);
+    if (args[0] === "bootout") { seen.loaded.delete(name); return answer(0); }
+    assert.equal(args[0], "bootstrap");
+    assert.equal(args[1], "gui/501");
+    seen.loaded.add(/<key>Label<\/key><string>([^<]+)</u.exec(readFileSync(args[2], "utf8"))[1]);
+    return answer(0);
+  };
+  seen.path = label => join(home, "Library", "LaunchAgents", `${label}.plist`);
+  return seen;
+}
+
+const taskManifest = { client: { slug: "fixture" }, brain: { domain: "fixture.invalid" }, corpora: { gmail: { enabled: true } },
+  operations: { daily_refresh: { enabled: true, cron: "20 9 * * *" } } };
+const gmailPlan = identity => ({ identity, sources: [{ key: "gmail", run_key: "gmail", class: "machine-pull", owner: "daily-task", status: "ready", source_names: ["gmail"] }] });
+
+test("T10 the Mac task is its own small task and never looks like the daily one", t => {
+  const home = scratch(t);
+  const path = join(home, "it's & mine.json");
+  writeFileSync(path, JSON.stringify(taskManifest));
+  const options = { home, uid: 501, platform: "darwin" };
+  const task = refresh.buildMailRefreshTask(taskManifest, path, options);
+  const id = dailyRefreshIdentity(taskManifest, "uid:501").id;
+  assert.equal(task.label, `com.financialbrain.mail.${id}`);
+  assert.doesNotMatch(task.label, /daily/iu);
+  const keys = [...task.serialized.matchAll(/<key>([^<]+)<\/key>/gu)].map(match => match[1]);
+  assert.deepEqual([...new Set(keys)], ["Label", "ProgramArguments", "StartCalendarInterval", "Minute", "RunAtLoad", "ProcessType"]);
+  assert.deepEqual([...task.serialized.matchAll(/<integer>(\d+)<\/integer>/gu)].map(match => Number(match[1])), [5, 35]);
+  assert.match(task.serialized, /<key>RunAtLoad<\/key><false\/>/u);
+  assert.deepEqual(task.program.slice(2), ["run", path, "--mail-definition-hash", task.definition_hash]);
+  if (process.platform === "darwin") {
+    const lint = spawnSync("/usr/bin/plutil", ["-lint", "-"], { input: task.serialized, encoding: "utf8" });
+    assert.equal(lint.status, 0, lint.stdout + lint.stderr);
+  }
+  // Put it where the daily's file goes: the daily's own check refuses it.
+  const plan = { identity: dailyRefreshIdentity(taskManifest, "uid:501"), cron: "20 9 * * *", manifest_path: path, max_runtime_minutes: 45 };
+  const daily = join(home, "Library", "LaunchAgents", `com.financialbrain.daily.${id}.plist`);
+  mkdirSync(dirname(daily), { recursive: true });
+  writeFileSync(daily, task.serialized);
+  assert.throws(() => statusDailyRefreshSchedule(plan, { ...options, spawn: launchd(home).spawn }), /foreign schedule/u);
+});
+
+test("T10 the task is installed once, repaired, left off when the owner turned it off, and removed", t => {
+  const home = scratch(t);
+  const path = join(home, "brain.manifest.json");
+  writeFileSync(path, JSON.stringify(taskManifest));
+  const mac = launchd(home);
+  const options = { home, uid: 501, platform: "darwin", spawn: mac.spawn };
+  const identity = dailyRefreshIdentity(taskManifest, "uid:501");
+  const plan = gmailPlan(identity);
+  const label = `com.financialbrain.mail.${identity.id}`;
+  const file = mac.path(label);
+  const ensure = (over = {}) => refresh.ensureMailRefreshSchedule(path, plan, { ...options, ...over }).state;
+
+  assert.equal(ensure({ platform: "win32" }), "not_on_this_computer");
+  assert.deepEqual(mac.calls, []);
+  assert.equal(ensure(), "installed");
+  assert.ok(mac.loaded.has(label));
+  const text = readFileSync(file, "utf8");
+  mac.calls.length = 0;
+  assert.equal(ensure(), "unchanged");
+  assert.deepEqual(mac.calls.filter(call => ["bootout", "bootstrap"].includes(call)), []);
+  assert.equal(readFileSync(file, "utf8"), text);
+
+  // A new daily time moves the two minutes; a run in progress is left to finish.
+  writeFileSync(path, JSON.stringify({ ...taskManifest, operations: { daily_refresh: { enabled: true, cron: "0 7 * * *" } } }));
+  mac.running.add(label);
+  assert.equal(ensure(), "running");
+  assert.equal(readFileSync(file, "utf8"), text);
+  mac.running.clear();
+  assert.equal(ensure(), "installed");
+  assert.match(readFileSync(file, "utf8"), /<integer>15<\/integer>[\s\S]*<integer>45<\/integer>/u);
+
+  mac.disabled.add(label); mac.loaded.delete(label); mac.calls.length = 0;
+  assert.equal(ensure(), "disabled");
+  assert.equal(mac.calls.includes("bootstrap"), false);
+  mac.disabled.clear();
+
+  // Off for this Brain, off for everyone, or Gmail no longer read by the daily.
+  const off = join(home, ".brain-mail-refresh-off");
+  assert.equal(ensure(), "installed");
+  writeFileSync(off, ""); assert.equal(ensure(), "removed"); rmSync(off);
+  assert.equal(existsSync(file), false);
+  assert.equal(mac.loaded.has(label), false);
+  assert.equal(ensure(), "installed");
+  assert.equal(ensure({ on: false }), "removed");
+  assert.equal(ensure(), "installed");
+  assert.equal(refresh.ensureMailRefreshSchedule(path, { ...plan, sources: [{ ...plan.sources[0], selection: "held" }] }, options).state, "removed");
+  assert.equal(ensure({ on: false }), "absent");
+
+  // Somebody else's file, or a link, is never touched.
+  writeFileSync(file, "<plist>mine</plist>");
+  mac.calls.length = 0;
+  assert.equal(ensure(), "foreign");
+  assert.equal(refresh.removeMailRefreshSchedule(identity, options).state, "foreign");
+  assert.equal(readFileSync(file, "utf8"), "<plist>mine</plist>");
+  rmSync(file); symlinkSync(join(home, "elsewhere"), file);
+  assert.equal(ensure(), "foreign");
+  assert.deepEqual(mac.calls.filter(call => ["bootout", "bootstrap"].includes(call)), []);
+  rmSync(file);
+  assert.equal(ensure({ spawn: () => { throw new Error("launchctl is unavailable"); } }), "failed");
+});
+
+test("T10 daily off removes the mail task", async t => {
+  const home = scratch(t);
+  const path = join(home, "brain.manifest.json");
+  writeFileSync(path, JSON.stringify(taskManifest));
+  const mac = launchd(home);
+  const identity = dailyRefreshIdentity(taskManifest, "uid:501");
+  const native = { home, uid: 501, spawn: mac.spawn };
+  assert.equal(refresh.ensureMailRefreshSchedule(path, gmailPlan(identity), { ...native, platform: "darwin" }).state, "installed");
+  await cmdScheduleAllConfigured(path, "remove", { platform: "darwin", quiet: true, lifecycleLockHeld: true, syncSourceExpectations: false,
+    planDailyRefresh: async () => ({ ...gmailPlan(identity), ready: true, enabled: false, cron: "20 9 * * *", timezone: "UTC", manifest_path: path,
+      max_runtime_minutes: 45, timezone_matches_machine: true, unsupported_sources: 0 }),
+    schedulerAdapter: { read: () => null, remove: () => {} }, schedulerOptions: native, readSourceInventory: async () => ({ sources: [] }) });
+  assert.equal(existsSync(mac.path(`com.financialbrain.mail.${identity.id}`)), false);
+  assert.equal(mac.loaded.size, 0);
+});
+
+test("T10 only a scheduled daily puts the mail task in place", async t => {
+  const home = scratch(t);
+  const path = join(home, "brain.manifest.json");
+  writeFileSync(path, JSON.stringify(taskManifest));
+  const mac = launchd(home);
+  const identity = dailyRefreshIdentity(taskManifest, "uid:501");
+  const plan = { ...gmailPlan(identity), ready: true, enabled: true, cron: "20 9 * * *", timezone: "America/Phoenix", manifest_path: path,
+    manifest_path_hash: "path", manifest_content_hash: "content", source_plan_hash: "plan", max_runtime_minutes: 45 };
+  const definitionOptions = { platform: "darwin", nodePath: process.execPath, runnerPath: RUNNER, brainPath: RUNNER };
+  const definition = buildDailyRefreshDefinition(plan, definitionOptions);
+  const daily = over => runDailyRefreshCli(path, { home, platform: "darwin", principal: "uid:501", silent: true, definitionOptions,
+    brainModule: {}, buildPlan: async () => plan, expectedDefinitionHash: definition.definition_hash,
+    schedulerAdapter: { read: () => ({ exists: true, owned: true, enabled: true, loaded: true, definition }) },
+    imessageRepair: { repair: async () => null }, imessageSchedulerOptions: { launchctl: () => ({ status: 113, stdout: "" }) },
+    acquireLock: () => ({ assertOwned: () => true, release: () => {} }), runSource: async () => ({ status: "complete" }),
+    runBankFeed: async () => null, readFreshness: async () => ({}), readUpdateTransaction: () => null, writeReceipt: () => {},
+    writeFailureLog: () => {}, mailRefresh: { home, uid: 501, spawn: mac.spawn }, ...over });
+  const file = mac.path(`com.financialbrain.mail.${identity.id}`);
+  await daily({ expectedDefinitionHash: undefined });
+  assert.equal(existsSync(file), false, "a daily run by hand does not add a task");
+  await daily({ mailRefresh: undefined });
+  assert.equal(existsSync(file), false);
+  await daily();
+  assert.equal(existsSync(file), true);
+  assert.ok(mac.loaded.has(`com.financialbrain.mail.${identity.id}`));
+});
+
+test("T11 mail from 40 minutes ago is the newest email, with no daily run", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: SLOT });
+  const product = await createProductFixture({ env: { BRAIN_TIMEZONE: "UTC" } });
+  t.after(() => product.close());
+  const headers = { "X-Admin-Key": product.env.ADMIN_KEY };
+  const mail = (id, minutes, title) => ({ source_type: "gmail", source_id: id, title,
+    content: `From: <sender@example.invalid>\nSubject: ${title}\n\nPlease see the winter schedule.`,
+    occurred_at: new Date(SLOT - minutes * MINUTE).toISOString(), date_source: "gmail_internal", date_reliable: true,
+    text_source: "native", text_reliable: true,
+    metadata: { category: "gmail", extracted_as: "gmail", labels: ["INBOX"], evidence_lineage: { version: 1, kind: "source_record" } } });
+  const ingest = docs => product.post("/api/admin/brain/ingest/batch", { docs }, headers);
+  const ask = async () => {
+    const response = await product.post("/api/rag/think", { q: "What is my newest email?" }, headers);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  await atRest(async x => {
+    product.raw(`INSERT INTO sources(name,kind,status,created_at,expected_refresh_seconds) VALUES ('gmail','gmail','ready','2026-01-01',86400)`);
+    assert.equal((await ingest([mail("known-1", 5 * 60, "This morning's note")])).status, 200);
+    assert.match((await ask()).answer, /This morning's note/u);
+    x.f.customEnvelope = id => ({ version: "revision", envelope: mail(id, 40, "Winter schedule moved") });
+    x.f.respond = ingest;
+    // This morning's finished daily, then the mail run, each with its records.
+    const post = async () => { for (const receipt of x.f.receipts.splice(0)) assert.equal(
+      (await product.post("/api/admin/brain/source-receipt", receipt, headers)).status, 200); };
+    x.newest = ["known-1", "known-2"];
+    t.mock.timers.setTime(SLOT - 5 * 60 * MINUTE);
+    x.f.options = { ingestNowMs: Date.now, ingestDeadlineAt: Date.now() + 45 * MINUTE, deferGmailRemovals: true };
+    assert.equal((await x.f.once()).error, null);
+    await post();
+    t.mock.timers.setTime(SLOT);
+    x.newest = ["new-1", "known-1", "known-2"];
+    x.f.history = () => assert.fail("the daily's history read is not part of a mail run");
+    assert.equal((await x.mail()).result, "saved");
+    await post();
+    const answer = await ask();
+    t.diagnostic("FULL ANSWER: " + JSON.stringify({ answer: answer.answer, gaps: answer.gaps }));
+    t.diagnostic("ANSWER: " + answer.answer.split("\n")[0]);
+    assert.match(answer.answer.split("\n")[0], /Winter schedule moved/u);
+    assert.deepEqual(answer.citations.map(row => row.ref), ["new-1"]);
+    assert.ok(Date.now() - Date.parse(answer.citations[0].ts) < 60 * MINUTE);
+    assert.doesNotMatch(answer.answer, /could not|haven.t found/iu);
+  });
+});
+
+test('the half-hourly pass saves 16 bodies before all 16 files without listing old attachments', async () => atRest(async x => {
+  const {read,csv} = await import('./helpers/gmail-attachment-fixtures.mjs');
+  const fresh = Array.from({length:16},(_,i)=>'arrival-'+i);
+  x.newest = [...fresh,'known-1'];
+  const pages = [];
+  x.extra.gmail = {
+    GMAIL_ATTACHMENT_POLICY_VERSION:1,
+    listMessagePage:async (_,options) => {
+      pages.push(options.query);
+      return {ids:options.query.includes('has:attachment') ? ['older'] : x.newest,nextPageToken:null};
+    },
+    messagePolicy:async () => ({allowed:true}),
+    toEnvelope:async (_,id,options) => read([csv], {id,...options}),
+  };
+  const result = await x.mail();
+  assert.equal(result.result,'saved');
+  assert.deepEqual(x.f.calls.flat().slice(0,16),fresh);
+  assert.equal(result.saved,16);
+  assert.equal(x.f.calls.flat().length,32);
+  assert.equal(pages.length,1);
+  assert.equal(x.f.state().history_id,'prior');
+  assert.equal(x.f.state().gmail_attachment_backfill,undefined);
+}));

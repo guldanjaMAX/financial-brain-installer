@@ -1575,6 +1575,9 @@ const expected = [
   "operations/folder-load.mjs",
   "operations/gmail-batch-window.mjs",
   "operations/gmail-entry.mjs",
+  // Reviewed Mac task and half-hourly Gmail run: reuses the existing reader and
+  // lock; its local log holds result words and counts, never mail or addresses.
+  "operations/mail-refresh.mjs",
   // Fixed-bound local Gmail attachment backfill and content-free checkpoints.
   // Provider reads/writes use the existing injected refresh boundaries.
   "operations/gmail-attachments.mjs",

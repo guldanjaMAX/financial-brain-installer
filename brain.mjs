@@ -20366,11 +20366,23 @@ const cmdIngestRemoteRun = async (
   // classify settled unsupported files separately so they do not turn an
   // otherwise verified daily refresh into a partial run.
   const scheduledGmail = which === "gmail" && options.deferGmailRemovals === true;
-  let gmailAttachments;
-  const recordSourceReceipt = (receipt) => {
+  let gmailAttachments, mailOpening, cleanAdditions = false;
+  const supplemental = which === "gmail" && options.recentOnly === true;
+  const recordSourceReceipt = async (receipt) => {
     if (which === "gmail" && flags["attachments-only"]) return;
+    // A clean additions-only pass has no authority over daily freshness.
+    // Retain both receipts for a pause, failure or refusal. Buffer the opening
+    // until that decision so a quiet pass can never leave the source indexing.
+    if (supplemental && receipt.status === "indexing") { mailOpening = receipt; return; }
     assertLockOwned?.();
     const unread = unreadInputSummary(state, scheduledGmail ? gmailAttachments?.setAside : undefined);
+    if (supplemental && mailOpening) {
+      if (receipt.status === "ready" && cleanAdditions && !unread.count) return;
+      const opening = mailOpening;
+      mailOpening = null;
+      await postReceipt(base, adminKey, opening, undefined, { assertOwned:assertLockOwned });
+      assertLockOwned?.();
+    }
     const driveScope = which === "drive" && sourcePolicy
       ? localDriveScopeReceipt({policy:sourcePolicy,policyFingerprint,state}) : null;
     return postReceipt(base, adminKey, { ...receipt, ...(driveScope ? { drive_scope: driveScope } : {}),
@@ -20666,6 +20678,27 @@ const cmdIngestRemoteRun = async (
     : which === "imap"
       ? !flags.reset && !scannerPolicyChanged && !imapPolicyChanged && !!state.imap_folders
       : !flags.reset && !scannerPolicyChanged && !gmailPolicyChanged && Boolean(state.history_id);
+  let recentOnlyPage = null;
+  if (which === "gmail" && options.recentOnly === true) {
+    const unfinished = readGmailBatchWindow({ history_id:state.history_id,
+      gmail_batch_window:state.gmail_recent_window }, policyFingerprint);
+    const parked = readGmailBatchWindow(state, policyFingerprint);
+    if (!incremental || state.gmail_recovery || parked?.mode === "bootstrap" || gmailRetriesAtStart.size ||
+        Object.keys(state.gmail_retry_review || {}).length) return { recent_only:"not_at_rest" };
+    const now = options.ingestNowMs || Date.now;
+    const quota = options.gmailQuota ?? createGmailQuota({ now });
+    options = { ...options, gmailQuota:quota, dailyRecent:true };
+    if (!state.gmail_recent_page) {
+      recentOnlyPage = await (options.gmail ?? await import("./connectors/gmail.mjs")).listMessagePage(getToken,
+        { query:gmailFullQuery, pageToken:null, pageSize:50, opts:{ deadlineAt:options.ingestDeadlineAt, now, quota } });
+      const unseen = id => !Object.hasOwn(state.done || {}, sourceName + ":" + id) &&
+        !Object.hasOwn(state.skipped || {}, sourceName + ":" + id) &&
+        !gmailSetAsideRecord(state, id) && !parked?.deleted_ids.includes(id);
+      const boundary = recentOnlyPage.ids.findIndex(id => Object.hasOwn(state.done || {}, sourceName + ":" + id));
+      if (!recentOnlyPage.ids.slice(0,boundary === -1 ? undefined : boundary).some(unseen) &&
+          !unfinished?.remaining_ids.some(unseen) && (boundary >= 0 || !recentOnlyPage.nextPageToken)) return {recent_only:"idle"};
+    }
+  }
   assertRemoteLimitSafe({
     source: which === "drive" ? "Drive" : which === "imap" ? "IMAP" : "Gmail",
     limit, dryRun: dry, incremental,
@@ -21940,7 +21973,7 @@ const cmdIngestRemoteRun = async (
       : options.ingestDeadlineAt ?? started + 30 * 60000;
     const span = Math.max(0, end - started);
     turn.fresh ??= Math.min(span / 4, Math.max(60000, Math.floor(span / 10)));
-    turn.old ??= Math.floor(span / 20);
+    turn.old ??= supplemental ? 0 : Math.floor(span / 20);
     let attachmentDeadline = end;
     const yielded = () => gmailYielded || options.lifecycleYieldRequested?.() === true;
     const attachmentDelivery = {
@@ -21971,6 +22004,7 @@ const cmdIngestRemoteRun = async (
       return {
         state, sourceName, policyFingerprint, query: gmailFullQuery, since: gmailSince,
         now: gmailNow, deadlineAt, budget: attachmentBudget, justInvalidated,
+        onlyIds: supplemental ? new Set(activeGmailWindow?.ids || []) : null,
         maxMessages: options.gmailAttachmentBackfillMaxMessages,
         save: () => saveState(statePath, state), assertOwned: assertLockOwned || (() => {}),
         yielded,
@@ -21993,7 +22027,7 @@ const cmdIngestRemoteRun = async (
     const hasNextMailWindow = () => !turn.last && (gmailWindowPaused || gmailProviderMore);
     if (!dry) gmailWaitingRun = async () => {
       const before = gmailNow();
-      const busy = hasNextMailWindow();
+      const busy = !supplemental && hasNextMailWindow();
       const reserve = state.gmail_attachment_backfill?.scope === "corpus" &&
         state.gmail_attachment_backfill.complete ? 0 : turn.old;
       const until = Math.min(end - reserve, busy ? before + turn.fresh : end);
@@ -22001,7 +22035,7 @@ const cmdIngestRemoteRun = async (
       turn.fresh = Math.max(0, turn.fresh - Math.max(0, gmailNow() - before));
       return { paused:result?.paused, spill:!busy && reserve > 0 && gmailNow() >= until };
     };
-    if (!dry && gmail.GMAIL_ATTACHMENT_POLICY_VERSION) gmailAttachmentBackfillRun = async () => {
+    if (!dry && !supplemental && gmail.GMAIL_ATTACHMENT_POLICY_VERSION) gmailAttachmentBackfillRun = async () => {
       const before = gmailNow();
       const until = hasNextMailWindow() ? Math.min(end, before + turn.old) : end;
       if (before >= until || yielded()) return;
@@ -22088,7 +22122,7 @@ const cmdIngestRemoteRun = async (
       const saved = id => Object.hasOwn(state.done || {}, sourceName + ":" + id);
       const recent = await listRecentGmailWindow({
         state, policyFingerprint, anchor, daily: options.dailyRecent, now: gmailNow, deadlineAt, saved,
-        list: pageToken => gmailRead(opts => gmail.listMessagePage(getToken,
+        list: pageToken => !pageToken && recentOnlyPage ? recentOnlyPage : gmailRead(opts => gmail.listMessagePage(getToken,
           { query: gmailFullQuery, pageToken, pageSize: 50, opts: { ...opts, deadlineAt } })),
         save: () => saveState(statePath, state),
         unseen: id => !saved(id) && !Object.hasOwn(state.skipped || {}, sourceName + ":" + id) &&
@@ -22100,6 +22134,7 @@ const cmdIngestRemoteRun = async (
         window = recent;
       }
     }
+    if (supplemental && !gmailRecent) return { recent_only:"idle" };
     if (!dry && !gmailRecent && gmail.GMAIL_ATTACHMENT_POLICY_VERSION && Number.isFinite(options.ingestDeadlineAt)) {
       options = { ...options, ingestDeadlineAt:end - Math.min(span / 3, turn.fresh + turn.old) };
     }
@@ -23395,6 +23430,7 @@ const cmdIngestRemoteRun = async (
   // the cursor above.
   // Body settlement is already durable. This separate bounded pass can never
   // move the normal body cursor or discard its pending window.
+  const gmailBodiesSaved = tally.created + tally.updated;
   // Check removals before any child request. Keep a nonempty preview
   // private until it is bound to the last saved state and database marker.
   const previewGmailRemovals = async () => {
@@ -23498,13 +23534,17 @@ const cmdIngestRemoteRun = async (
   // Stepping aside for the daily is not a failure. With nothing else wrong the
   // window closes as catching up, and walk_complete, complete_sweep and
   // provider_check_complete below stay false, so it can never read as current.
-  const gmailYieldedCalmly = which === "gmail" && gmailYielded && !itemGap && !gmailReviewCount && !gmailRetryBacklog &&
+  const gmailYieldedCalmly = which === "gmail" && (gmailYielded ||
+    (options.recentOnly === true && gmailWindowPaused && !gmailQuotaPaused)) && !itemGap && !gmailReviewCount && !gmailRetryBacklog &&
     !tally.failed && !coverageGaps && !gmailLabelGaps && !gmailHistoryMarkerMissing && !gmailMeasuredFailure &&
     (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit);
   // A yield before the first item is a clean handoff with no new progress.
-  const gmailPageAdvanced = gmailHealthyContinuation || (gmailYieldedCalmly && gmailBudgetState === "progress");
+  const gmailPageAdvanced = gmailHealthyContinuation || (gmailYieldedCalmly && (gmailBudgetState === "progress" || options.recentOnly === true));
   const finalStatus = gmailProofCause || (hasRemoteGap && !gmailHealthyContinuation && !gmailYieldedCalmly &&
     !(gmailOnlyProofDeferred && gmailBudgetState === "progress")) ? "error" : "ready";
+  cleanAdditions = supplemental && gmailRecent && gmailHealthyContinuation && !state.gmail_recent_page &&
+    !state.gmail_recent_window && !gmailYielded && !gmailQuotaPaused && !gmailLabelGaps &&
+    !gmailUnreadableSkips && !totalRefused && !gmailOperationalFailure && gmailBodiesSaved > 0;
   assertLockOwned?.();
   await recordSourceReceipt({
     source: sourceName, kind: which, status: finalStatus, run_id: runId,
@@ -23659,7 +23699,7 @@ const cmdIngestRemoteRun = async (
     refused: totalRefused,
     scanned,
     skipped: skips.length,
-    ...(gmailRecent ? { recent_pass: true, ...(gmailHealthyContinuation && !totalRefused &&
+    ...(gmailRecent ? { recent_pass: true, gmail_bodies_saved:gmailBodiesSaved, ...(gmailHealthyContinuation && !totalRefused &&
       !gmailUnreadableSkips && scannerProgressCanCommit && tally.created + tally.updated > 0
         ? { recent_run_id: runId } : {}) } : {}),
     ...(which === "gmail" ? { held_for_retry: gmailRetryBacklog,
@@ -33657,6 +33697,8 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
       schedule = removeDailyRefreshSchedule(plan, { ...schedulerOptions, authorizedDefinition });
       scheduleMutated = schedule.removed === true;
       await syncDailySourceExpectations(m, manifestPath, plan, null, options);
+      const { removeMailRefreshSchedule } = await import("./operations/mail-refresh.mjs");
+      removeMailRefreshSchedule(plan.identity, schedulerOptions);
     } else {
       schedule = statusDailyRefreshSchedule(plan, schedulerOptions);
     }

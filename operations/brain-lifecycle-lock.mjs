@@ -351,7 +351,7 @@ function ownerAlive(pid) {
   }
 }
 
-// A daily check that finds an ordinary ingest holding the slot leaves this note
+// A daily check or an update that finds an ordinary ingest holding the slot leaves this note
 // beside it (never inside: an extra entry would block stale-owner recovery).
 // It is a request, not a lease: only a Gmail run outside the daily reads it, at
 // its saved message boundary, and the daily still takes the slot the usual way.
@@ -618,7 +618,7 @@ function acquireLifecycleSlot({
         : live
           ? `${holderStatus} Wait for it to finish, ${busyRetryInstruction(retryCommand)}`
           : `${holderStatus} Wait for the recovery window to end, ${busyRetryInstruction(retryCommand)}`;
-      if (operation === "daily-refresh" && live && owner.operation === "ingest") requestYield(path, observedAt);
+      if (["daily-refresh", "update"].includes(operation) && live && owner.operation === "ingest") requestYield(path, observedAt);
       throw failure(
         "brain_lifecycle_busy",
         `the Brain lifecycle lock is held by ${owner.operation} since ${owner.created_at}. ` +
@@ -633,8 +633,8 @@ function acquireLifecycleSlot({
     }
   }
 
-  // The daily is in; nothing is waiting on this slot any more.
-  if (operation === "daily-refresh") clearYieldRequest(path);
+  // The daily or the update is in; nothing is waiting on this slot any more.
+  if (["daily-refresh", "update"].includes(operation)) clearYieldRequest(path);
   return ownedLifecycleLock({ path, token, operation, platform, staleAfter, removeDirectory, waitSync, log, ...coordinates });
 }
 

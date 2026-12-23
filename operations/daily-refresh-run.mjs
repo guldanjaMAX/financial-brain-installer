@@ -1507,6 +1507,12 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       }, options.imessageRepair);
       if (capture) result = { ...result, imessage_capture: capture };
     }
+    // New mail between daily runs. The owner does nothing: each scheduled daily
+    // puts the small task in place, repairs it, or takes it away.
+    if (options.mailRefresh && expectedDefinitionHash) try {
+      const { ensureMailRefreshSchedule } = await import("./mail-refresh.mjs");
+      ensureMailRefreshSchedule(path, plan, options.mailRefresh === true ? {} : options.mailRefresh);
+    } catch { /* The mail task is an extra. It never changes what the daily did or reports. */ }
     if (!options.silent) {
       const log = options.log || console.log;
       const continuing = result.sources.some(source => source.more_history === true);
@@ -1615,10 +1621,18 @@ async function main(argv = process.argv.slice(2)) {
     const { finishDeferredQueueUpdate } = await import("../brain.mjs");
     return { status: await finishDeferredQueueUpdate(manifestPath) ? "complete" : "deferred" };
   }
+  if (command === "run" && manifestPath && flag === "--mail-definition-hash" && argv.length === 4) {
+    // Whatever happens, one mail run never holds the Brain into the daily's time.
+    // An ordinary exit lets go of it, also when the Mac stops this task.
+    setTimeout(() => process.exit(0), 8 * 60_000).unref();
+    process.once("SIGTERM", () => process.exit(0));
+    const { runMailRefresh } = await import("./mail-refresh.mjs");
+    return runMailRefresh(manifestPath, { expectedHash: expectedDefinitionHash });
+  }
   if (command !== "run" || !manifestPath || (flag !== undefined && flag !== "--definition-hash")) {
     throw new Error("usage: node operations/daily-refresh-run.mjs run <manifest> [--definition-hash <sha256>]");
   }
-  return runDailyRefreshCli(manifestPath, { expectedDefinitionHash, checkHelpIntake: true });
+  return runDailyRefreshCli(manifestPath, { expectedDefinitionHash, checkHelpIntake: true, mailRefresh: true });
 }
 
 const IS_MAIN = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
