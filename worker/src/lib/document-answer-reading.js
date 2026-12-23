@@ -1317,7 +1317,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   }
   // A direct link in email is evidence for the message only. Do not fetch
   // it or imply that a separate copy is absent elsewhere in the corpus.
-  if (!gmailReceipt && /\b(?:links?|linked|pdf|spreadsheet|attachments?|document)\b/i.test(question) &&
+  if (!mail && /\b(?:links?|linked|pdf|spreadsheet|attachments?|document)\b/i.test(question) &&
       !gaps.some(gap => gap.type === 'mail_link_unread') &&
       used.some(doc => (doc.source === 'gmail' || doc.source_kind === 'gmail' || doc.metadata?.extracted_as === 'gmail') &&
         !doc.metadata?.attachment && !String(doc.source_id || '').includes('#mime') &&

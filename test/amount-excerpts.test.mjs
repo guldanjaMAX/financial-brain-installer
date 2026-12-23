@@ -101,3 +101,16 @@ test('a cut search reply still names every record, so each one can be opened', a
   assert.deepEqual(compact.results.map(row => row.id), notes.map(row => row.doc_uid));
   assert.deepEqual(compact.results.map(row => row.record_observation), notes.map(() => saved));
 });
+
+test('a linked invoice needs a separate reading, while the arrival list reports only the mail', () => {
+  const docs = [{source:'gmail', n:1, title:'Invoice notice', text_reliable:true, read_complete:true,
+    date_reliable:true, date_source:'gmail_internal', ts:'2026-12-06', snippet:'Invoice at https://files.invalid/sample.pdf'}];
+  const input = {question:'What does the linked PDF say?', docs, searchComplete:true, asOf:'2026-12-07'};
+  const reading = finalizeDocumentAnswer(input);
+  assert.equal(reading.usedDocs.length, 1);
+  assert.match(reading.answer, /did not open the linked file/i);
+  const list = finalizeDocumentAnswer({...input, mail:{lead:'One message arrived.', footer:' Check the saved inbox.'}});
+  assert.equal(list.usedDocs.length, 1);
+  assert.match(list.answer, /^One message arrived\./);
+  assert.doesNotMatch(list.answer, /did not open the linked file/i);
+});
