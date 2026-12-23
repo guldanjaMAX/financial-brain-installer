@@ -632,6 +632,39 @@ export function partitionAttendees(attendees, { maxListed = 40 } = {}) {
   return { people: people.slice(0, maxListed), truncated, declined, rooms };
 }
 
+const OWN_ANSWER = {
+  declined: "The calendar owner declined this invitation.",
+  tentative: "The calendar owner answered maybe.",
+  needsAction: "The calendar owner has not answered this invitation.",
+};
+
+/**
+ * Does this entry take up the owner's time?
+ *
+ * Google and Outlook both say so and a list of names does not: an entry can be
+ * marked free, be only tentative, or be an invitation the owner turned down.
+ * Declining is the difference between a meeting they were at and one they were
+ * merely invited to. Google marks whose copy this is (`attendees[].self`), so
+ * no setting is needed; `ownerEmail` still works for a client who set it.
+ */
+function describeStanding(event, ownerEmail) {
+  const lines = [];
+  if (event.transparency === "transparent") {
+    // All-day entries start out as free, so for them the mark is no answer.
+    lines.push(event.start?.dateTime ? "Marked free: it does not block this time."
+      : "Marked free, as all-day entries usually are, so this does not say the owner has time.");
+  }
+  if (event.showAs === "oof") lines.push("Marked out of office.");
+  if (event.showAs === "workingElsewhere") lines.push("Marked working elsewhere.");
+  if (event.status === "tentative") lines.push("Tentative: this is not confirmed.");
+  const self = (event.attendees || []).find((a) => a.self === true ||
+    (ownerEmail && String(a.email || "").toLowerCase() === ownerEmail));
+  const answer = event.ownerResponse || self?.responseStatus;
+  // Nobody has to answer a meeting they called themselves.
+  if (OWN_ANSWER[answer] && !(answer === "needsAction" && event.organizer?.self === true)) lines.push(OWN_ANSWER[answer]);
+  return lines;
+}
+
 /**
  * Strip the query and fragment off a conference URL.
  *
@@ -763,13 +796,7 @@ export function renderEvent(event, { calendar, config, changed } = {}) {
   }
   if (declined.length) lines.push(`Declined: ${declined.join(", ")}`);
 
-  // The owner declining is the difference between a meeting they were at and a
-  // meeting they were merely invited to. Stating it prevents the brain
-  // answering "who did you meet" with someone they never saw.
-  if (cfg.ownerEmail) {
-    const self = (event.attendees || []).find((a) => String(a.email || "").toLowerCase() === cfg.ownerEmail);
-    if (self && self.responseStatus === "declined") lines.push("The calendar owner declined this invitation.");
-  }
+  lines.push(...describeStanding(event, cfg.ownerEmail));
 
   const where = [stripPasscodes(event.location), rooms.length ? `room: ${rooms.join(", ")}` : null].filter(Boolean).join(" | ");
   if (where) lines.push(`Where: ${where}`);

@@ -19,6 +19,8 @@ function graphCalendarTime(value, allDay) {
     : { dateTime: String(value.dateTime), timeZone: value.timeZone || null };
 }
 
+const OWN_RESPONSE = { declined: "declined", tentativelyAccepted: "tentative", notResponded: "needsAction" };
+
 function googleShapedGraphEvent(event, ownerTimeZone, addOnly) {
   // D2: the configured mailbox zone wins over the organizer's event origin.
   const zone = microsoftLocalTimeZone(ownerTimeZone, event?.originalStartTimeZone);
@@ -38,7 +40,10 @@ function googleShapedGraphEvent(event, ownerTimeZone, addOnly) {
   const solution = provider === "teamsForBusiness" ? "Microsoft Teams" : provider || null;
   return {
     id: event?.id || null,
-    status: addOnly ? "confirmed" : event?.isCancelled ? "cancelled" : "confirmed",
+    status: event?.isCancelled && !addOnly ? "cancelled" : event?.showAs === "tentative" ? "tentative" : "confirmed",
+    transparency: event?.showAs === "free" ? "transparent" : null,
+    showAs: event?.showAs || null,
+    ownerResponse: OWN_RESPONSE[event?.responseStatus?.response] || null,
     summary: event?.subject || "",
     description: event?.body?.content || event?.bodyPreview || "",
     start: time(event?.start),
