@@ -947,8 +947,9 @@ async function runTool(name, args = {}, queryTiming = null) {
         from: args.from, through: args.through, to: args.to, period_end: args.period_end, period_from: args.period_from, period_to: args.period_to, account_slugs: args.account_slugs, measure: args.measure, rank_limit: args.rank_limit, supports: args.supports,
         // Let the Worker apply its posting calendar unless the caller chooses a zone.
         // Keep the fixed-year tax preset's legacy wire format on manifestless installs.
-        time_zone: args.time_zone || (args.preset === 'tax_payments' && args.year !== undefined &&
-          !process.env.BRAIN_MANIFEST ? localAsOf().time_zone : undefined),
+        time_zone: args.time_zone || (args.preset === 'find_payment' || (args.preset === 'tax_payments' &&
+          args.year !== undefined && !process.env.BRAIN_MANIFEST) ? localAsOf().time_zone : undefined),
+        amount: args.amount, name: args.name, other_names: args.other_names, reference: args.reference, date: args.date, direction: args.direction, currency: args.currency,
         ...(args.payment_evidence === undefined ? {} : { payment_evidence: args.payment_evidence }) })); }
       // A reviewed Worker money error keeps its own code and repair text;
       // unavailableMoneyQuery admits only MONEY_QUERY_* codes, so transport

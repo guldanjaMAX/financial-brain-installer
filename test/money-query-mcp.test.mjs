@@ -553,6 +553,13 @@ test('local owner money dispatch forwards the year coverage preset without SQL',
   assert.equal(JSON.stringify(fixture.calls[0].body), '{"preset":"year_coverage","year":2024}');
 });
 
+test('owner money dispatch forwards every fact of a payment search', async () => {
+  const fixture = isolatedRunTool('owner-assistant');
+  const search = { preset: 'find_payment', amount: '12.50', name: 'Example Vendor', other_names: ['Vendor Two'], reference: 'A-100', date: '2026-01-02', direction: 'inflow', currency: 'USD' };
+  await fixture.runTool('brain_money_query', search);
+  assert.deepEqual(JSON.parse(JSON.stringify(fixture.calls[0].body)), { ...search, time_zone: 'UTC' });
+});
+
 test('owner money dispatch forwards the tax preset and the guide names it in step 4', async () => {
   const fixture = isolatedRunTool('owner-assistant');
   await fixture.runTool('brain_money_query', { preset: 'tax_payments', year: 2025 });
@@ -560,7 +567,7 @@ test('owner money dispatch forwards the tax preset and the guide names it in ste
   assert.deepEqual(body, { preset: 'tax_payments', year: 2025, time_zone: 'UTC' });
   assert.match(moneyContract.MONEY_GUIDE, /4\. Tax payments\..*brain_money_query\(\{"preset":"tax_payments"\}\)/);
   const schema = moneyContract.MONEY_TOOLS[0].inputSchema;
-  assert.deepEqual(schema.properties.preset.enum, ['year_coverage', 'tax_payments', 'summary', 'balances']);
+  assert.deepEqual(schema.properties.preset.enum, ['year_coverage', 'tax_payments', 'summary', 'balances', 'find_payment']);
   assert.equal(schema.properties.year.type, 'integer');
 });
 

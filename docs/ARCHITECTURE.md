@@ -3012,6 +3012,14 @@ stale holds; a provider that does not collect pending cannot prove zero pending.
 Signed income and per-side bank cash flow consume explicit contribution columns,
 including reversal payer attribution and proved cross-side transfers.
 
+`find-payment.js` answers "did this bill get paid" over the frozen rows and
+decisions the tax list also uses; `find-payment-name.js` compares names. It adds
+no table, SQL surface or tool to approve: `find_payment` is a preset of
+`brain_money_query`. It reads one bounded window around the bill, retries a
+shorter one when the book is too big and says so. Proved own transfers and
+returned payments never count, a likeness never certifies a payee, and a failed
+read returns `rows: null` with "I could not read your bank rows just now".
+
 `money-query-median.js` converts scalar money-column medians to ranked-window SQL
 before validation, independent of SQLite's optional percentile extension. The
 rewritten statement goes through the existing read-target and work/input guards;

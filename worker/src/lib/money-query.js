@@ -20,6 +20,8 @@ import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, cleanMoneySnapshotSql, stagedMoneySn
 import { missingPlaidTransferEvidence, readWithOptionalPlaidTransferEvidence } from './transfer-group-label.js';
 import { taxPaymentRows, taxPaymentPage } from './money-tax-payments.js';
 import { moneySummaryReply, prepareMoneySummary, unavailableMoneySummary } from './money-query-summary.js';
+import { CONNECTOR_READ_SCOPE } from './connector-read-boundary.js';
+import { findPayment } from './find-payment.js';
 export { CLEAN_MONEY_CTES, CLEAN_MONEY_VIEWS } from './clean-money.js';
 import { moneyConfidenceSnapshotSql, moneyConfidenceScope, confidenceAmountsSql,
   scoreMoneyConfidence, unknownMoneyConfidence, confidenceText, paymentEvidenceConfidence, limitMoneyConfidence,
@@ -428,6 +430,11 @@ export async function queryMoney(env, body, options = {}) {
 }
 async function queryMoneyWithoutCorrections(env, body, options) {
   if (body?.preset === 'balances') return moneyBalances(env, body, options, readMoneyQuery);
+  if (body?.preset === 'find_payment') {
+    const now = (options?.now ?? Date.now)(), day = localDateFor({ timeZone: body.time_zone || env.BRAIN_TIMEZONE, now });
+    return findPayment(body, { today: day.date, now, timeZone: day.time_zone, scoped: Boolean(env[CONNECTOR_READ_SCOPE]),
+      read: (query, snapshotReading) => readMoneyQuery(env, query, { ...options, snapshotReading }) });
+  }
   if (body?.preset !== 'summary') return readMoneyQuery(env, body, options);
   const started = (options?.now ?? Date.now)();
   const asOf = localDateFor({ timeZone: body.time_zone || env.BRAIN_TIMEZONE, now: started });
@@ -437,7 +444,7 @@ async function queryMoneyWithoutCorrections(env, body, options) {
   catch (failure) { return unavailableMoneySummary(body, summary, failure?.code); }
 }
 
-async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, supportTimeoutMs = 2000, maxScanRows = 10000, maxLoopWork = 20_000_000, now = Date.now, execute, executeBatch, confidenceScope, overflowWindow, maxSnapshotRows = 100000, maxBinds = 90, cooldown = confidenceScope ? null : databaseCooldown(env.DB ?? env, body), pendingQuestion, onHeadlineProof, defaultPageRows = MONEY_QUERY_DEFAULT_ROWS, waitUntil, started = now() } = {}, summary) {
+async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, supportTimeoutMs = 2000, maxScanRows = 10000, maxLoopWork = 20_000_000, now = Date.now, execute, executeBatch, confidenceScope, overflowWindow, maxSnapshotRows = 100000, maxBinds = 90, cooldown = confidenceScope ? null : databaseCooldown(env.DB ?? env, body), pendingQuestion, onHeadlineProof, snapshotReading, defaultPageRows = MONEY_QUERY_DEFAULT_ROWS, waitUntil, started = now() } = {}, summary) {
 
   const environment = moneyPlaidEnvironment(env);
   const dataLabel = moneyDataLabel(environment);
@@ -722,7 +729,7 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
           snapshot.partial=partial;snapshot.readFrom=window?.scanFrom ?? null;
           decisions=moneyMembershipDecisions(snapshot);
           binds.length=0;
-          if (!taxYear) ctes=classifiedMoneyCtes(snapshot,binds,window,decisions,{maxBinds,period:readPeriod,accountSlugs,coveragePeriod:scored?.from?scored:null,asOf:asOf.date});
+          if (!taxYear && !snapshotReading) ctes=classifiedMoneyCtes(snapshot,binds,window,decisions,{maxBinds,period:readPeriod,accountSlugs,coveragePeriod:scored?.from?scored:null,asOf:asOf.date});
         } catch(e) {
           if(!e.snapshotTooLarge)throw e;
           if(!window && inferredWindow)window=parseMoneyWindow({from:inferredWindow.from,through:inferredWindow.to});
@@ -732,6 +739,8 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
           if(window)budgetGuard=`SELECT CASE WHEN n>200000 THEN json_extract('{}', 'mq_history_limit') ELSE ok END AS ok FROM (${historyProbe}) CROSS JOIN (${budgetGuard})`;
           continue;
         }
+        // A payment search reads the same frozen rows and decisions as the tax list.
+        if (snapshotReading) return snapshotReading({ snapshot, decisions, partial, as_of });
         if (taxYear) {
           const period = { from: window.from, to: window.through };
           const posted = taxPaymentRows(snapshot, decisions, period);

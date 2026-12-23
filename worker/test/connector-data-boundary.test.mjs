@@ -118,6 +118,20 @@ test('money summary uses the same authenticated source, category and account sco
   assert.doesNotMatch(JSON.stringify(result), /2222|excluded-income|990000|170000/);
 });
 
+test('a payment search sees only the accounts and categories this connection may read', async t => {
+  const f = fixture(t);
+  const find = async args => parsed(await f.call('brain_money_query', { preset: 'find_payment', direction: 'inflow', date: '2025-12-08', name: 'payroll', ...args }));
+  const allowed = await find({ amount: '2400.00' });
+  assert.deepEqual(allowed.rows.map(row => [row.account_slug, row.amount_minor]), [['permitted', 240000]]);
+  for (const amount of ['9900.00', '1700.00']) {
+    const hidden = await find({ amount });
+    assert.ok(hidden.rows.every(row => row.amount_minor === 240000), 'only the permitted row can be offered');
+    assert.match(hidden.answer, /^I found no payment/);
+    assert.match(hidden.answer, /only sees the accounts you allowed/);
+    assert.doesNotMatch(JSON.stringify(hidden), /2222|excluded|990000|170000/);
+  }
+});
+
 for (const environment of ['production','sandbox']) test(`live money reads intersect connector permission with the saved ${environment} environment`, async t => {
   const f = fixture(t);
   Object.assign(f.env, {BANK_FEED_PROVIDER:'plaid',BANK_FEED_ENV:environment});

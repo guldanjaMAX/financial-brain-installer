@@ -4862,6 +4862,16 @@ and an explicit limit; use a window query for those calculations. Keep currencie
 accounts and dates explicit. Rewritten SQL still passes compilation, read-target,
 input and work guards. Confidence follows the same evidence rules as other SQL.
 
+`{ "preset": "find_payment" }` looks for the bank row of one bill. Send at least
+one of `amount`, `name` and `reference`, plus the bill `date`; `other_names`,
+`currency`, `direction` (`inflow` for money owed to the owner) and a
+`period_from`/`period_to` pair are optional. It reads one clean snapshot of every
+permitted account, ranks exact amounts, card fees, split payments and lookalike
+names, and returns a ready `answer`, `status`, the rows with `how_sure`, and how
+far each account's bank rows reach. A name likeness is always shown with the
+bank's own spelling and never certifies a payee. `rows: null` means the bank was
+not read, never that nothing was paid.
+
 `POST /api/admin/brain/money-query` accepts `{ "sql": "SELECT * FROM coverage", "max_rows": 200 }`.
 Direct API SQL and the tax-payments preset default to 25 rows. Both MCP
 transports default to 20 SQL rows. The remote one caps each money query reply

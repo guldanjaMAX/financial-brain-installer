@@ -3,6 +3,7 @@ import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 // This is a tool-routing boundary, not a question reader. Do not resolve bank periods,
 // inspect accounts, or ask a model before handing money work to the assistant.
 import { taxQuestionScopeAssessment } from './tax-evidence-scope.js';
+import { oneBillPath } from './find-payment.js';
 import { MONEY_CAPABILITY_TRANSITION_ANSWER, MONEY_ANSWER_DETAILS } from './money-query-contract.js';
 
 const MONEY_SUBJECT = /\b(?:money|cash(?:[ -]flow)?|balances|spend|spent|spending|expenses?|income|revenue|profits?|losses|earn(?:ed|ings)?|payments?|pay|paying|paid|subscriptions?|owe|owed|owing|debts?|loans?|mortgages?|deposits?|withdrawals?|transfers|transactions?|charges|charged|refunds?|payouts?|payroll|budgets?|checking|savings|inflows?|outflows?|receivables?|payables?|bills?|rent|salary|wages?|fees?|interest|credits?|debits?|tax(?:es)?|net worth|bank accounts?|came in|went out)\b|\b(?:my|our|current|available|account|card|bank|loan) balance\b/i;
@@ -72,11 +73,14 @@ const ACTIVE_PAYER = /\b(?:did|has|have|had)\s+(?:[\w'-]+\s+){1,3}?(?:pay|paid|s
 // A conditional clause after the main clause states terms ("What is the late
 // fee if rent is paid after the 5th?", "What happens if I pay late?").
 const CONDITIONAL = /(\S)\s+\b(?:if|when|whenever|once|unless|until|in case)\b[^,;?]*/gi;
+// Owners in a hurry leave the verb out: "plumber invoice paid?", "bill from
+// Acme paid yet". A search request or another payer keeps its own route.
+const SHORT_PAID = new RegExp(String.raw`^(?!(?:find|show|list|search|read|open|get|summari[sz]e|who|what|which|when|how)\b)(?:[\w'#&.-]+\s+){0,6}?${PAYABLE}(?:\s+[\w'#&.-]+){0,5}?(?<!\b(?:he|she|they|who|that))\s+paid(?:\s+(?:yet|already|or\s+not|now|(?:and\s+)?from\s+(?:which|what)\s+account))*\s*[?.!]*$`, 'i');
 function paymentStateQuestion(question) {
   const task = question.replace(CONDITIONAL, '$1');
   const money = PAYABLE_CONTEXT.test(task);
   const ownerPays = (OWNER_PAYS.test(task) || money && OWNER_SETTLES.test(task)) && !MODAL_OWNER.test(task);
-  return ownerPays || OWNER_PAYMENT_EVENT.test(task) || PASSIVE_MONEY.test(task) || PAYABLE_STATE.test(task) ||
+  return ownerPays || SHORT_PAID.test(task) || OWNER_PAYMENT_EVENT.test(task) || PASSIVE_MONEY.test(task) || PAYABLE_STATE.test(task) ||
     ACTIVE_PAYER.test(task) && (money || /\b(?:pay|paid)\b/i.test(task)) ||
     money && (PASSIVE_SETTLED.test(task) || UNPAID_STATE.test(task) || DUE_STATE.test(task));
 }
@@ -139,12 +143,13 @@ export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, req
   // Amount questions default to money when the outer task is still ambiguous.
   // Do not reuse the retired reader's grammar or require it to parse a period.
   if (!financial && !/\bhow much\b/i.test(q)) return null;
-  const confidence = unknownMoneyConfidence('No bank rows have been read by this routing step.', 'Read the summary with coverage or follow the regular money route before reporting a bank figure.');
+  const bill = payablePayment && moneyToolsAvailable && oneBillPath(q);
+  const confidence = unknownMoneyConfidence('No bank rows have been read by this routing step.', bill ? 'Read the bill and look for the payment in the bank rows.' : 'Read the summary with coverage or follow the regular money route before reporting a bank figure.');
   return {
     confidence:{...confidence,band:confidence.level,basis:confidence.reasons}, confidence_text: confidenceText(confidence),
     mode: 'think', money_handoff: true, money_tools_available: moneyToolsAvailable,
     ...(moneyToolsAvailable ? {} : { required_agent_profile: requiredAgentProfile }),
-    answer: ownerOutputText((moneyToolsAvailable ? MONEY_CAPABLE_HANDOFF : MONEY_CAPABILITY_TRANSITION_ANSWER.replaceAll('owner-assistant', requiredAgentProfile)) + '\n' + ownerEvidenceNote(confidence)),
+    answer: ownerOutputText((moneyToolsAvailable ? (bill || MONEY_CAPABLE_HANDOFF) : MONEY_CAPABILITY_TRANSITION_ANSWER.replaceAll('owner-assistant', requiredAgentProfile)) + '\n' + ownerEvidenceNote(confidence)),
     citations: [], results: [], gaps: [],
   };
 }

@@ -10,6 +10,7 @@ import { ownerMoneyDay } from './money-format.js';
 import { inDollars } from './money-in-dollars.js';
 import { EVIDENCE_STEPS, shortenEvidence } from './money-reply-fit.js';
 import { taxPaymentPage } from './money-tax-payments.js';
+import { FIND_PAYMENT_PATH, withPaymentSearch } from './find-payment.js';
 export { MONEY_TABLE_COLUMNS } from './money-query-columns.js';
 
 export const MONEY_QUERY_ERROR_CODES = Object.freeze([
@@ -135,7 +136,7 @@ const TAX_PREP_PLAYBOOK = [
 ].join(' ');
 
 export const moneyInstructionsFor = hasMoneyTools =>
-  `${hasMoneyTools ? MONEY_ANSWER_INSTRUCTIONS : MONEY_NO_TOOLS_INSTRUCTIONS}\n${TAX_PREP_PLAYBOOK}` +
+  `${hasMoneyTools ? MONEY_ANSWER_INSTRUCTIONS + '\n' + FIND_PAYMENT_PATH : MONEY_NO_TOOLS_INSTRUCTIONS}\n${TAX_PREP_PLAYBOOK}` +
   (hasMoneyTools ? '\nFor a required basics read, choose brain_money_guide section "sql" only if this connection lists it and the full answer contract and tax prep playbook above are still in context. Otherwise read basics. Other sections still apply.' : '');
 
 // Treatment follows signed economic contributions, including returns and
@@ -320,7 +321,7 @@ export const MONEY_TOOLS = Object.freeze([
   { name: 'brain_money_guide', description: 'Read the money answer rules and common SQL. Request a relevant section for worked examples, evidence and confidence, or classification and schema reference.',
     inputSchema: { type: 'object', properties: { section: { type: 'string', enum: Object.keys(GUIDE_SECTIONS), default: 'basics' } }, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
-]);
+].map(withPaymentSearch));
 
 
 // Product output budget, not a claim about any particular client's limit.

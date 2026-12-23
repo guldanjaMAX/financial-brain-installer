@@ -1428,6 +1428,9 @@ const expected = [
   "worker/src/lib/money-query.js",
   // Pure tax-payment projection and displayed-row subtotals; no I/O or instance defaults.
   "worker/src/lib/money-tax-payments.js",
+  // Pure matching of one bill to bank rows already read; public name words only, no I/O.
+  "worker/src/lib/find-payment.js",
+  "worker/src/lib/find-payment-name.js",
   "worker/src/lib/answer-selfcheck.js",
   // Reviewed closed diagnostic codes and fixed copy only; no private data or I/O.
   "worker/src/lib/answer-selfcheck-reasons.mjs",

@@ -1277,9 +1277,9 @@ async function handleMcpImpl(env, request, url, deps) {
         } catch { return rpcResult(id, text(JSON.stringify(unavailableMoneyOverview()))); }
       }
       if (name === "brain_money_query") {
-        // Summary and balances SQL is built on the server. It still reads through
+        // Preset SQL is built on the server. It still reads through
         // the authenticated scoped environment and its usual disclosure policy.
-        if (env[CONNECTOR_READ_SCOPE] && !['summary', 'balances'].includes(args.preset) && !connectorQueryPermitted(args.sql, deps.onBoundaryDecision)) {
+        if (env[CONNECTOR_READ_SCOPE] && !['summary', 'balances', 'find_payment'].includes(args.preset) && !connectorQueryPermitted(args.sql, deps.onBoundaryDecision)) {
           const partial=unavailableMoneyQuery();
           partial.answer='The requested computed text is unknown under this connection permission. Direct permitted fields and numeric financial totals remain available.';
           partial.next_step='Read the text field directly, or use a single SELECT with numeric aggregates and literal date/account filters. Computed text and nested queries need separate owner-reviewed query support.';
