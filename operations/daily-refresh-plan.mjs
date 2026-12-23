@@ -244,6 +244,10 @@ export async function planDailyRefresh({
         source_names: (entry?.legs || []).length
           ? entry.legs.map((leg) => String(leg.source || key))
           : [localGoogleMissing ? (key === "google_drive" ? "drive" : key) : String(configured?.source || key)],
+        // Identical source names on different machines can point at different files.
+        ...(key === "chosen_folders" || key === "local_folder" ||
+          (key === "upload" && (configured?.folders?.length || configured?.paths?.length || configured?.path))
+          ? { local_folder_check: true } : {}),
         ...(key === "google_drive" ? { sync_mode: "incremental_add_update_only", automatic_removals: false } : {}),
       });
     });

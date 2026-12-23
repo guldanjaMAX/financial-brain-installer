@@ -62,7 +62,7 @@ export function dailySlotCovered(name, row, slot, now) {
     !run.error && !run.refusal_reason && !run.docs_failed && !run.docs_refused;
 }
 
-export function decideDailyCatchup({ plan, definitionHash, inventory, sourceNames, attempt, now, coverageBlocked }) {
+export function decideDailyCatchup({ plan, definitionHash, inventory, sourceNames, attempt, now, coverageBlocked, localChecks }) {
   const instant = now();
   const slot = latestDailySlot(plan, instant);
   const metadata = {
@@ -71,13 +71,21 @@ export function decideDailyCatchup({ plan, definitionHash, inventory, sourceName
   };
   const slotTime = Date.parse(slot);
   const checkedAt = instant.getTime();
-  const coverage = sourceNames.map(name => dailySlotCovered(name, inventory?.[name], slotTime, checkedAt));
+  const sameAttempt = attempt?.identity === metadata.identity && attempt.definition_hash === definitionHash &&
+    attempt.source_plan_hash === metadata.source_plan_hash && attempt.slot === slot;
+  // A shared receipt cannot prove this machine walked its physical roots.
+  // Require a local check in this slot as well as the durable source receipt.
+  const coverage = sourceNames.map(name => {
+    if (localChecks?.has(name)) {
+      const at = localChecks.get(name);
+      if (!sameAttempt || !Number.isSafeInteger(at) || at < slotTime || at > checkedAt) return false;
+    }
+    return dailySlotCovered(name, inventory?.[name], slotTime, checkedAt);
+  });
   if (!coverageBlocked && coverage.length && coverage.every(Boolean)) return { reason: "daily_slot_already_checked" };
-  // Local attempt metadata can only defer a retry. Coverage always comes
-  // from the latest durable source receipts, including after a complete run.
+  // A local attempt alone can only defer a retry.
   const elapsed = checkedAt - Date.parse(attempt?.attempted_at);
-  if (attempt?.identity === metadata.identity && attempt.definition_hash === definitionHash &&
-      attempt.source_plan_hash === metadata.source_plan_hash && attempt.slot === slot &&
+  if (sameAttempt &&
       ["started", "incomplete"].includes(attempt.outcome) && elapsed >= 0 && elapsed < COOLDOWN) {
     return { reason: "daily_slot_retry_cooldown" };
   }

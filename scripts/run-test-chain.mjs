@@ -35,6 +35,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/calendar-date-guard.test.mjs",
   "node --test test/granola-names.test.mjs",
   "node --test test/travel-daily.test.mjs",
+  "node --test test/travel-two-pcs.test.mjs",
   "node --test test/drive-daily-backlog.test.mjs",
   "node --test test/daily-folder-unread-1222.test.mjs",
   "node --test test/daily-morning-words-1222.test.mjs",

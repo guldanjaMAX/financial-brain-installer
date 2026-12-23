@@ -428,13 +428,22 @@ export async function runDailyRefresh({
     let checkBanks = plan.sources.some(source => source.key === "bank_feed" && source.enabled && source.class === "server-managed");
     let baselineObservation;
     let attempt;
+    const savedProgress = await progressStore.read();
     let previouslyCovered = false;
     if (scheduledCatchup) {
       const sourceNames = runnable.flatMap(source => source.source_names?.length ? source.source_names : [source.key]);
       if (checkBanks) sourceNames.push("bank_activity");
       baselineObservation = await observeFreshness();
       lock.assertOwned();
+      const localChecks = new Map();
+      for (const source of runnable.filter(entry => entry.local_folder_check)) {
+        const progress = savedProgress?.identity === plan.identity.id ? savedProgress.sources?.[turnKey(source)] : null;
+        for (const name of source.source_names) {
+          localChecks.set(name, progress?.reason_code === "current" ? progress.last_provider_check_at : null);
+        }
+      }
       const decision = decideDailyCatchup({
+        localChecks,
         plan, definitionHash: scheduledCatchup.definitionHash, inventory: baselineObservation.inventory,
         sourceNames, attempt: await scheduledCatchup.attemptStore.read(), now,
         coverageBlocked: plan.sources.some(source => source.class === "machine-pull" &&
@@ -549,7 +558,6 @@ export async function runDailyRefresh({
       sourceResults.push(receipt);
       await writeReceipt(receipt);
     }
-    const savedProgress = await progressStore.read();
     const progressLedger = { schema_version: 1, identity: plan.identity.id,
       sources: savedProgress?.identity === plan.identity.id ? Object.fromEntries(eligible.map(turnKey)
         .filter(key => savedProgress.sources?.[key]).map(key => [key,savedProgress.sources[key]])) : {} };
