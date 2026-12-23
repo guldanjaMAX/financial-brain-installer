@@ -346,7 +346,7 @@ export async function verifyLiveWebhookEndpoint(webhookUrl, secretToken, {
   if (response.status === 401) {
     return {
       ok: false,
-      reason: "The Brain could not verify the Zoom webhook challenge. Check the Secret Token and try again. If the webhook is not configured, redeploy the Worker and rerun this check.",
+      reason: "your Brain answered, but it could not verify Zoom's test message. Either the Secret Token does not match, or Zoom is not configured on this Brain yet. Copy the Secret Token again from the Zoom app's Feature page, redeploy with `brain deploy <manifest>` and rerun this command.",
     };
   }
   if (response.status === 503) {
