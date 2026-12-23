@@ -23584,7 +23584,8 @@ const cmdIngestRemoteRun = async (
       gmail_window_stalled: gmailStalled,
       complete: !hasRemoteGap && !gmailMoreHistory, more_history: gmailMoreHistory,
       ...(gmailQuotaPaused ? { gmail_quota_paused: true } : {}),
-      ...(brainReady.ended ? { brain_getting_ready: true } : gmailYielded ? { gmail_yielded_to_daily: true } : {}),
+      ...(gmailYielded ? { gmail_yielded_to_daily: true } : {}),
+      ...(brainReady.ended ? { brain_getting_ready: true } : {}),
       last_batch_at: state.gmail_last_batch_at || null, pending_removals: gmailOwnerPending } : {}),
   };
   } catch (error) {

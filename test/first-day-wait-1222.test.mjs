@@ -179,6 +179,9 @@ test('a Brain that is not ready in time leaves a calm word and tries mail again 
     assert.equal(f.state().history_id, undefined, 'the mail position waits too');
     assert.equal(JSON.stringify(failures).includes('entry-'), false);
     await cloud.neverCalledDone('gmail');
+    // A mail run between two daily updates reads the same calm stop.
+    const { result } = await f.once();
+    assert.deepEqual([result.gmail_yielded_to_daily, result.brain_getting_ready, result.complete], [true, true, false]);
     await cloud.finish();
     const next = await update();
     assert.deepEqual([next.status, next.sources[0].status, f.stored.size], ['complete', 'complete', 3], lines.join('\n'));
