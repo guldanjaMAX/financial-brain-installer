@@ -71,7 +71,9 @@ const windowsDailyPrefix = ["--input-type=module", "--eval", windowsDailyEntry, 
 const dailyHost = win32Path.join(process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
   "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const windowlessHost = win32Path.join(win32Path.dirname(dailyHost), "..", "..", "wscript.exe");
-const hostPrefix = "//B //NOLOGO " + quoteWindowsTaskArgument(fileURLToPath(new URL("./daily-refresh-host.js", import.meta.url))) + ' "';
+const hostFile = "daily-refresh-host.js";
+const ownHostPath = fileURLToPath(new URL("./" + hostFile, import.meta.url));
+const hostPrefix = path => "//B //NOLOGO " + quoteWindowsTaskArgument(path) + ' "';
 const hostFlags = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command ";
 const hostScript = [
   "$ErrorActionPreference='Stop'",
@@ -86,33 +88,66 @@ const hostScript = [
 
 // Task Scheduler can end just the GUI host. Hold a handle to that exact
 // parent before starting Node, and terminate the load tree if it goes away.
+// A computer that cannot build this guard (WMI gives no answer, or the C#
+// compiler cannot use TEMP) still runs its daily load, only without the guard.
 const jobMethods = [
   "IntPtr CreateJobObject(IntPtr attributes, string name)",
   "bool AssignProcessToJobObject(IntPtr job, IntPtr process)",
   "bool TerminateJobObject(IntPtr job, uint code)",
 ].map(declaration => '[DllImport("kernel32.dll")] public static extern ' + declaration + ';').join(' ');
 const watchHost = [
-  "$parentId=(Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)).ParentProcessId",
-  "$hostProcess=[Diagnostics.Process]::GetProcessById($parentId)",
-  "if(!$hostProcess.Handle -or $hostProcess.ProcessName -ne 'wscript' -or $hostProcess.StartTime -gt [Diagnostics.Process]::GetCurrentProcess().StartTime){exit 1}",
-  "Add-Type -Name DailyJob -Namespace Brain -MemberDefinition '" + jobMethods + "'",
+  "$parentId=$hostProcess=$job=$null",
+  "try{$parentId=(Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID) -OperationTimeoutSec 20).ParentProcessId}catch{}",
+  "if($parentId){$hostProcess=[Diagnostics.Process]::GetProcessById($parentId)",
+  "if(!$hostProcess.Handle -or $hostProcess.ProcessName -ne 'wscript' -or $hostProcess.StartTime -gt [Diagnostics.Process]::GetCurrentProcess().StartTime){exit 1}}",
+  "try{Add-Type -Name DailyJob -Namespace Brain -MemberDefinition '" + jobMethods + "'",
   "$job=[Brain.DailyJob]::CreateJobObject([IntPtr]::Zero,$null)",
-  "if(!$job -or ![Brain.DailyJob]::AssignProcessToJobObject($job,[Diagnostics.Process]::GetCurrentProcess().Handle) -or $hostProcess.HasExited){exit 1}",
+  "if(![Brain.DailyJob]::AssignProcessToJobObject($job,[Diagnostics.Process]::GetCurrentProcess().Handle)){$job=$null}}catch{$job=$null}",
+  "if($hostProcess -and $hostProcess.HasExited){exit 1}",
 ];
 const waitForLoad = [
-  "while(!$p.WaitForExit(250)){if($hostProcess.HasExited){[Brain.DailyJob]::TerminateJobObject($job,1);exit 1}}",
+  "while(!$p.WaitForExit(250)){if($hostProcess -and $hostProcess.HasExited){if($job){[Brain.DailyJob]::TerminateJobObject($job,1)}else{$p.Kill()};exit 1}}",
 ];
 
-function hiddenDailyArguments(node, tail, legacy = false) {
+// Null keeps the older visible PowerShell host.
+function hiddenDailyArguments(node, tail, hostPath) {
   const script = [...hostScript.slice(0, 2),
     "$s.FileName=" + quotePowerShellArgument(node),
     "$s.Arguments=" + quotePowerShellArgument(windowsDailyPrefix + tail),
-    ...hostScript.slice(2, -6), ...legacy ? [] : watchHost,
-    ...hostScript.slice(-6, -2), ...legacy ? [] : waitForLoad, ...hostScript.slice(-2)].join(";");
+    ...hostScript.slice(2, -6), ...hostPath ? watchHost : [],
+    ...hostScript.slice(-6, -2), ...hostPath ? waitForLoad : [], ...hostScript.slice(-2)].join(";");
   const args = hostFlags + quoteWindowsTaskArgument(script);
   // WScript's argument parser strips embedded quotes instead of applying
   // Windows backslash quoting. Keep the paths legible for native readback.
-  return legacy ? args : hostPrefix + args.replaceAll("~", "~~").replaceAll('"', "~q") + '"';
+  return hostPath ? hostPrefix(hostPath) + args.replaceAll("~", "~~").replaceAll('"', "~q") + '"' : args;
+}
+
+// The tools that run the task must be able to read it. The stable launcher runs
+// its selected release, not this folder: use the host of that release, and the
+// older PowerShell host when that release does not know the windowless one.
+function windowsHostPath(launcher) {
+  let cli = null;
+  try { cli = launcher && stableLauncherTarget(launcher, "cli"); } catch { /* A damaged selection has its own repair. */ }
+  if (!cli) return ownHostPath;
+  const path = join(dirname(cli), "operations", hostFile);
+  return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? path : null;
+}
+
+// Every version and every installed copy has its own folder. A task written by
+// another copy is still this Brain's daily task, so read the host it names.
+function registeredHostPath(native) {
+  const path = native?.command === windowlessHost
+    ? /^\/\/B \/\/NOLOGO "([^"\r\n]+)" "/u.exec(native.arguments || "")?.[1] : null;
+  return path && win32Path.isAbsolute(path) && win32Path.basename(path) === hostFile &&
+    win32Path.basename(win32Path.dirname(path)) === "operations" ? path : null;
+}
+
+/** Definition options that rebuild the registered Windows action in its own form. */
+export function registeredWindowsForm(definition) {
+  const native = definition?.native_contract;
+  if (native?.command === windowlessHost) return { windowsHostPath: registeredHostPath(native) };
+  if (native?.command === dailyHost) return { windowsHostPath: null };
+  return native?.arguments?.startsWith(windowsDailyPrefix) ? { windowsLegacyGuardedRunner: true } : { windowsLegacyDirectRunner: true };
 }
 
 // Only unwrap an exact generated host. Continue to recognize both older
@@ -120,8 +155,9 @@ function hiddenDailyArguments(node, tail, legacy = false) {
 function windowsNodeAction(native) {
   const legacy = native?.command === dailyHost;
   if (!legacy && native?.command !== windowlessHost) return native;
-  if (!legacy && !native.arguments?.startsWith(hostPrefix)) return null;
-  const encoded = legacy ? native.arguments : native.arguments.slice(hostPrefix.length, -1)
+  const hostPath = registeredHostPath(native);
+  if (!legacy && !hostPath) return null;
+  const encoded = legacy ? native.arguments : native.arguments.slice(hostPrefix(hostPath).length, -1)
     .replace(/~[~q]/gu, s => s === "~~" ? "~" : '"');
   if (!encoded?.startsWith(hostFlags)) return null;
   const script = encoded.slice(hostFlags.length + 1, -1)
@@ -129,7 +165,7 @@ function windowsNodeAction(native) {
   const pair = script.match(/\$s\.FileName='(.*?)';\$s\.Arguments='(.*?)';\$s\.UseShellExecute=/u);
   if (!pair) return null;
   const [node, args] = pair.slice(1).map(value => value.replace(/(['\u2018-\u201b])\1/gu, "$1"));
-  return args.startsWith(windowsDailyPrefix) && hiddenDailyArguments(node, args.slice(windowsDailyPrefix.length), legacy) === native.arguments
+  return args.startsWith(windowsDailyPrefix) && hiddenDailyArguments(node, args.slice(windowsDailyPrefix.length), hostPath) === native.arguments
     ? {command:node, arguments:args} : null;
 }
 
@@ -157,6 +193,8 @@ export function dailyTaskInvokesRuntime(state, { platform, manifestPath, root, i
   }
   const quoted = args.map(quoteWindowsTaskArgument).join(" ");
   const action = windowsNodeAction(native);
+  const host = registeredHostPath(native);
+  if (host && !lstatSync(host, { throwIfNoEntry: false })?.isFile()) return false;
   return action?.command?.toLowerCase() === process.execPath.toLowerCase() &&
     native.user_id === identity.principal.slice(4) && native.logon_type === "InteractiveToken" &&
     native.run_level === "LeastPrivilege" && native.trigger_enabled && native.days_interval === 1 &&
@@ -342,10 +380,12 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   const marker = `${OWNER_MARKER}:${plan.identity.id}:${definitionHash}`;
   const args = [runnerPath, "run", plan.manifest_path, "--definition-hash", definitionHash];
   const legacy = options.windowsLegacyDirectRunner || options.windowsLegacyGuardedRunner;
-  const windowsCommand = legacy ? nodePath : options.windowsLegacyPowerShell ? dailyHost : windowlessHost;
+  const hostPath = platform !== "win32" || legacy || options.windowsLegacyPowerShell ? null
+    : options.windowsHostPath === undefined ? windowsHostPath(launcher) : options.windowsHostPath;
+  const windowsCommand = legacy ? nodePath : hostPath ? windowlessHost : dailyHost;
   const tail = platform === "win32" ? args.map(quoteWindowsTaskArgument).join(" ") : null;
   const windowsArguments = platform !== "win32" ? null : legacy
-    ? (options.windowsLegacyDirectRunner ? "" : windowsDailyPrefix) + tail : hiddenDailyArguments(nodePath, tail, options.windowsLegacyPowerShell);
+    ? (options.windowsLegacyDirectRunner ? "" : windowsDailyPrefix) + tail : hiddenDailyArguments(nodePath, tail, hostPath);
   const logonXml = logon
     ? `<LogonTrigger><Enabled>true</Enabled><Delay>${logon.delay}</Delay><UserId>${xml(logon.user_id)}</UserId></LogonTrigger>`
     : "";
@@ -582,22 +622,15 @@ export function statusDailyRefreshSchedule(plan, options = {}) {
   const definitionOptions = { ...options, includeOwnerLogon: options.includeOwnerLogon !== false };
   const expected = buildDailyRefreshDefinition(plan, definitionOptions);
   const registeredNode = registeredNodeDetails(state.definition, platform, options);
+  const registeredForm = platform === "win32" ? registeredWindowsForm(state.definition) : {};
   const registeredPlanDefinition = registeredNode.usable
-    ? buildDailyRefreshDefinition(plan, { ...definitionOptions, nodePath: registeredNode.path })
-    : null;
-  const previousHost = state.definition?.native_contract?.command === dailyHost;
-  const registeredLegacyDefinition = registeredNode.usable && platform === "win32" &&
-    state.definition?.native_contract?.command !== windowlessHost
-    ? buildDailyRefreshDefinition(plan, { ...definitionOptions, nodePath: registeredNode.path,
-      windowsLegacyPowerShell: previousHost,
-      windowsLegacyDirectRunner: !previousHost && !state.definition?.native_contract?.arguments?.startsWith(windowsDailyPrefix),
-      windowsLegacyGuardedRunner: !previousHost })
+    ? buildDailyRefreshDefinition(plan, { ...definitionOptions, nodePath: registeredNode.path, ...registeredForm })
     : null;
   const nativeHash = state.definition?.native_definition_hash;
   const registeredPlanMatches = Boolean(registeredPlanDefinition && nativeHash &&
     state.loaded_definition_matches !== false &&
     state.definition?.definition_hash === registeredPlanDefinition.definition_hash &&
-    (nativeHash === registeredPlanDefinition.native_definition_hash || nativeHash === registeredLegacyDefinition?.native_definition_hash));
+    nativeHash === registeredPlanDefinition.native_definition_hash);
   const nodePathChanged = registeredPlanMatches &&
     !sameExecutablePath(registeredNode.path, expected.node_path, platform);
   let attention = !registeredNode.present
@@ -607,7 +640,6 @@ export function statusDailyRefreshSchedule(plan, options = {}) {
     : nodePathChanged
       ? "daily schedule needs refresh (Node changed)"
       : null;
-  if (registeredPlanMatches && previousHost) attention ||= "daily schedule needs refresh (windowless host)";
   const runnerPath = platform === "win32"
     ? registeredWindowsRunner(state.definition)
     : state.definition?.native_contract?.arguments?.[1];
@@ -616,11 +648,18 @@ export function statusDailyRefreshSchedule(plan, options = {}) {
     const launcher = findStableLauncher({ ...options, platform });
     const target = launcher && runnerPath && sameExecutablePath(runnerPath, launcher, platform)
       ? (lstatSync(launcher).isFile() && stableLauncherTarget(launcher, "daily")) : runnerPath;
-    runnerUsable = options.runnerPathUsable ? options.runnerPathUsable(target) === true
-      : Boolean(target && statSync(target).isFile() && (accessSync(target, fsConstants.R_OK), true));
+    const readable = path => Boolean(path && statSync(path).isFile() && (accessSync(path, fsConstants.R_OK), true));
+    // Windows starts the host first. Without that file no load ever begins.
+    const host = registeredForm.windowsHostPath;
+    runnerUsable = (options.runnerPathUsable ?? readable)(target) === true &&
+      (!host || (options.windowsHostUsable ?? readable)(host) === true);
   } catch {}
   if (!runnerUsable) attention ||= platform === "win32" ? WINDOWS_DAILY_TOOLS_MISSING
     : "daily schedule runner is missing or unreadable; repair the installed runtime before turning daily imports on again";
+  // The host of another release, or the older host, still runs. Refresh it anyway.
+  if (registeredPlanMatches && registeredForm.windowsHostPath !== undefined && nativeHash !== expected.native_definition_hash) {
+    attention ||= "daily schedule needs refresh (windowless host)";
+  }
   let runtime = state.runtime || null;
   try { if (adapter.runtime) runtime = adapter.runtime(plan.identity); } catch { runtime = { known: false }; }
   const nativeFired = runtime?.known === true && runtime.fired !== null
@@ -1440,6 +1479,8 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
       verifyRuntime(observed, definition) {
         const runner = registeredWindowsRunner(observed);
         const paths = [observed.native_contract.command, nodePathFromDefinition(observed, "win32"), definition.brain_path, runner];
+        const { windowsHostPath: host } = registeredWindowsForm(observed);
+        if (host) paths.push(host);
         if (definition.stable_launcher) {
           paths.push(stableLauncherTarget(runner, "cli"), stableLauncherTarget(runner, "daily"));
         }

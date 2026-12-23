@@ -135,6 +135,29 @@ for (const platform of ['darwin', 'win32']) test(`${platform}: IMAP connect and 
   assert.equal(f.calls.sources, 1);
 });
 
+for (const [form, registered] of [
+  ['the visible PowerShell host of an older release', { windowsLegacyPowerShell: true }],
+  ['the host file of another release', { windowsHostPath: 'C:\\Other\\operations\\daily-refresh-host.js' }],
+]) test(`win32: a source change keeps a daily that uses ${form}`, async t => {
+  const f = await fixture(t, 'win32');
+  installDailyRefreshSchedule(f.first, { ...f.schedulerOptions, ...registered });
+  const before = statusDailyRefreshSchedule(await f.currentPlan(), f.schedulerOptions);
+  assert.equal(before.verified, false, 'the form differs from the one this release registers');
+  assert.equal(before.plan_matches_registered_definition, true);
+  f.manifest.corpora.imap = { enabled: true };
+  writeFileSync(f.path, JSON.stringify(f.manifest));
+  await cmdConnectImap(f.path, { host: 'imap.example.invalid', user: 'owner@example.invalid' }, { ...f.options, platform: 'win32',
+    withBrainLifecycleLock: (_, run) => run({ assertOwned() {} }),
+    imap: { DEFAULT_IMAP_PORT: 993, providerNotes: () => [], normalizeAppPassword: value => value,
+      probeMailbox: () => ({ ok: true, uidvalidity: 1, messages: 0, inbox: 'Inbox', folders: [], notes: [], unlisted: [], unclassified: [] }),
+      imapCredentialStorageDescription: () => 'fixture', saveImapCredentials() {}, removeImapCredentials: () => true },
+    readSecret: () => 'fixture', resolveAdminKey: () => null });
+  const status = statusDailyRefreshSchedule(await f.currentPlan(), f.schedulerOptions);
+  assert.ok(status.enabled && status.verified && status.definition_matches_plan);
+  await f.runRegistered();
+  assert.equal(f.calls.sources, 2, 'Gmail and the new mailbox both load');
+});
+
 test('folder commands rebind their exact edit and keep unrelated daily imports', async t => {
   const f = await fixture(t, 'win32', { corpora: { gmail: { enabled: true },
     local_folder: { enabled: true, path: join(process.env.HOME, 'watched') } } });

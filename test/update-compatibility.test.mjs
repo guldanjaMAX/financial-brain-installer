@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
   rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { syncBuiltinESMExports } from "node:module";
 import fs from "node:fs";
@@ -69,7 +69,7 @@ async function withoutSideEffects(t, action) {
   }
 }
 
-function fixture(t, platform, version, setupRun) {
+function fixture(t, platform, version, setupRun, { windowless = false } = {}) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "read-only-brain-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const local = join(home, "AppData", "Local");
@@ -115,7 +115,7 @@ function fixture(t, platform, version, setupRun) {
   const name = mac ? "com.financialbrain.daily." + identity.id : "\\Financial Brain\\Daily " + identity.id;
   const plan = { identity, manifest_path: manifestPath, enabled: true, ready: true, cron: "0 9 * * *", max_runtime_minutes: 45 };
   const definition = buildDailyRefreshDefinition(plan, { platform, nodePath: process.execPath,
-    runnerPath: runner, brainPath: cli, windowsLegacyDirectRunner: true });
+    runnerPath: runner, brainPath: cli, windowsLegacyDirectRunner: !windowless });
   // Use the host's fixture paths when simulating the other native scheduler.
   const args = [process.execPath, runner, "run", manifestPath, "--definition-hash", definition.definition_hash];
   let serialized = definition.serialized;
@@ -123,6 +123,14 @@ function fixture(t, platform, version, setupRun) {
     serialized = serialized.replace(/<key>ProgramArguments<\/key><array>.*?<\/array>/u,
       "<key>ProgramArguments</key><array>" + args.map(a => "<string>" + escapeTaskXml(a) + "</string>").join("") + "</array>");
     save(join(home, "Library", "LaunchAgents", name + ".plist"), serialized);
+  } else if (windowless) {
+    // The installed copy registered this task, so it names the host of its own folder.
+    const here = fileURLToPath(new URL("../operations/daily-refresh-host.js", import.meta.url));
+    save(join(root, "operations", "daily-refresh-host.js"), "throw Error('must never start the daily host');");
+    const action = [[here, join(root, "operations", "daily-refresh-host.js")],
+      [win32.resolve(process.execPath), process.execPath], [win32.resolve(runner), runner]]
+      .reduce((text, [from, to]) => text.replaceAll(from, () => to), definition.native_contract.arguments);
+    serialized = serialized.replace(/<Arguments>.*?<\/Arguments>/u, () => "<Arguments>" + escapeTaskXml(action) + "</Arguments>");
   } else {
     serialized = serialized.replace(/<Command>.*?<\/Command>/u, "<Command>" + escapeTaskXml(args[0]) + "</Command>")
       .replace(/<Arguments>.*?<\/Arguments>/u, "<Arguments>" + escapeTaskXml(args.slice(1).map(a => '"' + a + '"').join(" ")) + "</Arguments>");
@@ -252,6 +260,15 @@ test("finished Setup pilot requires the remembered 0436 owner and matching Finis
   save(adapter, "throw Error('must not execute');");
   save(answerSetupJournalPath(f.manifestPath), "{}");
   await check("NEEDS-HELP", "recovery");
+});
+
+test("the window-free daily of the installed release is recognized from the folder of a newer one", async t => {
+  const f = fixture(t, "win32", "0.4.34", null, { windowless: true });
+  const result = await f.run();
+  assert.equal(result.verdict, "READY", JSON.stringify(result.evidence));
+  assert.equal(result.evidence.daily_tasks.tasks[0].matches, true);
+  rmSync(join(f.prefix, "node_modules", "brain-installer", "operations", "daily-refresh-host.js"));
+  assert.equal((await f.run()).step, "daily", "a task whose host file is gone cannot start");
 });
 
 test("drift, interrupted work and proposed binding loss stop the dry run", async t => {

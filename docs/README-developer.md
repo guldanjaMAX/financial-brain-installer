@@ -2227,6 +2227,21 @@ definition. Older projections remain available for pause and rollback.
 The scheduled runner checks the latest daily slot under the lifecycle
 lease and defers when all eligible sources already have durable coverage.
 macOS authorization is unchanged.
+
+Windows starts the task through `wscript.exe` and the packaged
+`operations/daily-refresh-host.js`, so no window opens; the hidden PowerShell
+host behind it returns the runner's exit code. Every installed copy of the tools
+has its own folder, so the action names the host file of the copy that will run
+the task: the selected release with the stable launcher, otherwise the folder of
+the runner. A selected release without that file gets the older PowerShell action
+it can read. Status accepts the host file of another installed copy when the rest
+of the action rebuilds exactly. It then reports `daily schedule needs refresh
+(windowless host)` and the daily keeps running until a verified update or `brain
+daily on` registers the current file. A missing host file is reported like a
+missing runner. The host ends the load when Task Scheduler ends the task. A
+computer where that watch cannot be built, because WMI does not answer or the C#
+compiler cannot use the temporary folder, still runs the load without it.
+
 The real Windows CI probe registers isolated disabled tasks with ASCII and
 accented paths, verifies their native XML and removes them without executing
 their actions. Decode or verification failures print bounded byte facts and

@@ -662,6 +662,9 @@ const expected = [
   "operations/daily-source-coverage.mjs",
   "operations/daily-catchup.mjs",
   "operations/daily-refresh-run.mjs",
+  // Fixed Windows Script Host file that starts the daily without a window. It
+  // holds no path, credential or network call and only passes on its argument.
+  "operations/daily-refresh-host.js",
   "operations/bank-feed-daily.mjs",
   "operations/bank-feed-status.mjs",
   "operations/bank-custody-command.mjs",

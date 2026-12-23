@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { cmdDaily } from "../brain.mjs";
 import { reregisterAfterManifestChange } from "../operations/quickbooks-schedule.mjs";
@@ -459,6 +460,118 @@ test("the scheduled runner accepts normalized readback and refuses drift before 
     assert.ok(h.calls.some(args => args.includes("/XML")), "runner reached native verification");
     assert.equal(writes, changed ? 0 : 1);
   }
+});
+
+test("a daily task written by another installed copy of the tools stays readable, runs and can be refreshed", async t => {
+  // An update registers the task from its own folder, the launcher then starts a
+  // copy of the same release from another folder, and the next update has a third.
+  const h = harness(t);
+  const path = join(h.home, "brain.manifest.json");
+  writeFileSync(path, JSON.stringify({ brain: { domain: "fixture.invalid" } }));
+  const activePlan = { ...plan, manifest_path: path };
+  const definition = buildDailyRefreshDefinition(activePlan, options);
+  const installed = { ...options, windowsHostUsable: () => true };
+  const here = fileURLToPath(new URL("../operations/daily-refresh-host.js", import.meta.url));
+  const there = String.raw`C:\Users\fixture\AppData\Local\FinancialBrain-v9.9.9\node_modules\brain-installer\operations\daily-refresh-host.js`;
+  assert.ok(definition.serialized.includes(here), "the control names the host of this copy");
+  const register = host => { h.native = windowsReadback({ ...definition, serialized: definition.serialized.replace(here, () => host) }); };
+  const status = overrides => statusDailyRefreshSchedule(activePlan, { ...installed, adapter: h.adapter, ...overrides });
+  register(there);
+  const moved = status();
+  assert.equal(moved.registered_node_path, options.nodePath);
+  assert.equal(moved.registered_node_usable, true);
+  assert.equal(moved.registered_runner_usable, true);
+  assert.equal(moved.plan_matches_registered_definition, true);
+  assert.equal(moved.verified, false, "only the host of the current copy is an exact readback");
+  assert.equal(moved.attention, "daily schedule needs refresh (windowless host)");
+
+  let writes = 0, reads = 0;
+  const run = () => runDailyRefreshCli(path, {
+    brainModule: {}, buildPlan: async () => activePlan, expectedDefinitionHash: definition.definition_hash,
+    platform: "win32", home: h.home, principal: `sid:${SID}`, appendObservation() {}, schedulerAdapter: h.adapter,
+    definitionOptions: installed, readUpdateTransaction: () => null, withLifecycleLock: async (_m, _p, task) => task(),
+    acquireLock: () => ({ assertOwned() {}, release() {} }), writeReceipt() {}, silent: true,
+    username: "owner", environment: { SystemRoot: "C:/Windows" }, runAcl: () => ({ status: 0 }),
+    now: () => new Date("2026-10-14T16:00:00Z"),
+    runSource: async () => { writes++; return { status: "complete" }; },
+    readFreshness: async () => ({ drive: { last_successful_run_at: ++reads === 1 ? "2026-10-13T16:00:00Z" : "2026-10-14T16:00:00Z" } }),
+  });
+  assert.equal((await run()).status, "complete");
+  assert.equal(writes, 1, "the morning load ran");
+
+  const gone = status({ windowsHostUsable: file => file !== there });
+  assert.equal(gone.registered_runner_usable, false, "without its host file Windows never starts the load");
+  assert.match(gone.attention, /tools were not found/u);
+
+  for (const edited of [there.replace("operations", "other"), there.replace("daily-refresh-host", "other"), "daily-refresh-host.js"]) {
+    register(edited);
+    assert.equal(status().plan_matches_registered_definition, false, edited);
+    await assert.rejects(run);
+  }
+  assert.equal(writes, 1, "an edited host never starts a load");
+
+  register(there);
+  assert.equal(installDailyRefreshSchedule(activePlan, { ...options, adapter: h.adapter }).changed, true);
+  assert.ok(h.native.includes(here));
+  assert.equal(status().verified, true);
+  assert.equal(status().needs_refresh, false);
+});
+
+test("the launcher's daily task uses the host of the release that will run it", t => {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "daily-release-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const bin = join(home, ".brain", "bin");
+  const release = (version, windowless) => {
+    const revision = `${version}-${version.at(-1).repeat(64)}`;
+    const root = join(bin, "releases", revision);
+    mkdirSync(join(root, "operations"), { recursive: true });
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "brain-installer", version }));
+    for (const file of ["brain.mjs", "operations/daily-refresh-run.mjs", ...windowless ? ["operations/daily-refresh-host.js"] : []]) {
+      writeFileSync(join(root, file), "");
+    }
+    return { revision, host: join(root, "operations", "daily-refresh-host.js") };
+  };
+  const older = release("0.9.1", false), first = release("0.9.2", true), next = release("0.9.3", true);
+  writeFileSync(join(bin, "brain.mjs"), readFileSync(new URL("../operations/stable-launcher.mjs", import.meta.url)));
+  const select = ({ revision }) => writeFileSync(join(bin, "current-version.json"), JSON.stringify({ current: revision, previous: null }));
+  let state = null;
+  const { runnerPath: _runner, brainPath: _brain, runnerPathUsable: _usable, ...native } = options;
+  const settings = { ...native, home, adapter: {
+    read: () => state,
+    install(definition) { state = { exists: true, owned: true, enabled: true, definition }; },
+    setEnabled(_identity, enabled) { state = { ...state, enabled }; },
+  } };
+  const install = () => installDailyRefreshSchedule(plan, settings);
+  const action = () => state.definition.native_contract;
+
+  select(older);
+  install();
+  assert.match(action().command, /powershell\.exe$/iu, "an older release reads only the host it knows");
+  assert.equal(statusDailyRefreshSchedule(plan, settings).needs_refresh, false);
+
+  select(first);
+  const before = statusDailyRefreshSchedule(plan, settings);
+  assert.equal(before.plan_matches_registered_definition, true);
+  assert.equal(before.attention, "daily schedule needs refresh (windowless host)");
+  assert.equal(install().changed, true);
+  assert.match(action().command, /wscript\.exe$/iu);
+  assert.ok(action().arguments.includes(`"${first.host}"`), "not the folder this process runs from");
+  assert.equal(statusDailyRefreshSchedule(plan, settings).verified, true);
+  assert.equal(install().changed, false);
+
+  select(next);
+  const updated = statusDailyRefreshSchedule(plan, settings);
+  assert.equal(updated.plan_matches_registered_definition, true, "the task keeps running until it is refreshed");
+  assert.equal(updated.registered_runner_usable, true);
+  assert.equal(updated.needs_refresh, true);
+  install();
+  assert.ok(action().arguments.includes(`"${next.host}"`));
+
+  select(first);
+  const back = statusDailyRefreshSchedule(plan, settings);
+  assert.equal(back.plan_matches_registered_definition, true, "going back one release keeps the daily running");
+  rmSync(next.host);
+  assert.equal(statusDailyRefreshSchedule(plan, settings).registered_runner_usable, false);
 });
 
 test("an exact scheduled readback defers a durably covered slot before the loader", async t => {

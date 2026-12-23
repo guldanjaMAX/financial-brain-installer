@@ -8,7 +8,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
 import { dailyRefreshIdentity, dailyRefreshPrincipal } from './daily-refresh-plan.mjs';
-import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, installDailyRefreshSchedule, nodePathFromDefinition, reconcileDailyRefreshSchedule, statusDailyRefreshSchedule } from './daily-refresh-scheduler.mjs';
+import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, installDailyRefreshSchedule, nodePathFromDefinition, reconcileDailyRefreshSchedule, registeredWindowsForm, statusDailyRefreshSchedule } from './daily-refresh-scheduler.mjs';
 import { retiredLocalFolderOf, writeManifestAtomically as atomicManifest } from './folder-retirement.mjs';
 import { prepareFeedAddition, prepareFeedRemoval } from './feed-folders.mjs';
 import { restrictWindowsFileToCurrentUser } from './current-user-file.mjs';
@@ -76,12 +76,12 @@ function sameTask(state, definition) {
 
 function approvedTask(state, plan, scheduler) {
   const native = state.definition?.native_contract;
-  const windows = scheduler.platform === 'win32';
-  const options = { ...scheduler, nodePath: nodePathFromDefinition(state.definition, scheduler.platform),
-    includeOwnerLogon: Boolean(native?.logon_trigger) };
-  return sameTask(state, buildDailyRefreshDefinition(plan, options)) ||
-    (windows && (sameTask(state, buildDailyRefreshDefinition(plan, { ...options, windowsLegacyGuardedRunner: true })) ||
-      sameTask(state, buildDailyRefreshDefinition(plan, { ...options, windowsLegacyDirectRunner: true }))));
+  // Rebuild the task in the form it has now. An older form, or one written by
+  // another installed release, is still the task the owner approved.
+  return sameTask(state, buildDailyRefreshDefinition(plan, { ...scheduler,
+    nodePath: nodePathFromDefinition(state.definition, scheduler.platform),
+    includeOwnerLogon: Boolean(native?.logon_trigger),
+    ...(scheduler.platform === 'win32' ? registeredWindowsForm(state.definition) : {}) }));
 }
 
 function exactReadback(status, enabled) {
