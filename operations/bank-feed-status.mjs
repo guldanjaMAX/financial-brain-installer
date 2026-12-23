@@ -18,6 +18,8 @@ export function projectBankStatus(body, now) {
     const waiting=Number.isSafeInteger(bank.accounts_needing_owner) && bank.accounts_needing_owner>=0 ? bank.accounts_needing_owner : 0;
     const status=['connected','error','reauth_required','permission_revoked','removed'].includes(bank.status) ? bank.status : 'unknown';
     return {bank:label(bank.institution_label) || 'A bank',status,
+      // Its first load is still under way and nothing is wrong so far.
+      first_load:health.state==='waiting' && waiting===0,
       last_successful_sync:health.last_successful_sync_at,next_due:health.next_due_at,
       overdue:health.overdue,needs_sign_in:health.needs_sign_in,accounts_waiting_for_owner:waiting,
       needs_attention:health.state!=='healthy' || waiting>0 || status==='unknown',

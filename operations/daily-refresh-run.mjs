@@ -483,7 +483,9 @@ export async function runDailyRefresh({
       }
       const bankComplete = bankResult.complete && !needsSlotProof;
       const bankCheckedAt = timestamp(now);
-      const banksToReview = (bankResult.bank_status?.connections ?? []).filter(bank => bank?.needs_attention).length;
+      // A bank that loads for the first time, or is asked again by itself, has nothing to show the owner yet.
+      const banksToReview = (bankResult.bank_status?.connections ?? [])
+        .filter(bank => bank?.needs_attention && !bank.first_load && !bank.try_again).length;
       const receipt=Object.freeze({schema_version:1,kind:'daily_refresh_source',identity:plan.identity.id,
         source:'bank_activity',status:bankComplete ? 'complete':'partial',started_at:startedAt,
         completed_at:bankCheckedAt,freshness_advanced:false,
@@ -1524,15 +1526,16 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       const displayRows = result.sources.map(source => {
         const entry = plan.sources.find(row => row.key === source.source || row.source_names?.includes(source.source));
         if (source.reason_code === "local_read_failed") return { tier: "needs_you", label: "Needs you", sentence: source.reason };
-        if (source.reason_code === "bank_sync_needs_attention") {
-          return { tier: "needs_you", label: "Needs you", sentence: bankAttentionMessage(source.banks_to_review) };
+        if (["bank_sync_needs_attention", "bank_slot_unverified"].includes(source.reason_code)) {
+          return { ...(source.banks_to_review ? { tier: "needs_you", label: "Needs you" } : { tier: "catching_up", label: "Catching up" }),
+            sentence: bankAttentionMessage(source.banks_to_review) };
         }
         if (source.gmail_review_count > 0 && !source.issue_code) {
           const messages = source.gmail_review_count === 1 ? "message needs" : "messages need";
           return { tier: "needs_you", label: "Needs you",
             sentence: `${source.gmail_review_count} Gmail ${messages} review. ${GMAIL_REVIEW_ACTION}` };
         }
-        if (source.reason && ["source_held", "removal_review", "drive_owner_review", "bank_slot_unverified"].includes(source.reason_code)) {
+        if (source.reason && ["source_held", "removal_review", "drive_owner_review"].includes(source.reason_code)) {
           return { tier: "needs_you", label: "Needs you", sentence: `${source.source}: ${source.reason}` };
         }
         if (expectedDefinitionHash && source.reason_code === "daily_runtime_budget" && dailyScheduled) {
