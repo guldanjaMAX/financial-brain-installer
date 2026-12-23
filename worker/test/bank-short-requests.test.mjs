@@ -138,3 +138,21 @@ test('each part counts for the limit of 24 requests a day', async t => {
   assert.deepEqual([stopped.code, stopped.asked], ['simplefin_daily_request_limit', PARTS.slice(0, 1)]);
   assert.equal(s.f.first('SELECT COUNT(*) AS n FROM simplefin_stage_accounts').n, 0);
 });
+
+test('a same-day retry shares three requests between current activity and unfinished history', async t => {
+  const s = await bank(t);
+  const first = await s.run(TODAY);
+  assert.deepEqual(first.asked, PARTS);
+  await s.assign();
+  const day = later(TODAY, 1);
+  const refusal = await s.run(day, { edit: () => new Response('', { status: 503 }) });
+  assert.deepEqual([refusal.code, refusal.asked.length], ['simplefin_pull_refused', 1]);
+  const retry = await s.run(day, { clock: '17:00:00' });
+  assert.ok(retry.ok && !retry.partial);
+  assert.equal(retry.asked[0], '2026-12-21 to 2026-12-23');
+  assert.equal(retry.asked.length, 3);
+  assert.equal(s.f.first('SELECT requests_today FROM simplefin_connections').requests_today, 4);
+  const cursor = s.f.first('SELECT backfill_next FROM simplefin_connections').backfill_next;
+  const next = await s.run(later(day, 1));
+  assert.ok(next.ok && next.asked[1].startsWith(cursor + ' to '));
+});

@@ -1513,11 +1513,12 @@ export async function runSimpleFinMaintenance(env, options = {}) {
         AND item_ref IN (SELECT item_ref FROM bank_feed_items WHERE tenant_id=?1 AND last_synced_at<?3))`)
       .bind(tenantId, PROVIDER, dayOf(stamp)).all());
   } catch { /* The comparison is a diagnostic. It must not stop the read. */ }
-  const result = await runUsualReads(env, { ...options, now: stamp });
+  const fullRetries = new Set();
+  const result = await runUsualReads(env, { ...options, now: stamp }, fullRetries);
   for (const item of gaps.length ? result.items : []) {
     const own = gaps.filter(row => row.item_ref === item.item_ref);
     const current = item.ok && !item.partial ? item.pulls.filter(pull => pull.end === dayOf(stamp)) : [];
-    if (!own.length || !current.length) continue;
+    if (!own.length || !current.length || fullRetries.has(item.item_ref)) continue;
     try {
       await addLatePayments(env, { tenantId, itemRef: item.item_ref, gaps: own, stamp,
         usualStart: current.map(pull => pull.start).sort()[0], fetchImpl: options.fetchImpl ?? fetch });
@@ -1552,7 +1553,7 @@ async function runUsualReads(env, {
   maxRequestsPerItem = DEFAULT_REQUESTS_PER_RUN,
   daily = false,
   scheduled = false,
-} = {}) {
+} = {}, fullRetries) {
   const { tenantId } = tenantReference(env);
   const stamp = stampOf(now);
   if (env.VECTOR_DRAIN_MODE==='paused-for-upgrade') return {provider:PROVIDER,ran:0,items:[],paused:true};
@@ -1596,9 +1597,15 @@ async function runUsualReads(env, {
           if (persisted) current.backfill_next = persisted.backfill_next;
         }
       }
+      // An automatic retry shares three requests across current, history
+      // and the optional gap check. Keep the ordinary daily history budget.
+      const retry = connection.status === 'error';
+      const spent = () => pulls.reduce((n, pull) => n + windowParts(pull).length, 0);
       for (let request = 0; !currentPartial && request < limit;) {
         // A longer window needs two requests. It waits for the next run when this one has no room for both.
-        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, scheduled, room: request ? limit - request : undefined });
+        const room = Math.min(request ? limit - request : Infinity, retry ? DEFAULT_REQUESTS_PER_RUN - spent() : Infinity);
+        if (room <= 0) break;
+        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, scheduled, room });
         if (!pulled) break;
         request += windowParts(pulled).length;
         pulls.push(pulled);
@@ -1613,6 +1620,7 @@ async function runUsualReads(env, {
       await env.DB.prepare(
         `UPDATE simplefin_connections SET next_pull_at=?,updated_at=? WHERE tenant_id=? AND item_ref=?`,
       ).bind(nextTry(connection, stamp), stamp, tenantId, connection.item_ref).run();
+      if (retry && spent() >= DEFAULT_REQUESTS_PER_RUN) fullRetries.add(connection.item_ref);
       report.push({ item_ref: connection.item_ref, ok: true, partial: pulls.some((row) => row.partial), pulls });
     } catch (error) {
       const code = error instanceof SimpleFinError ? error.code : "simplefin_pull_unavailable";

@@ -2993,7 +2993,9 @@ minute-by-minute timer wakes therefore cannot spend the daily request allowance.
 A recorded error waits for its own retry time. When SimpleFIN refused the read
 (any answer but 401, 402, 403 and 429), was down or could not be reached, that
 is 1, 3 and 6 hours after the first failure, then the next day at the usual
-hour. Every other error waits for the next day.
+hour. Every other error waits for the next day. When retrying a failed
+connection, current activity, history and the optional gap check share three
+requests. The next run resumes any history that did not fit.
 An explicit laptop daily wake keeps the existing 15-minute attempt cooldown,
 so it can prove its local daily slot even after a recent healthy timer pull.
 Only the shared timer sets the additional scheduled-cadence restriction.
