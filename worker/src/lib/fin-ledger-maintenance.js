@@ -133,6 +133,7 @@ export async function rekeyBankExportTransactions(env, {
 
 // What an owner approves before one imported file account is taken out, read again inside the write.
 const IMPORT_SNAPSHOT_SQL = `SELECT json_object('id',a.id,'entity_slug',a.entity_slug,'feed_mode',a.feed_mode,'provenance',a.provenance,
+  'file_revision',json_array(a.source_doc_uid,a.recorded_at),
   'rows',count(t.id),'files',count(DISTINCT t.source_doc_uid),'last_id',max(t.id),'first_row',min(t.posted_on),'last_row',max(t.posted_on),
   'in_minor',COALESCE(SUM(CASE WHEN t.direction='inflow' THEN t.amount_minor END),0),
   'out_minor',COALESCE(SUM(CASE WHEN t.direction='outflow' THEN t.amount_minor END),0),
