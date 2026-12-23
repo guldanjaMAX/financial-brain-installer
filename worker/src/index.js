@@ -200,7 +200,7 @@ import {
   isSourceKindConflict, normalizeSourceFailureEvidence, normalizeSourceReceiptIssueCode, parseProviderWithheldReason,
   resolveSourceKind, sourceReceiptOwnerMessage, providerNoChangeCheckAt, DRIVE_CHECKPOINT_PENDING, DROPBOX_CHECKPOINT_PENDING,
   preserveLegacyGmailOmission, recordGmailOmission, normalizeGmailSetAside, recordGmailSetAsideEvent,
-  UNMEASURED_GMAIL_FAILURE, DROPBOX_COVERAGE_VERSION,
+  UNMEASURED_GMAIL_FAILURE, DROPBOX_COVERAGE_VERSION, storedWithMissingParts,
 } from "./lib/source-receipt.js";
 import { parseLocalCloudWaiting } from "./lib/local-cloud-waiting.js";
 import { localDriveScopeStatements, readLocalDriveScope } from "./lib/drive-source-scope.js";
@@ -3559,10 +3559,13 @@ async function handleSourceReceipt(env, request) {
   // may advance durable history coverage only when the same receipt proves a
   // completed walk and explicitly measures zero refused and failed documents.
   // Missing outcome counters are legacy/unknown evidence, never a clean zero.
-  const completeSweep = status === "ready" && body?.complete_sweep === true &&
+  // A folder whose files are all stored was walked to its end, also when a page
+  // inside one of them could not be read.
+  const allStored = storedWithMissingParts(kind, unreadInputs);
+  const completeSweep = status === "ready" && (body?.complete_sweep === true || allStored) &&
     walkComplete && metricsVersion === 1 && verifiedWork &&
     receiptCount(body?.docs_refused) === 0 && receiptCount(body?.docs_failed) === 0 &&
-    !body?.refusal_reason && !unreadInputs?.count;
+    !body?.refusal_reason && (!unreadInputs?.count || allStored);
   // Gmail failure evidence has its own closed durable contract. Do not let a
   // connector route a provider message, remote id, path, or token around that
   // contract through older free-form receipt fields.

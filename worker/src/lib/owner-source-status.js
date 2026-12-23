@@ -1,8 +1,8 @@
 import { validSourceProgress } from "./source-progress-policy.js";
-import { normalizeUnreadSummary } from "./unread-inputs.js";
+import { normalizeUnreadSummary, unreadInputsOwnerCopy } from "./unread-inputs.js";
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { DRIVE_CHECKPOINT_PENDING, normalizeGmailSetAside, normalizeProviderWithheldReasons, normalizeSourceFailureDetail, providerSetAsideOwnerCopy,
-  providerNoChangeCheckAt, providerWithheldCheckAt, driveFileAttentionPresentation } from "./source-receipt.js";
+  providerNoChangeCheckAt, providerWithheldCheckAt, driveFileAttentionPresentation, onlyPartlyRead } from "./source-receipt.js";
 
 // Presentation only. Never feed these tiers back into ingest, acceptance,
 // history completeness, answer confidence, or the public writer-health flag.
@@ -340,10 +340,11 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
     source.state === "ok" && source.coverage?.live_updates?.state === "current" &&
     source.documents > 0 && source.failed_documents === 0 && !source.content_pending_count &&
     aside.count === aside.unsupported;
+  const partlyRead = source.only_partly_read === true && unread?.count > 0 && aside.count === 0;
   const failed = (source.failed_documents > 0 && !routineFileHold) || source.status === "failed" ||
     ["broken", "stale", "review", "never_synced", "unscheduled"].includes(source.state) && !routineFileHold ||
     source.source_status === "ready_with_warnings" || backlog ||
-    (source.coverage?.history?.state === "needs_attention" && aside.count === 0 && !attachments) ||
+    (source.coverage?.history?.state === "needs_attention" && aside.count === 0 && !attachments && !partlyRead) ||
     (code && !["CHECK_OK", "NOT_RECORDED"].includes(code) && !routineFileHold && !informationalReason);
   if (failed) return needs(`The last update did not finish. Your saved records are still available. ${HELP}`);
   if (source.state !== "ok" && source.check_verified !== true && !routineFileHold) {
@@ -356,6 +357,9 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   if (attachments && !olderScheduledCheck) {
     return { ...make("ok", `${label} is up to date. ${number(unread.count)} ${unread.count === 1 ? "email has" : "emails have"} unread attachments.`),
       unread_reported: true };
+  }
+  if (partlyRead && !olderScheduledCheck) {
+    return { ...make("ok", `${label} is up to date. ${unreadInputsOwnerCopy(unread)}`), unread_reported: true };
   }
   const retained = routineFileHold && aside.files.retained_old_count > 0;
   // The unread inventory spans other versions, excluded media and removals.
@@ -423,6 +427,7 @@ export function inventoryOwnerSourceStatus(row, options = {}) {
     last_good_run_at: row.receipt?.last_successful_run_at,
     last_failure: row.last_failure,
     failed_documents: run?.docs_failed,
+    only_partly_read: onlyPartlyRead(row.kind, run),
     checked_at: providerNoChangeCheckAt(row.kind, run) || providerWithheldCheckAt(row.kind, run) ||
       (attention ? run.finished_at : null),
   }, { ...options, now });

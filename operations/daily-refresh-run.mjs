@@ -42,6 +42,7 @@ import {
   gmailSetAsideFields,
   googleRefreshRecovery,
   normalizeGmailSetAside,
+  onlyPartlyRead,
   providerNoChangeCheckAt,
   providerWithheldCheckAt,
   localReadProgressAt,
@@ -959,13 +960,15 @@ export async function runDailyRefresh({
         const docsExcluded = Number.isSafeInteger(runResult?.excluded) ? runResult.excluded : null;
         // Certified Drive set-asides and mail/calendar credential omissions allow a
         // completed daily check while keeping the omitted count visible.
+        // A stored file with an unreadable part is named on the source's own line.
+        const partlyReadOnly = latestRuns.map((run, i) => onlyPartlyRead(afterInventory?.[legNames[i]]?.kind, run));
         const localPolicyCheck = ["upload", "local_folder", "chosen_folders"].includes(source.run_key) &&
           localChecks.length > 0 && !withholdingEvidenceInvalid &&
-          latestRuns.every((run, i) => withheldBySource[i] ||
+          latestRuns.every((run, i) => withheldBySource[i] || partlyReadOnly[i] ||
             (run?.docs_refused === 0 && (noChangeBySource[i] || run.outcome === "completed")));
         const policyCheck = localPolicyCheck || ((isDrive || ["gmail", "calendar"].includes(source.key)) &&
           withheldBySource.length > 0 && withheldBySource.every(Boolean));
-        if (checkVerified && !policyCheck && (latestRuns.some((run) => run?.outcome === "partial") ||
+        if (checkVerified && !policyCheck && (latestRuns.some((run, i) => run?.outcome === "partial" && !partlyReadOnly[i]) ||
             runResult?.partial > 0 || docsExcluded > 0)) outcome = "partial";
         if (!checkVerified) {
           outcome = "failed";
@@ -1664,6 +1667,8 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
           state: source.check_verified ? "ok" : saved.state,
           coverage: saved.coverage,
           last_good_run_at: saved.last_successful_run_at,
+          ...(source.check_verified && onlyPartlyRead(kind, saved.latest_run)
+            ? { only_partly_read: true, unread_inputs: saved.latest_run.unread_inputs } : {}),
         }, { now: displayNow, scheduled: entry?.owner === "worker-cron" || (entry?.owner === "daily-task" && dailyScheduled) });
         // The line above knows nothing of these files. It must not call Drive OK while the status page asks for a review.
         return manyHolds && told.tier === "ok" ? manyHolds : told;

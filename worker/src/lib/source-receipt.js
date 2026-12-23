@@ -238,6 +238,30 @@ export function providerWithheldCheckAt(kind, run) {
     ? new Date(finished).toISOString() : null;
 }
 
+/**
+ * A finished check that stored every file and left only unreadable parts
+ * behind: a bad page in a scan, an unread attachment of a saved mail. The next
+ * refresh would read those files the same way, so the day is done and the owner
+ * needs the count, not a call for help. This never proves full history.
+ */
+export function onlyPartlyRead(kind, run) {
+  const unread = normalizeUnreadSummary(run?.unread_inputs);
+  return ["drive", "upload", "imap"].includes(kind) &&
+    (run?.outcome == null || ["completed", "partial"].includes(run.outcome)) && unread?.count > 0 && unread.retrying === 0 &&
+    unread.count === (unread.reasons.partial || 0) + (unread.reasons.attachment || 0) &&
+    (run.walk_complete === true || run.walk_complete === 1) && run.metrics_version === 1 && !run.error &&
+    run.docs_refused === 0 && run.docs_failed === 0 && !unreadInputsPrevious(run.refusal_reason);
+}
+
+/**
+ * A folder load that stored every file, some of them with a missing part. The
+ * file says so itself, in its own text and in every answer that uses it, so the
+ * other files of the folder stay as sure as they were.
+ */
+export function storedWithMissingParts(kind, unread) {
+  return kind === "upload" && unread?.count > 0 && unread.retrying === 0 && unread.count === unread.reasons.partial;
+}
+
 export const SOURCE_FAILURE_EVIDENCE_VERSION = 1;
 export const GMAIL_FAILURE_OPERATION_CLASSES = Object.freeze([
   "gmail_profile_read",
