@@ -54,7 +54,9 @@ const OVERGENERALISED =
   /\b(always|every ?time|never fails?|keeps? failing|invariably|in every case|without fail)\b/i;
 const VOLATILE =
   /(\$[\d,]+|\b\d[\d,._]*\s*(%|users?|customers?|clients?|leads?|per month|\/mo|per day|\/day)\b)/i;
-const DATE_ANCHOR = /\bas of\b|\b\d{4}-\d{2}-\d{2}\b/i;
+// "October 3, 2026", "in March 2026" and "10/3/2026" say when, just as an ISO day does. A month
+// without its year, or a year alone, does not: the owner's next reader cannot place the figure.
+const DATE_ANCHOR = /\bas of\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/(?:(?:19|20)\d{2}|\d{2})\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(?:\d{1,2}(?:st|nd|rd|th)?,?\s+|of\s+)?(?:19|20)\d{2}\b/i;
 const MAX_DERIVED_FROM = 16;
 const MAX_DERIVED_FROM_CHARS = 512;
 const DERIVED_FROM_CONTROL = /[\u0000-\u001f\u007f]/;

@@ -283,6 +283,22 @@ test("remember arguments are strict, bounded, and use collision-resistant server
     "changed correction content must not overwrite the earlier correction");
 });
 
+test("a changing figure can be dated in ordinary words, never by a bare month or year", async () => {
+  const identity = { written_by: "owner_assistant", agent_profile: LOCAL_OWNER_AGENT_PROFILE, recorded_via: "local_mcp" };
+  const check = async (body) => validateLesson({ title: "Loan from a relative", body, confidence: "verified",
+    verification: "stated directly by the owner in this conversation" }, identity);
+  for (const when of ["On October 3, 2026", "On Oct. 3rd 2026", "On 3 October 2026", "In october 2026", "In March, 2026", "In March of 2026","In May 2026", "On 10/3/2026", "On 10/3/26", "On 2026-10-03"]) {
+    const checked = await check(`${when} a relative of the owner lent the business $4,000.00.`);
+    assert.equal(checked.ok, true, `${when}: ${checked.errors}`);
+    assert.equal(checked.value.volatile, true, "the figure still counts as one that changes");
+  }
+  for (const when of ["In October", "Last October", "In 2026", "In March 1500 guests came and", "Someone may 2 times", "On 10/3"]) {
+    const checked = await check(`${when} a relative of the owner lent the business $4,000.00.`);
+    assert.equal(checked.ok, false, when);
+    assert.match(checked.errors.join("\n"), /date anchor/i);
+  }
+});
+
 test("remember success needs the exact document identity and a known storage action", () => {
   const envelope = { source_type: OWNER_NOTES_SOURCE, source_id: "lesson/weekly-recaps" };
   for (const action of ["created", "updated", "unchanged"]) {
