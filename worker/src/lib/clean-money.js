@@ -354,8 +354,10 @@ const snapshotRows = (kind, table, fields) => {
 const withPostingEvidence = (table, present) => present
   ? `(SELECT t.*,p.plaid_details_json FROM ${table} t LEFT JOIN main.fin_plaid_transaction_evidence p ON p.transaction_id=t.id)`
   : `(SELECT t.*,NULL AS plaid_details_json FROM ${table} t)`;
-const snapshotSelections = (plaidEvidence, frozen = false) => [
-  snapshotRows('rows',frozen ? 'mq_rows' : withPostingEvidence('mq_rows', plaidEvidence),[...ROW_FIELDS,'plaid_details_json']),
+const snapshotSelections = (plaidEvidence, frozen = false, accountOrder = false) => [
+  // Staging a summary must preserve the account order of the direct SQL replay,
+  // including the order of disclosures about uncertain payments.
+  snapshotRows('rows',accountOrder ? '(SELECT * FROM mq_rows ORDER BY tenant_id,account_slug,id)' : frozen ? 'mq_rows' : withPostingEvidence('mq_rows', plaidEvidence),[...ROW_FIELDS,'plaid_details_json']),
   snapshotRows('accounts',frozen ? 'mq_accounts' : `(SELECT a.*,${accountKindReviewSql('a')} AS account_kind_review_json FROM mq_accounts a)`,ACCOUNT_FIELDS),
   snapshotRows('pairs','mq_pairs_all',PAIR_FIELDS),
   snapshotRows('coverage','coverage',COVERAGE_FIELDS),
@@ -417,7 +419,7 @@ export const CLEAN_MONEY_DUPLICATE_ROWS_SQL = snapshotRows('duplicate_rows',
 
 // SQLite 3.54 expands every reference before honoring MATERIALIZED. Capture
 // the leaves in one guarded read, then run the same joins on bound rows only.
-export function stagedMoneySnapshot(window, environment, instant, plaidEvidence, taxYear, maxBinds) {
+export function stagedMoneySnapshot(window, environment, instant, plaidEvidence, taxYear, maxBinds, accountOrder = false) {
   const scope = (table, alias) => moneyLedgerScopeSql(table, alias, environment);
   const inputs = [
     ['mq_accounts', [...ACCOUNT_FIELDS,'identity_basis','side','currency','last_sync','assigned_feed','last_observed_at'],
@@ -433,20 +435,29 @@ export function stagedMoneySnapshot(window, environment, instant, plaidEvidence,
   const kinds = new Set(inputs.map(([name]) => name));
   const sql = compoundSnapshot([...inputs.map(([name,fields,table]) => snapshotRows(name, table || name, fields)),
     ...liveSnapshotSelections(environment)]);
-  const derived = snapshotSelections(plaidEvidence, true);
+  const derived = snapshotSelections(plaidEvidence, true, accountOrder);
   if (taxYear) derived.push(CLEAN_MONEY_DUPLICATE_ROWS_SQL);
+  // Local to this plan. Never reuse a live read or a confidence result.
+  let previous;
   async function finish(records, read) {
     const binds = [], frozen = [], result = [];
     for (const row of records) (kinds.has(row.snapshot_kind) ? frozen : result).push(row);
     // Keep the original JSON text so even 64-bit integers reach SQLite intact.
     const packed = snapshotCte('mq_input_rows', ['snapshot_kind','value','value2'], frozen, binds);
     if (binds.length > maxBinds) throw Object.assign(new MoneySnapshotLimitError(), {snapshotTooLarge: binds.length});
+    // The evidence batch independently captured all inputs. Only repeat the
+    // pure joins if the exact packed text differs. Imports consult live peers
+    // in the five-day lead window, and large books must not retain extra binds.
+    const reusable = binds.length === 1 && !frozen.some(r => r.snapshot_kind === 'mq_feed_imports');
+    if (reusable && previous?.input === binds[0]) return previous.rows.concat(result);
     const tables = inputs.map(([name,fields]) => {
       const columns = fields.map((k,i) => `json_extract(${i < FIELDS_PER_OBJECT ? 'value' : 'value2'},'$.${k}') AS ${k}`);
       return `${name} AS MATERIALIZED (SELECT ${columns} FROM mq_input_rows WHERE snapshot_kind='${name}')`;
     });
     const ctes = cleanMoneyCtes(window, false, environment, instant, [packed,...tables].join(','));
-    return (await read(`WITH ${ctes} ${compoundSnapshot(derived)}`, binds)).concat(result);
+    const rows = await read(`WITH ${ctes} ${compoundSnapshot(derived)}`, binds);
+    if (reusable) previous = { input: binds[0], rows };
+    return rows.concat(result);
   }
   return { ctes: moneyInputCtes(environment, instant), sql, finish };
 }

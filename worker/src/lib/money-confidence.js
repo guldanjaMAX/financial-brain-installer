@@ -117,19 +117,22 @@ const legacyReplacementLineageSql = environment => `, lineage AS (
       AND (t.source_feed IN ('bank-feed:'||v.old_item_ref,'bank-feed:'||v.new_item_ref) OR EXISTS(
         SELECT 1 FROM plaid_replacement_bindings b WHERE b.tenant_id=v.tenant_id AND b.operation_ref=v.operation_ref AND b.account_slug=t.account_slug))))
 )`;
+// One reference to the recursive lineage keeps the combined evidence read
+// within SQLite's cursor budget. Match the event before filtering by account.
 const replacementEffectsSql = `, effects AS (
-  SELECT 'saved' AS phase,posted_on AS date,currency,direction,amount_minor AS amount
-  FROM lineage WHERE account_slug=a.account_slug
+  SELECT CASE WHEN l.event_index IS NULL THEN 'unknown' ELSE 'saved' END AS phase,
+    l.posted_on AS date,l.currency,l.direction,l.amount_minor AS amount
+  FROM pending_events v LEFT JOIN lineage l ON l.operation_ref=v.operation_ref
+    AND l.revision=v.revision AND l.event_index=v.event_index
+  WHERE l.account_slug=a.account_slug OR (l.event_index IS NULL AND (
+    json_extract(v.payload_json,'$.operation') IN ('modified','removed') OR json_extract(v.payload_json,'$.pending_id') IS NOT NULL
+    OR EXISTS(SELECT 1 FROM plaid_replacement_aliases l WHERE l.tenant_id=v.tenant_id AND l.operation_ref=v.operation_ref AND l.provider_id=v.provider_id)))
   UNION ALL SELECT 'incoming',json_extract(v.payload_json,'$.date'),json_extract(v.payload_json,'$.currency'),
     json_extract(v.payload_json,'$.direction'),json_extract(v.payload_json,'$.amount') FROM pending_events v
   WHERE json_extract(v.payload_json,'$.operation')<>'removed' AND (
     EXISTS(SELECT 1 FROM plaid_replacement_bindings b WHERE b.tenant_id=v.tenant_id AND b.operation_ref=v.operation_ref
       AND b.account_slug=a.account_slug AND b.new_provider_id=v.provider_account_id)
     OR NOT EXISTS(SELECT 1 FROM plaid_replacement_bindings b WHERE b.tenant_id=v.tenant_id AND b.operation_ref=v.operation_ref))
-  UNION ALL SELECT 'unknown',NULL,NULL,NULL,NULL FROM pending_events v
-  WHERE (json_extract(v.payload_json,'$.operation') IN ('modified','removed') OR json_extract(v.payload_json,'$.pending_id') IS NOT NULL
-    OR EXISTS(SELECT 1 FROM plaid_replacement_aliases l WHERE l.tenant_id=v.tenant_id AND l.operation_ref=v.operation_ref AND l.provider_id=v.provider_id))
-    AND NOT EXISTS(SELECT 1 FROM lineage l WHERE l.operation_ref=v.operation_ref AND l.revision=v.revision AND l.event_index=v.event_index)
 ) SELECT json_group_array(json_object('phase',phase,'date',date,'currency',currency,'direction',direction,'amount',amount)) FROM effects`;
 const legacyReplacementReviewValuesSql = environment => pendingReplacementEventsSql(environment)+legacyReplacementLineageSql(environment)+replacementEffectsSql;
 

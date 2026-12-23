@@ -685,12 +685,13 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
           FROM (${input.base}) WHERE pending=0 ${window?`AND posted_on BETWEEN '${(readPeriod||scored||{from:window.from}).from}' AND '${(readPeriod||scored||{to:window.through}).to}'`:''} AND id NOT IN (SELECT id FROM (${input.base} ORDER BY id LIMIT ${limit})) GROUP BY currency,direction`:'';
         const minorUnitSnapshot = simpleFinMinorUnitSnapshotSql(environment);
         const records = await readWithOptionalPlaidTransferEvidence(plaidEvidence => {
-          // Use the same plan for the amount and its independent evidence replay.
-          snapshotPlan = inline ? {
+          // Preserve the existing overview and custom-query evidence order.
+          // Summaries use the staged plan for both independent observations.
+          snapshotPlan = inline && !summary ? {
             ctes: cleanMoneyCtes(window, false, environment, started),
             sql: cleanMoneySnapshotSql(environment, plaidEvidence),
             finish: rows => rows,
-          } : stagedMoneySnapshot(window, environment, started, plaidEvidence, taxYear, maxBinds);
+          } : stagedMoneySnapshot(window, environment, started, plaidEvidence, taxYear, maxBinds, inline);
           // mq_read_guard already checks the same scan limit in this statement.
           // Avoid expanding a second copy of the scan per input reference.
           const source = !partial ? `fin_transactions AS MATERIALIZED (${input.base} LIMIT ${limit + 1})` : input.ctes;
