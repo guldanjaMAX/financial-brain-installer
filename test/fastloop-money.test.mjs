@@ -448,7 +448,7 @@ test('explicit replay snapshots bind scorer identity and citation evidence', () 
 
 test('reviewed unknown and reset fixtures pass the independent typed key; bypassing the overlay fails', () => {
   const source = readFileSync(new URL('../worker/src/lib/ledger-reader.js', import.meta.url),'utf8');
-  const site = 'accounts = accounts.map(applyAccountKindReview);';
+  const site = 'accounts = accounts.map(applyAccountKindReview).map(withNamedDigits);';
   assert.equal(source.split(site).length - 1, 1);
   for (const profile of ['other','reset']) {
     const cases = [{ ...input('M06/typed'), profile, account_reviews:[{ account:'debt',kind:'loan' }] }];
@@ -458,7 +458,7 @@ test('reviewed unknown and reset fixtures pass the independent typed key; bypass
     assert.equal(o.trace.account_reviews.length,1); assert.equal(o.trace.account_reviews[0].complete,true);
     assert.ok(o.trace.rows_read.some(r => r.id === 7)); assert.ok(o.trace.rows_read.some(r => r.id === 8));
     assert.equal(o.body.ledger.expense_total_minor,61000); assert.equal(o.body.ledger.own_account_payments.total_minor,40000);
-    const bad = seal(replay({ cases, sourceOverrides: { 'ledger-reader.js':source.replace(site,'accounts = accounts.map(row => row);') } }));
+    const bad = seal(replay({ cases, sourceOverrides: { 'ledger-reader.js':source.replace(site,'accounts = accounts.map(row => row).map(withNamedDigits);') } }));
     assert.equal(bad.observations[0].trace.account_reviews.length,1);
     // 0.4.28 a bypassed review now answers provisionally and still fails the typed oracle.
     assert.equal(scoreRun(bad,cases).scores[0].verdict,'wrong figure');
