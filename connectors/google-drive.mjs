@@ -214,7 +214,7 @@ export async function api(getAccessToken, path, {
     try {
       const timeout = Math.max(1, Math.min(Number(requestTimeoutMs) || 60_000, remaining()));
       const signal = Number(timeout) > 0 && typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(timeout)
+        ? AbortSignal.timeout(Math.floor(timeout))
         : undefined;
       res = await fetchImpl(url, { headers: { authorization: `Bearer ${token}` }, ...(signal ? { signal } : {}) });
       if (res.ok) {
