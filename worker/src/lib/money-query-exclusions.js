@@ -1,3 +1,26 @@
+import { moneyText } from './money-format.js';
+
+// A deposits total holds every credit on every account. Money the owner moved
+// and card or loan payments that arrived are in it: name them as parts.
+const DEPOSIT_PARTS = { received:'received from outside',own_transfer:"moved in from the owner's own accounts",
+  loan_proceeds:'borrowed money',card_payment:'card payments arriving on a card',loan_payment:'loan payments arriving on a loan',refund:'refunds',other:'other credits' };
+export function moneyDepositParts({snapshot,decisions,period,accountSlugs,totals}) {
+  const byId=new Map(decisions.map(d=>[d.id,d])),key=r=>JSON.stringify([r.tenant_id,r.side,r.currency]),groups=new Map();
+  for(const r of snapshot.rows) {
+    if(r.direction!=='inflow' || !(r.amount_minor>0) || accountSlugs && !accountSlugs.includes(r.account_slug) ||
+        r.posted_on<period.from || r.posted_on>period.to)continue;
+    const kind=byId.get(r.id)?.money_kind,parts=groups.get(key(r))||new Map();
+    const part=kind==='ordinary' && !['card','loan','line_of_credit'].includes(r.account_kind) ? 'received' : DEPOSIT_PARTS[kind] ? kind : 'other';
+    parts.set(part,(parts.get(part)||0)+r.amount_minor);groups.set(key(r),parts);
+  }
+  return totals.map(row=>{
+    const parts=groups.get(key(row))||new Map(),said=Object.keys(DEPOSIT_PARTS).filter(part=>parts.has(part));
+    // Parts that do not add up to the total explain nothing.
+    if([...parts.values()].reduce((sum,minor)=>sum+minor,0)!==row.cents)return null;
+    return `${row.side??'unassigned'}: ${moneyText(row.cents,row.currency)} = `+said.map(part=>`${moneyText(parts.get(part),row.currency)} ${DEPOSIT_PARTS[part]}`).join(' + ');
+  }).filter(Boolean);
+}
+
 // Separate gross movement legs from operating income/spending. Both account
 // legs remain auditable; never add them together as one economic payment.
 export function moneyMovementExclusions({snapshot,decisions,period,accountSlugs}, limit=20) {

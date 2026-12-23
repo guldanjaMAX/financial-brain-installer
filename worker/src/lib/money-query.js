@@ -5,7 +5,7 @@ import { certifyMoneyQuery } from './money-query-certificate.js';
 import { headlineCertificate, checkHeadlineSupport } from './money-headline-support.js';
 import { moneyTypeCertificate } from './money-type-certificate.js';
 import { moneyQueryScopedAccounts } from './money-query-account-scope.js';
-import { moneyMovementExclusions } from './money-query-exclusions.js';
+import { moneyDepositParts, moneyMovementExclusions } from './money-query-exclusions.js';
 import { PENDING_LEAD_DAYS } from './money-pending.js';
 import { moneyMinorText } from './money-format.js';
 import { ownerMoneyDay as ownerLedgerDay } from './money-format.js';
@@ -1008,7 +1008,8 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
           run:(filter,currency)=>run(false,filter,currency)});
       }
       evidence=moneyQueryEvidence({snapshot:assessmentSnapshot,decisions:assessmentDecisions,period:assessmentPeriod,accountSlugs:evidenceSlugs,asOf});
-      if(usesClean && snapshot) {
+      if(snapshot && summary?.measure==='deposits')evidence.deposit_parts=moneyDepositParts({snapshot,decisions,period:assessmentPeriod,accountSlugs:evidenceSlugs,totals:rows});
+      else if(usesClean && snapshot) {
         const movements=moneyMovementExclusions({snapshot,decisions,period:assessmentPeriod,accountSlugs:evidenceSlugs});
         if(movements)evidence.excluded_movements=movements;
       }

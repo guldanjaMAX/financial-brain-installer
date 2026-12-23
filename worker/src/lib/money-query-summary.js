@@ -92,6 +92,7 @@ export function moneySummaryReply(summary, result, example) {
     }),
     ...(data_label && { data_label }),
     rows, row_count: rows.length, complete, truncated,
+    ...(evidence.deposit_parts && { deposit_parts: evidence.deposit_parts }),
     evidence: { covered: { count: names.length, names }, accounts: flagged,
       ...(missing.length && { missing_account_slugs: missing }) },
     confidence: { level, percent, reasons, missing: checks,

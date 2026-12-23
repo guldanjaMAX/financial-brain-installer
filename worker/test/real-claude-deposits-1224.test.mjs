@@ -1,0 +1,60 @@
+// Found with a real Claude (REALCLAUDE82A-1224). "how much came in last month"
+// was answered with the deposits total: money the owner moved and the card and
+// loan payments that arrived were in it, while the answer called them left out.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { handleMcp } from '../src/lib/mcp-endpoint.js';
+import { queryMoney } from '../src/lib/money-query.js';
+import { MONEY_TOOLS } from '../src/lib/money-query-contract.js';
+import { book, FROM, TO } from './helpers/moneyscope-fixture.mjs';
+
+const ask = { preset: 'summary', measure: 'deposits', period_from: FROM, period_to: TO, account_slugs: ['operating', 'card'], include_coverage: true };
+
+test('a deposits total says what it is made of and does not call that money left out', async t => {
+  const f = book(t);
+  const deposits = await queryMoney(f.env, ask);
+  assert.deepEqual(deposits.rows.map(row => row.cents), [212000]);
+  assert.deepEqual(deposits.deposit_parts, ['business: $2,120.00 = $1,120.00 received from outside' +
+    " + $850.00 moved in from the owner's own accounts + $150.00 card payments arriving on a card"]);
+  assert.equal(deposits.excluded_movements, undefined, 'they are in the total');
+
+  const received = await queryMoney(f.env, { ...ask, measure: 'received' });
+  assert.deepEqual(received.rows.map(row => row.cents), [112000], 'the part received from outside is the received measure');
+  assert.equal(received.deposit_parts, undefined);
+  assert.ok(received.excluded_movements.row_count > 0, 'what came in leaves them out and says so');
+});
+
+test('a loan payment that arrives and a refund are named, and each side adds up to its own row', async t => {
+  const f = book(t);
+  f.account('truck-loan', { mode: 'manual', entity: 'business', mask: '1103', kind: 'loan' });
+  f.row('loan-paid', 'operating', 9000, { day: '2026-09-10', direction: 'outflow', payee: 'Truck loan', memo: 'Loan payment', category: 'LOAN_PAYMENTS' });
+  f.row('loan-got', 'truck-loan', 9000, { day: '2026-09-10', memo: 'Loan payment received - thank you', category: 'LOAN_PAYMENTS' });
+  f.row('refund', 'card', 2500, { day: '2026-09-12', payee: 'Outside supplier', memo: 'Refund supplies', category: 'OFFICE_SUPPLIES' });
+  f.row('gift', 'personal', 3100, { day: '2026-09-14', payee: 'Outside friend', memo: 'Invoice receipt', category: 'SALES' });
+  const { account_slugs, ...whole } = ask, deposits = await queryMoney(f.env, whole);
+  const text = deposits.deposit_parts.join('\n');
+  assert.equal(deposits.deposit_parts.length, deposits.rows.length);
+  assert.match(text, /^business: .*\$90\.00 loan payments arriving on a loan/m);
+  assert.match(text, /^business: .*\$25\.00 refunds/m);
+  assert.match(text, /^personal: .*\$31\.00 received from outside/m);
+  const cents = said => Math.round(Number(said.replace(/[$,]/g, '')) * 100);
+  for (const [index, row] of deposits.rows.entries()) {
+    const [total, ...parts] = deposits.deposit_parts[index].match(/\$[\d,]+\.\d\d/g).map(cents);
+    assert.equal(total, row.cents);
+    assert.equal(parts.reduce((sum, part) => sum + part, 0), row.cents, 'the parts add up to the total');
+  }
+});
+
+test('the chat gets the parts, and the measure words send "what came in" to received', async t => {
+  const f = book(t), url = new URL('https://fixture.invalid/mcp');
+  const message = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'brain_money_query', arguments: ask } };
+  const response = await handleMcp(f.env, new Request(url, { method: 'POST', body: JSON.stringify(message) }), url,
+    { grant: { profile: 'librarian' }, transport: { message, modern: true } });
+  const { structuredContent } = (await response.json()).result;
+  assert.match(structuredContent.deposit_parts[0], /\$1,120\.00 received from outside/);
+  assert.equal(structuredContent.excluded_movements, undefined);
+
+  const { measure } = MONEY_TOOLS.find(tool => tool.name === 'brain_money_query').inputSchema.properties;
+  assert.match(measure.description, /received for what came in, was taken in, made or earned/);
+  assert.match(measure.description, /deposits only when the owner asks for deposits/);
+});
