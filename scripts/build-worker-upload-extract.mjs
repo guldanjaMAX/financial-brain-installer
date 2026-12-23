@@ -22,13 +22,15 @@ const banner = [
 
 // Check the parsed trailer and each actual local ZIP header, not arbitrary
 // byte sequences in document data. Both libraries can otherwise proceed with
-// plaintext when encryption metadata is malformed. Refuse a dependency change
-// that bypasses either checked parser location.
+// plaintext when encryption metadata is malformed. A PDF with a usable lock
+// goes on to the parser's own password check: a statement that opens without
+// a password stays readable, and one that needs a password is refused there.
+// Refuse a dependency change that bypasses either checked parser location.
 const parserGuards = [
   {
     filter: /unpdf[\\/]dist[\\/]pdfjs\.mjs$/,
-    anchor: 'this.trailer=t;let n;try{n=t.get(`Encrypt`)}',
-    guarded: 'this.trailer=t;if(t.has("Encrypt"))throw Error();let n;try{n=t.get(`Encrypt`)}',
+    anchor: 'warn$1(`XRef.parse - Invalid "Encrypt" reference: "${e}".`)}if(n instanceof F){',
+    guarded: 'throw Error()}if(t.has("Encrypt")&&!(n instanceof F))throw Error();if(n instanceof F){',
   },
   {
     filter: /fflate[\\/]esm[\\/]browser\.js$/,
