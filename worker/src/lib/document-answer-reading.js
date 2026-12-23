@@ -976,6 +976,20 @@ function connectorCoverageNote(gaps, used, question, requestedSource, coverage) 
     drive: /\b(?:google drive|(?:in|from|on|search) (?:my |the )?drive)\b/i,
     calendar: /\bcalendar\b(?!\s+(?:year|month|days?)\b)/i,
   };
+  // With no hit there is no citation to establish relevance. Require an
+  // explicit search location so a mention in another source stays quiet.
+  // "In Gmail about Google Drive" selects mail. The topic by itself
+  // does not add another connector. Keep later explicit locations intact.
+  const scoped = question.replace(/\b((?:in|from|on|search|check) (?:my |the )?(?:gmail|inbox|calendar|google drive|drive|onedrive|imessage|local folders?|granola|store sales|bank activity)) (?:about|regarding) (?:my |the )?(?:gmail|calendar|google drive)\b/gi, '$1');
+  const locations = {
+    microsoft: [/\b(?:in|on|from|search|check) (?:my |the )?onedrive\b/i, 'OneDrive'],
+    imessage: [/\b(?:in|from|search|check) (?:my |the )?imessages?\b/i, 'iMessage'],
+    upload: [/\b(?:in|from|search|check) (?:my |the )?local folders?\b/i, 'your local folders'],
+    granola: [/\b(?:in|from|search|check) (?:my |the )?granola\b/i, 'Granola'],
+    custom_api: [/\b(?:in|from|search|check) (?:my |the )?store sales\b/i, 'your store sales'],
+    bank_activity: [/\b(?:in|from|search|check) (?:my |the )?(?:bank activity|simplefin|plaid)\b/i, 'your bank activity'],
+  };
+  const location = kind => Object.hasOwn(locations,kind) && locations[kind][0].test(question) ? locations[kind][1] : null;
   const sources = coverage?.sources || [];
   const relevant = gaps.filter(gap => {
     if (!isConnectorGap(gap)) return false;
@@ -983,7 +997,7 @@ function connectorCoverageNote(gaps, used, question, requestedSource, coverage) 
     if (cited && gap.reason_code === DRIVE_CHECKPOINT_PENDING) return !requestedSource || gap.source === requestedSource;
     if (requestedSource && gap.source) return gap.source === requestedSource && (currentOrComplete || !cited);
     const kind = sources.find(source => source.name === gap.source)?.kind;
-    if (Object.hasOwn(named, kind) && named[kind].test(question) && (currentOrComplete || !cited)) return true;
+    if ((location(kind) || (Object.hasOwn(named, kind) && named[kind].test(scoped))) && (currentOrComplete || !cited)) return true;
     if (currentOrComplete && cited) return true;
     // Older replies may lack source attribution. A wholly unread search can
     // still have a question-wide coverage gap.
@@ -992,6 +1006,8 @@ function connectorCoverageNote(gaps, used, question, requestedSource, coverage) 
   if (!relevant.length) return null;
   const names = new Set(relevant.map(gap => gap.source));
   const kind = names.size === 1 && sources.find(source => names.has(source.name))?.kind;
+  const from = location(kind);
+  if (from) return `Some records from ${from} may be missing from this answer.`;
   return driveLoadingNote(relevant) || documentConnectorCoverageLine(kind);
 }
 
