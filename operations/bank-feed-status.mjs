@@ -1,4 +1,5 @@
 import { bankConnectionHealth, bankSyncError } from '../worker/src/lib/bank-feed-health.js';
+import { bankCurrentCheck } from '../worker/src/lib/bank-current.js';
 import { simpleFinNumberLine } from '../worker/src/lib/cloud-sync-status.js';
 import { helpHttpFields } from '../worker/src/lib/help-bank-codes.js';
 
@@ -6,7 +7,7 @@ const instant = value => typeof value === 'string' && Number.isFinite(Date.parse
 const label = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,120) : 'A bank';
 
 /** Explicit projection: connection ids, raw errors and credentials never leave it. */
-export function projectBankStatus(body, now) {
+export function projectBankStatus(body, now, {daily=false}={}) {
   if (typeof body?.configured !== 'boolean' || !Array.isArray(body?.connections))
     throw new Error('Bank connection status could not be verified.');
   return body.connections.map(bank=>{
@@ -21,19 +22,28 @@ export function projectBankStatus(body, now) {
       last_error_meaning:receipt.last_error_code ? bankSyncError(again ? 'simplefin_pull_unavailable' : receipt.last_error_code,receipt.last_http_status).meaning : null},now);
     const waiting=Number.isSafeInteger(bank.accounts_needing_owner) && bank.accounts_needing_owner>=0 ? bank.accounts_needing_owner : 0;
     const status=['connected','error','reauth_required','permission_revoked','removed'].includes(bank.status) ? bank.status : 'unknown';
+    // Older Workers may omit state. Require both the local clock check and
+    // the original receipt, before instant() can normalize a bad calendar day.
+    const check=bankCurrentCheck({...bank,health:{...health,...receipt}},new Date(now).getTime());
+    const current=health.state==='healthy' && check.current;
+    const line=health.state==='healthy' && !current
+      ? check.issue || (receipt.tie_out_reason==='tie_out_gap' ? 'Connected. Your Brain is catching up on transactions and balances.' : 'Bank status is not confirmed.')
+      : health.status_line;
     return {bank:label(bank.institution_label) || 'A bank',status,
       // Its first load is still under way and nothing is wrong so far.
       first_load:health.state==='waiting' && waiting===0,
-      last_successful_sync:health.last_successful_sync_at,next_due:health.next_due_at,
+      last_successful_sync:daily ? health.last_successful_sync_at : instant(check.receipt),next_due:health.next_due_at,
       overdue:health.overdue,needs_sign_in:health.needs_sign_in,accounts_waiting_for_owner:waiting,
-      needs_attention:health.state!=='healthy' || waiting>0 || status==='unknown',
+      // The daily scheduler separately verifies slot coverage and server clock
+      // skew. Its wake decision must keep using operational health.
+      needs_attention:daily ? health.state!=='healthy' || waiting>0 || status==='unknown' : !current,
       // Only when nothing else is wrong: the Worker asks SimpleFIN again by itself on this day.
       ...(health.try_again && !health.overdue && !waiting && status!=='unknown' ? {try_again:health.try_again} : {}),...helpHttpFields(health.last_http_status),
-      health_line:[health.status_line,waiting>0 ? `Choose an owner for each account on the Connect a bank page to continue. Accounts waiting for your choice: ${waiting}.` : ''].filter(Boolean).join(' ')};
+      health_line:[line,waiting>0 ? `Choose an owner for each account on the Connect a bank page to continue. Accounts waiting for your choice: ${waiting}.` : ''].filter(Boolean).join(' ')};
   });
 }
 
-export async function readBankStatus({base,adminKey,request,now=Date.now,onHealthError}) {
+export async function readBankStatus({base,adminKey,request,now=Date.now,onHealthError,daily=false}) {
   const get=async path=>{
     const response=await request(`${base}${path}`,{method:'GET',redirect:'error',headers:{'X-Admin-Key':adminKey}},
       {timeoutMs:30000,what:'bank connection status'});
@@ -46,7 +56,7 @@ export async function readBankStatus({base,adminKey,request,now=Date.now,onHealt
     worker_status=['ok','paused-for-upgrade','storage-unavailable'].includes(health?.status) ? health.status : 'unknown';
   } catch (error) { onHealthError?.(error); }
   const body=await get('/api/bank-feed/status');
-  return {worker_status,configured:body.configured,connections:projectBankStatus(body,now())};
+  return {worker_status,configured:body.configured,connections:projectBankStatus(body,now(),{daily})};
 }
 
 export function renderBankStatus(status) {

@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { connectPageHtml } from "../src/lib/bank-feed.js";
+import { bankRowOutcome as reactOutcome } from "../../frontend/src/lib/bank-outcome.ts";
+import { runBankStatusCommand } from "../../operations/bank-feed-status.mjs";
 
 const NOW = "2026-11-01T12:00:00.000Z";
 const config = {
@@ -58,7 +60,7 @@ const bank = (overrides = {}) => ({ item_ref: "fixture-bank", institution_label:
   health: { state: "never_synced", last_successful_sync_at: null }, ...overrides });
 const currentBank = () => bank({ health: { state: "healthy", last_successful_sync_at: "2026-11-01T11:30:00.000Z" } });
 async function run({ accounts = [], connections = [], entities = [], failAccounts = false, failStatus = false,
-  hash = "", search = "", now = NOW, savedLink, onExchange = () => ({}) } = {}) {
+  hash = "", search = "", now = NOW, savedLink, accountState, onExchange = () => ({}) } = {}) {
   const { html } = page(); const { root, nodes } = parseBody(html);
   const state = { accounts, connections, failAccounts, failStatus }; const calls = []; const timers = [];
   const location = new URL("https://brain.invalid/app/connect/bank" + search + hash);
@@ -81,7 +83,7 @@ async function run({ accounts = [], connections = [], entities = [], failAccount
       let data;
       if (path === "/api/bank-feed/accounts") {
         if (state.failAccounts) return { ok: false, status: 503, json: async () => ({ code: "BANK_SYNC_FAILED" }) };
-        data = { accounts: state.accounts, summary: { assignment_required: state.accounts.filter((a) => a.assignment.state !== "assigned").length } };
+        data = { state: accountState, accounts: state.accounts, summary: { assignment_required: state.accounts.filter((a) => a.assignment.state !== "assigned").length } };
       } else if (path === "/api/bank-feed/status") {
         if (state.failStatus) return { ok: false, status: 503, json: async () => ({ code: "BANK_SYNC_FAILED" }) };
         data = { connections: state.connections };
@@ -263,6 +265,45 @@ test("L2 mapping keeps new partial sync calm and real errors or overdue banks as
     bank({ health: { last_error_code: "ITEM_LOGIN_REQUIRED", needs_sign_in: true } }),
     bank({ health: { last_error_code: "BANK_SYNC_FAILED" } }),
   ]) assert.equal(outcome(value).kind, "problem");
+});
+
+for (const [name, change, current, now = NOW] of [
+  ["quiet account with a scheduled poll", { reconciliation: { state: "pending", refresh_pending: false },
+    history: { state: "complete", partial: false, transactions_seen: 0 } }, true],
+  ["unfinished refresh", { reconciliation: { state: "pending", refresh_pending: true } }, false],
+  ["unconfirmed removal", { revocation: { state: "none", outcome_unknown: true } }, false],
+  ["unknown removal outcome", { revocation: { outcome_state: "unknown" } }, false],
+  ["partial history", { history: { partial: true } }, false],
+  ["unfinished backfill", { history: { backfill_complete: false, partial: false } }, false],
+  ["balance gap", { health: { ...currentBank().health, tie_out_reason: "tie_out_gap" } }, false],
+  ["invalid calendar day", { health: { state: "healthy", last_successful_sync_at: "2026-11-31T12:00:00Z" } }, false, "2026-12-01T13:00:00Z"],
+  ["an overdue receipt", { health: { state: "healthy", last_successful_sync_at: "2026-10-30T11:59:59Z" } }, false],
+  ["a future receipt", { health: { state: "healthy", last_successful_sync_at: "2026-11-01T12:01:00Z" } }, false],
+  ["a sign-in error", { status: "reauth_required", health: { state: "login_required", needs_sign_in: true } }, false],
+]) test("bank page, React and local status agree on " + name, async () => {
+  const row = { ...currentBank(), ...change };
+  const p = await run({ accounts: [account(true)], connections: [row], accountState: "current", hash: "#accounts", now });
+  assert.equal(p.nodes.get("connections").children.length, 1);
+  assert.ok(visible(p.nodes.get("sync-step")) && visible(p.nodes.get("account-status")));
+  const reads = [];
+  let text;
+  const status = await runBankStatusCommand({ manifestPath: "fixture" }, {
+    loadManifest: () => ({ m: { brain: { domain: "brain.invalid" } } }), resolveAdminKey: () => "fixture",
+    now: () => Date.parse(now), write: value => { text = value; },
+    request: async (url, init) => {
+      reads.push([init.method, new URL(url).pathname]);
+      return Response.json(reads.length === 1 ? { status: "ok" } : { configured: true, connections: [row] });
+    },
+  });
+  assert.deepEqual(reads, [["GET", "/health"], ["GET", "/api/bank-feed/status"]]);
+  assert.match(text, /Example Bank/);
+  const decision = vm.runInContext("bankRowOutcome(stepConnections[0], Date.now())", p.context);
+  assert.deepEqual({
+    connect: decision.kind === "current", done: p.nodes.get("sync-heading").textContent.includes("Done ✓"),
+    another: visible(p.nodes.get("another")), react: reactOutcome(row, Date.parse(now)) === "CURRENT",
+    local: !status.connections[0].needs_attention, claim: /up to date/i.test(text),
+  }, { connect: current, done: current, another: current, react: current, local: current, claim: current });
+  if (!current) assert.doesNotMatch(p.root.textContent, /assigned and current|● Current|Transactions are in/);
 });
 
 test("failed progress reads cannot report Done; the healthy readback is the green control", async () => {

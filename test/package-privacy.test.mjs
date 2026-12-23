@@ -1321,6 +1321,7 @@ const expected = [
   "worker/src/lib/bank-balance-tie-out.js",
   // Existing owner-build helper: tenant-bound, one-way connection references.
   "worker/src/lib/bank-connection-ref.js",
+  "worker/src/lib/bank-current.js",
   "worker/src/lib/public-health-flags.js",
   "worker/src/lib/bank-custody.js",
   "worker/src/lib/plaid-item-replacement.js",

@@ -51,6 +51,7 @@ import { ownerNavigationPrincipal, ownerSessionPrincipal } from "./owner-auth.js
 import { importBankExport, balanceRoleFor } from "./fin-import.js";
 import { bankFeedProfile } from "./bank-feed-profiles.js";
 import { bankConnectionRef } from "./bank-connection-ref.js";
+import { bankCurrentCheck } from "./bank-current.js";
 import { ownerMoneyDay } from "./money-format.js";
 import { latestBankActivityDay } from "./ledger-question.js";
 import {
@@ -2287,7 +2288,7 @@ async function loadAccounts(options) {
         (pending === 1 ? "needs" : "need") + " an owner." +
         (entities.length === 0 ? " Choose once for this bank, then review any exceptions." : ""));
     } else if (data.state === "current") {
-      accountSay("Every account is assigned and current.");
+      accountSay("Every account has an owner.");
     } else {
       accountSay("Every account is assigned. Some history is still loading or needs attention.");
     }
@@ -2305,10 +2306,10 @@ async function waitForAccounts() {
   }
   accountSay("The connection is saved, but the account list is still loading. You can leave this page open or check again in a few minutes.");
 }
-// Page-only copy of the Access bank outcome mapping. This never changes the
-// stored health, exceptions, or the confidence used by money answers.
 function bankRowOutcome(bank, now) {
   const health = bank.health || {};
+  const check = (${bankCurrentCheck.toString()})(bank, now);
+  if (check.revoking && bank.status !== "removed") return { kind: "problem", line: check.issue };
   if (health.needs_reconnect || bank.replacement_ref || bank.access_reference_state === "unreadable") {
     const action = bank.replacement_ref ? "Continue recovery" : "Re-link bank";
     return { kind: "problem", mode: "replace", action, line: "Choose “" + action + "” to reconnect your bank." };
@@ -2328,16 +2329,12 @@ function bankRowOutcome(bank, now) {
     !health.overdue && !health.pending_overdue &&
     (!code || code === "BANK_SYNC_PARTIAL");
   if (loading) return { kind: "working", line: "○ Working on it · Loading your transactions." };
-  const successAge = now - Date.parse(health.last_successful_sync_at);
+  if (check.current) return { kind: "current", line: "● Current · Last checked " + new Date(check.receipt).toLocaleString() };
+  if (check.issue && bank.status === "connected" && !code) return { kind: "problem", line: check.issue };
   // The joined status line also contains the technician's balance comparison.
-  if (bank.status === "connected" && health.state === "healthy" && !health.overdue && !health.pending_overdue && !code &&
-      !["retryable", "unavailable", "refused"].includes(bank.reconciliation?.state) && bank.replacement_state !== "history_review") {
-    if (health.tie_out_reason === "tie_out_gap") return {
-      kind: "catching_up", line: "Connected. Your Brain is catching up on transactions and balances.",
-    };
-    if (Number.isFinite(successAge) && successAge >= 0 && successAge <= 48 * 60 * 60 * 1000)
-      return { kind: "current", line: "● Current · Last checked " + new Date(health.last_successful_sync_at).toLocaleString() };
-  }
+  if (!check.problem && health.state === "healthy" && !code && health.tie_out_reason === "tie_out_gap") return {
+    kind: "catching_up", line: "Connected. Your Brain is catching up on transactions and balances.",
+  };
   if (bank.status === "removed" || (bank.revocation && bank.revocation.state && bank.revocation.state !== "none"))
     return { kind: "problem", line: "New records from this bank have stopped. Your saved records stay." };
   return { kind: "problem", line: "New records from this bank are not confirmed yet. Your saved records are safe. Your Brain tries again by itself." };
@@ -2917,11 +2914,18 @@ export async function handleBankFeed(env, request, url, path, ctx) {
           time_zone: ownerMoneyDay(now, zone) ? zone : "UTC",
           ...(access.authorised && provider === "plaid" && status.environment === "sandbox" ?
             { latest_bank_activity_day: latestBankActivityDay(now, env.BRAIN_TIMEZONE) } : {}),
-          connections: await Promise.all(status.connections.map(async (bank) => ({
-            ...bank,
-            connection_ref: await bankConnectionRef(tenantId, bank.item_ref),
-            action: setupAvailable && !writesPaused ? bankStatusAction(bank, provider) : null,
-          }))),
+          connections: await Promise.all(status.connections.map(async (bank) => {
+            // Older app bundles rely on health alone. Keep the last complete
+            // check, but don't pass along a healthy label during incomplete work.
+            const { issue } = bankCurrentCheck(bank, Date.parse(now));
+            const waiting = issue && bank.health?.state === "healthy";
+            return {
+              ...bank,
+              ...(waiting ? { health: { ...bank.health, state: "waiting", status_line: issue }, status_line: issue } : {}),
+              connection_ref: await bankConnectionRef(tenantId, bank.item_ref),
+              action: setupAvailable && !writesPaused ? bankStatusAction(bank, provider) : null,
+            };
+          })),
         });
       } catch {
         console.warn(code);

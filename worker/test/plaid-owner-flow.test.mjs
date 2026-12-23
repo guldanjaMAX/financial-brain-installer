@@ -851,6 +851,32 @@ test("a sync waiting on owner choices is visible in needs_attention with the cou
   } finally { fixture.close(); }
 });
 
+test("status never gives an older Banks page a healthy row while history is incomplete", async () => {
+  const { fixture, run, assignAll, now } = await statusFixture();
+  try {
+    assert.equal((await run()).status, "assignment_required");
+    await assignAll(); await run(); await run();
+    const url = new URL("https://brain.invalid/api/bank-feed/status");
+    const read = async () => {
+      const response = await handleBankFeed(fixture.env, new Request(url, { headers: await fixture.ownerHeaders() }),
+        url, url.pathname, { bankFeedNow: now() });
+      assert.equal(response.status, 200);
+      return (await response.json()).connections[0];
+    };
+    const complete = await read();
+    assert.equal(complete.health.state, "healthy");
+    assert.equal(complete.history.partial, false);
+    fixture.raw("UPDATE bank_feed_backfill SET state='running' WHERE item_ref=?", ITEM);
+    const partial = await read();
+    assert.equal(partial.history.partial, true);
+    assert.equal(partial.health.last_successful_sync_at, complete.health.last_successful_sync_at);
+    assert.notEqual(partial.health.state, "healthy");
+    assert.doesNotMatch(partial.status_line + partial.health.status_line, /up to date/i);
+    assert.equal((await plaidFeedStatus(fixture.env, { now: now() })).connections[0].health.state, "healthy",
+      "the display check does not change the stored health used by money answers");
+  } finally { fixture.close(); }
+});
+
 test("history counters are written on the Plaid path from the promoted window, once, and stop when complete", async () => {
   const { fixture, state, run, assignAll, now } = await statusFixture();
   try {

@@ -25,7 +25,7 @@ export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,n
     const observed=bankRequestFailure(error);
     if(observed.issue_code) failure=observed;
   };
-  const readStatus=()=>readBankStatus({base,adminKey,now,onHealthError:remember,request:(url,options,limits)=>{
+  const readStatus=()=>readBankStatus({base,adminKey,now,daily:true,onHealthError:remember,request:(url,options,limits)=>{
     const timeoutMs=Math.min(limits.timeoutMs,Math.floor(remaining()));
     if(timeoutMs<=0) throw new Error('bank_time_budget_exhausted');
     return request(url,options,{...limits,timeoutMs});
