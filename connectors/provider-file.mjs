@@ -44,7 +44,8 @@ export async function extractProviderFile(bytes, name, { provider, mime, ocr, oc
   // Dropping this bit here let OneDrive and Dropbox advance their cursors after
   // indexing only the first 5,000 spreadsheet rows. A provider file is either
   // complete or a retryable, owner-visible coverage gap.
-  if (got.incomplete === true) {
+  // A PDF whose scanned pages are named in its text is not such a silent cut.
+  if (got.incomplete === true && got.observation?.text_reliable !== true) {
     return {
       ok: false, permanent: true, code: "incomplete_extraction",
       reason: String(got.note || `${fileName} could only be extracted partially`).slice(0, 240),

@@ -16097,15 +16097,16 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     }
 
     const key = r.envelope ? r.envelope.source_id : String(f.rel).split(sep).join("/");
-    if (!scannerPolicyChanged && r.hash && state.done[key] === r.hash) {
+    const stored = state.done[key];
+    if (!scannerPolicyChanged && stored && (stored === r.hash || stored === r.readHash)) {
       recordAcceptedDocumentState(state, {
         stateKey: key,
-        hash: r.hash,
+        hash: stored,
         skipKeys: [r.envelope?.source_id, f.rel],
         legacyPartRoot: [r.envelope?.source_id, f.rel],
         protectedSkipKeys: protectedLocalSkipKeys,
       });
-      if (readableForDelivery.has(key)) resolveUnreadInput(state, key);
+      if (readableForDelivery.has(key) || stored === r.readHash) resolveUnreadInput(state, key);
       unchanged++;
       if (completelyReadOriginals.has(inputKey)) acceptedOriginals.add(inputKey);
       return { unchanged: true };
