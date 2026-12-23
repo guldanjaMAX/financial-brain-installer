@@ -68,7 +68,7 @@ async function printed(t, s, time, answer, change = status => status) {
   assert.equal(source.source, 'bank_activity');
   // Support reads the same note as before, whatever the owner reads.
   assert.deepEqual(failures.map(({ issue_code, detail }) => [issue_code, detail]),
-    source.status === 'complete' ? [] : [['BANK_SYNC_NEEDS_ATTENTION', 'bank_activity: needs a sync check. Open Access > Banks to review.']]);
+    source.status === 'complete' ? [] : [['BANK_SYNC_NEEDS_ATTENTION', 'bank_activity: needs a check. Open Connections in your Brain.']]);
   return lines;
 }
 

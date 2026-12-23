@@ -13,9 +13,9 @@ const sourceLabels = {
   whatsapp: "WhatsApp", imessage: "iMessage", custom_api: "Business data connection",
 };
 
-const installer = "Ask your installer to check it.";
+const help = 'Say "Help with my Brain" in Claude.';
 const pass = label => `✔ ${label}`;
-const attention = label => `${label} needs attention. ${installer}`;
+const attention = label => `${label} needs attention. ${help}`;
 const singleLine = value => String(value ?? "").replace(/[\x00-\x1f\x7f]/gu, " ").trim();
 
 function checksFirst(rows) {
@@ -30,7 +30,7 @@ const selfcheckLabels = {
 export function ownerSelfcheckRows(report) {
   return (report?.checks ?? []).filter(check => check.status !== "passed").map(check =>
     ["failed", "changed"].includes(check.status) ? attention(selfcheckLabels[check.category] ?? "A Brain verification check")
-      : `${selfcheckLabels[check.category] ?? "A Brain verification check"} could not be verified. ${installer}`);
+      : `${selfcheckLabels[check.category] ?? "A Brain verification check"} could not be verified. ${help}`);
 }
 
 function isEndpointMove(move) {
@@ -40,8 +40,8 @@ function isEndpointMove(move) {
     [move.endpoint, move.old_path, move.new_path].every(field => typeof field === "string" && field.trim() !== "");
 }
 
-const automaticRefreshOff = "Automatic refresh is not running on this computer. Your saved records are still available; I will check the refresh setup.";
-const dailyUnchecked = "Daily update could not be checked. Ask your installer to check it.";
+const automaticRefreshOff = `Automatic refresh is not running on this computer. Your saved records are still available. ${help}`;
+const dailyUnchecked = `Daily update could not be checked. ${help}`;
 const workerKinds = new Set(["custom_api", "bank_feed", "plaid", "simplefin"]);
 
 function localSourceScheduled(daily, name) {
@@ -223,7 +223,7 @@ export function ownerDoctorRow(check, { googleExpected = true } = {}) {
     return pass(`${label} checked`);
   }
   if (check.name === "upgrade state" && check.status === "fail") {
-    return "The Brain update is paused. Ask your installer to finish it.";
+    return 'The Brain update is not finished. Say "Update my Brain" in Claude to finish it.';
   }
   if (check.status === "warn") return `${label} warning: this check could not be fully verified.`;
   return attention(label);

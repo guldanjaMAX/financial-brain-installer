@@ -570,6 +570,7 @@ const expected = [
   "ingest/unread-inputs.mjs",
   "ingest/message-session.mjs",
   "ingest/page-image.mjs",
+  "ingest/page-print.mjs",
   "ingest/pdf-child.mjs",
   "ingest/quality.mjs",
   "ingest/rtf.mjs",
@@ -1623,6 +1624,12 @@ const expected = [
   "worker/src/lib/health-causes.js",
   "operations/health-causes.mjs",
 ];
+// The hidden daily starts before Node. Keep its host in both inventories exactly once.
+const dailyHost = "operations/daily-refresh-host.js";
+if (expected.filter(path => path === dailyHost).length !== 1 ||
+    (!SCAN_ONLY && files.filter(path => path === dailyHost).length !== 1)) {
+  throw new Error("The Windows daily host must be reviewed and packed exactly once");
+}
 const allowed = new Set(expected);
 const missing = SCAN_ONLY ? [] : expected.filter((path) => !files.includes(path));
 const bundledPathAllowed = (path) => [...reviewedBundles.keys()].some(

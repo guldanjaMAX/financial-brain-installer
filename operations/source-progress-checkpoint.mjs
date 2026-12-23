@@ -20,7 +20,7 @@ export function readSourceCheckpoint(plan, source) {
     catch { return { checkpoint_revision:null, phase:'unknown', queued_work:null }; }
     const w = state.gmail_batch_window, page = state.drive_change_page;
     const gmailRecovery = state.gmail_recovery, gmailCheck = state.gmail_progress_recheck;
-    const firstLoad = state.drive_first_load;
+    const firstLoad = state.drive_first_load, driveCheck = state.drive_progress_recheck;
     const pendingRoots = firstLoad?.filter(root => root.walk) ?? [];
     rows.push({ position: [state.history_id ?? null,state.sync_token ?? null,state.done ?? null,state.gmail_part_progress ?? null,
       w ? [w.from_history_id,w.to_history_id,w.remaining_ids,w.continuation,w.recovery?.page_token,w.recovery?.pages_completed] : null,
@@ -30,6 +30,9 @@ export function readSourceCheckpoint(plan, source) {
         gmailCheck ? [gmailCheck.after,gmailCheck.complete,gmailCheck.verified] : null,
       ] : []),
       page ? [page.token,page.offset,page.nextPageToken] : null,state.drive_change_feed_position ?? null,
+      // Every write restarts this check of all loaded files, 100 per window.
+      // Uncounted, the daily stopped after two windows and never finished it.
+      ...(driveCheck ? [[driveCheck.after,driveCheck.complete]] : []),
       ...(state.drive_repair ? [driveRepairPosition(state.drive_repair)] : []),
       ...(firstLoad ? [firstLoad.map(({id,shallow,walk}) => [id,shallow,
         walk?.folders.map(folder => [folder.id,folder.page_token ?? null]),walk?.page?.offset ?? null])] : []),

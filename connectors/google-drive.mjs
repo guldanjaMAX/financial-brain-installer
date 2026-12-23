@@ -1227,7 +1227,8 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
       },
     }, {
       textSource: got.provenance?.text_source || "native",
-      textReliable: got.provenance?.text_reliable ?? got.incomplete !== true,
+      textReliable: got.provenance?.text_reliable ??
+        (got.incomplete !== true || got.observation?.text_reliable === true),
     }),
     // Drive's own change signal. Cheaper than hashing content we already have,
     // and it is what the changes feed reports against.

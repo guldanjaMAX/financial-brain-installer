@@ -264,7 +264,14 @@ export async function handleOcr(env, request, { now = () => new Date(), savedPho
       // Its own label so OCR spend is separable from answering in llm_call_log.
       label: "ocr",
     });
-    const text = llmText(data);
+    let text = llmText(data);
+    // A reply that used its whole allowance stopped there, not at the end of the
+    // page. Its last word may be half a figure, so that goes, and the place gets
+    // the mark every other unread spot has.
+    if (data?.cut_off === true ||
+        Number(data?.usage?.completion_tokens ?? data?.usage?.output_tokens) >= MAX_OUTPUT_TOKENS) {
+      text = `${text.replace(/\S*$/u, "").trimEnd()} [[UNREADABLE]]`.trim();
+    }
     const responseBody = {
       text,
       model: data?.model || model,

@@ -358,6 +358,10 @@ export function provenanceReceiptTransitionError(priorMetadata, incomingMetadata
 
   const priorSource = TEXT_SOURCES.has(priorTextSource) ? priorTextSource : "unknown";
   const incomingSource = TEXT_SOURCES.has(incomingTextSource) ? incomingTextSource : "unknown";
+  // A PDF with typed and scanned pages was once stored as its typed text alone.
+  // A reading that keeps that text and adds the scanned pages is not weaker.
+  if (priorSource === "native" && incomingSource === "ocr" &&
+      jsonObject(incomingMetadata)?.ocr?.keeps_typed_text === true) return null;
   const priorReliable = priorTextReliable === true || priorTextReliable === 1 || priorTextReliable === "1";
   const incomingReliable = incomingTextReliable === true || incomingTextReliable === 1 || incomingTextReliable === "1";
   // A PROVEN prior origin must never disappear. Migration 0020 populated bare

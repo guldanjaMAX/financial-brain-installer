@@ -18,7 +18,7 @@ const DAY = 86400_000;
 const iso = ms => new Date(ms).toISOString();
 globalThis.fetch = async () => { throw new Error('network forbidden'); };
 
-function fixture({ proofs = 150, feedFailure = null } = {}) {
+function fixture({ proofs = 150, feedFailure = null, readMs = 0 } = {}) {
   let clock = NOW;
   const accepted = Array.from({ length: proofs }, (_, i) => `saved-${String(i).padStart(4, '0')}`);
   const state = { version: 1, sync_token: 'before',
@@ -40,8 +40,11 @@ function fixture({ proofs = 150, feedFailure = null } = {}) {
     batchStream, splitOversized, acknowledgeOcr: async () => {}, rememberFamily() {},
     rememberAccepted: (s, item) => { s.done[item.stateKey] = item.hash; },
     readDriveFamily: async () => true,
-    readCurrentParts: async ({ envelopes, proof }) => ({ parts: envelopes || proof.parts,
-      database: { instance: '1'.repeat(32), nonce: '2'.repeat(32), generation: 1 } }),
+    readCurrentParts: async ({ envelopes, proof }) => {
+      clock += readMs;
+      return { parts: envelopes || proof.parts,
+        database: { instance: '1'.repeat(32), nonce: '2'.repeat(32), generation: 1 } };
+    },
     drive: { FOLDER_MIME: 'folder',
       listChangePage: async (_get, token) => {
         if (feedFailure) throw Object.assign(new Error('synthetic feed stop'), feedFailure);
@@ -70,8 +73,8 @@ async function daily(t, h) {
   t.after(() => product.close());
   const NativeDate = Date;
   globalThis.Date = class extends NativeDate {
-    constructor(...args) { super(...(args.length ? args : [NOW + 1000])); }
-    static now() { return NOW + 1000; }
+    constructor(...args) { super(...(args.length ? args : [h.args.now() + 1000])); }
+    static now() { return h.args.now() + 1000; }
   };
   t.after(() => { globalThis.Date = NativeDate; });
   const post = async (path, body) => {
@@ -114,14 +117,17 @@ async function daily(t, h) {
         allowPartialRefresh: true, log() {}, probes: { google_drive: async () => ({ connected: true }) },
         commands: { ingestRemote: () => h.run() } });
     },
-    readFreshness: inventory, now: () => new Date(NOW),
+    readFreshness: inventory, now: () => new Date(h.args.now()),
   });
-  const freshness = (await freshnessReport(product.env, { now: NOW })).sources.find(source => source.name === 'drive');
+  const freshness = (await freshnessReport(product.env, { now: h.args.now() })).sources.find(source => source.name === 'drive');
   return { source: result.sources[0], failures, runs: () => run, freshness, row: (await inventory()).drive };
 }
 
 test('an unreadable file is reported while the bounded Drive check finishes across windows', async t => {
-  const h = fixture();
+  // A quiet feed now spends the window's remaining time checking saved files.
+  // Force three windows inside the same one-minute overall deadline.
+  const h = fixture({ readMs: 200 });
+  h.args.limits = { timeBudgetMs: 12_000 };
   const d = await daily(t, h);
   assert.equal(d.runs(), 3, 'the saved-progress check continued instead of stopping at its first window');
   assert.deepEqual(h.sent, ['fresh'], 'the new file landed');

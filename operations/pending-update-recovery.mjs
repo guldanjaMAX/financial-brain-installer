@@ -1,6 +1,6 @@
 /** The recovery job survives both a paused daily task and an interrupted npm.
  * It uses the existing schedule transaction as its only pending-work record. */
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -36,6 +36,10 @@ export function preparePendingUpdateRecovery(plan, options = {}) {
   }
   const code = mkdtempSync(join(directory, "code-"));
   saveRecoveryCode(code, [fileURLToPath(import.meta.url)]);
+  // The Windows task starts this script before Node, so it needs the same safe
+  // place. Without it the job ends silently while the package folder is away.
+  const windowsHostPath = join(code, "operations", "daily-refresh-host.js");
+  if (platform === "win32") copyFileSync(new URL("./daily-refresh-host.js", import.meta.url), windowsHostPath);
   const brainPath = options.brainPath || fileURLToPath(new URL("../brain.mjs", import.meta.url));
   // An older pending receipt can exist before this attempt adds its metadata.
   // Keep the verified updater locator in the registered entry as well, so a
@@ -50,7 +54,7 @@ export function preparePendingUpdateRecovery(plan, options = {}) {
   const recoveryPlan = { ...plan, identity: updateRecoveryIdentity(plan.identity), ready: true, enabled: true,
     cron: plan.cron || plan.snapshot?.definition?.cron || "0 9 * * *", timezone: plan.timezone || "UTC",
     max_runtime_minutes: 45, sources: [] };
-  const native = { ...options, runnerPath: entry, brainPath };
+  const native = { ...options, runnerPath: entry, brainPath, windowsHostPath };
   const installed = installDailyRefreshSchedule(recoveryPlan, native);
   if (!installed.verified || !installed.enabled) throw new Error("the update recovery job did not read back enabled");
   return { kind: options.kind ?? "update", brain_path: native.brainPath, entry,

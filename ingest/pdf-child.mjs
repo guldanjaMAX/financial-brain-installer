@@ -9,7 +9,8 @@
  */
 
 import { extractText, getResolvedPDFJS } from "unpdf";
-import { renderPdfPageImages } from "./page-image.mjs";
+import { renderPdfPageImages, scannedPagesAmong } from "./page-image.mjs";
+import { MIN_CHARS_PER_PAGE } from "./pdf-result.mjs";
 
 /**
  * `--images=<n>` asks this child to ALSO return page images, and only when the
@@ -58,15 +59,19 @@ const bytes = new Uint8Array(Buffer.concat(input));
 // rendered", which reads as a fact about the client's document and is not one.
 // Only a test that drove the real child process could catch it; a stubbed
 // parser never detaches anything.
-const bytesForImages = wantImages ? bytes.slice() : null;
+const bytesForImages = bytes.slice();
+
+// unpdf's own page join, kept to the letter: asking for the pages apart must
+// not change one character of what an ordinary typed PDF is stored as.
+const tidy = (text) => text.replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n");
 
 let message;
 let imageError = null;
 try {
-  const { text: extracted, totalPages } = await extractText(bytes, { mergePages: !(pageLabels || wantPageText) });
-  const pageText = Array.isArray(extracted) ? extracted : null;
+  const { text: pageText, totalPages } = await extractText(bytes, { mergePages: false });
   const pages = wantPageText ? pageText : null;
-  const text = pageText ? pageText.join(pageLabels ? '\n\n' : '\n') : extracted;
+  const text = pageLabels || wantPageText
+    ? pageText.join(pageLabels ? '\n\n' : '\n') : tidy(pageText.join('\n'));
 
   // Let Node report end-of-turn promise failures before staging success. The
   // parent also waits for a clean process exit, so a still-later failure wins.
@@ -86,6 +91,22 @@ try {
     }
   }
 
+  // Text on one page says nothing about the next one. A page with almost no
+  // typed text is looked at, and when it is a picture it is reported, so its
+  // figures are read or named as missing instead of dropped without a word.
+  let scans = null;
+  if (!backgroundFailure && String(text || "").trim()) {
+    const bare = pageText.flatMap((page, i) => page.trim().length < MIN_CHARS_PER_PAGE ? [i + 1] : []);
+    if (bare.length) {
+      // Pictures are drawn only when the file can be at least half scans. The
+      // typed text that was read stands, whatever happens to this second look.
+      const draw = wantImages && bare.length * 2 >= totalPages ? maxImagePages : -1;
+      const found = await scannedPagesAmong(bytesForImages, bare, { draw })
+        .catch(() => bare.map((page) => ({ page })));
+      if (found.length) scans = found;
+    }
+  }
+
   message = backgroundFailure
     ? { ok: false, error_name: backgroundFailure }
     : {
@@ -93,7 +114,8 @@ try {
       text: text || "",
       totalPages: totalPages || 0,
       ...(pages ? { pages } : {}),
-      ...(pageLabels && pageText ? { page_text: pageText } : {}),
+      ...(pageLabels ? { page_text: pageText } : {}),
+      ...(scans ? { scans, typed_pages: pageText.map(tidy) } : {}),
       ...(pageImages ? { pageImages } : {}),
       ...(imageError ? { imageError } : {}),
     };

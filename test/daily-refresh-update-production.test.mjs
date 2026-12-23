@@ -1596,7 +1596,7 @@ test("update self-check reports a bridge-only schedule disabled after exact rest
       const code = "UPDATE_SELFCHECK_DAILY_CHANGED";
       harness.options.recordSelfcheckIssue = input => recordSupportEvent(input, { root: dirname(manifestPath) });
       await cmdUpdate(manifestPath, harness.options);
-      assert.match(harness.finish[0], /Daily update needs attention\. Ask your installer to check it\./u);
+      assert.match(harness.finish[0], /Daily update needs attention\. Say "Help with my Brain" in Claude\./u);
       assert.equal(harness.completions.at(-1).status, "attention");
       assert.equal(harness.completions.at(-1).updateComplete, true);
       assert.match(harness.completions.at(-1).message, /One check needs a review/u);

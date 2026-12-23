@@ -302,7 +302,7 @@ test('R1B laptop reports paused Worker and stale data without attempting a write
     assert.equal(result.complete,!paused);
     if(paused) {
       assert.equal(paths.filter(([,method])=>method==='POST').length,0);
-      assert.match(result.message,/paused-for-upgrade/);
+      assert.match(result.message,/Your Brain is being updated\. Your banks are checked after that\./);
       assert.equal(result.overdue_detected,1);
     } else assert.equal(paths.filter(([,method])=>method==='POST').length,1,'healthy control wakes sync');
   }
@@ -352,7 +352,7 @@ test('R1B failed wake keeps the laptop overdue warning and failure receipt',asyn
     assert.equal(result.complete,false);
     assert.equal(result.overdue_detected,1,'laptop clock overrides a stale server flag');
     assert.match(result.message,/48 hours/);
-    assert.match(result.message,/could not complete/);
+    assert.match(result.message,/Your bank update did not finish\. Open Connections in your Brain to see which bank needs you\./);
   }
   const green=await refreshDailyBankFeed({base:'https://brain.invalid',adminKey:['fixture','key'].join('-'),
     request:dailyRequest(async()=>json({ran:0,items:[]}))});
@@ -497,7 +497,7 @@ test('R1B missing provider settings retain saved health and the laptop stall war
       assert.equal(result.overdue_detected,1,setting);
       assert.equal(status.configured,false);
       assert.equal(result.complete,false);
-      assert.match(result.message,/not configured/);
+      assert.match(result.message,/Your bank connection is not set up in your Brain\. Say "Help with my Brain" in Claude\./);
       assert.equal(f.first('SELECT COUNT(*) AS n FROM fin_exceptions WHERE resolved_at IS NULL').n,1,
         'authenticated daily wake records the stall even when provider settings prevent sync');
     } finally {f.close();}

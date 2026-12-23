@@ -269,6 +269,78 @@ export async function renderPageImage(bytes, pageNumber, { maxDim = MAX_PAGE_DIM
   };
 }
 
+/** How much of a page its pictures cover: 1 is the whole sheet. */
+async function pictureShare(page) {
+  const { OPS } = await getResolvedPDFJS();
+  const { fnArray, argsArray } = await page.getOperatorList();
+  // A painted picture fills the unit square, so only the size of the current
+  // matrix matters. A picture that cannot be decoded is still painted here,
+  // and its page still has to be named.
+  const size = (m) => (m ? Math.abs(m[0] * m[3] - m[1] * m[2]) : 1);
+  const all = (list) => list.reduce((sum, item) => sum + size(item.transform), 0);
+  const painted = {
+    [OPS.paintImageXObject]: () => 1,
+    [OPS.paintInlineImageXObject]: () => 1,
+    [OPS.paintImageMaskXObject]: () => 1,
+    [OPS.paintInlineImageXObjectGroup]: (a) => all(a[1]),
+    [OPS.paintImageMaskXObjectGroup]: (a) => all(a[0]),
+    [OPS.paintImageXObjectRepeat]: (a) => Math.abs(a[1] * a[2]) * a[3].length / 2,
+    [OPS.paintImageMaskXObjectRepeat]: (a) => size([a[1], a[2], a[3], a[4]]) * a[5].length / 2,
+  };
+  const saved = [];
+  let scale = 1, area = 0;
+  fnArray.forEach((fn, i) => {
+    if (fn === OPS.save || fn === OPS.paintFormXObjectBegin) saved.push(scale);
+    if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) scale = saved.pop() ?? 1;
+    else if (fn === OPS.transform) scale *= size(argsArray[i]);
+    else if (fn === OPS.paintFormXObjectBegin) scale *= size(argsArray[i]?.[0]);
+    else if (painted[fn]) area += scale * painted[fn](argsArray[i]);
+  });
+  const [left, top, right, bottom] = page.view;
+  return area / Math.abs((right - left) * (bottom - top));
+}
+
+/**
+ * Which of these pages are pictures of a page: at least half covered by images.
+ *
+ * `draw` is how many of them to return as pictures (0 is all, below 0 none).
+ * A page whose picture cannot be decoded comes back with its number alone, so
+ * the caller can still say it was not read. So does every page past `draw` or
+ * past `budgetMs`: these pages have almost no typed text, and naming one that
+ * was not looked at is cheaper than losing it, or the file, to a slow look.
+ */
+export async function scannedPagesAmong(bytes, pageNumbers, {
+  draw = 0, maxDim = MAX_PAGE_DIMENSION, budgetMs = draw < 0 ? 5_000 : 60_000,
+} = {}) {
+  const pdf = await getDocumentProxy(bytes);
+  const until = Date.now() + budgetMs;
+  const found = [];
+  for (const n of pageNumbers) {
+    if ((draw > 0 && found.length >= draw) || Date.now() > until) {
+      found.push({ page: n, omitted: true });
+      continue;
+    }
+    const page = await pdf.getPage(n);
+    if (await pictureShare(page) >= 0.5) {
+      const composed = draw < 0 ? null : composePage(await pageImagePlanes(pdf, n));
+      const small = composed && downscale(composed.gray, composed.width, composed.height, maxDim);
+      found.push({
+        page: n,
+        ...(small ? {
+          width: small.width,
+          height: small.height,
+          source_width: composed.width,
+          source_height: composed.height,
+          omitted_images: composed.omitted,
+          png_base64: Buffer.from(encodeGrayPng(small.gray, small.width, small.height)).toString("base64"),
+        } : {}),
+      });
+    }
+    page.cleanup();
+  }
+  return found;
+}
+
 /** Every page of a PDF as a base64 PNG. Pages with no image come back null. */
 export async function renderPdfPageImages(bytes, { maxPages = 0, maxDim = MAX_PAGE_DIMENSION } = {}) {
   const pdf = await getDocumentProxy(bytes);

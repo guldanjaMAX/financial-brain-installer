@@ -52,11 +52,11 @@ export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,n
     ...(again ? {try_again:again} : {}),
     message:again ? simpleFinNoAnswerLine(again) : [overdue_detected ? `${overdue_detected} overdue bank connection(s) detected by daily refresh.` : '',
       budgetSpent ? 'The bank check used its time budget.' : '',
-      status?.worker_status==='paused-for-upgrade' ? 'Worker /health is paused-for-upgrade; bank sync is paused until the upgrade finishes.' : '',
-      status && !['ok','paused-for-upgrade'].includes(status.worker_status) ? 'Worker /health could not confirm a healthy Worker. Review the upgrade and connection status.' : '',
-      status?.configured===false ? 'The enabled bank feed is not configured in the Worker. Review Access > Banks.' : '',
-      wakeFailed ? 'The scheduled bank sync could not complete. Review Access > Banks; the overdue warning remains open.' : '',
-      !status && !budgetSpent ? 'Bank connection health could not be verified. Review Access > Banks.' : '',
+      status?.worker_status==='paused-for-upgrade' ? 'Your Brain is being updated. Your banks are checked after that.' : '',
+      status && !['ok','paused-for-upgrade'].includes(status.worker_status) ? 'Your Brain did not answer the bank check. Say "Help with my Brain" in Claude.' : '',
+      status?.configured===false ? 'Your bank connection is not set up in your Brain. Say "Help with my Brain" in Claude.' : '',
+      wakeFailed ? 'Your bank update did not finish. Open Connections in your Brain to see which bank needs you.' : '',
+      !status && !budgetSpent ? 'Your banks could not be checked. Open Connections in your Brain.' : '',
       ...(status?.connections.filter(bank=>bank.needs_attention).map(bank=>bank.health_line) || [])].filter(Boolean).join(' ') || 'Bank connections checked.',
     bank_status:status || null};
   };

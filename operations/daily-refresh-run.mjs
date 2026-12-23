@@ -1,7 +1,7 @@
 import { gmailStopFields } from '../help-intake-contract.mjs';
 import { isStorageFull, STORAGE_FULL, storageLine } from "../worker/src/lib/storage.js";
 import { LocalCheckTimeout } from "./local-check.mjs";
-import { brainNotReadyMessage, CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
+import { brainNotReadyMessage, CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine, SMALL_SET_ASIDE_LIMIT } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
 import { sourceProgress, sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.mjs';
@@ -14,13 +14,14 @@ import {createConfiguredDriveHistoryBridge} from './drive-history-refresh-bridge
 import {createConfiguredDriveBridge} from './drive-refresh-bridge.mjs';
 import { configuredRefreshClient, laptopOwnershipRunner } from "./refresh-ownership.mjs";
 /** Sequential execution and per-source proof for the daily machine-pull plan. */
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { LOCAL_FILE_LOCKED, replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { dailyRefreshIdentity, dailyRefreshPrincipal, registeredDailyPlan } from "./daily-refresh-plan.mjs";
 import { dailyActiveStore, dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
 import { runDailyHelpIntake } from "./daily-help-intake.mjs";
@@ -513,7 +514,7 @@ export async function runDailyRefresh({
         ...(!bankComplete && banksToReview ? { banks_to_review:banksToReview } : {}),
         reason_code:needsSlotProof ? "bank_slot_unverified" : bankComplete ? "bank_safety_net_checked" : "bank_sync_needs_attention",
         reason:needsSlotProof ? "A successful bank sync for this daily slot has not been verified."
-          : bankResult.message || 'Bank sync needs attention. Review Access > Banks.',
+          : bankResult.message || 'Your bank update needs a check. Open Connections in your Brain.',
         overdue_detected:bankResult.overdue_detected || 0,
         // SimpleFIN did not answer, and the Worker asks again by itself.
         ...(bankResult.try_again ? { reason_code:"bank_sync_retrying" } : {})});
@@ -674,7 +675,7 @@ export async function runDailyRefresh({
         let driveRead = 0, driveCaughtUp = false, driveFileErrors = false, driveBacklog;
         const gmailReadAttempts = isGmail ? new Set() : undefined;
         const gmailAttachmentTurn = isGmail ? {} : undefined;
-        let windowCheckpoint = checkpointBefore;
+        let windowCheckpoint = checkpointBefore, idle = 0;
         do {
           const dailyRecent = windows === 0 && (isGmail || isDrive);
           if (isGmail) gmailAttachmentTurn.last = windows === 31;
@@ -686,8 +687,10 @@ export async function runDailyRefresh({
           savedWork ||= windowSavedRecords(runResult, selected);
           if (isDrive) {
             driveBacklog = selected?.drive_backlog;
+            // Count earlier windows even when there was no backlog yet.
+            driveRead += driveBacklog?.read ?? (Array.isArray(selected?.counts) ? selected.counts : [])
+              .reduce((sum, row) => sum + (row.created || 0) + (row.updated || 0), 0);
             if (driveBacklog) {
-              driveRead += driveBacklog.read;
               driveCaughtUp ||= driveBacklog.feed_caught_up;
               driveFileErrors ||= driveBacklog.file_errors;
             }
@@ -734,8 +737,10 @@ export async function runDailyRefresh({
           // One wait for the whole source is enough. The next update tries again.
           brainNotReady = selected?.brain_getting_ready === true;
           if (budgetContinuation || driveTimeout || brainNotReady) break;
-          // A quiet recent pass leaves the history checkpoint unchanged.
-          if (runResult?.more_history === true && unchangedCheckpoint && !(dailyRecent && selected?.recent_pass)) break;
+          idle = unchangedCheckpoint ? idle + 1 : 0;
+          // An older file can use up one turn. Give the open list its next turn.
+          if (runResult?.more_history === true && unchangedCheckpoint && !(dailyRecent && selected?.recent_pass) &&
+              !(driveBacklog?.open_list && idle < 2)) break;
         } while ((isDrive || (isGmail && !gmailCause && runResult?.gmail_quota_paused !== true && runResult?.gmail_window_stalled !== true && windows < 32)) && runResult?.more_history === true &&
           Date.parse(timestamp(now)) < sourceDeadlineAt);
         if (runResult?.refresh_owner_deferred === true) {
@@ -776,8 +781,9 @@ export async function runDailyRefresh({
             ["approved_root", "recovery_blocked"].includes(entry.cause?.stage))?.cause;
           const completedAt = timestamp(now);
           const storage = isDrive && storageLine(runResult.entries?.find(entry => entry.key === source.run_key)?.storage_wait);
-          const waiting = backlog && !storage ? driveBacklog.waiting : 0;
-          const continuationReason = brainNotReady ? brainNotReadyMessage(isDrive ? "Google Drive" : "Gmail") : waiting ? driveBacklogMessage(driveRead, waiting, driveFileErrors) : storage || (driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
+          const { waiting = 0, held = 0, reviews = 0 } = backlog && !storage ? driveBacklog : {};
+          const open = waiting + held > 0, more = open && (driveBacklog.more === true || !driveCaughtUp);
+          const continuationReason = brainNotReady ? brainNotReadyMessage(isDrive ? "Google Drive" : "Gmail") : open ? driveBacklogMessage(driveRead, waiting, driveFileErrors, undefined, { more, reviews, held }) : storage || (driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
             cause ? dailySourceAttention({ source: source.source_names?.[0] || source.key, issue_code: cause.issue_code, cause }) : gmailCause ? "Gmail could not check saved messages. Ask your installer to check it." :
             isGmail && runResult.gmail_quota_paused ? GMAIL_QUOTA_PAUSE :
             isGmail && runResult.gmail_window_stalled ? "Gmail could not finish this window and will retry from its saved checkpoint." :
@@ -787,7 +793,9 @@ export async function runDailyRefresh({
           const receipt = Object.freeze({ schema_version: 1, kind: "daily_refresh_source",
             identity: plan.identity.id, source: source.source_names?.[0] || source.key,
             status: partialDrive ? "partial" : "deferred", started_at: sourceStartedAt, completed_at: completedAt,
-            ...(waiting ? { drive_files_read: driveRead, drive_waiting: waiting } : {}),
+            ...(open ? { drive_files_read: driveRead, drive_waiting: waiting,
+              ...(held ? { drive_held: held } : {}), ...(more ? { drive_more: true } : {}),
+              ...(reviews ? { drive_removal_reviews: reviews } : {}) } : {}),
             ...gmailCause, ...gmailOmissions, ...gmailReview,
             freshness_advanced: false, ...recent, more_history: true, windows_completed: windows,
             reason_code: brainNotReady ? "brain_getting_ready" : partialDrive ? (driveFileErrors ? "drive_file_errors" : "drive_backlog") :
@@ -1049,6 +1057,12 @@ export async function runDailyRefresh({
           missing_freshness_sources: freshness.missing,
           unadvanced_freshness_sources: freshness.notAdvanced,
           reason,
+          // The change list was read to its end and only new files failed. The
+          // day stays failed, but say what is missing, not that nothing was checked.
+          ...(outcome === "failed" && driveBacklog && driveCaughtUp && driveFileErrors && executionComplete && !freshnessUnknown && !loaderRefused ? {
+            drive_files_read: driveRead, drive_waiting: driveBacklog.waiting, reason_code: "drive_file_errors",
+            issue_code: "INGEST_FAILED", cause: { issue_code: "INGEST_FAILED", stage: "file_failed" },
+            reason: driveBacklogMessage(driveRead, driveBacklog.waiting, true) } : {}),
           ...(runResult?.auto_applied_removals?.length ? { auto_applied_removals: runResult.auto_applied_removals } : {}),
         });
         sourceResults.push(receipt);
@@ -1236,8 +1250,18 @@ function dailyReceiptWriter(plan, { home = homedir() } = {}) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
     const staged = `${path}.tmp-${process.pid}`;
-    writeFileSync(staged, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    renameSync(staged, path);
+    // Our own left-over of an earlier failed write must not stop this one.
+    rmSync(staged, { force: true });
+    try {
+      writeFileSync(staged, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+      // A virus scan or a backup can hold the receipt open for a moment.
+      replaceFileWithRetrySync(staged, path);
+    } catch (error) {
+      // A source's receipt is only a step: the closing receipt names every source again and
+      // replaces it. A lock on the step must not cost the later sources their turn.
+      if (receipt.kind !== "daily_refresh_source" || error?.supportCode !== LOCAL_FILE_LOCKED) throw error;
+      return;
+    } finally { rmSync(staged, { force: true }); }
     chmodSync(path, 0o600);
   };
 }
@@ -1619,6 +1643,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
         // conservative finish record still says failed. Replayed or unrelated
         // holds cannot explain a newer operational failure. Project only;
         // never change that finish record or its check_verified decision.
+        let manyHolds = null;
         if (kind === "drive" && entry?.run_key === "google_drive" && (entry.source_names?.length ?? 1) === 1 &&
             saved.last_failure?.error_class === "file_attention" &&
             !source.issue_code && !source.cause && source.reason_code !== "source_inventory_unavailable" &&
@@ -1632,13 +1657,16 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
               last_successful_run_at: saved.last_successful_run_at } }, { now: displayNow });
           const reasons = saved.last_failure.reason_counts;
           if (checked.tier === "ok" || (source.check_verified && (reasons?.removal_hold || reasons?.removal_kept))) return checked;
+          if (Object.values(reasons ?? {}).reduce((sum, n) => sum + n, 0) > SMALL_SET_ASIDE_LIMIT) manyHolds = checked;
         }
-        return ownerSourceStatus({ ...source, kind,
+        const told = ownerSourceStatus({ ...source, kind,
           documents: saved.documents, documents_with_searchable_text: saved.documents_with_searchable_text,
           state: source.check_verified ? "ok" : saved.state,
           coverage: saved.coverage,
           last_good_run_at: saved.last_successful_run_at,
         }, { now: displayNow, scheduled: entry?.owner === "worker-cron" || (entry?.owner === "daily-task" && dailyScheduled) });
+        // The line above knows nothing of these files. It must not call Drive OK while the status page asks for a review.
+        return manyHolds && told.tier === "ok" ? manyHolds : told;
       });
       const tier = result.reason_code === "daily_clock_rewind" && !scheduleAttention.length ? "Catching up"
         : scheduleAttention.length || displayRows.some(row => row.tier === "needs_you" && !row.delayed) ? "Needs you"

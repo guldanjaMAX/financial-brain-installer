@@ -13,6 +13,7 @@ const options = {
   platform: "win32", nodePath: String.raw`C:\Runtime\node.exe`,
   brainPath: String.raw`C:\Runtime\brain.mjs`,
   runnerPath: String.raw`C:\Runtime\operations\daily-refresh-run.mjs`,
+  windowsHostPath: String.raw`C:\Runtime\operations\daily-refresh-host.js`,
   nodeRealpath: (path) => path,
 };
 async function dailyDefinition(m, runnerOptions = {}) {
@@ -41,7 +42,7 @@ test("the no-QuickBooks daily definition pins Windows authorization version 4", 
   // while the logical authorization and predecessor must remain identical.
   const previous = await dailyDefinition(fixture, { windowsLegacyGuardedRunner: true });
   assert.equal(previous.definition_hash, definition.definition_hash);
-  assert.equal(definition.native_definition_hash, "sha256:168b1e446f6597beb0d66d3e2f7f5f27054d5aac56dbabc37e66d3769b6445dc");
+  assert.equal(definition.native_definition_hash, "sha256:88df34880a08bffc67e86ada10e4c5b5d097406f95e3f6263ac09694d3a00c30");
   assert.equal(previous.native_definition_hash, "sha256:557b9011c413ba1e5560a3dcb7695530bf5fed928ad68ed3fe6eb51daac52a91");
 });
 
