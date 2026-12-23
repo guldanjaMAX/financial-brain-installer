@@ -76,6 +76,7 @@ const RELEASE_REGRESSION_COMMANDS = [
   "node --test worker/test/transfer-wording-1222.test.mjs",
   "node --test worker/test/unread-pages-named.test.mjs",
   "node --test worker/test/zelle-names-1222.test.mjs",
+  "node --test worker/test/real-claude-own-sums-1224.test.mjs",
 ];
 
 const INTEGRATION_TEST_COMMANDS = [
