@@ -1,3 +1,5 @@
+import { ownerMoneyDay } from './money-format.js';
+import { retrievalTimeWindow } from './query-intent.js';
 import { answerSentences } from './answer-sentences.js';
 import { computeAnswerConfidence, ownerConfidence, ownerConfidenceLine } from './confidence.js';
 import { quickBooksLabel } from './quickbooks-label.js';
@@ -710,10 +712,10 @@ function requestedAmountClause(question, docs) {
 
 // Copy cells only from the standard monthly history layout. No sums,
 // inferred zeroes, cross-document joins or promotion of the evidence grade.
-function monthlySalesReading(question, used, asOf) {
+function monthlySalesReading(question, used, asOf, salesDay) {
   if (!/^(?:compare )?net sales this month (?:vs\.?|versus|with) last month by store[?.]?$/i.test(text(question))) return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf) || !Number.isFinite(Date.parse(asOf))) return null;
-  const current = asOf.slice(0, 7) + '-01';
+  const current = salesDay.slice(0, 7) + '-01';
   const previous = new Date(Date.parse(current) - 86400000).toISOString().slice(0, 7) + '-01';
   const stores = new Set(), lines = [];
   for (const doc of used) {
@@ -728,6 +730,10 @@ function monthlySalesReading(question, used, asOf) {
     const cells = [];
     for (const date of [previous, current]) {
       const parts = body.split('| ' + date + ' | ');
+      if (parts.length === 1) {
+        cells.push(date.slice(0, 7) + ' missing');
+        continue;
+      }
       if (parts.length !== 2) return null;
       const amount = parts[1].split(' |')[0];
       if (amount.length > 32 || !currencyCell.test(amount)) return null;
@@ -737,7 +743,8 @@ function monthlySalesReading(question, used, asOf) {
     lines.push(store + ' ' + cells.join(', ') + ' [' + doc.n + '].');
   }
   if (!lines.length) return null;
-  return 'Net sales in the store reports through ' + asOf + '. This month is partial. Other stores may be missing.\n' + lines.join('\n');
+  return 'Net sales for the two months ending in ' + salesDay.slice(0, 7) + ' from reports fetched on ' + asOf +
+    ' UTC. This month is partial. Other stores may be missing. ' + lines.join(' ');
 }
 
 // Select only a unique, cited, fully read record. The complete reading and
@@ -835,7 +842,22 @@ function storeReportLead(question, readable, used, asOf) {
 
 // Rebuild a single-store lead from its numbered result for the acceptance
 // boundary. Never authorize prose or a value merely because it has a marker.
-export function verifiedStoreLead(lead, results, cited) {
+export function verifiedStoreLead(lead, results, cited, window) {
+  // Rebuild every cell, including any missing month, from numbered sources.
+  // The UTC report day can overlap two local months. Require the exact range.
+  if (lead.startsWith('Net sales for the two months ending in ') && window?.basis === 'question') {
+    const rows = cited.map(n => ({ ...results[n-1], n }));
+    const fetched = String(rows.find(row => row.date_source === 'custom_api:fetched_date')?.ts).slice(0, 10);
+    const query = 'Compare net sales this month vs last month by store.';
+    for (const now of [Date.parse(fetched), Date.parse(fetched) + 86399999]) {
+      const expected = retrievalTimeWindow(query, { now, timeZone:window.time_zone });
+      if (!expected || expected.timeZone !== window.time_zone ||
+          expected.start !== Date.parse(window.from) || expected.end !== Date.parse(window.to) + 1) continue;
+      const day = ownerMoneyDay(now, window.time_zone)?.day;
+      return !!day && monthlySalesReading(query, rows, fetched, day) === lead;
+    }
+    return false;
+  }
   const match = /^(.{1,80}) net sales through (\d{4}-\d{2}-\d{2})\. (?:This month is partial\. )?(\d{4})-(\d{2})-01 .+ \[(\d+)\]\.$/.exec(lead);
   if (!match || !cited.includes(+match[5])) return false;
   const [, store, asOf, year, month] = match;
@@ -845,10 +867,10 @@ export function verifiedStoreLead(lead, results, cited) {
     storeReportLead('How much did ' + store + ' sell in ' + reportMonths[Number(month)-1] + ' ' + year, records, used, asOf) === lead;
 }
 
-function documentReadingLead(question, readable, used, requested, asOf) {
+function documentReadingLead(question, readable, used, requested, asOf, salesDay) {
   const fact = statementLead(text(question), readable, used) || storeReportLead(text(question), readable, used, asOf);
   if (fact) return fact;
-  const sales = monthlySalesReading(question, used, asOf);
+  const sales = monthlySalesReading(question, used, asOf, salesDay);
   if (sales) return sales;
   if (requested && used.includes(requested.doc) && moneyTokens(requested.row).length === 1) {
     const date = /\b\d{4}-\d{2}-\d{2}\b/.test(requested.row) ? '' : `As of ${dateLabel(requested.doc)}, `;
@@ -1102,7 +1124,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   screenedCount = 0, coverage = null, requestedSource = null, handoff = null, deterministicDraft = null, notice = null,
   verifiedPassageDraft = null, gmailReceipt = false,
   sourceClaims = null, sourceBoundDraft = null,
-  asOf = new Date(Date.now()).toISOString().slice(0,10) } = {}) {
+  asOf = new Date(Date.now()).toISOString().slice(0,10), salesDay = asOf } = {}) {
   if (handoff) {
     const answer = typeof handoff.answer === 'string' && handoff.answer.trim() ? handoff.answer
       : 'No bank rows have been read for this question. Read the available accounts and requested period, then report the observed figure with the missing coverage.';
@@ -1387,7 +1409,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     // it performs no retrieval/model calls and cannot recurse into this arm.
     const prior = finalizeDocumentAnswer({ question, draft, docs, approvedDocs,
       checks, gaps, degraded, searchComplete, retrievedCount, screenedCount,
-      coverage, requestedSource, deterministicDraft, verifiedPassageDraft, notice, asOf });
+      coverage, requestedSource, deterministicDraft, verifiedPassageDraft, notice, asOf, salesDay });
     if (prior.confidence.percent < percent) {
       add('Written prose retains the lower assessment of the retrieved source reading.',
         prior.confidence.missing.join(' '), 0);
@@ -1430,7 +1452,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     // into coverage. A brief attributed lead cannot approve applicability or
     // silently discard an inconvenient record, row, qualifier or excerpt.
     reading = answer;
-    answer = documentReadingLead(question, readable, used, requested, asOf);
+    answer = documentReadingLead(question, readable, used, requested, asOf, salesDay);
   }
   // Installation reconnects verify the canonical smoke footer from structured
   // evidence. The same coverage limits are already represented in smokeFacts.

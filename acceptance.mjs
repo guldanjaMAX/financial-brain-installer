@@ -245,7 +245,7 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
     }
   }
   const first = prose.split('\n', 1)[0];
-  let remaining = movedReading && verifiedStoreLead(first, payload.results, cited)
+  let remaining = movedReading && verifiedStoreLead(first, payload.results, cited, payload.time_window)
     ? prose.slice(first.length + 1) : prose;
   while (remaining) {
     const next = allowed.find(value => remaining === value || remaining.startsWith(value + "\n"));

@@ -930,8 +930,9 @@ function questionRetrievalWindow(env, url, question) {
   // Document-backed money has a stricter refuse-only contract that must see
   // outside-window and unreliably dated candidates in order to reject them.
   // Ledger questions have already had their chance to answer before this path.
+  const now = Date.now();
   const window = retrievalTimeWindow(question, {
-    now: Date.now(),
+    now,
     timeZone: env.BRAIN_TIMEZONE,
   });
   if (!window) return null;
@@ -940,6 +941,8 @@ function questionRetrievalWindow(env, url, question) {
 
   return {
     ...window,
+    // Compare owner months at request time. The fetch caption stays in UTC.
+    reportDays: { asOf: new Date(now).toISOString().slice(0, 10), salesDay: localWindowDay(now, window.timeZone) },
     public: { from, to, time_zone: window.timeZone, basis: "question" },
   };
 }
@@ -1117,7 +1120,7 @@ async function handleUnified(
     truth.gaps = [...gmailReceiptGaps(receipt, setAside > 0), ...(truth.gaps || [])];
     if (receipt.dated) prepareMailDocs(docs, results, receipt);
   }
-  const prepared = finalizeDocumentAnswer({question:q,docs,gmailReceipt:receipt?.dated || Boolean(receipt && setAside && !docs.length),
+  const prepared = finalizeDocumentAnswer({question:q,docs,...timeWindow?.reportDays,gmailReceipt:receipt?.dated || Boolean(receipt && setAside && !docs.length),
     gaps:truth.gaps || [],coverage,degraded,retrievedCount:rows.length,screenedCount:setAside,
     searchComplete:!degraded && !truth.status});
 
@@ -1472,7 +1475,7 @@ async function handleThinkRoute(
   }
   let safeDocumentResults = [];
   let safeSetAsideCount = 0;
-  let safeReceipt;
+  let safeReceipt, safeWindow;
   const read = async () => {
   const scope = await measureQueryStage(timing, "scope", () => applyBusinessScope(env, url));
   if (!scope.ok) return scope.response;
@@ -1514,7 +1517,8 @@ async function handleThinkRoute(
     filters: filtersFrom(url), entityScope, ledgerEligible: !taxQuestion.applicable }, async (ledgerGap) => {
       documentResponse = await handleDocumentThink(
         env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion,
-        (results, setAside, receipt) => {
+        (results, setAside, receipt, window) => {
+          safeWindow = window;
           safeDocumentResults = results;
           safeSetAsideCount = setAside;
           safeReceipt = receipt;
@@ -1549,11 +1553,12 @@ async function handleThinkRoute(
       gaps.push(...gmailReceiptGaps(safeReceipt, safeSetAsideCount > 0));
       prepareMailDocs(docs, safeDocumentResults, safeReceipt);
     }
-    const finalized = finalizeDocumentAnswer({question:q,docs,gaps,searchComplete:false,
+    const finalized = finalizeDocumentAnswer({question:q,docs,...safeWindow?.reportDays,gaps,searchComplete:false,
       gmailReceipt:safeReceipt?.dated || Boolean(deadline && !docs.length),
       retrievedCount:safeDocumentResults.length + safeSetAsideCount,screenedCount:safeSetAsideCount,
       checks:[{supported:false,complete:false,error:'The authenticated reading did not complete.'}]});
     return finalizedThink({mode:'think',...finalized,usedDocs:undefined,gaps,
+      ...(safeWindow ? { time_window:safeWindow.public } : {}),
       results:safeDocumentResults,citations:finalized.usedDocs.map(citationForDocument),
       evidence_gate:gmailReceiptGate(safeReceipt, finalized.usedDocs) ||
         {supported:false,complete:false,evidence:[],reason:'The authenticated reading did not complete.'}});
@@ -1646,7 +1651,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   const identity = documentIdentityDecision(windowed.rows, q);
   if (identity?.state === 'ambiguous') return finalizedThink(identityClarificationAnswer(identity));
   const results = identity?.rows || windowed.rows;
-  onSafeReading(results, setAside, newestGmail);
+  onSafeReading(results, setAside, newestGmail, timeWindow);
   const meaningSearchStatus = meaningSearch
     ? { ...meaningSearch, line: meaningSearchLine(meaningSearch) }
     : null;
@@ -2586,7 +2591,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   const passageAnswer = evidenceGate?.supported === true && answer === verifiedPassageDraft ? verifiedPassageDraft : null;
   // The mailbox comparison establishes only receipt order. A model's draft
   // about the contents must never replace the saved subject and receipt.
-  const finalized = finalizeDocumentAnswer({ question:q, gmailReceipt:newestGmail?.dated,
+  const finalized = finalizeDocumentAnswer({ question:q, ...timeWindow?.reportDays, gmailReceipt:newestGmail?.dated,
     draft:newestGmail ? null : passageAnswer ?? (evidenceGate?.supported === true && evidenceGate?.complete === true && !checkVerdicts.some(c=>c.supported!==true || c.complete!==true) ? answer : candidateDraft),
     verifiedPassageDraft:newestGmail ? null : passageAnswer,
     sourceClaims:verifiedSourceClaims, sourceBoundDraft:documentAnswerNotes.length || sourceBoundDocumentDraft ? checkedDocumentDraft : null,
