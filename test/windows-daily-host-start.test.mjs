@@ -34,3 +34,13 @@ function start(t, temp = "Temp", change = args => args) {
 for (const temp of ["Temp", "Иван 田中"]) test(`the daily starts with the TEMP folder ${temp}`, windows, t => {
   assert.equal(start(t, temp), NODE_RAN);
 });
+
+test("the daily starts when an editor has taken over .js files", windows, t => {
+  // Then WScript finds no engine for the extension. A copy of the host with an
+  // unknown extension shows the same without changing this computer's settings.
+  assert.equal(start(t, "Temp", (args, home) => {
+    const host = args.match(/"([^"]+daily-refresh-host\.js)" "/)[1], taken = join(home, "daily-refresh-host.taken");
+    copyFileSync(host, taken);
+    return args.replace(host, () => taken);
+  }), NODE_RAN);
+});

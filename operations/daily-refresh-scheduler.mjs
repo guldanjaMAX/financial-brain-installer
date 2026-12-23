@@ -73,7 +73,9 @@ const dailyHost = win32Path.join(process.env.SystemRoot || process.env.SYSTEMROO
 const windowlessHost = win32Path.join(win32Path.dirname(dailyHost), "..", "..", "wscript.exe");
 const hostFile = "daily-refresh-host.js";
 const ownHostPath = fileURLToPath(new URL("./" + hostFile, import.meta.url));
-const hostPrefix = path => "//B //NOLOGO " + quoteWindowsTaskArgument(path) + ' "';
+// Keep the previous implicit engine readable for upgrade and rollback.
+const implicitEngine = native => native?.arguments?.startsWith('//B //NOLOGO "') === true;
+const hostPrefix = (path, implicit) => "//B //NOLOGO " + (implicit ? "" : "//E:JScript ") + quoteWindowsTaskArgument(path) + ' "';
 const hostFlags = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command ";
 const hostScript = [
   "$ErrorActionPreference='Stop'",
@@ -110,7 +112,7 @@ const waitForLoad = [
 ];
 
 // Null keeps the older visible PowerShell host.
-function hiddenDailyArguments(node, tail, hostPath) {
+function hiddenDailyArguments(node, tail, hostPath, implicit) {
   const script = [...hostScript.slice(0, 2),
     "$s.FileName=" + quotePowerShellArgument(node),
     "$s.Arguments=" + quotePowerShellArgument(windowsDailyPrefix + tail),
@@ -119,7 +121,7 @@ function hiddenDailyArguments(node, tail, hostPath) {
   const args = hostFlags + quoteWindowsTaskArgument(script);
   // WScript's argument parser strips embedded quotes instead of applying
   // Windows backslash quoting. Keep the paths legible for native readback.
-  return hostPath ? hostPrefix(hostPath) + args.replaceAll("~", "~~").replaceAll('"', "~q") + '"' : args;
+  return hostPath ? hostPrefix(hostPath, implicit) + args.replaceAll("~", "~~").replaceAll('"', "~q") + '"' : args;
 }
 
 // The tools that run the task must be able to read it. The stable launcher runs
@@ -137,7 +139,7 @@ function windowsHostPath(launcher) {
 // another copy is still this Brain's daily task, so read the host it names.
 function registeredHostPath(native) {
   const path = native?.command === windowlessHost
-    ? /^\/\/B \/\/NOLOGO "([^"\r\n]+)" "/u.exec(native.arguments || "")?.[1] : null;
+    ? /^\/\/B \/\/NOLOGO (?:\/\/E:JScript )?"([^"\r\n]+)" "/u.exec(native.arguments || "")?.[1] : null;
   return path && win32Path.isAbsolute(path) && win32Path.basename(path) === hostFile &&
     win32Path.basename(win32Path.dirname(path)) === "operations" ? path : null;
 }
@@ -145,7 +147,7 @@ function registeredHostPath(native) {
 /** Definition options that rebuild the registered Windows action in its own form. */
 export function registeredWindowsForm(definition) {
   const native = definition?.native_contract;
-  if (native?.command === windowlessHost) return { windowsHostPath: registeredHostPath(native) };
+  if (native?.command === windowlessHost) return { windowsHostPath: registeredHostPath(native), windowsImplicitEngine: implicitEngine(native) };
   if (native?.command === dailyHost) return { windowsHostPath: null };
   return native?.arguments?.startsWith(windowsDailyPrefix) ? { windowsLegacyGuardedRunner: true } : { windowsLegacyDirectRunner: true };
 }
@@ -157,7 +159,7 @@ function windowsNodeAction(native) {
   if (!legacy && native?.command !== windowlessHost) return native;
   const hostPath = registeredHostPath(native);
   if (!legacy && !hostPath) return null;
-  const encoded = legacy ? native.arguments : native.arguments.slice(hostPrefix(hostPath).length, -1)
+  const encoded = legacy ? native.arguments : native.arguments.slice(hostPrefix(hostPath, implicitEngine(native)).length, -1)
     .replace(/~[~q]/gu, s => s === "~~" ? "~" : '"');
   if (!encoded?.startsWith(hostFlags)) return null;
   const script = encoded.slice(hostFlags.length + 1, -1)
@@ -165,7 +167,7 @@ function windowsNodeAction(native) {
   const pair = script.match(/\$s\.FileName='(.*?)';\$s\.Arguments='(.*?)';\$s\.UseShellExecute=/u);
   if (!pair) return null;
   const [node, args] = pair.slice(1).map(value => value.replace(/(['\u2018-\u201b])\1/gu, "$1"));
-  return args.startsWith(windowsDailyPrefix) && hiddenDailyArguments(node, args.slice(windowsDailyPrefix.length), hostPath) === native.arguments
+  return args.startsWith(windowsDailyPrefix) && hiddenDailyArguments(node, args.slice(windowsDailyPrefix.length), hostPath, implicitEngine(native)) === native.arguments
     ? {command:node, arguments:args} : null;
 }
 
@@ -385,7 +387,7 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   const windowsCommand = legacy ? nodePath : hostPath ? windowlessHost : dailyHost;
   const tail = platform === "win32" ? args.map(quoteWindowsTaskArgument).join(" ") : null;
   const windowsArguments = platform !== "win32" ? null : legacy
-    ? (options.windowsLegacyDirectRunner ? "" : windowsDailyPrefix) + tail : hiddenDailyArguments(nodePath, tail, hostPath);
+    ? (options.windowsLegacyDirectRunner ? "" : windowsDailyPrefix) + tail : hiddenDailyArguments(nodePath, tail, hostPath, options.windowsImplicitEngine);
   const logonXml = logon
     ? `<LogonTrigger><Enabled>true</Enabled><Delay>${logon.delay}</Delay><UserId>${xml(logon.user_id)}</UserId></LogonTrigger>`
     : "";
