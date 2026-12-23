@@ -52,7 +52,7 @@ for (const budget of [1,3]) test(`daily current pull leaves all ${budget} histor
   assert.equal(result.items[0].pulls.filter(p => p.backfill).length,budget);
   assert.ok(f.first('SELECT backfill_next FROM simplefin_connections').backfill_next>start);
   assert.equal(f.first('SELECT last_successful_sync_at FROM bank_feed_health').last_successful_sync_at,NOW);
-  assert.equal(f.first('SELECT requests_today FROM simplefin_connections').requests_today,budget+2);
+  assert.equal(f.first('SELECT requests_today FROM simplefin_connections').requests_today,budget+3,'the two first requests, the current one and the history');
 });
 
 test('ordinary one-request recovery retains its historical interval',async t => {

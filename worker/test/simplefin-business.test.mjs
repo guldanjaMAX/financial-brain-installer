@@ -62,7 +62,7 @@ async function connected(t, options = {}) {
   };
   f.finishBackfill = async (payload, now = NOW) => {
     for (let n=0; f.first('SELECT backfill_next<=backfill_end pending FROM simplefin_connections').pending; n++) {
-      assert.ok(n<12, 'bounded real historical requests');
+      assert.ok(n<20, 'bounded real historical requests');
       assert.equal((await f.pull(payload, now, true)).items[0].ok, true);
     }
     assert.equal(f.first('SELECT state FROM bank_feed_backfill').state, 'complete');
@@ -105,8 +105,11 @@ test('SF business: exclusive end bound includes the closing second and initial p
   const f = await connected(t), data = businessFeed();
   const cursor = f.first('SELECT backfill_next FROM simplefin_connections').backfill_next;
   assert.equal((await f.pull(data.response, NOW, true)).items[0].ok, true);
-  assert.equal(f.calls.length, 1);
-  assert.equal(Number(f.calls[0].get('end-date')), epoch('2026-11-05') - 43200);
+  // 90 days in two requests, because SimpleFIN recommends at most 45 days for one.
+  assert.equal(f.calls.length, 2);
+  assert.equal(Number(f.calls[1].get('end-date')), epoch('2026-11-05') - 43200);
+  assert.equal(f.calls[1].get('start-date'), f.calls[0].get('end-date'));
+  assert.equal(f.calls[0].get('end-date'), String(epoch('2026-09-21') - 43200));
   assert.equal(f.calls[0].get('start-date'), String(epoch('2026-08-07') - 43200));
   assert.equal(f.first('SELECT COUNT(*) n FROM fin_transactions').n, 0, 'assignment is still required');
   assert.equal(f.first('SELECT COUNT(*) n FROM simplefin_stage_transactions').n, data.oracle.count);
@@ -119,7 +122,7 @@ test('SF business: exclusive end bound includes the closing second and initial p
 test('SF business: pending rows are excluded beside posted controls; replacement posts once under a new id', async t => {
   const f = await connected(t), data = businessFeed();
   const pending = await f.pull(data.pending);
-  assert.equal(f.calls.length, 1, 'pending response reached the adapter');
+  assert.equal(f.calls.length, 2, 'pending response reached the adapter');
   assert.equal(pending.items[0].ok, true);
   assert.equal(f.first('SELECT COUNT(*) n FROM simplefin_stage_transactions').n, 1499,
     'posted control is staged while the pending authorization is excluded');
@@ -141,7 +144,7 @@ test('SF business: current structured and legacy reauthentication errors remain 
     assert.deepEqual((await simpleFinFeedStatus(f.env)).connections[0].provider_errors, ['Reconnect the credit institution to resume updates.']);
     assert.equal(f.first('SELECT backfill_next FROM simplefin_connections').backfill_next, start);
   }
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.length, 4);
   assert.equal((await f.pull(data.response)).items[0].partial, false, 'clear response is the green control');
 });
 
@@ -155,7 +158,7 @@ test('SF business: optional transactions and legacy org are accepted without inv
     const result = await f.pull({ accounts: [{ ...invalid, transactions: [] }], errlist: [] });
     assert.equal(result.items[0].code, 'simplefin_response_invalid');
   }
-  assert.equal(f.calls.length, 3, 'both invalid account decisions were reached');
+  assert.equal(f.calls.length, 6, 'both invalid account decisions were reached');
 });
 
 test('SF business: omitted available balance means the stated balance; malformed dates never become epoch zero', async t => {
@@ -682,7 +685,7 @@ for (const legacyId of ['["connection-b","account-b"]', 'ordinary-legacy', '["",
     value.accounts[0].transactions[0].id = 'txn-1';
     value.accounts[0].transactions[0].amount = '-20.00';
     const result = await f.pull(value);
-    assert.equal(f.calls.length, 1, 'new tuple reaches normal provider staging');
+    assert.equal(f.calls.length, 2, 'new tuple reaches normal provider staging');
     const unchanged = f.first('SELECT * FROM simplefin_account_assignments WHERE account_ref=?', ref);
     for (const [key, value] of Object.entries(legacy)) assert.equal(unchanged[key], value, `legacy ${key}`);
     assert.equal(f.first('SELECT raw_amount_minor FROM fin_transactions WHERE account_slug=?', slug).raw_amount_minor, -1000);
@@ -704,7 +707,7 @@ for (const legacyId of ['["connection-b","account-b"]', 'ordinary-legacy', '["",
 test('SF subset: an explicit warning-free transaction array cannot certify history without source review', async t => {
   const f = await connected(t), value = smallFeed();
   await f.pull(value); await f.assign(); await reviewKinds(f);
-  assert.equal(f.calls.length, 1, 'explicit provider subset was promoted');
+  assert.equal(f.calls.length, 2, 'explicit provider subset was promoted');
   assert.equal(f.first('SELECT COUNT(*) n FROM fin_transactions').n, 1);
   const answer = await f.ask('Show money out this month');
   assert.equal(answer.ledger.accounts[0].debits_minor,4321,'partial listing retains its independently known observed amount');
@@ -930,7 +933,7 @@ test('SF legacy identity: exact approved binding preserves ledger references and
   f.raw('UPDATE simplefin_account_assignments SET provider_account_id=source_account_id,connection_id=NULL');
   f.raw('UPDATE bank_feed_items SET last_synced_at=NULL');
   const refused=await f.pull(value);
-  assert.equal(f.calls.length,2);assert.equal(refused.items[0].code,'simplefin_account_identity_review_required');
+  assert.equal(f.calls.length,4);assert.equal(refused.items[0].code,'simplefin_account_identity_review_required');
   assert.deepEqual(f.first('SELECT id,account_slug,external_ref FROM fin_accounts'),original);
   const options={accountRef:account.account_ref,connectionId:'deposit-bank',now:NOW};
   const preview=await bindLegacySimpleFinAccount(f.env,options);assert.equal(preview.blocked,false);assert.equal(preview.mutation_count,0);
@@ -1233,7 +1236,7 @@ for (const [label,firstDay,secondDay,eventDay] of receiptTransitions) {
     assert.equal((await f.pull(value,at(firstDay),true)).items[0].ok,true);await f.assign();await reviewKinds(f);
     // Complete historical backfill through maintenance, rather than editing its cursor.
     for (let n=0;f.first('SELECT backfill_next<=backfill_end pending FROM simplefin_connections').pending;n++) {
-      assert.ok(n<12,'bounded synthetic historical backfill');
+      assert.ok(n<20,'bounded synthetic historical backfill');
       assert.equal((await f.pull(value,at(firstDay),true)).items[0].ok,true);
     }
     assert.equal(f.first('SELECT state FROM bank_feed_backfill').state,'complete');

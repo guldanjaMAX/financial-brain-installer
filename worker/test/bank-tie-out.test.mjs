@@ -40,7 +40,7 @@ test('daily provider truth exposes an omitted posting through the real maintenan
     entity_slug:'owner-business' }, { now:stamp('01') });
   await pull('02','100.00');
   await pull('03','90.00'); // Bank moved; the provider omitted the $10 debit.
-  assert.equal(calls, 3, 'the provider decision point was reached');
+  assert.equal(calls, 4, 'the provider decision point was reached, on the first day with two requests');
   const before = f.first('SELECT COUNT(*) AS n FROM fin_transactions').n;
   const answer = await queryMoney(f.env, { sql:'SELECT COUNT(*) AS postings FROM fin_transactions', period_end:'2026-12-03' },
     { now:() => Date.parse(stamp('03')) });

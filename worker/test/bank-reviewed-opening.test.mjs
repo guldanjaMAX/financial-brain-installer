@@ -33,7 +33,7 @@ async function setup(t, { opening = [], listed = [debit], balance = '80.00', sup
       return Response.json({accounts:[{id:'synthetic-account',name:'Checking',currency:'USD',balance:position,
         'balance-date':epoch(day),transactions}]});
     }});
-    assert.equal(calls,1);
+    assert.equal(calls,day==='08' ? 2 : 1,'the first 90 days are two requests');
     assert.equal(result.items[0].ok,true);
     assert.equal(saved().checked_at,stamp(day));
     return saved();

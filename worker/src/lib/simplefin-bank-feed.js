@@ -19,7 +19,10 @@ import {
 
 const PROVIDER = "simplefin";
 const BACKFILL_DAYS = 730;
-const WINDOW_DAYS = 90;
+// SimpleFIN recommends at most 45 days for one request and says that a longer one may be cut.
+// A cut answer looks complete, so days would be missing without a word. No request is longer.
+const WINDOW_DAYS = 45;
+const FIRST_DAYS = 90;
 const RANGE_ADVISORY = "Requested date range exceeds recommended range of 45 days. In the future, this may be capped.";
 const PROVIDER_ISSUE_LIMIT = 25;
 const UNREADABLE_ISSUE = "SimpleFIN reported an issue without readable details.";
@@ -1019,7 +1022,7 @@ async function requestWindow(env, tenantId, connection, stamp, currentFirst=fals
   // assignment receipts still fence promotion. Interrupted first pulls retry.
   if (connection.last_synced_at == null) {
     const end = dayOf(stamp);
-    return { start: addDays(end, -(WINDOW_DAYS - 1)), end, backfill: false };
+    return { start: addDays(end, -(FIRST_DAYS - 1)), end, backfill: false };
   }
   if (connection.backfill_next <= connection.backfill_end) {
     return {
@@ -1044,6 +1047,41 @@ async function requestWindow(env, tenantId, connection, stamp, currentFirst=fals
   }
   const start = next < addDays(end, -2) ? next : addDays(end, -2);
   return { start, end: [addDays(start, WINDOW_DAYS - 1), end].sort()[0], backfill: false };
+}
+
+/** The requests for one window, the newest last. The first days, and a window that an
+ * earlier version left open, are longer than one request may be. */
+function windowParts({ start, end }) {
+  const parts = [];
+  for (let to = end; to >= start; to = addDays(parts[0].start, -1))
+    parts.unshift({ start: [start, addDays(to, 1 - WINDOW_DAYS)].sort()[1], end: to });
+  return parts;
+}
+
+/** The parts of one window as one answer. The balances come from the newest part. An account
+ * that a part leaves out, or shows without its payments, stays incomplete and is asked again. */
+function joinParts(answers) {
+  if (answers.length === 1) return answers[0];
+  const expect = (sound) => { if (!sound) throw new SimpleFinError("simplefin_response_invalid", 502); };
+  const parts = answers.map((answer) => {
+    // Each part alone keeps the rules for an answer: an account once, and each of its payments once.
+    const { accounts } = validatePayload(answer);
+    const part = new Map(accounts.map(account => [JSON.stringify([account.conn_id ?? "", account.id]), account]));
+    expect(part.size === accounts.length);
+    for (const { transactions = [] } of accounts) expect(new Set(transactions.map(row => String(row?.id))).size === transactions.length);
+    return part;
+  });
+  const accounts = [...new Map(parts.flatMap(part => [...part]))].map(([key, { transactions, ...newest }]) => {
+    const shown = parts.map(part => part.get(key));
+    expect(shown.every(account => !account || account.currency === newest.currency));
+    if (!shown.every(account => Array.isArray(account?.transactions))) return newest;
+    // A payment on the border may be in both parts and counts once. The same reference
+    // with other facts stays twice here, and staging refuses it.
+    const rows = new Map(shown.flatMap(account => account.transactions).map(row => [JSON.stringify(row), row]));
+    return { ...newest, transactions: [...rows.values()] };
+  });
+  const list = name => answers.flatMap(answer => Array.isArray(answer[name]) ? answer[name] : []);
+  return { accounts, errlist: list("errlist"), errors: list("errors"), connections: list("connections") };
 }
 
 async function readAccessUrl(env, item) {
@@ -1139,40 +1177,48 @@ async function pullWindow(env, connection, item, {
   stamp,
   currentFirst=false,
   scheduled=false,
+  room=Infinity,
 }) {
   const { tenantId } = tenantReference(env);
   const window = await requestWindow(env, tenantId, connection, stamp,currentFirst);
+  const parts = windowParts(window);
+  if (parts.length > room) return null;
   const reservation = await reserveRequest(env, tenantId, item.item_ref, stamp);
   await bankAttemptStatement(env,tenantId,item.item_ref,stamp,scheduled).run();
   const revision = await beginWindowRevision(env, tenantId, item.item_ref, window, stamp, reservation);
-  let payload;
+  const answers = [];
   let accessUrl;
   let asked = false;
   try {
     accessUrl = await readAccessUrl(env, item);
-    const endpoint = new URL(accessUrl);
-    endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/accounts`;
-    endpoint.search = "";
-    endpoint.searchParams.set("version", "2");
-    endpoint.searchParams.set("start-date", String(Math.floor(Date.parse(`${window.start}T00:00:00Z`) / 1000)));
-    // The protocol excludes the end instant. Next midnight includes every
-    // second of the final day, including transactions at 23:59:59.
-    endpoint.searchParams.set("end-date", String(Math.floor(Date.parse(`${addDays(window.end, 1)}T00:00:00Z`) / 1000)));
-    const request = providerRequest(endpoint.href, "GET", "application/json", "simplefin_pull_request_invalid");
-    asked = true;
-    const response = await fetchImpl(request);
-    if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502,response.status);
-    if (response.status === 402) throw new SimpleFinError('simplefin_payment_required',502,response.status);
-    if (response.status === 429) throw new SimpleFinError('simplefin_rate_limited',429,response.status);
-    if ((response.status >= 300 && response.status < 400) || !response.ok) {
-      throw new SimpleFinError("simplefin_pull_refused", 502, response.status);
+    for (const part of parts) {
+      asked = false;
+      if (answers.length) await reserveRequest(env, tenantId, item.item_ref, stamp);
+      const endpoint = new URL(accessUrl);
+      endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/accounts`;
+      endpoint.search = "";
+      endpoint.searchParams.set("version", "2");
+      endpoint.searchParams.set("start-date", String(Math.floor(Date.parse(`${part.start}T00:00:00Z`) / 1000)));
+      // The protocol excludes the end instant. Next midnight includes every
+      // second of the final day, including transactions at 23:59:59.
+      endpoint.searchParams.set("end-date", String(Math.floor(Date.parse(`${addDays(part.end, 1)}T00:00:00Z`) / 1000)));
+      const request = providerRequest(endpoint.href, "GET", "application/json", "simplefin_pull_request_invalid");
+      asked = true;
+      const response = await fetchImpl(request);
+      if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502,response.status);
+      if (response.status === 402) throw new SimpleFinError('simplefin_payment_required',502,response.status);
+      if (response.status === 429) throw new SimpleFinError('simplefin_rate_limited',429,response.status);
+      if ((response.status >= 300 && response.status < 400) || !response.ok) {
+        throw new SimpleFinError("simplefin_pull_refused", 502, response.status);
+      }
+      answers.push(JSON.parse(await boundedText(response, MAX_BODY_BYTES)));
     }
-    payload = JSON.parse(await boundedText(response, MAX_BODY_BYTES));
   } catch (error) {
     // Before the request the trouble is the Brain's own, not SimpleFIN's.
     if (error instanceof SimpleFinError || !asked) throw error;
     throw new SimpleFinError("simplefin_pull_unavailable", 502);
   }
+  const payload = joinParts(answers);
   const { blockingIssueCount, providerIssues, ...staged } = await stageResponse(env, {
     tenantId,
     itemRef: item.item_ref,
@@ -1549,8 +1595,11 @@ async function runUsualReads(env, {
           if (persisted) current.backfill_next = persisted.backfill_next;
         }
       }
-      for (let request = 0; !currentPartial && request < limit; request++) {
-        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, scheduled });
+      for (let request = 0; !currentPartial && request < limit;) {
+        // A longer window needs two requests. It waits for the next run when this one has no room for both.
+        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, scheduled, room: request ? limit - request : undefined });
+        if (!pulled) break;
+        request += windowParts(pulled).length;
         pulls.push(pulled);
         if (pulled.partial || !pulled.backfill) break;
         const persisted = await env.DB.prepare(

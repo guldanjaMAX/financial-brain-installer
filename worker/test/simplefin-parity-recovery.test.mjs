@@ -98,7 +98,7 @@ async function boundaryReplay(t, sf = product, boundary = "2025-02-02") {
     { id: "next", posted: epoch(`${day(boundary, 1)}T00:00:00Z`), amount: "2.00" },
   ];
   const end = day(boundary, 8);
-  const r = await fixture(t, { sf, start: day(boundary, -89), end, rows: expected });
+  const r = await fixture(t, { sf, start: day(boundary, -44), end, rows: expected });
   await r.pull(end); await r.assign(); await r.pull(day(end, 1));
   await r.review();
   assert.equal(r.calls.length, 2, "both adjacent provider requests reached");
@@ -362,7 +362,9 @@ async function legacyModule(t) {
   let source = readFileSync(sourceUrl, "utf8").replace("if (transaction.pending === true) continue;", "");
   source = source.replace(/const revision = `\$\{POSTED_HISTORY_REVISION\}[^;]+;/, 'const revision = crypto.randomUUID();');
   source = source.replace('AND substr(revision,1,?)=?', 'AND (? IS NOT NULL OR ? IS NOT NULL)');
-  source = source.replace('`${addDays(window.end, 1)}T00:00:00Z`', '`${window.end}T23:59:59Z`');
+  source = source.replace('`${addDays(part.end, 1)}T00:00:00Z`', '`${part.end}T23:59:59Z`');
+  // It asked for 90 days at once.
+  source = source.replace('const WINDOW_DAYS = 45;', 'const WINDOW_DAYS = 90;');
   return moduleCopy(t, source, "legacy-contract");
 }
 
@@ -425,9 +427,10 @@ test("upgrade re-fetches the legacy exclusive-end gap before an affirmative paym
   assert.equal(r.f.first("SELECT coverage_status FROM fin_account_coverage").coverage_status, "partial");
   await r.pull("2025-02-11", { using: product });
   await r.pull("2025-02-12", { using: product });
-  assert.equal(r.calls.length, 3, "old request, exact repair and following request were dispatched");
+  assert.equal(r.calls.length, 4, "old request, exact repair in two parts and following request were dispatched");
   assert.equal(r.calls[1].from, r.calls[0].from);
-  assert.equal(r.calls[1].to, epoch("2025-02-03T00:00:00Z"));
+  assert.equal(r.calls[2].from, r.calls[1].to, "the second part starts where the first one ends");
+  assert.equal(r.calls[2].to, epoch("2025-02-03T00:00:00Z"));
   assert.deepEqual(r.f.rows("SELECT external_id FROM fin_transactions WHERE removed_at IS NULL ORDER BY external_id").map(row => row.external_id), ["before", "edge", "next"]);
   await r.review();
   assert.equal((await payment(r.f, "2025-02-02")).ledger?.found, true);
@@ -560,7 +563,7 @@ for (const [id, before, after, replay, failure] of [
   ["restore-moving-window-only-progress", 'const start = next < addDays(end, -2) ? next : addDays(end, -2);', 'const start = addDays(end, -2);', delayedRecovery, /outstanding history/],
   ["remove-overlapping-observation-fence", 'function observationFence() {', 'function observationFence() { return "1";', overlapReplay, /stale response reaches the ordered refusal decision/],
   ["allow-late-lower-order-claim", 'WHERE excluded.staging_revision>simplefin_sync_windows.staging_revision', 'WHERE 1', (t, sf) => sameClockReplay(t, sf, { delayedClaim: true }), /provider dispatch and claim decisions are distinguished/],
-  ["restore-last-second-endpoint", '`${addDays(window.end, 1)}T00:00:00Z`', '`${window.end}T23:59:59Z`', boundaryReplay, /exclusive endpoint/],
+  ["restore-last-second-endpoint", '`${addDays(part.end, 1)}T00:00:00Z`', '`${part.end}T23:59:59Z`', boundaryReplay, /exclusive endpoint/],
   ["abandon-failed-daily-window", 'if (retry) return', 'if (false && retry) return', recoveryReplay, /oldest failed interval/],
   ["trust-unversioned-history", 'export const POSTED_HISTORY_REVISION = SIMPLEFIN_POSTED_HISTORY_REVISION;', 'export const POSTED_HISTORY_REVISION = "";', upgradeReplay, /old boundary window is re-fetched/],
   ["skip-posted-reconciliation", 'if (reconciliation.statements.length)', 'if (false && reconciliation.statements.length)', replacementReplay, /exact replacement proposal reached/],

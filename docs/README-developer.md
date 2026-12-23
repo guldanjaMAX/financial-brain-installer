@@ -4188,8 +4188,14 @@ ID, Plaid secret, manifest endpoint, or browser SDK. `brain connect bank` may
 create a missing wrapping key and open the owner page. The one-time Setup Token
 is submitted from that page directly to the owner's Worker. The Worker records
 the claim decision before POST, encrypts the returned Access URL immediately,
-and never returns it to the CLI or browser. Scheduled pulls use at most three
-90-day windows per connection per day, with a durable 24-request hard limit.
+and never returns it to the CLI or browser. A run spends at most three requests
+per connection on history, one on today and, while a difference to the bank is
+open, one on late payments, with a durable limit of 24 requests a day. No
+request covers more than 45 days: SimpleFIN recommends that, and a longer answer
+that it cuts would look complete. The first 90 days, and an older 90-day window
+that is still open, are asked in two parts and kept as one answer. A payment
+that both parts show counts once, two parts that contradict each other are
+refused, and an account missing in one part keeps the window open.
 The Worker owns bank refresh independently of the Google cloud-refresh flag.
 The PC daily task can wake that same Worker importer; it never imports bank
 data locally and needs no ownership switch. HTTP 429 retains the history

@@ -87,7 +87,7 @@ test("RR-01: claim and pull construct native Requests with explicit Basic auth a
       setupToken: btoa(claimUrl.href), now: NOW, fetchImpl });
     assert.equal(result.status, 201);
     assert.equal((await pull(f, null, fetchImpl)).items[0].ok, true);
-    assert.deepEqual(calls, ["POST", "GET"]);
+    assert.deepEqual(calls, ["POST", "GET", "GET"]);
   } finally { f.close(); }
 });
 
@@ -310,7 +310,7 @@ test("RR-02: concurrent incomplete staging cannot race a backfill completion mar
   let completionReached = 0, chunks = 0;
   const windows = [];
   const corrected = payload(123);
-  for (const row of corrected.accounts[0].transactions.slice(2)) row.posted = Date.parse('2025-01-10T12:00:00Z') / 1000;
+  for (const row of corrected.accounts[0].transactions.slice(2)) row.posted = Date.parse('2024-12-10T12:00:00Z') / 1000;
   const provider = async request => {
     const url = new URL(request.url), from = Number(url.searchParams.get('start-date')), to = Number(url.searchParams.get('end-date'));
     windows.push([from, to]);
@@ -321,7 +321,7 @@ test("RR-02: concurrent incomplete staging cannot race a backfill completion mar
   };
   try {
     await connected(f);
-    f.raw("UPDATE simplefin_connections SET backfill_end='2024-12-31'");
+    f.raw("UPDATE simplefin_connections SET backfill_end='2024-11-20'");
     await pull(f, payload(2));
     f.env.DB.prepare = (sql) => {
       const statement = originalPrepare(sql);
@@ -353,8 +353,8 @@ test("RR-02: concurrent incomplete staging cannot race a backfill completion mar
     f.env.DB.prepare = originalPrepare; f.env.DB.batch = originalBatch; due(f);
     assert.equal((await pull(f, null, provider)).items[0].ok, true);
     ledger(f, 123);
-    assert.deepEqual(windows, Array.from({ length: 2 }, () => [Date.parse('2025-01-01T00:00:00Z') / 1000,
-      Date.parse('2025-04-01T00:00:00Z') / 1000]), 'interrupted next history interval is retried exactly');
+    assert.deepEqual(windows, Array.from({ length: 2 }, () => [Date.parse('2024-11-21T00:00:00Z') / 1000,
+      Date.parse('2025-01-05T00:00:00Z') / 1000]), 'interrupted next history interval is retried exactly');
     assert.equal(f.first("SELECT state FROM bank_feed_backfill").state, "complete");
   } finally { f.env.DB.prepare = originalPrepare; f.env.DB.batch = originalBatch; f.close(); }
 });

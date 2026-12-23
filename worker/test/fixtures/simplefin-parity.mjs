@@ -201,8 +201,8 @@ export async function buildParityLedgers({ sf = simplefin, book = moneyBook(), p
       await sf.assignSimpleFinAccountEntity(simple.env, { request_id: `parity-${row.account_ref}`, account_ref: row.account_ref, entity_slug: "store" }, { now: NOW });
     }
     // Make the next bounded scheduler slice due without advancing the clock.
-    // Ten historical requests plus current refreshes remain under 24/day.
-    for (let slice = 0; slice < 3; slice++) {
+    // Two first requests, seventeen historical ones and the refreshes remain under 24/day.
+    for (let slice = 0; slice < 6; slice++) {
       simple.raw("UPDATE simplefin_connections SET next_pull_at=?", NOW);
       await pull(NOW);
     }

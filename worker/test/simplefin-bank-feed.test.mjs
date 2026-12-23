@@ -176,8 +176,8 @@ test("the demo response stages owner choices, promotes four deduplicated transac
       now: "2026-09-28T12:00:00.000Z",
     });
     assert.equal(pulled.ran, 1);
-    assert.equal(fake.calls.filter((call) => call.method === "GET").length, 1,
-      "history waits on the first window until owner assignment permits verified promotion");
+    assert.equal(fake.calls.filter((call) => call.method === "GET").length, 2,
+      "after the two requests for the first 90 days, history waits until owner assignment permits verified promotion");
     assert.equal(fixture.first("SELECT COUNT(*) AS n FROM fin_transactions").n, 0,
       "unassigned account data remains staged");
 
@@ -250,7 +250,8 @@ test("a Bridge range advisory allows first sync and paged history while real err
     { id: "overlap", posted: epoch("2026-09-20"), amount: "-123.47" },
   ];
   let issue = null;
-  let reportAdvisory = false;
+  // No request is longer than 45 days now. The Bridge may still send its advisory.
+  let reportAdvisory = true;
   const fake = provider({ respond(target) {
     const start = Number(target.searchParams.get("start-date"));
     const end = Number(target.searchParams.get("end-date"));
@@ -292,9 +293,11 @@ test("a Bridge range advisory allows first sync and paged history while real err
   const history = await pull("2026-09-30");
   assert.equal(history.items[0].partial, false);
   assert.deepEqual(calls, [
-    [epoch("2026-07-01"), epoch("2026-09-29")],
-    [epoch("2026-06-15"), epoch("2026-09-13")],
-    [epoch("2026-06-15"), epoch("2026-09-13")],
+    [epoch("2026-07-01"), epoch("2026-08-15")],
+    [epoch("2026-08-15"), epoch("2026-09-29")],
+    [epoch("2026-06-15"), epoch("2026-07-30")],
+    [epoch("2026-06-15"), epoch("2026-07-30")],
+    [epoch("2026-07-30"), epoch("2026-09-13")],
     [epoch("2026-09-13"), epoch("2026-09-28")],
   ], "history pages are contiguous and overlap the first pull");
   assert.equal(fixture.first("SELECT backfill_next FROM simplefin_connections").backfill_next, "2026-09-28");
@@ -353,7 +356,7 @@ async function reviewPull(t) {
     const result = await runSimpleFinMaintenance(fixture.env, {
       fetchImpl: fake.fetchImpl, now: now(), maxRequestsPerItem: 1,
     });
-    assert.equal(fake.calls.length, before + 1, "the real Bridge pull reached its response decision");
+    assert.ok(fake.calls.length > before, "the real Bridge pull reached its response decision");
     return result.items[0];
   };
   const assign = async () => {
@@ -576,7 +579,7 @@ test("provider issues retain safe guidance without persisting access-credential 
       now: "2026-09-29T12:00:00.000Z",
       maxRequestsPerItem: 1,
     });
-    assert.equal(providerPulls, 1, "the provider issue-text decision point ran once");
+    assert.equal(providerPulls, 2, "the provider issue-text decision point ran for both parts of the first 90 days");
     assert.equal(result.items[0].partial, true,
       "green control: provider issues remain visible as a partial pull");
 
@@ -649,12 +652,12 @@ test("the durable request budget is monotonic across UTC rollback and later-day 
     });
     assert.equal(laterDay.items[0].ok, true,
       "green control: a strictly later UTC day starts a new budget bucket");
-    assert.equal(fake.calls.filter((call) => call.method === "GET").length, 1);
+    assert.equal(fake.calls.filter((call) => call.method === "GET").length, 2, "the first 90 days are two requests");
     const resetBudget = fixture.first(
       "SELECT request_day,requests_today FROM simplefin_connections",
     );
     assert.equal(resetBudget.request_day, "2026-09-30");
-    assert.equal(resetBudget.requests_today, 1);
+    assert.equal(resetBudget.requests_today, 2);
   } finally {
     fixture.close();
   }
@@ -708,7 +711,7 @@ test("the actual Worker cron runs a due SimpleFIN slice without exceeding three 
     });
     assert.ok(work, "the scheduled decision point registers its work with waitUntil");
     await work;
-    assert.equal(fake.calls.filter((call) => call.method === "GET").length, 1);
+    assert.equal(fake.calls.filter((call) => call.method === "GET").length, 2, "the first 90 days are two requests");
     assert.equal(fixture.first("SELECT COUNT(*) AS n FROM simplefin_sync_windows").n, 1);
   } finally {
     globalThis.fetch = previousFetch;

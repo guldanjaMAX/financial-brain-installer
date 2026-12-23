@@ -500,7 +500,8 @@ test("SimpleFIN provider objects remain readable through maintenance, status, an
     now: "2026-10-29T12:00:00.000Z",
     maxRequestsPerItem: 1,
   });
-  assert.equal(providerPulls, 1, "the provider message-shape decision point ran through real staging");
+  // The first 90 days take two requests.
+  assert.equal(providerPulls, 2, "the provider message-shape decision point ran through real staging");
   assert.equal(maintenance.items[0]?.partial, true);
   const expectedErrors = [...new Set(providerCases.map(row => row.expected))];
   const expectedIssues = expectedErrors.map(text => ({ kind: "blocking", text }));
@@ -525,7 +526,7 @@ test("SimpleFIN provider objects remain readable through maintenance, status, an
       now: new Date(Date.UTC(2026, 9, 30 + index, 12)).toISOString(),
       maxRequestsPerItem: 1,
     });
-    assert.equal(providerPulls, before + 1, "each provider shape reached staging");
+    assert.equal(providerPulls, before + 2, "each provider shape reached staging");
     assert.equal(result.items[0]?.partial, true);
     assert.deepEqual((await simpleFinFeedStatus(fixture.env)).connections[0]?.provider_issues,
       [{ kind: "blocking", text: expected }]);

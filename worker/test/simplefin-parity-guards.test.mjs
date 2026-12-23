@@ -71,7 +71,7 @@ test("an unread amount, partial response and failed replacement cannot certify c
     f.raw("UPDATE bank_feed_items SET last_synced_at=NULL");
     const before = fetches();
     await pull(fault);
-    assert.equal(fetches(), before + 1, "negative control reached the provider decision");
+    assert.ok(fetches() > before, "negative control reached the provider decision");
     assert.equal(f.first("SELECT coverage_status FROM fin_account_coverage").coverage_status, "partial");
     assert.ok(f.first("SELECT count(*) AS n FROM fin_transactions").n > 0, "saved data remains visible");
     f.raw("UPDATE bank_feed_items SET last_synced_at=NULL");
