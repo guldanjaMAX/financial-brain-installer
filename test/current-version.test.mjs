@@ -306,6 +306,14 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
 assert.deepEqual([...currentNotesOnly.matchAll(/^## (\d+\.\d+\.\d+)\b/gmu)].map(match => match[1]), [version],
   "whatsnew must show exactly one release heading for the installed version");
+assert.ok(currentNotesOnly.includes("- If your Mac loads Gmail each day, it also checks for new mail every half hour while awake. It saves messages first and starts on their attachments in the same check."));
+assert.ok(currentNotesOnly.includes("- On Mac and Windows, older Gmail attachments load a few at a time. Check how many are waiting and which files your Brain could not read."));
+assert.ok(currentNotesOnly.includes("- Google Drive checks for new files while older files wait for another try. Check the latest file and the waiting count."));
+assert.ok(currentNotesOnly.includes("- Your morning update tells you what loaded, what is catching up and what needs your help. Look for the time of the last check."));
+assert.ok(currentNotesOnly.includes("- If SimpleFIN does not answer, your Brain can try again later that day. Check the Banks page for a payment that posted late."));
+assert.ok(currentNotesOnly.includes("- You can add older bank records from a file. Your installer can show you which payments would leave your totals before taking the file back out."));
+assert.ok(currentNotesOnly.includes("- When you link an imported file to its bank account, they appear as one account. Check the total against your statement."));
+assert.ok(currentNotesOnly.includes("- If a passkey does not work, the sign-in page tells you how to try again."));
 assert.ok(currentNotesOnly.includes('- Your Brain warns you when storage reaches 85% full. At 92%, photos and older files can wait while new changes come in.'));
 assert.ok(currentNotesOnly.includes('- Drive checks new changes first and can load several files at once. Check the latest documents while older files catch up.'));
 assert.ok(currentNotesOnly.includes('- You can leave photos out of folder, Drive and Microsoft imports. Saved copies stay in your Brain. Scanned PDFs still follow your scan setting.'));
