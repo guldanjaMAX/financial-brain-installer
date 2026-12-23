@@ -111,6 +111,12 @@ const rpcError = (id, code, message, status = 200) => new Response(
   { status, headers: { "Content-Type": "application/json" } },
 );
 
+// Mail, calendar, status and text questions are read as the owner says them. With a date,
+// a list of places to look and instructions added, the Brain no longer knew the question.
+const OWN_WORDS = "The owner's own words, short and unchanged, for example: did i get any email yesterday. " +
+  'The Brain knows the date and checks every source by itself. Do not add a date, places to look, or how to answer. ' +
+  'In a follow-up add only the missing words: "and tomorrow" becomes "what do i have tomorrow".';
+
 const TOOLS = [
   helpNoteTool('send_help_note'),
   ...MONEY_TOOLS,
@@ -119,7 +125,7 @@ const TOOLS = [
     description: "Short non-money document and context lookups. For other document questions use search, then fetch. If an ask reply contains a bank-row money figure or a money refusal, recompute with brain_money_query and answer in five parts. ",
     inputSchema: {
       type: "object",
-      properties: { question: { type: "string", description: "The question, in natural language." } },
+      properties: { question: { type: "string", description: OWN_WORDS } },
       required: ["question"],
     },
   },
