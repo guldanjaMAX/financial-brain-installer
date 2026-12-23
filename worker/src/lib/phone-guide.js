@@ -6,6 +6,7 @@
 import { bankFeedEnabled, feedStatus } from './bank-feed.js';
 import { dailyHealthCauses } from './health-causes.js';
 import { PUBLIC_INSTALL_SMOKE_SOURCE } from './install-smoke.js';
+import { BRAIN_UPDATE_INSTRUCTIONS } from './brain-update-guidance.js';
 import { phoneService } from './phone-request.js';
 import { signInProvider } from './provider-signin.js';
 import { freshnessReport } from './store-d1.js';
@@ -19,7 +20,7 @@ const ABOUT = ['status', 'load_now', 'update', 'connect', 'add_file', 'run_repor
 // Claude Code on the owner's computer can have this connection too: there the
 // request is done, never sent back to the same computer.
 export const PHONE_GUIDE_INSTRUCTIONS = 'Outside Claude Code, for "update my Brain", "connect my Outlook", "add this file" or "run my report", ' +
-  `call ${PHONE_GUIDE} first. Never suggest a terminal. `;
+  `call ${PHONE_GUIDE} first. Never suggest a terminal. ` + BRAIN_UPDATE_INSTRUCTIONS;
 
 export const phoneGuideTool = () => ({
   name: PHONE_GUIDE,
@@ -260,7 +261,7 @@ function updateAnswer(brain) {
   if (brain.paused) return paragraphs(UPDATING, FINISH);
   if (version.status === 'update_available') return paragraphs(`Version ${version.latest_version} is ready. Your Brain runs version ${WORKER_VERSION}.`, step,
     'The update starts on your computer. I can\'t start it from this chat, and nothing has changed yet.');
-  if (version.status === 'unavailable') return paragraphs(`I could not check for a newer version just now. Your Brain runs version ${WORKER_VERSION}.`, `To check and update: ${step}`);
+  if (version.status === 'unavailable') return paragraphs(`I could not check for a newer version just now. Your Brain runs version ${WORKER_VERSION}. The update was not done here. It needs the computer your Brain was set up on.`, `To check and update: ${step}`);
   return paragraphs(`Your Brain already runs the newest version, ${WORKER_VERSION}. There is nothing to install.`,
     rows.length && `Your data: ${verdict(rows)} ${byItself(rows)}`, brain.unread);
 }

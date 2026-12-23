@@ -18,6 +18,7 @@ import { ANSWER_TIME_GAP, BUSY_BRAIN_LINE, RECORDS_IN_TIME_LINE, couldNotLook, e
 import { withBindings } from "./lib/worker-env.js";
 import { sourceStatusSummary } from "./lib/owner-source-status.js";
 import { storeAnswer } from './lib/store-answer.js';
+import { brainUpdateAnswer } from "./lib/brain-update-guidance.js";
 import { ownerStatusAnswer } from "./lib/owner-status-answer.js";
 import { answerServiceOwnerStatus } from "./lib/connector-answer.js";
 import { CONNECTOR_READ_SCOPE } from "./lib/connector-read-boundary.js";
@@ -1520,6 +1521,8 @@ async function handleThinkRoute(
     }, { tax: { env } }));
     return jsonResponse(cfo);
   }
+  const updating = brainUpdateAnswer(q);
+  if (updating) return finalizedThink(updating);
   // MCP callers perform their own assistant handoff. Human and scoped callers
   // need the shipped reader here: routing instructions contain no owner figure.
   const taxQuestion = measureQueryStage(timing, "premise_temporal", () => taxQuestionScopeAssessment(q, {
