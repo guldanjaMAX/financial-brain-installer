@@ -1,0 +1,112 @@
+// What the owner reads after a daily must match what is really left to do in Drive.
+// Real: daily loop, loader, Drive engine, saved state, owner sentence. Modelled: Google, the Brain, the clock.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { cmdLoad } from '../brain.mjs';
+import { loadState, saveState, loadedStateDigest } from '../ingest/run.mjs';
+import { openStateJournal } from '../ingest/state-journal.mjs';
+import { readCurrentIngestParts } from '../operations/ingest-part-proof.mjs';
+import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
+import { syncDriveFirstLoad } from '../operations/drive-repair.mjs';
+import { ownerSourceStatus } from '../worker/src/lib/owner-source-status.js';
+import { FAST, virtualClock, world } from './fixtures/drive-fast-replay.mjs';
+
+const start = Date.parse('2026-12-22T16:22:20Z'), DAY = 86_400_000;
+const policy = { rootFolderIds: ['root0'] };
+const waiting = (...ids) => Object.fromEntries(ids.map(id => ['drive:' + id, { id, retryable: true, code: 'file_failed' }]));
+
+/** One owner's Drive over several dailies. `prepare` fills Google and the saved state. */
+function owner(t, { state = {}, prepare = () => {}, google = drive => drive, unreadable = [], peers = [], engine = () => ({}) } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'drive-truth-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const manifest = join(dir, 'manifest.json'), path = join(dir, '.brain-ingest-drive.json');
+  writeFileSync(manifest, JSON.stringify({ corpora: { google_drive: { enabled: true } } }));
+  const clock = virtualClock(start), w = world({ clock }), windows = [], tried = [];
+  const saved = { ...w.state, sync_token: 'c0', drive_incremental_started_at: new Date(start - DAY).toISOString(),
+    drive_accepted_parts: {}, drive_scanned_versions: {}, ingest_pending_families: {}, drive_restore_pending: {},
+    drive_failures: {}, drive_pending_removals: {}, drive_first_load: [{ id: 'root0', shallow: false, checked: 10 }], ...state };
+  prepare(w, saved);
+  syncDriveFirstLoad(saved, policy, () => {});
+  saveState(path, saved);
+  const bad = new Set(unreadable);
+  const drive = google({ ...w.drive, getFileMetadata(get, id, opts) {
+    if (bad.has(id)) { tried.push(id); throw new Error('still unreadable'); }
+    return w.drive.getFileMetadata(get, id, opts);
+  } }, w);
+  const read = () => loadState(path, { strict: true, digest: true });
+  const ledgers = {};
+  const store = name => ({ read: () => ledgers[name] ?? null, write: value => { ledgers[name] = structuredClone(value); } });
+  const ingest = async lease => {
+    const current = read();
+    const journal = openStateJournal({ path, state: current, base: loadedStateDigest(current), assertOwned() {},
+      persist: value => saveState(path, value, { digest: true }) });
+    try {
+      const result = await w.run({ ...FAST, state: current, drive, dailyRecent: lease.dailyRecent, deadlineAt: lease.deadlineAt,
+        checkpoint: journal.checkpoint, save: journal.save, receipt: row => { w.receipts.push(row); },
+        readStoredPage: () => ({ families: new Set([...w.stored.keys()].map(id => 'drive:' + id)), nextCursor: null }), ...engine(w) });
+      if (journal.pending()) journal.checkpoint();
+      windows.push(result);
+      return result;
+    } finally { journal.close(); }
+  };
+  const source = (key, run_key = key) => ({ key, run_key, source_names: [run_key === 'google_drive' ? 'drive' : key],
+    class: 'machine-pull', owner: 'daily-task', status: 'ready' });
+  /** One daily, `hours` after the last one. */
+  const day = async ({ hours = 0, minutes = 30, scheduled = true, before = () => {} } = {}) => {
+    clock.block(hours * 3_600_000);
+    await before(w, clock.now());
+    const from = windows.length;
+    const daily = await clock.run(() => runDailyRefresh({
+      plan: { ready: true, enabled: true, identity: { id: 'drive-truth' }, manifest_path: manifest, max_runtime_minutes: minutes,
+        sources: [source('google_drive'), ...peers.map(name => source(name))] },
+      scheduledInvocation: scheduled, now: () => new Date(clock.now()), readFreshness: () => ({}),
+      progressStore: store('progress'), turnStore: store('turns'), acquireLock: () => ({ assertOwned() {}, release() {} }),
+      runSource: (given, lease) => given.run_key !== 'google_drive' ? { status: 'complete', loaded: 1 }
+        : cmdLoad(manifest, { flags: { only: given.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, log() {},
+          probes: { google_drive: () => ({ connected: true }) }, commands: { ingestRemote: () => ingest(lease) } }),
+    }));
+    const row = daily.sources.find(entry => entry.source === 'drive');
+    const told = ownerSourceStatus({ ...row, kind: 'drive' }, { scheduled: true, now: clock.now() });
+    t.diagnostic(JSON.stringify({ day: daily.status, drive: row.status, reason: row.reason_code, windows: windows.length - from, told: told.sentence }));
+    return { daily, row, told, state: read(), windows: windows.slice(from) };
+  };
+  return { day, w, clock, windows, tried, bad, path, read };
+}
+const files = (w, prefix, count, at = start - DAY) => {
+  for (let i = 0; i < count; i++) { w.add(prefix + i, 'text', { at }); w.change(prefix + i, at + i); }
+};
+/** Files that an earlier load brought in, each with the exact proof it leaves behind. */
+const loaded = (w, state, count) => {
+  const database = { instance: '1'.repeat(32), nonce: '2'.repeat(32), generation: 1 };
+  for (let i = 0; i < count; i++) {
+    const id = 'kept' + i, at = start - 90 * DAY, part = w.partOf({ source_id: id, content: `${id} as it was loaded` });
+    w.add(id, 'text', { at }); w.stored.set(id, part); state.done['drive:' + id] = 'loaded';
+    state.drive_accepted_parts['drive:' + id] = { revision: 'loaded', policy_fingerprint: 'scope', database, geometry: { size: 1000, overlap: 100 }, parts: [part] };
+  }
+};
+const old = (w, prefix, count) => { for (let i = 0; i < count; i++) w.add(prefix + i, 'text', { at: start - 90 * DAY }); };
+
+for (const [name, options] of [
+  ['the first load is still open', { state: { drive_first_load: null }, prepare(w, state) { delete state.drive_first_load; old(w, 'old', 600); } }],
+  ['a long list of changes is still open', { prepare(w) { files(w, 'new', 1500); } }],
+]) test('one waiting file does not hide that more is still to load: ' + name, async t => {
+  const h = owner(t, { ...options, unreadable: ['again'], state: { ...options.state, drive_failures: waiting('again') } });
+  const { row, told } = await h.day();
+  assert.ok(h.w.stored.size < h.w.files.size - 10, 'this day cannot finish');
+  assert.equal(row.status, 'partial');
+  assert.equal(row.drive_more, true);
+  assert.match(told.sentence, /files came in, and more are still to load\. 1 more is still waiting/);
+});
+
+test('a finished Drive with one waiting file does not claim that more is still to load', async t => {
+  const h = owner(t, { unreadable: ['again'], state: { drive_failures: waiting('again') }, prepare(w) { files(w, 'new', 3); } });
+  const { row, told } = await h.day();
+  assert.equal(row.drive_more, undefined);
+  assert.match(told.sentence, /3 files came in\. 1 more is still waiting/);
+  const quiet = await h.day({ hours: 24 });
+  assert.equal(quiet.row.drive_more, undefined);
+  assert.match(quiet.told.sentence, /No new files came in\. 1 more is still waiting/);
+});

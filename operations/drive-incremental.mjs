@@ -1669,7 +1669,9 @@ export async function driveIncrementalCommand({
     if (daily && waiting && !result.first_load_error && !state.drive_removal_recheck_error &&
         !result.refused && !result.storage_wait &&
         (!result.cause || ["recovery_blocked", "file_failed"].includes(result.cause.stage))) {
-      result.drive_backlog = { waiting, retries: result.retryable_failures, read: result.created + result.updated,
+      // An open folder walk, a saved list, a repair or photos are more than this queue.
+      const more = firstLoadPending(state) || driveRepairPending(state) || photosWaiting(state) > 0 || Boolean(state.drive_change_page);
+      result.drive_backlog = { waiting, more, retries: result.retryable_failures, read: result.created + result.updated,
         feed_caught_up: result.feed_caught_up === true, file_errors: result.failed > (result.failed_retries || 0) };
     }
     return { ...result, unread_inputs: unreadInputSummary(state) };
