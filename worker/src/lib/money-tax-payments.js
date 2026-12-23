@@ -76,6 +76,20 @@ export function taxPaymentRows(snapshot, decisions, { from, to }, possibleTaxYea
   return memoYear ? rows.sort(order) : [...rows.sort(order), ...excluded.sort(order)];
 }
 
+/** The posting year's sum over every payment found. The list can be cut, by max_rows or by the size of the reply. */
+export function taxPaymentTotals(posted) {
+  const totals = new Map();
+  for (const group of taxPaymentPage({ rows: posted }).groups) {
+    const key = JSON.stringify([group.tenant_id, group.currency]);
+    const total = totals.get(key) ?? { tenant_id: group.tenant_id, currency: group.currency, payments: 0, minor: 0n };
+    total.payments += group.count;
+    total.minor += BigInt(group.subtotal_minor);
+    totals.set(key, total);
+  }
+  return [...totals.values()].map(({ minor, ...total }) => ({ ...total,
+    total_minor: minor <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(minor) : String(minor), covers: 'every payment found in the posting year, listed or not' }));
+}
+
 export function taxPaymentPage(result) {
   const rows = [], excluded = [], adjacent_january_candidates = [], grouped = new Map();
   for (const row of result.rows) {

@@ -16,7 +16,7 @@ import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor,
 import { feedReplacementNotes } from './feed-replaces-import.js';
 import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, cleanMoneySnapshotSql, stagedMoneySnapshot, EMPTY_MONEY_MEMBERSHIP_CTE, classifiedMoneyCtes, moneyMembershipDecisions, MoneySnapshotLimitError } from './clean-money.js';
 import { missingPlaidTransferEvidence, readWithOptionalPlaidTransferEvidence } from './transfer-group-label.js';
-import { taxPaymentRows, taxPaymentPage } from './money-tax-payments.js';
+import { taxPaymentRows, taxPaymentPage, taxPaymentTotals } from './money-tax-payments.js';
 import { moneySummaryReply, prepareMoneySummary, unavailableMoneySummary } from './money-query-summary.js';
 export { CLEAN_MONEY_CTES, CLEAN_MONEY_VIEWS } from './clean-money.js';
 import { moneyConfidenceSnapshotSql, moneyConfidenceScope, confidenceAmountsSql,
@@ -741,10 +741,10 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
           const feedNotes=feedReplacementNotes(snapshot.feed_imports,period,null);
           return boundMoneyQueryReply(taxPaymentPage({
             ...(feedNotes.length && {feed_replacement_notes:feedNotes}),
-            ...dataLabel, preset: 'tax_payments', year: taxYear, rows, complete: !partial && !truncated, truncated,
+            ...dataLabel, preset: 'tax_payments', year: taxYear, posting_year_totals: taxPaymentTotals(posted), rows, complete: !partial && !truncated, truncated,
             truncated_reason: truncated ? 'row_limit' : null,
             as_of, window: { from: period.from, through: period.to }, evidence, confidence, confidence_text: confidenceText(confidence), ms: now() - started,
-            note: `${partial ? 'The transaction snapshot is incomplete. ' : ''}${truncated ? 'This list is partial. Increase max_rows for a larger list, up to 1,000 rows. ' : ''}Subtotals cover the listed posting-year rows only. ${taxJanuary ? 'The following January was searched for tax-payment candidates with memos naming the selected year. Receipts are needed to establish the applied tax period. ' : ''}Transaction tagging is unavailable in this version.`,
+            note: `${partial ? 'The transaction snapshot is incomplete. ' : ''}${truncated ? 'This list is partial. Increase max_rows for a larger list, up to 1,000 rows. ' : ''}Subtotals cover the listed posting-year rows only. The yearly totals include every tax payment found in the records checked, even if the list is cut short. ${taxJanuary ? 'The following January was searched for tax-payment candidates with memos naming the selected year. Receipts are needed to establish the applied tax period. ' : ''}Transaction tagging is unavailable in this version.`,
           }));
         }
         knownCounts.txn=snapshot.rows.length;knownCounts.coverage=snapshot.coverage.length;knownCounts.transfer_pairs=snapshot.pairs.length;
