@@ -584,10 +584,16 @@ function cleanConfiguredWithhold(payload, expectedModel) {
 // A list of saved mail in the order it came in is not a document/model probe:
 // the Worker writes every line of it from the saved times. The sources it
 // names must still be its own.
-function mailListProbe(payload) {
+function mailListProbe(payload, screenedSearch = false) {
   const contract = payload?.answer_contract, { answer, results, citations, gaps } = payload ?? {};
+  // A saved mail check can account for every hit without releasing
+  // a protected message. Keep the coverage warning and reject other gaps.
+  const withheld = screenedSearch && payload?.status === 'coverage_incomplete' && !payload.degraded &&
+    contract?.read_count === 0 && Array.isArray(gaps) &&
+    gaps.some(gap => gap?.type === 'gmail_receipt_withheld') &&
+    gaps.every(gap => ['gmail_receipt_withheld', 'sensitive_documents_withheld', 'history_unproven'].includes(gap?.type));
   if (contract?.kind !== 'document' || contract.saved_mail !== true || payload.mode !== 'think' ||
-      payload.model || payload.answer_error || payload.error || payload.status ||
+      payload.model || payload.answer_error || payload.error || (payload.status && !withheld) ||
       !Array.isArray(results) || !Array.isArray(citations) || !Array.isArray(gaps) ||
       typeof answer !== 'string' || !/^\S.*Coverage: .*Missing or counted twice: .*Estimates: .*How to check: /s.test(answer)) return false;
   const named = new Set([...answer.matchAll(/\[(\d+)\]/g)].map(match => Number(match[1])));
@@ -1511,7 +1517,7 @@ export class Acceptance {
         const bounded = r.status === 200 && !failure && n === 0 && Number.isSafeInteger(setAside) && setAside > 0 &&
           r.json.answer_contract?.rung === 4 && r.json.answer_contract.retrieved_count === setAside &&
           Array.isArray(r.json.gaps) && r.json.gaps.some(gap => gap?.type === 'sensitive_documents_withheld') &&
-          (mailListProbe({ ...r.json, mode: 'think', citations: [] }) ||
+          (mailListProbe({ ...r.json, mode: 'think', citations: [] }, r.json.mode === 'unified' && Array.isArray(r.json.citations) && !r.json.citations.length) ||
             answerResponseContractDiagnostic({ ...r.json, mode: 'think', citations: [] }) === null);
         return {
           failing: transientProbeHttp(r.status) || (n === 0 && !bounded) || failure,

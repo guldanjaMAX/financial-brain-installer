@@ -387,11 +387,11 @@ test('a mail question that the owner saved as a check never makes an update repo
   brain.save('before', yesterday('10:00'), { subject:'Older note' });
   brain.save('late', at('18', '10:00'), { subject:'Not ready' });
   brain.save('secret', at('17', '10:00'), { from:'Beryl <beryl@example.invalid>', body:'password: Hunter2-Sample-Secret-9931' });
-  const check = async (questions, change = body => body) => {
+  const check = async (questions, change = body => body, project = body => body) => {
     const suite = new Acceptance({ base:'https://fixture.invalid', adminKey:'fixture-label', manifest:{}, retrievalRetry:{ attempts:0 }, transientRetrievalAsWarnings:true,
       fetchImpl:async (url, init) => {
         const { q } = JSON.parse(init.body), think = new URL(url).pathname === '/api/rag/think';
-        return Response.json(think ? change(await brain.think(q)) : await brain.search(q));
+        return Response.json(think ? change(await brain.think(q)) : project(await brain.search(q)));
       } });
     await suite.tierRetrieval(questions);
     return suite.results;
@@ -403,6 +403,22 @@ test('a mail question that the owner saved as a check never makes an update repo
     // The list proves nothing about the answer model, and the check says so.
     assert.ok(results.some(row => row.status === 'warn' && row.name === 'document answer probe'), q);
     assert.ok(!results.some(row => row.name === 'think returns an answer'), q);
+  }
+  const protectedQuestion = ['emails from last thursday'];
+  const screened = await brain.search(protectedQuestion[0]);
+  assert.equal(screened.documents_set_aside, 1);
+  assert.equal(screened.results.length, 0);
+  assert.ok(screened.gaps.some(gap => gap.type === 'sensitive_documents_withheld'));
+  assert.ok((await check(protectedQuestion)).some(row => row.name === 'probe coverage' && row.status === 'warn'));
+  for (const alter of [
+    r => ({...r, documents_set_aside: 2}),
+    r => ({...r, gaps: [...r.gaps, {type:'gmail_receipt_lookup_failed'}]}),
+    r => ({...r, status:'search_unavailable'}),
+  ]) {
+    let projected = 0;
+    const checked = await check(protectedQuestion, undefined, body => { projected++; return alter(body); });
+    assert.equal(projected, 1);
+    assert.ok(checked.some(row => row.name === 'probe coverage' && row.status === 'fail'));
   }
   // A list that names a source it does not have is still a fault.
   for (const change of [body => ({ ...body, answer:body.answer.replace('[1]', '[7]') }), body => ({ ...body, answer:'You got mail.' }),
