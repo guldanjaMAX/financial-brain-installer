@@ -549,7 +549,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       [IO.File]::Exists($legacyManifest)) {
     $old = [IO.File]::ReadAllText($legacyManifest) | ConvertFrom-Json
     $oldPackage = [IO.File]::ReadAllText((Join-Path $local 'FinancialBrainClient\0436\package\package.json')) | ConvertFrom-Json
-    $legacyUpdate = $old.brain.version -ceq '0.4.36' -or ($oldPackage.version -ceq '0.4.36' -and $old.brain.version -ceq $Version)
+    $legacyUpdate = ![IO.File]::Exists((Join-Path $local 'FinancialBrainClient\0436\SETUP-FINISHED.json')) -and
+      ($old.brain.version -ceq '0.4.36' -or ($oldPackage.version -ceq '0.4.36' -and $old.brain.version -ceq $Version))
     if ($legacyUpdate -and $Archive -cne (Join-Path $local "FinancialBrain\state\setup-first-offer\brain-installer-$Version.tgz")) {
       Refuse-PublicNpmContract 'update_check_unavailable'
     }

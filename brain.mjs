@@ -40138,7 +40138,9 @@ export async function cmdUpdate(manifestPath, options = {}) {
           (existsSync(canonical) && sameInstallerPath(realpathSync.native(installed.path), canonical)))) {
         const pin = pinUpdateManifest(installed.path);
         const pkg = JSON.parse(readFileSync(join(run, "package", "package.json"), "utf8"));
-        if (pkg.version === "0.4.36" || pin.manifest.brain.version === "0.4.36") {
+        // Setup writes this receipt when its owner finished. Such a folder takes the ordinary
+        // update, now and for every later release. Only an unfinished one needs the witness route.
+        if ((pkg.version === "0.4.36" || pin.manifest.brain.version === "0.4.36") && !existsSync(join(run, "SETUP-FINISHED.json"))) {
           const { inspectUpdateCompatibility } = await import("./operations/update-compatibility.mjs");
           const { applySetupFirst } = await import("./operations/setup-first-update.mjs");
           const deps = compatibilityReaders(options);

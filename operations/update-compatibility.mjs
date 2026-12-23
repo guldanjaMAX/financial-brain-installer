@@ -214,9 +214,9 @@ const steps = {
 };
 
 function decision(e, targetCompatible) {
-  if (e.layout.startsWith("Setup ") && (e.layout !== "Setup 0436" || e.installed_version !== "0.4.48" ||
+  if (e.layout.startsWith("Setup ") && (e.layout !== "Setup 0436" || !["0.4.36", "0.4.48"].includes(e.installed_version) ||
       e.manifest_pointer !== "selected" || e.receipts.setup_finished !== true ||
-      e.launcher_bytes.setup_adapter !== "present")) return ["NEEDS-HELP", "setup_hold"];
+      (e.installed_version === "0.4.48" && e.launcher_bytes.setup_adapter !== "present"))) return ["NEEDS-HELP", "setup_hold"];
   return commonDecision(e, targetCompatible);
 }
 
