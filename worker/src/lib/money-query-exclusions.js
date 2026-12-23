@@ -21,6 +21,34 @@ export function moneyDepositParts({snapshot,decisions,period,accountSlugs,totals
   }).filter(Boolean);
 }
 
+// Each movement once, in dollars: whole cents were read out as dollars, and both sides were named.
+const MOVED = { own_transfer:'moved between own accounts',loan_proceeds:'of borrowed money',card_payment:'in card payments' };
+function movedInDollars(groups,rows) {
+  const said=[];
+  for(const currency of new Set(groups.map(g=>g.currency)))for(const kind of Object.keys(MOVED)) {
+    const sides=groups.filter(g=>g.currency===currency && g.money_kind===kind);
+    if(!sides.length)continue;
+    // Never hide a different one-sided movement under the larger gross side.
+    // Count repeated amounts separately, using all rows before display limits.
+    if(sides.length===2) {
+      const counts=new Map();
+      for(const row of rows)if(row.currency===currency && row.money_kind===kind) {
+        const amount=row.amount_minor;
+        counts.set(amount,(counts.get(amount)||0)+(row.direction==='inflow'?1:-1));
+      }
+      const excess=[...counts.values()];
+      if(excess.some(n=>n>0) && excess.some(n=>n<0)) {
+        const labels=sides.map(g=>moneyText(Number(g.amount),currency));
+        if(labels.every(Boolean))said.push(sides.map((g,i)=>labels[i]+(g.direction==='inflow'?' in':' out')).join(', ')+' '+MOVED[kind]);
+        continue;
+      }
+    }
+    const text=moneyText(Math.max(...sides.map(g=>Number(g.amount))),currency);
+    if(text)said.push(`${text} ${MOVED[kind]}`);
+  }
+  return said.length ? `Not in income or spending: ${said.join('; ')}.` : null;
+}
+
 // Separate gross movement legs from operating income/spending. Both account
 // legs remain auditable; never add them together as one economic payment.
 export function moneyMovementExclusions({snapshot,decisions,period,accountSlugs}, limit=20) {
@@ -35,7 +63,7 @@ export function moneyMovementExclusions({snapshot,decisions,period,accountSlugs}
         ? 'Loan funding between owned accounts or entities excluded from income and spending.'
         : 'Movement between owned accounts or entities excluded from income and spending.';
     rows.push({txn_uid:r.txn_uid,posted_on:r.posted_on,account_slug:r.account_slug,account:r.account,
-      direction:r.direction,currency:r.currency,amount_minor:r.amount_minor,money_kind:d.money_kind,why,
+      direction:r.direction,currency:r.currency,amount:moneyText(r.amount_minor,r.currency),amount_minor:r.amount_minor,money_kind:d.money_kind,why,
       ...(d.estimated?{estimated:true,missing:d.estimate_reason}:{})});
     const key=JSON.stringify([d.money_kind,r.currency,r.direction]),g=groups.get(key)||
       {money_kind:d.money_kind,currency:r.currency,direction:r.direction,rows:0,amount:0n};
@@ -43,9 +71,10 @@ export function moneyMovementExclusions({snapshot,decisions,period,accountSlugs}
   }
   if(!rows.length)return undefined;
   rows.sort((a,b)=>a.posted_on.localeCompare(b.posted_on)||a.txn_uid.localeCompare(b.txn_uid));
-  return {row_count:rows.length,truncated:rows.length>limit,
+  const in_dollars=movedInDollars([...groups.values()],rows);
+  return {...(in_dollars && {in_dollars}),row_count:rows.length,truncated:rows.length>limit,
     note:'Transfers, loans and card repayments are separate from income and spending. Amounts are gross posting legs by direction; the two sides of a transfer or repayment are not additive.'+
       (rows.length>limit?' The supporting list is partial. Read ordered txn rows for these money_kind values in the same accounts and dates to see the rest.':''),
-    amounts:[...groups.values()].map(({amount,...g})=>({...g,amount_minor:Number.isSafeInteger(Number(amount))?Number(amount):amount.toString()})),
+    amounts:[...groups.values()].map(({amount,...g})=>({...g,amount:moneyText(Number(amount),g.currency),amount_minor:Number.isSafeInteger(Number(amount))?Number(amount):amount.toString()})),
     rows:rows.slice(0,limit)};
 }
