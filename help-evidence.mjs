@@ -62,8 +62,8 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
       sourceRows.push(`Source ${n} cloud waiting: files: ${number(w.files)}; folders: ${number(w.folders)}; metadata unavailable: ${bool(w.metadata_unavailable)}; bounded: ${bool(w.bounded)}`);
     }
     if (s.kind === 'gmail') {
-      const counts = gmailAttachmentLine(s.gmail_attachments);
-      if (counts) sourceRows.push('Source ' + n + ' ' + counts);
+      const counts = gmailAttachmentLine(n, s.gmail_attachments);
+      if (counts) sourceRows.push(counts);
       const line = gmailStopLine(n, s.gmail_stop);
       if (line) failureRows.push(line);
     }

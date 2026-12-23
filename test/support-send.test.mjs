@@ -476,7 +476,7 @@ test("a validation rejection prints the complete reviewed draft", async () => {
 test("the shared help schema matches the site revision and the product's diagnostic allowlists", () => {
   const schema = readFileSync(new URL("../help-intake-contract.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   assert.equal(createHash("sha256").update(schema).digest("hex"),
-    "91715cc86d230be0aa30bf78fe11a5a77629f884b0f1bb03a0c9c50bae7f46c1",
+    "9d43906fe3a689ce8c4d05dbd14fcb4c08f485ae7ca466774904a02d13bddd8f",
     "Copy the same schema and update both repos' contract pins together");
   assert.deepEqual(SOURCE_DETAIL_OPERATIONS, sourceReceipt.SOURCE_DETAIL_OPERATIONS);
   const localReviewClasses = ["removal_hold", "removal_kept", "identity_review", "family_review", "item_retry", "unread_hold"];

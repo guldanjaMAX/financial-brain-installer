@@ -595,7 +595,6 @@ const validHelpReasonLine = (() => {
   return validate;
 })();
 
-/** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
 // Shared by the local log, the sealed bundle and the help intake. A frame
 // can only be a shipped module, never a provider path or an arbitrary basename.
 const gmailClasses = new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','URIError',
@@ -620,14 +619,23 @@ export function gmailStopFields(stop) {
     ...(gmailFiles.has(file) && Number.isSafeInteger(line) && line > 0 && line < 10000000 ? {file,line} : {})} };
 }
 
+// An older website turns a whole note down for one line it does not know. It
+// only skips the line when that reads "Source 1 some_name: ..." and holds no
+// number of five digits in a row and no word of 24 letters. Keep to that form:
+// then a new Brain can ask for help before the website knows its lines.
+const grouped = number => String(number).replace(/\B(?=(?:\d{3})+$)/gu, ',');
+const ungrouped = text => Number(text?.replaceAll(',', ''));
+
 export function gmailStopLine(n, stop) {
   const {gmail_stop:clean} = gmailStopFields(stop);
-  return clean ? `Source ${n} Gmail stop ${clean.class_name} ${clean.code ?? '-'} ${clean.file ? clean.file + ':' + clean.line : '-'}` : null;
+  if (!clean) return null;
+  const code = clean.code?.length < 24 ? clean.code : '-';
+  return `Source ${n} gmail_stop: ${clean.class_name} ${code} ${clean.file ? clean.file + ':' + grouped(clean.line) : '-'}`;
 }
 
 function validGmailStopLine(line) {
-  const match = /^Source ([1-9]\d{0,5}) Gmail stop (\w+) ([A-Za-z_]{3,48}|-) (?:([a-z.-]+):([1-9]\d{0,6})|-)$/u.exec(line);
-  return !!match && line === gmailStopLine(match[1], {class_name:match[2],code:match[3],file:match[4],line:Number(match[5])});
+  const match = /^Source ([1-9]\d{0,5}) gmail_stop: (\w+) ([A-Za-z_]{3,23}|-) (?:([a-z.-]+):([\d,]{1,9})|-)$/u.exec(line);
+  return !!match && line === gmailStopLine(match[1], {class_name:match[2],code:match[3],file:match[4],line:ungrouped(match[5])});
 }
 
 const gmailReasons = ['unsupported','inline_excluded','file_limit','message_limit','file_count_limit',
@@ -646,21 +654,22 @@ export function gmailAttachmentFields(value) {
   } };
 }
 
-export function gmailAttachmentLine(value) {
+export function gmailAttachmentLine(n, value) {
   const { gmail_attachments:counts } = gmailAttachmentFields(value);
   if (!counts) return null;
-  const reasons = Object.entries(counts.reasons).map(([key,n]) => key + ' ' + n);
-  return ['Gmail attachments', 'read ' + counts.read, 'waiting ' + counts.waiting,
-    'cannot be read ' + counts.cannot_read, ...reasons].join(' · ');
+  const rows = [['read', counts.read], ['waiting', counts.waiting], ['cannot be read', counts.cannot_read], ...Object.entries(counts.reasons)];
+  return `Source ${n} gmail_attachments: ` + rows.map(([name, count]) => name + ' ' + grouped(count)).join('; ');
 }
 
 function validGmailAttachmentLine(line) {
-  const match = /^Source [1-9]\d{0,5} (Gmail attachments · read (\d+) · waiting (\d+) · cannot be read (\d+)((?: · [a-z_]+ \d+)*))$/u.exec(line);
+  const match = /^Source ([1-9]\d{0,5}) gmail_attachments: read ([\d,]+); waiting ([\d,]+); cannot be read ([\d,]+)((?:; [a-z_]+ [\d,]+)*)$/u.exec(line);
   if (!match) return false;
-  const reasons = Object.fromEntries([...match[5].matchAll(/ · ([a-z_]+) (\d+)/gu)].map(([,k,n]) => [k,Number(n)]));
-  return match[1] === gmailAttachmentLine({read:Number(match[2]),waiting:Number(match[3]),cannot_read:Number(match[4]),reasons});
+  const [read, waiting, cannot_read] = match.slice(2, 5).map(ungrouped);
+  const reasons = Object.fromEntries([...match[5].matchAll(/; ([a-z_]+) ([\d,]+)/gu)].map(([, name, count]) => [name, ungrouped(count)]));
+  return line === gmailAttachmentLine(match[1], { read, waiting, cannot_read, reasons });
 }
 
+/** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
 export function validHelpEvidence(text, acceptExtraLine = () => false) {
   if(typeof text!=='string'||!text||new TextEncoder().encode(text).byteLength > HELP_MAX_DIAGNOSTICS_BYTES)return false;
   const numeric='(?:unknown|0|[1-9]\\d{0,9})',dt='(?:unknown|\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z)?)';

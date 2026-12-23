@@ -213,6 +213,31 @@ test('Gmail exception data cannot smuggle message lines, paths or arbitrary clas
   assert.deepEqual(gmailStopEvidence(hostile),{});
 });
 
+test('an older website skips the two Gmail help lines and does not turn the note down', async () => {
+  const { gmailAttachmentLine, gmailStopLine, validHelpEvidence } = await import('../help-intake-contract.mjs');
+  const lines = [
+    gmailAttachmentLine(1,{read:1234567,waiting:98765,cannot_read:12345,reasons:{credential_withheld:12345}}),
+    gmailStopLine(2,{class_name:'SourceIngestLockError',code:'source_ingest_lock_lost',file:'gmail-refresh-bridge.mjs',line:43210}),
+    gmailStopLine(3,{class_name:'TypeError',code:'a_code_with_more_than_that',file:'brain.mjs',line:7}),
+  ];
+  assert.deepEqual(lines,[
+    'Source 1 gmail_attachments: read 1,234,567; waiting 98,765; cannot be read 12,345; credential_withheld 12,345',
+    'Source 2 gmail_stop: SourceIngestLockError source_ingest_lock_lost gmail-refresh-bridge.mjs:43,210',
+    'Source 3 gmail_stop: TypeError - brain.mjs:7',
+  ]);
+  // What help-intake-grading.mjs on the website asks of a line that it does not know.
+  const field = /^[A-Za-z][A-Za-z _-]{0,60}(?: [1-9]\d{0,5})?(?: [a-z_]+)?: /u;
+  const looksPrivate = /\d(?:[\s().-]*\d){4,}|[\p{L}\p{N}_+/-]{24,}/u;
+  for (const line of lines) {
+    assert.ok(validHelpEvidence(line),line);
+    assert.ok(field.test(line) && !looksPrivate.test(line),line);
+  }
+  for (const forged of ['Source 1 gmail_attachments: read 1234; waiting 0; cannot be read 0',
+    'Source 1 gmail_attachments: read 1; waiting 0; cannot be read 1; private_name 1',
+    'Source 1 gmail_stop: TypeError - private.mjs:1','Source 1 gmail_stop: PrivateName - brain.mjs:1',
+    'Source 1 gmail_stop: TypeError - brain.mjs:0']) assert.equal(validHelpEvidence(forged),false,forged);
+});
+
 test('older files start while history remains and include the whole owner period', async () => fixture(async f => {
   f.ids = ['new'];
   f.hasMore = true;
