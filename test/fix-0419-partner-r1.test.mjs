@@ -799,6 +799,15 @@ async function importMutant(relativePath, replacements, dependencyPaths) {
     dependencies.push(
       "operations/repair/ledger.mjs",
       "operations/answer-selfcheck.mjs",
+      "operations/update-read-retry.mjs",
+      "operations/update-finish-checks.mjs",
+      "operations/upgrade-bookmark.mjs",
+      "operations/current-user-file.mjs",
+      "help-intake-contract.mjs",
+      "worker/src/lib/help-note.js",
+      "worker/src/lib/help-note-screen.js",
+      "worker/src/lib/help-intake-contract.js",
+      "worker/src/lib/version.js",
       "worker/src/lib/answer-selfcheck-reasons.mjs",
       "components/brain-http.mjs",
     );
