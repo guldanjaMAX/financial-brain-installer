@@ -127,6 +127,12 @@ function catchingUp(label, source, count) {
   return `${label} is catching up with ${number(count)} ${unit}${count === 1 ? "" : "s"} left${batch} for the next scheduled update.`;
 }
 
+export function driveBacklogMessage(read, waiting, fileErrors = false, label = LABELS.drive) {
+  const progress = read ? `${number(read)} ${read === 1 ? "file" : "files"} read.` : "No new files were loaded.";
+  return `${label} partly loaded. ${progress} ${number(waiting)} ${waiting === 1 ? "file is" : "files are"} still waiting for retry or restoration.` +
+    (fileErrors ? " Some files could not be read during this update." : "");
+}
+
 export function driveFirstLoadContinuing(source) {
   return source.status === "deferred" && source.reason_code === "drive_continuation_budget" &&
     source.more_history === true && !source.issue_code && !source.cause &&
@@ -168,6 +174,13 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   if (source.kind === "gmail" && (["SOURCE_PROGRESS_STALLED", "source_progress_stalled", "source_progress_checkpoint_unavailable"].includes(code) ||
       (validSourceProgress(source.progress) && source.progress.reason_code === "stalled"))) {
     return needs("Ask your installer to check the saved Gmail checkpoint.");
+  }
+  const driveErrors = source.reason_code === "drive_file_errors" && source.cause?.stage === "file_failed";
+  if (source.kind === "drive" && positive(source.drive_waiting) &&
+      (source.status === "partial" && (code === "drive_backlog" || driveErrors) ||
+       source.status === "deferred" && code === "drive_continuation_budget")) {
+    return make(driveErrors ? "needs_you" : "catching_up",
+      driveBacklogMessage(positive(source.drive_files_read), source.drive_waiting, driveErrors, label));
   }
   const drivePending = source.kind === "drive" && !source.issue_code && (
     driveFirstLoadContinuing(source) ||

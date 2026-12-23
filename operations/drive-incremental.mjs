@@ -315,7 +315,7 @@ export async function runDriveIncremental({
   // whether a long gap is worked from its newest change.
   concurrency = 1, newestFirst = false, photos = true,
   requested = new Set(), onWindow, folderLoadCounts, folderLoadId, bootstrapLimit = 0, retryUnread = () => false,
-  dailyRecent = false, priorTerminalToken, validateProgress = async () => true,
+  dailyRecent = false, daily = dailyRecent, priorTerminalToken, validateProgress = async () => true,
   // "Clean my Brain": true when the owner removed this file from the Brain.
   isOwnerRemoved = async () => false,
   // The same answer for up to 97 waiting files in one request.
@@ -730,11 +730,15 @@ export async function runDriveIncremental({
    */
   const listNewestFirst = async page => {
     const gap = page.newest_first, waiting = page.changes.slice(page.offset);
-    if (!gap && (page.terminal || !(now() - Date.parse(waiting.map(changeTime).find(Boolean)) > NEWEST_FIRST_AGE_MS))) return;
+    // A daily can run out of time even on one short page. Use the same
+    // saved checkpoint and latest-event deduplication for that page.
+    const dailyList = daily && (!page.terminal || waiting.length > 1);
+    if (!gap && !dailyList && (page.terminal || !(now() - Date.parse(waiting.map(changeTime).find(Boolean)) > NEWEST_FIRST_AGE_MS))) return;
     const newer = [], asked = new Set([page.token]);
     let { nextToken, terminal } = page, pages = 0;
     try {
       do {
+        if (terminal && !gap) break;
         const token = nextToken;
         if (asked.has(token)) throw new Error("Drive repeated a change page token");
         asked.add(token);
@@ -848,6 +852,8 @@ export async function runDriveIncremental({
       state.drive_change_token_at = timestamp();
       result.seeded = true;
       save();
+      // Once seeded, a daily must check changes before spending time on the walk.
+      if (dailyRecent && !bootstrapLimit && firstLoadPending(state)) return result;
       if (canWalk) {
         await firstLoad(bootstrapLimit || Math.max(1,Math.floor(budget.maxFiles / 2)), windowDeadline);
       } else if (bootstrapLimit && !storageWait(storagePercent,"first")) {
@@ -868,6 +874,20 @@ export async function runDriveIncremental({
     }
     if (bootstrapLimit) return result;
     feedStarted = true;
+    // A request can retry several times. Bound the entire daily list by the
+    // window, including backoff. No reply means the saved token stays put.
+    const listPage = async (pageSize, bounded = daily) => {
+      try {
+        return await drive.listChangePage(getToken, state.sync_token,
+          { pageSize, ...(bounded ? { deadlineAt: windowDeadline, now } : {}) });
+      } catch (error) {
+        if (daily && error.reason === "requestDeadline" && now() >= windowDeadline &&
+            !error.checkpointFailure && error.code !== "source_ingest_lock_lost") {
+          throw Object.assign(new Error("Drive change listing reached the window deadline."), { driveTimeEnded: true, cause: error });
+        }
+        throw error;
+      }
+    };
     // Proof and removal inventory can spend the whole window, even with
     // retries disabled. Give every daily its changes turn before those reads.
     let feedFirst = dailyRecent;
@@ -878,7 +898,7 @@ export async function runDriveIncremental({
       const prior = state.drive_change_page;
       if (!prior) {
         if (requested.has(state.sync_token)) throw new Error("Drive repeated a change page token");
-        const observed = await drive.listChangePage(getToken,state.sync_token,{pageSize:budget.pageSize,deadlineAt:windowDeadline,now});
+        const observed = await listPage(budget.pageSize, true);
         const page = {token:state.sync_token,...observed,offset:0};
         if (!validChangeCheckpoint(page,state.sync_token)) throw new Error("Drive saved page checkpoint is invalid; preserve it for review");
         state.drive_change_page = page;
@@ -890,7 +910,10 @@ export async function runDriveIncremental({
       // Finish a parked token transition or root check too. During repair
       // settle even a parked no-op before repair probes the token again.
       const page = state.drive_change_page;
-      feedFirst = !state.drive_history_turn && Boolean(page.changes.length ||
+      // The scheduled newest-first pass may span multiple minutes. A
+      // partially consumed page still takes precedence over old retries.
+      feedFirst = (daily && newestFirst && page.offset < page.changes.length) ||
+        !state.drive_history_turn && Boolean(page.changes.length ||
         prior && (page.nextToken !== page.token || page.root_verification || driveRepairPending(state) || budget.maxFiles === 1));
     }
     if (canWalk) {
@@ -960,7 +983,7 @@ export async function runDriveIncremental({
       const cached = state.drive_change_page;
       if (cached && !validChangeCheckpoint(cached,state.sync_token)) throw new Error('Drive saved page checkpoint is invalid; preserve it for review');
       if (!cached && requested.has(state.sync_token)) throw new Error('Drive repeated a change page token');
-      const observed = await drive.listChangePage(getToken,state.sync_token,{pageSize:budget.pageSize});
+      const observed = await listPage(budget.pageSize);
       const checkedPage = {token:state.sync_token,...observed,offset:0};
       if (!validChangeCheckpoint(checkedPage,state.sync_token)) throw new Error('Drive saved page checkpoint is invalid; preserve it for review');
       if (!cached) {state.drive_change_page = checkedPage;requested.add(state.sync_token);save();}
@@ -995,6 +1018,7 @@ export async function runDriveIncremental({
       // Reserve an admission for the feed except at the one-item minimum.
       const retryLimit = feedTurn ? 0 : Math.min(10, budget.maxFiles > 1 ? budget.maxFiles - 1 : 1, candidates.length);
       const turn = Array.from({ length:retryLimit }, (_, i) => candidates[(start + i) % candidates.length]);
+      const failedBefore = result.failed;
       await together(turn, concurrency, withinBudget, async uid => {
         const entry = state.drive_failures[uid] || state.drive_pending_removals[uid] || state.drive_restore_pending[uid];
         state.drive_retry_after = uid;
@@ -1006,6 +1030,7 @@ export async function runDriveIncremental({
         await process({ fileId: entry.id, file: { id: entry.id, name: entry.name } }, { recovery:true });
         save();
       });
+      if (result.failed > failedBefore) result.failed_retries = result.failed - failedBefore;
     }
     // While draining a single command, a proof-only slice can use the
     // preceding terminal page. Never advance the check time or certify the
@@ -1023,7 +1048,7 @@ export async function runDriveIncremental({
       if (!state.drive_change_page) {
         if (requested.has(state.sync_token)) throw new Error("Drive repeated a change page token");
         requested.add(state.sync_token);
-        const page = await drive.listChangePage(getToken, state.sync_token, { pageSize: feedLimit.pageSize });
+        const page = await listPage(feedLimit.pageSize);
         // Persist the exact page before sending anything. An offset alone is
         // unsafe if the provider compacts or changes a repeated page response.
         state.drive_change_page = { token: state.sync_token, ...page, offset: 0 };
@@ -1136,7 +1161,9 @@ export async function runDriveIncremental({
     // A saved page can be unfinished or contain a retryable item. Neither
     // means that the independent restore queue has had a turn yet.
     if (feedFirst && !result.cause && (result.pages || state.drive_change_page)) {
-      retriesDeferred = retryCandidates().length > 0;
+      // Even if every queued identity is in the unfinished page and hence
+      // excluded from retryCandidates, it still awaits its feed admission.
+      retriesDeferred = (daily && !result.feed_caught_up) || retryCandidates().length > 0;
     }
     if (result.feed_caught_up) result.complete = canComplete();
     return result;
@@ -1188,12 +1215,16 @@ export async function runDriveIncremental({
     // restore. Allow another window on measured progress, never completion.
     const advancing = repairAdvanced || result.created + result.updated > 0 || result.first_load?.checked > firstChecked ||
       state.drive_change_page?.offset > startOffset || (result.pages > 0 && !result.feed_caught_up);
-    // A quiet daily page deliberately gave restores no turn. Hand them
-    // one ordinary window, still subject to the usual progress and error gates.
+    // A slow start or list can exhaust the minute before the first admission.
+    // Neither the feed nor recovery has had a turn. Keep the feed first even
+    // when the next ordinary window reopens a previously saved page.
+    const feedOwed = !bootstrapLimit && !windowFailed && !result.cause && !result.pages && !result.scanned &&
+      (dailyRecent || daily && !advancing && now() >= windowDeadline);
+    if (feedOwed) state.drive_history_turn = false;
     const restoreAdvanced = Object.keys(state.drive_restore_pending).length < initialRestores &&
       !Object.keys(state.drive_restore_pending).some(uid => state.drive_failures[uid]?.retryable === true);
     const restoring = result.recovery_pending > 0 &&
-      (retriesDeferred || restoreAdvanced || advancing && !result.retryable_failures);
+      (feedOwed || retriesDeferred || restoreAdvanced || advancing && !result.retryable_failures);
     // A first-load folder cursor can advance without a write or a smaller
     // queue. The daily loop checks its saved position. A held-family repair
     // still needs measured progress, not just a freshly fetched page.
@@ -1207,7 +1238,7 @@ export async function runDriveIncremental({
       result.failed === photoRetries && !result.refused && !result.cause;
     // Either pass can spend the window before reaching an old decision error.
     // Keep the error for the next attempt. A failed read still vetoes this one.
-    const recheckDeferred = ((retriesDeferred && advancing) || walkAdvanced) &&
+    const recheckDeferred = (feedOwed || (retriesDeferred && advancing) || walkAdvanced) &&
       checkedDecisions.size === 0 && now() >= windowDeadline;
     const decisionBlocked = checking.size > 0 && Boolean(state.drive_removal_recheck_error) && !recheckDeferred;
     const continuationBlocked = (recoveryBlocked && !walkAdvanced) || decisionBlocked;
@@ -1307,6 +1338,7 @@ export async function driveIncrementalCommand({
   // Callers with a lease already own their continuation loop. An explicit file
   // limit also keeps its one-window meaning.
   const drain = !Number.isFinite(deadlineAt) && !flags.limit;
+  const daily = Number.isFinite(deadlineAt) && typeof dailyRecent === "boolean";
   if (drain || flags["max-minutes"] !== undefined) {
     deadlineAt = Math.min(deadlineAt ?? Infinity, started + maxMinutes * 60_000);
   }
@@ -1512,7 +1544,7 @@ export async function driveIncrementalCommand({
         drive, getToken, state, save, checkpoint, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread,
         concurrency, newestFirst, ownerRemovedAmong, storagePercent, photos,
         // Leased daily runs already make this distinction in the scheduler.
-        dailyRecent: dailyRecent && windowNumber === 0, runStartedAt:started,
+        dailyRecent: dailyRecent && windowNumber === 0, daily, runStartedAt:started,
         priorTerminalToken: drainingRestores && result?.feed_caught_up && !result.recovery_pending &&
           !result.progress_checked ? state.sync_token : undefined,
         folderLoadCounts, folderLoadId,
@@ -1614,6 +1646,16 @@ export async function driveIncrementalCommand({
       for (const line of checked?.lines || []) write(line);
     }
     write(renderDriveIncrementalStatus(state, display));
+    // A failed restore is also a retry. Count its identity once and keep
+    // removal decisions separate. Only return this after the closing receipt.
+    const waiting = result.recovery_pending + result.retryable_failures -
+      Object.keys(state.drive_restore_pending).filter(uid => state.drive_failures[uid]?.retryable === true).length;
+    if (daily && waiting && !result.first_load_error && !state.drive_removal_recheck_error &&
+        !result.refused && !result.storage_wait &&
+        (!result.cause || ["recovery_blocked", "file_failed"].includes(result.cause.stage))) {
+      result.drive_backlog = { waiting, retries: result.retryable_failures, read: result.created + result.updated,
+        feed_caught_up: result.feed_caught_up === true, file_errors: result.failed > (result.failed_retries || 0) };
+    }
     return { ...result, unread_inputs: unreadInputSummary(state) };
   } catch (error) {
     if (error?.code === "source_ingest_lock_lost") throw error;

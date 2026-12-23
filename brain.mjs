@@ -19837,6 +19837,10 @@ export async function cmdLoad(manifestPath, options = {}) {
             { ...options, automaticRemoval: true }) });
         entry.auto_applied_removals.push(...loaded.auto_applied_removals);
         const described = describeLoadResult(loaded.result);
+        // The daily must see the last queue count even when this window
+        // could only retry files. This never sets refreshSucceeded.
+        if (options.allowPartialRefresh === true && entry.key === "google_drive" && entry.legs.length === 1 &&
+            described.partial && loaded.result.drive_backlog) entry.drive_backlog = loaded.result.drive_backlog;
         if (loaded.result?.local_check) (entry.local_checks ??= []).push(loaded.result.local_check);
         if (described.partial && loaded.result?.budget_continuation) {
           const { files_loaded, files_total } = loaded.result.budget_continuation;
@@ -20062,7 +20066,7 @@ export async function cmdLoad(manifestPath, options = {}) {
     // must inspect every leg, including measured waiting/identity holds,
     // rather than losing accepted siblings in an aggregate loader exception.
     entry.key !== 'chosen_folders' &&
-    !entry.drive_feed_checked && !entry.drive_first_load_started &&
+    !entry.drive_feed_checked && !entry.drive_first_load_started && !entry.drive_backlog &&
     !entry.review_required && !(options.deferGmailRemovals && entry.manifestKey === "gmail" &&
       (entry.pending_removals || entry.gmail_review_count || entry.gmail_progress_deferred)));
   const unexpectedPartial = entries.some(entry => entry.status === "partial" && !entry.gmail_quota_paused &&
