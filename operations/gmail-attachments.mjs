@@ -91,6 +91,9 @@ export function gmailFileFailures(policyFingerprint) {
         if (tries < FILE_TRIES) state.gmail_attachment_messages[key] = { ...record, tries, tried_ms: now };
         else {
           const read = prefix?.outcomes.length || 0;
+          // A legacy prefix has no inventory for the tail. It still needs
+          // one successful message read to identify the outstanding files.
+          if (prefix && read === record.outcomes.length) continue;
           // Files that were already stored keep their proof for later checks.
           if (prefix?.proof) (state.gmail_attachment_accepted_parts ||= {})[key] = { ...prefix.proof,
             revision: record.revision, policy_fingerprint: prefix.policy };
@@ -235,9 +238,10 @@ async function settleGmailAttachments({ state, key, result, readCurrentParts, de
   assertOwned = () => {}, policyFingerprint }) {
   const envelopes = childEnvelopes(key, result);
   const previousParts = state.gmail_attachment_messages?.[key]?.outcomes || [];
-  recordGmailAttachments(state, key, result.attachments, result.version, true);
+  const pending = result.pendingAttachmentPaths?.map(mime_part_path => ({ mime_part_path, status: 'waiting' }));
+  recordGmailAttachments(state, key, pending ? [...result.attachments, ...pending] : result.attachments, result.version, true);
   const inventory = state.gmail_attachment_messages[key];
-  if (result.attachmentsPending) {
+  if (result.attachmentsPending && !pending) {
     inventory.outcomes.push(...previousParts.slice(result.attachments.length));
   }
   assertOwned(); save();

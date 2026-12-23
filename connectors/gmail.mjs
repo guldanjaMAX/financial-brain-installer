@@ -757,7 +757,10 @@ export async function toEnvelope(
       },
     }, { textSource: "native", textReliable: !incomplete }),
     version, attachments,
-    ...(attachments.length < inventory.length ? { attachmentsPending: true } : {}),
+    ...(attachments.length < inventory.length ? {
+      attachmentsPending: true,
+      pendingAttachmentPaths: inventory.slice(attachments.length).map(part => part.mimePartPath),
+    } : {}),
     ...(prefix ? { attachmentProof: prefix.proof } : {}),
   };
   } finally { release(); }
