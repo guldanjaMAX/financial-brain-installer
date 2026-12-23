@@ -41,7 +41,8 @@ export async function handleIngestPartProof(env, request, { writesPaused = false
   const [marker, rows, witness] = await env.DB.batch([
     env.DB.prepare('SELECT instance,nonce,generation FROM ingest_removal_generation WHERE id=1'),
     env.DB.prepare(`SELECT d.source_id,d.content_hash,
-      ${calendarRevision ? "d.document_date, json_extract(d.meta, '$.calendar_revision') AS calendar_revision," : ""}
+      ${calendarRevision ? `d.document_date, CASE WHEN json_extract(d.meta, '$.status') IS NOT 'cancelled'
+        THEN json_extract(d.meta, '$.calendar_revision') END AS calendar_revision,` : ""}
       (SELECT json_object('n',count(*),'distinct_n',count(DISTINCT chunk_ix),'first',min(chunk_ix),'last',max(chunk_ix))
        FROM (SELECT c.chunk_ix FROM chunks c WHERE c.doc_uid=head.doc_uid${activeChunkSql('c','head')} ORDER BY c.chunk_ix LIMIT 513)) AS chunk_range
       FROM json_each(?1) j CROSS JOIN documents d ON d.doc_uid=?2 || ':' || j.value

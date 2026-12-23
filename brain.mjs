@@ -17633,12 +17633,14 @@ async function cmdIngestCalendarRun(
     deletions: result.deletions,
     scope,
     checkpoint,
+    loadedBefore: !flags.reset && result.calendars.some(({ calendar_key }) => state[calendar_key]?.sync_token),
     readStored: async (envelopes) => {
       // A restored family can have the same ID and an older revision.
       try {
         const proof = await (options.readCurrentIngestParts ?? readCurrentIngestParts)({
           base, adminKey, source: sourceName, envelopes: envelopes.map(sanitizeIngestEnvelope),
           assertOwned: assertLockOwned, matchCalendarRevision: true, request: http,
+          deadlineAt: options.ingestDeadlineAt,
         });
         return new Set(proof?.parts.map(({ source_id }) => source_id));
       } catch (error) {

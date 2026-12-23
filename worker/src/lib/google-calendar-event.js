@@ -113,11 +113,15 @@ export function normalizeConfig(config = {}) {
  * is exactly the failure this product cannot ship, so the fingerprint is
  * stored next to the token and a mismatch discards the token and resyncs.
  * A slow correct resync beats a fast wrong delta.
+ *
+ * The version also moves when the WORDS of an event change. Most meetings never
+ * change again, so without one full read they would keep the old words for good.
+ * That read sends only the events whose words changed (`sendCalendarWindows`).
  */
 export function paramFingerprint(config, calendar) {
   const cfg = config.calendars ? config : normalizeConfig(config);
   return [
-    `v1`,
+    `v2`,
     `cal=${calendar ? calendar.id : ""}`,
     `single=${cfg.singleEvents}`,
     `deleted=true`,
