@@ -1,6 +1,6 @@
 import { isStorageFull, STORAGE_FULL, storageLine } from "../worker/src/lib/storage.js";
 import { LocalCheckTimeout } from "./local-check.mjs";
-import { CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
+import { CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
 import { sourceProgress, sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.mjs';
@@ -482,9 +482,14 @@ export async function runDailyRefresh({
           Date.parse(attempt.slot), now().getTime() + BANK_READBACK_CLOCK_SKEW_MS);
       }
       const bankComplete = bankResult.complete && !needsSlotProof;
+      const bankCheckedAt = timestamp(now);
+      const banksToReview = (bankResult.bank_status?.connections ?? []).filter(bank => bank?.needs_attention).length;
       const receipt=Object.freeze({schema_version:1,kind:'daily_refresh_source',identity:plan.identity.id,
         source:'bank_activity',status:bankComplete ? 'complete':'partial',started_at:startedAt,
-        completed_at:timestamp(now),freshness_advanced:false,
+        completed_at:bankCheckedAt,freshness_advanced:false,
+        // A complete result means that every bank was read back without an open problem.
+        ...(bankComplete ? { check_verified:true, last_check_at_after:bankCheckedAt } : {}),
+        ...(!bankComplete && banksToReview ? { banks_to_review:banksToReview } : {}),
         reason_code:needsSlotProof ? "bank_slot_unverified" : bankComplete ? "bank_safety_net_checked" : "bank_sync_needs_attention",
         reason:needsSlotProof ? "A successful bank sync for this daily slot has not been verified."
           : bankResult.message || 'Bank sync needs attention. Review Access > Banks.',
@@ -1170,6 +1175,15 @@ function freshnessMap(inventory) {
   }]));
 }
 
+// Owners read these lines on this computer, so show its own time of day.
+function checkedCopy(value, timeZone) {
+  const at = new Date(value);
+  const options = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+  let text;
+  try { text = at.toLocaleString("en-US", { ...options, timeZone }); } catch { text = at.toLocaleString("en-US", options); }
+  return ` Checked ${text.replace(/\s+/gu, " ")}.`;
+}
+
 function dailyReceiptWriter(plan, { home = homedir() } = {}) {
   const directory = join(resolve(home), ".brain", "daily-receipts");
   const path = join(directory, `${plan.identity.id}.json`);
@@ -1507,6 +1521,9 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       const displayRows = result.sources.map(source => {
         const entry = plan.sources.find(row => row.key === source.source || row.source_names?.includes(source.source));
         if (source.reason_code === "local_read_failed") return { tier: "needs_you", label: "Needs you", sentence: source.reason };
+        if (source.reason_code === "bank_sync_needs_attention") {
+          return { tier: "needs_you", label: "Needs you", sentence: bankAttentionMessage(source.banks_to_review) };
+        }
         if (source.gmail_review_count > 0 && !source.issue_code) {
           const messages = source.gmail_review_count === 1 ? "message needs" : "messages need";
           return { tier: "needs_you", label: "Needs you",
@@ -1571,7 +1588,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
           const failure = source.status === "failed" ? "The source refresh failed or refused its work. Try this source again. " : "";
           log(`Needs you: ${source.source}. ${failure}${action} | source_inventory_unavailable: source freshness could not be read. Help: ${SOURCE_INVENTORY_HELP_URL}`);
         } else {
-          const line = ownerStatusLine(row) + (source.check_verified ? ` Checked ${source.last_check_at_after}.` : "");
+          const line = ownerStatusLine(row) + (source.check_verified ? checkedCopy(source.last_check_at_after, plan.timezone) : "");
           log(renderCliCommands(line, { platform: options.platform ?? process.platform }));
         }
       }

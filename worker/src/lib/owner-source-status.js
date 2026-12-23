@@ -128,9 +128,9 @@ function catchingUp(label, source, count) {
 }
 
 export function driveBacklogMessage(read, waiting, fileErrors = false, label = LABELS.drive) {
-  const progress = read ? `${number(read)} ${read === 1 ? "file" : "files"} read.` : "No new files were loaded.";
-  return `${label} partly loaded. ${progress} ${number(waiting)} ${waiting === 1 ? "file is" : "files are"} still waiting for retry or restoration.` +
-    (fileErrors ? " Some files could not be read during this update." : "");
+  const progress = read ? `${number(read)} ${read === 1 ? "file" : "files"} came in.` : "No new files came in.";
+  return `${label} is partly loaded. ${progress} ${number(waiting)} more ${waiting === 1 ? "is" : "are"} still waiting and will be tried again at the next update.` +
+    (fileErrors ? " Some files could not be read this time." : "");
 }
 
 // A folder check can finish while a few files stay unreadable. Saving a file
@@ -139,6 +139,13 @@ export function localReadFailureMessage(files, label = LABELS.upload) {
   const one = files === 1;
   return `${label}: ${number(files)} ${one ? "file" : "files"} could not be read. All other files were checked. ` +
     `Open ${one ? "that file" : "each one"} and save it again, or take it out of the folder. The next update will try again.`;
+}
+
+// A bank with an open problem needs the owner. An unfinished check does not.
+export function bankAttentionMessage(banks = 0, label = LABELS.bank_activity) {
+  return `${label}: ` + (banks > 0
+    ? `${banks === 1 ? "One bank needs" : `${number(banks)} banks need`} a look. Open Access, then Banks, to see what to do.`
+    : "The bank check did not finish. The next update will try again.") + " Your saved records are still available.";
 }
 
 export function driveFirstLoadContinuing(source) {

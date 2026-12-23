@@ -20,6 +20,10 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+// Owner lines show the plan's own time of day.
+const ownerTime = (value, timeZone) => new Date(value).toLocaleString("en-US",
+  { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone }).replace(/\s+/gu, " ");
+
 import { buildDailyRefreshDefinition } from "../operations/daily-refresh-scheduler.mjs";
 import { runDailyRefresh, runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
 import { acquireBrainLifecycleLock } from "../operations/brain-lifecycle-lock.mjs";
@@ -862,7 +866,7 @@ test("daily owner copy preserves each closed provider withholding cause", async 
     assert.equal(sourceReceipt?.docs_withheld, docsWithheld, `${arm.label}: exact count is durable`);
     assert.deepEqual(sourceReceipt?.withheld_reasons, arm.reasons, `${arm.label}: exact closed map is durable`);
     assert.match(ownerLine, arm.ownerPattern, `${arm.label}: the owner sees the cause and action`);
-    assert.match(ownerLine, new RegExp(`Checked ${observedAt}`), `${arm.label}: the completed check time is visible`);
+    assert.ok(ownerLine.endsWith(` Checked ${ownerTime(observedAt, ownerPlan.timezone)}.`), `${arm.label}: the completed check time is visible`);
     ownerLines.push(ownerLine);
   }
 
@@ -903,7 +907,7 @@ test("daily owner copy preserves each closed provider withholding cause", async 
   assert.equal(successDecisions, 1, "success: the source decision was reached");
   assert.equal(successInventoryDecisions, 2, "success: both inventory decisions were reached");
   assert.equal(successResult.status, "complete", "success remains the completed green control");
-  assert.equal(successOwnerLine, `OK: Microsoft 365 is up to date. Checked ${observedAt}.`);
+  assert.equal(successOwnerLine, `OK: Microsoft 365 is up to date. Checked ${ownerTime(observedAt, ownerPlan.timezone)}.`);
   assert.equal(new Set(ownerLines).size, causeArms.length, "all withholding siblings render distinctly");
   assert.ok(ownerLines.every((line) => line !== successOwnerLine), "no withholding arm renders like success");
 });
@@ -2279,7 +2283,7 @@ test("Gmail catch-up distinguishes recorded check time from unrecorded coverage"
         assert.equal(source.freshness_advanced, true);
         assert.equal(source.no_change, false);
         assert.equal(source.last_check_at_after, checked);
-        assert.equal(line, `OK: Gmail is up to date. Checked ${checked}.`);
+        assert.equal(line, `OK: Gmail is up to date. Checked ${ownerTime(checked, gmailPlan.timezone)}.`);
       } else {
         assert.match(line, /Needs you: Gmail/u, "stalled or incomplete work has no verified progress");
       }
