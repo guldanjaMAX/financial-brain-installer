@@ -262,6 +262,38 @@ test("finished Setup pilot requires the remembered 0436 owner and matching Finis
   await check("NEEDS-HELP", "recovery");
 });
 
+test("a finished 0.4.36 Setup takes the ordinary update without a signed adapter, an unproven one stays on hold", async t => {
+  const f = fixture(t, "win32", "0.4.36", "0436");
+  const finish = join(dirname(f.manifestPath), "SETUP-FINISHED.json");
+  const identity = { accountId: "1".repeat(32), manifestIdentity: "f25b29e5f00a68d0adc580253e08a753804969712d7dacb54148f0451b43e9e4" };
+  const finished = { schema: 1, hostname: f.manifest.brain.domain, identity };
+  const check = async (verdict, step) => {
+    const result = await f.run();
+    assert.equal(result.verdict, verdict, JSON.stringify(result.evidence));
+    assert.equal(result.step, step);
+    return result;
+  };
+  save(finish, JSON.stringify(finished));
+  await check("NEEDS-HELP", "setup_hold");
+  save(installedManifestPointerPath(f.options.compatibilityOptions),
+    JSON.stringify({ schema_version: 1, manifest_path: f.manifestPath }));
+  const ready = await check("READY", null);
+  assert.equal(ready.evidence.setup_0436_first, undefined, "no witness was needed");
+  assert.notEqual(ready.evidence.launcher_bytes.setup_adapter, "present");
+  for (const bad of ["{", { ...finished, hostname: "other.example.invalid" },
+    { ...finished, identity: { ...identity, accountId: "2".repeat(32) } },
+    { ...finished, identity: { ...identity, manifestIdentity: "a".repeat(64) } }]) {
+    save(finish, typeof bad === "string" ? bad : JSON.stringify(bad));
+    await check("NEEDS-HELP", "setup_hold");
+  }
+  rmSync(finish);
+  await check("NEEDS-HELP", "setup_hold");
+  // Proof of Finish is not proof of anything else: a stopped setup still comes first.
+  save(finish, JSON.stringify(finished));
+  save(answerSetupJournalPath(f.manifestPath), "{}");
+  await check("NEEDS-HELP", "recovery");
+});
+
 test("the window-free daily of the installed release is recognized from the folder of a newer one", async t => {
   const f = fixture(t, "win32", "0.4.34", null, { windowless: true });
   const result = await f.run();
