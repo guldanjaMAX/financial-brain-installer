@@ -63,14 +63,18 @@ export function feedImportCtes(links, imports, environment) {
       RANGE BETWEEN 3 PRECEDING AND 3 FOLLOWING) AS reserved
     FROM mq_feed_interval WHERE amount_minor>0
   ), mq_feed_ordered AS MATERIALIZED (
-    SELECT id,link_id,direction,currency,amount_minor,live,julianday(posted_on) AS day,
-      row_number() OVER postings AS position,lead(id) OVER postings AS next_id
-    FROM mq_feed_debits
-    WHERE in_span AND ((NOT live AND legacy) OR (live AND NOT reserved))
-    WINDOW postings AS (PARTITION BY link_id,direction,currency,amount_minor,live ORDER BY posted_on,id)
+    -- Equal amounts that both sources date on one day are the same payments, so they pair first. Only the rest may
+    -- pair with a near day. Without this a daily fare from before the feed began takes the place of a later one.
+    SELECT *,row_number() OVER postings AS position,lead(id) OVER postings AS next_id
+    FROM (SELECT id,link_id,direction,currency,amount_minor,live,julianday(posted_on) AS day,
+        row_number() OVER (PARTITION BY link_id,direction,currency,amount_minor,posted_on,live ORDER BY id)<=min(
+          count(*) FILTER (WHERE live) OVER one_day,count(*) FILTER (WHERE NOT live) OVER one_day) AS same_day
+      FROM mq_feed_debits WHERE in_span AND ((NOT live AND legacy) OR (live AND NOT reserved))
+      WINDOW one_day AS (PARTITION BY link_id,direction,currency,amount_minor,posted_on))
+    WINDOW postings AS (PARTITION BY link_id,direction,currency,amount_minor,live,same_day ORDER BY day,id)
   ), mq_feed_walk(old_id,bank_id,matched_id,peer_id) AS (
     SELECT max(CASE WHEN NOT live THEN id END),max(CASE WHEN live THEN id END),NULL,NULL
-    FROM mq_feed_ordered WHERE position=1 GROUP BY link_id,direction,currency,amount_minor HAVING count(*)=2
+    FROM mq_feed_ordered WHERE position=1 AND NOT same_day GROUP BY link_id,direction,currency,amount_minor HAVING count(*)=2
     UNION ALL
     -- Consume both heads on a match. Otherwise only the earlier head
     -- expires, since it cannot match any later row on the opposite side.
@@ -84,9 +88,10 @@ export function feedImportCtes(links, imports, environment) {
       coalesce(l.feed_replaces_import_from,s.first_day) AS first_day,
       coalesce(l.feed_replaces_import_through,s.last_day) AS last_day,
       l.feed_replaces_import_from IS NOT NULL AS decided,
-      w.peer_id IS NOT NULL AS twin
+      w.peer_id IS NOT NULL OR coalesce(o.same_day,0) AS twin
     FROM ${links} l JOIN mq_feed_span s ON s.tenant_id=l.tenant_id AND s.account_slug=l.live_account_slug
     JOIN ${imports} t ON t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
+    LEFT JOIN mq_feed_ordered o ON o.id=t.id
     LEFT JOIN mq_feed_walk w ON w.matched_id=t.id
     WHERE ${fileEntry('t')} AND t.currency IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on
       AND t.posted_on BETWEEN s.first_day AND s.last_day
