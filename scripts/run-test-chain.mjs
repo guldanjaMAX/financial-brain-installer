@@ -46,6 +46,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/bank-failure-memory.test.mjs",
   "node --test test/provider-body-deadline.test.mjs",
   "node --test test/onedrive-reason.test.mjs",
+  "node --test worker/test/sales-help-retry.test.mjs",
   "node --test test/drive-daily-backlog.test.mjs",
   "node --test test/daily-folder-unread-1222.test.mjs",
   "node --test test/daily-morning-words-1222.test.mjs",

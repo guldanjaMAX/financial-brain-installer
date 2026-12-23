@@ -4411,6 +4411,10 @@ function customApiEventDetail(detail) {
 
 // Project owner-only move evidence alongside the exact source status it describes.
 const CUSTOM_API_ENDPOINT_EVENT_COLUMNS = `
+  CASE WHEN s.kind='custom_api' THEN
+    (SELECT e.at FROM source_events e WHERE e.source_name=s.name
+      AND e.event IN ('ingest','error') ORDER BY e.at DESC,e.id DESC LIMIT 1)
+  END AS custom_api_attempt_at,
   CASE WHEN s.kind='custom_api' AND s.last_ingest_at IS NOT NULL THEN
     (SELECT e.detail FROM source_events e
       WHERE e.source_name=s.name AND e.event='ingest' AND e.at=s.last_ingest_at
@@ -4636,7 +4640,7 @@ export const sourceFreshnessSql = ({
              ${includeDetails
                ? `NULL AS gmail_ingest_detail, NULL AS gmail_previous_good, NULL AS gmail_unreadable_count,
                   ${includeGmailSetAside ? "NULL AS gmail_set_aside," : ""}
-                  NULL AS custom_api_ingest_detail, NULL AS custom_api_error_detail,`
+                  NULL AS custom_api_attempt_at, NULL AS custom_api_ingest_detail, NULL AS custom_api_error_detail,`
                : ""}
              NULL AS indexing_started_at,
              NULL AS retired_at,
@@ -5253,7 +5257,8 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
       else if (!unregistered && !Number.isFinite(last)) state = "never_synced";
       else if (!unregistered && (now - last) / 1000 > expected * 1.5) state = "stale";
       const latestRun = latestRuns.get(s.name) || null;
-      const lastAttempt = timestampMs(latestRun?.started_at);
+      // Store pulls use source_events, independently of document sync_runs.
+      const lastAttempt = timestampMs(s.kind === "custom_api" ? s.custom_api_attempt_at : latestRun?.started_at);
       const lastFailure = latestRun?.error
         ? parseStoredSourceFailureEvidence(latestRun.failure_evidence, {
             status: "error", kind: s.kind,
