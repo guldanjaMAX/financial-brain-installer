@@ -106,7 +106,8 @@ import { TextDecoder, isDeepStrictEqual } from "node:util";
 import { assertIngestionOutcome, ingestionOutcome } from "./ingest/outcome.mjs";
 import { microsoftMailTransition, microsoftMailTransitionSummary, normalizeMailStartAt } from "./connectors/microsoft-mail-transition.mjs";
 import { readGmailBatchWindow, openGmailBatchWindow, listRecentGmailWindow, checkpointGmailBatch,
-  gmailNeedsFamilyReconciliation, pruneGmailSinglePartPlans, GMAIL_BATCH_WINDOW_MAX_IDS, isGmailItemFailure } from "./operations/gmail-batch-window.mjs";
+  gmailNeedsFamilyReconciliation, pruneGmailSinglePartPlans, GMAIL_BATCH_WINDOW_MAX_IDS, isGmailItemFailure,
+  listGmailRecoveryPage } from "./operations/gmail-batch-window.mjs";
 import { clearGmailSetAside, gmailSetAsideDue, gmailSetAsideRecord, gmailSetAsideSummary,
   recordGmailSetAside } from "./operations/gmail-set-aside.mjs";
 import {
@@ -21923,7 +21924,7 @@ const cmdIngestRemoteRun = async (
   } else if (which === "gmail") {
     const gmailConnector = await import("./connectors/gmail.mjs");
     const gmail = options.gmail ?? gmailConnector;
-    const { gmailMessageHttpFailure } = gmailConnector;
+    const { gmailMessageHttpFailure, isRefusedPageMark } = gmailConnector;
     const gmailNow = options.ingestNowMs || Date.now;
     const dueGmailSetAsides = new Set(gmailSetAsideDue(state, gmailNow()));
     const quota = options.gmailQuota ?? createGmailQuota({
@@ -22008,7 +22009,7 @@ const cmdIngestRemoteRun = async (
         onlyIds: supplemental ? new Set(activeGmailWindow?.ids || []) : null,
         maxMessages: options.gmailAttachmentBackfillMaxMessages,
         save: () => saveState(statePath, state), assertOwned: assertLockOwned || (() => {}),
-        yielded,
+        yielded, refused: isRefusedPageMark,
         list: args => gmail.listMessagePage(getToken, { ...args, opts }),
         read: async (id, attachmentBudget, attachmentPrefix) => {
           const decision = await gmail.messagePolicy(getToken, id, { ...opts, since: gmailSince });
@@ -22122,7 +22123,7 @@ const cmdIngestRemoteRun = async (
       const deadlineAt = options.dailyRecent ? start + Math.max(0, (options.ingestDeadlineAt - start) / 2) : options.ingestDeadlineAt;
       const saved = id => Object.hasOwn(state.done || {}, sourceName + ":" + id);
       const recent = await listRecentGmailWindow({
-        state, policyFingerprint, anchor, daily: options.dailyRecent, now: gmailNow, deadlineAt, saved,
+        state, policyFingerprint, anchor, daily: options.dailyRecent, now: gmailNow, deadlineAt, saved, refused: isRefusedPageMark,
         list: pageToken => !pageToken && recentOnlyPage ? recentOnlyPage : gmailRead(opts => gmail.listMessagePage(getToken,
           { query: gmailFullQuery, pageToken, pageSize: 50, opts: { ...opts, deadlineAt } })),
         save: () => saveState(statePath, state),
@@ -22185,7 +22186,17 @@ const cmdIngestRemoteRun = async (
             nextRecovery = storedPage && { ...recovery, page_cursor: storedPage.nextCursor,
               pages_completed: recovery.pages_completed + 1, complete: storedPage.nextCursor === null };
           } else {
-            page = await gmailRead(opts => gmail.listMessagePage(getToken, { query: gmailFullQuery, pageToken: recovery.page_token, opts }));
+            const walkStarted = gmailNow();
+            ({ page, recovery } = await listGmailRecoveryPage({ recovery, refused: isRefusedPageMark, now: gmailNow,
+              until: Number.isFinite(options.ingestDeadlineAt) ? walkStarted + (options.ingestDeadlineAt - walkStarted) / 3 : Infinity,
+              list: pageToken => gmailRead(opts => gmail.listMessagePage(getToken, { query: gmailFullQuery, pageToken, opts })),
+              settled: id => {
+                const key = `${sourceName}:${id}`, proof = state.gmail_accepted_parts?.[key];
+                return (proof?.policy_fingerprint === policyFingerprint && proof.revision === state.done?.[key]) ||
+                  hasGmailRefusal(state, key, policyFingerprint);
+              },
+              save: place => { if (!dry) { state.gmail_recovery = place; saveState(statePath, state); } },
+            }));
             const needsStoredReview = page?.nextPageToken === null && recovery.review_stored === true;
             nextRecovery = { ...recovery, page_token: page?.nextPageToken,
               pages_completed: recovery.pages_completed + 1, complete: page?.nextPageToken === null && !needsStoredReview,

@@ -151,6 +151,16 @@ export async function* listMessages(getAccessToken, {
   }
 }
 
+/**
+ * Google answers 400 or 404 when it no longer accepts a saved page mark. A mark
+ * only names a place in an earlier list; no mail is gone. The caller lists the
+ * same window again from its start, and drops the mark only once that start has
+ * answered: a mailbox that refuses everything is a different, real failure.
+ */
+export function isRefusedPageMark(error) {
+  return error instanceof DriveError && [400, 404].includes(error.providerStatus ?? error.status);
+}
+
 /** One durable mailbox page. No generator-local pagination can be lost. */
 export async function listMessagePage(getAccessToken, { query = DEFAULT_QUERY, pageToken = null, pageSize = 500, opts = {} } = {}) {
   try {
@@ -169,16 +179,22 @@ export async function listMessagePage(getAccessToken, { query = DEFAULT_QUERY, p
 // History records can contain arbitrarily many identities. Slice the final
 // per-page actions, not the history records. The digest fences an offset against
 // changed provider data; the mailbox marker stays behind the entire pending page.
-async function boundedHistory(getAccessToken, startHistoryId, opts) {
+// Record ids only grow, so `settled_history_id` names everything that finished
+// pages covered. A feed that has to start over passes those records unread.
+async function boundedHistory(getAccessToken, startHistoryId, { startedOver = false, ...opts }) {
   const cap = opts.maxWindowMessages ?? 1000;
   if (!Number.isSafeInteger(cap) || cap < 1 || cap > 1000) throw new TypeError("invalid Gmail history identity bound");
   const c = opts.continuation;
+  const settled = c?.settled_history_id ?? null;
   if (c && (c.version !== 1 || c.start_history_id !== startHistoryId ||
       !Number.isSafeInteger(c.offset) || c.offset < 0 ||
       (c.page_token !== null && (typeof c.page_token !== "string" || !c.page_token || c.page_token.length > GMAIL_PAGE_TOKEN_MAX_LENGTH)) ||
+      (settled !== null && (typeof settled !== "string" || !/^\d+$/.test(settled))) ||
       (c.digest !== null && !/^[a-f0-9]{64}$/.test(c.digest)))) throw new Error("invalid Gmail history continuation");
   const apiOpts = { ...opts };
   for (const key of ["windowPages", "maxWindowMessages", "continuation", "maxPages"]) delete apiOpts[key];
+  const from = (page_token, over) => boundedHistory(getAccessToken, startHistoryId, { ...opts, startedOver: over,
+    continuation: { version: 1, start_history_id: startHistoryId, page_token, offset: 0, digest: null, settled_history_id: settled } });
   try {
     const page = await api(getAccessToken, "/users/me/history", {
       ...apiOpts, maxResponseBytes: 256 * 1024, search: { startHistoryId, pageToken: c?.page_token || undefined, maxResults: 500 },
@@ -189,9 +205,10 @@ async function boundedHistory(getAccessToken, startHistoryId, opts) {
     if (fencedEnd !== null && (typeof fencedEnd !== "string" || !/^\d+$/.test(fencedEnd))) throw new Error("invalid Gmail history page fence");
     for (const record of page.history || []) {
       if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error("invalid Gmail history record");
-      if (fencedEnd !== null) {
+      if (fencedEnd !== null || settled !== null) {
         if (typeof record.id !== "string" || !/^\d+$/.test(record.id)) throw new Error("invalid Gmail history record fence");
-        if (BigInt(record.id) > BigInt(fencedEnd)) continue;
+        if (fencedEnd !== null && BigInt(record.id) > BigInt(fencedEnd)) continue;
+        if (settled !== null && BigInt(record.id) <= BigInt(settled)) continue;
       }
       for (const field of ["messagesAdded", "labelsAdded", "labelsRemoved", "messagesDeleted"]) {
         if (record[field] != null && !Array.isArray(record[field])) throw new Error("invalid Gmail history actions");
@@ -201,21 +218,26 @@ async function boundedHistory(getAccessToken, startHistoryId, opts) {
     const entries = [...actions].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     const digest = createHash("sha256").update(JSON.stringify(entries)).digest("hex");
     const offset = c?.offset || 0;
-    if ((offset > 0 && c.digest !== digest) || offset > entries.length) throw new Error("Gmail history page changed before its pending suffix settled");
+    // The rest of a changed page cannot be found by its old position. Read that
+    // page again from its first record; stored mail is recognised, not doubled.
+    // (No await on these two returns: their failures are not this page's.)
+    if ((offset > 0 && c.digest !== digest) || offset > entries.length) return from(c.page_token, startedOver);
     const slice = entries.slice(offset, offset + cap);
     const next = c?.offset > 0 ? c.next_page_token : nextPageToken(page.nextPageToken, "history");
     if (next && (typeof page.history?.at(-1)?.id !== "string" || !/^\d+$/.test(page.history.at(-1).id))) {
       throw new Error("Gmail bounded history returned no advancing record marker");
     }
     if (next && next === c?.page_token) throw new Error("Gmail repeated a history page token");
+    if (next && !entries.length && settled !== null && page.history?.length) return from(next, startedOver);
     const partialPage = offset + slice.length < entries.length;
     const pageEnd = fencedEnd || page.history?.at(-1)?.id;
     if (partialPage && (typeof pageEnd !== "string" || !/^\d+$/.test(pageEnd))) throw new Error("oversized Gmail history has no stable record fence");
     const marker = c?.offset > 0 ? c.terminal_history_id : page.historyId;
     const continuation = partialPage
       ? { version: 1, start_history_id: startHistoryId, page_token: c?.page_token || null, offset: offset + slice.length, digest,
-          page_end_history_id: pageEnd, next_page_token: next, terminal_history_id: marker }
-      : next ? { version: 1, start_history_id: startHistoryId, page_token: next, offset: 0, digest: null } : null;
+          page_end_history_id: pageEnd, next_page_token: next, terminal_history_id: marker, settled_history_id: settled }
+      : next ? { version: 1, start_history_id: startHistoryId, page_token: next, offset: 0, digest: null,
+          settled_history_id: pageEnd } : null;
     if (!continuation && (typeof marker !== "string" || !marker.trim())) throw new Error("Gmail history response returned no valid terminal history marker");
     const deletedIds = slice.filter(([, action]) => action === "delete").map(([id]) => id);
     return { ids: slice.filter(([, action]) => action === "fetch").map(([id]) => id), deletedIds,
@@ -225,7 +247,10 @@ async function boundedHistory(getAccessToken, startHistoryId, opts) {
     if (error instanceof DriveError && error.reason === "responseLimit") {
       return { ids: [], deletedIds: [], expired: true, historyId: null, recovery_reason: "oversized_history" };
     }
-    if (error instanceof DriveError && error.status === 404) return { ids: [], deletedIds: [], expired: true, historyId: null };
+    // Only a refused start means that the feed expired. A refused page mark says
+    // nothing about the start, so ask for the start first, once in a run.
+    if (c?.page_token && !startedOver && isRefusedPageMark(error)) return from(null, true);
+    if (!c?.page_token && error instanceof DriveError && error.status === 404) return { ids: [], deletedIds: [], expired: true, historyId: null };
     throw gmailOperationError(error, GMAIL_OPERATIONS.history);
   }
 }

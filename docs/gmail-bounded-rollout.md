@@ -56,6 +56,14 @@ period, including when the previous 90-day scan was marked complete.
 For a longer pass run `brain ingest <manifest> --from gmail --attachments-only --max-minutes 120`.
 Run the same command again to resume. This leaves the body window, approvals
 and history cursor in place. Exact child readback prevents duplicate writes.
+
+Google can refuse a saved page mark (HTTP 400 or 404). The run then drops that
+mark, reads the same list again from its start once, and passes what is already
+settled: in the newest-first pass, in the mailbox walk, in a history page and in
+the list of older files. A second refusal in the same run leaves the saved
+place for the next run. Only a refused start of the mailbox history (404
+without a page mark) begins the bounded recovery walk.
+
 Child proofs remain separate from body acceptance, including for refused bodies.
 Waiting or missing content prevents a complete-coverage claim. Health and help
 show read, waiting and unreadable counts with reasons. A local summary next to

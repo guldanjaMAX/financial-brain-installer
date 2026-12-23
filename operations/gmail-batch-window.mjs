@@ -155,20 +155,38 @@ export function pruneGmailSinglePartPlans(state, source) {
   }
 }
 
+// One run lists at most this many pages of newest mail that it does not know.
+const RECENT_PAGES = 40;
+const RECENT_PAGE_SIZE = 50;
+const count = (value, missing) => Number.isSafeInteger(value) && value >= 0 ? value : missing;
+
 // A page and its unread IDs must become durable together. Never advance a
 // provider token past a partial page. The history window remains independent.
+//
+// Google can refuse a saved page mark. The list then starts over once, and the
+// mark says how much mail it had shown (`listed`; an earlier version did not
+// count, and one of its runs never listed more than 40 pages). Saved mail ends
+// a list only after that much known mail went by (`passing`). Otherwise the
+// last run's saved mail would hide the unsaved mail behind it. Pages of known
+// mail do not use up the run's pages: a mark may never last until the next day,
+// and a computer with one run a day still has to get behind its known mail.
 export async function listRecentGmailWindow({ state, policyFingerprint, anchor, daily, unseen,
-  saved, now, deadlineAt, list, save }) {
+  saved, now, deadlineAt, list, save, refused = () => false }) {
   const prior = readGmailBatchWindow({ history_id: state.history_id,
     gmail_batch_window: state.gmail_recent_window }, policyFingerprint);
   const page = state.gmail_recent_page;
   let token = page?.policy === policyFingerprint && page.anchor === anchor ? page.token : null;
   if (token !== null && (typeof token !== 'string' || !token.length || token.length > 8192)) invalid();
+  let listed = token === null ? 0 : count(page.listed, RECENT_PAGES * RECENT_PAGE_SIZE);
+  let passing = token === null ? 0 : count(page.passing, 0);
   const pending = (prior?.remaining_ids || []).filter(unseen);
+  const held = new Set(pending);
   const additions = new Set();
+  const known = id => held.has(id) || additions.has(id) || !unseen(id);
   const tokens = new Set();
+  let pages = 0;
   let window = prior;
-  const resuming = token !== null;
+  let resuming = token !== null, startedOver = false;
   // A window without the paged mark came from a version that listed one page
   // only. Saved mail in front of its waiting mail is not the far edge: walk on
   // until a page holds none of that waiting mail. This happens once.
@@ -176,25 +194,39 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
   let met = false;
   // Resume from the parked page before testing for a saved item. The last
   // run's newly saved page would otherwise hide the unsaved page behind it.
-  while ((daily || token) && now() < deadlineAt && tokens.size < 40 &&
-      additions.size + pending.length <= GMAIL_BATCH_WINDOW_MAX_IDS - 50) {
+  while ((daily || token || startedOver) && now() < deadlineAt && pages < RECENT_PAGES &&
+      additions.size + pending.length <= GMAIL_BATCH_WINDOW_MAX_IDS - RECENT_PAGE_SIZE) {
     if (tokens.has(token)) invalid();
     tokens.add(token);
-    const next = await list(token);
+    let next;
+    try { next = await list(token); }
+    catch (error) {
+      if (token === null || !refused(error)) throw error;
+      // A second refusal in one run ends the list, not the run: load what was
+      // listed. The saved mark makes the next run start over again.
+      if (startedOver) break;
+      startedOver = true; resuming = false; token = null;
+      passing += listed; listed = 0; pages = 0;
+      tokens.clear();
+      continue;
+    }
     if (!next) break;
-    if (!Array.isArray(next.ids) || next.ids.length > 50 || !next.ids.every(identity)) invalid();
+    if (!Array.isArray(next.ids) || next.ids.length > RECENT_PAGE_SIZE || !next.ids.every(identity)) invalid();
     let reached = false;
+    if (!passing || !next.ids.length || !next.ids.every(known)) pages++;
     const here = next.ids.some(id => waiting.has(id));
     if (met && !here) waiting.clear();
     met ||= here;
     for (const id of next.ids) {
       waiting.delete(id);
-      if (saved(id) && !waiting.size) { reached = true; break; }
+      if (saved(id) && !waiting.size && !passing) { reached = true; break; }
+      if (passing && known(id)) passing--;
       if (unseen(id)) additions.add(id);
     }
+    listed += next.ids.length;
     token = reached ? null : next.nextPageToken ?? null;
     if (token !== null && (typeof token !== 'string' || !token.length || token.length > 8192)) invalid();
-    if (token) state.gmail_recent_page = { policy: policyFingerprint, anchor, token };
+    if (token) state.gmail_recent_page = { policy: policyFingerprint, anchor, token, listed, ...(passing ? { passing } : {}) };
     else delete state.gmail_recent_page;
     const admitted = resuming ? [...pending, ...additions] : [...additions, ...pending];
     window = openRecentGmailWindow({ history_id: state.history_id }, [...new Set(admitted)], policyFingerprint, anchor, unseen);
@@ -204,4 +236,36 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
     if (!token) break;
   }
   return window;
+}
+
+// One mailbox walk page. When Google refuses the saved mark, the walk starts
+// over and passes mail this policy has already settled by its saved proof: one
+// list call for each 500 mails instead of reading them all again. The place
+// moves on durably only behind pages that hold no unsettled mail. Pages with a
+// few such mails are gathered until the window is worth opening.
+export async function listGmailRecoveryPage({ recovery, list, refused, settled, save, now, until }) {
+  let page;
+  try { page = await list(recovery.page_token); }
+  catch (error) {
+    if (recovery.page_token === null || !refused(error)) throw error;
+    page = await list(null);
+    if (page) recovery = { ...recovery, page_token: null, started_over: true };
+  }
+  if (!page || !recovery.started_over) return { page, recovery };
+  const ids = new Set();
+  while (true) {
+    for (const id of page.ids) if (!settled(id)) ids.add(id);
+    const found = { page: { ids: [...ids], nextPageToken: page.nextPageToken }, recovery };
+    if (page.nextPageToken === null || ids.size >= 500 || (ids.size && now() >= until)) return found;
+    if (!ids.size) {
+      recovery = { ...recovery, page_token: page.nextPageToken, pages_completed: recovery.pages_completed + 1 };
+      save(recovery);
+    }
+    try { page = await list(page.nextPageToken); }
+    catch (error) {
+      if (!ids.size || !refused(error)) throw error;
+      return found;
+    }
+    if (!page) return { page: null, recovery };
+  }
 }
