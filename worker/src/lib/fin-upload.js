@@ -65,6 +65,7 @@ export const KNOWN_SIGN_CONVENTIONS = Object.freeze({
   csv_paired_debit_and_credit_columns: "signed",
   csv_signed_amount_with_type_column: "signed",
   csv_signed_amount_verified_against_running_balance: "per_file",
+  csv_bank_layout_negative_is_outflow: "signed",
 });
 
 const ACCOUNT_KINDS = new Set([

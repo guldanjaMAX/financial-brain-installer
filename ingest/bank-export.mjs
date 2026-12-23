@@ -646,6 +646,7 @@ export const CSV_SIGN_CONVENTIONS = Object.freeze({
   pairedColumns: "csv_paired_debit_and_credit_columns",
   typeColumn: "csv_signed_amount_with_type_column",
   balanceVerified: "csv_signed_amount_verified_against_running_balance",
+  bankLayout: "csv_bank_layout_negative_is_outflow",
 });
 
 export function parseDelimitedRows(text, delimiter = ",") {
@@ -682,8 +683,106 @@ const HEADER_PATTERNS = {
   amount: /^amount$|^value$|^transaction\s*amount$|^amt$/i,
 };
 
-const DEBIT_WORDS = /^(d|dr|debit|debits|withdrawal|withdrawals|payment|purchase|out|outflow)$/i;
+const DEBIT_WORDS = /^(d|dr|debit|debits|withdrawal|withdrawals|payment|purchase|checks?|out|outflow)$/i;
 const CREDIT_WORDS = /^(c|cr|credit|credits|deposit|deposits|refund|in|inflow)$/i;
+
+/**
+ * The column names big US banks put in their own downloads. All of them write
+ * the month before the day. Where `amount` is given, the file has one signed
+ * amount and money leaving the account is negative; `out` and `into` are the
+ * bank's own words for a direction, and one row whose word and sign disagree
+ * refuses the file. A file with any other names still has to prove its sign.
+ */
+const WELLS_FARGO = ["date", "amount", "*", "check number", "description"]; // that bank writes no names at all
+const US_BANK_LAYOUTS = [
+  { bank: "Chase", names: "details,posting date,description,amount,type,balance,check or slip #",
+    date: 1, description: 2, amount: 3, balance: 5, word: 0, out: /^(debit|check)$/i, into: /^(credit|dslip)$/i },
+  { bank: "Chase", names: "transaction date,post date,description,category,type,amount,memo",
+    date: 1, description: 2, amount: 5, word: 4, out: /^sale$/i },
+  { bank: "Chase", names: "card,transaction date,post date,description,category,type,amount,memo",
+    date: 2, description: 3, amount: 6, word: 5, out: /^sale$/i },
+  { bank: "Bank of America", names: "date,description,amount,running bal.", date: 0, description: 1, amount: 2, balance: 3 },
+  { bank: "Bank of America", names: "posted date,reference number,payee,address,amount", date: 0, description: 2, amount: 4 },
+  { bank: "Wells Fargo", names: WELLS_FARGO.join(","), date: 0, description: 4, amount: 1 },
+  { bank: "U.S. Bank", names: "date,transaction,name,memo,amount",
+    date: 0, description: 2, amount: 4, word: 1, out: /^debit$/i, into: /^credit$/i },
+  // These name the direction themselves; only their dates need the bank's own order.
+  { bank: "Capital One", names: "account number,transaction description,transaction date,transaction type,transaction amount,balance" },
+  { bank: "Citi", names: "status,date,description,debit,credit,member name" },
+  { bank: "PNC", names: "date,description,withdrawals,deposits,balance" },
+];
+
+function layoutOf(row) {
+  const names = row.map((cell) => String(cell ?? "").trim().toLowerCase().replace(/\s+/g, " ")).join(",").replace(/,+$/, "");
+  return US_BANK_LAYOUTS.find((layout) => layout.names === names) || null;
+}
+
+/** A date from one of those banks: month first, the year in two or four digits, or ISO. */
+function usBankDate(raw) {
+  const text = String(raw ?? "").trim();
+  const m = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2}|\d{4})$/);
+  if (m) return isoDate(m[3].length === 2 ? `20${m[3]}` : m[3], m[1], m[2]);
+  return /^\d{4}/.test(text) ? csvDateCandidates(text)?.unambiguous ?? null : null;
+}
+
+function usBankDateOrder(values, bank) {
+  const odd = values.map((value) => String(value ?? "").trim())
+    .find((value) => /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(value) && !usBankDate(value));
+  if (odd) return { error: `"${odd}" is not a month/day/year date, which is how ${bank} writes them` };
+  return values.some(usBankDate) ? { order: "us_bank" } : { error: "no value in the date column reads as a date" };
+}
+
+/** Start at the column names. Bank of America puts a summary above them; Wells Fargo has none. */
+function fromColumnNames(rows) {
+  const at = rows.slice(0, 15).findIndex(layoutOf);
+  if (at >= 0) {
+    const { description, amount } = layoutOf(rows[at]);
+    return rows.slice(at).filter((row) => amount === undefined || String(row[amount] ?? "").trim() ||
+      !/^(beginning|ending) balance as of /i.test(String(row[description] ?? "").trim()));
+  }
+  const wellsFargo = rows.some((row) => row[2]?.trim() === "*") && rows.every((row) => row.length === 5 &&
+    usBankDate(row[0]) && !parseMinorUnits(row[1]).error && /^\*?$/.test(row[2].trim()));
+  return wellsFargo ? [WELLS_FARGO, ...rows] : rows;
+}
+
+/** One signed amount under a bank's own names. Its words and its balance may confirm the sign, never contradict it. */
+function bankLayoutShape(bank, header, body, exponent) {
+  const order = usBankDateOrder(body.map((row) => row[bank.date]), bank.bank);
+  if (order.error) return refuse(`the "${header[bank.date]}" column could not be read: ${order.error}`);
+  let everyRowNamed = Boolean(bank.out && bank.into);
+  for (const row of body) {
+    const amount = parseMinorUnits(row[bank.amount], { exponent });
+    if (amount.error || amount.minor === 0) continue;
+    const word = String(row[bank.word] ?? "").trim();
+    const out = bank.out?.test(word), into = bank.into?.test(word);
+    if ((out && amount.minor > 0) || (into && amount.minor < 0)) {
+      return refuse(`a "${word}" row has the amount ${String(row[bank.amount]).trim()}, and ${bank.bank} writes money leaving ` +
+        "as a negative amount, so this file contradicts itself about which way money moved");
+    }
+    if (!out && !into) everyRowNamed = false;
+  }
+  const balance = bank.balance === undefined ? { ok: false }
+    : verifyAgainstBalance(body, { amountIndex: bank.amount, balanceIndex: bank.balance, exponent });
+  if (balance.ok && !balance.negativeIsOutflow) {
+    return refuse(`the "${header[bank.balance]}" column goes up where ${bank.bank} writes money leaving, so this file contradicts itself`);
+  }
+  return {
+    ok: true,
+    mapping: {
+      shape: "signed",
+      dateIndex: bank.date,
+      dateOrder: order.order,
+      descriptionIndex: bank.description,
+      balanceIndex: bank.balance ?? null,
+      amountIndex: bank.amount,
+      negativeIsOutflow: true,
+      directionBasis: balance.ok ? "verified" : everyRowNamed ? "stated" : "trusted",
+      signConvention: balance.ok ? CSV_SIGN_CONVENTIONS.balanceVerified : CSV_SIGN_CONVENTIONS.bankLayout,
+      establishedBy: `these are ${bank.bank}'s own column names, and it writes money leaving as a negative amount` +
+        (balance.ok ? `; ${balance.checked} steps of the running balance agree` : ""),
+    },
+  };
+}
 
 function classifyHeaders(header) {
   const found = { date: [], description: [], balance: [], type: [], debit: [], credit: [], amount: [] };
@@ -732,6 +831,7 @@ function settleDateOrder(values) {
 }
 
 function resolveDate(value, order) {
+  if (order === "us_bank") return usBankDate(value);
   const candidate = csvDateCandidates(value);
   if (!candidate) return null;
   if (candidate.unambiguous) return candidate.unambiguous;
@@ -762,6 +862,8 @@ export function detectCsvShape(rows, { currency = "USD" } = {}) {
   const found = classifyHeaders(header);
   const exponent = currencyExponent(currency);
   const column = (index) => body.map((row) => row[index]);
+  const bank = layoutOf(header);
+  if (bank?.amount !== undefined) return bankLayoutShape(bank, header, body, exponent);
 
   /* ---- the date column ---- */
   if (!found.date.length) {
@@ -780,7 +882,7 @@ export function detectCsvShape(rows, { currency = "USD" } = {}) {
     }
     dateIndex = exact[0];
   }
-  const order = settleDateOrder(column(dateIndex));
+  const order = bank ? usBankDateOrder(column(dateIndex), bank.bank) : settleDateOrder(column(dateIndex));
   if (order.error) return refuse(`the "${header[dateIndex]}" column could not be read: ${order.error}`);
 
   const descriptionIndex = found.description.length ? found.description[0] : null;
@@ -961,7 +1063,9 @@ function verifyAgainstBalance(body, { amountIndex, balanceIndex, exponent }) {
  * quietly reporting a smaller month.
  */
 export function parseBankCsv(text, { currency = "USD", accountHint = null } = {}) {
-  const rows = parseDelimitedRows(String(text || ""));
+  const lines = parseDelimitedRows(String(text || ""));
+  const lineOf = new Map(lines.map((row, index) => [row, index + 1]));
+  const rows = fromColumnNames(lines);
   const shape = detectCsvShape(rows, { currency });
   if (!shape.ok) return shape;
   const { mapping } = shape;
@@ -969,8 +1073,8 @@ export function parseBankCsv(text, { currency = "USD", accountHint = null } = {}
   const body = rows.slice(1);
   const transactions = [];
 
-  body.forEach((row, index) => {
-    const locator = `row ${index + 2}`;
+  body.forEach((row) => {
+    const locator = `row ${lineOf.get(row)}`;
     const postedOn = resolveDate(row[mapping.dateIndex], mapping.dateOrder);
     const description = mapping.descriptionIndex === null
       ? null
@@ -1074,15 +1178,15 @@ export function parseBankCsv(text, { currency = "USD", accountHint = null } = {}
       // other two shapes are `stated`: the file names the direction of each row
       // outright, which is a different and equally good thing, and calling both
       // "verified" would flatten a distinction the receipt has to be able to
-      // draw. Neither is ever `trusted`, because no CSV shape is accepted on
-      // the strength of a convention nobody checked.
-      directionBasis: mapping.shape === "signed" ? "verified" : "stated",
+      // draw. Neither is ever `trusted`; only a bank's own layout with no words
+      // and no balance to check it against is, and the receipt says so.
+      directionBasis: mapping.directionBasis ?? (mapping.shape === "signed" ? "verified" : "stated"),
       directionNote: mapping.establishedBy,
       periodStart: dated[0] || null,
       periodEnd: dated[dated.length - 1] || null,
       ledgerBalanceMinor: closing.error ? null : closing.minor,
       balanceSource: closing.error ? null : { format: "csv", minor: closing.minor, date: dated.at(-1),
-        row: closingIndex + 2, column: mapping.balanceIndex + 1 },
+        row: lineOf.get(body[closingIndex]), column: mapping.balanceIndex + 1 },
       balanceSignBasis: liability && (mapping.shape === "signed" || signs.length !== 1) ? "unproved" : signs[0] === -1 ? "owed_positive" : "position",
       balanceOrderUnproved: latest.length > 1 && endpoints.length !== 1,
       availableBalanceMinor: null,

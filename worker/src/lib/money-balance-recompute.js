@@ -4,7 +4,7 @@ import { applyAccountKindReview, accountKindReviewSql } from './fin-account-kind
 import { moneyLedgerScopeSql } from './money-feed-assignment.js';
 
 const CSV = new Set(['csv_paired_debit_and_credit_columns','csv_signed_amount_with_type_column',
-  'csv_signed_amount_verified_against_running_balance']);
+  'csv_signed_amount_verified_against_running_balance','csv_bank_layout_negative_is_outflow']);
 const HOLDER = new Set([...CSV,'ofx_trnamt_negative_is_outflow']);
 const liability = a => ['card','loan','line_of_credit'].includes(a.account_kind) && a.balance_role==='liability';
 const exact = Number.isSafeInteger;
