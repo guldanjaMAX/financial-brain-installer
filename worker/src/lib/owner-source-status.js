@@ -387,7 +387,8 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   // emails once. Unsupported files are already included in that inventory.
   const attachments = source.kind === "gmail" && unread?.count && unread.count === unread.reasons.attachment &&
     source.state === "ok" && source.coverage?.live_updates?.state === "current" &&
-    source.documents > 0 && source.failed_documents === 0 && !source.content_pending_count &&
+    // Status can omit the count. Only a measured zero means no mail was saved.
+    source.documents !== 0 && source.failed_documents === 0 && !source.content_pending_count &&
     aside.count === aside.unsupported;
   const partlyRead = source.only_partly_read === true && unread?.count > 0 && aside.count === 0;
   const failed = (source.failed_documents > 0 && !routineFileHold) || source.status === "failed" ||
