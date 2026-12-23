@@ -1290,7 +1290,7 @@ const signedMinor = row => row.direction === "inflow" ? row.amount_minor : -row.
 /** A difference the usual read left open, or null when no older payment can explain it. */
 async function openDifference(env, tenantId, before, stamp, usualStart) {
   const check = await env.DB.prepare(
-    `SELECT b.*,a.source_account_id,a.connection_id,a.entity_slug FROM bank_balance_checks b
+    `SELECT b.*,a.source_account_id,a.connection_id,a.entity_slug,a.provider_account_id FROM bank_balance_checks b
        JOIN simplefin_account_assignments a
          ON a.tenant_id=b.tenant_id AND a.item_ref=b.item_ref AND a.account_ref=b.account_ref
       WHERE b.tenant_id=? AND b.item_ref=? AND b.account_ref=? AND b.checked_at=? AND b.state='gap' AND b.identity_json=?`,
@@ -1509,8 +1509,8 @@ async function addLatePayments(env, { tenantId, itemRef, gaps, usualStart, stamp
       bankPositionMinor(account.balance, account.currency) === check.bank_position_minor &&
       account["balance-date"] * 1000 >= Date.parse(check.as_of));
     const staged = new Set(rowsOf(await env.DB.prepare(`SELECT DISTINCT provider_transaction_id || ' ' || date(posted_epoch,'unixepoch') AS id FROM simplefin_stage_transactions
-      WHERE tenant_id=? AND item_ref=? AND provider_transaction_id IN (SELECT value FROM json_each(?))`)
-      .bind(tenantId, itemRef, JSON.stringify(difference.saved.filter(row => row.posted_on >= range.start).map(row => row.external_id))).all()).map(row => row.id));
+      WHERE tenant_id=? AND item_ref=? AND provider_account_id=? AND provider_transaction_id IN (SELECT value FROM json_each(?))`)
+      .bind(tenantId, itemRef, check.provider_account_id, JSON.stringify(difference.saved.filter(row => row.posted_on >= range.start).map(row => row.external_id))).all()).map(row => row.id));
     const payments = matches.length === 1 ? await missingPayments(matches[0], difference, range, staged) : null;
     if (!payments) continue;
     await saveMissingPayments(env, tenantId, difference, payments, stamp);

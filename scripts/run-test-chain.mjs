@@ -18,6 +18,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/removed-import-files.test.mjs",
   "node --test worker/test/link-too-early.test.mjs",
   "node --test worker/test/import-revision.test.mjs",
+  "node --test worker/test/reversal-scope.test.mjs",
   "node --test test/drive-daily-backlog.test.mjs",
   "node --test test/daily-folder-unread-1222.test.mjs",
   "node --test test/daily-morning-words-1222.test.mjs",
