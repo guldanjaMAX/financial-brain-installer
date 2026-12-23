@@ -21245,7 +21245,8 @@ const cmdIngestRemoteRun = async (
     }
     const settlement = remoteFamilySettlement(outcome, rejectedFamilyParts);
     removalReview.remember(which === "gmail"
-      ? outcome.completed.filter(plan => !plan.keptSourceIds && gmailNeedsFamilyReconciliation(plan)) : outcome.completed);
+      // The files of a mail are stored after its body. A keep list without them would offer them for removal.
+      ? outcome.completed.filter(plan => !plan.keptSourceIds && !plan.hasFiles && gmailNeedsFamilyReconciliation(plan)) : outcome.completed);
     for (const plan of outcome.completed) {
       await acknowledgeStoredOcrPages({
         base,
@@ -22534,7 +22535,8 @@ const cmdIngestRemoteRun = async (
       if (r?.unread && (r.unread.reason !== 'attachment' || !r.attachments?.length)) {
         recordUnreadInput(state, key, String(r.version || id), r, unreadNow());
         if (!dry) saveState(statePath,state);
-      } else if (r?.envelope && !r.skip) readableForDelivery.add(key);
+      } else if (r?.envelope && !r.skip &&
+          !(r.attachments?.length && unreadEntry(state, key)?.reason === 'attachment')) readableForDelivery.add(key);
       if (refusedPreviously) {
         localRefused++;
         gmailIntentionalUids.push(key);
@@ -22658,7 +22660,7 @@ const cmdIngestRemoteRun = async (
         keep_doc_uids: envelopes.map(envelope => `${envelope.source_type}:${envelope.source_id}`),
         family_kind: "structural",
         skipKeys: [key, ...envelopes.map(envelope => envelope.source_id)],
-        legacyPartRoot: id, gmailParts, envelopes,
+        legacyPartRoot: id, gmailParts, envelopes, hasFiles: r.attachments?.length > 0,
       };
       familyPlans.set(key, familyPlan);
       return {

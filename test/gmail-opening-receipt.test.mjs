@@ -96,11 +96,15 @@ async function gmailRun(t, { unreadId, openingFault } = {}) {
         return { ids: provider.ids, deletedIds: [], historyId: "101", hasMore: false, removal_causes: {} };
       },
       async messagePolicy() { return { allowed: true }; },
-      async toEnvelope(_token, id) {
+      async toEnvelope(_token, id, { attachmentBudget }) {
         providerReads.push(id);
         return {
           version: "revision",
-          ...(id === unreadId ? { unread: { reason: "attachment", attachments: 1 } } : {}),
+          // The real connector names the file as waiting in the body read and reports
+          // the unread file only in the file read that follows.
+          ...(id === unreadId ? attachmentBudget.defer
+            ? { attachments: [{ mime_part_path: "1.2", status: "waiting" }] }
+            : { attachments: [{ mime_part_path: "1.2", status: "scan_only" }], unread: { reason: "attachment", attachments: 1 } } : {}),
           envelope: withFirstPartySourceProvenance({
             source_type: "gmail", source_id: id, content: "Synthetic correspondence for the opening receipt test.",
             occurred_at: "2026-12-01T00:00:00.000Z", date_source: "gmail_internal_date",

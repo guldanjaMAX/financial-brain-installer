@@ -169,6 +169,11 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
   const tokens = new Set();
   let window = prior;
   const resuming = token !== null;
+  // A window without the paged mark came from a version that listed one page
+  // only. Saved mail in front of its waiting mail is not the far edge: walk on
+  // until a page holds none of that waiting mail. This happens once.
+  const waiting = new Set(prior && !prior.paged && !resuming ? pending : []);
+  let met = false;
   // Resume from the parked page before testing for a saved item. The last
   // run's newly saved page would otherwise hide the unsaved page behind it.
   while ((daily || token) && now() < deadlineAt && tokens.size < 40 &&
@@ -179,8 +184,12 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
     if (!next) break;
     if (!Array.isArray(next.ids) || next.ids.length > 50 || !next.ids.every(identity)) invalid();
     let reached = false;
+    const here = next.ids.some(id => waiting.has(id));
+    if (met && !here) waiting.clear();
+    met ||= here;
     for (const id of next.ids) {
-      if (saved(id)) { reached = true; break; }
+      waiting.delete(id);
+      if (saved(id) && !waiting.size) { reached = true; break; }
       if (unseen(id)) additions.add(id);
     }
     token = reached ? null : next.nextPageToken ?? null;
@@ -189,7 +198,7 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
     else delete state.gmail_recent_page;
     const admitted = resuming ? [...pending, ...additions] : [...additions, ...pending];
     window = openRecentGmailWindow({ history_id: state.history_id }, [...new Set(admitted)], policyFingerprint, anchor, unseen);
-    if (window) state.gmail_recent_window = window;
+    if (window) { window.paged = true; state.gmail_recent_window = window; }
     else delete state.gmail_recent_window;
     save();
     if (!token) break;
