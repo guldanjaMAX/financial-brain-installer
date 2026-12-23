@@ -21,6 +21,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/bank-saved-dates.test.mjs",
   "node --test worker/test/bank-file-undo.test.mjs",
   "node --test worker/test/bank-linked-halves.test.mjs",
+  "node --test worker/test/bank-file-no-question.test.mjs",
   "node --test test/drive-settled-files.test.mjs",
   "node --test test/drive-window-priority.test.mjs",
   "node --test test/drive-fast-1221.test.mjs",
