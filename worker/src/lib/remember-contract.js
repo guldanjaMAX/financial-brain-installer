@@ -113,8 +113,11 @@ export function rememberInputSchema({bankOpening=false}={}) {
     description:
       "Use kind=correction for a dated corrected figure, or kind=photo for actual PNG/JPEG/HEIC bytes. Ordinary text notes use one record with title, body, and confidence, or records for one owner-approved batch. Never mix forms.",
     properties: {
+      // Several forms share a field name, and the last one here is what a client
+      // shows. The bank opening's 32-character statement must not cut the owner's
+      // words in a correction, so the forms that carry text come last.
+      ...Object.assign({}, ...forms.map(s => s.properties).reverse()),
       ...recordProperties,
-      ...Object.assign({}, ...forms.map(s => s.properties)),
       kind: { enum: forms.map(s => s.properties.kind.const) },
       records: {
         type: "array",

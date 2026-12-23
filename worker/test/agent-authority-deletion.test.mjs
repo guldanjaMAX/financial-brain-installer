@@ -1139,3 +1139,21 @@ test("changed, expired, cross-entity, and unavailable receipts fail before mutat
   assert.ok(fixture.first("SELECT doc_uid FROM documents WHERE doc_uid = 'drive:safe'"),
     "D1 unavailability cannot fall through to the delete primitive");
 });
+
+test("no save form narrows a field another form shares", () => {
+  for (const bankOpening of [false, true]) {
+    const schema = rememberInputSchema({ bankOpening });
+    let shared = 0;
+    for (const form of schema.anyOf) for (const [name, field] of Object.entries(form.properties || {})) {
+      if (field.maxLength === undefined) continue;
+      shared++;
+      assert.ok(schema.properties[name].maxLength >= field.maxLength, `${name} is cut to ${schema.properties[name].maxLength}`);
+    }
+    assert.ok(shared > 5, "the forms' own limits were compared");
+    assert.equal(schema.properties.statement.maxLength, 4000, "the owner's exact words fit");
+    assert.match(schema.properties.supersedes.description, /returned by search/);
+    assert.match(schema.properties.title.description, /what should be remembered/);
+  }
+  const opening = rememberInputSchema({ bankOpening: true }).anyOf.find((form) => form.properties?.kind?.const === "bank_opening");
+  assert.equal(opening.properties.statement.maxLength, 32, "the opening form keeps its own limit");
+});
