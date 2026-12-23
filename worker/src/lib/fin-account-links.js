@@ -27,6 +27,14 @@ const LINKS = `SELECT json_group_array(json_object('id',id,'manual_account_slug'
       WHERE tenant_id=?1 AND manual_account_slug=?2 AND live_account_slug=?3 ORDER BY id DESC LIMIT 1)
     ORDER BY id)`;
 const SNAPSHOT = `SELECT (${ACCOUNTS}) AS accounts,(${LINKS}) AS links`;
+// A payment that the bank feed brings later is counted beside the copy in the older file, unless both use the same
+// words. While the feed loads its history that can be any older day, and after that the days of its next read.
+const STILL_BRINGS = `SELECT CASE WHEN b.state IN ('queued','running') THEN 'history'
+    WHEN EXISTS (SELECT 1 FROM fin_transactions t WHERE t.tenant_id=a.tenant_id AND t.account_slug=?2 AND t.removed_at IS NULL
+      AND t.superseded_by_id IS NULL AND t.posted_on>=date(i.last_synced_at,'-1 day')) THEN date(i.last_synced_at,'-1 day') END AS days
+  FROM fin_accounts a JOIN bank_feed_items i ON i.tenant_id=a.tenant_id AND a.source_feed='bank-feed:'||i.item_ref AND i.removed_at IS NULL
+  LEFT JOIN bank_feed_backfill b ON b.tenant_id=i.tenant_id AND b.item_ref=i.item_ref
+  WHERE a.tenant_id=?1 AND a.account_slug=?3 AND a.superseded_by_id IS NULL`;
 const digest = async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
   new TextEncoder().encode(value)))).map(n => n.toString(16).padStart(2, '0')).join('');
 
@@ -86,7 +94,10 @@ export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT
     live_account_slug: liveSlug, accounts: accounts.map(a => ({ account_slug: a.account_slug,
       institution: a.institution, mask: a.mask, kind: a.account_kind, label: a.label, feed_mode: a.feed_mode })),
     blocked, complete: desired, mutation_count: 0, plan_hash: planHash };
-  if (dryRun) return receipt;
+  if (dryRun) {
+    const brings = blocked || desired || unlink ? null : (await env.DB.prepare(STILL_BRINGS).bind(...binds).first())?.days;
+    return brings ? { ...receipt, feed_still_brings: brings } : receipt;
+  }
   // A lost receipt can replay only the exact persisted approval in its still
   // current state. An old link hash cannot undo a later unlink or relink.
   const replay = desired && last && approve === (unlink ? last.unlink_plan_hash : last.link_plan_hash);

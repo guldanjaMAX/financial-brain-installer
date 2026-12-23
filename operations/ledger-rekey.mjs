@@ -100,6 +100,9 @@ export async function runLedgerLink(args, deps) {
   }
   write(JSON.stringify(receipt));
   if (receipt.blocked) write('This link needs review of account ownership or an outdated approval. No money or account rows changed.');
+  else if (receipt.feed_still_brings) write(renderCliCommands(`Wait with this link. ${receipt.feed_still_brings === 'history'
+    ? 'The bank feed is still loading older payments of the live account.' : `The bank feed can still bring payments from ${receipt.feed_still_brings} on.`} Those that this file holds too would then count twice. Take the file out with brain ledger remove-import <manifest> --account ${args.manualSlug} --preview and import it again ${
+    receipt.feed_still_brings === 'history' ? 'when the history is loaded, with only what the live account does not have then.' : 'without the payments from that day on.'}`));
   else if (args.dryRun) write(renderCliCommands(`Review both accounts and confirm they describe the same account before linking. Run brain ledger link-accounts <manifest> --manual ${args.manualSlug} --live ${args.liveSlug}${args.unlink ? ' --unlink' : ''} --apply --approve ${receipt.plan_hash}`));
   else write(args.unlink ? 'Account link removed and history retained.' : 'Account link verified. Covered live rows can now take precedence over the approved manual account.');
   return receipt;
