@@ -9,7 +9,7 @@ import { MINOR_ROUNDED_QUALIFIER } from './fin-d1.js';
 import { assertPlaidConnectionDistinct } from './plaid-connection-review.js';
 import { plaidPublicAccountRef } from './plaid-account-entities.js';
 import { accountKindIdentity } from './fin-account-kinds.js';
-import { accountLinkIdentity, bankActivityInvalidationStatements } from './fin-account-links.js';
+import { accountLinkIdentity, bankActivityInvalidationStatements, sameAccountLink } from './fin-account-links.js';
 
 const stamp = value => {
   const n=Date.parse(value || new Date().toISOString());
@@ -475,7 +475,7 @@ async function successorReviews(env,accounts,hash,now) {
   for(const link of links) {
     const pair=await rows(env,'SELECT * FROM fin_accounts WHERE tenant_id=? AND account_slug IN (?,?) AND superseded_by_id IS NULL ORDER BY account_slug',tenant(env),link.manual_account_slug,link.live_account_slug);
     const manual=pair.find(a=>a.account_slug===link.manual_account_slug),live=pair.find(a=>a.account_slug===link.live_account_slug);
-    if(!manual || !live || link.identity_json!==JSON.stringify([accountLinkIdentity(manual),accountLinkIdentity(live)])) continue;
+    if(!manual || !live || !sameAccountLink(link.identity_json,manual,live)) continue;
     if(!accounts.some(a=>a.before.id===manual.id || a.before.id===live.id)) continue;
     const next=a=>accounts.find(c=>c.before.id===a.id)?.after || a;
     statements.push(statement(env,'UPDATE fin_account_links SET unlinked_at=?,unlink_plan_hash=? WHERE id=? AND unlinked_at IS NULL',now,hash,link.id),

@@ -2,8 +2,9 @@ import { moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignm
 import { bankActivityInvalidationStatements } from './fin-account-links.js';
 import { moneyAccount, moneyMinorText } from './money-format.js';
 
-const identity = a => `json_array(${['id','account_slug','entity_slug','mask','account_kind','institution',
-  'currency','balance_role','feed_mode','external_ref','source_feed'].map(k=>a+'.'+k).join(',')})`;
+// The same fields as sameAccountLink: without the kind on both sides and without the bank name typed for a file.
+const identity = (a, ...bank) => `json_array(${['id','account_slug','entity_slug','mask',...bank,
+  'currency','feed_mode','external_ref','source_feed'].map(k=>a+'.'+k).join(',')})`;
 
 // SQLite keeps the first occurrence of each column name in a subquery. Before
 // migration 105 the trailing NULLs supply the old, undecided read semantics.
@@ -20,8 +21,9 @@ export const currentMoneyLinksSql = `SELECT l.id,l.tenant_id,l.manual_account_sl
     AND m.superseded_by_id IS NULL AND v.superseded_by_id IS NULL
     AND m.basis_state='confirmed' AND v.basis_state='confirmed'
     AND e.relationship='owned' AND e.basis_state='confirmed'
-    AND m.currency=v.currency AND m.entity_slug=v.entity_slug AND m.balance_role=v.balance_role
-    AND l.identity_json=json_array(${identity('m')},${identity('v')})`;
+    AND m.currency=v.currency AND m.entity_slug=v.entity_slug
+    AND json_remove(l.identity_json,'$[0][7]','$[0][5]','$[0][4]','$[1][7]','$[1][4]')=
+      json_array(${identity('m')},${identity('v','institution')})`;
 
 // Money in counts here too: a deposit or refund that both the file and the feed show is one payment.
 const fileEntry = t => `${t}.provenance<>'feed' AND ${t}.source_provider IS NULL AND ${t}.amount_minor>0`;

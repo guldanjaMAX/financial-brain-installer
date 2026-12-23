@@ -6,6 +6,14 @@ const HASH = /^[a-f0-9]{64}$/;
 export const accountLinkIdentity = a => [a.id, a.account_slug, a.entity_slug, a.mask,
   a.account_kind, a.institution, a.currency, a.balance_role, a.feed_mode, a.external_ref, a.source_feed];
 
+// What a saved tie must still agree on. A live account's kind is guessed again on every sync (an overpaid card stops
+// looking like a card), and the bank name and kind of a file account are typed again on every load. None of these
+// says that it is another account, so none of them may end the owner's approval.
+const lasting = ([manual, live]) => JSON.stringify([manual.filter((_, i) => ![4, 5, 7].includes(i)), live.filter((_, i) => ![4, 7].includes(i))]);
+export function sameAccountLink(stored, manual, live) {
+  try { return lasting(JSON.parse(stored)) === lasting([accountLinkIdentity(manual), accountLinkIdentity(live)]); } catch { return false; }
+}
+
 const ACCOUNTS = `SELECT json_group_array(json_object(
   'id',a.id,'account_slug',a.account_slug,'entity_slug',a.entity_slug,'mask',a.mask,
   'account_kind',a.account_kind,'institution',a.institution,'currency',a.currency,
@@ -81,13 +89,15 @@ export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT
   const last = links.filter(l => l.manual_account_slug === manualSlug && l.live_account_slug === liveSlug).at(-1);
   const active = last && last.unlinked_at === null ? last : null;
   const identity = manual && live ? JSON.stringify([accountLinkIdentity(manual), accountLinkIdentity(live)]) : null;
+  const holds = Boolean(active && manual && live && sameAccountLink(active.identity_json, manual, live));
   const eligible = accounts.length === 2 && manual?.feed_mode === 'manual' && live?.feed_mode === 'live' &&
     accounts.every(a => a.owned === 1 && a.basis_state === 'confirmed') &&
-    ['entity_slug', 'account_kind', 'currency', 'balance_role'].every(k => manual[k] === live[k]);
+    ['entity_slug', 'currency'].every(k => manual[k] === live[k]) &&
+    (holds || manual.account_kind === live.account_kind || accounts.some(a => a.account_kind === 'other'));
   const conflict = links.some(l => l.unlinked_at === null && l.id !== active?.id);
   // Unlink must remain possible after an account changes or is retired. A new
   // link requires eligible current accounts and no competing active approval.
-  const blocked = !unlink && (!eligible || conflict || Boolean(active && active.identity_json !== identity));
+  const blocked = !unlink && (!eligible || conflict || Boolean(active && !holds));
   const desired = unlink ? !active : !!active && !blocked;
   const planHash = await digest(JSON.stringify(['account-link-v1', ...binds, unlink, snapshot.accounts, snapshot.links]));
   const receipt = { dry_run: dryRun, action: unlink ? 'unlink' : 'link', manual_account_slug: manualSlug,
@@ -122,7 +132,7 @@ export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT
     : `EXISTS(SELECT 1 FROM fin_account_links WHERE tenant_id=?1 AND manual_account_slug=?2 AND live_account_slug=?3
        AND unlinked_at IS NULL AND link_plan_hash=?4 AND identity_json=?5)`;
   statements.push(env.DB.prepare(`SELECT CASE WHEN ${proof} THEN 1 ELSE json_extract('account link readback failed','$') END AS verified`)
-    .bind(...binds, expectedHash ?? null, ...(unlink ? [] : [identity])));
+    .bind(...binds, expectedHash ?? null, ...(unlink ? [] : [holds ? active.identity_json : identity])));
   const result = await env.DB.batch(statements);
   if (result.at(-1)?.results?.[0]?.verified !== 1) throw new Error('Account link readback unavailable.');
   return { ...receipt, complete: true, mutation_count: desired ? 0 : 1 };
