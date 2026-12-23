@@ -689,7 +689,7 @@ async function identifySimpleFinTransactions(current, inventory, window) {
 // A changed reference can be a replay even when it would exactly close a
 // difference. Keep the observation outside the book until both references
 // are present together. Never use a balance to decide identity.
-async function checkReferences(env, inventory, account, window, listed, stamp, late = false) {
+async function checkReferences(env, inventory, account, window, listed, stamp, late = false, heldByFile = () => false) {
   const { tenantId, accountSlug, sourceFeed } = inventory;
   const known = new Set(inventory.rows.map(r => r.txn_uid));
   const fresh = listed.filter(t => !known.has(t.uid) && !t.unparsedReason && t.amountMinor);
@@ -730,8 +730,11 @@ async function checkReferences(env, inventory, account, window, listed, stamp, l
       if (r.posted_on < window.window_start || r.posted_on > window.window_end) return late && near(r);
       return !late || r.posted_on >= oldest || r.posted_on > addDays(t.postedOn,-7);
     });
-    if (conflict || peers.some(r => same(r) && near(r))) {
-      held.add(t);
+    const replay = conflict || peers.some(r => same(r) && near(r));
+    // The late reader already excludes a linked file's part of the gap.
+    // Show that observation too without deducting the same amount twice.
+    if (replay || heldByFile(t)) {
+      if (replay) held.add(t);
       questions.push([ref ?? await reviewId(),t.postedOn,t.amountMinor,t.currency,t.direction]);
     } else if (open.has(ref)) resolved.push([ref,t.uid]);
   }
@@ -1556,7 +1559,7 @@ async function missingPayments(env, account, difference, range, staged, stamp) {
   // The two sides may date one payment up to three days apart, as the reader of linked accounts allows.
   const inFile = txn => linked.some(row => signedMinor(row) === txn.rawAmountMinor && row.posted_on >= addDays(txn.postedOn, -3) && row.posted_on <= addDays(txn.postedOn, 3));
   const review = await checkReferences(env, inventory, difference.check,
-    { window_start: range.start, window_end: range.end }, listed, stamp, true);
+    { window_start: range.start, window_end: range.end }, listed, stamp, true, txn => !doubtful(txn) && inFile(txn));
   if (review.before.length) await env.DB.batch([simpleFinInventoryGuard(env, inventory), ...review.before]);
   difference.release = review.after;
   const certain = fresh.filter(txn => !review.held.has(txn) && !doubtful(txn)), sure = certain.filter(txn => !inFile(txn)), total = rows => rows.reduce((sum, txn) => sum + txn.rawAmountMinor, 0);

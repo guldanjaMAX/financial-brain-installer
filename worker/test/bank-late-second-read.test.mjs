@@ -972,3 +972,30 @@ test('an exact replacement proposal retains both source rows but contributes onl
   assert.match(answer.bank_tie_out.coverage_text, /possible repeat.*USD 120\.00.*statement/i);
   assert.ok(answer.confidence.percent < 90);
 });
+
+test('the repeat notice names the one bank payment set aside when the file lists two', async t => {
+  const s = await bank(t);
+  await s.through(3, 9, [pay('one', 5, -120)]);
+  await fill(s, 9, [[5, 'OLDER PURCHASE', -120], [5, 'OLDER PURCHASE', -120]]);
+  assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n, 3);
+  const answer = await queryMoney(s.f.env, { sql: 'SELECT SUM(amount_minor) AS cents FROM txn',
+    from: date(1), through: date(9) }, { now: () => Date.parse(at(9)) + 60_000 });
+  assert.equal(answer.rows[0].cents, 24000);
+  assert.match(answer.bank_tie_out.coverage_text, /Bank payments totaling USD 120\.00 on 2026-12-05/);
+  assert.doesNotMatch(answer.bank_tie_out.coverage_text, /240\.00/);
+});
+
+test('a late bank reference set aside for a linked file is visible until the owner selects the feed', async t => {
+  const s = await bank(t);
+  const rows = [pay('coffee', 4, -4.5), pay('late', 6, -120, 14, 7), pay('shop', 9, -31.5)];
+  await s.through(3, 10, rows);
+  await fill(s, 10, [[6, 'OLDER PURCHASE', -120]]);
+  await s.through(11, 16, rows);
+  assert.equal(s.asked(16).length, 2);
+  assert.deepEqual([s.check().gap_minor,names(s)], [-12000,['coffee','shop']]);
+  assert.match(await s.told(16), /Bank payments totaling USD 120\.00 on 2026-12-06/);
+  await decideFeedReplacement(s.f.env, { selector: s.check().account_slug, undo: false, now: at(16) });
+  await s.through(17, 18, rows);
+  assert.deepEqual([s.check().gap_minor,names(s)], [0,['coffee','late','shop']]);
+  assert.doesNotMatch(await s.told(18), /possible repeats/i);
+});

@@ -351,26 +351,35 @@ function datedDifference(row) {
 async function referenceNotice(read, a, environment) {
   const items = await read(`WITH mq_base_accounts AS (SELECT * FROM fin_accounts a
       WHERE a.tenant_id=?1 AND a.superseded_by_id IS NULL AND ${moneyLedgerScopeSql('fin_accounts','a',environment)}),
-    links AS (${currentMoneyLinksSql})
-    SELECT 'Bank' AS origin,txn_date AS day,amount_minor,currency,issue FROM fin_exceptions
+    links AS (${currentMoneyLinksSql}),
+    files AS MATERIALIZED (
+      SELECT t.posted_on,t.direction,t.currency,t.amount_minor,COUNT(*) AS file_count
+      FROM links l JOIN fin_transactions t ON t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
+      WHERE l.live_account_slug=?2 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+        AND t.pending=0 AND t.amount_minor>0 AND ${moneyLedgerScopeSql('fin_transactions','t',environment)}
+      GROUP BY t.posted_on,t.direction,t.currency,t.amount_minor
+      HAVING NOT MAX(t.direction='outflow' AND t.provenance<>'feed' AND t.source_provider IS NULL
+        AND coalesce(t.posted_on BETWEEN l.feed_replaces_import_from AND l.feed_replaces_import_through,0))
+    ), overlaps AS MATERIALIZED (
+      SELECT f.*,(SELECT COUNT(*) FROM fin_transactions t WHERE t.tenant_id=?1 AND t.account_slug=?2
+        AND t.source_provider='simplefin' AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0
+        AND t.posted_on=f.posted_on AND t.amount_minor=f.amount_minor AND t.currency=f.currency AND t.direction=f.direction
+        AND NOT (${proposedSimpleFinRepeat}) AND ${moneyLedgerScopeSql('fin_transactions','t',environment)}) AS bank_count
+      FROM files f
+    )
+    SELECT 'Bank' AS origin,txn_date AS day,amount_minor,currency,issue,1 AS copies FROM fin_exceptions
     WHERE tenant_id=?1 AND txn_account_slug=?2 AND source_feed=?3 AND resolved_at IS NULL
       AND exception_uid GLOB 'bank-reference:*'
     UNION ALL
     SELECT 'Bank',t.posted_on,t.amount_minor,t.currency,
-      CASE t.direction WHEN 'inflow' THEN 'Check repeated deposit' ELSE 'Check repeated payment' END
+      CASE t.direction WHEN 'inflow' THEN 'Check repeated deposit' ELSE 'Check repeated payment' END,1
     FROM fin_transactions t WHERE t.tenant_id=?1 AND t.account_slug=?2 AND t.source_feed=?3
       AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0 AND ${proposedSimpleFinRepeat}
     UNION ALL
-    SELECT 'File',t.posted_on,t.amount_minor,t.currency,
-      CASE t.direction WHEN 'inflow' THEN 'Check repeated deposit' ELSE 'Check repeated payment' END
-    FROM links l JOIN fin_transactions t ON t.tenant_id=l.tenant_id AND t.account_slug=l.manual_account_slug
-    WHERE l.live_account_slug=?2 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
-      AND t.pending=0 AND t.amount_minor>0 AND ${moneyLedgerScopeSql('fin_transactions','t',environment)}
-      AND NOT (t.direction='outflow' AND coalesce(t.posted_on BETWEEN l.feed_replaces_import_from AND l.feed_replaces_import_through,0))
-      AND EXISTS(SELECT 1 FROM fin_transactions p WHERE p.tenant_id=t.tenant_id AND p.account_slug=l.live_account_slug
-        AND p.source_provider='simplefin' AND p.removed_at IS NULL AND p.superseded_by_id IS NULL AND p.pending=0
-        AND p.posted_on=t.posted_on AND p.amount_minor=t.amount_minor AND p.currency=t.currency AND p.direction=t.direction
-        AND ${moneyLedgerScopeSql('fin_transactions','p',environment)})
+    -- The readers retain the larger group, preferring the bank on ties.
+    SELECT CASE WHEN file_count>bank_count THEN 'Bank' ELSE 'File' END,posted_on,amount_minor,currency,
+      CASE direction WHEN 'inflow' THEN 'Check repeated deposit' ELSE 'Check repeated payment' END,
+      min(file_count,bank_count) FROM overlaps WHERE bank_count>0
     ORDER BY day LIMIT ${MAX_ROWS+1}`, [a.tenant_id,a.account_slug,a.source_feed]);
   if (!items.length) return '';
   if (items.length > MAX_ROWS || items.some(r => !exact(r.amount_minor))) {
@@ -381,7 +390,7 @@ async function referenceNotice(read, a, environment) {
     const label = row.origin + (row.issue === 'Check repeated deposit' ? ' deposits' : ' payments');
     const key = label + row.currency;
     const group = groups.get(key) || { label,currency:row.currency,amount:0n,first:row.day };
-    group.amount += BigInt(row.amount_minor);
+    group.amount += BigInt(row.amount_minor) * BigInt(row.copies);
     group.last = row.day;
     groups.set(key,group);
   }
