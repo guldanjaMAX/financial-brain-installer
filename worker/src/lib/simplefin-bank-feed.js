@@ -1,3 +1,5 @@
+import { bankFailureCode, bankFailureEvent } from './help-bank-codes.js';
+import { providerHelpCode } from './help-provider-diagnostics.js';
 import { recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
 import { BANK_SYNC_SECONDS, bankAttemptStatement, bankSuccessStatement, bankErrorStatement, bankHealthMap, reconcileBankFeedHealth } from './bank-feed-health.js';
 import { SIMPLEFIN_NO_ANSWER, SIMPLEFIN_PAYMENT_LINE, simpleFinGaveNoAnswer, simpleFinNoAnswerLine } from './cloud-sync-status.js';
@@ -304,13 +306,22 @@ function isRangeAdvisory(entry) {
   return messages.length > 0 && messages.every(key => entry[key] === RANGE_ADVISORY);
 }
 
+const SAFE_ISSUES = new Set([RANGE_ADVISORY, 'The response was capped.',
+  'Requested date range exceeds recommended range of 45 days. The response was capped.',
+  'The institution is refreshing. Try again later.', 'Reconnect the credit institution to resume updates.',
+  'Access denied', 'Too many requests', UNREADABLE_ISSUE]);
+
 function safeIssueText(entry, secretFragments) {
   let safe = typeof entry === "string" ? entry
     : entry?.msg === RANGE_ADVISORY && typeof entry.text === "string" ? entry.text
     : typeof entry?.msg === "string" ? entry.msg
       : typeof entry?.text === "string" ? entry.text : UNREADABLE_ISSUE;
-  // Older pulls stringified provider objects. Their fields cannot be recovered.
-  if (safe.includes("[object Object]")) safe = UNREADABLE_ISSUE;
+  // Provider messages can contain private data even without URL or token syntax.
+  // Classify the raw entry separately, then keep only reviewed fixed guidance.
+  if (!SAFE_ISSUES.has(safe.trim())) {
+    // A saved advisory may already have had access fragments removed.
+    return safe.includes('[access reference removed]') ? '[access reference removed]' : UNREADABLE_ISSUE;
+  }
   for (const fragment of secretFragments) {
     safe = safe.replaceAll(fragment, "[access reference removed]");
   }
@@ -1195,12 +1206,13 @@ async function pullWindow(env, connection, item, {
   await bankAttemptStatement(env,tenantId,item.item_ref,stamp,scheduled).run();
   const revision = await beginWindowRevision(env, tenantId, item.item_ref, window, stamp, reservation);
   const answers = [];
-  let accessUrl;
+  let accessUrl, httpStatus;
   let asked = false;
   try {
     accessUrl = await readAccessUrl(env, item);
     for (const part of parts) {
       asked = false;
+      httpStatus = undefined;
       if (answers.length) await reserveRequest(env, tenantId, item.item_ref, stamp);
       const endpoint = new URL(accessUrl);
       endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/accounts`;
@@ -1213,6 +1225,7 @@ async function pullWindow(env, connection, item, {
       const request = providerRequest(endpoint.href, "GET", "application/json", "simplefin_pull_request_invalid");
       asked = true;
       const response = await fetchImpl(request);
+      httpStatus = response.status;
       if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502,response.status);
       if (response.status === 402) throw new SimpleFinError('simplefin_payment_required',502,response.status);
       if (response.status === 429) throw new SimpleFinError('simplefin_rate_limited',429,response.status);
@@ -1224,7 +1237,11 @@ async function pullWindow(env, connection, item, {
   } catch (error) {
     // Before the request the trouble is the Brain's own, not SimpleFIN's.
     if (error instanceof SimpleFinError || !asked) throw error;
-    throw new SimpleFinError("simplefin_pull_unavailable", 502);
+    // Keep the existing retry policy and record a more specific cause separately.
+    const failure = new SimpleFinError("simplefin_pull_unavailable", 502, httpStatus);
+    failure.causeCode = error instanceof SyntaxError ? "simplefin_response_invalid" :
+      httpStatus ? "response_read_error" : "simplefin_pull_unavailable";
+    throw failure;
   }
   const payload = joinParts(answers);
   const { blockingIssueCount, providerIssues, ...staged } = await stageResponse(env, {
@@ -1269,7 +1286,12 @@ async function pullWindow(env, connection, item, {
   if (!partial && verified && window.end>=dayOf(stamp)) {
     await bankSuccessStatement(env,tenantId,item.item_ref,stamp,window.end,proof,scheduled).run();
   } else if (partial || !verified) {
-    await bankErrorStatement(env,tenantId,item.item_ref,stamp,'BANK_SYNC_PARTIAL',scheduled ? PROVIDER : null).run();
+    const issue = [payload.errlist, payload.errors].filter(Array.isArray).flat()
+      .find(entry => !isRangeAdvisory(entry) && providerHelpCode(PROVIDER,entry?.code));
+    await env.DB.batch([
+      bankErrorStatement(env,tenantId,item.item_ref,stamp,'BANK_SYNC_PARTIAL',scheduled ? PROVIDER : null),
+      bankFailureEvent(env,tenantId,stamp,PROVIDER,providerHelpCode(PROVIDER,issue?.code) ?? 'BANK_SYNC_PARTIAL',httpStatus),
+    ]);
   }
   // Reuse this response: no extra SimpleFIN request or daily-budget bypass.
   // Historical slices alone cannot certify the current ledger cut.
@@ -1676,6 +1698,8 @@ async function runUsualReads(env, {
       // The owner reads that SimpleFIN did not answer only when it was SimpleFIN, not the Brain itself.
       const own = !(error instanceof SimpleFinError);
       await env.DB.batch([
+        bankFailureEvent(env, tenantId, stamp, PROVIDER,
+          own ? bankFailureCode(PROVIDER, error?.code) : error.causeCode ?? code, own ? undefined : error.http),
         bankErrorStatement(env,tenantId,connection.item_ref,stamp,own ? "BANK_SYNC_FAILED" : code,scheduled ? PROVIDER : null,error?.http),
         env.DB.prepare(
           `UPDATE bank_feed_items SET status=CASE WHEN ?='simplefin_login_required' THEN 'reauth_required' ELSE 'error' END,status_detail=?,last_error_at=?

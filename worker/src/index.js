@@ -5359,7 +5359,7 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
         if (!sealedHelp) return privateNoStore(jsonResponse(report));
         const { readHelpSyncLog } = await import("./lib/help-sync-log.js");
         try {
-          report.help_diagnostics.sync_log = { available: true, ...await readHelpSyncLog(env.DB, report.sources) };
+          report.help_diagnostics.sync_log = { available: true, ...await readHelpSyncLog(env.DB, report.sources, Date.now(), env.BANK_FEED_TENANT || 'primary') };
         } catch {
           report.help_diagnostics.sync_log = { available: false, rows: [] };
         }

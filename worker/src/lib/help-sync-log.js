@@ -1,3 +1,4 @@
+import { bankFailureFields } from './help-bank-codes.js';
 import { helpProviderForSource, parseStoredHelpProvider, providerHelpCode } from "./help-provider-diagnostics.js";
 import { SOURCE_RECEIPT_ISSUE_CODES } from "./source-receipt.js";
 
@@ -6,7 +7,22 @@ const issueCodes = new Set(SOURCE_RECEIPT_ISSUE_CODES);
 export const HELP_SYNC_WINDOW_MS = 14 * 86400_000;
 export const HELP_SYNC_LOG_LIMIT = 1000;
 
-export async function readHelpSyncLog(db, sources, now = Date.now()) {
+async function recentBankFailures(db, tenant, from, now) {
+  const {results} = await db.prepare(`SELECT at,detail FROM source_events
+    WHERE source_name=? AND event='bank_sync_failure' AND at BETWEEN ? AND ?
+    ORDER BY at DESC,id DESC LIMIT 100`).bind('bank_activity:'+tenant,
+      new Date(from).toISOString(),new Date(now).toISOString()).all();
+  return results.flatMap(({at,detail})=>{
+    if (typeof detail!=='string' || detail.length>256 || !Number.isFinite(Date.parse(at)) ||
+        new Date(at).toISOString()!==at) return [];
+    let row;
+    try { row=JSON.parse(detail); } catch { return []; }
+    const fields=bankFailureFields(row?.provider,row?.code,row?.http_status);
+    return fields ? [{...fields,at}] : [];
+  });
+}
+
+export async function readHelpSyncLog(db, sources, now = Date.now(), tenant = 'primary') {
   const from = now - HELP_SYNC_WINDOW_MS;
   // Older rows store ISO timestamps. Current rows use integer milliseconds.
   const { results } = await db.prepare(`WITH attempts AS (
@@ -25,6 +41,7 @@ export async function readHelpSyncLog(db, sources, now = Date.now()) {
   const rows = new Map(sources.map((source, index) => [source.name, { row: index + 1, kind: source.kind }]));
   const counts = ["docs_added", "docs_updated", "docs_unchanged", "docs_refused", "docs_failed"];
   return {
+    bank_failures: await recentBankFailures(db,tenant,from,now).catch(()=>undefined),
     truncated: results.length > HELP_SYNC_LOG_LIMIT,
     rows: results.slice(0, HELP_SYNC_LOG_LIMIT).map(result => {
       const source = rows.get(result.source);

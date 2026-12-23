@@ -1,4 +1,5 @@
 import { privateException } from "./crypto-boundary.js";
+import { bankFailureCode, bankFailureEvent } from './help-bank-codes.js';
 import { bankGapRetry, markBankGapChecking, recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
 import { BANK_SYNC_SECONDS, bankAttemptStatement, bankErrorStatement, bankHealthMap, bankOwnerRecoveryRequired, reconcileBankFeedHealth } from './bank-feed-health.js';
 import { providerJson, ProviderSyncError } from "./provider-sync.js";
@@ -1599,8 +1600,12 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
     let providerError=error;
     while (providerError?.cause instanceof ProviderSyncError) providerError=providerError.cause;
     const throttled=providerError?.status===429 || boundedCode(providerError)==='RATE_LIMIT_EXCEEDED';
-    const code = throttled ? 'RATE_LIMIT_EXCEEDED' : boundedCode(error);
-    const detail = safeFeedError(error);
+    const code = throttled ? 'RATE_LIMIT_EXCEEDED' : bankFailureCode(PROVIDER,providerError?.code);
+    // Never persist or return a free-form provider message, even if it is short.
+    const detail = code === 'INVALID_API_KEYS' ? safeFeedError({code})
+      : bankOwnerRecoveryRequired(code) ? 'Your bank needs you to sign in again.'
+      : throttled ? 'Bank sync is rate-limited, retrying later.'
+      : `Bank activity could not be updated (${code}).`;
     const itemStatus = bankOwnerRecoveryRequired(code)
       ? (["USER_PERMISSION_REVOKED", "ITEM_NOT_FOUND", "ACCESS_NOT_GRANTED"].includes(code) ? "permission_revoked" : "reauth_required")
       : "error";
@@ -1622,6 +1627,7 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
         Number(error.retry_not_before_ms)||0)).toISOString();
       await runPlaidSyncBatch(env, lease, [
         bankErrorStatement(env,tenantId,itemRef,stamp,code,cloudProvider),
+        bankFailureEvent(env,tenantId,stamp,PROVIDER,code,providerError?.status),
         env.DB.prepare(
           `UPDATE plaid_sync_windows SET state=CASE WHEN state='ready' THEN 'ready' ELSE ? END,
               last_error_code=?,updated_at=?
@@ -1647,7 +1653,7 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
       if (receiptError instanceof PlaidSyncLeaseError) return custodyResult(receiptError.code);
       throw receiptError;
     }
-    return { item_ref: itemRef, ok: false, status: state, code, reason: safeFeedError(error), cursor_advanced: false };
+    return { item_ref: itemRef, ok: false, status: state, code, reason: detail, cursor_advanced: false };
   } finally {
     await releasePlaidSyncLease(env, lease);
     await reconcileBankFeedHealth(env, stamp);

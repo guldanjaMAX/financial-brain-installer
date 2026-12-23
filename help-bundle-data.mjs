@@ -1,7 +1,7 @@
 import { gmailAttachmentFields, gmailStopFields, projectHelpCloudConnections, helpBankTieOut, projectHelpDaily, projectHelpCalendar } from './help-intake-contract.mjs';
 import { buildHelpDiagnostics, HELP_SOURCE_KINDS, isHelpDiagnosticLine } from "./help-diagnostics.mjs";
 import { buildHelpEvidence, helpEvidenceCode, validHelpEvidence } from "./help-evidence.mjs";
-import { helpBankCode, helpHttpFields } from "./worker/src/lib/help-bank-codes.js";
+import { bankFailureFields, helpBankCode, helpHttpFields } from "./worker/src/lib/help-bank-codes.js";
 import { helpProviderForSource, providerHelpCode, providerHelpMessage } from "./worker/src/lib/help-provider-diagnostics.js";
 import { HELP_SYNC_LOG_LIMIT, HELP_SYNC_WINDOW_MS } from "./worker/src/lib/help-sync-log.js";
 import { normalizeUnreadSummary } from "./worker/src/lib/unread-inputs.js";
@@ -110,6 +110,13 @@ export function projectHelpBundle(input, now = Date.now()) {
       at: instant(log?.at, now), lines: strings(log?.lines, 30, logRows),
     })).filter(log => log.kind && log.at),
     sync_log: {
+      ...(Array.isArray(input?.sync_log?.bank_failures) ? {
+        bank_failures: array(input.sync_log.bank_failures,100).flatMap(row=>{
+          const at = instant(row?.at,now);
+          const fields = bankFailureFields(row?.provider,row?.code,row?.http_status);
+          return fields && at && Date.parse(at)>=now-HELP_SYNC_WINDOW_MS ? [{...fields,at}] : [];
+        }),
+      } : {}),
       window_days: 14, available: input?.sync_log?.available === true,
       truncated: input?.sync_log?.truncated === true, rows: syncRows,
     },
