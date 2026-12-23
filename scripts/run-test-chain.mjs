@@ -33,6 +33,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/calendar-changed-dates.test.mjs",
   "node --test test/calendar-free-tentative.test.mjs",
   "node --test worker/test/calendar-date-guard.test.mjs",
+  "node --test test/granola-names.test.mjs",
   "node --test test/drive-daily-backlog.test.mjs",
   "node --test test/daily-folder-unread-1222.test.mjs",
   "node --test test/daily-morning-words-1222.test.mjs",

@@ -13,6 +13,9 @@ const canonical = value => Array.isArray(value) ? `[${value.map(canonical).join(
   : object(value) ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`
     : JSON.stringify(value);
 
+// Enough people to find a call by; the full list stays in the metadata.
+const MAX_NAMED = 40;
+
 export function granolaError(code, stage, message) {
   return Object.assign(new Error(message), { code, stage });
 }
@@ -72,6 +75,9 @@ export function normalizeGranolaRecord(record, { source = "granola", ownerEmail 
     hasTranscript ? "Granola meeting transcript" : "Notes only; transcript unavailable",
     `Meeting: ${record.title}`,
     `Meeting date: ${record.meeting_at}`,
+    // Search reads the text only: without the names "last call with Dana" misses it.
+    ...(record.attendees.length ? [`Listed for this meeting (attendance not confirmed): ${record.attendees.slice(0, MAX_NAMED).join(", ")}${
+      record.attendees.length > MAX_NAMED ? `, and ${record.attendees.length - MAX_NAMED} more` : ""}`] : []),
     ...(hasTranscript ? ["", "Transcript:", ...segments.map(segment =>
       `[${segment.start === null ? "time unavailable" : `${segment.start}s`}; ${segment.source}] ${segment.speaker ?? "Unknown speaker"}: ${segment.text}`)] : []),
     ...(record.notes?.trim() ? ["", "Private notes (export):", record.notes] : []),

@@ -167,8 +167,11 @@ test("file export uses the real registered-source and common batch path; replay 
   assert.deepEqual(JSON.parse(stored().meta).granola.attendees, ["Observer"]);
   const priorEnvelope = (await planGranolaExport(input)).documents[0];
   writeFileSync(input.files[0], JSON.stringify({ ...full, title: "Corrected session title", attendees: ["Observer", "Invitee"] }));
-  assert.equal((await planGranolaExport(input)).documents[0].content, priorEnvelope.content);
-  assert.equal((await importGranolaExport(input, { request })).updated, 1, "attendee-only correction is a metadata revision");
+  const roster = "Listed for this meeting (attendance not confirmed): Observer";
+  assert.ok(priorEnvelope.content.includes(roster));
+  const revised = (await planGranolaExport(input)).documents[0];
+  assert.equal(revised.content, priorEnvelope.content.replace(roster, roster + ", Invitee"));
+  assert.equal((await importGranolaExport(input, { request })).updated, 1, "attendee-only correction updates text and metadata");
   assert.deepEqual(JSON.parse(stored().meta).granola.attendees, ["Observer", "Invitee"]);
   assert.equal(fixture.first("SELECT count(*) n FROM documents").n, before);
   assert.ok(fixture.seen.sql.some(sql => /INSERT INTO source_events/.test(sql)));
