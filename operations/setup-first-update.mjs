@@ -246,7 +246,9 @@ function checkBinding(paths, a, settings, lease) {
   lease.assertOwned();
   const { deps } = settings, saved = a.saved;
   const pin = deps.pin(paths.manifest);
-  const grant = readGrant(paths, deps, deps.version);
+  // The one-day limit is for starting. This journal names the exact grant it
+  // started with, so an update that stopped can go on with it on a later day.
+  const grant = readGrant(paths, deps, deps.version, true);
   checkLogs(paths, settings, grant);
   requireProof(read(a.file).toString() === JSON.stringify(saved) && saved.grant === installerDigest(grant) &&
     saved.owner === owner(paths, settings) && saved.owner === grant.principal &&
@@ -286,8 +288,9 @@ async function complete(paths, a, settings, lease, product, options, daily) {
   settings.event?.("verified");
   checkBinding(paths, a, settings, lease);
   verifyPrefix(paths, a.saved);
+  // The saved recovery task may have finished this update and selected these
+  // tools already. The check below accepts only this exact release.
   if (!readStableSelection(paths.bin)) activateStableRuntime({ runtimeRoot: paths.root, home: paths.home });
-  else requireProof(recovering, "selection_race");
   settings.event?.("selected");
   const selected = selection(paths, a.saved.release, settings);
   requireProof(await product.windowsPublicUpdateCheckpoint(pin.target, checkpoint), "restart");
@@ -323,7 +326,7 @@ export async function applySetupFirst(explicit, settings, options, inspect) {
     const pin = deps.pin(paths.manifest);
     requireProof(["staging", "staged", "claimed", "applying", "remote", "verified"].includes(existing.saved.phase), "recovery");
     requireProof(existing.saved.owner === owner(paths, settings) && existing.saved.pointer === checkPointer(pin, paths, settings, explicit) &&
-      existing.saved.grant === installerDigest(readGrant(paths, deps, deps.version)), "recovery_owner");
+      existing.saved.grant === installerDigest(readGrant(paths, deps, deps.version, true)), "recovery_owner");
     if (["applying", "remote", "verified"].includes(existing.saved.phase)) verifyPrefix(paths, existing.saved);
   }
   return withBrainLifecycleLockWait({ ...options.lifecycleLockOptions, manifestPath: paths.manifest,

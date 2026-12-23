@@ -241,6 +241,7 @@ function readOwner(lockPath, platform = process.platform) {
     mtimeMs: state.mtimeMs,
     path,
     malformed,
+    unfinished: state.size === 0,
     host: parsed?.host,
     user: parsed?.user,
     schemaVersion: parsed?.schema_version,
@@ -299,7 +300,8 @@ function busyError(sourceName) {
  * Acquire one nonblocking, cross-platform writer lease for a source's local
  * resume state. Atomic directory creation supplies exclusion on macOS, Linux,
  * and Windows. Matching host/user evidence plus a dead PID makes an abrupt-exit
- * residue recoverable. Neither age nor an empty directory proves abandonment.
+ * residue recoverable. A lock without a finished owner record is recoverable
+ * after the stale window. Age never proves that a recorded owner is gone.
  * Mutating CLI entry points take the manifest lifecycle lease before reaching
  * this function. The fixed order is lifecycle, source, shared provider record;
  * reversing it would let a daily leg deadlock an update waiting to pause it.
@@ -312,6 +314,7 @@ export function acquireSourceIngestLock({
   home = homedir(),
   platform = process.platform,
   staleMs = MIN_STALE_MS,
+  now = Date.now,
   isOwnerAlive = ownerAlive,
   writeOwner = writeFileSync,
   onRecovered = () => {},
@@ -370,6 +373,22 @@ export function acquireSourceIngestLock({
       }
       assertPrivateDirectory(lockPath, "ingest lock", platform);
       const owner = readOwner(lockPath, platform);
+      // A load that stops while it takes or gives back this lock leaves the folder
+      // empty, or with an owner record that is still empty. Nobody owns that,
+      // and no later load could ever clear it. A finished record is judged below.
+      // The exact record goes first and rmdir refuses a folder in use, so a newer
+      // owner is never removed; a load that resumes late finds another folder and stops.
+      const savedAt = owner ? owner.mtimeMs : state.mtimeMs;
+      if ((!owner || (owner.unfinished && isOwnerAlive(owner.pid) === false)) && Math.abs(now() - savedAt) > staleAfter) {
+        try {
+          if (owner) unlinkSync(owner.path);
+          rmdirSync(lockPath);
+          recovered = true;
+        } catch (removeError) {
+          if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(removeError?.code)) throw removeError;
+        }
+        continue;
+      }
       try {
         if (removeStaleOwner(lockPath, owner, { isOwnerAlive, platform, identity })) {
           recovered = true;

@@ -326,11 +326,26 @@ const GENERIC = [
 
 const ALL_RULES = [...PROVIDER, ...STRUCTURAL, ...GENERIC];
 
+// Mail often carries short-lived codes. Require an authentication cue, not
+// just a number or the word "code". Keep payment, order and postal codes.
+const mailCode = String.raw`(?:one[ -]?time (?:code|password|passcode)|(?:verification|authentication|security|login|log[ -]in|sign[ -]?in|access|2fa|mfa) code|OTP|passcode)`;
+const codeValue = String.raw`(?:\d{3}[ -]\d{3}|(?=[A-Z\d]{0,7}\d)[A-Z\d]{4,8})\b`;
+const MAIL_RULES = [
+  new RegExp(String.raw`\b${mailCode}\b\s*(?:is\b\s*)?[:=]?\s*${codeValue}`, 'i'),
+  new RegExp(String.raw`\b${codeValue}\s+is\s+(?:your\s+)?${mailCode}\b`, 'i'),
+  new RegExp(String.raw`\b(?:use|enter)\s+${codeValue}\s+to (?:sign in|log in|verify your (?:account|identity))\b`, 'i'),
+  new RegExp(String.raw`^Subject:[^\n]{0,180}\b${mailCode}\b[^\n]*\n(?:[^\n]+\n){0,8}\s*\n\s*${codeValue}`, 'im'),
+  new RegExp(String.raw`\byour code (?:is|:)\s*${codeValue}[.\s-]{1,8}(?:do not share|don't share|(?:it )?expires in)\b`, 'i'),
+  /\bpassword\s*(?:is\b\s*[:=]?|[:=])\s*(?=\S{4,})(?=\S{0,63}\d)\S+/i,
+];
+const MAIL_LABEL = 'mail_authentication_value';
+const REFUSAL_RULES = [...ALL_RULES, {label: MAIL_LABEL, severity: CONFIRMED}];
+
 /** Only the scanner's complete, known label set can authorize a content refusal. */
 export function credentialRefusalReason(labels) {
   if (!Array.isArray(labels) || !labels.length ||
-      !labels.every(label => typeof label === "string" && ALL_RULES.some(rule => rule.label === label)) ||
-      !labels.some(label => ALL_RULES.some(rule => rule.label === label && rule.severity === CONFIRMED))) return null;
+      !labels.every(label => typeof label === "string" && REFUSAL_RULES.some(rule => rule.label === label)) ||
+      !labels.some(label => REFUSAL_RULES.some(rule => rule.label === label && rule.severity === CONFIRMED))) return null;
   return "credential_detected";
 }
 
@@ -459,8 +474,18 @@ export function scanEnvelope(envelope) {
   let shouldFlag = false;
   const seen = new Set();
 
+  // Candidate screening wraps previously stored rows. Apply the same gate
+  // before showing older mail, even while the new policy sweep is pending.
+  const isMail = row => row && (row.source_type === 'gmail' || row.source === 'gmail' ||
+    ['gmail','gmail_attachment'].includes(row.metadata?.extracted_as) || row.date_source === 'gmail_internal');
+  const mail = isMail(envelope) || isMail(envelope.candidate);
   const visit = (value) => {
     if (typeof value === "string") {
+      if (mail && MAIL_RULES.some(rule => rule.test(value))) {
+        labels.add(MAIL_LABEL);
+        findings.push({label: MAIL_LABEL, severity: CONFIRMED, preview: '[withheld]'});
+        shouldFlag = shouldRefuse = true;
+      }
       const result = scan(value);
       for (const label of result.labels) labels.add(label);
       findings.push(...result.findings);

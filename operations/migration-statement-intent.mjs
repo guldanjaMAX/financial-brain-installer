@@ -85,3 +85,33 @@ export function createMigrationStatementIntentStore({
     },
   };
 }
+
+/** Proof that this computer found this exact database empty and started its
+ * first schema there. Only its existence counts, so a stop cannot leave half
+ * of it. It is saved before the first change and removed once the install row
+ * exists, which is before any Worker is deployed on the database.
+ */
+export function createFreshInstallReceipt({
+  accountId, databaseId, directory = join(homedir(), ".brain", "migration-intents"),
+}) {
+  const path = join(directory, `fresh-${digest(JSON.stringify([accountId, databaseId]))}`);
+  return {
+    exists() {
+      try {
+        const state = lstatSync(path);
+        return state.isFile() && state.nlink === 1 && state.size === 0 &&
+          (!process.getuid || (state.uid === process.getuid() && !(state.mode & 0o077)));
+      } catch { return false; }
+    },
+    save() {
+      ensureDirectory(directory);
+      if (this.exists()) return;
+      closeSync(openSync(path, "wx", 0o600));
+      syncDirectory(directory);
+    },
+    clear() {
+      // Next to an install row a receipt that stayed behind counts for nothing.
+      try { unlinkSync(path); } catch {}
+    },
+  };
+}

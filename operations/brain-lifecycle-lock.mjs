@@ -13,6 +13,7 @@ import {
   readFileSync,
   realpathSync,
   readdirSync,
+  renameSync,
   rmSync,
   rmdirSync,
   unlinkSync,
@@ -401,6 +402,54 @@ function releaseOwner(path, token, platform, { removeDirectory, waitSync }) {
 
 const setupSteps = new Set(["setup-bank", "daily-schedule", "setup-daily-refresh", "setup-google-sources"]);
 
+// The recovery guard carries the name of its process. It appears whole, by a
+// rename, and it is taken away whole, so a process that stops can never leave a
+// guard without a name. Age proves nothing: a suspended process can resume.
+const RECOVERY_HOLDER_RE = /^([1-9]\d*)-[a-f0-9]{32}$/u;
+const RECOVERY_HOLDER = `${process.pid}-${CURRENT_PROCESS_INSTANCE.slice(-32)}`;
+
+const besideRecoveryGuard = (guard) => `${guard}.${randomBytes(16).toString("hex")}`;
+
+function takeRecoveryGuard(guard, isOwnerAlive) {
+  const staged = besideRecoveryGuard(guard);
+  if (!lstatSync(guard, { throwIfNoEntry: false })) {
+    mkdirSync(staged, { mode: 0o700 });
+    try {
+      writeFileSync(join(staged, RECOVERY_HOLDER), "", { flag: "wx", mode: 0o600 });
+      renameSync(staged, guard);
+      return true;
+    } catch (error) {
+      rmSync(staged, { recursive: true, force: true });
+      if (!lstatSync(guard, { throwIfNoEntry: false })) throw error;
+    }
+  }
+  try {
+    const directory = lstatSync(guard);
+    if (!directory.isDirectory() || (process.getuid && directory.uid !== process.getuid())) return false;
+    const entries = readdirSync(guard, { withFileTypes: true });
+    const holders = entries.filter(entry => entry.isFile() && RECOVERY_HOLDER_RE.test(entry.name));
+    if (holders.length !== 1 || entries.some(entry => entry !== holders[0] &&
+        !(entry.name === "empty-owner" && entry.isDirectory()))) return false;
+    const holder = holders[0].name;
+    if (!holder || holder === RECOVERY_HOLDER || isOwnerAlive(Number(RECOVERY_HOLDER_RE.exec(holder)[1])) !== false) return false;
+    // Only one command can rename the dead holder. The guard keeps a name throughout.
+    renameSync(join(guard, holder), join(guard, RECOVERY_HOLDER));
+    if (entries.length === 2) rmdirSync(join(guard, "empty-owner"));
+    return true;
+  } catch { return false; }
+}
+
+function releaseRecoveryGuard(guard) {
+  const staged = besideRecoveryGuard(guard);
+  // A guard that cannot be removed now names a process that will end. The next
+  // recovery takes it over, so a busy scanner must not fail this command.
+  try {
+    renameSync(guard, staged);
+    unlinkSync(join(staged, RECOVERY_HOLDER));
+    rmdirSync(staged);
+  } catch {}
+}
+
 function acquireLifecycleSlot({
   coordinates,
   manifestPath,
@@ -488,7 +537,8 @@ function acquireLifecycleSlot({
       // slot. Wait for the reaper before validating publication, and never
       // unlink a matching receipt while the reaper may still be unlinking it.
       for (let attempt = 0; lstatSync(emptyOwnerRecovery, { throwIfNoEntry: false }); attempt++) {
-        if (attempt === 20) {
+        if (attempt >= 20) {
+          if (takeRecoveryGuard(recoveryPath, isOwnerAlive)) { releaseRecoveryGuard(recoveryPath); continue; }
           throw failure("brain_lifecycle_busy", "the Brain lifecycle lock is being recovered; wait before retrying", { retryable: true });
         }
         waitSync(50);
@@ -566,10 +616,9 @@ function acquireLifecycleSlot({
         (operation === "update" || setupSteps.has(operation) && setupSteps.has(holder.operation));
       if ((stale && ownerDead) || canRecover(owner, live)) {
         // Serialize the entire final observation/removal. Never age-reap this
-        // guard: a suspended reaper can resume after any timeout. A crash in
-        // recovery requires explicit intervention rather than a second writer.
-        try { mkdirSync(recoveryPath, { mode: 0o700 }); } catch (error) {
-          if (error?.code !== "EEXIST") throw error;
+        // guard: a suspended reaper can resume after any timeout. Only a reaper
+        // whose process is gone gives it up to the next command.
+        if (!takeRecoveryGuard(recoveryPath, isOwnerAlive)) {
           throw failure("brain_lifecycle_busy", "the Brain lifecycle lock is being recovered; wait before retrying", { retryable: true });
         }
         let recoveringEmptyOwner = false;
@@ -580,7 +629,10 @@ function acquireLifecycleSlot({
             mkdirSync(emptyOwnerRecovery, { mode: 0o700 });
             recoveringEmptyOwner = true;
           }
-          const recoveryDirectory = lstatSync(path, { bigint: true });
+          // Another reaper can finish between our first observation and
+          // taking the guard. Start again with a fresh acquisition.
+          const recoveryDirectory = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (!recoveryDirectory) continue;
           const current = readOwner(path, platform, { allowEmpty: true });
           const currentLive = !current.empty && isOwnerAlive(current.pid);
           const currentStale = currentTime().getTime() - current.mtimeMs > staleAfter;
@@ -598,7 +650,7 @@ function acquireLifecycleSlot({
           }
         } finally {
           if (recoveringEmptyOwner) rmdirSync(emptyOwnerRecovery);
-          rmdirSync(recoveryPath);
+          releaseRecoveryGuard(recoveryPath);
         }
       }
       if (owner.empty) {

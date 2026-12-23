@@ -22,7 +22,7 @@ export { DEFAULT_QUERY, DEFAULT_EXCLUDED_LABEL_IDS, normalizeGmailSince, gmailQu
  */
 
 import { isUtf8 } from "node:buffer";
-import { gmailPayloadParts, gmailHeader } from "../worker/src/lib/cloud-gmail-reader.js";
+import { gmailPayloadParts, gmailHeader, omitGmailLookupLinks } from "../worker/src/lib/cloud-gmail-reader.js";
 import { attachmentPreflightStatus } from "../worker/src/lib/email-attachments.js";
 import { createHash } from "node:crypto";
 import { extract } from "../ingest/extract.mjs";
@@ -36,8 +36,8 @@ export { GMAIL_ATTACHMENT_POLICY_VERSION } from "../ingest/email-attachments.mjs
 export const API = "https://gmail.googleapis.com/gmail/v1";
 export const SOURCE_TYPE = "email";
 export const GMAIL_MAX_PAGES = 2_000;
-// Recheck older mailbox acceptance: attachment names never proved readable contents.
-export const GMAIL_EXTRACTION_POLICY_VERSION = 2;
+// Recheck previous inventories that treated attached images as decoration.
+export const GMAIL_EXTRACTION_POLICY_VERSION = 3;
 const GMAIL_PAGE_TOKEN_MAX_LENGTH = 8_192;
 const MAX_RAW_MESSAGE_BYTES = 48 * 1024 * 1024;
 const MAX_RAW_RESPONSE_BYTES = Math.ceil(MAX_RAW_MESSAGE_BYTES / 3) * 4 + 64 * 1024;
@@ -77,10 +77,11 @@ function gmailOperationError(error, operationClass) {
 /** Stable identity for every choice that can change Gmail corpus membership. */
 export function gmailPolicyFingerprint({ credentialScannerFingerprint = "", since = null } = {}) {
   return createHash("sha256").update(JSON.stringify({
-    version: 1,
+    version: 2,
     query: gmailQuery({ since }),
     excludedLabelIds: [...DEFAULT_EXCLUDED_LABEL_IDS].sort(),
     extractionPolicyVersion: GMAIL_EXTRACTION_POLICY_VERSION,
+    mailAuthenticationPolicy: 1,
     credentialScannerFingerprint: String(credentialScannerFingerprint || ""),
   })).digest("hex");
 }
@@ -733,7 +734,8 @@ export async function toEnvelope(
   const legacyAttachmentGap = got.unread?.reason === 'attachment';
   const unread = !attachmentBudget?.defer && missingAttachments ? { reason: 'attachment', attachments: missingAttachments }
     : legacyAttachmentGap ? undefined : got.unread;
-  const incomplete = Boolean(unread) || (got.incomplete === true && (!legacyAttachmentGap || Boolean(got.note)));
+  const content = omitGmailLookupLinks(got.text);
+  const incomplete = content !== got.text || Boolean(unread) || (got.incomplete === true && (!legacyAttachmentGap || Boolean(got.note)));
 
   return {
     ...(unread ? { unread } : {}),
@@ -744,7 +746,7 @@ export async function toEnvelope(
       // target a different document than the one actually stored.
       source_id: id,
       title: subject.slice(0, 200),
-      content: got.text,
+      content,
       occurred_at: ts ? new Date(ts).toISOString() : null,
       date_source: ts ? "gmail_internal" : "none",
       date_reliable: !!ts,

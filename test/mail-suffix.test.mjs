@@ -43,11 +43,13 @@ for (const mode of ['partial','legacy','recovered']) test('Gmail backfill retain
     const failures=gmailFileFailures(policyFingerprint);
     await runWaitingGmailAttachments({...opts,failures});
     await runGmailAttachmentBackfill({...opts,failures});
+    assert.equal(reads,1+phase,'one attempt across both queues each hour');
+    assert.equal(confirmed,phase,'each attempt verified the stored prefix');
     const charged=failures.charge(state,now);
     if (phase<5) assert.equal(charged,true);
   }
-  assert.equal(reads,7);
-  assert.equal(confirmed,6);
+  assert.equal(reads,6);
+  assert.equal(confirmed,5);
   assert.equal(state.gmail_attachment_backfill.complete,true);
   const summary=gmailAttachmentSummary(JSON.parse(JSON.stringify(state)));
   t.diagnostic(gmailAttachmentOwnerLine(summary));

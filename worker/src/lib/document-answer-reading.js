@@ -1008,6 +1008,10 @@ function connectorCoverageNote(gaps, used, question, requestedSource, coverage) 
   const relevant = gaps.filter(gap => {
     if (!isConnectorGap(gap)) return false;
     const cited = used.some(doc => doc.source === gap.source);
+    if (gap.reason_code === 'gmail_attachment_progress') {
+      return requestedSource ? gap.source === requestedSource :
+        cited || named.gmail.test(scoped) || /\battachments?\b/i.test(question) || (!used.length && !sources.length);
+    }
     if (cited && gap.reason_code === DRIVE_CHECKPOINT_PENDING) return !requestedSource || gap.source === requestedSource;
     if (requestedSource && gap.source) return gap.source === requestedSource && (currentOrComplete || !cited);
     const kind = sources.find(source => source.name === gap.source)?.kind;
@@ -1019,6 +1023,11 @@ function connectorCoverageNote(gaps, used, question, requestedSource, coverage) 
   });
   if (!relevant.length) return null;
   const names = new Set(relevant.map(gap => gap.source));
+  const files = relevant.find(gap => gap.reason_code === 'gmail_attachment_progress');
+  if (files) {
+    const other = driveLoadingNote(relevant) || (names.size > 1 ? documentConnectorCoverageLine(null) : null);
+    return [files.missing, other].filter(Boolean).join(' ');
+  }
   const kind = names.size === 1 && sources.find(source => names.has(source.name))?.kind;
   const from = location(kind);
   if (from) return `Some records from ${from} may be missing from this answer.`;
@@ -1303,6 +1312,16 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
       : 'A completed evidence check against the original records.';
     add(explanation, missing, 12,
       unavailable ? 'check_unavailable' : 'check_incomplete');
+  }
+  // A direct link in email is evidence for the message only. Do not fetch
+  // it or imply that a separate copy is absent elsewhere in the corpus.
+  if (!gmailReceipt && /\b(?:links?|linked|pdf|spreadsheet|attachments?|document)\b/i.test(question) &&
+      !gaps.some(gap => gap.type === 'mail_link_unread') &&
+      used.some(doc => (doc.source === 'gmail' || doc.source_kind === 'gmail' || doc.metadata?.extracted_as === 'gmail') &&
+        !doc.metadata?.attachment && !String(doc.source_id || '').includes('#mime') &&
+        /https?:\/\/[^\s/?#]+\/[^\s?#]*\.(?:pdf|xlsx?|docx?|csv|pptx?|zip|heic)(?=[?#]|[),.;]*(?:\s|$))/i.test(sourceText(doc)))) {
+    gaps = [...gaps, { type: 'mail_link_unread', detail: 'The email points to a separate file.',
+      missing: 'I read the email but did not open the linked file. Its contents need a separate check.' }];
   }
   for (const gap of gaps) {
     const reason = gap.detail || `Coverage gap: ${gap.type}.`;

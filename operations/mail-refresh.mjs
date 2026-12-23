@@ -220,7 +220,7 @@ export async function readFilesAfterDaily(manifestPath, daily, options = {}) {
   const now = options.now ?? Date.now;
   try {
     if (daily?.kind !== "daily_refresh" || daily.duplicate ||
-        ["brain_lifecycle_busy", "daily_lock_pid_reused", "update_recovery_required"].includes(daily.reason_code)) return 0;
+        ["brain_lifecycle_busy", "daily_lock_pid_reused", "update_recovery_required", "daily_clock_rewind"].includes(daily.reason_code)) return 0;
     // A mailbox that needs a new sign-in, or that wants a pause, is left alone.
     if (daily.sources.some(source => source.source === "gmail" && (source.issue_code || source.cause || source.status === "failed" ||
         ["source_progress_provider_cooldown", "source_progress_authorization"].includes(source.reason_code)))) return 0;

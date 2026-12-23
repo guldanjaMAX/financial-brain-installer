@@ -1640,9 +1640,11 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
           last_good_run_at: saved.last_successful_run_at,
         }, { now: displayNow, scheduled: entry?.owner === "worker-cron" || (entry?.owner === "daily-task" && dailyScheduled) });
       });
-      const tier = scheduleAttention.length || displayRows.some(row => row.tier === "needs_you" && !row.delayed) ? "Needs you"
+      const tier = result.reason_code === "daily_clock_rewind" && !scheduleAttention.length ? "Catching up"
+        : scheduleAttention.length || displayRows.some(row => row.tier === "needs_you" && !row.delayed) ? "Needs you"
         : displayRows.some(row => row.tier === "catching_up" || row.delayed) ? "Catching up" : displayRows.length ? "OK" : "Needs you";
       const headline = result.reason_code === "brain_lifecycle_busy" ? "Catching up"
+        : result.reason_code === "daily_slot_already_checked" && !displayRows.length && !scheduleAttention.length ? "Already checked"
         : result.reason_code === "daily_no_source_check" && !displayRows.length ? "No sources scheduled"
         : result.reason_code === "daily_no_source_check" && displayRows.every(row => row.label === "Held") ? "No laptop updates"
         : tier;

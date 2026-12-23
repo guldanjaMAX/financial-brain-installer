@@ -328,7 +328,7 @@ test("T2 a daily that did not reach the Brain, or a mailbox that wants a pause, 
   await none("no result", undefined);
   await none("an update came first", { status: "deferred", reason_code: "daily_update_finishing", sources: [] });
   await none("a second daily", finished(x, { duplicate: true }));
-  for (const reason_code of ["brain_lifecycle_busy", "daily_lock_pid_reused", "update_recovery_required"]) await none(reason_code, finished(x, { reason_code }));
+  for (const reason_code of ["brain_lifecycle_busy", "daily_lock_pid_reused", "update_recovery_required", "daily_clock_rewind"]) await none(reason_code, finished(x, { reason_code }));
   for (const gmail of [{ issue_code: "GOOGLE_ACCESS" }, { cause: "INGEST_FAILED" }, { status: "failed" },
     { status: "deferred", reason_code: "source_progress_provider_cooldown" }, { status: "deferred", reason_code: "source_progress_authorization" }]) {
     await none(JSON.stringify(gmail), finished(x, {}, gmail));

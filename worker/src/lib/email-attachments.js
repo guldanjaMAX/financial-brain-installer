@@ -41,7 +41,8 @@ const ascii = value => [...value].map(x=>x.charCodeAt(0));
 export function attachmentIsExcluded(part) {
   const mime=String(part.mimeType??'').toLowerCase();
   return /^application\/(?:x-)?(?:pkcs7-signature|pgp-signature)$/.test(mime)||
-    ((part.disposition==='inline'||part.related||part.contentId)&&/^image\//.test(mime));
+    // An explicit attachment can have a Content-ID as well as a filename.
+    ((part.disposition==='inline'||part.related||(part.contentId&&part.disposition!=='attachment'))&&/^image\//.test(mime));
 }
 export function attachmentPreflightStatus(part) {
   if(attachmentIsExcluded(part))return 'inline_excluded';
@@ -72,7 +73,7 @@ export async function extractEmailAttachments(parts, { sourceName, messageId, se
   const outcomes = [];
   for (const part of parts) {
     if (!/^1(?:\.\d+)*$/.test(part.mimePartPath || '')) throw new Error('Attachment MIME identity is unavailable');
-    const unsafeProvenance=scanEnvelopeSecrets({title:String(part.filename||''),content:String(sender||'')}).shouldRefuse;
+    const unsafeProvenance=scanEnvelopeSecrets({source_type:'gmail',title:String(part.filename||''),content:String(sender||'')}).shouldRefuse;
     const bytes = part.content instanceof Uint8Array ? part.content : new Uint8Array(part.content || new ArrayBuffer(0));
     const mime = String(part.mimeType || '').toLowerCase();
     const filename = clean(part.filename || 'unnamed attachment');

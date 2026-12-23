@@ -179,7 +179,7 @@ import { DAILY_REENABLE, dailyHelpProbeStore, dailySourceAttention, dailyOwnerAt
 import { assertNoUpdateRecovery, preparePendingUpdateRecovery, retireIdleUpdateRecovery } from "./operations/pending-update-recovery.mjs";
 import { dailyHelpIntakeRow } from "./operations/daily-help-intake.mjs";
 import { checkUpdateAnswerKey, readUpdateAnswerKeySecretNames } from "./operations/update-key-preflight.mjs";
-import { createMigrationStatementIntentStore } from "./operations/migration-statement-intent.mjs";
+import { createFreshInstallReceipt, createMigrationStatementIntentStore } from "./operations/migration-statement-intent.mjs";
 import {
   MigrationLedgerReadError,
   MigrationLedgerValidationError,
@@ -2860,7 +2860,11 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
         // An explicitly configured name is a deliberate choice, and provision
         // writes the name back after it succeeds, so a genuine re-run arrives
         // here with it set. A first run from a fresh manifest cannot.
-        if (!configuredIndex) {
+        //
+        // Resume only the exact creation name bound to this database,
+        // with the same dimensions and metric as a fresh index.
+        if (!configuredIndex && (idxName !== freshVectorizeIndexName(m.client?.slug, cfg.d1_database_id) ||
+            d !== 768 || metric !== "cosine")) {
           die(
             `Vectorize index "${idxName}" already exists, and this manifest did not name it.` + "\n" +
               "  Refusing to adopt it. The name was derived from the client slug, so another" + "\n" +
@@ -6333,6 +6337,9 @@ export async function cmdMigrate(manifestPath, options = {}) {
   const writerQuiescenceMigrations = new Set([10, 11, 12, 13, 33, 44, 46]);
   const cutoverAuthorized = options.vectorDrainQuiesced === true ||
     options.vectorDrainPauseCompleted === true;
+  const freshInstall = createFreshInstallReceipt({
+    accountId: acct.id, databaseId: dbId, directory: options.migrationIntentDirectory,
+  });
   if ((m.infrastructure?.cloudflare?.storage || "d1") === "d1" &&
       pending.some((migration) => writerQuiescenceMigrations.has(migration.version)) &&
       !cutoverAuthorized) {
@@ -6350,12 +6357,19 @@ export async function cmdMigrate(manifestPath, options = {}) {
     if (!installTable || !Array.isArray(installTable.results) || installTable.results.length > 1) {
       die("migration received an ambiguous install-state inventory. Nothing was migrated.");
     }
-    if (installTable.results.length === 1) {
+    // A first setup that stopped part-way continues on its own receipt: this
+    // computer proved the database empty before its first change, and without
+    // an install row no Worker was deployed on it since.
+    const installRows = installTable.results.length === 1 && freshInstall.exists()
+      ? (await queryDatabase(acct.id, dbId, "SELECT COUNT(*) AS n FROM install_state"))?.results : null;
+    const continuesFreshInstall = Array.isArray(installRows) && installRows.length === 1 && installRows[0]?.n === 0;
+    if (installTable.results.length === 1 && !continuesFreshInstall) {
       // Absence of the singleton row is not freshness proof. A legacy or
       // interrupted install can have a live pre-lease Worker and the table but
-      // no id=1 seed. Only a database with no install_state table at all is
-      // eligible for the direct fresh-install path; every other prefix must use
-      // setup/update's paused-worker quiescence protocol.
+      // no id=1 seed. Only a database with no install_state table at all, or
+      // one this computer proved empty, is eligible for the direct
+      // fresh-install path; every other prefix must use setup/update's
+      // paused-worker quiescence protocol.
       die(
         "this existing brain needs the verified paused-writer cutover before migrations 0010-0013, 0033, or 0044.\n" +
         "      Run `brain update` instead; direct migrate was stopped before changing D1.",
@@ -6373,13 +6387,14 @@ export async function cmdMigrate(manifestPath, options = {}) {
       die("migration could not prove that this database is a fresh empty resource. Nothing was migrated.\n" +
         databaseReadFailureDetail(error));
     }
-    if (!inventory || !Array.isArray(inventory.results) || inventory.results.length !== 1 ||
-        Number(inventory.results[0]?.user_table_count) !== 0) {
+    if (!continuesFreshInstall && (!inventory || !Array.isArray(inventory.results) ||
+        inventory.results.length !== 1 || Number(inventory.results[0]?.user_table_count) !== 0)) {
       die(
         "this database is not provably fresh, so migrations 0010-0013, 0033, or 0044 require the verified paused-writer cutover.\n" +
         "      Run `brain update` instead; direct migrate was stopped before changing D1.",
       );
     }
+    freshInstall.save();
   }
 
   // All structural, checksum and writer guards precede even this ledger move.
@@ -6459,6 +6474,7 @@ export async function cmdMigrate(manifestPath, options = {}) {
       m.brain?.ring || "stable",
     ]
   );
+  freshInstall.clear();
   // Migration 0041 leaves its durable signing-key row empty only while a
   // verified recovery is building schema before importing the source row.
   // A fresh install has no install_state row during the migration itself, so
@@ -23611,6 +23627,9 @@ const cmdIngestRemoteRun = async (
     // separate measured outcomes and still block complete_sweep.
     walk_complete: !gmailMoreHistory && (which !== "gmail" || gmailProgressChecked),
     ...(which === "gmail" ? { provider_check_complete: !hasRemoteGap && cursorCanAdvance,
+      ...(finalStatus === "error" && gmailAttachments &&
+          (backfillPending || gmailAttachments.waiting || gmailAttachments.missing || gmailAttachments.unsupported)
+        ? { gmail_file_progress: [gmailAttachments.read, gmailAttachments.waiting, gmailAttachments.cannot_read, Number(!!backfillPending)] } : {}),
       ...(finalStatus === "ready" && (state.gmail_set_aside_measured || state.gmail_attachment_messages) ? { gmail_set_aside: gmailSetAside.reasons } : {}),
       ...(totalRefused > 0 && finalStatus === "ready" ? { refusal_reason: providerWithheldReason(totalRefused) } : {}) } : {}),
     files_seen: scanned,
@@ -23639,6 +23658,8 @@ const cmdIngestRemoteRun = async (
             `policy_skipped=${policySkipped}; coverage_gaps=${coverageGaps}; ` +
             `source_resolved=${sourceResolvedSkipped}; adjudicated_skips=${adjudicatedSkipped}` +
             (which === "imap" ? `; folder_policy_skipped=${folderPolicySkipped}` : "") +
+            (gmailAttachments && (backfillPending || gmailAttachments.waiting || gmailAttachments.missing || gmailAttachments.unsupported)
+              ? `; gmail_files=${gmailAttachments.read},${gmailAttachments.waiting},${gmailAttachments.cannot_read}` : "") +
             (backfillPending ? "; attachment_backfill_pending=1" : "") +
             (which === "gmail" ? `; unreadable=${gmailUnreadableCount}${gmailPageAdvanced ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}${gmailOnlyProofDeferred ? "; saved_mail_check=1" : ""}` : ""),
         }),
@@ -29101,11 +29122,13 @@ function atomicReplaceCapturedFile(prepared, bytes) {
     closeSync(fd);
     fd = null;
 
-    const current = captureAgentConfigFile(snapshot.path, { allowAbsent: true });
-    if (!sameCapturedConfigState(snapshot, current)) {
-      throw new Error("local assistant configuration changed before its approved write");
-    }
-    renameSync(temporary, snapshot.path);
+    // Claude, Codex or a virus scan can hold this file for a moment on Windows.
+    replaceFileWithRetrySync(temporary, snapshot.path, { revalidate: () => {
+      const current = captureAgentConfigFile(snapshot.path, { allowAbsent: true });
+      if (!sameCapturedConfigState(snapshot, current)) {
+        throw Object.assign(new Error("local assistant configuration changed before its approved write"), { configChanged: true });
+      }
+    } });
     created = false;
     const after = captureAgentConfigFile(snapshot.path);
     // As with the containing directory, Windows relies on the verified owner
@@ -29305,7 +29328,7 @@ function windowsPublicClaudeEntryOwned(entry, desired, environment = process.env
   return false;
 }
 
-function reconcileWindowsPublicClaudeEntry(desired, options) {
+function reconcileWindowsPublicClaudeEntry(desired, options, attempt = 1) {
   const { file, workspace, entries, project, projectEntries, bindings } = windowsPublicClaudeState(desired, options);
   if (!bindings.every(entry => windowsPublicClaudeEntryOwned(entry, desired, options.environment))) {
     return { status: "failed", reason: "name-collision", configPath: file.path };
@@ -29335,6 +29358,8 @@ function reconcileWindowsPublicClaudeEntry(desired, options) {
     const exact = windowsPublicClaudeState(desired, options);
     if (!windowsPublicClaudeIsExact(exact, desired)) throw new Error("The Claude connection did not pass exact readback.");
   } catch (error) {
+    // Claude saves this file itself while it runs the update. Read the new file and try again.
+    if (error?.configChanged && attempt < 3) return reconcileWindowsPublicClaudeEntry(desired, options, attempt + 1);
     if (rollback) restoreWindowsPublicUpdateConnection(rollback, options);
     throw error;
   }
@@ -33836,7 +33861,6 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
     else if (!schedule.installed) warn("Daily imports are not installed for this Brain and user.");
     else if (!schedule.enabled) warn("Daily imports are installed but paused.");
     else if (dailyTaskReadiness(plan, schedule)) warn(dailyTaskReadiness(plan, schedule).reason);
-    else if (!schedule.verified) warn("Daily imports are installed, but their definition no longer matches this manifest.");
     else ok("Daily imports are on and match this manifest.");
     const observedDefinition = schedule.definition || schedule.state?.definition;
     if (schedule.verified && schedule.enabled && observedDefinition?.native_contract?.logon_trigger) {
@@ -34004,7 +34028,8 @@ export async function cmdSchedule(manifestPath, options = {}) {
   if (provider && !PROVIDER_CONNECTOR_IDS.includes(provider)) {
     die(`--provider must be one of ${PROVIDER_CONNECTOR_IDS.join(", ")}`);
   }
-  if (flags["all-configured"]) {
+  if (flags["all-configured"] || ((options.platform ?? process.platform) === "win32" &&
+      action === "status" && flags.status === true && !flags.folder && !flags.provider)) {
     return cmdScheduleAllConfigured(manifestPath, action, {
       ...options,
       json: flags.json === true,
@@ -38605,6 +38630,18 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
   }
 }
 
+/** The saved receipt knows only this computer. An online Brain that answers
+ * "paused" or an older version still needs the update, so do not end the step.
+ * No answer, or a newer Brain, leaves the local result as it is. */
+export async function windowsPublicUpdateIsCurrent(manifestPath, { checkpoint, ...probe } = {}) {
+  if (!await windowsPublicUpdateCheckpoint(manifestPath, checkpoint)) return false;
+  const online = await probeUpgradePause(discoverInstalledManifest(manifestPath).path, probe);
+  const version = online.checked ? updateBacklogSemver(online.body.version) : null;
+  if (!version) return true;
+  const order = compareSemver(version, PRODUCT_VERSION);
+  return order > 0 || (order === 0 && !online.paused);
+}
+
 export function reportWindowsPublicUpdateComplete(version, report = printOwnerChecklist, { figureMismatchOnly = false } = {}) {
   safelyReportUpdateResult(report, figureMismatchOnly
     ? `Done. Your Brain is now on version ${version}.`
@@ -39163,6 +39200,17 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       if (switchStableRuntime) checkStableRuntimeLauncher({ home: options.home });
       if (switchCurrentLaunchers) planWindowsCurrentLaunchers(currentLauncherOptions);
     });
+    // Copy the new tools now. A full disk then stops the update before the
+    // online Brain changes, not after it.
+    if (switchStableRuntime) {
+      try { (options.stageStableRuntime ?? activateStableRuntime)({ home: options.home, stageOnly: true }); }
+      catch (error) {
+        // For a failed folder copy on Windows only the number is right: 112 is a full disk.
+        if (error?.code !== "ENOSPC" && error?.errno !== 112) throw error;
+        const message = "This computer's disk is full, so the update did not start. Free at least 1 GB, then run the update again.";
+        throw Object.assign(new Fatal(message, { cause: error }), { ownerChecklist: true, ownerMessage: message, supportCode: "UPGRADE_FAILED" });
+      }
+    }
   }
   const forceQueuedUpdate = options.forceQueuedUpdate === true;
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -39496,7 +39544,10 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       // Existing recovery must retain its custody and finish through the
       // recovery path; it cannot be described as a new pre-change stop.
       if (!existingDailyTransaction && manageDailyDefinition && !dailyPlan.ready) {
-        const message = 'A source needs attention before this update can keep daily imports running; say "Help with my Brain" so I can fix that source and retry the update.';
+        const message = dailyPlan.timezone_matches_machine === false
+          ? `This computer's time zone is ${dailyPlan.local_timezone}, but your Brain's daily imports use ${dailyPlan.timezone}. ` +
+            `Nothing was changed. Set the computer back to ${dailyPlan.timezone} and run the update again. If you moved for good, say "Help with my Brain".`
+          : 'A source needs attention before this update can keep daily imports running; say "Help with my Brain" so I can fix that source and retry the update.';
         const failure = new Fatal(message);
         failure.ownerChecklist = true;
         failure.ownerMessage = message;
@@ -40362,7 +40413,9 @@ export async function cmdUpdate(manifestPath, options = {}) {
         const pkg = JSON.parse(readFileSync(join(run, "package", "package.json"), "utf8"));
         // Setup writes this receipt when its owner finished. Such a folder takes the ordinary
         // update, now and for every later release. Only an unfinished one needs the witness route.
-        if ((pkg.version === "0.4.36" || pin.manifest.brain.version === "0.4.36") && !existsSync(join(run, "SETUP-FINISHED.json"))) {
+        if (!existsSync(join(run, "SETUP-FINISHED.json")) &&
+            (pin.manifest.brain.version === "0.4.36" ||
+              (pkg.version === "0.4.36" && pin.manifest.brain.version === PRODUCT_VERSION))) {
           const { inspectUpdateCompatibility } = await import("./operations/update-compatibility.mjs");
           const { applySetupFirst } = await import("./operations/setup-first-update.mjs");
           const deps = compatibilityReaders(options);
@@ -43403,7 +43456,7 @@ if (IS_MAIN) {
         process.exitCode = 1;
         return;
       }
-      return windowsPublicUpdateCheckpoint(target[0]).then(current => {
+      return windowsPublicUpdateIsCurrent(target[0]).then(current => {
         if (current) console.log("Your Brain tools, daily imports and Claude connection are already up to date.");
         else process.exitCode = 3;
       }, error => {

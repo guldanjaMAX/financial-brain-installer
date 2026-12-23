@@ -76,6 +76,7 @@ export function gmailFileFailures(policyFingerprint) {
       if (result.attachments.some(part => part.envelope)) worked = true;
       row = 0;
     },
+    hasFailed: key => failed.has(key),
     /** True when so many failed in a row that this is no single bad mail. */
     failed: key => { failed.add(key); return ++row >= FAILURES_IN_A_ROW; },
     /** Returns whether the caller has something to save. */
@@ -106,6 +107,13 @@ export function gmailFileFailures(policyFingerprint) {
       return charged;
     },
   };
+}
+
+// Check before the request, including before offering the last-try reader.
+function retryLater(state, key, failures, now) {
+  const record = state.gmail_attachment_messages?.[key];
+  return record?.pending && (failures.hasFailed?.(key) ||
+    (record.tries > 0 && Number.isSafeInteger(record.tried_ms) && now() - record.tried_ms < HOUR));
 }
 
 const stops = error => ['requestDeadline', GMAIL_QUOTA_EXHAUSTED].includes(error?.reason);
@@ -285,7 +293,7 @@ async function settleTogether(ids, { state, sourceName, policyFingerprint, now, 
   let plain = ids.slice(0, GROUP_MAILS);
   const known = plain.findIndex(id => {
     const record = state.gmail_attachment_messages?.[keyOf(id)];
-    return state.gmail_attachment_prefix?.[keyOf(id)] || (record && (!record.pending || record.tries));
+    return state.gmail_attachment_prefix?.[keyOf(id)] || (record && (!record.pending || record.tries || failures.hasFailed?.(keyOf(id))));
   });
   if (known >= 0) plain = plain.slice(0, known);
   const until = Math.min(now() + GROUP_MS, deadlineAt - STORE_MS);
@@ -440,6 +448,34 @@ async function attachmentPage({ state, sourceName, policyFingerprint, query, sin
     if (!Number.isFinite(received)) throw new Error('Gmail attachment backfill needs a verified received date');
     return received < checkpoint.lower_ms || received >= checkpoint.upper_ms;
   };
+  // New mail can have delivered a whole page before the historical walk
+  // reaches it. Share the removal check and exact proof for a bounded prefix.
+  // On any discrepancy let the ordinary single-message path repair the gap.
+  const verifySaved = async ids => {
+    if (!ownersRemoved || ids.length < 2) return 0;
+    const group = [];
+    let geometry, count = 0;
+    for (const id of ids) {
+      const key = sourceName + ':' + id;
+      const proof = state.gmail_attachment_accepted_parts?.[key];
+      if (!proof?.parts?.length || !proof.geometry || !settledBefore(state, key, policyFingerprint) ||
+          count + proof.parts.length > 50 || (geometry &&
+          (proof.geometry.size !== geometry.size || proof.geometry.overlap !== geometry.overlap))) break;
+      geometry = proof.geometry;
+      count += proof.parts.length;
+      group.push({ id, parts: proof.parts });
+    }
+    if (group.length < 2) return 0;
+    const gone = await ownersRemoved(group.map(item => item.id));
+    const parts = group.flatMap(item => gone.has(item.id) ? [] : item.parts);
+    if (parts.length) {
+      if (new Set(parts.map(part => part.source_id)).size !== parts.length) return 0;
+      const current = await readCurrentParts({ proof: { geometry, parts } });
+      if (current?.parts.length !== parts.length) return 0;
+    }
+    checkpoint.excluded += group.filter(item => gone.has(item.id)).length;
+    return group.length;
+  };
   const readFiles = async (id, key) => {
     const inventory = state.gmail_attachment_messages?.[key];
     const proof = state.gmail_attachment_accepted_parts?.[key];
@@ -471,6 +507,13 @@ async function attachmentPage({ state, sourceName, policyFingerprint, query, sin
   while (checkpoint.remaining_ids.length && !stop && processed < maxMessages && !budget.expired?.() && now() < deadlineAt) {
     assertOwned();
     const id = checkpoint.remaining_ids[0], key = `${sourceName}:${id}`;
+    // The independent waiting receipt owns this retry, including after a
+    // restart. Other messages on the same page can still make progress.
+    if (retryLater(state, key, failures, now)) {
+      checkpoint.remaining_ids.shift();
+      processed++;
+      continue;
+    }
     if (checkpoint.started_over && settledBefore(state, key, policyFingerprint)) {
       // This list began again at its start. Pass what was settled before that
       // without a request, also files that cannot be read: a mark may be
@@ -481,7 +524,22 @@ async function attachmentPage({ state, sourceName, policyFingerprint, query, sin
     try {
       if (alone) alone--;
       else {
-        const group = await settleTogether(checkpoint.remaining_ids.slice(0, Math.min(GROUP_MAILS, maxMessages - processed)), {
+        const candidates = checkpoint.remaining_ids.slice(0, Math.min(GROUP_MAILS, maxMessages - processed));
+        let verified = 0;
+        try { verified = await verifySaved(candidates); }
+        catch (error) {
+          if (stops(error) || !itemFailure(error)) throw error;
+          // A failed group query is not evidence against the first message.
+        }
+        if (verified) {
+          assertOwned();
+          checkpoint.remaining_ids.splice(0, verified);
+          processed += verified;
+          save();
+          continue;
+        }
+        if (budget.expired?.()) break;
+        const group = await settleTogether(candidates, {
           state, sourceName, policyFingerprint, now, deadlineAt, budget, read, readCurrentParts, deliver,
           ownersRemoved, save, assertOwned, itemFailure, failures, outside, drop: () => { checkpoint.excluded++; } });
         if (group.settled) {
@@ -607,6 +665,11 @@ async function waitingFiles(options) {
       if (now() >= deadlineAt || budget.expired?.() || options.yielded()) break;
       const id = queue[0], key = sourceName + ':' + id;
       assertOwned();
+      if (retryLater(state, key, failures, now)) {
+        queue.shift();
+        attempted.add(id);
+        continue;
+      }
       try {
         if (alone) alone--;
         else {
@@ -630,7 +693,7 @@ async function waitingFiles(options) {
         } else if (result?.envelope) {
           await settleGmailAttachments({ ...options, key, result });
           failures.worked(result);
-        } else if (result) failures.failed(key);
+        } else if (result && failures.failed(key)) { paused = true; break; }
       } catch (error) {
         if (!attempted.has(id)) { queue.shift(); attempted.add(id); }
         // Keep the exact work for replay. A broken lock or checkpoint is fatal
@@ -641,7 +704,7 @@ async function waitingFiles(options) {
         if (error?.reason === 'requestDeadline') { cutoff = true; break; }
         if (error?.reason === GMAIL_QUOTA_EXHAUSTED ||
             error?.needsReauth || error?.retryable) { paused = true; break; }
-        if (itemFailure(error)) failures.failed(key);
+        if (!itemFailure(error) || failures.failed(key)) { paused = true; break; }
       }
     }
     if (attempted.size === before) break;

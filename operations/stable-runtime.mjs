@@ -10,6 +10,7 @@ import { privateRuntimeInventory } from "./private-update-runtime.mjs";
 import { publishDirectoryWithRetrySync, replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { readStableSelection, stableEntries, stableEntryPath } from "./stable-launcher.mjs";
 import { withWindowsTaskMutationLock } from "./windows-task-contract.mjs";
+import { createNativeDailyRefreshAdapter } from "./daily-refresh-scheduler.mjs";
 
 const launcherSource = fileURLToPath(new URL("./stable-launcher.mjs", import.meta.url));
 const productRoot = dirname(dirname(launcherSource));
@@ -133,7 +134,7 @@ export function checkStableRuntimeLauncher({ runtimeRoot = productRoot, ...optio
   return inspectLauncher(join(bin, "brain.mjs")) ? "absent" : "match";
 }
 
-export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnly = false, ...options } = {}) {
+export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnly = false, stageOnly = false, ...options } = {}) {
   const bin = installedLauncherBin(runtimeRoot, options);
   if (!bin) return null;
   for (const dir of [dirname(bin), bin, join(bin, "releases")]) ensureDirectory(dir);
@@ -148,13 +149,35 @@ export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnl
   const revision = `${pkg.version}-${createHash("sha256").update(inventory).digest("hex")}`;
   const releases = join(bin, "releases");
   const target = join(releases, revision);
-  if (!lstatSync(target, { throwIfNoEntry: false })) {
+  // Power that goes out right after the copy can leave empty files in it.
+  const existing = lstatSync(target, { throwIfNoEntry: false });
+  if (existing) requireOwnerDirectory(existing);
+  const damaged = existing && privateRuntimeInventory(target) !== inventory;
+  if (damaged || !existing) {
     const staging = mkdtempSync(join(releases, ".stage-"));
     try {
       cpSync(source, staging, { recursive: true, verbatimSymlinks: true });
       if (privateRuntimeInventory(staging) !== inventory) throw new Error("the copied Brain tools did not match the installed package");
-      try { publishDirectoryWithRetrySync(staging, target); }
-      catch (error) { if (!lstatSync(target, { throwIfNoEntry: false })) throw error; }
+      if (damaged) {
+        withSelectionLock(bin, () => {
+          const current = lstatSync(target);
+          requireOwnerDirectory(current);
+          if (privateRuntimeInventory(target) === inventory) return;
+          if (current.dev !== existing.dev || current.ino !== existing.ino) {
+            throw new Error("the Brain launcher changed during update");
+          }
+          const retained = `${target}.damaged-${randomBytes(6).toString("hex")}`;
+          publishDirectoryWithRetrySync(target, retained);
+          try { publishDirectoryWithRetrySync(staging, target); }
+          catch (error) {
+            if (!lstatSync(target, { throwIfNoEntry: false })) publishDirectoryWithRetrySync(retained, target);
+            throw error;
+          }
+        });
+      } else {
+        try { publishDirectoryWithRetrySync(staging, target); }
+        catch (error) { if (!lstatSync(target, { throwIfNoEntry: false })) throw error; }
+      }
     } finally {
       rmSync(staging, { force: true, recursive: true });
     }
@@ -167,6 +190,8 @@ export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnl
     }
   }
   smokeRuntime(cli, pkg.version, options);
+  // The checked copy waits beside the selected one. Nothing starts it yet.
+  if (stageOnly) return null;
   return withSelectionLock(bin, () => {
     const selected = readStableSelection(bin);
     if (selected?.current === revision) return ensureLauncher(bin);
@@ -178,7 +203,7 @@ export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnl
 
 // Local executable rollback only. The existing update recovery flow owns all
 // remote state and scheduler fences. Retained bytes must still match their pin.
-export function rollbackStableRuntime(bin, before = readStableSelection(bin)) {
+export function rollbackStableRuntime(bin, before = readStableSelection(bin), { platform = process.platform, adapter } = {}) {
   if (!before?.previous) throw new Error("there is no previous Brain launcher version");
   const cli = stableEntryPath(bin, before.previous, "cli");
   const [version, digest] = before.previous.split("-");
@@ -186,5 +211,12 @@ export function rollbackStableRuntime(bin, before = readStableSelection(bin)) {
     throw new Error("the previous Brain tools no longer match their recorded identity");
   }
   smokeRuntime(cli, version);
-  withSelectionLock(bin, () => publishSelection(bin, before, { current: before.previous, previous: before.current }));
+  withSelectionLock(bin, () => {
+    if (platform === "win32" &&
+        !lstatSync(join(dirname(cli), "operations", "daily-refresh-host.js"), { throwIfNoEntry: false })?.isFile()) {
+      (adapter ?? createNativeDailyRefreshAdapter({ platform, home: dirname(dirname(bin)) }))
+        .prepareLegacyDailyRollback(join(bin, "brain.mjs"));
+    }
+    publishSelection(bin, before, { current: before.previous, previous: before.current });
+  });
 }

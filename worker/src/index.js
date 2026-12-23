@@ -3453,8 +3453,16 @@ async function handleSourceReceipt(env, request) {
   const issueCode = status === "error"
     ? normalizeSourceReceiptIssueCode(body?.issue_code)
     : null;
+  // A budget stop can close as an error with work already saved. Preserve
+  // the issue and never copy client failure text or unvalidated telemetry.
+  const files = body.gmail_file_progress;
+  const progress = kind === "gmail" && status === "error" && runId && metricsVersion === 1 &&
+    Array.isArray(files) && files.length === 4 && [0, 1].includes(files[3]) &&
+    files.every(n => Number.isSafeInteger(n) && n >= 0 && n < 1e10)
+    ? `; gmail_files=${files[0]},${files[1]},${files[2]};` + (files[3] ? ' attachment_backfill_pending=1;' : '')
+    : '';
   const detail = status === "error"
-    ? sourceReceiptOwnerMessage(issueCode)
+    ? sourceReceiptOwnerMessage(issueCode) + progress
     : String(body?.detail || detailDefault).replace(/\s+/g, " ").slice(0, 500);
   // Snapshot accepted legacy evidence in the same transaction that can
   // overwrite its run row, before either kind of upsert.

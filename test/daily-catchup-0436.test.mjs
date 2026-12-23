@@ -592,3 +592,24 @@ test("an all-due refusal remains failed and a manual run still attempts covered 
   assert.equal((await f.run({ expectedDefinitionHash: undefined })).status, "complete");
   assert.equal(f.calls.sources, 2);
 });
+
+test("a completed slot defers one hour of clock rewind without accepting future receipts", async () => {
+  const { decideDailyCatchup } = await import("../operations/daily-catchup.mjs");
+  const plan = { identity, source_plan_hash: "sources", cron: "33 3 * * *", timezone: "UTC" };
+  const at = "2026-12-12T05:35:00.000Z";
+  const options = { plan, definitionHash: "definition", sourceNames: ["drive"], inventory: {
+    drive: { kind: "drive", status: "ready", state: "ok", last_successful_run_at: at,
+      latest_run: { outcome: "completed", started_at: at, finished_at: at, walk_complete: true } },
+  } };
+  const attempt = { identity: identity.id, definition_hash: "definition", source_plan_hash: "sources",
+    attempted_at: at, slot: latestDailySlot(plan, new Date(at)), outcome: "complete" };
+  const check = (minutes, change = {}) => decideDailyCatchup({ ...options, attempt: { ...attempt, ...change },
+    now: () => new Date(Date.parse(at) + minutes * 60_000) });
+  assert.equal(check(60).reason, "daily_slot_already_checked");
+  for (const change of [{ identity: "other" }, { source_plan_hash: "other" }, { definition_hash: "other" },
+    { slot: "other" }, { outcome: "incomplete" }]) assert.equal(check(-60, change).coveredNames.size, 0);
+  assert.equal(check(-61).coveredNames.size, 0);
+  assert.deepEqual(check(-60), { reason: "daily_clock_rewind" });
+  options.inventory.drive.state = "broken";
+  assert.equal(check(-60).coveredNames.size, 0, "a broken source still reaches the loader");
+});

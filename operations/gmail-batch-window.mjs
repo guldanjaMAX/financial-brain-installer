@@ -196,14 +196,34 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
   if (!ids(legacy)) invalid();
   const waiting = new Set(legacy);
   let met = resuming && page.legacy_met === true;
-  // Resume from the parked page before testing for a saved item. The last
-  // run's newly saved page would otherwise hide the unsaved page behind it.
+  let head;
+  // A saved token points behind today's arrivals. Probe the head once per
+  // daily turn, without letting that probe advance or finish the parked walk.
+  // Keep the mark even if this request uses up the remaining time.
+  if (daily && resuming && pending.length < GMAIL_BATCH_WINDOW_MAX_IDS && now() < deadlineAt) {
+    head = await list(null);
+    if (head) {
+      if (!Array.isArray(head.ids) || head.ids.length > RECENT_PAGE_SIZE || !head.ids.every(identity)) invalid();
+      pages++;
+      const fresh = [...new Set(head.ids)].filter(id => !held.has(id) && unseen(id))
+        .slice(0, GMAIL_BATCH_WINDOW_MAX_IDS - pending.length);
+      if (fresh.length) {
+        pending.unshift(...fresh);
+        window = openRecentGmailWindow({ history_id: state.history_id }, pending, policyFingerprint, anchor, unseen);
+        window.paged = true;
+        state.gmail_recent_window = window;
+        save();
+      }
+    }
+  }
   while ((daily || token || startedOver) && now() < deadlineAt && pages < RECENT_PAGES &&
       additions.size + pending.length <= GMAIL_BATCH_WINDOW_MAX_IDS - RECENT_PAGE_SIZE) {
     if (tokens.has(token)) invalid();
     tokens.add(token);
     let next;
-    try { next = await list(token); }
+    // A refused token restarts this same walk. Reuse the head so one
+    // restart does not make two head requests or see two different lists.
+    try { next = startedOver && token === null && head ? head : await list(token); }
     catch (error) {
       if (token === null || !refused(error)) throw error;
       // A second refusal in one run ends the list, not the run: load what was
