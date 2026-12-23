@@ -246,7 +246,7 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     const citations = (reading.citations || []).map(({n, ref, source, source_id}) =>
       ref ? {n, ref} : {n, source, source_id});
     const primary = reading.citations?.[0];
-    const source = primary ? '\n\nSources:\n['+primary.n+'] '+primary.title+(primary.ts ? ' · '+primary.ts : '') : '';
+    const source = primary ? '\n\nSources:\n['+primary.n+'] '+primary.title+(primary.ts ? ' · '+(primary.came_in || primary.ts) : '') : '';
     const compact = {
       answer: original, answer_kind: reading.answer_kind, confidence: reading.confidence,
       evidence_gate: reading.evidence_gate, documents_set_aside: reading.documents_set_aside,
@@ -301,10 +301,10 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     const shown = parts.join('\n\n');
     const refs = new Set([...shown.matchAll(/\[(\d+)\]/g)].map(m => Number(m[1])));
     const citations = (reading.citations || []).filter(c => refs.has(c.n)).map(c => ({
-      n:c.n, source:c.source, ref:c.ref, title:c.title, ts:c.ts, date_reliable:c.date_reliable,
+      n:c.n, source:c.source, ref:c.ref, title:c.title, ts:c.ts, came_in:c.came_in, date_reliable:c.date_reliable,
       text_reliable:c.text_reliable, scanned:c.scanned,
     }));
-    const sources = citations.map(c => '['+c.n+'] '+c.title+(c.ts?' ('+c.ts+')':''));
+    const sources = citations.map(c => '['+c.n+'] '+c.title+(c.ts?' ('+(c.came_in || c.ts)+')':''));
     const rendered = ownerOutputText(shown + (sources.length ? '\n\nSources:\n'+sources.join('\n') : ''));
     // The cut text sends the reader to the full records. A search reply has no
     // citation list, so without its rows not one of them could be opened.
@@ -337,7 +337,8 @@ function citationProvenance(citation, timeZone) {
   }
   if (ownerNoteSavedLabel(citation)) parts.push(ownerNoteSavedLabel(citation));
   if (citation?.ts) {
-    const day = questionMailDay(citation, timeZone) || String(citation.ts).slice(0, 10);
+    // Evening mail already has the next day's date in world time.
+    const day = citation.came_in || questionMailDay(citation, timeZone) || String(citation.ts).slice(0, 10);
     parts.push(citation.date_reliable === true ? day : `possible date ${day}`);
   }
   if (citation?.text_source === "ocr_partial") {

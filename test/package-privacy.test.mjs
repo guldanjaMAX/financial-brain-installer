@@ -1543,6 +1543,11 @@ const expected = [
   "worker/src/lib/google-history-load.js",
   "worker/src/lib/gmail-history.js",
   "worker/src/lib/gmail-history-protocol.js",
+  // Saved mail by the time it came in: a word list that reads the question, one
+  // scoped query, and the words of the answer. No network, secrets or owner data.
+  "worker/src/lib/mail-question.js",
+  "worker/src/lib/mail-listing.js",
+  "worker/src/lib/mail-answer.js",
   "worker/src/lib/gmail-refresh-protocol.js",
   // Closed cloud Gmail failure-code mapping; pure and dependency-free.
   "worker/src/lib/gmail-refresh-failure.js",

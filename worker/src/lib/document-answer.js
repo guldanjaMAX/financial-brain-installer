@@ -4,7 +4,8 @@ import { documentEvidenceRevision, storedReadCoverage } from './document-read-co
 export * from './document-answer-reading.js';
 import { moneyMinorText } from './money-format.js';
 import { ownerConfidenceLine } from './confidence.js';
-import { documentAccessSql, scopeSql, filterSql, gmailReceiptBodySql, searchFailureCategory } from './store-d1.js';
+import { documentAccessSql, scopeSql, filterSql, searchFailureCategory } from './store-d1.js';
+import { MAIL_KINDS, receivedMailSql } from './mail-listing.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
 import { withMicrosoftStatusText } from './microsoft-retained-status.js';
 import { filterThinkCandidates } from './think-candidate-policy.js';
@@ -94,8 +95,11 @@ export const SENSITIVE_SCREENING_INCOMPLETE = Object.freeze({
 // and space for joined separators before returning text across the binding.
 export async function readDocumentEvidence(env, rows, {
   access = null, scope = { all:true }, filters = {}, screening = null,
-  keepRankedExcerpts = false, retryTransientRead = false, limitRead = run => run(), mailReceipt = false,
+  keepRankedExcerpts = false, retryTransientRead = false, limitRead = run => run(), mailReceipt = null,
 } = {}) {
+  // A read that finds nothing is final: the record was removed, moved or
+  // changed. A read that failed or ran out of time can still succeed later.
+  const changed = new Set(), unfinished = new Set();
   const readOne = async (row, budget, screenOnly = false) => {
     if (!env.DB || !row.doc_uid) return null;
     try {
@@ -103,11 +107,11 @@ export async function readDocumentEvidence(env, rows, {
       const s = scopeSql(scope, 'c', a.nextParam);
       const f = filterSql(filters, 'c', s.nextParam);
       const byteLimit = '?' + f.nextParam;
-      // A refresh can change the pending-body marker without changing
-      // content_hash. Recheck it on every screen, including ranked fallbacks.
-      const gmailBody = mailReceipt && row.source_kind === 'gmail'
-        ? ` AND ${gmailReceiptBodySql(screening?.question)}
-            AND CASE WHEN json_valid(d.meta) THEN coalesce(json_extract(d.meta,'$.gmail_attachment_body_pending'),0)=0 END` : '';
+      // A refresh can change the labels or the pending-body marker without
+      // changing content_hash. Recheck both on every screen, including
+      // ranked fallbacks.
+      const mailBody = mailReceipt && MAIL_KINDS.includes(row.source_kind)
+        ? ` AND ${receivedMailSql(row.source_kind, mailReceipt.inbox)}` : '';
       // The calendar status is a closed metadata value read with the same
       // authorized row. It crosses the binding once, on the first row only,
       // and only as one of the values the cancellation presentation reads.
@@ -120,7 +124,7 @@ export async function readDocumentEvidence(env, rows, {
              CASE WHEN d.date_source IN ('calendar:event_start','calendar:all_day_start')
                THEN d.date_source END AS calendar_date_source
            FROM chunks c JOIN documents d ON d.doc_uid=c.doc_uid
-           WHERE c.doc_uid=?1 AND d.deleted_at IS NULL${gmailBody}${customApiVisibilitySql('d', pointer)}${a.clause}${s.clause}${f.clause}
+           WHERE c.doc_uid=?1 AND d.deleted_at IS NULL${mailBody}${customApiVisibilitySql('d', pointer)}${a.clause}${s.clause}${f.clause}
            ORDER BY c.chunk_ix LIMIT 501
          ), counted AS (
            SELECT *, COUNT(*) OVER() AS bounded_chunks FROM authorized
@@ -147,7 +151,7 @@ export async function readDocumentEvidence(env, rows, {
         return limitRead(load);
       });
       const chunks = (result?.results || []).filter(c => c.doc_uid === row.doc_uid);
-      if (!chunks.length) return null;
+      if (!chunks.length) { if (result) changed.add(row.doc_uid); return null; }
       const read = chunks.slice(0,500).filter(chunk => typeof chunk.text === 'string');
       const storedText = read.map(c => c.text).join('\n\n');
       const total = Number(chunks[0].total_chunks);
@@ -214,6 +218,7 @@ export async function readDocumentEvidence(env, rows, {
         (keepRankedExcerpts && env.DB && row.doc_uid && !read) ||
         (row.evidence_revision && row.evidence_revision !== read?.revision))) {
       incomplete++;
+      if (!changed.has(row.doc_uid)) unfinished.add(row.doc_uid);
       omit(row);
       continue;
     }
@@ -251,6 +256,7 @@ export async function readDocumentEvidence(env, rows, {
       if (!page?.screenComplete || page.revision !== read.revision ||
           page.coverage.expected_stored_chunks !== coverage.expected_stored_chunks) {
         incomplete++;
+        unfinished.add(row.doc_uid);
         omit(row);
       } else admit(prepared, page.storedText, row);
     }
@@ -261,7 +267,7 @@ export async function readDocumentEvidence(env, rows, {
     return {...row, selection:{...row.selection,state:'unknown',reason:'discovery_unavailable',
       newer_record:null,operative_record:null,complete:false}};
   });
-  return { rows:permitted, incomplete, withheld:withheldCount ? {
+  return { rows:permitted, incomplete, unfinished, withheld:withheldCount ? {
     count:withheldCount,examined_count:rows.length,reasons:[...reasons].sort(),
   } : undefined };
 }

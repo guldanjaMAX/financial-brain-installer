@@ -154,6 +154,20 @@ test('cloud Outlook native text remains answerable through real keyword and docu
  assert.ok(found,'canonical FTS evidence is present');assert.equal(found.source_kind,'microsoft');assert.match(found.text,/amount 100/);
  const [read]=await readDocumentEvidence(f.env,[found]);assert.match(read.snippet,/amount 100/);
 });
+test('a message keeps the folder it came from, so a sent copy is never the newest mail that came in',async t=>{
+ const f=await fixture(t);const at={'fixture-inbox':'12','fixture-sentitems':'14','fixture-archive':'11'};
+ f.graph=async(url)=>{const path=new URL(url).pathname.split('/');
+  if(path.at(-1)==='attachments')return Response.json({value:[]});
+  if(path.includes('messages')&&!path.includes('mailFolders'))return Response.json({...message(path.at(-1)),subject:'Note '+path.at(-1),receivedDateTime:`2026-12-03T${at[path.at(-1)]}:00:00Z`});
+  return Response.json({value:[message('fixture-'+path[4])],'@odata.deltaLink':`https://graph.microsoft.com/v1.0/me/mailFolders/${path[4]}/messages/delta?$deltatoken=fixture`});};
+ for(let i=0;i<9&&!(f.cursor().folder===0&&f.cursor().links.every(Boolean));i++){f.raw("UPDATE refresh_sources SET next_attempt_at=0,next_cloud_at=0");await f.run();}
+ assert.deepEqual(f.rows("SELECT source_id,json_extract(meta,'$.folder_id') AS folder FROM documents WHERE source='outlook' ORDER BY source_id").map(row=>[row.source_id,row.folder]),
+  [['outlook:message:fixture-archive','archive'],['outlook:message:fixture-inbox','inbox'],['outlook:message:fixture-sentitems','sentitems']]);
+ const {search}=await import('../src/lib/store-d1.js');
+ const read=async query=>{const {results,newestGmail}=await search(f.env,{query,boundThinkText:true});return [newestGmail.total,results.map(row=>row.source_id)];};
+ assert.deepEqual((await read('what is my newest email'))[1],['outlook:message:fixture-inbox']);
+ assert.deepEqual(await read('how many emails did i get yesterday'),[2,['outlook:message:fixture-inbox','outlook:message:fixture-archive']]);
+});
 test('opaque Graph folder links accept canonical OData syntax only for the resolved folder',async()=>{
  const {deltaUrl}=await import('../src/lib/cloud-outlook-reader.js');
  const link="https://graph.microsoft.com/v1.0/me/mailFolders('fixture-id')/messages/delta?$deltatoken=opaque%2Bfixture";

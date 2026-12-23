@@ -86,7 +86,9 @@ export function createOutlookRefreshAdapter({env,row,accessToken,transport}){
   if(change.removed){
    const prior=await env.DB.prepare("SELECT 1 AS present FROM documents WHERE source='outlook' AND source_id=? AND deleted_at IS NULL").bind(id).first();
    if(prior)envelope=await statusEnvelope(change.id,'removed_from_view');
-  }else envelope=await reader.message(change.id,budget);
+  }else{envelope=await reader.message(change.id,budget);
+   // A copy from the sent folder must not pass for mail that came in.
+   if(envelope?.metadata)envelope.metadata.folder_id=OUTLOOK_FOLDERS[c.folder];}
   if(!envelope)return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[...guards,receipt(false,next.attachmentsOmitted)]};
   const removed=await env.DB.prepare('SELECT 1 AS removed FROM owner_removals WHERE family_uid=? AND restored_at IS NULL').bind('outlook:'+id).first();
   guards.push(prepare(`INSERT INTO sources(name,kind,status,created_at) VALUES(CASE WHEN ${removed?'EXISTS':'NOT EXISTS'}

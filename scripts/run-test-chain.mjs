@@ -86,6 +86,8 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test test/update-indexing-guide.test.mjs",
   "node --test worker/test/gmail-newest.test.mjs",
   "node --test worker/test/gmail-newest-readable.test.mjs",
+  "node --test worker/test/mail-by-time.test.mjs",
+  "node --test worker/test/mail-question.test.mjs",
   "node --test test/statusgrade2-1218.test.mjs",
   "node --test test/google-preflight.test.mjs",
   "node --test test/drive-reviewed-history.test.mjs",

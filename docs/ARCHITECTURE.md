@@ -3400,6 +3400,33 @@ accounts' dated observations and labels the result partial. Its missing account
 is listed with an unknown amount; a cash subtotal includes only observed
 depository balances and never treats the missing observation as zero.
 
+### Saved mail in the order it came in (next-update candidate)
+
+`mail-question.js` recognizes a question that the arrival times of saved mail
+answer: the newest mail, the mail of a day or another period, how many came in,
+mail from one person, whether that person wrote back, and what such a mail says.
+It is a closed word list with the usual typing slips, never a model. One other
+word, such as a topic, leaves the question with ordinary search.
+
+`mail-listing.js` answers it with one statement, because D1 runs one statement
+at a time and a second look would wait for the first. It reads Gmail, IMAP and
+Outlook rows by the mailbox's own time. Sent mail, drafts, Trash, spam and mail
+that is gone from the mailbox stay out, and the zone, grant, filter, deletion
+and visibility rules of a ranked row apply. It counts all mail of the period, up
+to 50,000 and then "at least", and returns the twelve newest that can be read.
+The source coverage check starts only after those have been read again and
+screened. On a large Brain it runs on after its time limit, and every read behind
+it would time out.
+
+Mail that is saved but cannot be read and checked yet is never skipped, and an
+older one never takes its place without saying so. `mail-answer.js` names it by
+the time it came in and by nothing else: sender and subject stay out until the
+sensitive-record check has finished, also in a question about one person. Mail
+that the finished check keeps private is counted without a time. Every time is on
+the owner's clock, and the answer says when each mailbox was last loaded. Its
+contract carries `saved_mail`. Acceptance treats such a list like a ledger
+reading: it proves nothing about document synthesis or the answer model.
+
 ## Closed money-kind certificates and bound interest
 
 Money membership and contribution amounts are computed before type assessment.

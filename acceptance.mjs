@@ -555,11 +555,25 @@ function cleanConfiguredWithhold(payload, expectedModel) {
     !isRetrievalFailureDegradation(payload.degraded, payload.degraded_reason);
 }
 
+// A list of saved mail in the order it came in is not a document/model probe:
+// the Worker writes every line of it from the saved times. The sources it
+// names must still be its own.
+function mailListProbe(payload) {
+  const contract = payload?.answer_contract, { answer, results, citations, gaps } = payload ?? {};
+  if (contract?.kind !== 'document' || contract.saved_mail !== true || payload.mode !== 'think' ||
+      payload.model || payload.answer_error || payload.error || payload.status ||
+      !Array.isArray(results) || !Array.isArray(citations) || !Array.isArray(gaps) ||
+      typeof answer !== 'string' || !/^\S.*Coverage: .*Missing or counted twice: .*Estimates: .*How to check: /s.test(answer)) return false;
+  const named = new Set([...answer.matchAll(/\[(\d+)\]/g)].map(match => Number(match[1])));
+  return named.size === citations.length && citations.every(citation => named.has(citation?.n) &&
+    citation.title === documentResultTitle(results[citation.n - 1]?.title));
+}
+
 // A deterministic bank reading is not a document/model probe. Continue to a
 // saved document question; if all probes are bank readings, retain a warning
 // rather than claiming the configured answer model or document gate ran.
 function ledgerAnswerProbe(payload) {
-  return responseObject(payload) && payload.mode === 'think' &&
+  return mailListProbe(payload) || responseObject(payload) && payload.mode === 'think' &&
     !documentBoundaryTextDiagnostic(payload) &&
     nonemptyResponseText(payload.answer) && responseObject(payload.ledger) &&
     nonemptyResponseText(payload.ledger.kind) && !payload.model && !payload.answer_error && !payload.error &&
@@ -1471,7 +1485,8 @@ export class Acceptance {
         const bounded = r.status === 200 && !failure && n === 0 && Number.isSafeInteger(setAside) && setAside > 0 &&
           r.json.answer_contract?.rung === 4 && r.json.answer_contract.retrieved_count === setAside &&
           Array.isArray(r.json.gaps) && r.json.gaps.some(gap => gap?.type === 'sensitive_documents_withheld') &&
-          answerResponseContractDiagnostic({ ...r.json, mode: 'think', citations: [] }) === null;
+          (mailListProbe({ ...r.json, mode: 'think', citations: [] }) ||
+            answerResponseContractDiagnostic({ ...r.json, mode: 'think', citations: [] }) === null);
         return {
           failing: transientProbeHttp(r.status) || (n === 0 && !bounded) || failure,
           value: {
@@ -1634,7 +1649,7 @@ export class Acceptance {
       this.record(t, "think endpoint", FAIL, `HTTP ${think.status}`);
     } else if (ledgerAnswerProbe(think.json)) {
       this.record(t, "document answer probe", WARN,
-        "saved answer probes returned deterministic bank readings; document synthesis and the configured answer model remain unverified");
+        "saved answer probes returned deterministic bank readings or lists of saved mail; document synthesis and the configured answer model remain unverified");
     } else {
       // Validate the complete public response envelope before trusting answer
       // text. A malformed 200 containing plausible prose is not proof that the

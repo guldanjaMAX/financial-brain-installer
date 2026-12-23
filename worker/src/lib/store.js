@@ -806,7 +806,7 @@ const d1Backend = {
       lookupOwnerNote: !boundThinkText && !requireKeywordRead,
       supplementalFilters, timing, readPlan, boundThinkText, requireKeywordRead,
     });
-    const mailPlan = r.rankedGmailFallback ? { failed:true } : r.newestGmail;
+    const mailPlan = r.newestGmail;
     const projected = measureQueryStage(timing, "authority_lineage", () => {
       const rows = mailPlan ? [...r.results, ...r.gmailBackups] : r.results;
       return rows.map((x) => {

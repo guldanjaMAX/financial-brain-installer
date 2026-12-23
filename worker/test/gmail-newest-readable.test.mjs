@@ -44,7 +44,9 @@ function mailbox(t, { onRead, onQuery, onCoverage, onReceipt, onCorrection, onAd
       if (/UPDATE d1_turn/.test(sql)) { calls.admissions++; await onAdmission?.(); }
       if (/owner_saved_images|owner_correction\.version/.test(sql)) { calls.corrections++; await onCorrection?.(); }
       if (/newest stored gmail/.test(sql)) { calls.receipt++; await onReceipt?.(); }
-      if (/chunks_fts MATCH/.test(sql)) calls.keyword++;
+      // The list of one sender's mail finds the name through the word index.
+      // That is not ranked search: it still orders by arrival.
+      if (/chunks_fts MATCH/.test(sql) && !/newest stored gmail/.test(sql)) calls.keyword++;
       if (/WITH authorized AS MATERIALIZED/.test(sql)) {
         calls.reads.push(args[0]);
         await onRead?.(args[0], db, calls);
@@ -90,19 +92,43 @@ function mailbox(t, { onRead, onQuery, onCoverage, onReceipt, onCorrection, onAd
   return { save, ask, calls, db };
 }
 
-function checkAnswer(result, count) {
+// The mail before the readable one, in the owner's words. Mail that can still
+// be read is named by the time it came in and by nothing else. Mail that the
+// finished check keeps back, or that changed, is a number without a time.
+function checkAnswer(result, count, { waiting = [], unsaved = false, together = 0, held = 0, changed = 0 }) {
+  const lines = result.answer.split('\n');
+  const line = (n, one, many) => n ? [n === 1 ? '1 ' + one : n + ' ' + many] : [];
+  const others = [
+    ...line(held, 'newer email is kept private by the safety check.', 'newer emails are kept private by the safety check.'),
+    ...line(changed, 'newer email changed while I was looking. Please ask again in a minute.', 'newer emails changed while I was looking. Please ask again in a minute.'),
+  ];
+  const named = waiting.slice(0,5), times = named.length > 1 ? named.slice(0,-1).join(', ') + ' and ' + named.at(-1) : named[0];
+  assert.equal(waiting.length + together + held + changed, count - 1, 'every message before the readable one is accounted for');
   assert.equal(result.answer_contract.read_count, 1, 'read ' + result.answer_contract.read_count + '/' +
     result.answer_contract.retrieved_count);
   assert.equal(result.answer_contract.retrieved_count, count);
   assert.equal(result.documents_set_aside, count - 1);
   assert.deepEqual(result.citations.map(c => c.ref), ['allowed']);
   assert.deepEqual(result.results.map(r => r.source_id), ['allowed']);
-  assert.match(result.answer.split('\n')[0], /newest[^.]*read/i);
-  assert.match(result.answer, /allowed@example\.invalid/);
-  assert.match(result.answer, /"Delivery update" \[1\]/);
-  assert.match(result.answer, /2026-12-21 19:33:00 UTC/);
-  assert.equal(result.answer.match(/a newer message may exist/gi)?.length, 1);
+  const readable = '"Delivery update" [1] from "allowed@example.invalid"';
+  if (waiting.length && !held && !changed) {
+    assert.match(lines[0], new RegExp('^Your newest saved email (?:in Gmail )?came in today, Monday, December 21, at ' + waiting[0] + ", but I can't show it" +
+      (unsaved ? '\\. Its text is not saved here\\.$' : ' yet\\. Its text is not ready\\.$')));
+    assert.equal(lines[1], 'The newest one I can read is ' + readable + '. It came in today, Monday, December 21, at 12:33 PM.');
+    if (waiting.length > 1) others.push(waiting.length + ' newer emails are not ready yet. ' + (waiting.length > 5 ? 'The newest 5' : 'They') +
+      ' came in today, Monday, December 21, at ' + times + '.');
+  } else {
+    assert.match(lines[0], new RegExp('^Your newest saved email ' + (held || changed ? 'I can read ' : '') + '(?:in Gmail )?came in today, Monday, December 21, at 12:33 PM: '));
+    assert.ok(lines[0].endsWith(': ' + readable + '.'));
+    if (waiting.length) others.push(waiting.length + (waiting.length > 1 ? ' newer emails are not ready yet. They' : ' newer email is not ready yet. It') +
+      ' came in today, Monday, December 21, at ' + times + '.');
+  }
+  if (together) others.push(together + ' more email came in at that same time, but is not ready yet.');
+  for (const text of others) assert.ok(lines.includes(text), text + '\n---\n' + result.answer);
+  // The mail before the readable one has no other trace: no subject, sender,
+  // body or machine time.
   assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|19:54:00|19:41:00/);
+  assert.doesNotMatch(result.answer, waiting.length ? /UTC/ : /UTC|1:23 PM/);
   assert.doesNotMatch(result.answer, /confidence|\d+%|haven.t found a readable/i);
   for (const label of ['Coverage:', 'Missing or counted twice:', 'Estimates:', 'How to check:'])
     assert.ok(result.answer.includes('\n' + label));
@@ -128,7 +154,7 @@ for (const q of [plain, named]) test('three incomplete screens then a readable r
   assert.equal(result.meaning_search.total, 1927552);
   for (const type of ['sensitive_screening_incomplete','gmail_receipt_withheld','coverage_unavailable','keyword_only_indexing'])
     assert.ok(result.gaps.some(g => g.type === type), type);
-  checkAnswer(result, 4);
+  checkAnswer(result, 4, { waiting:['1:23 PM','12:54 PM','12:41 PM'] });
   assert.deepEqual(calls.reads.slice(3), ['gmail:allowed']);
   assert.equal(calls.models, 0);
   assert.equal(calls.keyword + calls.embeddings + calls.vectors, 0);
@@ -162,7 +188,7 @@ test('legacy mail cannot establish inbox membership without labels', async t => 
   const { save, ask } = mailbox(t);
   save('legacy','12:33');
   const result = await ask('What is the newest message in my inbox?');
-  assert.match(result.answer,/inbox membership.*unverified/i);
+  assert.match(result.answer,/^Your newest saved email came in today, .*"legacy" \[1\].*\nI can't tell if this email is in your inbox\./);
 });
 
 test('a label-only change during screening cannot turn a sent copy into a delivery', async t => {
@@ -173,7 +199,7 @@ test('a label-only change during screening cannot turn a sent copy into a delive
   save('delivery','12:33',{ meta:{ labels:['INBOX'] } });
   const result = await ask(plain);
   assert.deepEqual(result.citations.map(c=>c.ref),['delivery']);
-  assert.match(result.answer,/a newer message may exist/i);
+  assert.match(result.answer,/^Your newest saved email I can read came in .*"delivery" \[1\].*\n1 newer email changed while I was looking\./);
   assert.doesNotMatch(JSON.stringify(result),/outbound/);
 });
 
@@ -193,7 +219,7 @@ test('a private leader cannot supply a sender, title, time, citation or body', a
   const result = await ask(named);
   assert.deepEqual(calls.reads, ['gmail:sealed','gmail:allowed']);
   assert.equal(result.withheld_documents.count, 1);
-  checkAnswer(result, 2);
+  checkAnswer(result, 2, { held:1 });
 });
 
 test('the exact receipt does not wait on ranked retrieval or ask a model', async t => {
@@ -205,8 +231,8 @@ test('the exact receipt does not wait on ranked retrieval or ask a model', async
   assert.ok(Date.now() - now < 120_000, 'ranked search exhausted the MCP budget');
   assert.equal(calls.keyword + calls.embeddings + calls.vectors + calls.models, 0);
   assert.match(result.answer, /allowed@example\.invalid/);
-  assert.match(result.answer, /2026-12-21 20:23:00 UTC/);
-  assert.doesNotMatch(result.answer, /a newer message may exist/i);
+  assert.match(result.answer, /^Your newest saved email came in today, Monday, December 21, at 1:23 PM: "Delivery update" \[1\]/);
+  assert.doesNotMatch(result.answer, /newer email|not ready/i);
 });
 
 // Resolve too late for admission. Advancing the injected clock also lets a
@@ -228,7 +254,7 @@ test('a slow screen and slow coverage cannot suppress a timely backup', async t 
   const result = await ask(plain);
   assert.equal(calls.coverage, 1);
   assert.deepEqual(calls.reads, ['gmail:sealed','gmail:allowed']);
-  checkAnswer(result, 2);
+  checkAnswer(result, 2, { waiting:['1:23 PM'] });
 });
 
 test('projection, revision and policy failures never clear an older candidate', async t => {
@@ -244,7 +270,7 @@ test('projection, revision and policy failures never clear an older candidate', 
   assert.equal(calls.receipt, 1);
   assert.deepEqual(calls.reads.slice(0,2), ['gmail:sealed2','gmail:sealed3']);
   assert.equal(result.withheld_documents.count, 1);
-  checkAnswer(result, 4);
+  checkAnswer(result, 4, { waiting:['1:23 PM','12:54 PM'], held:1 });
 });
 
 test('the authorized transient retry still wins, and body From lines are not senders', async t => {
@@ -257,7 +283,7 @@ test('the authorized transient retry still wins, and body From lines are not sen
   assert.deepEqual(calls.reads, ['gmail:allowed','gmail:allowed']);
   assert.equal(result.citations[0].ref, 'allowed');
   assert.match(result.answer, /sender.*(?:unavailable|missing|not (?:recorded|shown|saved))/i);
-  assert.doesNotMatch(result.answer, /forged|newer message may exist/i);
+  assert.doesNotMatch(result.answer, /forged|newer email/i);
 });
 
 test('a bounded all-held window gives a count, no message details and no mailbox absence claim', async t => {
@@ -269,8 +295,8 @@ test('a bounded all-held window gives a count, no message details and no mailbox
   assert.equal(result.documents_set_aside, 12);
   assert.equal(result.answer_contract.read_count, 0);
   assert.equal(result.citations.length + result.results.length, 0);
-  assert.match(result.answer, /^I checked 12 /);
-  assert.doesNotMatch(result.answer, /haven.t found|no (?:email|messages)|newest saved message/i);
+  assert.match(result.answer, /^I checked 12 saved emails\. The safety check keeps them private, so I can't show them here\./);
+  assert.doesNotMatch(result.answer.split('\n\n')[0], /haven.t found|no (?:email|messages)|newest saved email/i);
   assert.doesNotMatch(JSON.stringify(result), /sealed|passport|20:23:00/i);
 });
 
@@ -285,17 +311,19 @@ test('a stalled mailbox comparison is bounded without exposing late rows', async
   assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00/);
 });
 
-test('unqualified mail stays on ordinary retrieval when other mail is in scope', async t => {
+test('plain wording takes the newest mail of every mailbox in scope', async t => {
   const { save, ask, calls, db } = mailbox(t);
   save('allowed','13:23');
-  save('other','13:24');
+  save('other','13:24', { meta:{ extracted_as:'imap', folder:'INBOX' } });
   db.exec(`INSERT INTO sources(name,kind,created_at) VALUES ('other','imap','2026-12-21');
-    UPDATE documents SET source='other' WHERE source_id='other';
+    UPDATE documents SET source='other',date_source='imap_internaldate' WHERE source_id='other';
     UPDATE chunks SET source='other' WHERE doc_uid='gmail:other';`);
   const result = await ask(plain);
-  assert.ok(calls.keyword > 0);
-  assert.equal(calls.receipt, 0);
-  assert.doesNotMatch(result.answer, /newest (?:saved|readable) message/i);
+  assert.equal(calls.keyword, 0);
+  assert.equal(calls.receipt, 1);
+  assert.deepEqual(result.citations.map(c => [c.source, c.ref]), [['other','other']]);
+  assert.match(result.answer, /^Your newest saved email came in today, .* at 1:24 PM: "other" \[1\] from "other@example\.invalid"/);
+  assert.deepEqual((await ask(named)).citations.map(c => c.ref), ['allowed']);
 });
 
 test('tied leaders remain tied and never borrow a sender from each other', async t => {
@@ -319,7 +347,7 @@ test('a stored pending Gmail body is a placeholder, not a receipt to cite', asyn
   const result = await ask(named);
   assert.equal(calls.receipt, 1);
   assert.equal(result.citations[0]?.ref, 'allowed');
-  checkAnswer(result, 2);
+  checkAnswer(result, 2, { waiting:['1:23 PM'], unsaved:true });
 });
 
 test('a receipt only supports its saved headers and keeps the coverage limits visible', async t => {
@@ -348,7 +376,7 @@ test('a readable message after a failed revision check stays within the requeste
     UPDATE chunks SET source='extra' WHERE doc_uid='gmail:external';`);
   const result = await ask(plain, { source:'gmail' });
   assert.deepEqual(calls.reads, ['gmail:sealed','gmail:allowed']);
-  checkAnswer(result, 2);
+  checkAnswer(result, 2, { changed:1 });
   assert.doesNotMatch(JSON.stringify(result), /external@example/);
 });
 
@@ -364,7 +392,7 @@ test('a late tied read does not discard a timely co-leader', async t => {
   save('older', '12:30');
   const result = await ask(plain);
   assert.deepEqual(calls.reads.slice(0, 2).sort(), ['gmail:allowed','gmail:sealed']);
-  checkAnswer(result, 2);
+  checkAnswer(result, 2, { together:1 });
   assert.equal(calls.reads.length, 2);
 });
 
@@ -390,7 +418,7 @@ test('the first nonblank, dated reading wins over an empty stored chunk', async 
   const result = await ask(plain);
   assert.equal(calls.receipt, 1);
   assert.equal(calls.reads[0], 'gmail:sealed');
-  checkAnswer(result, 2);
+  checkAnswer(result, 2, { waiting:['1:23 PM'] });
 });
 
 for (const q of [plain, named]) test('a ranked fallback cannot republish a held placeholder or claim newest: ' + q, async t => {
@@ -402,7 +430,7 @@ for (const q of [plain, named]) test('a ranked fallback cannot republish a held 
   assert.equal(calls.receipt, 2);
   assert.ok(calls.keyword > 0);
   assert.equal(result.citations[0]?.ref, 'allowed');
-  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|newest saved message/);
+  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|1:23 PM|newest saved email/);
   assert.ok(result.gaps.some(g => g.type === 'gmail_receipt_lookup_failed'));
 });
 
@@ -416,8 +444,10 @@ test('the last permitted candidate still fits the read budget after eleven slow 
   assert.equal(calls.receipt, 1);
   assert.equal(calls.reads.length, 12);
   assert.ok(Date.now() - now < 36_000);
-  checkAnswer(result, 12);
+  checkAnswer(result, 12, { waiting:elevenTimes });
 });
+
+const elevenTimes = Array.from({ length:11 }, (_, i) => '1:' + (23-i) + ' PM');
 
 // Advance real pending promises on an injected clock, including the D1 busy
 // backoff. A missing timeout must fail, even if the test runner stays idle.
@@ -448,7 +478,7 @@ for (const q of [plain, named]) test('busy database, lost connection and oversiz
   assert.deepEqual([...new Set(calls.reads)].slice(0,2), ['gmail:sealed1','gmail:sealed2']);
   assert.equal(result.degraded_reason, 'projection-catching-up');
   assert.equal(calls.coverage, 1);
-  checkAnswer(result, 4);
+  checkAnswer(result, 4, { waiting:['1:23 PM','12:54 PM','12:41 PM'] });
   assert.equal(calls.reads.at(-1), 'gmail:allowed');
   assert.equal(calls.keyword + calls.embeddings + calls.vectors + calls.models, 0);
 });
@@ -473,7 +503,7 @@ test('one route deadline covers admission, comparison, screens, coverage and cor
   assert.equal(calls.corrections, 2);
   assert.ok(Date.now() - now <= 70_000);
   assert.match(result.answer, /corrections could not be checked/i);
-  checkAnswer(result, 12);
+  checkAnswer(result, 12, { waiting:elevenTimes });
 });
 
 test('a stalled interactive turn cannot block the mailbox read', async t => {
@@ -495,7 +525,7 @@ test('a failed comparison and stalled ranked fallback share the same route deadl
   assert.equal(calls.vectors, 1);
   assert.equal(result.citations.length + result.results.length, 0);
   assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00/);
-  assert.match(result.answer, /receipt|mailbox/i);
+  assert.match(result.answer, /^I could not look up your mail by time just now\. Please ask again in a minute\./);
   assert.ok(result.gaps.some(g => g.type === 'document_read_incomplete'));
 });
 
@@ -509,24 +539,25 @@ test('all incomplete reads report the count without returning any message', asyn
   assert.equal(result.citations.length + result.results.length, 0);
   assert.equal(result.evidence_gate.supported, false);
   assert.equal(result.evidence_gate.complete, false);
-  assert.match(result.answer, /^I checked 5 /);
+  assert.match(result.answer, /^Your newest saved email came in today, Monday, December 21, at 1:23 PM, but I can't show it yet\. Its text is not ready\.\n5 emails are not ready yet\. They came in .*\nPlease ask again in a few minutes\./);
   assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|passport/i);
   assert.doesNotMatch(result.answer, /confidence|\d+%|haven.t found/i);
 });
 
-test('a mixed-provider ranked fallback cannot expose a pending placeholder', async t=>{
+test('a placeholder in one mailbox and older mail in another are both told as they are', async t=>{
   const { save, ask, calls,db }=mailbox(t);
   save('sealed','13:23',{ title:'Email body withheld for credential safety',
     meta:{ gmail_attachment_body_pending:true }, body:'newest email in Gmail' });
-  save('other','12:54',{ body:'newest email received' });
+  save('other','12:54',{ meta:{ extracted_as:'imap', folder:'INBOX' } });
   db.exec(`INSERT INTO sources(name,kind,created_at) VALUES ('other','imap','2026-12-21');
-    UPDATE documents SET source='other' WHERE source_id='other';
+    UPDATE documents SET source='other',date_source='imap_internaldate' WHERE source_id='other';
     UPDATE chunks SET source='other' WHERE doc_uid='gmail:other';`);
   const r=await ask(plain);
-  assert.ok(calls.keyword);
-  assert.equal(calls.receipt,0);
-  assert.doesNotMatch(JSON.stringify(r),/sealed|20:23:00/);
-  assert.equal(r.citations[0]?.ref,'other');
+  assert.equal(calls.keyword,0);
+  assert.equal(calls.receipt,1);
+  assert.doesNotMatch(JSON.stringify(r),/sealed|20:23:00|withheld for credential/);
+  assert.deepEqual(r.citations.map(c=>c.ref),['other']);
+  assert.match(r.answer,/^Your newest saved email came in today, .* at 1:23 PM, but I can't show it\. Its text is not saved here\.\nThe newest one I can read is "other" \[1\]/);
 });
 
 test('the pending-body marker can change during refresh without a text revision', async t => {
@@ -538,7 +569,7 @@ test('the pending-body marker can change during refresh without a text revision'
   const result = await ask(plain);
   assert.equal(calls.receipt, 1);
   assert.equal(calls.reads[0], 'gmail:sealed');
-  checkAnswer(result, 2);
+  checkAnswer(result, 2, { changed:1 });
 });
 
 test('a failed receipt comparison still screens a fourth ranked Gmail body without asserting newest', async t => {
@@ -553,7 +584,7 @@ test('a failed receipt comparison still screens a fourth ranked Gmail body witho
   assert.ok(calls.keyword);
   assert.equal(calls.reads.filter(id=>id.includes('sealed')).length,3);
   assert.equal(result.citations[0]?.ref,'allowed');
-  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|newest saved message/);
+  assert.doesNotMatch(JSON.stringify(result), /sealed|20:23:00|1:23 PM|newest saved email/);
   assert.ok(result.gaps.some(g => g.type === 'gmail_receipt_lookup_failed'));
 });
 
@@ -569,7 +600,7 @@ test('a total timeout during coverage retains the screened receipt and its evide
   const result = await advance(t, ask(plain), 70_000, () => calls.coverage > 0);
   assert.equal(calls.coverage,1);
   assert.equal(calls.reads.length,12);
-  checkAnswer(result,12);
+  checkAnswer(result, 12, { waiting:elevenTimes });
   assert.equal(result.evidence_gate.supported,true);
   assert.equal(result.evidence_gate.complete,false);
   assert.ok(result.gaps.some(g=>g.type==='document_read_incomplete'));
@@ -584,8 +615,8 @@ test('all unreadable messages with missing dates still report a count', async t 
   assert.deepEqual(calls.reads,['gmail:sealed']);
   assert.equal(result.documents_set_aside,1);
   assert.equal(result.citations.length + result.results.length,0);
-  assert.match(result.answer,/^I checked 1 saved message\./);
-  assert.match(result.answer,/missing a reliable receipt time/);
+  assert.match(result.answer,/^I checked 1 saved email\. The safety check keeps it private, so I can't show it here\./);
+  assert.match(result.answer,/no time I can trust, so one of them could be newer/);
   assert.doesNotMatch(JSON.stringify(result),/sealed|passport|20:23:00/i);
 });
 
@@ -612,14 +643,14 @@ test('25 owner phrasings read incoming mail by receipt, including sender and loc
     assert.equal(calls.receipt,before+1,q);
     assert.equal(r.citations[0]?.ref,'note5',q);
     assert.match(r.answer,/quartz@example.invalid/);
-    assert.match(r.answer,/2026-12-21 17:05:00 UTC/);
+    assert.match(r.answer,/(?:December 21, at |- )10:05 AM/,q);
     assert.doesNotMatch(r.answer,/excluded|confidence|\d+%/i);
     for (const label of ['Coverage:', 'Missing or counted twice:', 'Estimates:', 'How to check:'])
       assert.ok(r.answer.includes('\n'+label),q);
     if (/5|five|latest emails/.test(q)) {
       assert.deepEqual(r.citations.map(c=>c.ref),['note5','note4','note3','note2','note1'],q);
       assert.ok(r.answer.indexOf('note5') < r.answer.indexOf('note1'));
-      assert.match(r.answer,/17:01:00 UTC/);
+      assert.match(r.answer,/\n- Mon, Dec 21, 10:01 AM: "note1" \[5\]/,q);
     }
   }
   assert.equal(calls.keyword+calls.models+calls.vectors,0);
@@ -652,9 +683,9 @@ test('sender and day are applied before the screen window, with a labelled fallb
   db.exec('UPDATE documents SET document_date=document_date-86400000');
   for (const q of ['newest email today','newest email from Zircon','newest email in November']) {
     const r=await ask(q);
-    assert.match(r.answer,/no (?:matching |saved )|couldn.t find|didn.t find/i,q);
+    assert.match(r.answer,/^I found no saved email /,q);
     assert.deepEqual(r.citations.map(c=>c.ref),['later13'],q);
-    assert.match(r.answer,/2026-12-20/);
+    assert.match(r.answer,/\nThe newest one .*came in yesterday, Sunday, December 20, at 12:23 PM: "later13" \[1\]/,q);
     assert.ok(r.confidence.percent<100);
   }
 });
@@ -666,6 +697,6 @@ test('newer non-inbox mail gets one extra line even outside the twelve most rece
   const r=await ask(plain);
   assert.equal(calls.receipt,1);
   assert.deepEqual(r.citations.map(c=>c.ref),['delivery','archive13']);
-  assert.match(r.answer.split('\n')[0],/inbox.*delivery/i);
-  assert.match(r.answer.split('\n')[1],/outside.*inbox.*archive13/i);
+  assert.match(r.answer.split('\n')[0],/^Your newest saved email in the inbox came in .*"delivery" \[1\]/);
+  assert.match(r.answer.split('\n')[1],/^A newer email outside the inbox came in .*"archive13" \[2\]/);
 });
