@@ -266,7 +266,8 @@ function extractParts(payload) {
       const attachmentId=part.body?.attachmentId;
       const descriptor={mimePartPath,filename:name.replace(/[\x00-\x1f\x7f]+/g,' ').slice(0,512),mimeType:type||'application/octet-stream',
         size:Number.isSafeInteger(size)&&size>=0?size:null,
-        disposition:/^inline\b/i.test(disposition)?'inline':'attachment',
+        disposition:/^inline\b/i.test(disposition) ||
+          (type.startsWith('image/') && header(part,'Content-ID') && !/^attachment\b/i.test(disposition)) ? 'inline' : 'attachment',
         ...(related?{related:true}:{}),
         ...(header(part,'Content-ID')?{contentId:true}:{}),
         ...(typeof attachmentId==='string'&&/^[A-Za-z0-9_-]{1,4096}$/.test(attachmentId)?{attachmentId}:{}),

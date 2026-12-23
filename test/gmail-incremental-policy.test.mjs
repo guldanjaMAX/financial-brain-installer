@@ -310,11 +310,11 @@ if (process.platform !== "win32") {
     sinceSchema?.type === "string" && sinceSchema?.format === "date" &&
     sinceSchema?.pattern === "^\\d{4}-\\d{2}-\\d{2}$",
     JSON.stringify(sinceSchema));
-  // Extraction policy 2 deliberately rechecks older mail for unread attachment contents.
+  // Extraction policy 3 also rechecks saved mail for unsupported image attachments.
   check("an absent Gmail floor preserves the query and current extraction-policy fingerprint",
     gmailQuery() === DEFAULT_QUERY &&
     gmailPolicyFingerprint({ credentialScannerFingerprint: "fixture-scanner" }) ===
-      "61aa6e108cc7f45586dd6a7ed8e4b41946706cd9a1b36da77a3dcea8d4aaf02a",
+      "1b8a851aff5922ca3b42575cb45ae977d7b658743dc43f8e89723878aed88336",
     gmailQuery());
   check("a Gmail floor changes both the full-list query and policy fingerprint",
     gmailQuery({ since: "2022-03-01" }) === `${DEFAULT_QUERY} after:2022/03/01` &&

@@ -41,7 +41,8 @@ const ascii = value => [...value].map(x=>x.charCodeAt(0));
 export function attachmentIsExcluded(part) {
   const mime=String(part.mimeType??'').toLowerCase();
   return /^application\/(?:x-)?(?:pkcs7-signature|pgp-signature)$/.test(mime)||
-    ((part.disposition==='inline'||part.related||part.contentId)&&/^image\//.test(mime));
+    // An explicit attachment can have a Content-ID as well as a filename.
+    ((part.disposition==='inline'||part.related||(part.contentId&&part.disposition!=='attachment'))&&/^image\//.test(mime));
 }
 export function attachmentPreflightStatus(part) {
   if(attachmentIsExcluded(part))return 'inline_excluded';

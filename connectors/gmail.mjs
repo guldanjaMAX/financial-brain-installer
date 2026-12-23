@@ -36,8 +36,8 @@ export { GMAIL_ATTACHMENT_POLICY_VERSION } from "../ingest/email-attachments.mjs
 export const API = "https://gmail.googleapis.com/gmail/v1";
 export const SOURCE_TYPE = "email";
 export const GMAIL_MAX_PAGES = 2_000;
-// Recheck older mailbox acceptance: attachment names never proved readable contents.
-export const GMAIL_EXTRACTION_POLICY_VERSION = 2;
+// Recheck previous inventories that treated attached images as decoration.
+export const GMAIL_EXTRACTION_POLICY_VERSION = 3;
 const GMAIL_PAGE_TOKEN_MAX_LENGTH = 8_192;
 const MAX_RAW_MESSAGE_BYTES = 48 * 1024 * 1024;
 const MAX_RAW_RESPONSE_BYTES = Math.ceil(MAX_RAW_MESSAGE_BYTES / 3) * 4 + 64 * 1024;
