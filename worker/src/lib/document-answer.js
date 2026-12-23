@@ -228,6 +228,10 @@ export async function readDocumentEvidence(env, rows, {
       else evidence.push(excerpt);
       continue;
     }
+    // A ranked excerpt shows one part of the record. Say what the rest lacks.
+    if (keepRankedExcerpts && read.coverage.unread_parts) {
+      row.read_coverage = {...row.read_coverage,unread_parts:read.coverage.unread_parts};
+    }
     const sameRevision = !row.evidence_revision || row.evidence_revision === read.revision;
     const coverage = sameRevision ? read.coverage : {...read.coverage,
       stored_text_complete:false,kind:'excerpt',revision_changed:true};
