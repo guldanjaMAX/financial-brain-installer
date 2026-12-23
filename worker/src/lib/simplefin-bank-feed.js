@@ -1327,9 +1327,12 @@ async function openDifference(env, tenantId, before, stamp, usualStart) {
   // The last day the owner has compared with the bank. Nothing changes up to that day.
   const settled = [reviewed?.day ?? "", anchor.reviewedOpening?.through ?? ""].sort()[1];
   // The first day a missing payment may carry: counted by the check, recent enough, and
-  // after those days. The opening day itself only when no balance since then ever agreed.
-  const first = [addDays(opening, lefts.length && lefts.every(balance => balance.left !== 0 && balance.same !== 0) ? 0 : 1), addDays(today, -LATE_PAYMENT_DAYS),
-    settled && addDays(settled, 1)].sort().at(-1);
+  // after those days. The opening day itself only when no balance since then ever agreed. The
+  // opening may also hold a payment of the next two days: not those when two balances agreed
+  // three days or more after them. One may agree by accident.
+  const agreed = lefts.filter(({ left, same }) => !left || !same).map(({ day }) => day);
+  const soonest = [addDays(opening, lefts.length && !agreed.length ? 0 : 1), agreed.length > 1 ? addDays(agreed.at(-2), -2) : ""].sort().at(-1);
+  const first = [[soonest, addDays(opening, 3)].sort()[0], addDays(today, -LATE_PAYMENT_DAYS), settled && addDays(settled, 1)].sort().at(-1);
   // Nothing older to ask for, or the same difference stood there too early for such a day:
   // a balance may move up to three days before the date of the payment.
   if (first >= usualStart || lefts.filter(balance => balance.day < addDays(first, -3)).at(-1)?.left === gap) return null;

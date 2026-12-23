@@ -503,6 +503,25 @@ test('F1c: an equal payment on the day after the opening does not open the way t
   assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['next', 'later']]);
 });
 
+for (const day of [3, 4]) test(`K3: a payment of day ${day} that the opening balance of day 2 already held is never saved for a later one`, async t => {
+  // Both of 800.00. Every balance after that day agreed without the old one, so it cannot be the one that is missing.
+  const s = await bank(t), rows = [held('old', day, -800, day + 4), pay('shop', 6, -31.5), pay('new', 14, -800, 17, 14)];
+  await s.through(3, 13, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['shop']]);
+  await s.through(14, 16, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['gap', -80000, 1], ['shop']]);
+  await s.through(17, 20, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['shop', 'new']]);
+});
+
+for (const [day, counted] of [[3, 3], [3, 4], [3, 5], [4, 3], [4, 5], [4, 6]]) test(`K3: a payment of day ${day} that is missing since the balance of day ${counted} is still added`, async t => {
+  const s = await bank(t), rows = [pay('late', day, -20, 9, counted), pay('shop', 6, -31.5)];
+  await s.through(3, 8, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['gap', -2000, 1], ['shop']]);
+  await s.through(9, 11, rows);
+  assert.deepEqual([state(s.check()), names(s)], [['match', 0, 0], ['late', 'shop']]);
+});
+
 test('F2: a payment this step added is taken back when the bank lists it no more, and saved once when it returns', async t => {
   // `undone` is never listed: it is how the balance gets the money back on day 13. On day 20 the bank books it again.
   const s = await bank(t), late = pay('late', 6, -120, 12, 7), undone = pay('undone', 13, 120, 99, 13);
