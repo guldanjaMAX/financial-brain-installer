@@ -3,7 +3,7 @@ import { answerResponseContractDiagnostic } from '../../acceptance.mjs';
 import assert from 'node:assert/strict';
 import { createProductFixture } from './product-contract-fixture.mjs';
 
-async function sales(t, zone, instant, omit = '', verify = false, finish = instant) {
+async function sales(t, zone, instant, omit = '', verify = false, finish = instant, route = 'think') {
   let clock = Date.parse(instant);
   t.mock.method(Date, 'now', () => clock);
   t.mock.method(globalThis, 'fetch', () => { throw new Error('offline'); });
@@ -28,10 +28,11 @@ async function sales(t, zone, instant, omit = '', verify = false, finish = insta
     return { matches:f.rows('SELECT chunk_uid AS id FROM chunks') };
   };
   const q = 'Compare net sales this month vs last month by store.';
-  const result = await (await f.post('/api/rag/think', { q }, headers)).json();
+  const result = await (await f.post('/api/rag/'+route, { q }, headers)).json();
   assert.equal(clock, Date.parse(finish));
   assert.equal(result.results.length, 2);
   assert.equal(result.time_window.time_zone, zone);
+  if (route === 'unified') return result.time_window;
   assert.equal(result.citations.length, 2);
   assert.match(result.answer, /Coverage:[\s\S]*Missing or counted twice:[\s\S]*Estimates:[\s\S]*How to check:/);
   assert.doesNotMatch(result.answer, /Confidence:|\d+%/);
@@ -75,4 +76,12 @@ for (const missing of ['', '2026-12-01']) {
 test('midnight during retrieval does not switch the requested months', async t => {
   const lead = await sales(t, 'America/Phoenix', '2027-02-01T06:59:59Z', '', false, '2027-02-01T07:00:01Z');
   assert.match(lead, /2026-12-01 \$90.00, 2027-01-01 \$430/);
+});
+
+test('search keeps the same owner months when retrieval crosses local midnight', async t => {
+  const start = '2027-02-01T06:59:59Z';
+  const search = end => sales(t, 'America/Phoenix', start, '', false, end, 'unified');
+  const initial = await search(start);
+  assert.equal(initial.from, '2026-12-01T07:00:00.000Z');
+  assert.deepEqual(await search('2027-02-01T07:00:01Z'), initial);
 });

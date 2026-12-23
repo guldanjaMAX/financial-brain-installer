@@ -931,14 +931,13 @@ function modelRefusedAnswer(answer) {
   return /^(?:the )?(?:documents|sources|provided (?:documents|sources)) (?:do not|don't|cannot|can't|does not|doesn't) (?:actually )?(?:answer|contain|provide)|^there (?:is|isn't|is not) (?:not )?enough (?:information|evidence)/i.test(firstLine);
 }
 
-function questionRetrievalWindow(env, url, question) {
+function questionRetrievalWindow(env, url, question, now) {
   // One caller-supplied boundary means the caller owns the range. Filling its
   // missing half from prose would silently change an explicit request.
   if (url.searchParams.get("from") || url.searchParams.get("to")) return null;
   // Document-backed money has a stricter refuse-only contract that must see
   // outside-window and unreliably dated candidates in order to reject them.
   // Ledger questions have already had their chance to answer before this path.
-  const now = Date.now();
   const window = retrievalTimeWindow(question, {
     now,
     timeZone: env.BRAIN_TIMEZONE,
@@ -1003,6 +1002,7 @@ function questionRetrievalWindowGap(window, resultCount, dropped) {
 async function handleUnified(
   env, request, access = null, grantScope = { all: true }, scopePrincipalKind = "owner", timing = null,
 ) {
+  const startedAt = Date.now();
   const url = await privateRagParameters(request, { timeZone: env.BRAIN_TIMEZONE });
   if (!url) return jsonResponse({ error: "Expected a JSON request body" }, 400);
   if (url.parameter_error) return jsonResponse(url.parameter_error, 400);
@@ -1027,7 +1027,7 @@ async function handleUnified(
   let retrieval = await retrieve(url);
 
   // The mail list already kept to the days in the question.
-  const timeWindow = retrieval.newestGmail?.ask ? null : questionRetrievalWindow(env, url, q);
+  const timeWindow = retrieval.newestGmail?.ask ? null : questionRetrievalWindow(env, url, q, startedAt);
   const readCoverage = () => measureQueryStage(timing, "coverage", () => coverageForRead(env, {
     access,
     scope: grantScope,
@@ -1423,14 +1423,14 @@ async function handleThink(env, request, ...rest) {
   if (admission) await (deadline ? mailRead(() => admission, mailStepEnd(deadline), null) : waitForAdmission(admission));
   // A body with no question, or a structured workflow action, owes no
   // document answer; its own route contract applies unchanged.
-  if (!question || workflow) return handleThinkRoute(env, request, null, ...rest);
+  if (!question || workflow) return handleThinkRoute(env, request, null, startedAt, ...rest);
   // The newest-mail comparison keeps its own clock. The monthly report and the
   // installer's proof are not an owner waiting for a sentence.
   const owed = !deadline && !isMonthlyReportQuestion(question) && question !== INSTALL_SMOKE_QUESTION;
   if (owed && backendOf(env) === D1) env = withAnswerBudget(env, startedAt);
   let response = null;
   try {
-    response = await handleThinkRoute(env, request, deadline, ...rest);
+    response = await handleThinkRoute(env, request, deadline, startedAt, ...rest);
   } catch {
     response = null;
   }
@@ -1491,7 +1491,7 @@ async function answerRequestedBankActivityRow(env, selector, origin, includeProb
 }
 
 async function handleThinkRoute(
-  env, request, deadline, access = null, grantScope = { all: true }, scopePrincipalKind = "owner", timing = null,
+  env, request, deadline, startedAt, access = null, grantScope = { all: true }, scopePrincipalKind = "owner", timing = null,
   cfoCapability = null, cfoReauthorize = async () => false,
 ) {
   const url = await privateRagParameters(request, { allowWorkflow: true, timeZone: env.BRAIN_TIMEZONE });
@@ -1560,7 +1560,7 @@ async function handleThinkRoute(
           safeDocumentResults = results;
           safeSetAsideCount = setAside;
           safeReceipt = receipt;
-        }, deadline);
+        }, deadline, startedAt);
       return documentResponse;
     });
   // Compatibility readings do not carry the money tools' assessment. Keep
@@ -1660,7 +1660,7 @@ async function screenDocumentCandidates(env, documentCandidates, { newestGmail, 
   return {candidatePolicy, gmailSetAside:gmailSetAside || candidatePolicy.waiting > 0};
 }
 
-async function handleDocumentThink(env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion, onSafeReading, deadline) {
+async function handleDocumentThink(env, url, q, entityScope, access, grantScope, scopePrincipalKind, timing, ledgerGap, taxQuestion, onSafeReading, deadline, startedAt) {
   const unsupportedAnswer = "The documents do not answer the question.";
   const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit")) || 8, 1), 20);
   startDocumentClock(env);
@@ -1677,7 +1677,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     matches, evidenceAuthority, degraded, degradedReason, retrievalScope, access: accessSummary, ignoredFilters,
   } = await (deadline ? mailRead(retrieval, Math.min(deadline, Date.now() + 34_000)) : retrieval());
   // The mail list already kept to the days in the question.
-  const timeWindow = newestGmail?.ask ? null : questionRetrievalWindow(env, url, q);
+  const timeWindow = newestGmail?.ask ? null : questionRetrievalWindow(env, url, q, startedAt);
   // Filter before deriving prompts, citations, gaps, or exported candidates.
   // Ledger admission misses some money phrasings, so no ledgerGap is required.
   const retrievedCandidates = Array.isArray(matches) ? matches : [];
