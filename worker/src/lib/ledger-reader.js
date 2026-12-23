@@ -16,26 +16,23 @@ const postingTextSql = column => {
   for (let n = 0; n < 3; n++) sql = `replace(${sql},'  ',' ')`;
   return `trim(${sql})`;
 };
+// The signed same-day group on an approved link may have different
+// references in the file. Keep the larger group (live on ties). Compute
+// counts on the existing reader input, without expanding another copy of
+// the whole money query or overriding an explicit owner spending decision.
+export const linkedFileCounts = `count(*) FILTER (WHERE t.feed_mode='manual') OVER same_day AS file_count,
+      count(*) FILTER (WHERE t.feed_mode='live' AND t.source_provider='simplefin') OVER same_day AS bank_count,
+      max(coalesce(f.decided,0)) OVER same_day AS group_decided`;
+export const linkedFileWindow = `WINDOW same_day AS
+    (PARTITION BY t.tenant_id,t.account_identity,t.posted_on,t.direction,t.currency,t.amount_minor)`;
+export const linkedFileHold = `t.identity_basis='owner_link' AND t.amount_minor>0
+    AND (t.feed_mode='manual' OR t.source_provider='simplefin')
+    AND NOT t.group_decided AND t.bank_count>0 AND t.file_count>0 AND (t.feed_mode='live')=(t.file_count>t.bank_count)`;
+
 // Both the SQL tool and the owner ledger reader use the same posting proof.
 // Grouped row ids retain integer affinity for SQLite's endpoint indexes.
 export function linkedPostingMatchCtes(source) {
-  // When an owner links a file after the feed, descriptions and references
-  // may all differ. For each same-day signed amount count the larger group
-  // once (live on ties). Never shrink two real purchases to one. Explicit
-  // owner choices keep their existing allocation across the whole interval.
-  return `mq_file_holds AS MATERIALIZED (
-  SELECT id FROM (
-    SELECT t.id,t.feed_mode,
-      count(*) FILTER (WHERE t.feed_mode='manual') OVER same_day AS files,
-      count(*) FILTER (WHERE t.feed_mode='live') OVER same_day AS bank,
-      max(coalesce(f.decided,0)) OVER same_day AS decided
-    FROM ${source} t LEFT JOIN mq_feed_imports f ON f.id=t.id
-    WHERE t.identity_basis='owner_link' AND t.amount_minor>0 AND t.direction IS NOT NULL
-      AND date(t.posted_on,'+0 days')=t.posted_on AND t.currency IS NOT NULL
-      AND (t.feed_mode='manual' OR t.source_provider='simplefin')
-    WINDOW same_day AS (PARTITION BY t.tenant_id,t.account_identity,t.posted_on,t.direction,t.currency,t.amount_minor)
-  ) WHERE NOT decided AND bank>0 AND files>0 AND (feed_mode='live')=(files>bank)
-), mq_posting_identity AS MATERIALIZED (
+  return `mq_posting_identity AS MATERIALIZED (
   SELECT CAST(min(id) AS INTEGER) AS id,count(*) AS posting_count,
     max(source_provider='simplefin') AS simplefin,tenant_id,account_identity,account_slug,feed_mode,posted_on,amount_minor,direction,currency,
     ${postingTextSql('description')} AS description_key,${postingTextSql('payee')} AS payee_key
@@ -346,7 +343,13 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
       ON l.tenant_id=?2 AND l.manual_account_slug=json_extract(m.value,'$.slug')
       AND l.live_account_slug=json_extract(m.value,'$.effective')
     WHERE json_extract(m.value,'$.linked')=1 AND l.unlinked_at IS NULL AND l.feed_replaces_import_from IS NOT NULL
-  ), ${feedImportCtes('mq_decided_links','mq_linked_posted',environment)} ` : '';
+  ), ${feedImportCtes('mq_decided_links','mq_linked_posted',environment)}, mq_file_holds AS MATERIALIZED (
+    SELECT t.id FROM (
+      SELECT t.*, ${linkedFileCounts}
+      FROM mq_linked_posted t LEFT JOIN mq_feed_imports f ON f.id=t.id
+      ${linkedFileWindow}
+    ) t WHERE ${linkedFileHold}
+  ) ` : '';
   const select = plaidEvidence => `SELECT t.id,t.account_slug AS source_account_slug,
       json_extract(m.value,'$.effective') AS effective_account_slug,
       json_extract(m.value,'$.last_synced_at') AS last_synced_at,
