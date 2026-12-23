@@ -686,8 +686,10 @@ export async function runDailyRefresh({
           savedWork ||= windowSavedRecords(runResult, selected);
           if (isDrive) {
             driveBacklog = selected?.drive_backlog;
+            // Count earlier windows even when there was no backlog yet.
+            driveRead += driveBacklog?.read ?? (Array.isArray(selected?.counts) ? selected.counts : [])
+              .reduce((sum, row) => sum + (row.created || 0) + (row.updated || 0), 0);
             if (driveBacklog) {
-              driveRead += driveBacklog.read;
               driveCaughtUp ||= driveBacklog.feed_caught_up;
               driveFileErrors ||= driveBacklog.file_errors;
             }

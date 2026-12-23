@@ -110,3 +110,25 @@ test('a finished Drive with one waiting file does not claim that more is still t
   assert.equal(quiet.row.drive_more, undefined);
   assert.match(quiet.told.sentence, /No new files came in\. 1 more is still waiting/);
 });
+
+test('files loaded before anything had to wait are counted too', async t => {
+  // Newest first, so the oldest change is read last, in the second minute.
+  const h = owner(t, { unreadable: ['new0'], prepare(w) { files(w, 'new', 60); } });
+  const { row, told } = await h.day();
+  assert.equal(h.w.stored.size, 59);
+  assert.ok(h.windows[0].drive_backlog === undefined && h.windows[0].created > 0, 'the first minute had nothing waiting');
+  assert.equal(row.drive_files_read, 59);
+  assert.match(told.sentence, /59 files came in\. 1 more is still waiting/);
+});
+
+test('one unreadable file at the end does not turn a day that loaded 36 files into a failed day', async t => {
+  // The first minute has room for 36 files. The oldest change is alone in the second one and cannot be read.
+  const h = owner(t, { unreadable: ['new0'], prepare(w) { files(w, 'new', 37); } });
+  const { daily, row, told } = await h.day();
+  assert.equal(h.windows[0].created, 36);
+  assert.ok(h.windows.length > 1 && h.windows.slice(1).every(window => window.created === 0));
+  assert.equal(daily.status, 'partial');
+  assert.equal(row.status, 'partial');
+  assert.equal(row.drive_files_read, 36);
+  assert.match(told.sentence, /36 files came in\. 1 more is still waiting.*Some files could not be read this time/);
+});
