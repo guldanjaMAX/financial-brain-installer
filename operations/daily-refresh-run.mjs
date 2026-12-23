@@ -1,7 +1,7 @@
 import { gmailStopFields } from '../help-intake-contract.mjs';
 import { isStorageFull, STORAGE_FULL, storageLine } from "../worker/src/lib/storage.js";
 import { LocalCheckTimeout } from "./local-check.mjs";
-import { brainNotReadyMessage, CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine } from "../worker/src/lib/owner-source-status.js";
+import { brainNotReadyMessage, CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine, SMALL_SET_ASIDE_LIMIT } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
 import { sourceProgress, sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.mjs';
@@ -1643,6 +1643,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
         // conservative finish record still says failed. Replayed or unrelated
         // holds cannot explain a newer operational failure. Project only;
         // never change that finish record or its check_verified decision.
+        let manyHolds = null;
         if (kind === "drive" && entry?.run_key === "google_drive" && (entry.source_names?.length ?? 1) === 1 &&
             saved.last_failure?.error_class === "file_attention" &&
             !source.issue_code && !source.cause && source.reason_code !== "source_inventory_unavailable" &&
@@ -1656,13 +1657,16 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
               last_successful_run_at: saved.last_successful_run_at } }, { now: displayNow });
           const reasons = saved.last_failure.reason_counts;
           if (checked.tier === "ok" || (source.check_verified && (reasons?.removal_hold || reasons?.removal_kept))) return checked;
+          if (Object.values(reasons ?? {}).reduce((sum, n) => sum + n, 0) > SMALL_SET_ASIDE_LIMIT) manyHolds = checked;
         }
-        return ownerSourceStatus({ ...source, kind,
+        const told = ownerSourceStatus({ ...source, kind,
           documents: saved.documents, documents_with_searchable_text: saved.documents_with_searchable_text,
           state: source.check_verified ? "ok" : saved.state,
           coverage: saved.coverage,
           last_good_run_at: saved.last_successful_run_at,
         }, { now: displayNow, scheduled: entry?.owner === "worker-cron" || (entry?.owner === "daily-task" && dailyScheduled) });
+        // The line above knows nothing of these files. It must not call Drive OK while the status page asks for a review.
+        return manyHolds && told.tier === "ok" ? manyHolds : told;
       });
       const tier = scheduleAttention.length || displayRows.some(row => row.tier === "needs_you" && !row.delayed) ? "Needs you"
         : displayRows.some(row => row.tier === "catching_up" || row.delayed) ? "Catching up" : displayRows.length ? "OK" : "Needs you";
