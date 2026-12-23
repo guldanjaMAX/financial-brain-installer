@@ -282,6 +282,14 @@ function dailyWithheldAggregate(latestRuns, withheldBySource) {
   return aggregate?.count === declaredCount ? aggregate : null;
 }
 
+// A finished load window that saved records did some of its work, even when a
+// later window stops. A failed or refused window never counts.
+function windowSavedRecords(result, entry) {
+  if (!entry || result.failed || result.unavailable || ["failed", "refused"].includes(result.status)) return false;
+  return (Array.isArray(entry.counts) ? entry.counts : []).some(row =>
+    [row?.created, row?.updated].some(count => Number.isSafeInteger(count) && count > 0));
+}
+
 export async function runDailyRefresh({
   plan,
   validatePlan = (currentPlan) => currentPlan,
@@ -376,7 +384,7 @@ export async function runDailyRefresh({
   }
 
   const sourceResults = [];
-  let failedDuringRemovalReview = false;
+  let savedWork = false;
   let attentionEntries = [...scheduleAttention];
   try {
     lock.assertOwned();
@@ -645,6 +653,7 @@ export async function runDailyRefresh({
           if (runResult?.refresh_owner_deferred === true) break;
           windows++;
           const selected = runResult?.entries?.find(entry => entry.key === source.run_key || entry.manifestKey === source.key);
+          savedWork ||= windowSavedRecords(runResult, selected);
           if (isDrive) {
             driveBacklog = selected?.drive_backlog;
             if (driveBacklog) {
@@ -961,18 +970,13 @@ export async function runDailyRefresh({
               const counts = evidence?.reason_counts;
               const review = driveFileAttentionPresentation(evidence, {...run,error:"INGEST_FAILED"},Date.parse(checkedAt));
               // A verified removal review can coexist with a failed file. Show
-              // that check and its retained copies without passing the daily run.
-              if (counts?.item_retry) {
-                if (!review || !(counts.removal_hold || counts.removal_kept)) return null;
-                return { ...review, failedReadOrWrite: true };
-              }
-              return review;
+              // that check and its retained copies. The run stays partial.
+              return counts?.item_retry && !(counts.removal_hold || counts.removal_kept) ? null : review;
             } catch { return null; }
           });
           if (attention.length && attention.every(value=>value?.state === "review")) {
             outcome = "partial";
             reason = attention.map(value=>value.reason).join(" ");
-            failedDuringRemovalReview ||= attention.some(value => value.failedReadOrWrite);
             driveCheckedAt = attention.map(value=>value.checked_at).sort().at(-1);
           }
         }
@@ -1114,8 +1118,10 @@ export async function runDailyRefresh({
     const noSourceCheck = scheduledInvocation && !previouslyCovered && sourceResults.every(entry =>
       entry.more_history !== true && (["held", "skipped", "unavailable", "deferred"].includes(entry.status) ||
         (entry.source === "bank_activity" && entry.reason_code === "bank_slot_unverified")));
-    const status = failedDuringRemovalReview ? "failed"
-      : mixedCoverage ? "partial"
+    // "Failed" is kept for a run in which nothing worked. A partly loaded source
+    // or a saved window did work. A bank that needs attention proves nothing.
+    savedWork ||= sourceResults.some(entry => entry.status === "partial" && entry.source !== "bank_activity");
+    const status = mixedCoverage || (failed && savedWork) ? "partial"
       : failed ? "failed"
       : sourceResults.some(entry => entry.status === "waiting_for_owner") ? "waiting_for_owner"
       : noSourceCheck ? "deferred"

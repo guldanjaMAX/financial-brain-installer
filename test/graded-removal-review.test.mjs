@@ -137,7 +137,7 @@ test(`probe: ${mode} removal work is partial through load, daily and durable sou
   if (mode === 'poison') {
     assert.equal(h.calls.filter(call => call === 'extract:poison').length, 1);
     assert.equal(h.receipts.at(-1).failure_evidence.reason_counts.item_retry, 1);
-    assert.equal(daily.status, 'failed', 'a failed read still fails the daily run');
+    assert.equal(daily.status, 'partial', 'a failed read beside checked files never fails the whole daily run');
     assert.match(daily.sources[0].reason, /retry/);
   } else assert.equal(daily.status, 'partial');
   assert.equal(daily.sources[0].status, 'partial');
