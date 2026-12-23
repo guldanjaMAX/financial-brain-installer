@@ -1,6 +1,8 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // Same six binds and row limit. Named payment pairs reserve both ends before a reviewed bank hold.
+  ['ab21f7a26f5da0a06a99f9d5fc8144857cc62314b1f06b2353fe34417a6a9413', 'transactions'],
   // Six linked-read binds unchanged. Emit final same-day pairs at the seed of the nearby-day walk.
   ['94e5bf6b5f4716790773b08fe3c67b57e3c42cbbf51ba902cea2a17612f1f24f', 'transactions'],
   // Account inventory with declared, intact OFX statement periods. Same tenant and 201-row limit.

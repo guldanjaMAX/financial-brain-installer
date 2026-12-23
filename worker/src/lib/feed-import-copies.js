@@ -109,11 +109,15 @@ export function importedCopyCtes(links, environment) {
 // governs. Equal words prove a copy first. In a short run, a bank posting they
 // already explain cannot explain a second file row.
 export const importedRowsLeftOutCte = `mq_left_out AS MATERIALIZED (
-  SELECT id FROM (
-    SELECT id,named,short,max(CASE WHEN named THEN id END) OVER (PARTITION BY bank_id) AS named_id FROM (
+  SELECT e.value AS id,max(e.key=0) AS file_copy,max(named) AS named FROM (
+    SELECT id AS file_id,bank_id,named,short,max(CASE WHEN named THEN id END) OVER (PARTITION BY bank_id) AS named_id FROM (
       SELECT id,peer_id AS bank_id,1 AS named,0 AS short FROM mq_source_matches WHERE row_matches=1 AND peer_matches=1
       UNION ALL SELECT id,bank_id,0,short FROM mq_import_copies))
-  WHERE named OR NOT short OR named_id IS NULL OR named_id=id
+  -- Reserve both ends of a named pair. A bank row matched across days
+  -- cannot also set aside a different payment on its own posting day.
+  CROSS JOIN json_each(json_array(file_id,CASE WHEN named THEN bank_id END)) e
+  WHERE e.value IS NOT NULL AND (named OR NOT short OR named_id IS NULL OR named_id=file_id)
+  GROUP BY e.value
 )`;
 
 // One plain line per account: how many older copies were left out and what

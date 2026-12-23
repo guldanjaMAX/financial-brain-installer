@@ -17,18 +17,32 @@ const postingTextSql = column => {
   for (let n = 0; n < 3; n++) sql = `replace(${sql},'  ',' ')`;
   return `trim(${sql})`;
 };
+// Only an attached comparison can disclose an uncertain hold to the owner.
+// Without it, an equal amount and day alone cannot identify a duplicate.
+export const reviewableBankPosting = `t.source_provider='simplefin' AND
+    (t.tenant_id,t.account_slug,t.source_feed,t.currency) IN (
+      SELECT b.tenant_id,b.account_slug,'bank-feed:'||b.item_ref,b.currency
+      FROM main.bank_balance_checks b JOIN main.bank_feed_items i
+        ON i.tenant_id=b.tenant_id AND i.item_ref=b.item_ref AND i.removed_at IS NULL
+      WHERE b.provider='simplefin' AND b.identity_json IS NOT NULL)`;
+
 // The signed same-day group on an approved link may have different
 // references in the file. Keep the larger group (live on ties). Compute
 // counts on the existing reader input, without expanding another copy of
 // the whole money query or overriding an explicit owner spending decision.
 export const linkedFileCounts = `count(*) FILTER (WHERE t.feed_mode='manual') OVER same_day AS file_count,
-      count(*) FILTER (WHERE t.feed_mode='live' AND t.source_provider='simplefin') OVER same_day AS bank_count,
-      max(coalesce(f.decided,0)) OVER same_day AS group_decided`;
+      count(*) FILTER (WHERE t.feed_mode='live' AND t.reviewable) OVER same_day AS bank_count,
+      max(coalesce(f.decided,0) OR coalesce(p.named,0)) OVER same_day AS group_decided`;
 export const linkedFileWindow = `WINDOW same_day AS
     (PARTITION BY t.tenant_id,t.account_identity,t.posted_on,t.direction,t.currency,t.amount_minor)`;
 export const linkedFileHold = `t.identity_basis='owner_link' AND t.amount_minor>0
-    AND (t.feed_mode='manual' OR t.source_provider='simplefin')
+    AND (t.feed_mode='manual' OR t.reviewable)
     AND NOT t.group_decided AND t.bank_count>0 AND t.file_count>0 AND (t.feed_mode='live')=(t.file_count>t.bank_count)`;
+
+// A larger file group already set the smaller bank group aside for
+// review. Never also deduct inferred copies from the retained file.
+export const linkedCopy = `t.source_duplicate AND
+    (t.group_decided OR t.bank_count=0 OR t.file_count<=t.bank_count)`;
 
 // Both the SQL tool and the owner ledger reader use the same posting proof.
 // Grouped row ids retain integer affinity for SQLite's endpoint indexes.
@@ -357,7 +371,7 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
   // match another statement payment three days farther. Do not filter that
   // uniqueness evidence by amountMinor or the caller's output window.
   const postingMatches = matchPostings ? `WITH mq_linked_posted AS MATERIALIZED (
-    SELECT t.*,json_extract(m.value,'$.effective') AS account_identity,
+    SELECT t.*,(${reviewableBankPosting}) AS reviewable,json_extract(m.value,'$.effective') AS account_identity,
       json_extract(m.value,'$.feed_mode') AS feed_mode,'owner_link' AS identity_basis
     FROM json_each(?1) m CROSS JOIN fin_transactions t INDEXED BY idx_fin_transactions_account
       ON t.account_slug=json_extract(m.value,'$.slug')
@@ -372,10 +386,12 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
     WHERE json_extract(m.value,'$.linked')=1 AND l.unlinked_at IS NULL
   ), ${feedImportCtes('mq_approved_links','mq_linked_posted',environment)}, ${importedCopyCtes('mq_approved_links',environment)}, ${importedRowsLeftOutCte}, mq_file_holds AS MATERIALIZED (
     SELECT t.id FROM (
-      SELECT t.*, ${linkedFileCounts}
+      SELECT t.*, ${linkedFileCounts},
+        (f.decided IS NOT 1 AND p.file_copy=1) AS source_duplicate
       FROM mq_linked_posted t LEFT JOIN mq_feed_imports f ON f.id=t.id
+      LEFT JOIN mq_left_out p ON p.id=t.id
       ${linkedFileWindow}
-    ) t WHERE ${linkedFileHold}
+    ) t WHERE (${linkedFileHold}) OR (${linkedCopy})
   ) ` : '';
   const select = plaidEvidence => `SELECT t.id,t.account_slug AS source_account_slug,
       json_extract(m.value,'$.effective') AS effective_account_slug,
@@ -397,8 +413,6 @@ ${pendingOnly || plaidOnly ? '' : `      AND NOT (${proposedSimpleFinRepeat})
 `}      AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}${plaidOnly ? `
       AND t.source_provider='plaid' AND t.source_feed=json_extract(m.value,'$.source_feed')` : ''}
 ${matchPostings ? `      AND NOT EXISTS (SELECT 1 FROM mq_file_holds h WHERE h.id=t.id)
-      AND NOT EXISTS (SELECT 1 FROM mq_left_out p WHERE p.id=t.id
-          AND NOT EXISTS (SELECT 1 FROM mq_feed_imports f WHERE f.id=t.id AND f.decided))
       AND NOT EXISTS (SELECT 1 FROM mq_feed_imports f WHERE f.id=t.id AND f.decided AND f.twin)` : ''}
 ${pendingOnly ? "" : `      AND (json_extract(m.value,'$.opened_on') IS NULL OR t.posted_on IS NULL OR t.posted_on>=json_extract(m.value,'$.opened_on'))
       AND (json_extract(m.value,'$.closed_on') IS NULL OR t.posted_on IS NULL OR t.posted_on<=json_extract(m.value,'$.closed_on'))

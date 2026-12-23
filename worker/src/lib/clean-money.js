@@ -1,6 +1,6 @@
 import { moneyLinksSql, feedImportCtes } from './feed-replaces-import.js';
 import { importedCopyCtes, importedRowsLeftOutCte } from './feed-import-copies.js';
-import { linkedPostingMatchCtes, linkedFileCounts, linkedFileWindow, linkedFileHold } from './ledger-reader.js';
+import { linkedPostingMatchCtes, linkedFileCounts, linkedFileWindow, linkedFileHold, linkedCopy, reviewableBankPosting } from './ledger-reader.js';
 import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
 import { moneyMinorSql } from './money-format.js';
 import { MONEY_KIND_DOUBTS } from './clean-money-evidence.js';
@@ -105,7 +105,7 @@ function moneyInputCtes(environment, instant) {
   FROM mq_base_accounts a LEFT JOIN mq_links l ON l.tenant_id=a.tenant_id
     AND (l.manual_account_slug=a.account_slug OR l.live_account_slug=a.account_slug)
 ), mq_posted AS MATERIALIZED (
-  SELECT t.*,a.account_identity,a.mask AS account,a.label AS account_label,
+  SELECT t.*,(${reviewableBankPosting}) AS reviewable,a.account_identity,a.mask AS account,a.label AS account_label,
     a.institution,a.external_ref AS account_external_ref,a.source_feed AS account_source_feed,
     a.account_kind,a.basis_state AS account_basis,a.entity_slug AS entity,a.relationship,a.entity_basis,a.side,a.identity_basis,
     a.opened_on,a.closed_on,a.status AS account_status,a.feed_mode
@@ -160,25 +160,23 @@ export function cleanMoneyCtes(window = null, frozenMembership = false, environm
   SELECT t.*,own.first_posted AS effective_from,own.last_posted AS effective_to,own.verified AS coverage_verified,
     coalesce(f.decided AND f.twin,0) AS owner_replaced,
     ${linkedFileCounts},
-    -- Build the set of unique matches once, outside the same-day window.
-    json_object('source_duplicate',(f.decided IS NOT 1) AND t.id IN (
-      SELECT id FROM mq_left_out
-    )) AS precedence
+    (f.decided IS NOT 1 AND p.file_copy IS 1) AS source_duplicate
   FROM mq_posted t JOIN mq_ranges own ON own.tenant_id=t.tenant_id AND own.account_slug=t.account_slug
   LEFT JOIN mq_feed_imports f ON f.id=t.id
+  LEFT JOIN mq_left_out p ON p.id=t.id
   ${linkedFileWindow}
 ), mq_row_status AS MATERIALIZED (
   -- Keep the dollars behind every lifecycle/coverage refusal. A smaller clean
   -- total is not evidence that those posted rows had no financial impact.
   SELECT t.*,CASE WHEN t.owner_replaced THEN 'owner_replaced_by_feed'
+    WHEN (${linkedCopy}) THEN 'duplicate_feed'
     WHEN (${linkedFileHold}) THEN 'possible_file_overlap'
-    WHEN json_extract(t.precedence,'$.source_duplicate')=1 THEN 'duplicate_feed'
     WHEN t.opened_on IS NOT NULL AND t.posted_on<t.opened_on THEN 'before_opened'
     WHEN t.closed_on IS NOT NULL AND t.posted_on>t.closed_on THEN 'after_closed'
     WHEN t.account_status='closed' AND t.closed_on IS NULL THEN 'closed_without_date'
     WHEN t.feed_mode='live' AND t.posted_on NOT BETWEEN t.effective_from AND t.effective_to THEN 'outside_confirmed_coverage'
     END AS reason,
-    CASE WHEN NOT t.owner_replaced AND NOT (${linkedFileHold}) AND json_extract(t.precedence,'$.source_duplicate')=0
+    CASE WHEN NOT t.owner_replaced AND NOT (${linkedFileHold}) AND NOT (${linkedCopy})
     THEN 1 ELSE 0 END AS kept
   FROM mq_decisions t
   WHERE t.amount_minor IS NOT NULL AND t.direction IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on
@@ -434,7 +432,7 @@ export function stagedMoneySnapshot(window, environment, instant, plaidEvidence,
     ['mq_accounts', [...ACCOUNT_FIELDS,'identity_basis','side','currency','last_sync','assigned_feed','last_observed_at'],
       `(SELECT a.*,${accountKindReviewSql('a')} AS account_kind_review_json,
         ${assignedFeedKind} AS assigned_feed,${lastObservedSql(scope)} AS last_observed_at FROM mq_accounts a)`],
-    ['mq_posted', [...ROW_FIELDS.filter(k=>!['amount','feed_kind','memo'].includes(k)),'opened_on','closed_on','account_status','feed_mode','plaid_details_json'],
+    ['mq_posted', [...ROW_FIELDS.filter(k=>!['amount','feed_kind','memo'].includes(k)),'opened_on','closed_on','account_status','feed_mode','reviewable','plaid_details_json'],
       withPostingEvidence('mq_posted', plaidEvidence)],
     ['mq_history', ['tenant_id','account_slug','first_posted','last_posted','raw_row_count','unreadable_rows','unconfirmed_rows']],
     ['mq_coverage_proof', ['tenant_id','account_slug','mq_verified','covered_from','covered_to','computed_at','basis_state','coverage_status','basis_note']],

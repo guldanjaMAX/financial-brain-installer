@@ -999,3 +999,22 @@ test('a late bank reference set aside for a linked file is visible until the own
   assert.deepEqual([s.check().gap_minor,names(s)], [0,['coffee','late','shop']]);
   assert.doesNotMatch(await s.told(18), /possible repeats/i);
 });
+
+test('a file that mirrors several bank days and adds a second equal debit keeps that debit in both readers', async t => {
+  const { readEffectiveAccounts, readEffectiveTransactions } = await import('../src/lib/ledger-reader.js');
+  const s = await bank(t);
+  const days = [4, 5, 6, 7, 8];
+  const payments = days.map(day => pay('card-' + day, day, -day));
+  await s.through(3, 10, payments);
+  await fill(s, 10, [...days.map(day => [day, 'EARLIER COPY', -day]), [6, 'EXTRA DEBIT', -6]]);
+  assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n, 11);
+  const answer = await queryMoney(s.f.env, { sql: 'SELECT id,amount_minor FROM txn ORDER BY id',
+    from: date(1), through: date(10) }, { now: () => Date.parse(at(10)) + 60_000 });
+  assert.deepEqual(answer.rows.map(r => r.amount_minor).sort(), [400,500,600,600,700,800]);
+  // Three agreeing daily balances establish a live interval for the ledger reader.
+  await s.day(11, payments);
+  const ledger = await readEffectiveTransactions(s.f.env, await readEffectiveAccounts(s.f.env), { from: date(1), to: date(10) });
+  assert.deepEqual(ledger.map(r => r.id).sort(), answer.rows.map(r => r.id).sort());
+  assert.match(answer.bank_tie_out.coverage_text, /possible repeat.*statement/i);
+  assert.ok(answer.confidence.percent < 90);
+});
