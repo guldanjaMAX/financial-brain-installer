@@ -9,8 +9,11 @@ const statuses = new Set(['waiting', 'extracted', 'inline_excluded', 'unsupporte
 
 // A run may end inside a message. Reuse its prefix only after current
 // readback, with the same policy and MIME order. No message text is saved.
+// Reading ends a little before the run does: what was read must also be stored,
+// or a message with more files than one run can read never gets on.
+const STORE_MS = 10_000;
 export function gmailAttachmentBudget(now = Date.now, deadlineAt = Infinity, yielded = () => false) {
-  return { expired: () => now() >= deadlineAt || yielded() };
+  return { expired: () => now() >= deadlineAt - STORE_MS || yielded() };
 }
 
 export async function gmailAttachmentPrefix(state, key, { policyFingerprint, readCurrentParts }) {

@@ -22043,10 +22043,10 @@ const cmdIngestRemoteRun = async (
       const busy = !supplemental && hasNextMailWindow();
       const reserve = state.gmail_attachment_backfill?.scope === "corpus" &&
         state.gmail_attachment_backfill.complete ? 0 : turn.old;
-      const until = Math.min(end - reserve, busy ? before + turn.fresh : end);
-      const result = before < until && await runWaitingGmailAttachments(attachmentOptions(until));
+      const pass = attachmentOptions(Math.min(end - reserve, busy ? before + turn.fresh : end));
+      const result = await runWaitingGmailAttachments(pass);
       turn.fresh = Math.max(0, turn.fresh - Math.max(0, gmailNow() - before));
-      return { paused:result?.paused, spill:!busy && reserve > 0 && gmailNow() >= until };
+      return { paused:result?.paused, spill:!busy && reserve > 0 && pass.budget.expired() };
     };
     if (!dry && !supplemental && gmail.GMAIL_ATTACHMENT_POLICY_VERSION) gmailAttachmentBackfillRun = async () => {
       const before = gmailNow();

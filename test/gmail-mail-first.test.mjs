@@ -388,7 +388,8 @@ test('unused historical seconds return to new files even at the last daily windo
     f.hasMore = last;
     mailbox(f, () => [csv]);
     f.options.gmailAttachmentTurn = {last};
-    f.options.ingestDeadlineAt = NOW + 200000;
+    // The files need 200 seconds, and reading ends ten seconds before the run.
+    f.options.ingestDeadlineAt = NOW + 210000;
     f.options.ingestNowMs = () => time;
     const send = f.respond;
     f.respond = docs => {

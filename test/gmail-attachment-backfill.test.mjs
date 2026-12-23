@@ -274,21 +274,19 @@ test('a restored database cannot certify a historical MIME child that had no acc
 
 }));
 
-test('a timed cut across deliveries resumes without replaying the prefix', async () => gmailFixture(async f => {
-  f.ids = ['first','second'];
-  let elapsed = 0, stopped = false;
-  const parts = Array.from({length: 8}, (_,i) => ({...csv, name:'report-'+i+'.csv'}));
-  f.options = { ingestNowMs: () => NOW, gmail: {
+/** New mails with `count` files each. Reading one file takes five seconds. */
+function slowFiles(f, count, seconds) {
+  const clock = { elapsed: 0 };
+  const parts = Array.from({length: count}, (_,i) => ({...csv, name:'report-'+i+'.csv'}));
+  f.options = { ingestNowMs: () => NOW + clock.elapsed, ingestDeadlineAt: NOW + seconds * 1000, gmail: {
     GMAIL_ATTACHMENT_POLICY_VERSION: 1,
     currentHistoryId: async () => f.marker,
     listHistory: async () => ({ ids:f.ids, deletedIds:[], historyId:f.marker, hasMore:false }),
     listMessagePage: async () => ({ids:[], nextPageToken:null}),
     messagePolicy: async () => ({allowed:true}),
     toEnvelope: async (_token,id,options) => {
-      if (!options.attachmentBudget.defer && !stopped) options.attachmentBudget = { expired: () => {
-        elapsed += 5000;
-        return stopped = elapsed > 60000;
-      } };
+      const budget = options.attachmentBudget;
+      if (!budget.defer) options.attachmentBudget = { ...budget, expired: () => budget.expired() || (clock.elapsed += 5000, false) };
       return read(parts,{id,...options});
     },
   }};
@@ -296,12 +294,20 @@ test('a timed cut across deliveries resumes without replaying the prefix', async
     f.stored.add(doc.metadata?.family_of || 'gmail:'+doc.source_id);
     return {source_id:doc.source_id,status:'created',chunks:1};
   })});
+  return clock;
+}
+
+test('a timed cut across deliveries resumes without replaying the prefix', async () => gmailFixture(async f => {
+  f.ids = ['first','second'];
+  // The run stores what it has read before its seventy seconds are over.
+  const clock = slowFiles(f, 8, 70);
   const first = await f.once();
   assert.ifError(first.error);
   assert.equal(f.calls.flat().filter(x=>x.includes('#mime')).length,12);
   assert.equal(first.state.history_id,'next');
   assert.equal(first.state.gmail_attachment_prefix['gmail:second'].outcomes.length,4);
   assert.equal(first.receipt.status,'ready');
+  f.options.ingestDeadlineAt = NOW + clock.elapsed + 70000;
   const second = await f.once();
   assert.ifError(second.error);
   assert.equal(second.state.history_id,'next');
@@ -310,6 +316,16 @@ test('a timed cut across deliveries resumes without replaying the prefix', async
   const ids = f.calls.flat().filter(x=>x.includes('#mime'));
   assert.equal(ids.length,16);
   assert.equal(new Set(ids).size,16);
+}));
+
+test('waiting files also get the time that is kept for older files when there are none', async () => gmailFixture(async f => {
+  f.ids = ['long'];
+  // One twentieth of the run, 50 seconds, is kept for older files.
+  slowFiles(f, 250, 1000);
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.equal(run.state.gmail_attachment_backfill.complete, true);
+  assert.equal(f.calls.flat().filter(x=>x.includes('#mime')).length, 198, '940 seconds before the older files and 50 after them');
 }));
 
 test('historical file proof clears only the matching former attachment omission', async () => {
