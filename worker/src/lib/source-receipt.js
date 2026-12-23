@@ -201,17 +201,29 @@ export function parseProviderWithheldReason(value, kind, refused) {
   try {
     const reasons = JSON.parse(value.slice(PROVIDER_WITHHELD_PREFIX.length));
     const aggregate = normalizeProviderWithheldReasons(reasons);
-    if (!aggregate || (kind === "upload" && refused > LOCAL_OMISSION_LIMIT) || providerWithheldReason(aggregate.reasons) !== value ||
+    if (!aggregate || (kind === "upload" && refused - (aggregate.reasons.local_file_unsupported || 0) > LOCAL_OMISSION_LIMIT) || providerWithheldReason(aggregate.reasons) !== value ||
         !Number.isSafeInteger(refused) || aggregate.count !== refused ||
         Object.keys(aggregate.reasons).some(code => !reasonAllowedForProvider(code, kind))) return null;
     return aggregate;
   } catch { return null; }
 }
 
+// This timestamp covers the accepted siblings only. A failed read still
+// leaves the daily slot open and cannot move the successful sweep date.
+export function localReadProgressAt(kind, run) {
+  if (kind !== "upload" || run?.metrics_version !== 1 || !run.run_id ||
+      run.outcome !== "failed" || !run.walk_complete || !Number.isSafeInteger(run.docs_failed) ||
+      run.docs_failed < 1 || run.docs_failed !== (run.unread_inputs?.reasons?.extraction_failed || 0) +
+        (run.unread_inputs?.reasons?.timeout || 0) ||
+      ![run.docs_added, run.docs_updated, run.docs_unchanged].some(n => Number.isSafeInteger(n) && n > 0) ||
+      !(Date.parse(run.finished_at) >= Date.parse(run.started_at))) return null;
+  return run.finished_at;
+}
+
 /** A completed check with policy omissions proves freshness, never full history. */
 export function providerWithheldCheckAt(kind, run) {
   const aggregate = normalizeProviderWithheldReasons(run?.withheld_reasons);
-  if (kind === "upload" && (aggregate?.count > LOCAL_OMISSION_LIMIT ||
+  if (kind === "upload" && (aggregate?.count - (aggregate?.reasons.local_file_unsupported || 0) > LOCAL_OMISSION_LIMIT ||
       ![run?.docs_added, run?.docs_updated, run?.docs_unchanged].some(n => n > 0))) return null;
   if (!PROVIDER_KINDS.has(kind) || run?.outcome !== "partial" || run.walk_complete !== true ||
       run.provider_check_complete !== true || run.metrics_version !== 1 || run.docs_failed !== 0 ||

@@ -41,6 +41,7 @@ import {
   normalizeGmailSetAside,
   providerNoChangeCheckAt,
   providerWithheldCheckAt,
+  localReadProgressAt,
   providerWithheldReason,
 } from "../worker/src/lib/source-receipt.js";
 import { redactAll, sanitizeSensitiveLinks, scan } from "../worker/src/lib/secret-scan.js";
@@ -804,6 +805,30 @@ export async function runDailyRefresh({
             (beforeBySource[name] === afterBySource[name] || terminalContinuation);
         });
         const localChecks = selectedEntries?.[0]?.local_checks || [];
+        // A whole walk may have saved good files beside a failed read.
+        // Match the local result to this exact durable run before giving
+        // credit. Do not mark the check verified or close the retry slot.
+        const readProof = localChecks.length === 1 && localChecks[0].failedReads ? localChecks[0] : null;
+        const readRow = readProof && afterInventory?.[readProof.source];
+        const readRun = readRow?.latest_run;
+        const progressAt = localReadProgressAt(readRow?.kind, readRun);
+        const matchingReadFailure = progressAt && !freshnessUnknown && executionComplete && latestRuns.length === 1 &&
+            latestRuns[0] === readRun && readRun.run_id === readProof.run_id && readRow.status === "error" &&
+            readRun.docs_failed === readProof.failedReads &&
+            Date.parse(readRun.started_at) >= Date.parse(sourceStartedAt) && Date.parse(progressAt) <= Date.parse(checkedAt) &&
+            Date.parse(progressAt) > Date.parse(baseline?.[readProof.source]?.last_check_at || before || "1970-01-01");
+        if (matchingReadFailure && readRow.last_check_at === progressAt) {
+          const receipt = Object.freeze({
+            schema_version:1, kind:"daily_refresh_source", identity:plan.identity.id, source:readProof.source,
+            status:"failed", started_at:sourceStartedAt, completed_at:checkedAt,
+            last_successful_run_at_before:before, last_successful_run_at_after:after,
+            check_verified:false, freshness_advanced:true, last_check_at_after:progressAt,
+            issue_code:"LOCAL_READ_FAILED", docs_failed:readRun.docs_failed, docs_refused:readRun.docs_refused,
+          });
+          sourceResults.push(receipt);
+          await recordSourceReceipt(receipt);
+          continue;
+        }
         const withheldBySource = Object.keys(afterBySource).map((name) => {
           const row = afterInventory?.[name];
           const check = providerWithheldCheckAt(row?.kind, row?.latest_run);
@@ -945,6 +970,11 @@ export async function runDailyRefresh({
           docs_withheld: docsWithheld,
           ...(withheldAggregate?.reasons ? { withheld_reasons: Object.freeze(withheldAggregate.reasons) } : {}),
           docs_excluded: docsExcluded,
+          // Older Workers retain the previous check time. Explain the matching
+          // failed read without awarding freshness or certifying the check.
+          ...(outcome === "failed" && matchingReadFailure && !checkVerified &&
+            readRow.last_check_at === baseline?.[readProof.source]?.last_check_at
+            ? { issue_code: "LOCAL_READ_FAILED", docs_failed: readRun.docs_failed } : {}),
           ...(outcome === "failed" && googleFailure ? {
             issue_code: googleFailure.reason_code,
             repair_action: googleFailure.repair_action,
@@ -1301,6 +1331,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       }
       const loaded = await brain.cmdLoad(path, {
         flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, deferGmailRemovals: true,
+        ...(source.run_key === "upload" && !options.silent ? { dailyOwnerSummary: true } : {}),
         ingestDeadlineAt: lease.deadlineAt, dailyRecent: lease.dailyRecent, gmailReadAttempts: lease.gmailReadAttempts, gmailQuota, assertOwned: lease.assertOwned,
         ...(source.run_key === 'chosen_folders' && options.chosenFolderPreviews
           ? { chosenFolderPreviews: options.chosenFolderPreviews } : {}),
@@ -1438,6 +1469,9 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       if (capture?.message) log(capture.message + (capture.withheld ? ` (${capture.withheld} unresolved item(s))` : ""));
       const displayRows = result.sources.map(source => {
         const entry = plan.sources.find(row => row.key === source.source || row.source_names?.includes(source.source));
+        if (source.issue_code === "LOCAL_READ_FAILED" && source.status === "failed") {
+          return { tier: "needs_you", label: "Needs you", sentence: dailySourceAttention(source) };
+        }
         if (source.gmail_review_count > 0 && !source.issue_code) {
           const messages = source.gmail_review_count === 1 ? "message needs" : "messages need";
           return { tier: "needs_you", label: "Needs you",

@@ -69,7 +69,7 @@ import {
   PUBLIC_INSTALL_SMOKE_TITLE,
   publicInstallSmokeContentHash,
 } from "./install-smoke.js";
-import { driveFileAttentionPresentation, gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, sourceCheckpointPending, DRIVE_CHECKPOINT_PENDING, DROPBOX_CHECKPOINT_PENDING, DRIVE_FOLDER_REVIEW_PENDING, gmailSetAsideFields, gmailSetAsideSql, parseGmailSetAside, GOOGLE_REFRESH_KINDS, googleRefreshRecovery, normalizeSourceReceiptIssueCode, SOURCE_RECEIPT_ISSUE_CODES } from "./source-receipt.js";
+import { driveFileAttentionPresentation, gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, localReadProgressAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, sourceCheckpointPending, DRIVE_CHECKPOINT_PENDING, DROPBOX_CHECKPOINT_PENDING, DRIVE_FOLDER_REVIEW_PENDING, gmailSetAsideFields, gmailSetAsideSql, parseGmailSetAside, GOOGLE_REFRESH_KINDS, googleRefreshRecovery, normalizeSourceReceiptIssueCode, SOURCE_RECEIPT_ISSUE_CODES } from "./source-receipt.js";
 import { helpProviderForSource, parseStoredHelpProvider } from "./help-provider-diagnostics.js";
 import { parseLocalCloudWaiting, localCloudWaitingFields } from "./local-cloud-waiting.js";
 import { sourceCoverageFromEvidence } from "./source-coverage.js";
@@ -6418,7 +6418,8 @@ export async function sourceInventorySlice(env, {
                 : row.last_successful_run_at),
             last_check_at: sourceCheckpointPending(row.stale_reason)
               ? inventoryTimestamp(row.last_ingest_at)
-              : attention?.checked_at || providerNoChangeCheckAt(kind, latestRun) || withheldCheckAt || inventoryTimestamp(row.last_successful_run_at),
+              : attention?.checked_at || providerNoChangeCheckAt(kind, latestRun) || withheldCheckAt ||
+                localReadProgressAt(kind, latestRun) || inventoryTimestamp(row.last_successful_run_at),
             ...(sourceId === "zoom" && kind === "zoom" && zoomStatus ? { zoom: zoomStatus } : {}),
             complete_history_through: inventoryTimestamp(row.last_complete_sweep_at),
             reported_logical_documents: inventoryCount(row.reported_logical_documents),

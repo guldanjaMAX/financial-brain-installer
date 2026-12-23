@@ -11233,7 +11233,7 @@ export function localReceiptCoverage(tally = {}, skips = []) {
 // Only a whole, useful folder walk can certify omissions. Every unread
 // identity must match a decision about this revision, with no older copy.
 function localOmissions(skips, state, stored, sourceName, revisions) {
-  if (!stored || !skips.length || skips.length > LOCAL_OMISSION_LIMIT) return null;
+  if (!stored || !skips.length) return null;
   const storedKeys = stored instanceof Set ? stored : new Set(stored);
   const files = new Map(), reasons = {};
   for (const skip of skips) {
@@ -11255,6 +11255,7 @@ function localOmissions(skips, state, stored, sourceName, revisions) {
     reasons[reason] = (reasons[reason] || 0) + 1;
   }
   if (Object.keys(state.unread_inputs?.items || {}).some(key => !files.has(key))) return null;
+  if (files.size - (reasons.local_file_unsupported || 0) > LOCAL_OMISSION_LIMIT) return null;
   return {files:Object.fromEntries(files), reasons};
 }
 
@@ -15760,6 +15761,13 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       ...walkSkips.map(skip => String(skip.path).split(sep).join("/"))]);
     for (const [id, entry] of Object.entries(state.unread_inputs?.items || {})) {
       entry.original_available = observed.has(id);
+      // An unsupported file removed from the folder has no retry left to
+      // account for. Never infer absence below an unexamined subtree.
+      if (!entry.original_available && entry.reason === "unsupported" && walkComplete &&
+          !capture && !walkSkips.some(skip => skip.subtree || skip.waiting) && !Object.hasOwn(state.done, id)) {
+        resolveUnreadInput(state, id);
+        delete state.skipped[id];
+      }
     }
   }
   const scannerOn = m.safety?.credential_scanner?.enabled !== false;
@@ -16399,10 +16407,6 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const unreadSummary = unreadInputSummary(state);
   const readFailure = unreadSummary.reasons.extraction_failed || unreadSummary.reasons.timeout;
   const finalStatus = tally.failed || failedReads || chosenFamilyFailed || readFailure ? "error" : "ready";
-  if (unreadSummary.count) {
-    warn(unreadInputsOwnerCopy(unreadSummary));
-    info(unreadInputsRemedy(unreadSummary));
-  }
   const localWalkComplete = !flags.limit && walkComplete && !cloudWaitingReason && !storageWaiting;
   let photosChecked = Boolean(checkedLocalFamilies);
   if (appendOnlySource && opening?.photo_copy_check && localWalkComplete && !walkResult.bounded &&
@@ -16418,10 +16422,22 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       // A missing inventory cannot authorize cleanup.
     }
   }
-  const omissions = localWalkComplete && !walkResult.bounded && finalStatus === "ready" &&
+  const measuredWalk = localWalkComplete && !walkResult.bounded && !tally.failed &&
     !reportFolder && !tally.refused && !rejectedOriginals.size && acceptedOriginals.size > 0 &&
-    !Object.keys(state.ingest_pending_families || {}).length && refusedFiles === skips.length
+    !Object.keys(state.ingest_pending_families || {}).length;
+  // A feed never plans deletions, but a prior indexed copy still rules out
+  // treating a skipped replacement as a harmless omission.
+  if (feedMode && measuredWalk && finalStatus === "ready" && skips.length && refusedFiles === skips.length) {
+    checkedLocalFamilies = await listPreparedSourceFamilies({base, adminKey, source: sourceName});
+  }
+  const omissions = measuredWalk && finalStatus === "ready" && refusedFiles === skips.length
     ? localOmissions(skips, state, checkedLocalFamilies, sourceName, skippedRevisions) : null;
+  const previousOmissions = state.last_check_omissions;
+  const unsupportedOnly = omissions?.reasons.local_file_unsupported === skips.length;
+  if (unreadSummary.count && !unsupportedOnly) {
+    warn(unreadInputsOwnerCopy(unreadSummary));
+    info(unreadInputsRemedy(unreadSummary));
+  }
   // Keep the exact list private, beside the resumable state. Only the
   // closed aggregate crosses the receipt boundary.
   if (omissions || state.last_check_omissions) {
@@ -16481,7 +16497,19 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       `  See what is unzoned: brain zone ${displayPath(manifestPath)}`,
     );
   }
-  await reportSkips(skips, { listAll: Boolean(omissions) });
+  const newSkips = skips.filter(skip => {
+    const key = skip.localKey || String(skip.path || "").split(sep).join("/");
+    return !omissions || omissions.files[key] !== "local_file_unsupported" ||
+      previousOmissions?.[key] !== "local_file_unsupported" || skip.code !== "unread_input_held";
+  });
+  if (unsupportedOnly) {
+    if (newSkips.length) {
+      // The daily CLI prints the aggregate once, alongside the verified source result.
+      if (!options.dailyOwnerSummary) info(providerSetAsideOwnerCopy({docs_withheld:newSkips.length, withheld_reasons:{local_file_unsupported:newSkips.length}}));
+      for (const skip of newSkips) info("  " + safeIngestDisplay(skip.path));
+      info(unreadInputsRemedy(unreadSummary));
+    }
+  } else await reportSkips(newSkips, { listAll: Boolean(omissions) });
 
   info(`progress saved to ${relative(process.cwd(), statePath)}`);
   assertNoIngestFailures(tally, { noun: "file" });
@@ -16501,6 +16529,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     docs_excluded: adjudicatedSkips + photosOff.length,
     ...(photosOff.length ? { photos_off: photosOff.length } : {}),
     ...(omissions ? { local_check:{source:sourceName, run_id:sourceRunId, reasons:omissions.reasons} } : {}),
+    ...(measuredWalk && failedReads > 0 ? { local_check:{source:sourceName, run_id:sourceRunId, failedReads} } : {}),
     scanned,
     skipped: skips.filter(skip => !skip.waiting && !skip.bounded).length,
     waiting_for_cloud: cloudWaiting.files,
@@ -19198,7 +19227,7 @@ export function loadSourceRegistry(commands = {}) {
               ...flags, path: String(folder.path), source: folder.source || "upload",
             }, capture?.status === "captured" && folder.report_company ? {
               quickBooksCapture: capture, quickBooksCaptureManifest: options.quickBooksCaptureManifest,
-            } : undefined);
+            } : options.dailyOwnerSummary ? { dailyOwnerSummary: true } : undefined);
           },
         }));
       },
@@ -19559,13 +19588,14 @@ export function describeLoadResult(result) {
       // Keep the refusal count without failing the refresh again.
       const driveChecked = result.drive_feed_checked === true && result.complete === true;
       const gmailChecked = result.complete === true && /^sync_[a-f0-9]{32}$/u.test(result.gmail_run_id);
+      const unsupportedOnly = refused > 0 && result.local_check?.reasons?.local_file_unsupported === refused;
       const partial = !!((refused && !driveChecked && !gmailChecked) || excluded || incomplete);
-      if (refused) extra.push(`${refused} refused, NOT indexed`);
-      if (result.skipped) extra.push(`${result.skipped} skipped`);
+      if (refused && !unsupportedOnly) extra.push(`${refused} refused, NOT indexed`);
+      if (result.skipped && !unsupportedOnly) extra.push(`${result.skipped} skipped`);
       if (waitingCopy) extra.push(waitingCopy);
       if (result.gmail_review_count) extra.push(`${result.gmail_review_count} Gmail message(s) need review after repeated read failures`);
       if (heldForRetry) extra.push(`${heldForRetry} held for retry`);
-      if (result.unread_inputs?.count) extra.push(unreadInputsOwnerCopy(result.unread_inputs));
+      if (result.unread_inputs?.count && !unsupportedOnly) extra.push(unreadInputsOwnerCopy(result.unread_inputs));
       if (result.held && result.message === CHOSEN_ROOT_HOLD) extra.push(CHOSEN_ROOT_HOLD);
       return {
         known: true,
@@ -19668,7 +19698,8 @@ export function renderLoadReport(entries, { dryRun, totals, log: emit = console.
     }
     if (entry.gmail_catching_up) {
       log("             Gmail saved progress. The next run will continue checking older mail.");
-    } else if (entry.status === "partial") {
+    } else if (entry.status === "partial" && !(entry.refreshSucceeded && entry.local_checks?.length &&
+      entry.local_checks.every(check => check.reasons?.local_file_unsupported && Object.keys(check.reasons).length === 1))) {
       log(`             ${c.yellow(entry.legFailures?.length
         ? `part of this source is NOT in the brain: ${entry.legFailures.length} of ${entry.legs?.length ?? entry.legFailures.length} did not load`
         : "part of this source is NOT in the brain, see the line above")}`);
@@ -40363,7 +40394,8 @@ export async function recheckPendingUpdateFinishChecks(manifestPath, options = {
       revalidateUpdateManifest(pin, 'saved finish recheck');
       const observed = [];
       const runtime = await observeUpdateFinishCheck(() => (options.verifyUpdateFinishRuntime ?? cmdHealth)(pin.target, {
-        expectVersion: PRODUCT_VERSION, expectDrainMode: 'active', durableAdminKeyOnly: true, healthOutput() {},
+        // This internal runtime probe must not repeat the daily source messages.
+        expectVersion: PRODUCT_VERSION, expectDrainMode: 'active', durableAdminKeyOnly: true, healthOutput() {}, logDailyAttention() {},
       }), finishOptions);
       if (runtime.state !== 'passed') return {state: 'not_finished', pending: true};
       const baseUrl = `https://${pin.manifest.brain.domain}`;

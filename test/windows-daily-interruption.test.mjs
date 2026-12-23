@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, statusDailyRefreshSchedule } from "../operations/daily-refresh-scheduler.mjs";
+import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, nodePathFromDefinition, statusDailyRefreshSchedule } from "../operations/daily-refresh-scheduler.mjs";
 
 const plan = { identity: { id: "v1-0123456789abcdef", principal: "sid:S-1-5-21-101-202-303-1001" },
   manifest_path: String.raw`C:\Fixture\brain.manifest.json`, manifest_path_hash: "sha256:path",
@@ -28,15 +28,36 @@ test("the former guarded Windows task is owned but still needs replacement", () 
   assert.equal(status.verified,false);
 });
 
+test("daily recognizes the old PowerShell action for replacement and rollback, and rejects edited hosts", () => {
+  const options = {platform:"win32", nodePath:definition.node_path, runnerPath:definition.runner_path,
+    brainPath:definition.brain_path, nodeRealpath:p=>p, nodePathExists:()=>true, nodePathStat:()=>({isFile:()=>true}),
+    nodePathAccess:()=>{}, runnerPathUsable:()=>true, includeOwnerLogon:true};
+  for (const windowsLegacyPowerShell of [true,false]) {
+    const task=buildDailyRefreshDefinition(plan,{...options,windowsLegacyPowerShell});
+    const adapter={read:()=>({exists:true,owned:true,enabled:true,definition:task})};
+    const status=statusDailyRefreshSchedule(plan,{...options,adapter});
+    assert.equal(status.plan_matches_registered_definition,true);
+    assert.equal(status.verified,!windowsLegacyPowerShell);
+    assert.equal(status.needs_refresh,windowsLegacyPowerShell);
+    assert.equal(nodePathFromDefinition(task,"win32"),definition.node_path);
+    const native=task.native_contract;
+    if (windowsLegacyPowerShell) assert.match(native.command,/powershell\.exe$/i);
+    else assert.match(native.command,/wscript\.exe$/i);
+    assert.match(native.arguments,/-WindowStyle Hidden/i);
+    assert.equal(nodePathFromDefinition({native_contract:{...native,arguments:native.arguments+" extra"}},"win32"),null);
+  }
+});
+
 test("daily waits for a console-free Windows runner and preserves argv and exit status", {skip:process.platform!=="win32"}, t => {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "daily owner's & files-")));
   t.after(() => rmSync(home, {recursive:true,force:true}));
   const runnerPath = join(home, "daily runner.mjs");
   const marker = join(home, "checked.json");
-  const manifest_path = join(home, "owner's $file & sample.json");
+  const manifest_path = join(home, "owner's $file & %TEMP% ~q sample.json");
   const task = buildDailyRefreshDefinition({...plan,manifest_path}, {platform:"win32",nodePath:process.execPath,runnerPath,home});
   const {command,arguments:args}=task.native_contract;
-  assert.match(command,/powershell\.exe$/i);
+  assert.match(command,/wscript\.exe$/i);
+  assert.match(args,/^\/\/B \/\/NOLOGO ".+daily-refresh-host\.js" /);
   assert.match(args,/-WindowStyle Hidden/i);
   assert.match(args,/CreateNoWindow\s*=\s*\$true/i);
   const invoke = () => {

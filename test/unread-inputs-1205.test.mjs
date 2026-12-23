@@ -13,7 +13,8 @@ import { ingestPlanStore } from './helpers/ingest-plan-store.mjs';
 const NOW = Date.parse('2026-12-05T12:00:00.000Z');
 globalThis.fetch = () => assert.fail('unmocked network');
 
-for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken', 'too many', 'all refused']) {
+for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken', 'too many', 'all refused',
+  'feed', 'feed removed', 'feed broken', 'feed retained', 'many unsupported', 'feed legacy broken']) {
   test('folder daily with measured omissions, ' + scenario, async t => {
     t.mock.timers.enable({apis:['Date'], now:NOW});
     const lines=[];
@@ -28,14 +29,18 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
     t.after(() => rmSync(root, {recursive:true,force:true}));
     const path = join(root, 'source'), manifest = join(root, 'brain.manifest.json');
     mkdirSync(path);
+    const feed = scenario.startsWith('feed');
     writeFileSync(manifest, JSON.stringify({brain:{domain:'fixture.invalid'},client:{slug:'fixture'},
-      safety:{ocr:{enabled:false}},corpora:{upload:{enabled:true,folders:[{path,source:'fixture'}]}}}));
+      safety:{ocr:{enabled:false}},corpora:{upload:{enabled:true,folders:[{path,source:'fixture',feed}]}}}));
     const files = [];
     const file = rel => files.push({rel,name:rel,size:100,version:'v1'});
     if (scenario !== 'all refused') file('good.txt');
-    const count = scenario === 'too many' ? 26 : 22;
+    const legacy = scenario === 'feed legacy broken';
+    const priorCheck = new Date(NOW - 86400000).toISOString();
+    const count = scenario === 'too many' || scenario === 'many unsupported' ? 26 : scenario === 'feed broken' || legacy ? 0 : 22;
     for (let i=0; i<count; i++) file('private-' + i + '.opaque');
-    if (scenario === 'broken') file('broken.pdf');
+    const broken = scenario.endsWith('broken');
+    if (broken) file('broken.pdf');
     const state = {version:1,done:{},skipped:{},credential_scanner_fingerprint:credentialScannerFingerprint()};
     const posted = [];
     const options = {
@@ -44,7 +49,8 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
         walk:()=>({files,skipped:[],complete:true}),
         prepare:async ({rel})=>rel==='good.txt' ? {hash:'fixture-hash',envelope:{
           source_type:'upload',source_id:rel,title:rel,content:'Synthetic readable project record.'}}
-          : {skip:{path:rel,reason:'Synthetic refusal',code:rel==='broken.pdf'?'extraction_failed':'unsupported_format'}},
+          : {skip:{path:rel,reason:'Synthetic refusal',code:rel==='broken.pdf'?'extraction_failed':
+              scenario==='too many'?'local_file_too_large':'unsupported_format'}},
         saveState:(_path,next)=>Object.assign(state,structuredClone(next))}),
       resolveBaseUrl:async()=>'https://fixture.invalid', resolveAdminKey:()=>env.ADMIN_KEY,
       postSourceReceipt:async(_base,_key,body)=>{
@@ -54,7 +60,7 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
         }),env,{waitUntil(){}});
         assert.equal(response.status,200);
       },
-      listStoredSourceFamilies:async()=>scenario==='retained'?new Set(['fixture:private-0.opaque']):store.uids(),
+      listStoredSourceFamilies:async()=>scenario.endsWith('retained')?new Set(['fixture:private-0.opaque']):store.uids(),
       removalPlanRequest:store.request, removalPlanRuntime:()=> 'fixture-runtime',
       reportBacklog:async()=>{}, sendBatches:async({groups,onResult})=>{
         for(const item of groups.flat()) onResult(item,{status:'created'});
@@ -68,21 +74,52 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
         commands:{ingestLocal:(m,p,flags)=>cmdIngestLocal(m,p,flags,options)}}),
       readFreshness:async()=>{
         const [row]=projectSourceFreshness((await sourceInventory(env,{now:Date.now()})).rows);
-        if (!row) return {};
+        if (!row) return legacy ? {fixture:{kind:'upload',status:'ready',last_check_at:priorCheck,last_successful_run_at:priorCheck}} : {};
+        // An older cloud keeps its previous date even after accepting the good sibling.
+        if (legacy) Object.assign(row.receipt,{last_check_at:priorCheck,last_successful_run_at:priorCheck});
         if (scenario==='lost proof') delete row.receipt.latest_run.withheld_reasons;
         if (scenario==='wrong run') row.receipt.latest_run.run_id='other';
         return {fixture:{...row.receipt,kind:row.kind,state:row.freshness.state}};
       }});
-    for (let day=0;day<(scenario==='named'?2:1);day++) {
+    for (let day=0;day<(['named','feed','feed removed'].includes(scenario)?2:1);day++) {
+      if (day && scenario==='feed removed') files.length=1;
       const result=await run(), source=result.sources[0], receipt=posted.at(-1);
+      if (day && scenario==='feed removed') {
+        assert.equal(result.status,'complete');
+        assert.equal(source.freshness_advanced,true);
+        assert.equal(receipt.unread_inputs?.count || 0,0);
+        assert.equal(receipt.docs_unchanged,1);
+        return;
+      }
       assert.equal(receipt?.docs_refused, count);
-      assert.equal(receipt.docs_failed, Number(scenario==='broken'));
+      assert.equal(receipt.docs_failed, Number(broken));
       assert.equal(receipt.complete_sweep,false);
       assert.doesNotMatch(JSON.stringify([posted,result]),/private-\d+\.opaque/);
-      if (scenario!=='named') {
-        if (scenario==='broken') assert.equal(receipt.status,'error');
-        assert.equal(source.status,'failed',scenario);
+      if (legacy) {
+        assert.equal(receipt.status,'error');
+        assert.equal(receipt.docs_added,1);
+        assert.equal(result.status,'failed');
+        assert.equal(source.status,'failed');
+        assert.equal(source.issue_code,'LOCAL_READ_FAILED');
+        assert.equal(source.docs_failed,1);
+        assert.equal(source.check_verified,false);
         assert.equal(source.freshness_advanced,false);
+        assert.equal(source.last_check_at_after,null);
+        assert.equal(source.last_successful_run_at_after,priorCheck);
+        assert.ok(result.schedule_attention.some(line=>line.includes('could not be read')));
+        return;
+      }
+      if (!['named','feed','feed removed','many unsupported'].includes(scenario)) {
+        if (broken) {
+          assert.equal(receipt.status,'error');
+          assert.equal(receipt.docs_added,1);
+          assert.equal(result.status,'failed');
+          assert.equal(source.check_verified,false);
+          assert.equal(source.last_check_at_after,receipt.completed_at);
+          assert.ok(result.schedule_attention.some(line=>line.includes('could not be read')));
+        }
+        assert.equal(source.status,'failed',scenario);
+        assert.equal(source.freshness_advanced,broken);
         return;
       }
       assert.equal(result.status,'complete',source.detail || source.reason);
@@ -101,9 +138,10 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
         assert.equal(dailySlotCovered('fixture',{...saved,latest_run:{...saved.latest_run,...change}}, Date.now()-1, Date.now()),false);
       assert.equal(dailyFreshnessRows(plan,{sources:rows,as_of:new Date().toISOString()})[0].current_state,'checked');
       assert.equal(Object.keys(state.last_check_omissions).length,count);
+      assert.equal(lines.filter(line=>line.includes(count+' files set aside')).length,day ? 0 : 1);
       for (let i=0;i<count;i++) {
         assert.equal(state.last_check_omissions['private-'+i+'.opaque'],'local_file_unsupported');
-        assert.ok(lines.some(line=>line.includes('private-'+i+'.opaque')));
+        assert.equal(lines.filter(line=>line.includes('private-'+i+'.opaque')).length,day ? 0 : 1);
       }
       lines.length=0;
       t.mock.timers.tick(86400000);
