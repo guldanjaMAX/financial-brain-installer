@@ -8,6 +8,7 @@ import {
 } from "../lib/finance";
 import { Attention, Badge, Chip, NextStep, Note, Row, Section, TruthNote } from "./ui";
 import { FinanceScopeBar, useFinanceScope } from "./FinanceScope";
+import { RemovedBalances } from "./RemovedBalances";
 import { OwnerTargets } from "./OwnerTargets";
 import { OwnerPeriodClose } from "./OwnerPeriodClose";
 
@@ -194,11 +195,14 @@ export function CashSection({ snapshot }: { snapshot: FinSnapshot }) {
         </Row>
       ) : cash.mixed_currency ? (
         <Note>These balances use more than one currency, so there is no honest single total to show.</Note>
+      ) : cash.accounts_considered === 0 && cash.removed?.length ? (
+        <Note>No current deposit accounts remain.</Note>
       ) : cash.accounts_considered === 0 ? (
         <Note>No deposit account with a confirmed balance is recorded here yet.</Note>
       ) : (
         <Note>No single dated cash figure can be supported by the records available.</Note>
       )}
+      <RemovedBalances cash={cash} />
     </Section>
   );
 }

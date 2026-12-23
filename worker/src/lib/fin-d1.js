@@ -1,3 +1,4 @@
+import { removedBankSql } from "./bank-balance-scope.js";
 import { accountKindReviewSql, applyAccountKindReview, effectiveAccountKindSql } from "./fin-account-kinds.js";
 
 /**
@@ -392,6 +393,8 @@ export async function ledgerStatements(
  * THIS IS THE QUERY MOST LIKELY TO PRODUCE A CONFIDENT WRONG NUMBER, so it is
  * built to refuse rather than to compose:
  *
+ *  - remove disconnected sources before choosing the day. Each removed-only
+ *    account has a dated entry in removed, outside the coverage denominator;
  *  - only deposit accounts are considered. A card balance is money owed and
  *    never enters this figure, and the accounts it excludes are RETURNED with
  *    the reason so nothing disappears silently;
@@ -428,21 +431,22 @@ export async function ledgerCashPosition(
       covered: [],
       missing: [],
       excluded: [],
+      removed: [],
       accounts_covered: 0,
       accounts_considered: 0,
       rounded_accounts: 0,
     };
   }
 
-  const considered = accounts.filter(
+  const deposits = accounts.filter(
     (a) => a.balance_role === "asset" && DEPOSIT_KINDS.includes(a.account_kind),
   );
   // Older reviews or later provider observations can contradict the balance's
   // meaning. Preserve those facts, but never certify an amount owed as cash.
-  const conflicts = considered.filter(a => a.account_kind_review?.state === "current" &&
+  const conflicts = deposits.filter(a => a.account_kind_review?.state === "current" &&
     a.provider_balance_role === "liability");
   const excluded = accounts
-    .filter((a) => !considered.includes(a))
+    .filter((a) => !deposits.includes(a))
     .map((a) => ({
       account_slug: a.account_slug,
       account_kind: a.account_kind,
@@ -450,14 +454,20 @@ export async function ledgerCashPosition(
       reason: a.balance_role === "liability" ? "money_owed_not_held" : "not_a_deposit_account",
     }));
 
-  const figures = new Map();
+  const figures = new Map(), removed = [], considered = [];
   let balanceUnavailable = false;
-  for (const account of considered) {
-    if (conflicts.includes(account)) continue;
-    const read = await confirmedBalanceFor(env, tenantId, account.account_slug);
+  for (const account of deposits) {
+    const read = await confirmedBalanceFor(env, tenantId, account.account_slug, asOf);
     balanceUnavailable = balanceUnavailable || read.unavailable;
-    figures.set(account.account_slug, read.figure);
+    if (read.removed) {
+      removed.push({ account_slug: account.account_slug, label: account.label,
+        reason: "bank_removed", last_confirmed_as_of: read.last_confirmed_as_of });
+      continue;
+    }
+    considered.push(account);
+    if (!conflicts.includes(account)) figures.set(account.account_slug, read.figure);
   }
+  const conflict = considered.some(account => conflicts.includes(account));
 
   // ISO dates sort chronologically as text, which is why every date in this
   // schema is constrained to that shape.
@@ -518,24 +528,25 @@ export async function ledgerCashPosition(
   const currencies = new Set(covered.map((c) => c.currency));
   const mixed = currencies.size > 1;
   return {
-    unavailable: balanceUnavailable || conflicts.length > 0,
+    unavailable: balanceUnavailable || conflict,
     // The one day every summed figure is true of. Null when nothing is summed.
     as_of: covered.length ? positionAsOf : null,
     // Null rather than a number whenever a number would mean something false.
-    total_minor: mixed || covered.length === 0 || conflicts.length > 0
+    total_minor: mixed || covered.length === 0 || conflict
       ? null
       : covered.reduce((sum, c) => sum + c.amount_minor, 0),
-    currency: mixed || covered.length === 0 || conflicts.length > 0 ? null : [...currencies][0],
+    currency: mixed || covered.length === 0 || conflict ? null : [...currencies][0],
     mixed_currency: mixed,
     covered,
     missing,
     excluded,
+    removed,
     accounts_covered: covered.length,
     accounts_considered: considered.length,
     // Summed figures that were rounded from a finer provider decimal. A total
     // that includes one is not exact, and the surface must say so.
     rounded_accounts: covered.filter((c) => c.minor_rounded).length,
-    complete: missing.length === 0 && considered.length > 0,
+    complete: missing.length === 0 && (considered.length > 0 || removed.length > 0),
   };
 }
 
@@ -565,31 +576,40 @@ export function minorRoundedFields(locator) {
  * is named so the caller can cite it. `proposed` and `unparsed` rows are not
  * eligible: a figure the extractor was unsure of is not a balance.
  */
-async function confirmedBalanceFor(env, tenantId, accountSlug) {
+async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null) {
   const { results, unavailable } = await safeAll(
     env,
-    `SELECT period_end AS as_of, closing_balance_minor AS amount_minor, currency,
+    `WITH figures AS (
+     SELECT period_end AS as_of, closing_balance_minor AS amount_minor, currency, tenant_id, provenance,
             'statement' AS figure_source, source_doc_uid, source_feed, NULL AS source_locator
        FROM fin_statements
       WHERE tenant_id = ? AND account_slug = ? AND ${LIVE}
         AND parse_state = 'parsed' AND basis_state = 'confirmed'
         AND closing_balance_minor IS NOT NULL
       UNION ALL
-     SELECT as_of_date AS as_of, current_minor AS amount_minor, currency,
+     SELECT as_of_date AS as_of, current_minor AS amount_minor, currency, tenant_id, provenance,
             'balance_snapshot' AS figure_source, source_doc_uid, source_feed, source_locator
        FROM fin_balance_snapshots
       WHERE tenant_id = ? AND account_slug = ?
         AND basis_state = 'confirmed' AND current_minor IS NOT NULL
-      ORDER BY as_of DESC
-      LIMIT 1`,
-    [tenantId, accountSlug, tenantId, accountSlug],
+    )
+    SELECT f.*, ${removedBankSql("a", asOf, env.BRAIN_TIMEZONE)} AS removed_account,
+           (a.source_feed GLOB 'bank-feed:*' AND f.provenance='feed'
+             AND ${removedBankSql("f", asOf, env.BRAIN_TIMEZONE)}) AS removed_figure
+      FROM fin_accounts a LEFT JOIN figures f ON 1
+     WHERE a.tenant_id=? AND a.account_slug=? AND a.superseded_by_id IS NULL
+     ORDER BY removed_figure ASC, f.as_of DESC, f.figure_source DESC, f.source_feed
+     LIMIT 1`,
+    [tenantId, accountSlug, tenantId, accountSlug, tenantId, accountSlug],
   );
   const row = results[0];
   // The flag rides alongside the figure rather than being dropped. Without it
   // a failed read is indistinguishable from an account that genuinely has no
   // confirmed figure, and the position reports a coverage gap when the truth
   // is an outage.
-  if (!row) return { figure: null, unavailable };
+  if (row?.removed_account && (!row.figure_source || row.removed_figure))
+    return { figure: null, unavailable, removed: true, last_confirmed_as_of: row.as_of };
+  if (!row?.figure_source || row.removed_figure) return { figure: null, unavailable };
   return {
     unavailable,
     figure: {

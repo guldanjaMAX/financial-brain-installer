@@ -1,3 +1,4 @@
+import { removedBalanceText } from "./bank-balance-scope.js";
 import { ledgerReadingQualification } from './ledger-reading-qualification.js';
 import { refundBasisAnswer } from './ledger-refund-wording.js';
 import { callLLM } from "./core.js";
@@ -134,7 +135,7 @@ import { resolveOwnershipScope } from "./ledger-owner-scope.js";
 import { monthlyLedgerAnswer } from "./ledger-monthly.js";
 import { compoundBalanceOperands, compoundBalanceAnswer } from "./ledger-balance-compound.js";
 import { isBoundedVendorAbsence, labelObservedSpendingAnswer, labelPartialPeriodAnswer, ledgerBankHistoryMissing, periodAccountScope } from "./ledger-period-scope.js";
-import { accountLinkPairsInWindow, accountLinkRequiredInWindow, effectivePeriodCovered, readEffectiveAccounts, readEffectiveBalances, readEffectiveTransactions, readUncertainScopeAccounts } from "./ledger-reader.js";
+import { accountLinkPairsInWindow, accountLinkRequiredInWindow, effectivePeriodCovered, readEffectiveAccounts, readEffectiveBalances, readBalancePosition, readEffectiveTransactions, readUncertainScopeAccounts } from "./ledger-reader.js";
 import { accountKindReviewRequired, hasIndependentOutsidePayee, possibleUnconnectedPayment, isOwnedMovementChannel, uncertainOwnedMovementEndpoint, categoryFor, possibleOwnedMovement, recurringReading, classifyOwnedMovement, detectRecurring, isDirectedOwnedTransfer, isOwnedMovement, isLoanAdvance, isTransferCandidate, isUncategorizedBucket, matchesCategory, matchesMerchant, matchesSender, merchantFor, merchantGroupFor, merchantMatchBasis, normalizeLedgerText, normalizeMerchantText, loanCardPaymentKind, loanCardPaymentAccount, ownedLiabilityPaymentKind, ordinaryMoneyMembership, payerAttributionBasis, pairOwnTransfers, selectVendorFamily, sumMinor, transferEndpoints } from "./ledger-analysis.js";
 
 import { platformTransaction } from './money-platform.js';
@@ -328,12 +329,12 @@ function citation(row, account, index, presentation, balance = false) {
   const member = account.members.find(a => a.account_slug === row.source_account_slug);
   return {
     n: index + 1, source: "ledger", source_kind: "ledger",
-    ref: `ledger:${balance ? "balance" : "transaction"}:${row.id}`,
+    ref: balance && row.id < 0 ? `ledger:statement:${-row.id}` : `ledger:${balance ? "balance" : "transaction"}:${row.id}`,
     title: `${masked(account)}: ${money(amount)} on ${presentation.date(day)}`,
     account_mask: /^\d{1,4}$/.test(account.mask || "") ? account.mask : null,
     posted_on: day, amount_minor: amount, currency: row.currency,
     last_synced_at: row.last_synced_at || null,
-    supplied_by: member?.feed_mode || "unknown",
+    supplied_by: balance && row.id < 0 ? "statement" : member?.feed_mode || "unknown",
     ts: day, date_reliable: true, text_source: "native", text_reliable: true,
   };
 }
@@ -1149,9 +1150,14 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
   if (intent.measure === "cash_flow" && !intent.postedMovement) return { reason: "cash_flow_unsupported" };
   if (intent.measure && !accounts.some(a => moveKind(a.account_kind))) return { reason: "unsupported_question" };
   if (intent.kind === "balance") {
-    const observed = await readEffectiveBalances(env, inventory, { ...intent, mask: null, accountKind: null,
-      effectiveAccountSlugs: accounts.map(account => account.account_slug),
-      includeAvailable: Boolean(intent.balanceMeasures || intent.pendingRequested) });
+    const { observed, remaining, removed } = await readBalancePosition(env, inventory, accounts, intent, true);
+    const removalLines = removed.map(row => removedBalanceText(row, intent.presentation.date));
+    accounts = remaining;
+    if (!accounts.length && removed.length) return {
+      answer: ["No current balance remains for these accounts.", ...removalLines, "Saved transactions are still available."].join("\n"),
+      citations: [], contributingAccounts: [], ledger: { kind: "balance", accounts: [], removed,
+        ...(intent.cashOnlyBalance ? { cash_only: { total_minor: null, account_masks: [] } } : {}) },
+    };
     intent.onBalanceObservations?.(observed);
     const selected = new Set(accounts.map(account => account.account_slug));
     const balances = observed.filter(row => selected.has(row.effective_account_slug));
@@ -1190,7 +1196,7 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
     const headings = { cash: "Cash accounts (recorded balances):", liability: "Liabilities (separate from cash):",
       other: "Other or unknown account types (excluded from cash):" };
     let previousGroup;
-    const answer = [...(intent.forecastRequested ? [intent.modelForecast
+    const answer = [...removalLines, ...(intent.forecastRequested ? [intent.modelForecast
       ? `I can show your recorded balances, but future balances and payments are unknown.\n${balanceSuggestion}`
       : `I can show your recorded balances, but future balances and payments are unknown.\n${balanceSuggestion}`] : []),
       ...(missingAccounts.length ? [`Partial recorded balances for ${ordered.length} of ${accounts.length} accounts.`,
@@ -1211,7 +1217,7 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
         .map(kind => `Here are the current and any recorded available balances. ${kind === 'ledger' ? 'Running account' : kind[0].toUpperCase() + kind.slice(1)} balances are not provided by this feed. Want to check the bank statement?`) : []),
       ...(intent.preferredAccountKind && !ordered.some(entry => entry.account.account_kind === intent.preferredAccountKind)
         ? [`Here are all recorded balances; no account is confirmed as ${intent.preferredAccountKind}. Want to review the account types?`] : [])].join("\n");
-    return { answer, citations, ledger: { kind: "balance", accounts: ledgerAccounts, observation: plan.record,
+    return { answer, citations, ledger: { kind: "balance", accounts: ledgerAccounts, ...(removed.length ? { removed } : {}), observation: plan.record,
       complete: missingAccounts.length === 0 && plan.record.coverage_complete && plan.record.selection_complete,
       ...(missingAccounts.length ? {excluded_accounts:missingAccounts.map(account => ({
         account_mask:/^\d{1,4}$/.test(account.mask || '') ? account.mask : null,reason:'balance_unavailable'}))} : {}),

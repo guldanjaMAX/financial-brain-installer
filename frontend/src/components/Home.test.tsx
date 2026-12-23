@@ -264,6 +264,16 @@ describe("a rounded bank balance never reads as exact", () => {
     },
   }) as unknown as FinSnapshot;
 
+  it("names the removed account and last date beside current cash on both screens", () => {
+    const snapshot = cash(0);
+    snapshot.cash!.removed = [{ account_slug: "old", label: "Old savings", reason: "bank_removed", last_confirmed_as_of: "2026-09-19" }];
+    for (const html of [renderToStaticMarkup(<Glance snapshot={snapshot} scopeName="Household" />),
+      renderToStaticMarkup(<CashSection snapshot={snapshot} />)]) {
+      expect(html).toContain("25,362.98");
+      expect(html).toMatch(/Old savings.*bank removed.*Sep.*19/i);
+    }
+  });
+
   it("names the rounded balance on Home and on This Year", () => {
     const home = renderToStaticMarkup(<Glance snapshot={cash(1)} scopeName="Fixture Household" />);
     const year = renderToStaticMarkup(<CashSection snapshot={cash(1)} />);

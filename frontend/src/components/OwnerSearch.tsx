@@ -16,6 +16,8 @@ const readCashDates = (signal: AbortSignal) => api<FinSnapshot>("/api/fin/snapsh
 export function BalanceDate({ slug }: { slug?: string | null }) {
   const read = useOwnerRead(readCashDates, Boolean(slug));
   const cash = read.data?.cash;
+  const removed = cash?.removed?.find(row => row.account_slug === slug);
+  if (removed) return <p>Bank removed. {removed.last_confirmed_as_of && `Last balance on ${financeDate(removed.last_confirmed_as_of)}.`}</p>;
   const asOf = financeDate(cash?.covered?.find(a => a.account_slug === slug)?.as_of);
   const lastConfirmed = financeDate(cash?.missing?.find(a => a.account_slug === slug)?.last_confirmed_as_of);
   if (slug && read.pending) return <p>Checking balance date…</p>;

@@ -5,6 +5,7 @@
 // left out is counted and named, with the words that bring it back.
 import { CONNECTOR_READ_SCOPE } from './connector-read-boundary.js';
 import { moneyBankAccount, moneyPresentation } from './money-format.js';
+import { removedBalanceText } from './bank-balance-scope.js';
 import { monthsInDollars } from './money-in-dollars.js';
 
 // Above this the overview of a few busy accounts uses the short form too.
@@ -23,7 +24,13 @@ const listed = items => items.length < 2 ? items.join('') : `${items.slice(0, -1
 /** Puts the balances and the word "empty" on the accounts. Returns what the owner should read about them. */
 export function describeAccounts(result, balances, env) {
   const accounts = result.accounts || [], lines = [];
-  for (const account of accounts) Object.assign(account, balances?.get(key(account)));
+  for (const account of accounts) {
+    const held = balances?.get(key(account));
+    if (held?.removed) {
+      (result.removed ??= []).push(held.removed);
+      lines.push(removedBalanceText(held.removed, moneyPresentation({ now: result.today + 'T12:00:00Z', timeZone: 'UTC' }).date));
+    } else Object.assign(account, held);
+  }
   if (accounts.length && !balances) lines.push('The saved account balances could not be read just now. Ask again for the balances in a minute.');
   // "Nothing in these twelve months" is not "nothing". The first posting on
   // record decides, for both entries of one approved account together. A

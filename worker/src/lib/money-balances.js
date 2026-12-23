@@ -5,7 +5,8 @@
 // two. Nothing is stored, corrected or guessed here.
 import { CONNECTOR_READ_SCOPE } from './connector-read-boundary.js';
 import { currentMoneyLinksSql } from './feed-replaces-import.js';
-import { moneyAccountsCte } from './money-balance-evidence.js';
+import { removedAccount, removedBalanceText } from './bank-balance-scope.js';
+import { positionInputs } from './money-balance-evidence.js';
 import { readBalanceRecomputeSnapshot } from './money-balance-recompute.js';
 import { unknownMoneyConfidence } from './money-confidence.js';
 import { moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
@@ -248,13 +249,15 @@ export async function moneyBalances(env, body, options, readQuery) {
   const view = { ...asked, limited: Boolean(env[CONNECTOR_READ_SCOPE]), factsRead: Boolean(facts),
     date: moneyPresentation({ now: asked.now, timeZone: asked.timeZone }).date };
   const rows = describeRows(result.rows, facts, view), { cash, owed, lines } = totals(rows, view);
-  const unknown = asked.slugs?.filter(slug => !rows.some(row => row.account_slug === slug));
-  if (!rows.length) lines.push(asked.slugs ? 'None of the named accounts was found.'
+  const removed = result.removed || [];
+  for (const account of removed) lines.push(removedBalanceText(account, view.date));
+  const unknown = asked.slugs?.filter(slug => ![...rows, ...removed].some(row => row.account_slug === slug));
+  if (!rows.length && !removed.length) lines.push(asked.slugs ? 'None of the named accounts was found.'
     : view.limited ? 'This connection is not allowed to see any bank account.'
       : 'No bank account is saved in this Brain yet. A connected bank or a bank statement adds its balance here.');
   const { data_label, bank_tie_out, bank_history_gaps, owner_corrections, owner_correction_notice, complete, truncated } = result;
   return { preset: 'balances', ...(data_label && { data_label }), as_of: calendar(asked), ...(asked.past && { balances_through: asked.day }),
-    totals_text: lines.join(' '), cash, owed, ...presetPage(rows.map(row => ownerRow(row, view)), body.offset), complete, truncated,
+    totals_text: lines.join(' '), cash, owed, ...(removed.length && { removed }), ...presetPage(rows.map(row => ownerRow(row, view)), body.offset), complete, truncated,
     ...(unknown?.length && { accounts_not_found: unknown }), ...(bank_tie_out && { bank_tie_out }), ...(bank_history_gaps && { bank_history_gaps }),
     ...(owner_corrections && { owner_corrections }), ...(owner_correction_notice && { owner_correction_notice }),
     confidence: shortConfidence(result.confidence),
@@ -273,16 +276,22 @@ export async function latestBalances(env, { accounts, now }) {
   const read = async sql => (await env.DB.prepare(sql).all()).results;
   const work = async () => {
     const asked = prepare({}, env, now), environment = moneyPlaidEnvironment(env);
-    const rows = await read(`WITH ${moneyAccountsCte('', environment)},fin_balance_snapshots AS (SELECT b.* FROM main.fin_balance_snapshots b
-      WHERE ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', environment)}),${asked.query.sql.slice('WITH '.length)} LIMIT 1001`);
+    const scoped = positionInputs({ day: null, through: asked.day }, environment, false);
+    const rows = await read(`WITH ${scoped},fin_accounts AS (SELECT * FROM mq_balance_accounts),
+      fin_balance_snapshots AS (SELECT * FROM mq_position), current_balances AS (${asked.query.sql})
+      SELECT b.*, r.account_slug AS removed_slug,r.last_confirmed_as_of FROM current_balances b
+      LEFT JOIN mq_removed r ON r.tenant_id=b.tenant_id AND r.account_slug=b.account_slug LIMIT 1001`);
     if (rows.some(row => row.provenance === 'extracted' && row.provider_position_minor === null) && (await read(confirmedDocumentSql)).length) {
       const corrected = await readBalanceRecomputeSnapshot(read, '', environment).then(({ balances }) => new Map(balances.map(row => [row.id, row.current_minor])), () => null);
       for (const row of rows) if (row.provenance === 'extracted' && row.provider_position_minor === null) row.current_minor = corrected?.get(row.observation_id) ?? row.current_minor;
     }
     const facts = new Map(accounts.map(account => [key(account), { account_identity: account.account_identity }]));
     const view = { ...asked, date: moneyPresentation({ now, timeZone: asked.timeZone }).date };
-    return new Map(describeRows(rows, facts, view).filter(row => balanceText(row) !== null && !row.closed && !row.copyOf)
+    const balances = new Map(describeRows(rows.filter(row => !row.removed_slug), facts, view)
+      .filter(row => balanceText(row) !== null && !row.closed && !row.copyOf)
       .map(row => [key(row), { balance: balanceText(row), balance_as_of: balanceAsOf(row, view) }]));
+    for (const row of rows) if (row.removed_slug) balances.set(key(row), { removed: removedAccount(row) });
+    return balances;
   };
   let timer;
   try { return await Promise.race([work(), new Promise(resolve => { timer = setTimeout(resolve, SIDE_READ_WAIT_MS, null); })]); }

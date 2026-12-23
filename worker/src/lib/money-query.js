@@ -38,7 +38,8 @@ import { transactionInput, needsTenantProof, tenantProofSql, pairingWorkProbe, m
 import { loopWork, sourceAliases, callerCteNames, loopBounds, loopName, formatWorkMultiplier } from './money-query-plan.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
 import { readBalanceRecomputeSnapshot, balanceRecomputeCtes } from './money-balance-recompute.js';
-import { moneyAccountsCte, readMoneyBalanceEvidence, balanceResultScope } from './money-balance-evidence.js';
+import { removedAccount } from './bank-balance-scope.js';
+import { moneyAccountsCte, readMoneyBalanceEvidence, balanceResultScope, positionInputs } from './money-balance-evidence.js';
 import { DISCOVERED_LEDGER_REFERENCE_SQL, DISCOVERED_PROVIDER_CONFLICT_SQL, MONEY_FEED_ASSIGNMENTS_SQL,
   moneyDataLabel, moneyItemEnvironmentSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 export { loopWork } from './money-query-plan.js';
@@ -633,6 +634,14 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
       `document_index AS MATERIALIZED (SELECT d.doc_uid,d.source,d.title,d.uri,d.document_date,d.date_source,d.date_reliable,d.client,d.category,d.ingested_at FROM main.documents d WHERE d.deleted_at IS NULL${customApiVisibilitySql('d',present)})` :
       'document_sources AS MATERIALIZED (SELECT name,kind,status,created_at,last_ingest_at,document_count,last_complete_sweep_at,stale_reason FROM main.sources)').join(',');
     const readsBalances = checked.references.has('fin_balance_snapshots');
+    // A raw inventory of saved observations is history. The guide and saved
+    // reports supply their cutoff. Undated balance totals are current.
+    const balanceDay = sqlPeriod?.to || period?.to;
+    const position = readsBalances && !readsRaw && !usesClean &&
+      (balanceDay || checked.tokens.some(t => ['sum','total','avg'].includes(t.v)))
+      ? { day: balanceDay && balanceDay < asOf.date ? balanceDay : null,
+          through: balanceDay && balanceDay < asOf.date ? balanceDay : asOf.date, zone: asOf.time_zone } : null;
+    let removed = [];
     let amountMinorUnitGaps = [], minorUnitCheckUnavailable = false, summaryExample = null;
     // A JSON array alone is not a receipt: null or incomplete entries must
     // reach the same retry boundary as a failed optional projection.
@@ -836,9 +845,14 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
       executionGuard=`SELECT ${guards.map((_,i)=>`g${i}.ok`).join(' AND ')} AS ok FROM ${guards.map((s,i)=>`(${s}) AS g${i}`).join(' CROSS JOIN ')}`;
     }
     const scopedTable = name => `SELECT a.* FROM main.${name} a WHERE ${ledgerScope(name, 'a')}`;
+    const membership = position ? positionInputs(position, environment, balanceRead, accountReviewsUnavailable) : '';
     const balanceCurrencyCte = !readsBalances ? '' : `fin_balance_snapshots AS MATERIALIZED (
-      SELECT * FROM ${balanceRead?'mq_balance_observations':`(${scopedTable('fin_balance_snapshots')})`}${currency?` WHERE currency='${currency}'`:''})`;
-    const accountsCte = checked.references.has('fin_accounts') && !accountReviewsUnavailable ? (balanceRead?
+      SELECT * FROM ${position?'mq_position':balanceRead?'mq_balance_observations':`(${scopedTable('fin_balance_snapshots')})`}${currency?` WHERE currency='${currency}'`:''})`;
+    const accountsCte = position && checked.references.has('fin_accounts') ? `fin_accounts AS MATERIALIZED (
+      SELECT a.* FROM (SELECT s.* FROM mq_balance_accounts s WHERE NOT EXISTS (
+        SELECT 1 FROM mq_removed r WHERE r.tenant_id=s.tenant_id AND r.account_slug=s.account_slug
+          AND s.superseded_by_id IS NULL)) a ${accountFilter})`
+      : checked.references.has('fin_accounts') && !accountReviewsUnavailable ? (balanceRead?
       `fin_accounts AS MATERIALIZED (SELECT a.* FROM mq_balance_accounts a ${accountFilter})`:moneyAccountsCte(accountFilter, environment)) : '';
     // The sole retry can reduce temporary projection allocation without
     // revisiting the ledger: these private JSON CTEs still use the identical
@@ -850,7 +864,7 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
       !((readsRaw && name === 'fin_transactions') || (accountsCte && name === 'fin_accounts') ||
         (balanceCurrencyCte && name === 'fin_balance_snapshots') || (statementsCte && name === 'fin_statements')))
       .map(name => `${name} AS MATERIALIZED (${scopedTable(name)})`);
-    const allCtes = [ctes, readsRaw ? input.ctes : '', documentCtes(present), frozenBalanceCtes, accountsCte,
+    const allCtes = [ctes, readsRaw ? input.ctes : '', documentCtes(present), frozenBalanceCtes, membership, accountsCte,
       balanceCurrencyCte, statementsCte, ...projections].filter(Boolean).join(',');
     // The example comes from the amount statement's frozen txn CTE. The
     // certified aggregate and its replay contain only the headline columns.
@@ -1003,10 +1017,14 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       }
       assessmentSnapshot ||= snapshot;
       if(!usesClean)assessmentDecisions=decisions;
-      const balanceAsOf=period && period.to<asOf.date?period.to:asOf.date;
+      const balanceAsOf=position?.through || (period && period.to<asOf.date?period.to:asOf.date);
       let balanceScope;
       if(checked.references.has('fin_balance_snapshots') || checked.references.has('fin_statements')) {
-        balances=await readMoneyBalanceEvidence(read,balanceAsOf,balanceRead,environment);
+        balances=await readMoneyBalanceEvidence(read,balanceAsOf,balanceRead,environment,position);
+        if (position) {
+          removed = balances.filter(a => a.removed_slug && (!accountSlugs || accountSlugs.includes(a.account_slug))).map(removedAccount);
+          balances = balances.filter(a => !a.removed_slug);
+        }
         if(balanceRecomputeUnavailable) balances=balances.map(a=>({...a,balance_recompute_unavailable:true}));
         balanceScope=await balanceResultScope({balances,asOf:balanceAsOf,rows,tokens:checked.tokens,accountsRead:checked.references.has('fin_accounts'),
           run:(filter,currency)=>run(false,filter,currency)});
@@ -1268,6 +1286,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     for (const why of replacementNotes) confidence.caveats.push({code:'feed_replaces_import',why});
     const result = { ...dataLabel, ...(replacementNotes.length && {feed_replacement_notes:replacementNotes}), bank_tie_out:moneyBankBalanceChecks(bankTieOut), complete:!partial, evidence, rows: kept, row_count: kept.length, truncated, truncated_reason, note, as_of, ms: now() - started,
       confidence: confidenceScope ? confidence : { ...confidence, band: confidence.level }, confidence_text: confidenceText(confidence), window:window?(usesTo || !requestedWindow ? {from:window.from,to:window.through,margin_days:6} : {from:window.from,through:window.through}):null };
+    if (removed.length) result.removed = removed;
     if (!confidenceScope && (!summary || summary.includeCoverage)) {
       const bankHistory = moneyQueryBankHistory({ evidence, snapshot:assessmentSnapshot, from:freshnessScope?.from || assessmentPeriod?.from,
         to:periodEnd, freshness:freshnessGaps.flatMap(gap => gap.histories || []) });

@@ -1,6 +1,8 @@
 import { decisionLinkTable, feedImportCtes } from './feed-replaces-import.js';
 import { importedCopyCtes, importedRowsLeftOutCte } from './feed-import-copies.js';
 import { simpleFinHistoryCoverageSql, proposedSimpleFinRepeat } from './simplefin-ledger.js';
+import { moneyAccount } from './money-format.js';
+import { positionInputs } from './money-balance-evidence.js';
 import { DEFAULT_TENANT } from "./fin-d1.js";
 import { ledgerDay, shiftLedgerDay } from "./ledger-question.js";
 import { sameAccountLink } from "./fin-account-links.js";
@@ -492,9 +494,27 @@ ${pendingOnly ? `      AND NOT EXISTS (
   return result.sort((a, b) => String(a.posted_on || "").localeCompare(String(b.posted_on || "")) || a.id - b.id);
 }
 
+// Only owner position answers opt into the current membership rule. Direct
+// observation reads, including dated evidence checks, keep the saved rows.
+export async function readBalancePosition(env, inventory, accounts, intent, scoped) {
+  const excluded = new Map();
+  const observed = await readEffectiveBalances(env, inventory, {
+    ...intent,
+    ...(scoped ? { mask: null, accountKind: null, effectiveAccountSlugs: accounts.map(a => a.account_slug) } : {}),
+    includeAvailable: Boolean(intent.balanceMeasures || intent.pendingRequested),
+    onRemoved: row => excluded.set(row.effective_account_slug, row.as_of_date),
+  });
+  const remaining = accounts.filter(a => !excluded.has(a.account_slug));
+  const removed = accounts.filter(a => excluded.has(a.account_slug)).map(a => ({
+    account_slug: a.account_slug, label: moneyAccount(a, { label: true }),
+    reason: 'bank_removed', last_confirmed_as_of: excluded.get(a.account_slug),
+  }));
+  return { observed, remaining, removed };
+}
+
 export async function readEffectiveBalances(env, accounts, {
   tenantId = env.BANK_FEED_TENANT || DEFAULT_TENANT, mask = null, accountKind = null,
-  effectiveAccountSlugs = null, observationTo = null, includeAvailable = false,
+  effectiveAccountSlugs = null, observationTo = null, includeAvailable = false, onRemoved = null,
 } = {}) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(observationTo || "") ||
       !Number.isFinite(Date.parse(observationTo)) || ledgerDay(observationTo) !== observationTo)
@@ -510,7 +530,13 @@ export async function readEffectiveBalances(env, accounts, {
   // Reviews change interpretation, not provider evidence. Always derive the
   // effective sign from the durable position, never negate a normalized figure.
   // Older SimpleFIN snapshots cannot prove that position until a fresh pull.
-  return snapshotRows(env, accounts, `WITH observations AS (
+  // Raw dated observations remain readable. For a current answer, rank
+  // independent balances first, including either side of an approved link.
+  // The removed-only receipt shares the inventory fence and contains no cents.
+  const current = onRemoved && selected.some(a => a.members.some(m => m.source_feed?.startsWith('bank-feed:')));
+  const scoped = current ? ', ' + positionInputs({day: null, through: observationTo}, moneyPlaidEnvironment(env), false) +
+    ',fin_balance_snapshots AS (SELECT * FROM mq_position)' : '';
+  const facts = await snapshotRows(env, accounts, `WITH observations AS (
     SELECT b.id,b.account_slug AS source_account_slug,b.as_of_date,b.recorded_at AS balance_recorded_at,
       CASE WHEN b.provider_position_minor IS NOT NULL THEN
         CASE WHEN json_extract(m.value,'$.role')='liability' THEN -b.provider_position_minor ELSE b.provider_position_minor END
@@ -526,8 +552,16 @@ export async function readEffectiveBalances(env, accounts, {
     FROM json_each(?) m JOIN fin_balance_snapshots b ON b.account_slug=json_extract(m.value,'$.slug')
     WHERE b.tenant_id=? AND b.as_of_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
       AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', moneyPlaidEnvironment(env))}
-      AND date(b.as_of_date,'+0 days')=b.as_of_date AND b.as_of_date<=?)
-    SELECT * FROM observations WHERE rank=1`, [JSON.stringify(mapping), tenantId, observationTo], {
+      AND date(b.as_of_date,'+0 days')=b.as_of_date AND b.as_of_date<=?)${scoped}
+    SELECT * FROM observations WHERE rank=1
+    ${current ? `UNION ALL SELECT NULL,r.account_slug,r.last_confirmed_as_of,NULL,NULL,
+      ${includeAvailable ? 'NULL,' : ''}NULL,'bank_removed',json_extract(m.value,'$.effective'),NULL,NULL
+      FROM json_each(?1) m JOIN mq_removed r ON r.account_slug=json_extract(m.value,'$.slug')
+      WHERE r.tenant_id=?2 AND NOT EXISTS (SELECT 1 FROM observations o
+        WHERE o.effective_account_slug=json_extract(m.value,'$.effective'))` : ''}`, [JSON.stringify(mapping), tenantId, observationTo], {
       tenantId, mask, accountKind, effectiveAccountSlugs,
     });
+  if (!current) return facts;
+  for (const row of facts) if (row.basis_state === 'bank_removed') onRemoved(row);
+  return facts.filter(row => row.basis_state !== 'bank_removed');
 }

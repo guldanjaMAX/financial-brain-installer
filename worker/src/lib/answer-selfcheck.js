@@ -1,4 +1,5 @@
 import { readWithPostingChecks } from './ledger-reader.js';
+import { positionInputs } from './money-balance-evidence.js';
 import { queryMoney } from './money-query.js';
 import { cleanMoneyCtes } from './clean-money.js';
 import { normalizeLedgerText } from './money-analysis.js';
@@ -237,7 +238,7 @@ function balances(kind, through, tenant, engine, environment, accountKind, trace
     FROM (${accounts}) GROUP BY currency ORDER BY currency`;
 }
 
-function questions(today, tenant, environment, trace = false, accountKind = reviewedKind, copies = '[]') {
+function questions(today, tenant, environment, zone, trace = false, accountKind = reviewedKind, copies = '[]') {
   const [from, to] = month(today, -1);
   const [history, earlierEnd] = month(today, -3);
   const filter = (start, end) => `tenant_id=${tenant} AND posted_on BETWEEN '${start}' AND '${end}'`;
@@ -263,8 +264,16 @@ function questions(today, tenant, environment, trace = false, accountKind = revi
     return rawQuery(`SELECT id,currency,payer AS label,payee,description,${trace?'account_slug,posted_on,account_kind,':''}${measure} AS figure,count(*) OVER () AS evidence
       FROM activity WHERE ${measure}>0 AND payer IS NOT NULL`, from, to, open, true);
   };
-  const balance = (kind, date) => [balances(kind,date,tenant,true,environment,accountKind,trace),
-    [balances(kind,date,'?',false,environment,accountKind,trace)]];
+  const balance = (kind, date) => {
+    // The independent anti-join still ranks raw observations and counts
+    // evidence itself. Both readings must ask about the same bank membership.
+    const inputs = positionInputs({ day: date < today ? date : null, through: date, zone }, environment, false);
+    return [balances(kind,date,tenant,true,environment,accountKind,trace),
+      [`WITH ${inputs}, fin_balance_snapshots AS (SELECT * FROM mq_position),
+        fin_accounts AS (SELECT a.* FROM main.fin_accounts a WHERE NOT EXISTS (
+          SELECT 1 FROM mq_removed r WHERE r.tenant_id=a.tenant_id AND r.account_slug=a.account_slug))
+        ${balances(kind,date,'?',false,environment,accountKind,trace)}`]];
+  };
   // Owner rehearsal order. The affordability question checks its opening cash
   // figure. The recurring-pay question checks the observed deposit pattern.
   return [
@@ -458,7 +467,7 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
     cooldown: { get: async () => 0, set: async () => {} } };
   const tenantLiteral = "'" + tenant.replaceAll("'", "''") + "'";
   const environment = moneyPlaidEnvironment(env);
-  for (let [index, [sql, first, window, second]] of questions(today, tenantLiteral, environment).entries()) {
+  for (let [index, [sql, first, window, second]] of questions(today, tenantLiteral, environment, env.BRAIN_TIMEZONE).entries()) {
     const question = index + 1;
     let copies = '[]';
     if (selected !== undefined && selected !== question) continue;
@@ -484,7 +493,7 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
         try {
           copies = (await boundedRead(() => read(env, setAsideSql(environment, started), tenant, window.from, window.through)))[0].ids;
           if (copies !== '[]') {
-            [, first, , second] = questions(today, tenantLiteral, environment, false, reviewedKind, copies)[index];
+            [, first, , second] = questions(today, tenantLiteral, environment, env.BRAIN_TIMEZONE, false, reviewedKind, copies)[index];
             truth = await oracle(first);
             decided = verdict(result, truth, question);
           }
@@ -507,7 +516,7 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
           const stored = !disputed;
           if (stored && !(await boundedRead(()=>read(env,`SELECT 1 FROM fin_accounts a
             WHERE a.tenant_id=? AND a.superseded_by_id IS NULL AND ${reviewedKind}<>a.account_kind LIMIT 1`,tenant))).length) continue;
-          const [detailSql, detailRaw] = questions(today,tenantLiteral,environment,true,stored?'a.account_kind':reviewedKind,copies)[index];
+          const [detailSql, detailRaw] = questions(today,tenantLiteral,environment,env.BRAIN_TIMEZONE,true,stored?'a.account_kind':reviewedKind,copies)[index];
           const baseline = stored ? await oracle(detailRaw) : truth;
           if (stored && !['FIGURE_MISMATCH','RESULT_KEYS_MISMATCH'].includes(verdict(result,baseline,question).reason_code)) continue;
           const period = window ? window.from+' to '+window.through : 'through '+(question===4?month(today,-1)[1]:today);

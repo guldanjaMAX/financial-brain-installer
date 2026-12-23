@@ -1,3 +1,4 @@
+import { positionCtes } from './bank-balance-scope.js';
 import { balanceRecomputeCtes } from './money-balance-recompute.js';
 import { MONEY_TABLE_COLUMNS } from './money-query-columns.js';
 import { effectiveAccountKindSql, effectiveAccountRoleSql, accountKindReviewSql, applyAccountKindReview } from './fin-account-kinds.js';
@@ -6,21 +7,37 @@ import { moneyLedgerScopeSql } from './money-feed-assignment.js';
 
 // Keep the public account shape while applying the same identity-bound owner
 // review used by clean money. Raw storage and the private review table stay private.
-export function moneyAccountsCte(filter = '', environment = 'production') {
-  return `fin_accounts AS MATERIALIZED (SELECT ${MONEY_TABLE_COLUMNS.fin_accounts.map(c =>
+export function moneyAccountsCte(filter = '', environment = 'production', name = 'fin_accounts') {
+  return `${name} AS MATERIALIZED (SELECT ${MONEY_TABLE_COLUMNS.fin_accounts.map(c =>
     c === 'account_kind' ? `${effectiveAccountKindSql('a')} AS account_kind` :
     c === 'balance_role' ? `${effectiveAccountRoleSql('a')} AS balance_role` : `a.${c}`).join(',')}
     FROM (SELECT a.* FROM main.fin_accounts a WHERE ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}) a ${filter})`;
 }
 
-export async function readMoneyBalanceEvidence(read, asOf, frozen, environment = 'production') {
+// Amounts, the overview and their evidence use identical membership. Even
+// when recomputation exceeds its bounds the fallback must still drop removed
+// money, with the same tenant and provider restrictions on every input.
+export function positionInputs(position, environment, frozen, reviewsUnavailable = false) {
+  const rows = table => `SELECT x.* FROM main.${table} x WHERE ${moneyLedgerScopeSql(table, 'x', environment)}`;
+  const inputs = frozen ? '' : `${reviewsUnavailable ? `mq_balance_accounts AS (${rows('fin_accounts')})`
+    : moneyAccountsCte('', environment, 'mq_balance_accounts')},
+    mq_balance_observations AS (${rows('fin_balance_snapshots')}),
+    mq_balance_statements AS (${rows('fin_statements')}),`;
+  return inputs + positionCtes({ ...position, accounts: 'mq_balance_accounts',
+    balances: 'mq_balance_observations', statements: 'mq_balance_statements' });
+}
+
+export async function readMoneyBalanceEvidence(read, asOf, frozen, environment = 'production', position = null) {
   const binds=[asOf];
-  const ctes=frozen
+  const ctes=position ? `${frozen ? balanceRecomputeCtes(frozen,binds)+',' : ''}
+    ${positionInputs(position,environment,frozen)},
+    fin_accounts AS (SELECT * FROM mq_balance_accounts),fin_balance_snapshots AS (SELECT * FROM mq_position)`
+    : frozen
     ? `${balanceRecomputeCtes(frozen,binds)},fin_accounts AS MATERIALIZED (SELECT * FROM mq_balance_accounts),fin_balance_snapshots AS MATERIALIZED (SELECT * FROM mq_balance_observations)`
     : `${moneyAccountsCte('', environment)},fin_balance_snapshots AS (SELECT b.* FROM main.fin_balance_snapshots b
       WHERE ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', environment)})`;
   const rows = await read(`WITH ${ctes}
-    SELECT a.*, b.id AS observation_id,b.as_of_date,b.current_minor,b.provider_position_minor,b.basis_state AS observation_basis,
+    SELECT a.*, ${position ? 'r.account_slug AS removed_slug,r.last_confirmed_as_of,' : ''} b.id AS observation_id,b.as_of_date,b.current_minor,b.provider_position_minor,b.basis_state AS observation_basis,
       stored.account_kind AS stored_account_kind,stored.balance_role AS stored_balance_role,
       ${accountKindReviewSql('stored')} AS account_kind_review_json,
       b.currency AS observation_currency,b.provenance AS observation_provenance,b.unparsed_reason AS observation_gap,
@@ -39,6 +56,7 @@ export async function readMoneyBalanceEvidence(read, asOf, frozen, environment =
            AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
            AND t.posted_on>b.as_of_date AND t.posted_on<=?1 ORDER BY t.posted_on,t.id LIMIT 101) t) AS later_rows_json
     FROM fin_accounts a JOIN main.fin_accounts stored ON stored.id=a.id AND stored.tenant_id=a.tenant_id
+    ${position ? 'LEFT JOIN mq_removed r ON r.tenant_id=a.tenant_id AND r.account_slug=a.account_slug' : ''}
     LEFT JOIN fin_balance_snapshots b ON b.id=(SELECT x.id FROM fin_balance_snapshots x
       WHERE x.tenant_id=a.tenant_id AND x.account_slug=a.account_slug AND date(x.as_of_date,'+0 days')=x.as_of_date
         AND x.as_of_date<=?1 ORDER BY x.as_of_date DESC,x.recorded_at DESC,x.id DESC LIMIT 1)

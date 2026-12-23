@@ -99,6 +99,9 @@ async function moneyLine(env, line, recipe, window, now) {
   const result = await queryMoney(env, { sql: selection, account_slugs: [s.account_slug], period_from: s.measure === 'balance' ? window.asOf : window.from, period_to: window.asOf,
     ...(s.measure === 'balance' ? {} : { from: window.from, through: window.asOf }),
     ...(['net_receipts', 'posted_spending'].includes(s.measure) ? { measure: s.measure } : {}), time_zone: window.timeZone, max_rows: 2 }, { now, timeoutMs: 2000 });
+  const removed = s.measure === 'balance' && result.removed?.find(r => r.tenant_id === 'primary' && r.account_slug === s.account_slug);
+  if (removed) return emptyLine(line, `${s.account_slug} left out of cash (bank removed).` +
+    (removed.last_confirmed_as_of ? ` Last balance on ${removed.last_confirmed_as_of}.` : ''));
   const amounts = result.rows;
   if (!Array.isArray(amounts) || amounts.length !== 1 || result.truncated || !Number.isSafeInteger(amounts[0].amount_minor)) {
     return emptyLine(line, `need one readable ${s.measure} for ${s.account_slug} as of ${window.asOf}; missing or conflicting amounts are unknown`);

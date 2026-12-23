@@ -1406,6 +1406,7 @@ const expected = [
   "worker/src/lib/money-headline-support.js",
   "worker/src/lib/money-operating-categories.js",
   // Pure request-local balance evidence checks; no instance state.
+  "worker/src/lib/bank-balance-scope.js",
   "worker/src/lib/money-balance-evidence.js",
   "worker/src/lib/money-balance-recompute.js",
   // Pure request-local duplicate decisions, history holes and pending

@@ -13,6 +13,7 @@ import {
   Attention, Badge, Chip, Critical, NextStep, Note, Row, Section, TruthNote,
 } from "./ui";
 import { FinanceScopeBar, useFinanceScope, type EntityScopeState } from "./FinanceScope";
+import { RemovedBalances } from "./RemovedBalances";
 import { Banks } from "./Settings";
 import { OwnerActivity } from "./OwnerActivity";
 
@@ -366,6 +367,7 @@ export function Glance({ snapshot, scopeName }: { snapshot: FinSnapshot; scopeNa
             <span className="block text-[12.5px] text-ink-soft mt-0.5">
               {snapshot.cash!.as_of ? `As of ${dateLabel(snapshot.cash!.as_of)}` : "No single dated position"}
             </span>
+            <RemovedBalances cash={snapshot.cash!} />
             {roundedFigureNote(snapshot.cash!.rounded_accounts, "balance") && (
               <span className="block text-[12.5px] text-ink-soft mt-0.5">
                 {roundedFigureNote(snapshot.cash!.rounded_accounts, "balance")}

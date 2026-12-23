@@ -2,6 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
+import { ledgerCashPosition } from "../src/lib/fin-d1.js";
+import { cashSql, day } from "./helpers/balances-high-fixture.mjs";
+import { SURFACES } from "./helpers/money-surfaces.mjs";
+import { runSavedReport } from "../src/lib/saved-reports.js";
+import { answerSelfcheck } from "../src/lib/answer-selfcheck.js";
 import { withLedgerAnswer } from "../src/lib/ledger-answer.js";
 import { queryMoney } from "../src/lib/money-query.js";
 import { overviewMoney } from "../src/lib/money-overview.js";
@@ -90,10 +95,10 @@ function productFixture(t) {
       VALUES (?,?,?,'feed','bank-feed:fixture-feed','confirmed',?)`,
     account.slug, account.day, account.amount, NOW);
   };
-  f.ask = async question => {
+  f.ask = async (question, options = {}) => {
     const before = seen.length;
     const response = await withLedgerAnswer({
-      env, question, now: Date.parse(NOW), grantScope: { all: true }, scopePrincipalKind: "owner",
+      env, question, ...options, now: Date.parse(NOW), grantScope: { all: true }, scopePrincipalKind: "owner",
     }, async gap => {
       f.fallbackCalls++;
       return Response.json({ route: "documents", gap, answer: null, citations: [], gaps: gap ? [gap] : [] });
@@ -215,4 +220,210 @@ test("R1W-003 five-account control shows and cites every value without a remaind
   assert.ok(valueLines.every(line => /\[\d+\]\.$/.test(line)));
   assert.doesNotMatch(result.body.answer, /and \d+ more accounts/);
   assert.match(result.body.answer, /\$7,654\.32/);
+});
+
+// The source account and the observation have independent feed identities.
+// Keep the same migrated book for the snapshot, money tools and owner answers.
+const today = "2026-10-29", prior = "2026-10-28";
+const cashClock = { now: () => Date.parse(NOW) };
+function bankBook(t) {
+  const f = productFixture(t);
+  t.mock.method(Date, "now", cashClock.now);
+  const ask = f.ask;
+  f.ask = question => ask(question, { callLLM: async () => ({ content: [{ type: "text",
+    text: JSON.stringify({ intents: [{ kind: "balance", account_hint: null, direction: null,
+      count: null, vendor_text: null, amount_text: null, date_text: null, period: { type: "none" } }] }) }] }) });
+  f.env.ANTHROPIC_API_KEY = "synthetic-only";
+  f.env.RERANK_MODEL = "claude-haiku-4-5-20251001";
+  f.sqlite.exec(`INSERT INTO bank_feed_items(item_ref,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
+    SELECT 'second',access_ciphertext,access_iv,environment,connected_at,last_synced_at FROM bank_feed_items;
+    UPDATE fin_accounts SET source_feed='bank-feed:second' WHERE account_slug='savings-unit';
+    UPDATE fin_balance_snapshots SET source_feed='bank-feed:second',as_of_date='2026-10-29' WHERE account_slug='savings-unit';
+    UPDATE fin_account_coverage SET source_feed='bank-feed:second' WHERE account_slug='savings-unit';`);
+  f.remove = (ref = "second", when = NOW) => assert.equal(f.sqlite.prepare(`UPDATE bank_feed_items
+    SET status='removed',removed_at=?,status_detail='Disconnected locally' WHERE tenant_id='primary' AND item_ref=?`).run(when, ref).changes, 1);
+  f.cash = asOf => ledgerCashPosition(f.env, { asOf });
+  f.balances = (args = {}) => queryMoney(f.env, { preset: "balances", ...args }, cashClock);
+  return f;
+}
+
+test("cash drops a removed feed before deciding the date, coverage or currency", async t => {
+  const f = bankBook(t);
+  for (const state of ["connected", "error", "reauth_required", "permission_revoked"]) {
+    f.sqlite.prepare("UPDATE bank_feed_items SET status=?,status_detail='Attention' WHERE item_ref='second'").run(state);
+    assert.equal((await f.cash()).total_minor, 753255, state);
+  }
+  const history = () => f.sqlite.prepare("SELECT * FROM fin_balance_snapshots ORDER BY id").all();
+  const saved = history();
+  f.remove();
+  const result = await f.cash();
+  assert.equal(result.total_minor, 543210);
+  assert.deepEqual([result.accounts_covered, result.accounts_considered, result.complete, result.missing], [1, 1, true, []]);
+  assert.deepEqual(result.removed, [{ account_slug: "savings-unit", label: "savings unit", reason: "bank_removed", last_confirmed_as_of: today }]);
+  assert.deepEqual(history(), saved);
+  assert.equal((await ledgerCashPosition(f.env, { entitySlug: "other-unit" })).accounts_considered, 0);
+  f.sqlite.exec("UPDATE fin_balance_snapshots SET currency='EUR' WHERE account_slug='savings-unit'");
+  for (const date of [prior, "2026-10-30"]) {
+    f.sqlite.prepare("UPDATE fin_balance_snapshots SET as_of_date=? WHERE account_slug='checking-unit'").run(date);
+    const moved = await f.cash();
+    assert.deepEqual([moved.total_minor, moved.as_of, moved.complete, moved.missing.length], [543210, date, true, 0]);
+  }
+  f.remove("fixture-feed");
+  const empty = await f.cash();
+  assert.deepEqual([empty.total_minor, empty.as_of, empty.removed.length, empty.accounts_considered, empty.missing], [null, null, 2, 0, []]);
+  f.sqlite.exec("DELETE FROM fin_balance_snapshots WHERE account_slug='savings-unit'");
+  const neverRead = await f.cash();
+  assert.equal(neverRead.removed.find(row => row.account_slug === "savings-unit").last_confirmed_as_of, null);
+});
+
+test("removal respects the owner day, exact Item and tenant and keeps prior questions intact", async t => {
+  const f = bankBook(t);
+  f.sqlite.prepare("UPDATE fin_balance_snapshots SET as_of_date=?").run(prior);
+  f.sqlite.exec(`INSERT INTO bank_feed_items(tenant_id,item_ref,access_ciphertext,access_iv,environment,connected_at,status,removed_at,status_detail)
+    SELECT 'other',item_ref,access_ciphertext,access_iv,environment,connected_at,'removed',connected_at,'Removed' FROM bank_feed_items;`);
+  const old = await f.cash(prior);
+  assert.equal(old.total_minor, 753255);
+  const past = await f.balances(day(prior));
+  assert.equal(past.cash[0].total_minor, 753255);
+  f.remove("second", "2026-10-30T01:00:00.000Z"); // still the 29th in Phoenix
+  assert.deepEqual(await f.cash(prior), old);
+  assert.deepEqual((await f.balances(day(prior))).cash, past.cash);
+  const onRemovalDay = await f.cash(today);
+  assert.deepEqual([onRemovalDay.total_minor, onRemovalDay.accounts_considered, onRemovalDay.removed[0].reason],
+    [null, 1, "bank_removed"]); // the active observation is a day older
+  assert.equal((await f.cash()).total_minor, 543210);
+  assert.equal((await f.balances()).cash[0].total_minor, 543210);
+  const raw = await queryMoney(f.env, {sql:"SELECT account_slug,current_minor FROM fin_balance_snapshots ORDER BY account_slug"}, cashClock);
+  assert.equal(raw.rows.length, 4);
+  assert.equal(raw.rows.find(row => row.account_slug === "savings-unit").current_minor, 210045);
+});
+
+for (const source of ["owner", "statement", "another feed"]) test("keeps an independent balance from " + source, async t => {
+  const f = bankBook(t);
+  f.remove();
+  f.sqlite.prepare("UPDATE fin_balance_snapshots SET as_of_date=? WHERE account_slug='checking-unit'").run(prior);
+  if (source === "statement") f.sqlite.prepare(`INSERT INTO fin_statements(statement_uid,account_slug,period_start,period_end,
+    closing_balance_minor,parse_state,provenance,source_doc_uid,basis_state,recorded_at)
+    VALUES ('statement','savings-unit','2026-10-01',?,995,'parsed','extracted','document','confirmed',?)`).run(prior, NOW);
+  else f.sqlite.prepare(`INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,provenance,source_feed,basis_state,recorded_at)
+    VALUES ('savings-unit',?,995,?,?,'confirmed',?)`).run(prior, source === "owner" ? "owner_stated" : "feed",
+      source === "owner" ? null : "bank-feed:fixture-feed", NOW);
+  const position = await f.cash();
+  assert.deepEqual([position.total_minor,position.as_of,position.complete,position.removed], [544205,prior,true,[]]);
+  assert.equal((await f.balances()).cash[0].total_minor, 544205);
+  const asked = await f.ask("How much cash do I have without card debt?");
+  assert.equal(asked.body.ledger?.cash_only?.total_minor, 544205);
+});
+
+test("the balance preset and guide query agree after removal, even on the bounded fallback", async t => {
+  const f = bankBook(t);
+  const args = { sql: cashSql(today), ...day(today) };
+  assert.equal((await queryMoney(f.env, args, cashClock)).rows[0].cash_minor, 753255);
+  f.remove();
+  for (const options of [cashClock, { ...cashClock, maxBinds: 1 }]) {
+    const result = await queryMoney(f.env, args, options);
+    assert.equal(result.rows[0].cash_minor, 543210);
+    assert.equal(result.rows[0].accounts, 1);
+    const preset = await queryMoney(f.env, { preset: "balances" }, options);
+    assert.equal(preset.cash[0].total_minor, 543210);
+    assert.equal(preset.removed[0].reason, "bank_removed");
+    assert.equal(preset.removed[0].last_confirmed_as_of, today);
+    assert.doesNotMatch(preset.totals_text, /no balance is saved/);
+  }
+});
+
+for (const [where, call] of SURFACES) test(where + " balances and overview keep removed accounts out of cash", async t => {
+  const f = bankBook(t);
+  f.env.ADMIN_KEY = "synthetic-only-key";
+  f.env.SESSION_SIGNING_KEY = "synthetic-session-key-0123456789";
+  f.remove();
+  const {payload: totals} = await call(f.env, "brain_money_query", { preset: "balances" });
+  const {payload: overview} = await call(f.env, "brain_money_overview");
+  assert.equal(totals.cash[0].total_minor, 543210);
+  assert.equal(totals.complete, true);
+  assert.match(totals.totals_text, /bank removed/i);
+  assert.equal(overview.accounts.find(row => row.account_slug === "checking-unit").balance, "$5,432.10");
+  assert.equal(overview.accounts.find(row => row.account_slug === "savings-unit").balance, undefined);
+  assert.equal(overview.removed[0].account_slug, "savings-unit");
+  assert.doesNotMatch(JSON.stringify([totals,overview]), /210045|2,100\.45/);
+});
+
+for (const question of ["How much cash do I have without card debt?", "What are my bank balances?"]) test("Ask excludes only the removed cash source for " + question, async t => {
+  const f = bankBook(t);
+  const before = await f.ask(question);
+  const total = body => question.includes("cash") ? body.ledger?.cash_only?.total_minor
+    : body.ledger?.accounts?.filter(row => row.balance_group === "cash").reduce((n,row) => n + row.current_minor, 0);
+  assert.equal(total(before.body), 753255, JSON.stringify(before.body.ledger ?? before.body.gaps));
+  f.remove();
+  const after = await f.ask(question);
+  assert.ok(after.sql.some(sql => sql.includes("fin_balance_snapshots")));
+  assert.equal(total(after.body), 543210);
+  assert.equal(after.body.ledger.removed[0].reason, "bank_removed");
+  assert.match(after.body.answer, /bank removed/i);
+  assert.doesNotMatch(after.body.answer, /2,100\.45|confidence|\d+%/i);
+  assert.equal(after.body.evidence_gate.complete, before.body.evidence_gate.complete);
+  f.remove("fixture-feed");
+  const empty = await f.ask(question);
+  assert.equal(empty.body.ledger.kind, "balance");
+  if (question.includes("cash")) assert.equal(empty.body.ledger.cash_only.total_minor, null);
+  assert.match(empty.body.answer, /bank removed/i);
+  assert.equal(f.fallbackCalls, 0);
+});
+
+test("the cash self-check measures the retained cash, including its independent count", async t => {
+  const f = bankBook(t);
+  f.remove();
+  const result = await answerSelfcheck(f.env, { ...cashClock, question: 10 });
+  assert.equal(result.money[0].question, 10);
+  assert.equal(result.money[0].pass, true, JSON.stringify(result.money[0]));
+});
+
+test("a replacement bank link cannot revive the old bank's later observation", async t => {
+  const f = bankBook(t);
+  f.remove();
+  f.sqlite.prepare("UPDATE fin_accounts SET source_feed='bank-feed:fixture-feed' WHERE account_slug='savings-unit'").run();
+  f.sqlite.prepare("UPDATE fin_balance_snapshots SET as_of_date=? WHERE account_slug='checking-unit'").run(prior);
+  f.sqlite.prepare(`INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,provenance,source_feed,basis_state,recorded_at)
+    VALUES ('savings-unit',?,995,'feed','bank-feed:fixture-feed','confirmed',?)`).run(prior, NOW);
+  assert.equal((await f.cash()).total_minor, 544205);
+  assert.equal((await f.balances()).cash[0].total_minor, 544205);
+  const asked = await f.ask("How much cash do I have without card debt?");
+  assert.equal(asked.body.ledger?.cash_only?.total_minor, 544205);
+});
+
+test("dated report lines retain last month and explain a removed bank today", async t => {
+  const f = bankBook(t);
+  const end = "2026-09-30";
+  f.sqlite.prepare(`INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,provenance,source_feed,basis_state,recorded_at)
+    SELECT account_slug,?,current_minor,provenance,source_feed,basis_state,recorded_at
+      FROM fin_balance_snapshots WHERE account_slug='savings-unit'`).run(end);
+  const recipe = { name: "Position", owner_wording: "Show my bank balances", date_rule: "month_to_date",
+    entity_filter: ["owner-unit"], output_shape: "table", sections: [{ title: "Balances", lines:
+      ["checking", "savings"].map(id => ({ id, label: id, currency: "USD", source: {
+        kind: "money", measure: "balance", account_slug: id + "-unit", balance_role: "asset" } })) }] };
+  const read = as_of => runSavedReport(f.env, { recipe_json: JSON.stringify(recipe), version: 1 }, { as_of }, cashClock);
+  const past = (await read(end)).lines[1];
+  assert.equal(past.amount_minor, "210045");
+  assert.equal((await read(today)).lines[1].amount_minor, "210045");
+  f.remove();
+  assert.deepEqual((await read(end)).lines[1], past);
+  const result = await read(today);
+  assert.equal(result.lines[0].amount_minor, "543210");
+  assert.equal(result.lines[1].amount_minor, null);
+  assert.match(result.markdown, /bank removed/i);
+  assert.doesNotMatch(result.markdown, /2,100\.45/);
+});
+
+test("a named balance request cannot pick up a different removed account", async t => {
+  const f = bankBook(t);
+  f.remove();
+  const retained = await f.balances({ account_slugs: ["checking-unit"] });
+  assert.equal(retained.cash[0].total_minor, 543210);
+  assert.equal(retained.removed, undefined);
+  const gone = await f.balances({ account_slugs: ["savings-unit"] });
+  assert.deepEqual(gone.cash, []);
+  assert.equal(gone.removed[0].account_slug, "savings-unit");
+  assert.equal(gone.accounts_not_found, undefined);
+  assert.match(gone.totals_text, /bank removed/i);
+  assert.doesNotMatch(gone.totals_text, /2,100\.45|no balance is saved/i);
 });

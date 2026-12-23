@@ -780,6 +780,7 @@ export type FinCash = {
     reason: string;
   }>;
   accounts_covered: number;
+  removed?: Array<{ account_slug: string; label: string; reason: "bank_removed"; last_confirmed_as_of: string | null }>;
   accounts_considered: number;
   /** How many summed balances were rounded. Absent on older Brains. */
   rounded_accounts?: number;
