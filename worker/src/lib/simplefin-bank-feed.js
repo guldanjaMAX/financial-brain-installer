@@ -711,9 +711,13 @@ async function checkReferences(env, inventory, account, window, listed, stamp, l
   const open = new Set(rowsOf(await env.DB.prepare(`SELECT exception_uid FROM fin_exceptions
     WHERE tenant_id=? AND txn_account_slug=? AND source_feed=? AND resolved_at IS NULL
       AND exception_uid GLOB 'bank-reference:*'`).bind(tenantId,accountSlug,sourceFeed).all()).map(r => r.exception_uid));
+  // Older payments may have aged out of a truncated listing. Keep the
+  // established seven-day boundary for recurring payments on a long read.
+  const oldest = late && listed.map(t => t.postedOn).sort()[0];
   const questions = [], resolved = [];
   for (const t of fresh) {
-    const ref = 'bank-reference:' + await sha256Hex(JSON.stringify([accountSlug,t.externalId]));
+    const reviewId = async () => 'bank-reference:' + await sha256Hex(JSON.stringify([accountSlug,t.externalId]));
+    const ref = open.size ? await reviewId() : null;
     const same = r => r.amount_minor === t.amountMinor && r.direction === t.direction && r.currency === t.currency;
     const near = r => r.posted_on >= addDays(t.postedOn,-3) && r.posted_on <= addDays(t.postedOn,3);
     const conflict = absent.some(r => {
@@ -722,12 +726,13 @@ async function checkReferences(env, inventory, account, window, listed, stamp, l
       // A posting date alone is not a transaction timestamp.
       if (!late && t.source.transacted_epoch && r.posted_on === t.postedOn && r.description === t.description &&
           r.payee === t.payee && r.locator === `simplefin/transaction/${t.source.transacted_epoch}/${r.external_id}`) return false;
-      return open.has(ref) || (r.posted_on >= window.window_start && r.posted_on <= window.window_end) ||
-        (late && near(r));
+      if (open.has(ref)) return true;
+      if (r.posted_on < window.window_start || r.posted_on > window.window_end) return late && near(r);
+      return !late || r.posted_on >= oldest || r.posted_on > addDays(t.postedOn,-7);
     });
     if (conflict || peers.some(r => same(r) && near(r))) {
       held.add(t);
-      questions.push([ref,t.postedOn,t.amountMinor,t.currency,t.direction]);
+      questions.push([ref ?? await reviewId(),t.postedOn,t.amountMinor,t.currency,t.direction]);
     } else if (open.has(ref)) resolved.push([ref,t.uid]);
   }
   if (questions.length) before.push(env.DB.prepare(`INSERT INTO fin_exceptions
