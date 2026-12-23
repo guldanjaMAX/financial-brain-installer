@@ -2,7 +2,7 @@
 // asks use ledger-analysis.js at the shipped reader boundary; do not couple
 // their counting to changes in the clean SQL snapshot.
 import { vendorAliasesFor } from "./vendor-aliases.js";
-import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, namesOutsideSender, normalizeTransferMemo, plaidTransferPairEvidence,
+import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, namesOutsideSender, normalizeTransferMemo, plaidOriginalText, plaidTransferPairEvidence,
   possiblePlaidOwnCredit, transferCounterparty, transferGroupMemo } from './transfer-group-label.js';
 import { platformIdentity, payoutAnnotation, platformTransaction, platformCategory, accountProcessor } from './money-platform.js';
 export { platformIdentity, accountProcessor } from './money-platform.js';
@@ -558,7 +558,18 @@ export const cleanPlaidTransferEvidence = (pair, accounts) =>
   [pair.out, pair.in].some(row => hasExplicitExpenseCategory(row) || cleanFee(row)) ? null
     : plaidTransferPairEvidence(pair, accounts, resolvesExactAccount);
 
+// Plaid's merchant name replaces the bank's text in description: AMAZON.COM
+// REFUND is stored as "Amazon". Read the bank's text when it alone names money
+// back. A payout net of refunds is income, and tax money has its own reading.
+function hiddenReturnText(row) {
+  if (row.direction !== 'inflow' || !row.payee || moneyProcessor(row)) return null;
+  const original = plaidOriginalText(row), text = normalizeLedgerText(original);
+  return returnedMoney.test(text) && !/\btax(?:es)?\b/.test(text) && !returnedMoney.test(normalizeLedgerText(row.description)) ? original : null;
+}
+
 function cleanMoneyMovementReading(row, accounts, pairs, options) {
+  const returnText = hiddenReturnText(row);
+  if(returnText)row={...row,description:returnText};
   // The provider's detailed category outranks its primary one for every reader below.
   if(row.category_detailed || row.category_primary)row={...row,category:row.category_detailed || row.category_primary};
   const annotation = payoutAnnotation(row, accounts);
