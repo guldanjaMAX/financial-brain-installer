@@ -413,7 +413,7 @@ async function runAsk(env, deps, args, profile, id) {
   let body;
   try { body = await deps.think({ q: question, limit: 12 }); }
   catch { body = null; }
-  if (!reportQuestion && body?.answer_contract?.kind === 'status') return text(body.answer);
+  if (!reportQuestion && ['status','stores'].includes(body?.answer_contract?.kind)) return text(body.answer);
   if (reportQuestion) {
     const result = body?.answer_contract?.kind === MONTHLY_REPORT_ANSWER ? body : monthlyReportUnavailable();
     const citations = result.citations.map(citation => `[${citation.n}] ${citation.title} ${citation.href}`);
@@ -1215,7 +1215,7 @@ async function handleMcpImpl(env, request, url, deps) {
         }) + "\n\n" : "") +
         (canGuide ? PHONE_GUIDE_INSTRUCTIONS : '') +
         STATUS_INSTRUCTION + " " +
-        "This is the owner's private brain. " + ASK_CALENDAR + ' ' + moneyInstructionsFor(profileHas(profile.name,"money:read")) + ' ' + DOCUMENT_EXCERPT_RULES + " " + OWNER_SOURCE_GUIDANCE + " For questions that are not about money: ask returns cited answers with plain evidence limits; " +
+        "This is the owner's private brain. " + ASK_CALENDAR + ' For store sales, lists or labor use ask. ' + moneyInstructionsFor(profileHas(profile.name,"money:read")) + ' ' + DOCUMENT_EXCERPT_RULES + " " + OWNER_SOURCE_GUIDANCE + " For questions that are not about money: ask returns cited answers with plain evidence limits; " +
         `search and fetch read the underlying documents. This connection is the ${profile.name} profile. ` +
         (usesClaudeAnswerPair(env)
           ? "For non-money questions, use ask first: Claude Opus writes the Brain answer and Claude Sonnet checks it. If ask returns answer_error or anthropic_key_missing, use search, then fetch, and write the fallback answer from the records. "

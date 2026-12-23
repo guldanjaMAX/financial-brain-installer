@@ -3,6 +3,7 @@ import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 // This is a tool-routing boundary, not a question reader. Do not resolve bank periods,
 // inspect accounts, or ask a model before handing money work to the assistant.
 import { taxQuestionScopeAssessment } from './tax-evidence-scope.js';
+import { storeQuestion } from './store-question.js';
 import { oneBillPath } from './find-payment.js';
 import { MONEY_CAPABILITY_TRANSITION_ANSWER, MONEY_ANSWER_DETAILS } from './money-query-contract.js';
 
@@ -106,6 +107,7 @@ function moneyQuestionTask(question) {
 export const moneyHandoffIdentityQuestion = question => moneyQuestionTask(question).q;
 
 export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, requiredAgentProfile = 'owner-assistant' } = {}) {
+  if (storeQuestion(question)) return null;
   const normalizedQuestion = String(question ?? '').normalize('NFKC').replace(/[’]/g, "'").trim();
   // Bank SQL cannot read books balances, receivables or open bills. Preserve
   // the provider's document answer path even when the question says "bank".

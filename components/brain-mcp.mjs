@@ -988,6 +988,7 @@ async function runTool(name, args = {}, queryTiming = null) {
           detail: safeMcpError(error), missing: 'Restore the authorized connection, then read the requested records.' }] };
       }
       if (reportQuestion) return response?.answer_contract?.kind === MONTHLY_REPORT_ANSWER ? response : monthlyReportUnavailable();
+      if (response?.answer_contract?.kind === 'stores') return {answer:ownerOutputText(response.answer), citations:response.citations, answer_kind:'stores'};
       if (response?.answer_contract?.kind === 'calendar') return calendarReply(response);
       const d = connectorDocumentAnswer(response, args.q);
       const citations = d.citations ?? [];
@@ -1544,6 +1545,7 @@ const INSTRUCTIONS = `${PROFILE === LOCAL_OWNER_AGENT_PROFILE ? REPORT_INSTRUCTI
 This server is ${OWNER}'s private knowledge record: their documents, meetings, correspondence and decisions.
 
 ${CALENDAR_INSTRUCTIONS}
+For sales by store, store lists or labor use brain_think first, with the owner's words.
 
 Read a complete named record with brain_fetch, using its source:reference identity from search. Inspect read_coverage: page.complete means only page end. Continue page.next_offset with the returned revision; an excerpt never certifies earlier pages, a whole thread or original-page extraction. Review selection.newer_record before any latest/status claim, without treating a discovery hint as an operative replacement.
 

@@ -17,6 +17,7 @@ import { ANSWER_TIME_GAP, BUSY_BRAIN_LINE, RECORDS_IN_TIME_LINE, couldNotLook, e
   startDocumentClock, stopWriting, timeForAnotherDraft, waitForAdmission, wholeRoute, withAnswerBudget, writingStopped } from "./lib/answer-budget.js";
 import { withBindings } from "./lib/worker-env.js";
 import { sourceStatusSummary } from "./lib/owner-source-status.js";
+import { storeAnswer } from './lib/store-answer.js';
 import { ownerStatusAnswer } from "./lib/owner-status-answer.js";
 import { answerServiceOwnerStatus } from "./lib/connector-answer.js";
 import { CONNECTOR_READ_SCOPE } from "./lib/connector-read-boundary.js";
@@ -1525,6 +1526,8 @@ async function handleThinkRoute(
   if (!access && scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) &&
       !env[CONNECTOR_READ_SCOPE] && !entityScope?.applied && !taxQuestion.applicable &&
       backendOf(env) === D1 && Object.keys(filtersFrom(url)).length === 0) {
+    const stores = ownerStatusOptions(request).money && await storeAnswer(env, q);
+    if (stores) return finalizedThink(stores);
     const status = await ownerStatusAnswer(env, q, Date.now(), ownerStatusOptions(request));
     if (status) return finalizedThink(status);
   }

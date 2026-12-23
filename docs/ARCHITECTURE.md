@@ -4099,3 +4099,10 @@ are metadata only. Connected does not certify complete mailbox or calendar histo
 OneDrive, SharePoint, shared calendars and older-source reconciliation remain outside
 this slice. Revocation and
 claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.
+
+### Monthly store questions
+An unfiltered owner question can read the verified custom sales snapshot.
+The reader checks the job and its stored documents before adding integer cents
+and checks the job pointer again after reading. A removed row never counts.
+Missing streams and invalid amounts leave a gap. No daily sales, closing dates
+or labor costs can be inferred from a monthly sales report.

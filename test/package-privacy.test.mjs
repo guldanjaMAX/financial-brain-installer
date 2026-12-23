@@ -1602,6 +1602,8 @@ const expected = [
   "worker/src/lib/system-status.js",
   "worker/src/lib/owner-source-status.js",
   "worker/src/lib/owner-status-answer.js",
+  "worker/src/lib/store-answer.js",
+  "worker/src/lib/store-question.js",
   // Anything missing, stuck or behind: the question, the words, the parts and
   // the names of what could not be read.
   "worker/src/lib/owner-status-question.js",
