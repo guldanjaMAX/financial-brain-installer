@@ -107,6 +107,7 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/owner-status-question.test.mjs worker/test/owner-status-report.test.mjs worker/test/owner-status-doors.test.mjs",
   "node --test test/update-messages-guidance-f1.test.mjs",
   "node --test worker/test/outlook-calendar-cloud.test.mjs",
+  "node --test worker/test/outlook-attachments.test.mjs",
   "node --test worker/test/microsoft-cloud-page.test.mjs",
   "node --test test/imessage-body-recovery.test.mjs",
   "node --test test/imessage-update-access.test.mjs",

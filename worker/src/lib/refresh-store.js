@@ -154,9 +154,11 @@ function fence(row,cursor) {
     AND mode=? AND binding=? AND cursor_format=? AND bridge_version=? AND cursor=? AND expires_at>${clock})`,
     [row.source,row.generation,row.lease_id,row.lease_actor,row.mode,row.binding,row.cursor_format,row.bridge_version,cursor]);
 }
-export async function completeUnit(env,row,{cursor,nextCursor,complete,item,guards=[]}) {
+/** `loadedAt`: everything the source reports was in at that time; what follows, such as attached files, is extra. */
+export async function completeUnit(env,row,{cursor,nextCursor,complete,loadedAt=null,item,guards=[]}) {
   if(typeof nextCursor!=='string' || nextCursor.length>65536 || (!complete && nextCursor===cursor)) throw closed('cursor');
   if(!Array.isArray(guards) || guards.length>20)throw closed('guards');
+  if(loadedAt!==null && !(Number.isSafeInteger(loadedAt) && loadedAt>0))throw closed('loaded_at');
   guards=[...guards];
   if(guards.length)await preparedPayloadDigest(guards);
   const writes=[fence(row,cursor), prepare('INSERT INTO refresh_commit_guard VALUES(?,?,?)').bind(row.source,row.generation,row.lease_id),...guards];
@@ -180,9 +182,9 @@ export async function completeUnit(env,row,{cursor,nextCursor,complete,item,guar
   }
   writes.push(prepare(`UPDATE refresh_sources SET cursor=?,attempts=CASE WHEN ? THEN 0 ELSE 1 END,next_attempt_at=0,
     next_cloud_at=CASE WHEN mode='cloud' AND ? THEN ${clock}+CASE WHEN kind='microsoft' THEN 86400000 ELSE 900000 END ELSE next_cloud_at END,
-    last_success_at=CASE WHEN ? THEN ${clock} ELSE last_success_at END,
-    ${(row.kind==='microsoft' || row.kind==='gmail' && row.mode==='cloud') && complete ? 'last_failure_code=NULL,' : ''}outcome=? WHERE source=?`)
-    .bind(nextCursor,Number(complete),Number(complete),Number(complete),complete?'complete':'partial',row.source));
+    last_success_at=CASE WHEN ? THEN COALESCE(MIN(?,${clock}),${clock}) ELSE last_success_at END,
+    ${(row.kind==='microsoft' || row.kind==='gmail' && row.mode==='cloud') && (complete || loadedAt!==null) ? 'last_failure_code=NULL,' : ''}outcome=? WHERE source=?`)
+    .bind(nextCursor,Number(complete),Number(complete),Number(complete || loadedAt!==null),loadedAt,complete?'complete':'partial',row.source));
   writes.push(prepare('DELETE FROM refresh_commit_guard WHERE source=? AND generation=? AND lease_id=?').bind(row.source,row.generation,row.lease_id));
   await save(env,writes);
   const saved=await sourceState(env,row.source);

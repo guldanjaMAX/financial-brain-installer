@@ -1285,6 +1285,7 @@ const expected = [
   "worker/src/lib/microsoft-time.js",
   "worker/src/lib/cloud-sync-status.js",
   "worker/src/lib/outlook-refresh.js",
+  "worker/src/lib/outlook-attachments.js",
   "worker/src/lib/outlook-refresh-protocol.js",
   "worker/src/lib/google-consent.js",
   "worker/src/lib/drive-account-identity.js",
