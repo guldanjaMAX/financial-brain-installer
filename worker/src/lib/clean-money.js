@@ -164,9 +164,10 @@ export function cleanMoneyCtes(window = null, frozenMembership = false, environm
   SELECT t.*,own.first_posted AS effective_from,own.last_posted AS effective_to,own.verified AS coverage_verified,
     coalesce(f.decided AND f.twin,0) AS owner_replaced,
     ${linkedFileCounts},
-    (SELECT json_object('source_duplicate',(f.decided IS NOT 1) AND EXISTS(SELECT 1 FROM mq_source_matches p
-      WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1))
-    ) AS precedence
+    -- Build the set of unique matches once, outside the same-day window.
+    json_object('source_duplicate',(f.decided IS NOT 1) AND t.id IN (
+      SELECT id FROM mq_source_matches WHERE row_matches=1 AND peer_matches=1
+    )) AS precedence
   FROM mq_posted t JOIN mq_ranges own ON own.tenant_id=t.tenant_id AND own.account_slug=t.account_slug
   LEFT JOIN mq_feed_imports f ON f.id=t.id
   ${linkedFileWindow}
