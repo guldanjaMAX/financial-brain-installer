@@ -42540,6 +42540,7 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
     `${receipt.unread_lines} unread line(s) · ${receipt.statements} statement(s) · ` +
     `${receipt.balance_snapshots} balance snapshot(s)`
   );
+  if (receipt.already_in_ledger) info(`${receipt.already_in_ledger} more line(s) are payments that an earlier file already brought in under other words; they stay counted once`);
   // The identity property, said out loud, because the alternative is an
   // operator who is afraid to re-run a command that is safe to re-run.
   info("importing this same file again updates those rows in place; it does not add a second copy");

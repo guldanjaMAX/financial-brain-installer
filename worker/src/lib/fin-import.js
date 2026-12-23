@@ -294,6 +294,7 @@ export function prepareBankExportImport(envelope, {
       const ordinal = (seen.get(shapeKey) || 0);
       seen.set(shapeKey, ordinal + 1);
       const uid = uidForTransaction(accountKey, txn, ordinal);
+      if (uid === null) { receipt.already_in_ledger = (receipt.already_in_ledger || 0) + 1; continue; }
       transactionUids.push(uid);
       if (txn.unparsedReason) receipt.unread_lines++;
       else receipt.transactions++;
@@ -301,6 +302,56 @@ export function prepareBankExportImport(envelope, {
     }
   }
   return { receipt, statements, transactionUids };
+}
+
+/**
+ * A second download of one account can name the same payment in other words, on its purchase day, or under a new bank
+ * number. That is not a second payment. So a row the ledger does not know takes the place of one stored row of the
+ * same amount and direction that this file does not name: the same day first, then in order within five days. Pairs
+ * are one to one and never inside one file, so repeated purchases stay: a day ends with the larger of the two counts,
+ * not with their sum. One of the two days must lie in the time the other file covers, so the next month is all new.
+ */
+export async function rowsAlreadyStored(env, envelope, options = {}) {
+  const known = new Set(), rows = [];
+  prepareBankExportImport(envelope, { ...options, uidForTransaction: (key, txn, ordinal) => {
+    const uid = transactionUid(key, txn, ordinal);
+    if (!txn.unparsedReason && txn.postedOn && txn.amountMinor) rows.push({ key, txn, uid, day: txn.postedOn, kind: `${txn.amountMinor}|${txn.direction}` });
+    return uid;
+  } });
+  for (const key of new Set(rows.map(r => r.key))) {
+    const mine = rows.filter(r => r.key === key), days = mine.map(r => r.day).sort(), first = days[0], last = days.at(-1);
+    const read = async sql => (await env.DB.prepare(sql).bind(options.tenantId || DEFAULT_TENANT, key).all()).results;
+    const stored = await read(`SELECT txn_uid AS uid,posted_on AS day,amount_minor || '|' || direction AS kind FROM fin_transactions
+      WHERE tenant_id=? AND account_slug=? AND provenance='extracted' AND removed_at IS NULL AND superseded_by_id IS NULL
+        AND amount_minor>0 AND posted_on IS NOT NULL ORDER BY posted_on,id`);
+    const earlier = await read(`SELECT period_start,period_end FROM fin_statements
+      WHERE tenant_id=? AND account_slug=? AND provenance='extracted' AND superseded_by_id IS NULL`);
+    const inFile = day => day >= first && day <= last, inEarlier = day => earlier.some(p => day >= p.period_start && day <= p.period_end);
+    // The same account shows the same amounts on the same days. A file without most of them is another account's.
+    const amounts = new Set(stored.filter(r => inFile(r.day)).map(r => r.kind)), here = new Set(mine.map(r => r.kind));
+    const seen = [...amounts].filter(kind => here.has(kind)).length;
+    if (amounts.size >= 5 && seen < amounts.size / 2) return { known, refusal: { imported: false, refused: true, code: "bank_export_other_account",
+      reason: `Nothing from this import was written. "${key}" already holds ${amounts.size} different amounts from ${first} to ${last}, and only ${seen} of them are in this file. It looks like the file of another account. Load it under that account's own name.` } };
+    const named = new Set(mine.map(r => r.uid)), held = new Set(stored.map(r => r.uid)), free = new Map(), fresh = new Map();
+    const add = (map, r) => map.has(r.kind) ? map.get(r.kind).push(r) : map.set(r.kind, [r]);
+    for (const r of stored) if (!named.has(r.uid)) add(free, r);
+    for (const r of mine) if (!held.has(r.uid)) add(fresh, r);
+    for (const [kind, news] of fresh) {
+      const olds = free.get(kind) || [];
+      const left = news.filter(r => {
+        const at = olds.findIndex(s => s.day === r.day);
+        if (at >= 0) { olds.splice(at, 1); known.add(r.txn); }
+        return at < 0;
+      }).sort((a, b) => (a.day > b.day) - (a.day < b.day));
+      for (let i = 0, j = 0; i < left.length && j < olds.length;) {
+        const apart = (Date.parse(left[i].day) - Date.parse(olds[j].day)) / 86400000;
+        if (Math.abs(apart) <= 5 && (inFile(olds[j].day) || inEarlier(left[i].day))) { known.add(left[i++].txn); j++; }
+        else if (apart < 0) i++;
+        else j++;
+      }
+    }
+  }
+  return { known, refusal: null };
 }
 
 /**
@@ -313,8 +364,12 @@ export function prepareBankExportImport(envelope, {
  * multi-batch behavior.
  */
 export async function importBankExport(env, envelope, options = {}) {
-  const plan = prepareBankExportImport(envelope, options);
+  const stored = options.origin?.provenance === "feed" ? null : await rowsAlreadyStored(env, envelope, options);
+  const plan = prepareBankExportImport(envelope, stored
+    ? { ...options, uidForTransaction: (key, txn, ordinal) => stored.known.has(txn) ? null : transactionUid(key, txn, ordinal) }
+    : options);
   if (!plan.receipt.imported) return plan.receipt;
+  if (stored?.refusal) return stored.refusal;
   if (options.origin?.provenance !== "feed" &&
       await bankExportIdentityNeedsReview(env, envelope, options.tenantId)) {
     return { imported: false, refused: true, code: "bank_export_identity_review_required",
