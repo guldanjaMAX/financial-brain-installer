@@ -368,12 +368,12 @@ function OwnerHelp({ go }: { go: (view: View) => void }) {
     <div className="mt-5 divide-y divide-line rounded-2xl border border-line bg-card">
       <div className="p-4">
         <h2 className="font-semibold">Bank connections</h2>
-        <p className="mt-1 text-sm text-ink-soft">Open Banks to check the last complete sync or find the next step for a connection. Ask your installer for help if a retry fails.</p>
+        <p className="mt-1 text-sm text-ink-soft">Open Banks to check the last complete sync or find the next step for a connection. If a retry fails, say “Help with my Brain” in Claude.</p>
         <button className="min-h-11 font-semibold text-accent" onClick={() => go("banks")}>Open Banks</button>
       </div>
       <div className="p-4">
         <h2 className="font-semibold">Passkeys and access</h2>
-        <p className="mt-1 text-sm text-ink-soft">Manage devices, connected AI apps and shared documents. Access also has passkey details your installer can use.</p>
+        <p className="mt-1 text-sm text-ink-soft">Manage devices, connected AI apps and shared documents.</p>
         <button className="min-h-11 font-semibold text-accent" onClick={() => go("access")}>Open Access</button>
       </div>
       <div className="p-4">

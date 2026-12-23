@@ -107,6 +107,7 @@ describe("answer messages", () => {
     expect(SCOPED_SEARCH_UNAVAILABLE).toContain("Nothing was changed");
     expect(SCOPED_SEARCH_UNAVAILABLE).toContain("Try again");
     expect(SCOPED_SEARCH_UNAVAILABLE).toContain("owner who shared this access");
+    expect(SCOPED_SEARCH_UNAVAILABLE).toContain("They can say “Help with my Brain” in Claude.");
     expect(SCOPED_SEARCH_UNAVAILABLE).not.toMatch(/HTTP|503|exception/i);
   });
 

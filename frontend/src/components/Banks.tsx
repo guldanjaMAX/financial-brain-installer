@@ -8,16 +8,16 @@ const NO_INVENTORY: BankInventory = { state: "unavailable", accounts: [] };
 
 class UnknownBankStatus extends Error {}
 
-function bankStatusFailure(error: unknown): { message: string; code?: string } {
-  if (error instanceof UnknownBankStatus) return { message: "Your Brain returned an unreadable bank status. Ask your installer to check the app version." };
+export function bankStatusFailure(error: unknown): { message: string; code?: string } {
+  if (error instanceof UnknownBankStatus) return { message: "Your Brain couldn’t read the bank list. Say “Help with my Brain” in Claude." };
   if (!(error instanceof ApiError)) return { message: "Your Brain couldn’t be reached. Check your internet connection and try again." };
   if (error.status === 403) return { message: "Bank status is available to the owner. Sign in with an owner passkey to see it." };
-  if (error.status === 404) return { message: "Bank status is missing from this version of your Brain. Ask your installer to check for an update." };
+  if (error.status === 404) return { message: "This page could not find your bank status. Say “Help with my Brain” in Claude." };
   if (error.body.code === "BANK_STATUS_AUTH_UNAVAILABLE") {
-    return { message: "Your Brain couldn’t check permission to view banks. If this continues, ask your installer to check sign-in.", code: error.body.code };
+    return { message: "Your Brain couldn’t check permission to view banks. If this continues, say “Help with my Brain” in Claude.", code: error.body.code };
   }
   if (error.body.code === "BANK_STATUS_UNAVAILABLE") {
-    return { message: "Your Brain couldn’t read the saved bank status. If this continues, ask your installer to check bank status storage.", code: error.body.code };
+    return { message: "Your Brain couldn’t read the saved bank status. If this continues, say “Help with my Brain” in Claude.", code: error.body.code };
   }
   return { message: "Your Brain returned an error while checking banks. Try again in a moment." };
 }
@@ -60,7 +60,7 @@ export function BankConnectionsSection({ readState, banks, inventory = NO_INVENT
           <h2 className="text-lg font-semibold">We couldn’t check your banks</h2>
           <p className="mt-1 text-sm leading-relaxed">{failure?.message || "Your Brain couldn’t read the saved bank status."} Your saved records are still available.</p>
           {onCheck && <button className={`${BANK_BUTTON} mt-3`} type="button" onClick={onCheck}>Try again</button>}
-          {failure?.code && <details className="mt-2 text-sm"><summary className="min-h-11 cursor-pointer content-center">Installer details</summary><p>{failure.code}</p></details>}
+          {failure?.code && <details className="mt-2 text-sm"><summary className="min-h-11 cursor-pointer content-center">Details for support</summary><p>{failure.code}</p></details>}
         </section>
       )}
       {readState === "unavailable" && rows.length > 0 && (
@@ -80,7 +80,7 @@ export function BankConnectionsSection({ readState, banks, inventory = NO_INVENT
       )}
       {countsAsReady && !setupAvailable && <section className="mb-4 rounded-2xl border border-line bg-card p-5">
         <h2 className="text-lg font-semibold">Bank connections need setup</h2>
-        <p className="mt-1 text-sm text-ink-soft">Ask your installer to set up bank connections for this Brain.</p>
+        <p className="mt-1 text-sm text-ink-soft">To set them up, say “Help with my Brain” in Claude.</p>
       </section>}
       {countsAsReady && banks.writes_paused && <p role="status" className="mb-4 rounded-xl border border-line bg-card p-4 text-sm text-ink-soft">Bank changes are paused during maintenance.</p>}
       {countsAsReady && rows.length === 0 && setupAvailable && <section className="rounded-2xl border border-line bg-card p-5">

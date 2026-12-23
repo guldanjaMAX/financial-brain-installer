@@ -669,7 +669,7 @@ export function PhaseNotice({ phase, status }: { phase: BrainPhase; status: Syst
           <> <a href="#brain-status" className="inline-flex min-h-11 items-center text-accent underline">See Brain status below.</a></>
         )}
       </p>
-      {phase === "empty" && <p className="mt-2 text-[14px] text-ink-soft">Your installer can connect your first source. Once it has been read, ask a question in Explore.</p>}
+      {phase === "empty" && <p className="mt-2 text-[14px] text-ink-soft">To add your first files or email, say “Help with my Brain” in Claude. Once your Brain has read them, ask your first question.</p>}
       {phase === "indexing" && <p className="mt-2 text-[14px] text-ink-soft">You can ask questions now. Meaning search is still catching up.</p>}
       {phase === "indexing" && searchLine && (
         <p className="text-[12.5px] text-ink-soft mt-2">

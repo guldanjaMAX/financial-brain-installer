@@ -75,7 +75,7 @@ describe("home composition", () => {
 
   it("gives an empty Brain a concrete next step without claiming records were loaded", () => {
     const html = renderToStaticMarkup(<PhaseNotice phase="empty" status={null} />);
-    expect(html).toContain("Your installer can connect your first source");
+    expect(html).toContain("To add your first files or email, say “Help with my Brain” in Claude.");
     expect(html).toContain("has not read anything yet");
     expect(html).not.toContain("href=\"#brain-status\"");
   });

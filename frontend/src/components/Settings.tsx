@@ -25,7 +25,7 @@ export function addPasskeyFailure(error: unknown, rehearsal: boolean): { message
   return {
     message: rehearsal
       ? REHEARSAL_PASSKEY_NOTICE
-      : "This Brain could not start or finish adding a passkey. No passkey was added to this Brain, and nothing changed here. Reload Access once. If it is still unavailable, ask your installer to check that the Brain is up to date before trying again.",
+      : "No passkey was added, and nothing changed. Reload this page and try once more. If it still doesn't work, say “Help with my Brain” in Claude.",
     unavailable: true,
   };
 }
@@ -97,12 +97,12 @@ export function BankConnectionsSection({ readState, banks, busy, rehearsal = fal
         </>
       ) : !banks?.configured && bankRows.length === 0 ? (
         <Empty>
-          Bank connections aren't set up for this Brain yet. Your installer can turn them on.
+          Bank connections aren't set up for this Brain yet. To set them up, say “Help with my Brain” in Claude.
         </Empty>
       ) : (
         <>
           {!banks?.configured && (
-            <Attention inset>Bank syncing is not configured. Ask your installer to restore the bank feed settings. Your saved bank status and history remain available below.</Attention>
+            <Attention inset>Bank updates are not set up. You can still review your saved bank status and history below. Say “Help with my Brain” in Claude.</Attention>
           )}
           {!everyday && rehearsal && bankRows.length > 0 ? (
             <Note>

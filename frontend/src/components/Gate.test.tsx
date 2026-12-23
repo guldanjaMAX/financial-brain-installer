@@ -397,7 +397,7 @@ describe("passkey ceremony context", () => {
     expect(documentGate.message).not.toContain("404");
     expect(add.unavailable).toBe(true);
     expect(add.message).toContain("No passkey was added");
-    expect(add.message).toContain("Reload Access once");
+    expect(add.message).toContain("Reload this page and try once more");
     expect(add.message).not.toContain("404");
   });
 
