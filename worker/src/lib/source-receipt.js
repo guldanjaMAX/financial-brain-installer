@@ -710,6 +710,20 @@ export function sourceReceiptIssueCode(error, fallback = DEFAULT_SOURCE_RECEIPT_
     "INVALID_INGEST_RECEIPT",
   ].includes(value))) return "CONFIG_INVALID";
 
+  // The HTTP client may wrap a provider cooldown in a retry deadline.
+  // Prefer the measured status to any prose, including text echoed by a server.
+  const request = error?.code === "deadline_exceeded" && error.cause ? error.cause : error;
+  const status = request?.status;
+  if (status === 429) return "RATE_LIMITED";
+  if (status === 401) return "AUTH_DENIED";
+  if (status === 403) return "REMOTE_PERMISSION_DENIED";
+  if (status === 404) return "REMOTE_NOT_FOUND";
+  if (Number.isInteger(status) && status >= 500 && status <= 599) return "REMOTE_UNAVAILABLE";
+  if (["invalid_json","invalid_delta_page","missing_delta_link"].includes(request?.code)) return "EXTRACTION_FAILED";
+  if (["timeout","deadline_exceeded","transport_error","response_read_error","ETIMEDOUT","ENOTFOUND",
+    "ECONNRESET","EAI_AGAIN","ENETUNREACH","ECONNREFUSED"].includes(request?.code) ||
+    ["AbortError","TimeoutError"].includes(request?.name)) return "NETWORK_UNREACHABLE";
+
   const message = String(error?.message || "");
   if (/PDF.*tim(?:e|ed) out/i.test(message)) return "PDF_PROCESS_TIMEOUT";
   if (/PDF.*process/i.test(message)) return "PDF_PROCESS_FAILED";
