@@ -161,7 +161,8 @@ export async function storedMail(env, { filters, access, scope, request }) {
           WHERE d.document_date IS NULL AND d.deleted_at IS NULL AND ${mail}${visible(pointer)})` : ''} AS undated,
         ${shared ? 'NULL' : `(SELECT json_group_array(json_object('name',box.source,'kind',box.kind,'ingest',box.last_ingest_at,'cursor',box.cursor_updated_at,
           'run',(SELECT run.finished_at FROM sync_runs run WHERE run.source=box.source AND run.finished_at IS NOT NULL
-            AND (run.error IS NULL OR run.error='GOOGLE_CONTENT_PENDING') ORDER BY run.started_at DESC LIMIT 1),
+            AND run.walk_complete=1 AND run.error IS NULL AND run.refusal_reason IS NULL
+            AND coalesce(run.docs_refused,0)=0 AND coalesce(run.docs_failed,0)=0 ORDER BY run.finished_at DESC LIMIT 1),
           'open',(SELECT CASE WHEN run.finished_at IS NULL THEN run.started_at END FROM sync_runs run WHERE run.source=box.source
             ORDER BY run.started_at DESC LIMIT 1),
           'newest',(SELECT max(receipt) FROM found WHERE found.source=box.source),
@@ -207,7 +208,11 @@ export async function storedMail(env, { filters, access, scope, request }) {
       waiting:JSON.parse(facts.waiting).map(([time, unsaved]) => ({ time, unsaved:Boolean(unsaved) })), waitingTotal:facts.waiting_total,
       waitingAfter:Object.fromEntries(rows.map(row => [row.receipt, row.unread_after])),
       mailboxes:facts.mailboxes && JSON.parse(facts.mailboxes).map(({ name, kind, ingest, cursor, run, open, newest:last, filling }) => {
-        const loaded = Math.max(Date.parse(ingest) || 0, Date.parse(cursor) || 0, Number(run) || 0) || null;
+        // A later partial save cannot move a completed mailbox read forward.
+        // Legacy sources may have only the source receipt.
+        const now = Date.now();
+        const valid = value => Number.isFinite(value) && value > 0 && value <= now ? value : 0;
+        const loaded = valid(Number(run)) || Math.max(valid(Date.parse(ingest)), valid(Date.parse(cursor))) || null;
         // A load that is still running, or broke off, already saved mail from
         // after the last finished one.
         return { name, kind, loaded, ahead:loaded !== null && last > loaded, filling:Boolean(filling) || Date.now() - (open || 0) < OPEN_LOAD_MS };
