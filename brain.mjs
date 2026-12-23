@@ -2860,7 +2860,11 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
         // An explicitly configured name is a deliberate choice, and provision
         // writes the name back after it succeeds, so a genuine re-run arrives
         // here with it set. A first run from a fresh manifest cannot.
-        if (!configuredIndex) {
+        //
+        // Resume only the exact creation name bound to this database,
+        // with the same dimensions and metric as a fresh index.
+        if (!configuredIndex && (idxName !== freshVectorizeIndexName(m.client?.slug, cfg.d1_database_id) ||
+            d !== 768 || metric !== "cosine")) {
           die(
             `Vectorize index "${idxName}" already exists, and this manifest did not name it.` + "\n" +
               "  Refusing to adopt it. The name was derived from the client slug, so another" + "\n" +

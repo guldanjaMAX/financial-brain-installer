@@ -93,10 +93,10 @@ test('a lost create reply recomputes the same name on the rerun instead of creat
   await assert.rejects(creationFixture(f.manifest, f.provider, {fault:'create-timeout-committed'}),
     error => { assert.equal(indexCreates(error.fixture).length, 1, 'create committed before lost reply'); return error.code === 'CREATE_REPLY_LOST'; });
   assert.equal(saved(f).vectorize_index, undefined, 'no ownership invented');
-  let rerun;
-  await assert.rejects(creationFixture(f.manifest, f.provider), error => { rerun = error.fixture; return true; });
+  const rerun = await creationFixture(f.manifest, f.provider);
   assert.equal(indexCreates(rerun).length, 0, 'the rerun found the same derived name and did not create a second index');
   assert.equal(rerun.state.indexName, expectedName('synthetic', FIRST_DB));
+  assert.equal(saved(f).vectorize_index, expectedName('synthetic', FIRST_DB), 'the rerun records the index tied to its own database');
 });
 
 test('an index name already recorded by an existing Brain is used exactly as saved', async () => {
