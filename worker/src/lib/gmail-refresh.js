@@ -158,7 +158,7 @@ export function createGmailRefreshAdapter({env,row}) {
     let safeIncoming=incoming;
     if((unsafe||bodyOverBound)&&manifest?.length) {
       const md=incoming.metadata;
-      const delivery=scanEnvelope({content:JSON.stringify(md.gmail_attachment_context)}).shouldRefuse
+      const delivery=scanEnvelope({source_type:'gmail',content:JSON.stringify(md.gmail_attachment_context)}).shouldRefuse
         ?{sender:'withheld sender',sentAt:null,receivedAt:incoming.occurred_at,uri:incoming.uri}:md.gmail_attachment_context;
       safeIncoming={source_type:row.source,source_id:id,title:unsafe?'Email body withheld for credential safety':'Email body exceeds the scheduled reading limit',
         content:unsafe?'The email body was withheld by the credential safety check; attachment readings are accounted for separately.'

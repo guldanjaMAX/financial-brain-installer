@@ -81,6 +81,7 @@ export function gmailPolicyFingerprint({ credentialScannerFingerprint = "", sinc
     query: gmailQuery({ since }),
     excludedLabelIds: [...DEFAULT_EXCLUDED_LABEL_IDS].sort(),
     extractionPolicyVersion: GMAIL_EXTRACTION_POLICY_VERSION,
+    mailAuthenticationPolicy: 1,
     credentialScannerFingerprint: String(credentialScannerFingerprint || ""),
   })).digest("hex");
 }

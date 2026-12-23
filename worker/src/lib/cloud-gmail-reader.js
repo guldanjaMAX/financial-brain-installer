@@ -273,7 +273,7 @@ function extractParts(payload) {
         ...(typeof attachmentId==='string'&&/^[A-Za-z0-9_-]{1,4096}$/.test(attachmentId)?{attachmentId}:{}),
         ...(typeof part.body?.data==='string'?{inlineData:true}:{})};
       // Unsafe names never enter the durable plan. Keep an explicit safe marker.
-      if(scanEnvelope({title:name,content:name}).shouldRefuse) {
+      if(scanEnvelope({source_type:'gmail',title:name,content:name}).shouldRefuse) {
         descriptor.filename='withheld attachment';descriptor.missingStatus='credential_withheld';
       }
       attachments.push({name:descriptor.filename,type:descriptor.mimeType,size:descriptor.size});

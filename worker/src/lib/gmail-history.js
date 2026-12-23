@@ -95,7 +95,7 @@ export function createGmailHistoryAdapter({env,row}) {
           md.gmail_attachment_outcomes=prior?.meta.gmail_attachment_revision===md.gmail_attachment_revision?prior.meta.gmail_attachment_outcomes??[]:[];
           md.gmail_attachment_body_pending=!!incoming.partial_flags?.body_parts_unreadable;
           if(scanEnvelope(incoming).shouldRefuse) {
-            const delivery=scanEnvelope({content:JSON.stringify(md.gmail_attachment_context)}).shouldRefuse
+            const delivery=scanEnvelope({source_type:'gmail',content:JSON.stringify(md.gmail_attachment_context)}).shouldRefuse
               ?{sender:'withheld sender',sentAt:null,receivedAt:incoming.occurred_at,uri:incoming.uri}:md.gmail_attachment_context;
             incoming={source_type:row.source,source_id:id,title:'Email body withheld for credential safety',
               content:'The email body was withheld by the credential safety check; attachment readings are accounted for separately.',
