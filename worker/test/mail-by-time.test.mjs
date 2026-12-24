@@ -14,6 +14,19 @@ const first = reply => reply.answer.split('\n')[0];
 const refs = reply => reply.citations.map(citation => citation.ref);
 const plainWords = reply => assert.doesNotMatch(reply.answer, /\bUTC\b|receipt|projection|corpus|confidence|\d+%/i);
 
+test('laptop Outlook mail uses the saved arrival instant, not midnight UTC of the local day', async t => {
+  const brain = mailBrain(t, { sources:{ outlook:today('13:40') } });
+  for (const [id, day, stamp] of [['a', '21', today('08:00')], ['b', '21', today('09:33')], ['c', '20', yesterday('23:59')]]) {
+    brain.save(id, '2026-12-' + day + 'T00:00:00Z', { source:'outlook', dateSource:'microsoft:provider_timestamp',
+      meta:{ folder_id:'inbox', original_received_at:new Date(stamp).toISOString() } });
+  }
+  const reply = await brain.search('What emails did I get today?');
+  assert.match(reply.answer, /9:33 AM/);
+  assert.match(reply.answer, /8:00 AM/);
+  assert.doesNotMatch(reply.answer, /Subject c/);
+  assert.match(first(await brain.search('What is my newest email?')), /9:33 AM/);
+});
+
 test('a slow side check never pushes the newest mail out of the answer', async t => {
   // The source check of a big Brain runs far longer than its time limit, and
   // every mail that is read after it has to wait for it.

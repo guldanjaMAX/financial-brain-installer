@@ -490,6 +490,13 @@ function validatedFilterDates(filters = {}) {
 
 // Private to a verified receipt request. Never accept this as a caller filter.
 export const MAIL_CHANNEL = Symbol('mail channel');
+// The laptop stores an Outlook message's local calendar day in document_date.
+// Both listing and authorized reread join documents d. Use the original Graph instant.
+export const mailArrivalSql = `CASE WHEN d.date_source='microsoft:provider_timestamp' AND d.source_id LIKE 'outlook:message:%'
+  THEN CASE WHEN d.date_reliable=1 AND json_valid(d.meta) THEN CASE
+    WHEN json_extract(d.meta,'$.original_received_at') GLOB '[0-9]*T*:*:*Z'
+    THEN CAST(round(unixepoch(json_extract(d.meta,'$.original_received_at'),'subsec')*1000) AS INTEGER) END END
+  ELSE d.document_date END`;
 export function narrowingFilterSql(filters, alias, nextParam) {
   const dates = validatedFilterDates(filters);
   const parts = [];
@@ -516,8 +523,14 @@ export function narrowingFilterSql(filters, alias, nextParam) {
   // A date filter must not swallow undated rows silently, but it must not keep
   // them either: "since June" cannot be answered by a document with no date.
   // They are excluded, and the undated count is what the gap engine reports.
-  if (dates.from !== null) add(`${alias}.document_date >= ?N`, dates.from);
-  if (dates.to !== null) add(`${alias}.document_date <= ?N`, dates.to);
+  // Preserve the date index. Local midnight encoded as UTC can differ by more than a day.
+  if (filters[MAIL_CHANNEL] && alias === 'd') {
+    if (dates.from !== null) add('d.document_date >= ?N', dates.from - 2 * 86400000);
+    if (dates.to !== null) add('d.document_date <= ?N', dates.to + 2 * 86400000);
+  }
+  const stamp = filters[MAIL_CHANNEL] ? mailArrivalSql : `${alias}.document_date`;
+  if (dates.from !== null) add(`${stamp} >= ?N`, dates.from);
+  if (dates.to !== null) add(`${stamp} <= ?N`, dates.to);
   return { clause: parts.length ? " AND " + parts.join(" AND ") : "", params, nextParam };
 }
 

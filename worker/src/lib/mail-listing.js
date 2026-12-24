@@ -11,12 +11,12 @@ import { scopeIsUnrestricted } from './grants.js';
 import { NEWEST_MAIL_WINDOW } from './mail-question.js';
 import { currentMemorySql } from './memory-supersession.js';
 import { activeChunkSql } from './retained-ingest.js';
-import { MAIL_CHANNEL, documentAccessSql, narrowingFilterSql, retrievalCandidateProjection, scopeSql } from './store-d1.js';
+import { MAIL_CHANNEL, documentAccessSql, mailArrivalSql, narrowingFilterSql, retrievalCandidateProjection, scopeSql } from './store-d1.js';
 
 export const MAIL_KINDS = Object.freeze(['gmail', 'imap', 'microsoft']);
 // Only the mailbox itself can say when a message came in. The date a sender
 // wrote into a message, or the day a file was saved, cannot.
-export const MAIL_CLOCKS = Object.freeze(['gmail_internal', 'imap_internaldate', 'provider']);
+export const MAIL_CLOCKS = Object.freeze(['gmail_internal', 'imap_internaldate', 'provider', 'microsoft:provider_timestamp']);
 // Counting one period stops here, and the answer then says "at least". The
 // newest mail needs far fewer rows, however large the mailbox is.
 const MAIL_COUNT_LIMIT = 50_000;
@@ -128,7 +128,7 @@ export async function storedMail(env, { filters, access, scope, request }) {
       SELECT d.doc_uid, d.source, ${messageId} AS message_id, coalesce(json_extract(d.meta,'$.part'),1) AS part,
         CASE WHEN d.date_reliable=1 AND d.date_source IN (${quoted(MAIL_CLOCKS)})
           AND typeof(d.document_date)='integer' AND d.document_date BETWEEN 1 AND 8640000000000000
-          THEN d.document_date END AS receipt,
+          THEN ${mailArrivalSql} END AS receipt,
         coalesce(${byKind('src.kind', inInbox)},0) AS inbox,
         coalesce(json_extract(d.meta,'$.gmail_attachment_body_pending'),0)=1 AS unsaved,
         CASE src.kind WHEN 'gmail' THEN json_type(d.meta,'$.labels') IS NULL WHEN 'microsoft' THEN ${outlookFolder}='' ELSE 0 END AS unfiled,
