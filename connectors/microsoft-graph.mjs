@@ -215,6 +215,7 @@ function normalizedCalendarCursor(value) {
     window_end: typeof value.window_end === "string" ? value.window_end : null,
     id_type: value.id_type === IMMUTABLE_CALENDAR_ID_TYPE ? IMMUTABLE_CALENDAR_ID_TYPE : null,
     event_ids: eventIds,
+    absent_after: typeof value.absent_after === "string" ? value.absent_after : null,
     pending_event_ids: normalizePendingEventIds(value, eventIds),
   };
 }
@@ -464,10 +465,15 @@ async function syncOutlookCalendar({ accessToken, fetchImpl, cursor, now, ownerT
   // The window moves every day, and a new one does not say what was deleted:
   // an event can also have aged out of it or have been moved further away.
   // Absence proves nothing, so each of them is looked up by its own id.
+  let absentAfter = prior?.absent_after;
   if (MICROSOFT_ADD_ONLY && baseline && !cursorRecovered && !warnings.length && prior?.id_type === IMMUTABLE_CALENDAR_ID_TYPE) {
+    // Resume after the last check. A full page of permanent errors must not starve later ids.
+    const missing = [...priorEventIds].filter(id => !inventory.has(id));
+    const start = absentAfter ? Math.max(0, missing.findIndex(id => id > absentAfter)) : 0;
+    const ordered = missing.slice(start).concat(missing.slice(0, start));
+    absentAfter = ordered.length > OUTLOOK_CALENDAR_ABSENT_EVENT_CHECKS ? ordered[OUTLOOK_CALENDAR_ABSENT_EVENT_CHECKS - 1] : null;
     let checks = 0;
-    for (const eventId of priorEventIds) {
-      if (inventory.has(eventId)) continue;
+    for (const eventId of ordered) {
       const sourceId = `outlook:event:${eventId}`;
       const found = checks++ < OUTLOOK_CALENDAR_ABSENT_EVENT_CHECKS
         ? await absentCalendarEvent(eventId, window, { accessToken, fetchImpl, ownerTimeZone }) : null;
@@ -504,6 +510,7 @@ async function syncOutlookCalendar({ accessToken, fetchImpl, cursor, now, ownerT
     documents: [...documents.values()],
     deletions: [...deletions.values()],
     eventIds: [...inventory].sort(),
+    absentAfter,
     pendingEventState: pendingEventCursorState(pending),
     deferred_count: pending.size,
     deferred_reason_code: pending.size ? CALENDAR_EVENT_DEFERRED_REASON : null,
@@ -575,6 +582,7 @@ export async function syncMicrosoftGraph({
       window_end: calendar.window.end,
       id_type: IMMUTABLE_CALENDAR_ID_TYPE,
       event_ids: calendar.eventIds,
+      ...(calendar.absentAfter ? { absent_after: calendar.absentAfter } : {}),
       pending_event_ids: calendar.pendingEventState,
     };
     if (!calendar.baseline) authoritativeSnapshot = false;
