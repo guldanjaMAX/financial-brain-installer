@@ -362,7 +362,10 @@ function hasMailCode(value) {
         !/\b(?:passcode|password|access code)\b/i.test(context.at(-1))) return ' ';
     return label;
   });
-  return MAIL_RULES.some(rule => rule.test(screened));
+  // A numbered general ledger account identifies a bookkeeping category.
+  // Keep the number and any independent authentication labels in the scan.
+  const classified = screened.replace(/\bgeneral ledger account code(?= *[:=]? *\d{4,8}\b)/gi, 'general ledger account number');
+  return MAIL_RULES.some(rule => rule.test(classified));
 }
 const MAIL_LABEL = 'mail_authentication_value';
 const REFUSAL_RULES = [...ALL_RULES, {label: MAIL_LABEL, severity: CONFIRMED}];

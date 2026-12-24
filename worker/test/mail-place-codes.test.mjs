@@ -12,6 +12,13 @@ test('the shipped app includes the current mail code pattern', () => {
 });
 const mail = (title, content) => ({ source_type: 'gmail', source_id: 'gmail:m1', title, content,
   metadata: { extracted_as: 'gmail' }, date_source: 'gmail_internal' });
+test('a general ledger account code keeps a bookkeeping email readable', () => {
+  const text = 'Record the warehouse rent invoice under general ledger account code 6210. The bill is USD 980.';
+  assert.equal(scanEnvelope(mail('Rent invoice', text)).shouldRefuse, false);
+  const row = { source: 'gmail', snippet: text };
+  assert.deepEqual(filterThinkCandidates([row]).rows, [row]);
+  assert.equal(scanEnvelope(mail('Rent invoice', text + ' Your account code is 482913.')).shouldRefuse, true);
+});
 const kept = {
   zoom: 'The lease is signed. Rent is $4,200 from January 1.\n\nJoin Zoom Meeting\nhttps://us02web.zoom.us/j/81234567890\nMeeting ID: 812 3456 7890\nPasscode: 482913\n',
   teams: 'Budget is $90,000.\nMicrosoft Teams meeting\nMeeting ID: 234 567 890 12\nPasscode: Ab3dE9\n',
