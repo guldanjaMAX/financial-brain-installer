@@ -118,7 +118,13 @@ export function balanceQuestionDay(tokens, declared = null, isDay = value => /^\
     if (!at(i, 'by')) return;
     const end = until(i + 1, 'order', 'having', 'limit', 'window', 'rows', 'range', 'groups', 'union');
     const first = at(i + 2, '.') ? i + 3 : i + 1;
-    if (at(i - 1, 'group', 'partition')) table ||= savedDay(i + 1, end) || tokens.slice(i + 1, end).some(x => shown.has(x.v));
+    // Only a grouping key can refer to a select-list ordinal. The 1 in
+    // substr(posted_on,1,7) is a function argument, not the balance date.
+    if (at(i - 1, 'group', 'partition')) {
+      table ||= savedDay(i + 1, end);
+      for (let j = i + 1; j < end && !table; j = until(j, ',') + 1)
+        table = shown.has(tokens[j].v) && (j + 1 === end || at(j + 1, ',', 'asc', 'desc'));
+    }
     else if (at(first, 'as_of_date') && at(first + 1, 'desc')) latest ||= within(i, 'over') || at(end, 'limit') && at(end + 1, '1');
   });
   if (table || closing.size > 1 || !latest && days.size > 1) return undefined;
