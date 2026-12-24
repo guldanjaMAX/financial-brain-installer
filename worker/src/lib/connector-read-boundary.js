@@ -101,7 +101,7 @@ export async function connectorScopedEnvironment(env, grant, { onDecision = () =
     if (table === 'sources') return member(a+'.name',scope.sources);
     if (table === 'sync_runs') return member(a+'.source',scope.sources);
     if (table === 'fin_accounts') return permittedAccount(a);
-    if (table === 'bank_feed_items' || table === 'simplefin_connections') return permittedItem(a);
+    if (['bank_feed_items', 'simplefin_connections', 'plaid_revocation_outbox'].includes(table)) return permittedItem(a);
     if (table === 'plaid_account_entity_assignments') return permittedAssignment(a,true);
     if (table === 'simplefin_account_assignments') return permittedAssignment(a,false);
     if (table === 'fin_transactions') return `${accountExists(a)} AND ${member(a+'.source_feed',scope.sources)} AND ${member(a+'.category',scope.categories)}`;

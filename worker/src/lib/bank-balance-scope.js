@@ -9,11 +9,14 @@ export function removedBankSql(row, day, zone) {
   if (/^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day))) {
     const [y, m, d] = day.split('-').map(Number);
     const end = localMidnight(calendarDay(y, m, d + 1), retrievalTimeZone(zone));
-    cutoff = ` AND julianday(i.removed_at)<julianday('${new Date(end).toISOString()}')`;
+    cutoff = ` AND julianday(COALESCE(q.requested_at,i.removed_at))<julianday('${new Date(end).toISOString()}')`;
   }
+  // The owner's own disconnect counts from the moment it was asked, also while
+  // the provider has not confirmed it. A permission the bank withdrew does not.
   return `(${row}.source_feed GLOB 'bank-feed:*' AND EXISTS (
-    SELECT 1 FROM main.bank_feed_items i WHERE i.tenant_id=${row}.tenant_id
-      AND i.item_ref=substr(${row}.source_feed,11) AND i.status='removed'${cutoff}))`;
+    SELECT 1 FROM main.bank_feed_items i LEFT JOIN main.plaid_revocation_outbox q ON q.tenant_id=i.tenant_id AND q.item_ref=i.item_ref
+    WHERE i.tenant_id=${row}.tenant_id AND i.item_ref=substr(${row}.source_feed,11)
+      AND (i.status='removed' OR i.status='permission_revoked' AND q.state IN ('pending','retryable'))${cutoff}))`;
 }
 
 // An account that moved to another link is not removed. Its newest reading

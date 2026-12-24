@@ -478,6 +478,19 @@ test("dated report lines retain last month and explain a removed bank today", as
   assert.doesNotMatch(result.markdown, /2,100\.45/);
 });
 
+test("the owner's own disconnect leaves cash while the provider has not confirmed it", async t => {
+  const f = bankBook(t);
+  // What disconnectPlaidItem saves when the provider does not answer.
+  f.sqlite.exec("UPDATE bank_feed_items SET status='permission_revoked',status_detail='Disconnect requested. Provider removal is pending.' WHERE item_ref='second'");
+  assert.equal((await f.cash()).total_minor, 753255, "a permission the bank withdrew removes nothing");
+  f.sqlite.prepare(`INSERT INTO plaid_revocation_outbox(tenant_id,item_ref,state,outcome_state,attempts,next_attempt_at,requested_at,updated_at)
+    VALUES ('primary','second','retryable','unknown',1,?,?,?)`).run(NOW, NOW, NOW);
+  const home = await f.cash(), preset = await f.balances();
+  assert.deepEqual([home.total_minor, home.complete, home.removed.map(row => row.account_slug)], [543210, true, ["savings-unit"]]);
+  assert.deepEqual([preset.cash[0].total_minor, preset.removed.map(row => row.account_slug)], [543210, ["savings-unit"]]);
+  assert.equal((await f.balances(day(prior))).removed, undefined, "the day before the request is unchanged");
+});
+
 test("a named balance request cannot pick up a different removed account", async t => {
   const f = bankBook(t);
   f.remove();
