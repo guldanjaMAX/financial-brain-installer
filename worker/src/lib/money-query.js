@@ -861,7 +861,9 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
       : position ? 'mq_position' : balanceRead ? 'mq_balance_observations' : `(${scopedTable('fin_balance_snapshots')})`;
     const balanceCurrencyCte = !readsBalances ? '' : `fin_balance_snapshots AS MATERIALIZED (
       SELECT * FROM ${balanceSource}${currency?` WHERE currency='${currency}'`:''})`;
-    const accountsCte = position && checked.references.has('fin_accounts') ? `fin_accounts AS MATERIALIZED (
+    // Payments and coverage may join the same inventory. Restrict their
+    // sibling balance observations only, so both legs still have an account.
+    const accountsCte = position && !usesClean && !readsRaw && checked.references.has('fin_accounts') ? `fin_accounts AS MATERIALIZED (
       SELECT a.* FROM (SELECT s.* FROM mq_balance_accounts s WHERE NOT EXISTS (
         SELECT 1 FROM mq_removed r WHERE r.tenant_id=s.tenant_id AND r.account_slug=s.account_slug
           AND s.superseded_by_id IS NULL)) a ${accountFilter})`
