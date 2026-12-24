@@ -109,8 +109,8 @@ export function outlookMailNotKept(id,why,mail={}){
    attachment_contents_read:false}},{textSource:'native',textReliable:true});
 }
 /** A longer text does not fit in one record. Its start is kept, with a line that says so. */
-export function shortenOutlookMail(envelope,{size,overlap}){
- const most=size+18*(size-overlap),end='\n\n(This email is longer. The rest of it is not in your Brain; open it in Outlook to read it all.)';
+export function shortenOutlookMail(envelope,{size,overlap},maxChunks=20){
+ const most=size+(maxChunks-1)*(size-overlap),end='\n\n(This email is longer. The rest of it is not in your Brain; open it in Outlook to read it all.)';
  if(envelope.content.length<=most)return envelope;
  const start=envelope.content.slice(0,most-end.length),cut=Math.max(start.lastIndexOf('\n'),start.lastIndexOf(' '));
  return {...envelope,content:(cut>start.length-2000?start.slice(0,cut):start.replace(/[\ud800-\udbff]$/,''))+end,metadata:{...envelope.metadata,text_shortened:true}};

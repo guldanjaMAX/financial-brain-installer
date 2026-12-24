@@ -201,6 +201,18 @@ test('a mail the owner only opened is not loaded again, but a new file in it is'
   assert.equal(f.status('m', 'invoice.pdf'), 'extracted');
 });
 
+test('mail that fits twenty chunks keeps its last words, including after being opened again', async t => {
+  const body = 'Shipment to the other warehouse. '.repeat(750).slice(0, 23500) + ' Bring the lilac stamp.';
+  const f = await mailbox(t, [{ id: 'twenty', body }]);
+  for (let turn = 0; turn < 2; turn++) {
+    if (turn) { f.later(DAY); f.touch('twenty'); }
+    await f.turn();
+    const rows = f.rows("SELECT text FROM chunks WHERE doc_uid='outlook:outlook:message:twenty' ORDER BY chunk_ix");
+    assert.equal(rows.length, 20);
+    assert.match(rows.at(-1).text, /Bring the lilac stamp/);
+  }
+});
+
 test('a long file is saved in parts and goes on where it stopped', async t => {
   const f = await mailbox(t, [{ id: 'm', files: [long(), csv()] }]);
   await f.run();

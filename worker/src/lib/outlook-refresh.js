@@ -107,14 +107,14 @@ export function createOutlookRefreshAdapter({env,row,accessToken,transport}){
   next.attachmentsOmitted ||= envelope.metadata?.attachments_omitted===true;
   envelope=restampFirstPartySourceProvenance(sanitizeEnvelope(envelope),{textSource:'native',textReliable:true});
   if(scanEnvelope(envelope).shouldRefuse)envelope=outlookMailNotKept(change.id,'something in it looks like a password or a key',envelope);
-  envelope=restampFirstPartySourceProvenance(shortenOutlookMail(envelope,chunkGeometry(env)),{textSource:'native',textReliable:true});
+  // Reserve a chunk only when restoring a status alongside the mail.
+  const status=!change.removed&&await env.DB.prepare("SELECT 1 AS present FROM documents WHERE source='outlook' AND source_id=? AND deleted_at IS NULL").bind('status:'+id).first();
+  envelope=restampFirstPartySourceProvenance(shortenOutlookMail(envelope,chunkGeometry(env),status?19:20),{textSource:'native',textReliable:true});
   const digest=await hash(JSON.stringify(envelope));
   const prepared=await prepareD1RefreshDocument(env,envelope,{digest,observedAt:c.pending.observedAt});
   const statements=[...(prepared.atomic_statements??[])];let chunks=prepared.chunks??0,textBytes=new TextEncoder().encode(envelope.content).length;
-  if(!change.removed){
-   const status=await env.DB.prepare("SELECT 1 AS present FROM documents WHERE source='outlook' AND source_id=? AND deleted_at IS NULL").bind('status:'+id).first();
-   if(status){const active=await statusEnvelope(change.id,'active');const p=await prepareD1RefreshDocument(env,active,{digest:await hash(digest+':active'),observedAt:c.pending.observedAt});
-    statements.push(...(p.atomic_statements??[]));chunks+=p.chunks??0;textBytes+=new TextEncoder().encode(active.content).length;}
+  if(status){const active=await statusEnvelope(change.id,'active');const p=await prepareD1RefreshDocument(env,active,{digest:await hash(digest+':active'),observedAt:c.pending.observedAt});
+   statements.push(...(p.atomic_statements??[]));chunks+=p.chunks??0;textBytes+=new TextEncoder().encode(active.content).length;
   }
   if(!statements.length)return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[...guards,receipt(false,next.attachmentsOmitted)]};
   return {complete:false,nextCursor:encode(next),guards,item:{id:envelope.source_id,revision:String(next.sequence)+':'+digest,
