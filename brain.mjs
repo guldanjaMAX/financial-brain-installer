@@ -26,7 +26,7 @@ import { MONTHLY_REPORT_ANSWER } from './worker/src/lib/monthly-report-contract.
 import { ensureWorkersDevSubdomain, maskedSubdomainMessage } from "./operations/workers-subdomain.mjs";
 import { CLOUD_COMMIT_GATE_SCHEMA, closeCloudCommitGate, resumeCloudCommitGate } from "./operations/cloud-commit-gate.mjs";
 import { commitMissingDomain, saveMissingDomain } from "./operations/brain-domain-save.mjs";
-import { calendarDeliveryDigest, sendCalendarWindows } from "./connectors/calendar-delivery.mjs";
+import { calendarDeliveryDigest, calendarRevision, sendCalendarWindows } from "./connectors/calendar-delivery.mjs";
 import { readSingleDatesOnce } from './operations/calendar-single-dates.mjs';
 import { SINGLE_DATES_READ } from './worker/src/lib/calendar-single-dates.js';
 import { providerAuthCode } from './worker/src/lib/provider-signin.js';
@@ -17735,7 +17735,7 @@ async function cmdIngestCalendarRun(
       textReliable: envelope.text_reliable,
     });
     // Store the revision with the document so same-ID restores can invalidate a checkpoint.
-    return { ...stamped, metadata: { ...stamped.metadata, calendar_revision: calendarDeliveryDigest(stamped) } };
+    return { ...stamped, metadata: { ...stamped.metadata, calendar_revision: calendarRevision(stamped) } };
   });
   // npm excludes AppleDouble-prefixed directories, even beneath an
   // allowlisted product directory. Keep owner state outside package inventory.

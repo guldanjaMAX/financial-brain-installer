@@ -18,7 +18,7 @@ const events = Array.from({ length: COUNT }, (_, i) => ({
   end: { dateTime: "2031-04-08T16:00:00-07:00", timeZone: "America/Phoenix" },
 }));
 
-async function setup(t) {
+async function setup(t, list = events) {
   const f = await createProductFixture({ env: { BRAIN_TIMEZONE: "America/Phoenix", INGEST_VERSION: { id: "fixture-runtime" } } });
   const home = mkdtempSync(join(tmpdir(), "calendar-again-"));
   t.after(() => { f.close(); rmSync(home, { recursive: true, force: true }); });
@@ -30,7 +30,7 @@ async function setup(t) {
     const url = new URL(String(input));
     if (url.hostname === "www.googleapis.com") {
       seen.tokens.push(url.searchParams.get("syncToken"));
-      const items = url.searchParams.get("syncToken") ? seen.changes ?? [] : events;
+      const items = url.searchParams.get("syncToken") ? seen.changes ?? [] : list;
       return new Response(JSON.stringify({ items, nextSyncToken: `made-up-${seen.tokens.length}` }), { status: 200 });
     }
     assert.equal(url.hostname, "brain.invalid");
@@ -114,4 +114,27 @@ test("a normal day with a few changes makes no extra request", async t => {
   const daily = await x.run();
   assert.equal(daily.updated, 1);
   assert.deepEqual([x.seen.sent.length, x.seen.bulk], [1, 0]);
+});
+
+// The tests above compare this version with itself. This one compares it with the
+// published version: the file holds what 0.4.80 really left behind for 30 made-up
+// events (its state file, and the checksum it stored with each event).
+const published = JSON.parse(readFileSync(new URL("./fixtures/calendar-saved-by-0480.json", import.meta.url), "utf8"));
+
+test("the first load after the update sends only the events whose words changed, not what 0.4.80 already saved", async t => {
+  const x = await setup(t, published.events);
+  assert.equal((await x.run()).created, published.events.length);
+  for (const [uid, revision] of Object.entries(published.stored)) {
+    x.f.raw("UPDATE documents SET meta=json_set(meta,'$.calendar_revision',?) WHERE doc_uid=?", revision, uid);
+  }
+  writeFileSync(x.statePath, JSON.stringify(published.state));
+  const update = await x.run();
+  assert.deepEqual(x.seen.tokens, [null], "the changed words cost one full read");
+  // New words in this version: the owner said no, and the owner has not answered.
+  assert.deepEqual(x.seen.sent.toSorted(), ["gcal:primary:noanswer", "gcal:primary:ownersaidno"], "28 events did not change and are not sent again");
+  assert.equal(update.updated, 2);
+  assert.equal(update.unchanged, published.events.length - 2);
+  await x.run();
+  assert.equal(x.seen.tokens[0]?.startsWith("made-up-"), true, "the next run asks for changes only");
+  assert.equal(x.seen.sent.length + x.seen.bulk, 0);
 });

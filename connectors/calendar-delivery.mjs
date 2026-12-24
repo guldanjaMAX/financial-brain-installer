@@ -61,3 +61,13 @@ export async function sendCalendarWindows({
 }
 
 export const calendarDeliveryDigest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+// The checksum an event is saved with and compared with on a full read. It leaves out an
+// EMPTY `owner_declined`: 0.4.80 saved its events without that field, and an event that did
+// not change must keep the checksum it was saved with, or the first load after the update
+// sends every event again. The empty field itself still travels; it clears an older "no".
+export function calendarRevision(envelope) {
+  if (envelope?.metadata?.owner_declined !== null) return calendarDeliveryDigest(envelope);
+  const { owner_declined: _empty, ...metadata } = envelope.metadata;
+  return calendarDeliveryDigest({ ...envelope, metadata });
+}
