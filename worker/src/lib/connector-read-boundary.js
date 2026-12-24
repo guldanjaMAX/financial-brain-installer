@@ -160,7 +160,7 @@ export async function connectorScopedEnvironment(env, grant, { onDecision = () =
       // trusted reader. Credential and other connection fields stay NULL.
       if (table==='bank_feed_items' || table==='simplefin_connections') {
         const metadata=new Set(table==='bank_feed_items'
-          ? ['tenant_id','item_ref','environment','status','last_synced_at','removed_at']
+          ? ['tenant_id','item_ref','environment','status','last_synced_at','removed_at','connected_at']
           : ['tenant_id','item_ref']);
         projection=[...tables.get(table)].map(column=>metadata.has(column)
           ? `cb_r.${ident(column)}` : `NULL AS ${ident(column)}`).join(',');

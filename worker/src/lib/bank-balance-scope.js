@@ -14,12 +14,15 @@ export function boundSourceSql(a) {
   HAVING count(DISTINCT p.item_ref)=1))`;
 }
 
+function dayEnd(day, zone) {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(localMidnight(calendarDay(y, m, d + 1), retrievalTimeZone(zone))).toISOString();
+}
+
 export function removedBankSql(row, day, zone) {
   let cutoff = '';
   if (/^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day))) {
-    const [y, m, d] = day.split('-').map(Number);
-    const end = localMidnight(calendarDay(y, m, d + 1), retrievalTimeZone(zone));
-    cutoff = ` AND julianday(COALESCE(q.requested_at,i.removed_at))<julianday('${new Date(end).toISOString()}')`;
+    cutoff = ` AND julianday(COALESCE(q.requested_at,i.removed_at))<julianday('${dayEnd(day, zone)}')`;
   }
   // The owner's own disconnect counts from the moment it was asked, also while
   // the provider has not confirmed it. A permission the bank withdrew does not.
@@ -46,6 +49,8 @@ export function replacedReadingSql(account, readings) {
 // Never project its closing over a stored (possibly recomputed) observation.
 export function positionCtes({ accounts, balances, statements, day, zone, through = day }) {
   if (!/^\d{4}-\d\d-\d\d$/.test(through)) throw new Error('Balance cutoff unavailable');
+  // A later connection cannot carry a removed balance across the intervening gap.
+  const end = day && dayEnd(day, zone);
   const statement = { id: '-s.id', as_of_date: 's.period_end', current_minor: 's.closing_balance_minor',
     available_minor: 'NULL', provider_position_minor: 'NULL' };
   const columns = MONEY_TABLE_COLUMNS.fin_balance_snapshots;
@@ -58,7 +63,12 @@ export function positionCtes({ accounts, balances, statements, day, zone, throug
     SELECT a.tenant_id,a.account_slug,${boundSourceSql('a')} AS source_feed FROM ${accounts} a WHERE a.superseded_by_id IS NULL
       AND a.account_kind IN ('checking','savings') AND a.balance_role='asset'),
   mq_retired AS MATERIALIZED (
-    SELECT a.tenant_id,a.account_slug FROM mq_deposits a JOIN mq_gone g USING (tenant_id,source_feed)),
+    SELECT a.tenant_id,a.account_slug FROM mq_deposits a JOIN mq_gone g USING (tenant_id,source_feed)
+    ${end ? `UNION SELECT a.tenant_id,a.account_slug FROM mq_deposits a
+      JOIN main.bank_feed_items i ON i.tenant_id=a.tenant_id AND i.item_ref=substr(a.source_feed,11)
+      JOIN ${balances} b ON b.tenant_id=a.tenant_id AND b.account_slug=a.account_slug
+      JOIN mq_gone g ON g.tenant_id=b.tenant_id AND g.source_feed=b.source_feed
+      WHERE julianday(i.connected_at)>=julianday('${end}') AND b.as_of_date<='${through}' AND b.provenance='feed'` : ''}),
   mq_moved AS MATERIALIZED (
     SELECT DISTINCT a.tenant_id,a.account_slug FROM mq_deposits a JOIN ${balances} o USING (tenant_id,account_slug,source_feed)
       JOIN main.bank_feed_items j ON j.tenant_id=a.tenant_id AND j.item_ref=substr(a.source_feed,11) AND j.status='connected'
