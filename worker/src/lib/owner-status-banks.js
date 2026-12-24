@@ -3,7 +3,7 @@
 // read or shown, and no bank is asked.
 import { bankConnectionHealth, bankHealthRows } from './bank-feed-health.js';
 import { readBankBalanceChecks } from './bank-balance-tie-out.js';
-import { bankLinkAnswers } from './bank-link-answers.js';
+import { BANK_SIGN_IN_ISSUE, UNSHOWN_ISSUE, bankLinkAnswers } from './bank-link-answers.js';
 import { DISCOVERED_LEDGER_REFERENCE_SQL, DISCOVERED_PROVIDER_CONFLICT_SQL, MONEY_FEED_ASSIGNMENTS_SQL, moneyDataLabel,
   moneyItemEnvironmentSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { capital, count, list, monthWords } from './owner-status-words.js';
@@ -59,11 +59,13 @@ const COMMON = new Set(['bank', 'banks', 'the', 'of', 'and', 'credit', 'union', 
 const bankWords = name => (name ?? '').toLowerCase().split(/[^\p{L}\d]+/u).filter(word => word.length > 1 && !COMMON.has(word));
 const sameBank = (a, b) => !bankWords(a).length || !bankWords(b).length || bankWords(a).some(word => bankWords(b).includes(word));
 
-/** What the bank service itself said about a login that no longer works. Quoted, never followed. */
+/** What the bank service itself said about a login that no longer works. Quoted, never followed. The Brain's own sentence is no quote. */
 function notice(json) {
   try {
     const issue = JSON.parse(json || '[]').find(row => row?.kind === 'blocking' && typeof row.text === 'string');
-    return issue ? plainName(issue.text, 140) : null;
+    if ([BANK_SIGN_IN_ISSUE, UNSHOWN_ISSUE].includes(issue?.text)) return issue.text;
+    const said = issue ? plainName(issue.text, 140) : null;
+    return said ? `The bank service says: "${said}".` : null;
   } catch { return null; }
 }
 
@@ -148,7 +150,7 @@ function connectionLine(bank, connection, members, clock) {
   else if (connection.behind) say.push(good === null && since !== null ? `It was connected ${clock.when(since)}.` : 'It is behind: it should check every day.');
   else if (state?.state === 'error') say.push(`The last try${tried === null ? '' : `, ${clock.when(tried)},`} did not finish. It tries again by itself.`);
   else if (good === null) say.push('The first full check comes in by itself.');
-  if (connection.notice && state?.state !== 'healthy') say.push(`The bank service says: "${connection.notice}".`);
+  if (connection.notice && state?.state !== 'healthy') say.push(connection.notice);
   if (['queued', 'running'].includes(history)) say.push('Not all of its rows are in yet.');
   if (history === 'failed') say.push('Some of its rows did not come in.');
   if (members.length) say.push(capital(list(members.map(account => `${account.name} (${account.last ? `newest row ${clock.day(account.last)}` : 'no rows yet'}${

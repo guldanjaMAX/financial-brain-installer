@@ -10,7 +10,7 @@ import { FINANCIAL_CURRENCY_EXPONENTS } from "./financial-money.js";
 import { SIMPLEFIN_EXACT_MINOR_MARK } from "./simplefin-minor-unit-evidence.js";
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from "./bank-feed-profiles.js";
 import { bankConnectionRef } from "./bank-connection-ref.js";
-import { banksNotReached } from "./bank-link-answers.js";
+import { BANK_SIGN_IN_ISSUE, UNSHOWN_ISSUE, banksNotReached } from "./bank-link-answers.js";
 import { simpleFinCoverageStatements, simpleFinCoverageSummaryStatement } from "./simplefin-ledger.js";
 import { simpleFinInventoryGuard, simpleFinTransactionInventory, simpleFinRestoreStatements, simpleFinReconciliationPlan, simpleFinPromotionIntent } from "./simplefin-reconciliation.js";
 import {
@@ -314,7 +314,7 @@ function isRangeAdvisory(entry) {
 const SAFE_ISSUES = new Set([RANGE_ADVISORY, 'The response was capped.',
   'Requested date range exceeds recommended range of 45 days. The response was capped.',
   'The institution is refreshing. Try again later.', 'Reconnect the credit institution to resume updates.',
-  'Access denied', 'Too many requests', UNREADABLE_ISSUE]);
+  'Access denied', 'Too many requests', BANK_SIGN_IN_ISSUE, UNSHOWN_ISSUE, UNREADABLE_ISSUE]);
 
 function safeIssueText(entry, secretFragments) {
   let safe = typeof entry === "string" ? entry
@@ -323,9 +323,13 @@ function safeIssueText(entry, secretFragments) {
       : typeof entry?.text === "string" ? entry.text : UNREADABLE_ISSUE;
   // Provider messages can contain private data even without URL or token syntax.
   // Classify the raw entry separately, then keep only reviewed fixed guidance.
-  if (!SAFE_ISSUES.has(safe.trim())) {
+  if (!SAFE_ISSUES.has(safe.trim()) || safe === UNREADABLE_ISSUE) {
     // A saved advisory may already have had access fragments removed.
-    return safe.includes('[access reference removed]') ? '[access reference removed]' : UNREADABLE_ISSUE;
+    if (safe.includes('[access reference removed]')) return '[access reference removed]';
+    // The protocol's code for a bank login that no longer works says what the hidden words said.
+    if (entry?.code === 'con.auth') return BANK_SIGN_IN_ISSUE;
+    // An older pull saved objects as text: there is no message to look up.
+    return !safe.trim() || safe === UNREADABLE_ISSUE || safe.includes('[object Object]') ? UNREADABLE_ISSUE : UNSHOWN_ISSUE;
   }
   for (const fragment of secretFragments) {
     safe = safe.replaceAll(fragment, "[access reference removed]");
@@ -377,8 +381,10 @@ function validatePayload(payload, { accessUrl = null, omitRangeAdvisory = false 
     transactions += (account.transactions || []).length;
     if (transactions > 10_000) throw new SimpleFinError("simplefin_response_too_large", 502);
   }
-  // Both the current list and the deprecated list can carry blocking issues.
-  const providerIssues = boundedProviderIssues([payload.errlist ?? [], payload.errors ?? []],
+  // Both the current list and the deprecated list can carry blocking issues. The same words in both are one issue.
+  const errlist = payload.errlist ?? [], errors = payload.errors ?? [];
+  const told = new Set(Array.isArray(errlist) ? errlist.map(entry => entry?.msg).filter(msg => typeof msg === "string") : []);
+  const providerIssues = boundedProviderIssues([errlist, Array.isArray(errors) ? errors.filter(entry => !told.has(entry)) : errors],
     entry => omitRangeAdvisory && isRangeAdvisory(entry), accessReferenceFragments(accessUrl));
   return {
     accounts: payload.accounts,
@@ -1399,7 +1405,7 @@ async function pullWindow(env, connection, item, {
   const partial = blockingIssueCount > 0;
   const others = partial && otherBanksAnswered(payload);
   // Which bank did not answer is kept with the warning, so that the others are not called late with it.
-  const silent = others ? banksNotReached(payload, { advisory: isRangeAdvisory,
+  const silent = partial ? banksNotReached(payload, { advisory: isRangeAdvisory,
     answered: account => Array.isArray(account.transactions) && !account[INCOMPLETE_PARTS] }) : null;
   await env.DB.batch([
     env.DB.prepare(
@@ -2011,6 +2017,11 @@ export async function simpleFinFeedStatus(env, {now=null}={}) {
             b.state AS history_state,b.pages_done,b.transactions_seen,b.unread_lines,
             c.backfill_next,c.backfill_end,c.next_pull_at,c.request_day,c.requests_today,
             c.last_errlist_json,c.last_pull_partial,
+            (SELECT json_group_array(DISTINCT a.institution_label) FROM simplefin_account_assignments a
+              WHERE a.tenant_id=i.tenant_id AND a.item_ref=i.item_ref AND a.connection_id IN (
+                SELECT json_extract(b.value,'$.id') FROM json_each(CASE WHEN json_valid(c.last_errlist_json)
+                  THEN json_extract(c.last_errlist_json,'$[0].banks') END) b WHERE json_extract(b.value,'$.sign_in')))
+              AS banks_to_sign_in,
             (SELECT COUNT(*) FROM simplefin_account_assignments a
                LEFT JOIN fin_entities e ON e.tenant_id=a.tenant_id AND e.entity_slug=a.entity_slug
                 AND e.superseded_by_id IS NULL AND e.status='active' AND e.relationship='owned'
@@ -2033,6 +2044,10 @@ export async function simpleFinFeedStatus(env, {now=null}={}) {
     } catch {
       issues = [{ kind: "blocking", text: "SimpleFIN status could not be read safely." }];
     }
+    // The bank's name is its saved label, never SimpleFIN's message.
+    const signIn = JSON.parse(row.banks_to_sign_in || "[]").filter(Boolean);
+    if (signIn.length) issues = issues.map(issue => issue.text === BANK_SIGN_IN_ISSUE
+      ? { ...issue, text: `Sign in again at SimpleFIN for: ${signIn.join(", ")}.` } : issue);
     return {
       item_ref: row.item_ref,
       institution_label: row.institution_label || "SimpleFIN Bridge",

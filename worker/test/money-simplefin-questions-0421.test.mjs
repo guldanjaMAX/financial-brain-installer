@@ -421,6 +421,9 @@ async function renderConnectionStatus(statusBody) {
   };
 }
 
+// SimpleFIN's own words can carry private data, so the page never repeats them (bank-failure-memory.test.mjs).
+const ELSEWHERE = "SimpleFIN reported an issue. Open SimpleFIN Bridge to read its message.";
+
 test("legacy durable SimpleFIN object artifacts fail closed at status and page boundaries", async t => {
   const fixture = await createProductFixture();
   t.after(() => fixture.close());
@@ -455,11 +458,11 @@ test("legacy durable SimpleFIN object artifacts fail closed at status and page b
   fixture.raw(`UPDATE simplefin_connections SET last_errlist_json=? WHERE item_ref='legacy-feed'`,
     JSON.stringify(["Readable string control."]));
   const control = await simpleFinFeedStatus(fixture.env);
-  assert.deepEqual(control.connections[0]?.provider_errors, ["Readable string control."],
-    "green control: an ordinary persisted provider string remains readable");
+  assert.deepEqual(control.connections[0]?.provider_errors, [ELSEWHERE],
+    "green control: a message that can be read in SimpleFIN Bridge is told apart from an unreadable one");
 });
 
-test("SimpleFIN provider objects remain readable through maintenance, status, and page rendering", async t => {
+test("SimpleFIN provider objects keep a next step for the owner through maintenance, status, and page rendering", async t => {
   const fixture = await createProductFixture({ env: {
     BANK_FEED_PROVIDER: "simplefin",
     BANK_FEED_ENV: "production",
@@ -471,8 +474,10 @@ test("SimpleFIN provider objects remain readable through maintenance, status, an
   const setupToken = Buffer.from(claimUrl, "utf8").toString("base64");
   const unreadable = "SimpleFIN reported an issue without readable details.";
   const providerCases = [
-    { entry: { text: "Provider needs attention.", code: "fixture_attention" }, expected: "Provider needs attention." },
-    { entry: "String control.", expected: "String control." },
+    { entry: { text: "Provider needs attention.", code: "fixture_attention" }, expected: ELSEWHERE },
+    { entry: "String control.", expected: ELSEWHERE },
+    { entry: { msg: "Too many requests", code: "gen." }, expected: "Too many requests" },
+    { entry: { msg: "Synthetic bank needs attention.", code: "con.auth" }, expected: "A bank needs a new sign-in. Open SimpleFIN Bridge to see which one." },
     { entry: { code: "fixture_without_text" }, expected: unreadable },
     { entry: null, expected: unreadable },
     { entry: ["nested provider issue"], expected: unreadable },
@@ -514,10 +519,10 @@ test("SimpleFIN provider objects remain readable through maintenance, status, an
 
   const { calls, rendered } = await renderConnectionStatus(statusBody);
   assert.ok(calls.includes("/api/bank-feed/status"), "the real connection-status rendering decision ran");
-  assert.ok(rendered.includes("Provider needs attention."));
-  assert.ok(rendered.includes("String control."), "string provider messages remain a green control");
+  for (const text of expectedErrors) assert.ok(rendered.includes(text), text);
   assert.ok(rendered.includes("SimpleFIN reported an issue without readable details."));
   assert.equal(rendered.includes("[object Object]"), false);
+  assert.doesNotMatch(JSON.stringify([rendered, storedIssues]), /needs attention|String control/);
   for (const [index, { entry, expected }] of providerCases.entries()) {
     entries = [entry];
     const before = providerPulls;
