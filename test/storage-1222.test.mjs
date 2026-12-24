@@ -398,7 +398,8 @@ test('a full daily save releases its lock and stops before the next source', asy
   assert.equal(released,true);
 });
 
-test('a mixed folder under pressure saves changed text, holds the photo and reports no cloud delay', async t => {
+for (const empty of [false,true]) test((empty?'a previously empty folder':'a mixed folder')+
+  ' under pressure saves changed text, holds the photo and reports no cloud delay', async t => {
   const {cmdIngestLocal,credentialScannerFingerprint} = await import('../brain.mjs');
   const ingest=await import('../ingest/run.mjs');
   const {ingestPlanStore}=await import('./helpers/ingest-plan-store.mjs');
@@ -412,10 +413,10 @@ test('a mixed folder under pressure saves changed text, holds the photo and repo
   writeFileSync(manifest,'{}');
   writeFileSync(join(path,'note.txt'),content);
   writeFileSync(join(path,'photo.png'),bytes);
-  const state={version:1,done:{'note.txt':'earlier'},skipped:{},credential_scanner_fingerprint:credentialScannerFingerprint()};
+  const state={version:1,done:empty?{}:{'note.txt':'earlier'},skipped:{},credential_scanner_fingerprint:credentialScannerFingerprint()};
   const store=ingestPlanStore();
   t.after(()=>store.db.close());
-  store.put('cabinet:note.txt');
+  if (!empty) store.put('cabinet:note.txt');
   const saved=[],receipts=[];
   const result=await cmdIngestLocal({brain:{domain:'fixture.invalid'}},manifest,{path,source:'cabinet'},{
     withSourceIngestLock:async (_options,run)=>run({assertOwned(){}}),

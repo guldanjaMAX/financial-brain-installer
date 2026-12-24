@@ -16351,7 +16351,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   try {
 
   folderStorage = opening?.storage_percent;
-  if (!previouslyKnownKeys.size && !feedMode && !reportFolder && storageWait(folderStorage,"first"))
+  // A successful walk of an empty folder also saved its scanner fingerprint.
+  if (!previouslyKnownKeys.size && !savedState.credential_scanner_fingerprint && !feedMode && !reportFolder && storageWait(folderStorage,"first"))
     throw storageHold(folderStorage);
   const pendingLocalUids = Object.keys(state.removed || {});
   if (pendingLocalUids.some((uid) => !uid.startsWith(`${sourceName}:`))) {
