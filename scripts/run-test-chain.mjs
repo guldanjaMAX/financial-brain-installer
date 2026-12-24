@@ -14,6 +14,8 @@ const RELEASE_REGRESSION_COMMANDS = [
   "node --test test/daily-script-host-off.test.mjs",
   "node --test worker/test/bank-file-posting-day.test.mjs",
   "node --test test/mail-code-recheck.test.mjs",
+  "node --test test/mail-rule-clock-1224.test.mjs",
+  "node --test worker/test/provider-timer-workerd-1224.test.mjs",
   "node --test worker/test/mail-place-codes.test.mjs",
   "node --test test/drive-partly-read-again.test.mjs",
   "node --test test/fill82-bank-layouts.test.mjs",

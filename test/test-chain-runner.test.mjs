@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,13 @@ const readOrder = () => readFileSync(logPath, "utf8").trim().split("\n").filter(
 const resetLog = () => writeFileSync(logPath, "", "utf8");
 
 try {
+  // A test file without a line in the chain never runs. The two tests that guard
+  // the 12-24 repairs (timer receiver in workerd, Gmail rule clock) had none.
+  const listed = new Set(TEST_COMMANDS.flatMap((item) => item.split(" ").filter((word) => word.endsWith(".test.mjs"))));
+  const unlisted = ["test", "worker/test"].flatMap((folder) => readdirSync(join(ROOT, folder))
+    .filter((name) => name.endsWith(".test.mjs")).map((name) => `${folder}/${name}`)).filter((file) => !listed.has(file));
+  assert.deepEqual(unlisted, [], "npm test must run every test file in test/ and worker/test/");
+
   // Tests added after the legacy chain was frozen are projected out by name, so
   // the original 172 commands and their order stay provable byte-for-byte. The
   // projection list must never be used to hide an edit to an original command.
