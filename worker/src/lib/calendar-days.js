@@ -126,13 +126,14 @@ function wordMatch(words, text) {
 const searchable = (row, meta) => [savedTitle(row.title), meta.attendees, meta.organizer_email, meta.location].join(' ');
 
 /** SQL that keeps every row a word could match; JavaScript then decides. A row
- * with accents or another script is always kept, because LIKE cannot fold them. */
+ * with accents or another script is always kept, because LIKE cannot fold them.
+ * D1 reads a pattern of at most 50 bytes: 40 plain letters, or 16 of any script. */
 function wordSql(words, first) {
   if (!words.length) return { sql: '', binds: [] };
   const text = `(r.title||' '||IFNULL(${field('attendees')},'')||' '||IFNULL(${field('organizer_email')},'')||' '||IFNULL(${field('location')},''))`;
   const other = `(substr(r.title,1,length(r.title)-13)||IFNULL(${field('attendees')},'')||IFNULL(${field('location')},'')) GLOB '*[^ -~]*' OR ${text} LIKE '%''%'`;
   return { sql: ` AND (${field('recurring_event_id')} IS NOT NULL OR ${other} OR (${words.map((_, i) => `${text} LIKE ?${first + i}`).join(' AND ')}))`,
-    binds: words.map(word => '%' + (word.length > 3 ? word.replace(/s$/, '') : word).slice(0, 40) + '%') };
+    binds: words.map(word => '%' + (word.length > 3 ? word.replace(/s$/, '') : word).slice(0, /^[ -~]*$/.test(word) ? 40 : 16) + '%') };
 }
 
 const RULE = `IFNULL(${field('recurrence')},'')`;
