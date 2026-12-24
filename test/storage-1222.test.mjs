@@ -287,6 +287,34 @@ for (const safe of [false,true]) test('full update '+(safe ? 'reclaims before mi
   assert.equal((await first("SELECT text FROM chunks WHERE doc_uid='drive:photo'")).text,'Synthetic photo text');
 });
 
+test('a waiting OneDrive photo does not replay accepted text on the same delta', async () => {
+  const {syncMicrosoftGraph} = await import('../connectors/microsoft-graph.mjs');
+  const delta='https://graph.microsoft.com/v1.0/drives/d/root/delta?token=';
+  let cursor={drives:{d:delta+'before'},photo_reader_drives:['d']}, downloads=0;
+  async function read(tag, percent=92) {
+    const result=await syncMicrosoftGraph({accessToken:'fixture',driveIds:['d'],includePersonalDrive:false,
+      includeCalendar:false,mailFolderIds:[],cursor,storagePercent:percent,fetchImpl:async input=>{
+        if (new URL(input).hostname==='fixture.sharepoint.com') {
+          downloads++;
+          return new Response(content+' '+tag);
+        }
+        return Response.json({value:[
+          {id:'p',name:'scan.png',file:{mimeType:'image/png'},deleted:percent<92?{}:undefined},
+          {id:'t',name:'bill.txt',file:{mimeType:'text/plain'},eTag:tag,'@microsoft.graph.downloadUrl':'https://fixture.sharepoint.com/bill.txt'}
+        ].filter(item=>!item.deleted),'@odata.deltaLink':delta+'after'});
+      }});
+    cursor=JSON.parse(JSON.stringify(result.proposed_cursor));
+    return result.documents.length;
+  }
+  assert.equal(await read('one'),1);
+  assert.equal(await read('one'),0);
+  assert.equal(await read('two'),1);
+  assert.equal(await read('two',80),0);
+  assert.equal(downloads,2);
+  assert.equal(cursor.drives.d,delta+'after');
+  assert.equal(cursor.delivered_drive_items,undefined);
+});
+
 test('under pressure a changed document still loads and a photo remains on its original delta', async () => {
   const {syncMicrosoftGraph} = await import('../connectors/microsoft-graph.mjs');
   const delta='https://graph.microsoft.com/v1.0/drives/d/root/delta?token=';

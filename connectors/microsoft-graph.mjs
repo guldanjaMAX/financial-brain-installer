@@ -703,9 +703,13 @@ export async function syncMicrosoftGraph({
       continue;
     }
     let photoWaiting = false;
+    // A photo pins the delta. Remember only versions from a committed delivery on that delta.
+    const priorItems = saved && prior.delivered_drive_items?.[driveId];
+    const delivered = new Map(Array.isArray(priorItems) ? priorItems : []);
+    const accepted = [];
     if (saved) authoritativeSnapshot = false;
     const url = new URL(`${GRAPH}/drives/${encodeURIComponent(driveId)}/root/delta`);
-    url.searchParams.set("$select", "id,name,file,folder,deleted,lastModifiedDateTime,webUrl,size,parentReference,@microsoft.graph.downloadUrl");
+    url.searchParams.set("$select", "id,name,file,folder,deleted,eTag,lastModifiedDateTime,webUrl,size,parentReference,@microsoft.graph.downloadUrl");
     const page = await deltaCollection({ initialUrl: saved || url.toString(), accessToken, fetchImpl });
     const latestItems = new Map(page.items.filter(item => item?.id).map(item => [String(item.id), item]));
     for (const item of latestItems.values()) {
@@ -725,6 +729,12 @@ export async function syncMicrosoftGraph({
       if (storageWait(storagePercent,"photo") &&
           (photoExtension(item.file.mimeType) || photoMime("." + item.name?.split(".").pop()?.toLowerCase()))) {
         photoWaiting = held = true;
+        continue;
+      }
+      const tag = item.eTag || item["@odata.etag"];
+      const versioned = typeof tag === "string" && tag && !isImageFile(item.name, item.file.mimeType);
+      if (versioned && delivered.get(item.id) === tag) {
+        accepted.push([item.id, tag]);
         continue;
       }
       const downloadUrl = await driveItemDownloadUrl(driveId, item, auth);
@@ -766,7 +776,9 @@ export async function syncMicrosoftGraph({
         }
       }
       documents.push(envelope);
+      if (versioned) accepted.push([item.id, tag]);
     }
+    if (photoWaiting && accepted.length) (proposed.delivered_drive_items ??= Object.create(null))[driveId] = accepted;
     if (!MICROSOFT_ADD_ONLY) deletions.push(...page.deletions.filter((item) => item?.id).map((item) => ({
       source_type: "microsoft", source_id: `drive:item:${driveId}:${item.id}`,
       removal_cause: tombstoneCause(item),
