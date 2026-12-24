@@ -4519,7 +4519,7 @@ export const sourceFreshnessSql = ({
   ${includeStorageCounts ? `WITH source_storage AS (
     SELECT d.source, COUNT(*) AS stored_documents,
            MAX(CASE WHEN d.date_reliable=1 AND typeof(d.document_date)='integer'
-             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN d.document_date END) AS newest_item_at,
+             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN ${mailArrivalSql} END) AS newest_item_at,
            SUM(EXISTS (SELECT 1 FROM chunks c WHERE c.doc_uid=d.doc_uid AND trim(c.text) <> '')) AS text_documents
       FROM documents d
      WHERE d.deleted_at IS NULL${customApiVisibilitySql('d', includeCurrentCustomApi)}${freshnessSourceFilter('d.source', sourceCount)}
@@ -5080,7 +5080,7 @@ export async function recentSourceItemDates(env) {
     WITH recent AS MATERIALIZED (
       SELECT rowid AS id FROM documents INDEXED BY idx_documents_date ORDER BY document_date DESC LIMIT 5000
     )
-    SELECT d.source, MAX(d.document_date) AS newest FROM recent
+    SELECT d.source, MAX(${mailArrivalSql}) AS newest FROM recent
       CROSS JOIN documents d ON d.rowid=recent.id
       WHERE d.deleted_at IS NULL AND d.date_reliable=1 AND typeof(d.document_date)='integer'
         AND d.document_date BETWEEN -62135596800000 AND 253402300799999${customApiVisibilitySql("d", present)}
@@ -5664,7 +5664,7 @@ const inventoryDocumentCtesSql = ({ includeCurrentCustomApi = true, bounded = fa
            d.source AS physical_source,
            d.source_id,
            CASE WHEN d.date_reliable=1 AND typeof(d.document_date)='integer'
-             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN d.document_date END AS item_date,
+             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN ${mailArrivalSql} END AS item_date,
            d.ingested_at,
            d.text_source,
            d.text_reliable,

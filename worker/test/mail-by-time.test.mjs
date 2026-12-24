@@ -27,6 +27,14 @@ test('laptop Outlook mail uses the saved arrival instant, not midnight UTC of th
   assert.match(first(await brain.search('What is my newest email?')), /9:33 AM/);
 });
 
+test('the newest dated Outlook item in email status uses the arrival time', async t => {
+  const brain = mailBrain(t, { sources:{ outlook:today('13:40') } });
+  brain.save('a', '2026-12-21T00:00:00Z', { source:'outlook', dateSource:'microsoft:provider_timestamp',
+    meta:{ folder_id:'inbox', original_received_at:new Date(today('09:33')).toISOString() } });
+  const reply = await brain.think('Is my email up to date?');
+  assert.match(reply.answer, /Newest dated item today at 9:33 AM/);
+});
+
 test('a slow side check never pushes the newest mail out of the answer', async t => {
   // The source check of a big Brain runs far longer than its time limit, and
   // every mail that is read after it has to wait for it.
