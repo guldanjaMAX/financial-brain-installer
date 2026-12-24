@@ -42,7 +42,8 @@ function scheduledDatabase() {
     );
     CREATE TABLE documents (
       doc_uid TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT,
-      meta TEXT, deleted_at TEXT, document_date INTEGER, date_reliable INTEGER DEFAULT 0
+      meta TEXT, deleted_at TEXT, document_date INTEGER, date_reliable INTEGER DEFAULT 0,
+      date_source TEXT
     );
     CREATE TABLE chunks (doc_uid TEXT NOT NULL, text TEXT NOT NULL);
     CREATE TABLE document_source_inventory (source TEXT PRIMARY KEY);
