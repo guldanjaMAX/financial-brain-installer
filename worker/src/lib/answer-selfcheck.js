@@ -1,4 +1,5 @@
 import { readWithPostingChecks } from './ledger-reader.js';
+import { currentMoneyLinksSql } from './feed-replaces-import.js';
 import { positionInputs } from './money-balance-evidence.js';
 import { queryMoney } from './money-query.js';
 import { cleanMoneyCtes } from './clean-money.js';
@@ -220,10 +221,10 @@ function balances(kind, through, tenant, engine, environment, accountKind, trace
     AND b.currency=a.currency AND b.basis_state='confirmed' AND b.as_of_date<='${through}'
     AND b.current_minor IS NOT NULL`;
   const accounts = engine
-    ? `SELECT a.currency,(SELECT ${trace ? 'json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,a.account_kind)' : 'b.current_minor'} FROM fin_balance_snapshots b WHERE ${snapshotFilter}
+    ? `SELECT a.tenant_id,a.account_slug,a.currency,(SELECT json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,a.account_kind,b.recorded_at) AS entry FROM fin_balance_snapshots b WHERE ${snapshotFilter}
        ORDER BY b.as_of_date DESC,b.recorded_at DESC,b.id DESC LIMIT 1) AS balance
        FROM fin_accounts a WHERE ${accountFilter}`
-    : `SELECT a.currency,${trace ? `json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,${accountKind})` : 'b.current_minor'} AS balance FROM fin_accounts a LEFT JOIN fin_balance_snapshots b
+    : `SELECT a.tenant_id,a.account_slug,a.currency,json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,${accountKind},b.recorded_at) AS balance FROM fin_accounts a LEFT JOIN fin_balance_snapshots b
        ON ${snapshotFilter} AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', environment)}
        WHERE ${accountFilter} AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)} AND NOT EXISTS (
          SELECT 1 FROM fin_balance_snapshots newer WHERE newer.tenant_id=b.tenant_id
@@ -232,10 +233,14 @@ function balances(kind, through, tenant, engine, environment, accountKind, trace
            AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'newer', environment)}
            AND (newer.as_of_date,newer.recorded_at,newer.id)>(b.as_of_date,b.recorded_at,b.id)
        )`;
-  const amount = trace ? "json_extract(balance,'$[3]')" : 'balance';
+  const amount = "json_extract(balance,'$[3]')";
   return `SELECT currency, CASE WHEN count(${amount})=count(*) THEN sum(${amount}) END AS figure,
     count(${amount}) AS evidence${trace ? ',json_group_array(json(balance)) AS entries' : ''}
-    FROM (${accounts}) GROUP BY currency ORDER BY currency`;
+    FROM (SELECT x.*,row_number() OVER (PARTITION BY x.tenant_id,coalesce(l.live_account_slug,x.account_slug)
+      ORDER BY json_extract(balance,'$[2]') DESC,json_extract(balance,'$[5]') DESC,json_extract(balance,'$[0]') DESC) AS rn
+      FROM (${accounts}) x LEFT JOIN (${currentMoneyLinksSql.replaceAll('mq_base_accounts','fin_accounts')}) l
+        ON x.tenant_id=l.tenant_id AND x.account_slug IN (l.live_account_slug,l.manual_account_slug))
+    WHERE rn=1 GROUP BY currency ORDER BY currency`;
 }
 
 function questions(today, tenant, environment, zone, trace = false, accountKind = reviewedKind, copies = '[]') {

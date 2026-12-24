@@ -1,5 +1,6 @@
 import { boundSourceSql, removedBankSql, replacedReadingSql } from "./bank-balance-scope.js";
 import { accountKindReviewSql, applyAccountKindReview, effectiveAccountKindSql } from "./fin-account-kinds.js";
+import { currentMoneyLinksSql } from "./feed-replaces-import.js";
 
 /**
  * fin-d1 — the read path over the structured financial ledger (migration 0015).
@@ -467,6 +468,24 @@ export async function ledgerCashPosition(
     considered.push(account);
     if (!conflicts.includes(account)) figures.set(account.account_slug, read.figure);
   }
+  // An approved bank/file pair is one deposit. Decide after removal so
+  // a retained file balance can stand on its own.
+  if (considered.some(a => a.feed_mode === "manual") && considered.some(a => a.feed_mode === "live")) {
+    const links = await safeAll(env, `WITH mq_base_accounts AS (SELECT * FROM fin_accounts WHERE tenant_id=?)
+      ${currentMoneyLinksSql}`, [tenantId]);
+    balanceUnavailable ||= links.unavailable;
+    const copies = new Set();
+    for (const { manual_account_slug: file, live_account_slug: live } of links.results) {
+      if (!figures.has(file) || !figures.has(live)) continue;
+      const a = figures.get(file), b = figures.get(live);
+      const fileNewer = a && (!b || a.as_of > b.as_of || a.as_of === b.as_of &&
+        (a.recorded_at > b.recorded_at || a.recorded_at === b.recorded_at && a.id > b.id));
+      copies.add(fileNewer ? live : file);
+    }
+    for (let i = considered.length - 1; i >= 0; i--)
+      if (copies.has(considered[i].account_slug)) considered.splice(i, 1);
+    for (const slug of copies) figures.delete(slug);
+  }
   const conflict = considered.some(account => conflicts.includes(account));
 
   // ISO dates sort chronologically as text, which is why every date in this
@@ -615,7 +634,7 @@ async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null) {
   return {
     unavailable,
     figure: {
-      as_of: row.as_of,
+      as_of: row.as_of, recorded_at: row.recorded_at, id: row.id,
       amount_minor: Number(row.amount_minor),
       currency: row.currency,
       figure_source: row.figure_source,
