@@ -12,12 +12,25 @@ test('the shipped app includes the current mail code pattern', () => {
 });
 const mail = (title, content) => ({ source_type: 'gmail', source_id: 'gmail:m1', title, content,
   metadata: { extracted_as: 'gmail' }, date_source: 'gmail_internal' });
-test('a general ledger account code keeps a bookkeeping email readable', () => {
-  const text = 'Record the warehouse rent invoice under general ledger account code 6210. The bill is USD 980.';
-  assert.equal(scanEnvelope(mail('Rent invoice', text)).shouldRefuse, false);
-  const row = { source: 'gmail', snippet: text };
-  assert.deepEqual(filterThinkCandidates([row]).rows, [row]);
-  assert.equal(scanEnvelope(mail('Rent invoice', text + ' Your account code is 482913.')).shouldRefuse, true);
+test('an account code in bookkeeping mail keeps the mail readable', () => {
+  for (const line of ['Record the warehouse rent under general ledger account code 6210.', 'Please use GL account code 6210 for the rent.',
+    'Post it to expense account code 5010.', 'The account code is 6210 for repairs.', 'Account code: 6210', 'Use account code 621000 for this bill.',
+    'Vendor: Oak Supply\nAccount code: RENT01\nVisit the portal to log in and pay this invoice.', '> Account code: 6210',
+    'Please verify the amount and post it to account code 6210.', 'This one-time charge goes to account code 6210. The quote is valid for 30 days.',
+    'Account code 6210 is right. The offer expires in January. Bank account verification is done.']) {
+    const text = line + ' The bill is USD 980.';
+    assert.equal(scanEnvelope(mail('Rent invoice', text)).shouldRefuse, false, line);
+    const row = { source: 'gmail', snippet: text };
+    assert.deepEqual(filterThinkCandidates([row]).rows, [row], line);
+  }
+  assert.equal(scanEnvelope(mail('Account code for the new rent', '6210')).shouldRefuse, false);
+});
+test('an account code used to sign in is still held back', () => {
+  for (const line of ['Your account code is 482913.', 'Account code: 482913. It expires in 10 minutes.', 'To sign in, use account code 482913.',
+    'Account code 482913. Do not share it with anyone.', 'Verify it is you. Account code: 482913', '482913 is your account code.',
+    'Post the rent under GL account code 6210. Your account code is 482913.', 'Post the rent under GL account code 6210. Your login code: 482913',
+    'Your account verification code is 482913'])
+    assert.equal(scanEnvelope(mail('Rent invoice', line)).shouldRefuse, true, line);
 });
 const kept = {
   zoom: 'The lease is signed. Rent is $4,200 from January 1.\n\nJoin Zoom Meeting\nhttps://us02web.zoom.us/j/81234567890\nMeeting ID: 812 3456 7890\nPasscode: 482913\n',

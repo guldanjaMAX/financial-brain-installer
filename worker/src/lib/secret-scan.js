@@ -346,6 +346,9 @@ const MAIL_RULES = [
 const place = /\b(?:gate|door|garage|building|lobby|unit|lock[ -]?box|key[ -]?box|wi[ -]?fi|wlan|meeting|webinar|conference|bridge|google meet)[\s:-]+(?:(?:access|entry|security)\s+)?$/i;
 const invitation = /\b(?:(?:meeting|webinar|conference|event|besprechung)[ -](?:id|number|link|bridge|call)|join (?:the |your |a )?(?:(?:zoom|microsoft teams|teams|webex|google meet) )?(?:meeting|webinar|call)|(?:microsoft teams|zoom|webex)[ -]meeting|google meet|dial[ -]?in|einwahl|reunión de (?:zoom|teams|webex)|id de (?:la )?reunión)\b/i;
 const signIn = /\b(?:one[ -]?time|temporary|verification|authentication|log[ -]?in|sign[ -]?in|reset|account|2fa|mfa|otp)\b/i;
+// A short life, a warning not to share it, or another sign-in code beside it.
+const signInNearby = /\b(?:expires? (?:in|after) \d+ ?(?:min|sec|hour)|valid for \d+ ?(?:min|sec|hour)|(?:do not|don't|never) share|verify (?:it is|it's|that it's|your (?:account|identity|email|sign|log))|(?:verification|authentication|one[ -]?time|login) (?:code|pass)|otp|2fa|mfa)/i;
+const signInSentence = /\bto (?:sign|log)[ -]?in\b/i;
 const ambiguous = /\b(?:passcode|password|access code|security code)\b/gi;
 function hasMailCode(value) {
   if (!/\b(?:code|passcode|password|otp|use|enter)\b/i.test(value)) return false;
@@ -362,9 +365,14 @@ function hasMailCode(value) {
         !/\b(?:passcode|password|access code)\b/i.test(context.at(-1))) return ' ';
     return label;
   });
-  // A numbered general ledger account identifies a bookkeeping category.
-  // Keep the number and any independent authentication labels in the scan.
-  const classified = screened.replace(/\bgeneral ledger account code(?= *[:=]? *\d{4,8}\b)/gi, 'general ledger account number');
+  // "Account code" is bookkeeping (GL account code 6210) unless the owner is
+  // addressed or the text around it speaks of signing in. Only the label
+  // changes: the number and every other label stay in the scan.
+  const classified = screened.replace(/(\byour )?\baccount code\b/gi, (label, your, offset) => {
+    const before = screened.slice(Math.max(0, offset - 160), offset), after = screened.slice(offset, offset + 200);
+    const sentence = before.split(/[.!?\n]/).at(-1) + after.split(/[.!?\n]/)[0];
+    return your || signInNearby.test(before + after) || signInSentence.test(sentence) ? label : 'account number';
+  });
   return MAIL_RULES.some(rule => rule.test(classified));
 }
 const MAIL_LABEL = 'mail_authentication_value';
