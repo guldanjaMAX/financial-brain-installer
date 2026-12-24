@@ -599,7 +599,7 @@ async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null) {
              AND (${removedBankSql("a", asOf, env.BRAIN_TIMEZONE)} OR ${replacedReadingSql("a", "figures")})) AS removed_figure
       FROM fin_accounts a LEFT JOIN figures f ON 1
      WHERE a.tenant_id=? AND a.account_slug=? AND a.superseded_by_id IS NULL
-     ORDER BY removed_figure ASC, f.as_of DESC, f.figure_source DESC, f.recorded_at DESC, f.id DESC
+     ORDER BY removed_figure ASC, f.as_of DESC, f.recorded_at DESC, f.figure_source DESC, f.id DESC
      LIMIT 1`,
     [tenantId, accountSlug, tenantId, accountSlug, tenantId, accountSlug],
   );
