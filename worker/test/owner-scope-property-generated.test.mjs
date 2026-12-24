@@ -453,7 +453,7 @@ for (const [name, before, after, operation, alias, special] of [
   ['ownership selection', 'resolveOwnershipScope(inventory, intent.modelAccountScope || intent.entityKind)', 'null', 'balance', 'business'],
   ['unknown completeness', 'if (ownershipScope?.unknown.length)', 'if (false)', 'balance', 'business', 'unknown'],
   ['empty denominator', 'if (intent.ownershipScope?.empty) return', 'if (false) return', 'out', 'business', 'empty'],
-  ['reader inventory fence', 'readEffectiveBalances(env, inventory,', 'readEffectiveBalances(env, accounts,', 'balance', 'business'],
+  ['reader inventory fence', 'readBalancePosition(env, inventory,', 'readBalancePosition(env, accounts,', 'balance', 'business'],
   ['nickname intersection', 'accounts = accountsForSelector(accounts, selector);', 'accounts = ownershipScope.accounts;', 'balance', 'Business Reserve', 'nickname'],
   ['missing nickname refusal', 'accounts = accountsForSelector(accounts, intent.accountSelector, Boolean(intent.modelAccountScope), intent.kind === \'balance\');', 'accounts = accountsForSelector(accounts, intent.accountSelector, Boolean(intent.modelAccountScope), intent.kind === \'balance\').length ? accountsForSelector(accounts, intent.accountSelector, Boolean(intent.modelAccountScope), intent.kind === \'balance\') : inventory;', 'balance', 'Business Missing', 'emptyNickname'],
   ['normalized nickname', '[intent.modelAccountScope, ownershipScope.selector, ownershipScope.residual]', '[intent.modelAccountScope, ownershipScope.residual]', 'balance', 'our Business Reserve', 'nickname'],
