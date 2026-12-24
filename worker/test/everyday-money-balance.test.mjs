@@ -423,6 +423,26 @@ test("a replacement bank link cannot revive the old bank's later observation", a
   assert.equal(asked.body.ledger?.cash_only?.total_minor, 544205);
 });
 
+test("an account on another link keeps its newest reading: no balance yet, or an undone replacement", async t => {
+  const f = bankBook(t);
+  f.sqlite.exec(`INSERT INTO bank_feed_items(item_ref,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
+    SELECT 'other',access_ciphertext,access_iv,environment,connected_at,last_synced_at FROM bank_feed_items WHERE item_ref='second';
+    UPDATE fin_accounts SET source_feed='bank-feed:other' WHERE account_slug='savings-unit';`);
+  f.remove(); // this link brought the newest balance; the account itself is still linked
+  const counts = async why => {
+    const home = await f.cash();
+    assert.deepEqual([home.total_minor, home.complete, home.removed], [753255, true, []], why);
+    assert.equal((await f.balances()).cash[0].total_minor, 753255, why);
+  };
+  await counts("the new link sent no balance yet");
+  // What rollbackReplacement leaves behind: the account is back on its old link,
+  // which is broken and last read an older balance. The owner removed nothing.
+  f.sqlite.exec("UPDATE bank_feed_items SET status='error',status_detail='Replacement rolled back.' WHERE item_ref='other'");
+  f.sqlite.prepare(`INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,provenance,source_feed,basis_state,recorded_at)
+    VALUES ('savings-unit',?,995,'feed','bank-feed:other','confirmed',?)`).run(prior, NOW);
+  await counts("the replacement was undone");
+});
+
 test("dated report lines retain last month and explain a removed bank today", async t => {
   const f = bankBook(t);
   const end = "2026-09-30";

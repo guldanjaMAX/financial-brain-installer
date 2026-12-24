@@ -1,4 +1,4 @@
-import { removedBankSql } from "./bank-balance-scope.js";
+import { removedBankSql, replacedReadingSql } from "./bank-balance-scope.js";
 import { accountKindReviewSql, applyAccountKindReview, effectiveAccountKindSql } from "./fin-account-kinds.js";
 
 /**
@@ -595,7 +595,8 @@ async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null) {
     )
     SELECT f.*, ${removedBankSql("a", asOf, env.BRAIN_TIMEZONE)} AS removed_account,
            (a.source_feed GLOB 'bank-feed:*' AND f.provenance='feed'
-             AND ${removedBankSql("f", asOf, env.BRAIN_TIMEZONE)}) AS removed_figure
+             AND ${removedBankSql("f", asOf, env.BRAIN_TIMEZONE)}
+             AND (${removedBankSql("a", asOf, env.BRAIN_TIMEZONE)} OR ${replacedReadingSql("a", "figures")})) AS removed_figure
       FROM fin_accounts a LEFT JOIN figures f ON 1
      WHERE a.tenant_id=? AND a.account_slug=? AND a.superseded_by_id IS NULL
      ORDER BY removed_figure ASC, f.as_of DESC, f.figure_source DESC, f.source_feed

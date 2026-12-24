@@ -16,6 +16,16 @@ export function removedBankSql(row, day, zone) {
       AND i.item_ref=substr(${row}.source_feed,11) AND i.status='removed'${cutoff}))`;
 }
 
+// An account that moved to another link is not removed. Its newest reading
+// stays until the connected link has one of its own: an undone replacement and
+// a new link that sent no balance both leave the owner's money where it was.
+// (The confirmed readings of that one account; mq_moved below is the same rule.)
+export function replacedReadingSql(account, readings) {
+  return `(EXISTS (SELECT 1 FROM main.bank_feed_items j WHERE j.tenant_id=${account}.tenant_id
+      AND j.item_ref=substr(${account}.source_feed,11) AND j.status='connected')
+    AND EXISTS (SELECT 1 FROM ${readings} o WHERE o.source_feed=${account}.source_feed AND o.provenance='feed'))`;
+}
+
 // Input relations have already been restricted to the caller's environment.
 // Only a bank-bound deposit can leave current cash. Choose independent
 // observations before ranking, including older balances from another Item.
@@ -26,18 +36,27 @@ export function positionCtes({ accounts, balances, statements, day, zone, throug
   const statement = { id: '-s.id', as_of_date: 's.period_end', current_minor: 's.closing_balance_minor',
     available_minor: 'NULL', provider_position_minor: 'NULL' };
   const columns = MONEY_TABLE_COLUMNS.fin_balance_snapshots;
-  return `mq_retired AS MATERIALIZED (
-    SELECT a.tenant_id,a.account_slug FROM ${accounts} a
-    WHERE a.superseded_by_id IS NULL AND a.account_kind IN ('checking','savings')
-      AND a.balance_role='asset' AND ${removedBankSql('a',day,zone)}),
+  // Joined, never nested: Cloudflare refuses a statement whose conditions sit
+  // more than 100 deep, and a limited connection already uses most of that.
+  return `mq_gone AS MATERIALIZED (
+    SELECT g.tenant_id,g.source_feed FROM (SELECT tenant_id,'bank-feed:'||item_ref AS source_feed FROM main.bank_feed_items) g
+    WHERE ${removedBankSql('g',day,zone)}),
+  mq_deposits AS MATERIALIZED (
+    SELECT a.tenant_id,a.account_slug,a.source_feed FROM ${accounts} a WHERE a.superseded_by_id IS NULL
+      AND a.account_kind IN ('checking','savings') AND a.balance_role='asset' AND a.source_feed GLOB 'bank-feed:*'),
+  mq_retired AS MATERIALIZED (
+    SELECT a.tenant_id,a.account_slug FROM mq_deposits a JOIN mq_gone g USING (tenant_id,source_feed)),
+  mq_moved AS MATERIALIZED (
+    SELECT DISTINCT a.tenant_id,a.account_slug FROM mq_deposits a JOIN ${balances} o USING (tenant_id,account_slug,source_feed)
+      JOIN main.bank_feed_items j ON j.tenant_id=a.tenant_id AND j.item_ref=substr(a.source_feed,11) AND j.status='connected'
+    WHERE o.provenance='feed' AND o.basis_state='confirmed' AND o.current_minor IS NOT NULL AND o.as_of_date<='${through}'),
   mq_position AS (
     SELECT ${columns.map(c=>'b.'+c).join(',')} FROM ${balances} b
-    WHERE ((b.basis_state='confirmed' AND b.current_minor IS NOT NULL) OR NOT EXISTS (
-      SELECT 1 FROM mq_retired r WHERE r.tenant_id=b.tenant_id AND r.account_slug=b.account_slug))
-      AND NOT (b.provenance='feed' AND ${removedBankSql('b',day,zone)}
-      AND EXISTS (SELECT 1 FROM ${accounts} a WHERE a.tenant_id=b.tenant_id AND a.account_slug=b.account_slug
-        AND a.superseded_by_id IS NULL AND a.account_kind IN ('checking','savings') AND a.balance_role='asset'
-        AND a.source_feed GLOB 'bank-feed:*'))
+      LEFT JOIN mq_gone g ON g.tenant_id=b.tenant_id AND g.source_feed=b.source_feed
+      LEFT JOIN mq_retired r ON r.tenant_id=b.tenant_id AND r.account_slug=b.account_slug
+      LEFT JOIN mq_moved m ON m.tenant_id=b.tenant_id AND m.account_slug=b.account_slug
+    WHERE (r.account_slug IS NULL OR b.basis_state='confirmed' AND b.current_minor IS NOT NULL)
+      AND (b.provenance<>'feed' OR g.source_feed IS NULL OR COALESCE(r.account_slug,m.account_slug) IS NULL)
     UNION ALL
     SELECT ${columns.map(c=>statement[c] || 's.'+c).join(',')} FROM ${statements} s
       JOIN mq_retired r ON r.tenant_id=s.tenant_id AND r.account_slug=s.account_slug
@@ -50,9 +69,9 @@ export function positionCtes({ accounts, balances, statements, day, zone, throug
     SELECT r.*,(SELECT MAX(b.as_of_date) FROM ${balances} b WHERE b.tenant_id=r.tenant_id
       AND b.account_slug=r.account_slug AND b.basis_state='confirmed' AND b.current_minor IS NOT NULL
       AND b.as_of_date<='${through}') AS last_confirmed_as_of
-    FROM mq_retired r WHERE NOT EXISTS (SELECT 1 FROM mq_position p
-      WHERE p.tenant_id=r.tenant_id AND p.account_slug=r.account_slug AND p.as_of_date<='${through}'
-        AND p.basis_state='confirmed' AND p.current_minor IS NOT NULL))`;
+    FROM mq_retired r LEFT JOIN (SELECT DISTINCT tenant_id,account_slug FROM mq_position WHERE as_of_date<='${through}'
+      AND basis_state='confirmed' AND current_minor IS NOT NULL) p ON p.tenant_id=r.tenant_id AND p.account_slug=r.account_slug
+    WHERE p.account_slug IS NULL)`;
 }
 
 // One cutoff, or the latest balances, ask for a position. Several days, or a
