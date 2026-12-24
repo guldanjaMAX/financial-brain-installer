@@ -264,7 +264,7 @@ test('restoring R4 approval decision fails the same loan preview probe', async t
 test('restoring R4 cash decision republishes the positive amount owed', async t => {
   await storedProbe(t);
   const mutant = await restored('fin-d1.js',
-    'const conflicts = considered.filter(a =>', 'const conflicts = considered.filter(a => false &&');
+    'const conflicts = deposits.filter(a =>', 'const conflicts = deposits.filter(a => false &&');
   await assert.rejects(storedProbe(t, { cash:mutant.ledgerCashPosition }),
     error => error.code === 'ERR_ASSERTION' && error.actual === 1000000 && error.expected === null);
 });
