@@ -97,6 +97,13 @@ export async function connectorScopedEnvironment(env, grant, { onDecision = () =
           WHERE cb_p.tenant_id=cb_a.tenant_id AND cb_p.item_ref=${alias}.item_ref AND cb_p.account_ref=cb_a.external_ref)
         OR EXISTS (SELECT 1 FROM main.simplefin_account_assignments cb_s
           WHERE cb_s.tenant_id=cb_a.tenant_id AND cb_s.item_ref=${alias}.item_ref AND cb_s.account_ref=cb_a.external_ref)))))`;
+  // A permitted row can still belong to the previous Item after a move.
+  // Its environment and removal metadata must follow the same row grants.
+  const historical = ['fin_balance_snapshots','fin_transactions','fin_account_coverage','fin_statements','fin_obligations']
+    .filter(table=>tables.has(table)).map(table=>`SELECT cb_old.tenant_id,cb_old.source_feed FROM main.${table} cb_old
+      JOIN main.fin_accounts cb_a USING (tenant_id,account_slug)
+      WHERE ${member('cb_old.source_feed',scope.sources)} AND ${permittedAccount('cb_a')}
+        ${table==='fin_transactions' ? ' AND '+member('cb_old.category',scope.categories) : ''}`).join(' UNION ALL ');
   const predicate = (table,columns) => {
     const a='cb_r';
     if (table === 'documents') return document(a);
@@ -160,7 +167,10 @@ export async function connectorScopedEnvironment(env, grant, { onDecision = () =
       }
       const where=predicate(table,tables.get(table));
       if(where==='0' && /^(?:fin_|bank_|plaid_|simplefin_)/.test(table))omittedEvidence.add(table);
-      ctes.push(`mq_cb_${table} AS MATERIALIZED (SELECT ${projection} FROM main.${ident(table)} cb_r WHERE ${where})`);
+      const history=historical && ['bank_feed_items','simplefin_connections','plaid_revocation_outbox'].includes(table)
+        ? ` UNION SELECT ${projection} FROM main.${ident(table)} cb_r
+          WHERE (cb_r.tenant_id,'bank-feed:'||cb_r.item_ref) IN (${historical})` : '';
+      ctes.push(`mq_cb_${table} AS MATERIALIZED (SELECT ${projection} FROM main.${ident(table)} cb_r WHERE ${where}${history})`);
       ctes.push(`${ident(table)} AS (SELECT * FROM mq_cb_${table})`);
     }
     onDecision({kind:'read',tables:referenced.size});
