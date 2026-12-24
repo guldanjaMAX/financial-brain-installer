@@ -74,7 +74,10 @@ export async function connectorScopedEnvironment(env, grant, { onDecision = () =
   const schema = await env.DB.prepare("SELECT name,sql,type FROM sqlite_schema WHERE type IN ('table','view')").all();
   if (!Array.isArray(schema?.results) || schema.results.length > 1024) throw fail();
   const tables = new Map(schema.results.filter(row => /^[a-z_][a-z0-9_]*$/i.test(row.name)).map(row => [row.name.toLowerCase(),tableColumns(row.sql)]));
-  const account = alias => scope.accounts.length ? '(' + scope.accounts.map(a=>`(${alias}.tenant_id=${quote(a.tenant_id)} AND ${alias}.account_slug=${quote(a.account_slug)})`).join(' OR ') + ')' : '0';
+  // One list per tenant, not one OR per account: Cloudflare refuses conditions
+  // more than 100 deep, and one money question repeats this check at every level.
+  const account = alias => scope.accounts.length ? '(' + [...new Set(scope.accounts.map(a=>a.tenant_id))].map(tenant=>`(${alias}.tenant_id=${quote(tenant)} AND ${member(alias+'.account_slug',
+    scope.accounts.filter(a=>a.tenant_id===tenant).map(a=>a.account_slug))})`).join(' OR ') + ')' : '0';
   const document = alias => `${member(alias+'.source',scope.sources)} AND ${member(alias+'.category',scope.categories)}
     AND NOT EXISTS (SELECT 1 FROM main.fin_accounts cb_link WHERE cb_link.source_doc_uid=${alias}.doc_uid AND NOT COALESCE((${permittedAccount('cb_link')}),0))
     AND NOT EXISTS (SELECT 1 FROM main.fin_transactions cb_link_tx WHERE cb_link_tx.source_doc_uid=${alias}.doc_uid AND NOT COALESCE((${accountExists('cb_link_tx')}),0))

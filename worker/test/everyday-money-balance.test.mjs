@@ -455,6 +455,26 @@ test("an account on another link keeps its newest reading: no balance yet, or an
   await counts("the replacement was undone");
 });
 
+test("a chat connection limited to 26 accounts still gets its cash", async t => {
+  const f = bankBook(t), slugs = ["checking-unit", "savings-unit"];
+  while (slugs.length < 26) {
+    const slug = "extra-" + slugs.length;
+    f.sqlite.prepare(`INSERT INTO fin_accounts(account_slug,entity_slug,institution,label,account_kind,balance_role,mask,currency,feed_mode,status,provenance,source_feed,basis_state,recorded_at)
+      SELECT ?1,entity_slug,institution,?1,account_kind,balance_role,mask,currency,feed_mode,status,provenance,source_feed,basis_state,recorded_at FROM fin_accounts WHERE account_slug='checking-unit'`).run(slug);
+    f.sqlite.prepare(`INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,provenance,source_feed,basis_state,recorded_at)
+      SELECT ?,as_of_date,100,provenance,source_feed,basis_state,recorded_at FROM fin_balance_snapshots WHERE account_slug='checking-unit' AND as_of_date=?`).run(slug, today);
+    slugs.push(slug);
+  }
+  if (f.sqlite.limits) f.sqlite.limits.exprDepth = 100; // Cloudflare's own value (workerd, sqlite-policy.h)
+  const { connectorScopedEnvironment } = await import("../src/lib/connector-read-boundary.js");
+  const { env } = await connectorScopedEnvironment({ ...f.env }, { dataBoundary: { categories: [null],
+    sources: ["bank-feed:fixture-feed", "bank-feed:second"], accounts: slugs.map(account_slug => ({ tenant_id: "primary", account_slug })) } });
+  const cash = async () => (await queryMoney(env, { preset: "balances" }, cashClock)).cash[0].total_minor;
+  assert.equal(await cash(), 755655);
+  f.remove();
+  assert.equal(await cash(), 545610);
+});
+
 test("dated report lines retain last month and explain a removed bank today", async t => {
   const f = bankBook(t);
   const end = "2026-09-30";
