@@ -3,14 +3,20 @@ import { moneyText } from './money-format.js';
 // A deposits total holds every credit on every account. Money the owner moved
 // and card or loan payments that arrived are in it: name them as parts.
 const DEPOSIT_PARTS = { received:'received from outside',own_transfer:"moved in from the owner's own accounts",
+  maybe_transfer:"that may be the owner's own money moved between accounts (the same amount left another account within three days)",
   loan_proceeds:'borrowed money',card_payment:'card payments arriving on a card',loan_payment:'loan payments arriving on a loan',refund:'refunds',other:'other credits' };
 export function moneyDepositParts({snapshot,decisions,period,accountSlugs,totals}) {
-  const byId=new Map(decisions.map(d=>[d.id,d])),key=r=>JSON.stringify([r.tenant_id,r.side,r.currency]),groups=new Map();
+  const byId=new Map(decisions.map(d=>[d.id,d])),key=r=>JSON.stringify([r.tenant_id,r.side,r.currency]),groups=new Map(),left=new Map();
+  // The other half of an unproved move is still an ordinary payment. Until it
+  // is settled, the credit is never stated as money from outside.
+  const amountKey=r=>JSON.stringify([r.tenant_id,r.currency,r.amount_minor]);
+  for(const r of snapshot.rows)if(r.direction==='outflow' && byId.get(r.id)?.money_kind==='ordinary')left.set(amountKey(r),[...left.get(amountKey(r))||[],r]);
+  const maybeMoved=r=>left.get(amountKey(r))?.some(o=>o.account_identity!==r.account_identity && Math.abs(Date.parse(o.posted_on)-Date.parse(r.posted_on))<=3*86400000);
   for(const r of snapshot.rows) {
     if(r.direction!=='inflow' || !(r.amount_minor>0) || accountSlugs && !accountSlugs.includes(r.account_slug) ||
         r.posted_on<period.from || r.posted_on>period.to)continue;
     const kind=byId.get(r.id)?.money_kind,parts=groups.get(key(r))||new Map();
-    const part=kind==='ordinary' && !['card','loan','line_of_credit'].includes(r.account_kind) ? 'received' : DEPOSIT_PARTS[kind] ? kind : 'other';
+    const part=kind==='ordinary' && !['card','loan','line_of_credit'].includes(r.account_kind) ? (maybeMoved(r) ? 'maybe_transfer' : 'received') : DEPOSIT_PARTS[kind] ? kind : 'other';
     parts.set(part,(parts.get(part)||0)+r.amount_minor);groups.set(key(r),parts);
   }
   return totals.map(row=>{

@@ -58,3 +58,19 @@ test('the chat gets the parts, and the measure words send "what came in" to rece
   assert.match(measure.description, /received for what came in, was taken in, made or earned/);
   assert.match(measure.description, /deposits only when the owner asks for deposits/);
 });
+
+// CHETJOURNEY12-1224: a $200 checking-to-savings move whose pair was not proved
+// was stated as money from outside, while the same answer flagged it as a transfer.
+test('a credit that may be the owner\'s own move is not called money from outside', async t => {
+  const f = book(t);
+  f.row('own-out', 'personal', 20000, { day: '2026-09-15', direction: 'outflow', payee: 'Personal move', memo: 'Outgoing' });
+  f.row('own-in', 'operating', 20000, { day: '2026-09-17', payee: 'Business move', memo: 'Incoming' });
+  f.row('late-out', 'personal', 7700, { day: '2026-09-10', direction: 'outflow', payee: 'Corner shop', memo: 'Purchase' });
+  f.row('late-in', 'operating', 7700, { day: '2026-09-14', payee: 'Outside client', memo: 'Invoice receipt', category: 'SALES' });
+  const deposits = await queryMoney(f.env, ask);
+  assert.deepEqual(deposits.rows.map(row => row.cents), [239700], 'the total itself does not change');
+  assert.deepEqual(deposits.deposit_parts, ['business: $2,397.00 = $1,197.00 received from outside' +
+    " + $850.00 moved in from the owner's own accounts" +
+    " + $200.00 that may be the owner's own money moved between accounts (the same amount left another account within three days)" +
+    ' + $150.00 card payments arriving on a card']);
+});
