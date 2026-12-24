@@ -298,6 +298,38 @@ test("removal respects the owner day, exact Item and tenant and keeps prior ques
   assert.equal(raw.rows.find(row => row.account_slug === "savings-unit").current_minor, 210045);
 });
 
+test("a bank removed today stays in every earlier day of a balance history", async t => {
+  const f = bankBook(t);
+  for (const date of ["2026-08-31", "2026-09-30"]) f.sqlite.prepare(`INSERT INTO fin_balance_snapshots(account_slug,as_of_date,
+    current_minor,provenance,source_feed,basis_state,recorded_at) SELECT account_slug,?,current_minor,provenance,source_feed,basis_state,recorded_at
+    FROM fin_balance_snapshots WHERE as_of_date=? AND account_slug IN ('checking-unit','savings-unit')`).run(date, today);
+  const read = async (sql, args) => (await queryMoney(f.env, { sql, ...args }, cashClock)).rows;
+  const total = "SUM(current_minor) AS cash_minor FROM fin_balance_snapshots WHERE account_slug IN ('checking-unit','savings-unit')";
+  const history = [
+    [`SELECT as_of_date,${total} AND as_of_date BETWEEN '2026-08-01' AND '${today}' GROUP BY as_of_date ORDER BY as_of_date`],
+    [`SELECT as_of_date,${total} GROUP BY 1 ORDER BY 1`, { period_from: "2026-08-01", period_to: today }],
+    [`SELECT substr(as_of_date,1,7) AS month,${total} AND as_of_date IN ('2026-08-31','2026-09-30','${today}') GROUP BY month ORDER BY month`],
+    [`SELECT as_of_date,current_minor FROM fin_balance_snapshots WHERE account_slug='savings-unit' AND as_of_date<='${today}' ORDER BY as_of_date`],
+    [`SELECT ${total} AND substr(as_of_date,1,7)='2026-09'`],
+  ];
+  const earlier = async () => { const out = []; for (const [sql, args] of history)
+    out.push((await read(sql, args)).filter(row => ![today, "2026-10"].includes(row.as_of_date ?? row.month))); return out; };
+  const saved = await earlier();
+  assert.deepEqual(saved.map(rows => [rows.length, rows[0].cash_minor ?? rows[0].current_minor]), [[2, 753255], [2, 753255], [2, 753255], [2, 210045], [1, 753255]]);
+  f.remove();
+  assert.deepEqual(await earlier(), saved);
+  // The latest saved balance of each account is still a question about today.
+  for (const [since, inner] of [["2026-10-01", "WHERE as_of_date>='2026-10-01'"], ["any day", ""]]) assert.equal((await read(`SELECT SUM(current_minor) AS cash_minor
+    FROM (SELECT b.*,ROW_NUMBER() OVER (PARTITION BY account_slug ORDER BY as_of_date DESC) AS place FROM fin_balance_snapshots b ${inner})
+    WHERE place=1 AND account_slug IN ('checking-unit','savings-unit')`))[0].cash_minor, 543210, since);
+  // So is a total read beside the coverage list (the guide asks for it) or beside payments of another month.
+  for (const [beside, join, count] of [["coverage", "JOIN coverage c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug", ""],
+    ["payments", "", ",(SELECT COUNT(*) FROM txn WHERE posted_on BETWEEN '2026-09-01' AND '2026-09-30') AS payments"]])
+    assert.equal((await read(`SELECT SUM(b.current_minor) AS cash_minor${count} FROM fin_accounts a ${join} JOIN fin_balance_snapshots b ON b.id=(
+      SELECT x.id FROM fin_balance_snapshots x WHERE x.tenant_id=a.tenant_id AND x.account_slug=a.account_slug ORDER BY x.as_of_date DESC,x.id DESC LIMIT 1)
+      WHERE a.superseded_by_id IS NULL AND a.account_kind IN ('checking','savings')`))[0].cash_minor, 543210, beside);
+});
+
 for (const source of ["owner", "statement", "another feed"]) test("keeps an independent balance from " + source, async t => {
   const f = bankBook(t);
   f.remove();

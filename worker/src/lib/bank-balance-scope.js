@@ -55,6 +55,50 @@ export function positionCtes({ accounts, balances, statements, day, zone, throug
         AND p.basis_state='confirmed' AND p.current_minor IS NOT NULL))`;
 }
 
+// One cutoff, or the latest balances, ask for a position. Several days, or a
+// table by day or month, ask for history: a bank removed later still belonged
+// to those days, so history keeps every saved row. Returns undefined for
+// history, null for the current position, or the one day that was asked.
+export function balanceQuestionDay(tokens, declared = null, isDay = value => /^\d{4}-\d\d-\d\d$/.test(value)) {
+  const at = (i, ...values) => tokens[i]?.kind !== 'string' && values.includes(tokens[i]?.v);
+  const opener = i => { for (let j = i - 1, n = 0; j >= 0; j--) if (at(j, ')')) n++; else if (at(j, '(') && n-- === 0) return j; return -1; };
+  const within = (i, ...names) => at(opener(i) - 1, ...names);
+  const until = (i, ...stops) => { for (let n = 0; i < tokens.length; i++) if (at(i, '(')) n++; else if (at(i, ')') && n-- === 0 || !n && at(i, ...stops)) break; return i; };
+  const savedDay = (from, to) => tokens.slice(from, to).some((_, k) => at(from + k, 'as_of_date') && !within(from + k, 'max', 'min'));
+  // A date that limits payments or coverage says nothing about the balance day.
+  const elsewhere = i => { while (--i >= 0 && !at(i, 'where', 'select', 'on', 'when', 'having', 'as_of_date'))
+    if (tokens[i].kind !== 'string' && /^(?:posted|authorized|opened|closed)_on$|^(?:period|covered)_|_at$/.test(tokens[i].v)) return true; return false; };
+  const days = new Set(), closing = new Set(), shown = new Set();
+  let latest = false, exact = false, table = false;
+  tokens.forEach((t, i) => {
+    if (t.kind === 'string') {
+      const month = /^(\d{4})-(0[1-9]|1[0-2])-?%?$/.exec(t.v);
+      const day = isDay(t.v) ? t.v : month && new Date(Date.UTC(+month[1], +month[2], 0)).toISOString().slice(0, 10);
+      if (!day || elsewhere(i)) return;
+      days.add(day);
+      if (!at(i - 1, 'between', '>') && !(at(i - 1, '=') && at(i - 2, '>'))) closing.add(day);
+      exact ||= at(i - 1, 'like') || at(i - 1, '=') && !at(i - 2, '<', '>', '!');
+    } else if (at(i, 'as_of_date')) latest ||= within(i, 'max');
+    // Select items that show the saved day or its month, by place and by name.
+    else if (at(i, 'select')) for (let from = i + 1, place = 1, end = until(from, 'from'); from < end; place++) {
+      const to = until(from, ',', 'from');
+      if (savedDay(from, to)) shown.add(String(place)).add(tokens[to - 1].v);
+      from = to + 1;
+    }
+  });
+  tokens.forEach((t, i) => {
+    if (!at(i, 'by')) return;
+    const end = until(i + 1, 'order', 'having', 'limit', 'window', 'rows', 'range', 'groups', 'union');
+    const first = at(i + 2, '.') ? i + 3 : i + 1;
+    if (at(i - 1, 'group', 'partition')) table ||= savedDay(i + 1, end) || tokens.slice(i + 1, end).some(x => shown.has(x.v));
+    else if (at(first, 'as_of_date') && at(first + 1, 'desc')) latest ||= within(i, 'over') || at(end, 'limit') && at(end + 1, '1');
+  });
+  if (table || closing.size > 1 || !latest && days.size > 1) return undefined;
+  const summed = tokens.some((_, i) => at(i, 'sum', 'total') && !tokens.slice(i, until(i + 2)).some(t => /^(?:amount|income|expense|credited)_minor$/.test(t.v)));
+  if (!latest && !(days.size ? exact || summed && closing.size : summed)) return undefined;
+  return [...closing][0] ?? declared;
+}
+
 export function removedAccount(row) {
   return { tenant_id: row.tenant_id, account_slug: row.account_slug, label: row.label || row.account_slug,
     reason: 'bank_removed', last_confirmed_as_of: row.last_confirmed_as_of };

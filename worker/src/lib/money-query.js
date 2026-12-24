@@ -38,7 +38,7 @@ import { transactionInput, needsTenantProof, tenantProofSql, pairingWorkProbe, m
 import { loopWork, sourceAliases, callerCteNames, loopBounds, loopName, formatWorkMultiplier } from './money-query-plan.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
 import { readBalanceRecomputeSnapshot, balanceRecomputeCtes } from './money-balance-recompute.js';
-import { removedAccount } from './bank-balance-scope.js';
+import { removedAccount, balanceQuestionDay } from './bank-balance-scope.js';
 import { moneyAccountsCte, readMoneyBalanceEvidence, balanceResultScope, positionInputs } from './money-balance-evidence.js';
 import { DISCOVERED_LEDGER_REFERENCE_SQL, DISCOVERED_PROVIDER_CONFLICT_SQL, MONEY_FEED_ASSIGNMENTS_SQL,
   moneyDataLabel, moneyItemEnvironmentSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
@@ -634,11 +634,13 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
       `document_index AS MATERIALIZED (SELECT d.doc_uid,d.source,d.title,d.uri,d.document_date,d.date_source,d.date_reliable,d.client,d.category,d.ingested_at FROM main.documents d WHERE d.deleted_at IS NULL${customApiVisibilitySql('d',present)})` :
       'document_sources AS MATERIALIZED (SELECT name,kind,status,created_at,last_ingest_at,document_count,last_complete_sweep_at,stale_reason FROM main.sources)').join(',');
     const readsBalances = checked.references.has('fin_balance_snapshots');
-    // A raw inventory of saved observations is history. The guide and saved
-    // reports supply their cutoff. Undated balance totals are current.
-    const balanceDay = sqlPeriod?.to || period?.to;
-    const position = readsBalances && !readsRaw && !usesClean &&
-      (balanceDay || checked.tokens.some(t => ['sum','total','avg'].includes(t.v)))
+    // A raw inventory of saved observations is history, and so is a table by
+    // day or month. The guide and saved reports supply their one cutoff.
+    // Undated totals and latest balances are current, also beside coverage or
+    // payments: the guide joins Coverage for accounts with an approved link.
+    const balanceDay = readsBalances ? balanceQuestionDay(checked.tokens, period?.to ?? null,
+      value => isoDay(value) && value>=POSTING_DATE_FLOOR && value<=POSTING_DATE_CEILING) : undefined;
+    const position = balanceDay !== undefined
       ? { day: balanceDay && balanceDay < asOf.date ? balanceDay : null,
           through: balanceDay && balanceDay < asOf.date ? balanceDay : asOf.date, zone: asOf.time_zone } : null;
     let removed = [];
