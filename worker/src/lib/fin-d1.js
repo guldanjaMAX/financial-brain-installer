@@ -580,14 +580,14 @@ async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null) {
   const { results, unavailable } = await safeAll(
     env,
     `WITH figures AS (
-     SELECT period_end AS as_of, closing_balance_minor AS amount_minor, currency, tenant_id, provenance,
+     SELECT period_end AS as_of, closing_balance_minor AS amount_minor, currency, tenant_id, provenance, recorded_at, id,
             'statement' AS figure_source, source_doc_uid, source_feed, NULL AS source_locator
        FROM fin_statements
       WHERE tenant_id = ? AND account_slug = ? AND ${LIVE}
         AND parse_state = 'parsed' AND basis_state = 'confirmed'
         AND closing_balance_minor IS NOT NULL
       UNION ALL
-     SELECT as_of_date AS as_of, current_minor AS amount_minor, currency, tenant_id, provenance,
+     SELECT as_of_date AS as_of, current_minor AS amount_minor, currency, tenant_id, provenance, recorded_at, id,
             'balance_snapshot' AS figure_source, source_doc_uid, source_feed, source_locator
        FROM fin_balance_snapshots
       WHERE tenant_id = ? AND account_slug = ?
@@ -599,7 +599,7 @@ async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null) {
              AND (${removedBankSql("a", asOf, env.BRAIN_TIMEZONE)} OR ${replacedReadingSql("a", "figures")})) AS removed_figure
       FROM fin_accounts a LEFT JOIN figures f ON 1
      WHERE a.tenant_id=? AND a.account_slug=? AND a.superseded_by_id IS NULL
-     ORDER BY removed_figure ASC, f.as_of DESC, f.figure_source DESC, f.source_feed
+     ORDER BY removed_figure ASC, f.as_of DESC, f.figure_source DESC, f.recorded_at DESC, f.id DESC
      LIMIT 1`,
     [tenantId, accountSlug, tenantId, accountSlug, tenantId, accountSlug],
   );

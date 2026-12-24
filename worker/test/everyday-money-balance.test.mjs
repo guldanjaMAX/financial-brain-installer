@@ -276,6 +276,18 @@ test("cash drops a removed feed before deciding the date, coverage or currency",
   assert.equal(neverRead.removed.find(row => row.account_slug === "savings-unit").last_confirmed_as_of, null);
 });
 
+test("nothing removed: two balances saved for one day give Home the same cash as every other place", async t => {
+  const f = bankBook(t);
+  const second = f.sqlite.prepare(`INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,provenance,source_doc_uid,basis_state,recorded_at)
+    VALUES ('savings-unit',?,99,?,?,'confirmed',?)`);
+  second.run(today, "extracted", "document", today + "T08:00:00.000Z"); // the bank read later that day
+  assert.equal((await f.balances()).cash[0].total_minor, 753255);
+  assert.equal((await f.cash()).total_minor, 753255);
+  second.run(today, "owner_stated", null, "2026-10-29T23:59:00.000Z"); // the owner typed the newest one
+  assert.equal((await f.balances()).cash[0].total_minor, 543309);
+  assert.equal((await f.cash()).total_minor, 543309);
+});
+
 test("removal respects the owner day, exact Item and tenant and keeps prior questions intact", async t => {
   const f = bankBook(t);
   f.sqlite.prepare("UPDATE fin_balance_snapshots SET as_of_date=?").run(prior);
