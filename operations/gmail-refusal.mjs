@@ -7,7 +7,10 @@ export function recordGmailRefusal(state, key, policyFingerprint) {
   state.skipped[key] = "Gmail credential safety check refused this message";
 }
 export function hasGmailRefusal(state, key, policyFingerprint) {
-  const receipt = state.gmail_refusals?.[key];
+  const receipt = state.gmail_refusals?.[key], saved = state.gmail_accepted_parts?.[key];
+  // A copy saved under other rules means this refusal no longer decides alone.
+  // The scanner reads the mail again before anything is kept or withheld.
+  if (saved && saved.policy_fingerprint !== policyFingerprint) return false;
   return receipt?.version === 1 && receipt.reason_code === "credential_detected" &&
     receipt.policy_fingerprint === policyFingerprint;
 }

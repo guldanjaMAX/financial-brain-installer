@@ -132,6 +132,10 @@ export function checkpointGmailBatch(state, stateKeys, source, now = () => new D
   if (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))) invalid();
   state.gmail_last_batch_at = timestamp;
   if (!window) return;
+  // A mail saved now no longer carries an older refusal.
+  for (const key of stateKeys) {
+    if (state.gmail_refusals?.[key] && !Object.hasOwn(state.skipped || {}, key)) delete state.gmail_refusals[key];
+  }
   const accepted = new Set(stateKeys.map(key => key.slice(source.length + 1)));
   for (const key of stateKeys) if (!Object.hasOwn(state.skipped || {}, key) && window.skip_outcomes) {
     delete window.skip_outcomes[key.slice(source.length + 1)];

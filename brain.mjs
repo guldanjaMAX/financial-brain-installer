@@ -20832,7 +20832,9 @@ const cmdIngestRemoteRun = async (
     ? driveDecision.incremental
     : which === "imap"
       ? !flags.reset && !scannerPolicyChanged && !imapPolicyChanged && !!state.imap_folders
-      : !flags.reset && !scannerPolicyChanged && !gmailPolicyChanged && Boolean(state.history_id);
+      // Going back to earlier rules can match the saved history while a walk
+      // under other rules is still open. That walk ends before a sweep counts.
+      : !flags.reset && !scannerPolicyChanged && !gmailPolicyChanged && !state.gmail_recovery && Boolean(state.history_id);
   let recentOnlyPage = null;
   if (which === "gmail" && options.recentOnly === true) {
     const unfinished = readGmailBatchWindow({ history_id:state.history_id,
@@ -23007,7 +23009,10 @@ const cmdIngestRemoteRun = async (
       Math.max(0, ((options.ingestDeadlineAt ?? Infinity) - proofStartedAt) / 3));
     // After a rule change the mailbox walk visits every mail anyway. Until it
     // ends, mail saved under the old rules waits for its page and is not marked.
-    const gmailRuleWalk = gmailPolicyChanged && !(work.mode === "bootstrap" && work.recovery?.complete);
+    // recovery.complete is only the next place, also for a page that paused.
+    const lastPageSettled = work.mode === "bootstrap" && work.recovery?.complete &&
+      !gmailWindowPaused && !work.remaining_ids.length && !gmailLabelGaps && !gmailHistoryMarkerMissing;
+    const gmailRuleWalk = (gmailPolicyChanged || work.mode === "bootstrap") && !lastPageSettled;
     let gmailOldRuleMail = false;
     // Leave the saved-mail audit and its checkpoint to the history leg.
     gmailProgressChecked = dry || (!gmailRecent && await revalidateIngestProgress({
@@ -23032,12 +23037,14 @@ const cmdIngestRemoteRun = async (
         }
       },
       invalidate:key => {
+        recordGmailRetry(state, { stateKey: key }, sourceName);
         delete state.done[key];
         delete state.gmail_accepted_parts[key];
+        // This mail was saved after any refusal still on file. Read it again.
+        if (state.gmail_refusals?.[key]) delete state.gmail_refusals[key];
         state.gmail_entry_failures ||= {};
         state.gmail_entry_failures[key] = { version: 1, class: "store_unconfirmed",
           reason: "a saved Gmail part could not be confirmed in the current database" };
-        recordGmailRetry(state, { stateKey: key }, sourceName);
       }, save:() => saveState(statePath,state),
     }) && !gmailOldRuleMail);
     // MIME children without an accepted body have their own revision map.

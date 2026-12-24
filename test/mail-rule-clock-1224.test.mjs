@@ -80,3 +80,91 @@ test('while the mailbox walk after a rule change runs, mail it has not reached s
     assert.deepEqual(Object.keys(run.state.gmail_retry || {}).filter(key => far.includes(key)), []);
   });
 });
+
+test('a stale first key cannot waste the only successful proof reply', async () => {
+  const state = mailbox(2);
+  state.gmail_accepted_parts['gmail:m000001'].policy_fingerprint = current;
+  let reads = 0, saves = 0;
+  const [calls, run] = audit(state, {
+    save: () => { saves++; },
+    read: async ({ proof }) => {
+      reads++;
+      assert.ok(saves > 0);
+      assert.ok(!state.done['gmail:m000000']);
+      return { database, geometry, parts: proof.parts };
+    },
+    expired: () => reads > 0,
+  });
+  assert.equal(await run, true);
+  assert.equal(reads, 1);
+  assert.deepEqual(calls.marked, ['gmail:m000000']);
+  assert.deepEqual(Object.keys(state.check.verified), ['gmail:m000001']);
+});
+
+test('interleaved rules share both proof reads and checkpoints', async () => {
+  const [calls, run] = audit(mailbox(5000, 2));
+  assert.equal(await run, true);
+  assert.equal(calls.marked.length, 2500);
+  assert.equal(calls.early, 0);
+  assert.ok(calls.saves <= 55);
+});
+
+test('a superseded recovery cannot donate a complete sweep to an old cursor', () => fixture(async f => {
+  const state = f.state();
+  state.gmail_recovery = { version: 1, policy_fingerprint: old, anchor_history_id: 'parked',
+    pages_completed: 1, page_token: 'old-page', review_stored: true };
+  state.gmail_sweep_pending = { blocked: false };
+  f.setState(state);
+  f.ids = [];
+  f.messagePage = () => ({ ids: ['unseen'], nextPageToken: null });
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.equal(f.profileReads, 1);
+  assert.ok(f.stored.has('gmail:unseen'));
+  assert.equal(run.receipt.complete_sweep, false);
+}));
+
+test('a paused last window is still part of the active rule walk', () => fixture(async f => {
+  const { openGmailBatchWindow } = await import('../operations/gmail-batch-window.mjs');
+  const state = f.state(), policy = state.gmail_policy_fingerprint;
+  state.gmail_policy_fingerprint = old;
+  state.gmail_recovery = { version: 1, policy_fingerprint: policy, anchor_history_id: 'anchor',
+    pages_completed: 1, page_token: null, stage: 'stored', page_cursor: '', review_stored: true };
+  Object.assign(state, mailbox(1));
+  f.stored.add('gmail:m000000');
+  openGmailBatchWindow(state, { mode: 'bootstrap', ids: ['m000000'], deletedIds: [],
+    hasMore: true, historyId: 'anchor', policy_all: true,
+    recovery: { ...state.gmail_recovery, complete: true, pages_completed: 2 } }, policy);
+  f.setState(state);
+  f.inventory = () => { throw Object.assign(new Error('cut'), { reason: 'requestDeadline' }); };
+  const run = await f.once();
+  assert.ifError(run.error);
+  assert.equal(f.inventoryCalls.length, 1);
+  assert.deepEqual(run.state.gmail_batch_window.remaining_ids, ['m000000']);
+  assert.equal(run.state.done['gmail:m000000'], 'r');
+  assert.ok(!run.state.gmail_retry);
+  assert.equal(run.receipt.walk_complete, false);
+}));
+
+test('a mail saved after an older refusal is read again and kept', () => fixture(async f => {
+  const state = f.state(), key = 'gmail:m000000', policy = state.gmail_policy_fingerprint;
+  Object.assign(state, mailbox(1));
+  state.gmail_refusals = { [key]: { version: 1, reason_code: 'credential_detected', policy_fingerprint: policy } };
+  f.setState(state);
+  f.ids = [];
+  for (let n = 0; n < 3; n++) assert.ifError((await f.once()).error);
+  assert.deepEqual(f.reads, ['m000000']);
+  assert.ok(f.stored.has(key));
+  assert.equal(f.state().gmail_refusals?.[key], undefined);
+}));
+
+test('a refused mail with no saved copy still stays refused without a download', () => fixture(async f => {
+  const state = f.state(), key = 'gmail:held', policy = state.gmail_policy_fingerprint;
+  state.skipped[key] = 'refused';
+  state.gmail_refusals = { [key]: { version: 1, reason_code: 'credential_detected', policy_fingerprint: policy } };
+  f.setState(state);
+  f.ids = ['held'];
+  assert.ifError((await f.once()).error);
+  assert.deepEqual(f.reads, []);
+  assert.ok(!f.stored.has(key));
+}));

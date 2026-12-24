@@ -119,22 +119,50 @@ async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
     const saved = proofs[key];
     return saved.parts?.length && saved.revision === revisionOf(key) && saved.policy_fingerprint === policyFingerprint;
   };
+  // A stale receipt needs no database reply. Finish this work before sampling:
+  // even a successful sample can spend the entire slice. Alternating old and
+  // current receipts must not split every database batch into singletons.
+  const readable = [];
+  let unsaved = 0;
+  for (const key of keys) {
+    if (reusable(key)) { readable.push(key); continue; }
+    if (maxEntries <= 0 || expired()) {
+      if (unsaved) save();
+      return false;
+    }
+    invalidate(key);
+    delete proofs[key];
+    if (check) {
+      check.complete = false;
+      if (check.verified) delete check.verified[key];
+    }
+    maxEntries--;
+    if (++unsaved === GMAIL_UNREAD_SAVE_ENTRIES) { save(); unsaved = 0; }
+    onProgress?.();
+  }
+  if (!readable.length) {
+    if (check) delete state[checkpointKey];
+    if (unsaved || check) save();
+    return true;
+  }
+  if (unsaved) save();
+  if (maxEntries <= 0 || expired()) return false;
+  keys = readable;
   const digests = new Map(keys.map(key => [key, signature(key)]));
   const pendingAtSavedCut = keys.filter(key => check?.verified?.[key] !== digests.get(key));
-  const sampleKey = pendingAtSavedCut.find(reusable) ?? keys[0];
+  const sampleKey = pendingAtSavedCut[0] ?? keys[0];
   const first = proofs[sampleKey];
-  const firstParts = first.parts?.length ? first.parts : [{ source_id: sampleKey.split(":").slice(1).join(":") }];
   const sample = [];
   // The first pending batch also observes the cut. A run with time for one
   // request can then commit new proofs instead of rereading a verified prefix.
-  for (const key of pendingAtSavedCut.slice(pendingAtSavedCut.indexOf(sampleKey), maxEntries)) {
+  for (const key of pendingAtSavedCut.slice(0, maxEntries)) {
     const saved = proofs[key];
-    if (!reusable(key) || sample.length + saved.parts.length > 50 ||
+    if (sample.length + saved.parts.length > 50 ||
         saved.geometry?.size !== first.geometry?.size || saved.geometry?.overlap !== first.geometry?.overlap) break;
     sample.push(...saved.parts);
   }
   if (expired()) return false;
-  const observed = await read({ proof: { ...first, parts: sample.length ? sample : firstParts.slice(0, 1) },
+  const observed = await read({ proof: { ...first, parts: sample.length ? sample : first.parts.slice(0, 1) },
     gmailPreviousCut: validDatabase(check?.database) ? check.database.nonce : null });
   if (!observed || !validDatabase(observed.database)) return false;
   if (!canResumeGmailCheck(check, observed, policyFingerprint) || typeof check.verified !== "object" || check.verified === null) {
@@ -157,12 +185,7 @@ async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
 
   let count = 0;
   let batch = [];
-  // One save rewrites the whole progress file. Entries that need no answer from
-  // the database share saves, and always reach the disk before the next request.
-  let unsaved = 0;
-  const settle = () => { if (unsaved) { save(); unsaved = 0; } };
   const flush = async () => {
-    settle();
     if (!batch.length) return true;
     const [firstKey] = batch;
     const parts = batch.flatMap(key => proofs[key].parts);
@@ -201,17 +224,6 @@ async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
         firstQueued.geometry?.overlap !== saved.geometry?.overlap)) {
       if (!await flush()) return false;
       partsInBatch = 0;
-    }
-    if (!reusable(key)) {
-      if (batch.length && !await flush()) return false;
-      partsInBatch = 0;
-      if (expired()) { settle(); return false; }
-      invalidate(key);
-      delete proofs[key];
-      check.after = key;
-      if (++unsaved >= GMAIL_UNREAD_SAVE_ENTRIES) settle();
-      onProgress?.();
-      continue;
     }
     batch.push(key);
     partsInBatch += saved.parts.length;
