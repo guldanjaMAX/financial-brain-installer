@@ -97,8 +97,14 @@ export function balanceQuestionDay(tokens, declared = null, isDay = value => /^\
       const month = /^(\d{4})-(0[1-9]|1[0-2])-?%?$/.exec(t.v);
       const day = isDay(t.v) ? t.v : month && new Date(Date.UTC(+month[1], +month[2], 0)).toISOString().slice(0, 10);
       if (!day || elsewhere(i)) return;
-      days.add(day);
-      if (!at(i - 1, 'between', '>') && !(at(i - 1, '=') && at(i - 2, '>'))) closing.add(day);
+      // A strict upper bound ends at the close of the preceding owner day.
+      const wrapped = at(i - 2,'date') && at(i - 1,'(') && at(i + 1,')');
+      const left = i - (wrapped ? 3 : 1), right = i + (wrapped ? 2 : 1);
+      const strict = at(left,'<') || at(right,'>') && !at(right + 1,'=');
+      const through = strict && isDay(t.v)
+        ? new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10) : day;
+      days.add(through);
+      if (!at(left, 'between', '>') && !(at(left, '=') && at(left - 1, '>')) && !at(right,'<')) closing.add(through);
       exact ||= at(i - 1, 'like') || at(i - 1, '=') && !at(i - 2, '<', '>', '!');
     } else if (at(i, 'as_of_date')) latest ||= within(i, 'max');
     // Select items that show the saved day or its month, by place and by name.
