@@ -359,7 +359,9 @@ export async function providerRequest(provider, url, {
     let retryAfterMs = null;
     if (response) {
       if (provider === "plaid" || provider === "microsoft") {
-        responseBudgets.set(response, {provider, set:setTimeoutImpl, clear:clearTimeoutImpl,
+        // Cloudflare refuses its timers when they are called as a method of another object.
+        responseBudgets.set(response, {provider,
+          set:(run, ms) => setTimeoutImpl(run, ms), clear:id => clearTimeoutImpl(id),
           ms:Math.max(1, Math.min(perAttempt, deadlineAt-nowImpl()))});
       }
       if (response.ok) return response;
