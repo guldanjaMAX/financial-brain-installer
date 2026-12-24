@@ -1,3 +1,4 @@
+import { currentMoneyLinksSql } from './feed-replaces-import.js';
 import { positionCtes } from './bank-balance-scope.js';
 import { balanceRecomputeCtes } from './money-balance-recompute.js';
 import { MONEY_TABLE_COLUMNS } from './money-query-columns.js';
@@ -37,7 +38,7 @@ export async function readMoneyBalanceEvidence(read, asOf, frozen, environment =
     : `${moneyAccountsCte('', environment)},fin_balance_snapshots AS (SELECT b.* FROM main.fin_balance_snapshots b
       WHERE ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', environment)})`;
   const rows = await read(`WITH ${ctes}
-    SELECT a.*, ${position ? 'r.account_slug AS removed_slug,r.last_confirmed_as_of,' : ''} b.id AS observation_id,b.as_of_date,b.current_minor,b.provider_position_minor,b.basis_state AS observation_basis,
+    SELECT a.*, link.account_identity AS approved_pair, ${position ? 'r.account_slug AS removed_slug,r.last_confirmed_as_of,' : ''} b.id AS observation_id,b.as_of_date,b.current_minor,b.provider_position_minor,b.basis_state AS observation_basis,
       stored.account_kind AS stored_account_kind,stored.balance_role AS stored_balance_role,
       ${accountKindReviewSql('stored')} AS account_kind_review_json,
       b.currency AS observation_currency,b.provenance AS observation_provenance,b.unparsed_reason AS observation_gap,
@@ -57,6 +58,8 @@ export async function readMoneyBalanceEvidence(read, asOf, frozen, environment =
            AND t.posted_on>b.as_of_date AND t.posted_on<=?1 ORDER BY t.posted_on,t.id LIMIT 101) t) AS later_rows_json
     FROM fin_accounts a JOIN main.fin_accounts stored ON stored.id=a.id AND stored.tenant_id=a.tenant_id
     ${position ? 'LEFT JOIN mq_removed r ON r.tenant_id=a.tenant_id AND r.account_slug=a.account_slug' : ''}
+    LEFT JOIN (${currentMoneyLinksSql.replaceAll('mq_base_accounts','fin_accounts')}) link
+      ON link.tenant_id=a.tenant_id AND a.account_slug IN (link.manual_account_slug,link.live_account_slug)
     LEFT JOIN fin_balance_snapshots b ON b.id=(SELECT x.id FROM fin_balance_snapshots x
       WHERE x.tenant_id=a.tenant_id AND x.account_slug=a.account_slug AND date(x.as_of_date,'+0 days')=x.as_of_date
         AND x.as_of_date<=?1 ORDER BY x.as_of_date DESC,x.recorded_at DESC,x.id DESC LIMIT 1)

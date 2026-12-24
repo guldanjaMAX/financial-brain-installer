@@ -405,6 +405,12 @@ export function moneyQueryConfidence({ snapshot, decisions = [], raw = false, tr
     // records until the owner proves whether they are the same account.
     for (let i=0;i<selected.length;i++) for (const b of selected.slice(i+1)) {
       const a=selected[i];
+      if (a.approved_pair && a.approved_pair===b.approved_pair) {
+        balancePercent=Math.min(balancePercent,85);
+        add(`${a.account_slug} and ${b.account_slug} are linked as one account. Adding ${observation(a)} and ${observation(b)} would count the same money twice.`,
+          'Use the balances preset for the combined position. Count the newest eligible reading once.');
+        continue;
+      }
       if (a.tenant_id!==b.tenant_id || !a.mask || a.mask!==b.mask || a.account_kind!==b.account_kind ||
         a.currency!==b.currency || a.institution && b.institution && a.institution!==b.institution) continue;
       balancePercent=Math.min(balancePercent,85);
