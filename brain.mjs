@@ -17759,6 +17759,7 @@ async function cmdIngestCalendarRun(
     scope,
     checkpoint,
     loadedBefore: !flags.reset && result.calendars.some(({ calendar_key }) => state[calendar_key]?.sync_token),
+    fullRead: result.calendars.some(({ mode }) => mode === "full"),
     readStored: async (envelopes) => {
       // A restored family can have the same ID and an older revision.
       try {

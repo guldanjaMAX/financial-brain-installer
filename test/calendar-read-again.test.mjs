@@ -107,6 +107,20 @@ test("a check that cannot be made sends everything, and a reset still sends ever
   assert.equal(x.seen.sent.length, COUNT, "--reset asks for every event to be sent");
 });
 
+test("one full window on upgrade checks saved revisions even when all events fit in that window", async t => {
+  const list = events.slice(0, 24);
+  const x = await setup(t, list);
+  assert.equal((await x.run()).created, 24);
+  x.asIfLoadedBefore();
+  list.push(events[24]);
+  const update = await x.run();
+  assert.deepEqual(x.seen.sent, ["gcal:primary:madeup24"]);
+  assert.equal(update.unchanged, 24);
+  assert.equal(x.seen.bulk, 1);
+  await x.run();
+  assert.equal(x.seen.sent.length + x.seen.bulk, 0);
+});
+
 test("a normal day with a few changes makes no extra request", async t => {
   const x = await setup(t);
   await x.run();

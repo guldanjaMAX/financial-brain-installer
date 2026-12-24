@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 // The local checkpoint binds acknowledgments to the exact outgoing revision.
 // Re-reading Google is safe even if event ordering or payloads have changed.
 export async function sendCalendarWindows({
-  envelopes, deletions, scope, checkpoint, readStored, saveCheckpoint, sendWindow, loadedBefore = false,
+  envelopes, deletions, scope, checkpoint, readStored, saveCheckpoint, sendWindow, loadedBefore = false, fullRead = false,
 }) {
   const savedItems = checkpoint.scope === scope && Array.isArray(checkpoint.items) ? checkpoint.items : [];
   const items = new Map(savedItems.filter(Array.isArray));
@@ -25,7 +25,7 @@ export async function sendCalendarWindows({
   // A full read of a calendar that was loaded before (new words, or a sync token
   // Google gave up) starts without a checkpoint. Ask in bulk which events are
   // stored exactly like this, so it sends the changed ones and not every event.
-  const asked = loadedBefore && candidates.length > windowSize ? candidates : acknowledged;
+  const asked = loadedBefore && (fullRead || candidates.length > windowSize) ? candidates : acknowledged;
   const stored = asked.length ? await readStored(asked.map(({ envelope }) => envelope)) : new Set();
   const pending = candidates.filter(({ envelope }) => !stored.has(envelope.source_id));
   sent.resumed_skipped = acknowledged.filter(({ envelope }) => stored.has(envelope.source_id)).length;
