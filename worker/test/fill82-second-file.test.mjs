@@ -32,6 +32,15 @@ test('other column names and other words: each payment once, new ones added, bot
   await b.load(SECOND); assert.deepEqual(await b.months(), right);
 });
 
+test('two separate OFX payments of the same amount to different payees both count', async t => {
+  const b = await open(t);
+  const pay = (id, name) => b.load(`<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>1<ACCTID>00012345<ACCTTYPE>CHECKING</BANKACCTFROM><BANKTRANLIST><DTSTART>20260602<DTEND>20260602<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260602<TRNAMT>-250.00<FITID>${id}<NAME>${name}</STMTTRN></BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`, 'ofx');
+  await pay('D1', 'Harbor Office Supplies');
+  await pay('D2', 'Mesa Rentals');
+  await pay('D2', 'Mesa Rentals');
+  assert.deepEqual(await b.months(), { '2026-06': [2, -50000] });
+});
+
 test('a bank that numbers its rows again', async t => {
   const ofx = prefix => `<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>1<ACCTID>00012345<ACCTTYPE>CHECKING</BANKACCTFROM><BANKTRANLIST><DTSTART>20260601<DTEND>20260731${
     [['20260602', '-42.49'], ['20260602', '-5.00'], ['20260602', '-5.00'], ['20260615', '900.00'], ['20260701', '-700.00'], ['20260703', '-5.00']].map(([day, amount], i) => `<STMTTRN><TRNTYPE>OTHER<DTPOSTED>${day}<TRNAMT>${amount}<FITID>${prefix}${i}<NAME>ROW</STMTTRN>`).join('')}</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`;

@@ -361,7 +361,7 @@ export async function rowsAlreadyStored(env, envelope, options = {}) {
   for (const key of new Set(rows.map(r => r.key))) {
     const mine = rows.filter(r => r.key === key), days = mine.map(r => r.day).sort(), first = days[0], last = days.at(-1);
     const read = async sql => (await env.DB.prepare(sql).bind(options.tenantId || DEFAULT_TENANT, key).all()).results;
-    const stored = await read(`SELECT txn_uid AS uid,posted_on AS day,substr(source_locator,-29) AS detail,amount_minor || '|' || direction AS kind FROM fin_transactions
+    const stored = await read(`SELECT txn_uid AS uid,posted_on AS day,external_id,payee,substr(source_locator,-29) AS detail,amount_minor || '|' || direction AS kind FROM fin_transactions
       WHERE tenant_id=? AND account_slug=? AND provenance='extracted' AND removed_at IS NULL AND superseded_by_id IS NULL
         AND amount_minor>0 AND posted_on IS NOT NULL ORDER BY posted_on,id`);
     const earlier = await read(`SELECT period_start,period_end FROM fin_statements
@@ -375,7 +375,12 @@ export async function rowsAlreadyStored(env, envelope, options = {}) {
     const named = new Set(), held = new Set(stored.map(r => r.uid)), free = new Map(), fresh = new Map();
     matchPurchaseDays(key, mine, stored, known, assigned, named);
     for (const r of mine) if (!known.has(r.txn)) named.add(assigned.get(r.txn) ?? r.uid);
-    const add = (map, r) => map.has(r.kind) ? map.get(r.kind).push(r) : map.set(r.kind, [r]);
+    // Numbered bank rows may be renumbered, but distinct payees are evidence of separate payments.
+    const byPayee = mine.every(r => r.txn.externalId && r.txn.payee) && stored.every(r => r.external_id && r.payee);
+    const add = (map, r) => {
+      const key = byPayee ? r.kind + '|' + (r.txn?.payee ?? r.payee).trim().toLowerCase() : r.kind;
+      if (map.has(key)) map.get(key).push(r); else map.set(key, [r]);
+    };
     for (const r of stored) if (!named.has(r.uid)) add(free, r);
     for (const r of mine) if (!assigned.has(r.txn) && !known.has(r.txn) && !held.has(r.uid)) add(fresh, r);
     for (const [kind, news] of fresh) {
