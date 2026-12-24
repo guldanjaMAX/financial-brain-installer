@@ -155,7 +155,8 @@ export function balanceQuestionDay(tokens, declared = null, isDay = value => /^\
     if (at(i - 1, 'group', 'partition')) {
       table ||= savedDay(i + 1, end);
       for (let j = i + 1; j < end && !table; j = until(j, ',') + 1)
-        table = shown.has(tokens[j].v) && (j + 1 === end || at(j + 1, ',', 'asc', 'desc'));
+        { const k = at(j + 1, '.') ? j + 2 : j; // s.month names the same shown column
+        table = shown.has(tokens[k]?.v) && (k + 1 === end || at(k + 1, ',', 'asc', 'desc')); }
     }
     else if (at(first, 'as_of_date') && at(first + 1, 'desc')) latest ||= within(i, 'over') || at(end, 'limit') && at(end + 1, '1');
   });

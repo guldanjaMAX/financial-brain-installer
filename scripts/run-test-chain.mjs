@@ -81,6 +81,18 @@ const RELEASE_REGRESSION_COMMANDS = [
   "node --test worker/test/unread-pages-named.test.mjs",
   "node --test worker/test/zelle-names-1222.test.mjs",
   "node --test worker/test/real-claude-own-sums-1224.test.mjs",
+  "node --test worker/test/cash-01-home-order.test.mjs",
+  "node --test worker/test/cash-02-before.test.mjs",
+  "node --test worker/test/cash-03-posting-joins.test.mjs",
+  "node --test worker/test/cash-04-limited.test.mjs",
+  "node --test worker/test/cash-05-monthly-payments.test.mjs",
+  "node --test worker/test/cash-06-legacy.test.mjs",
+  "node --test worker/test/cash-07-reconnected.test.mjs",
+  "node --test worker/test/cash-08-linked-once.test.mjs",
+  "node --test worker/test/cash-09-series.test.mjs",
+  "node --test worker/test/cash-10-comparison.test.mjs",
+  "node --test worker/test/cash-11-linked-warning.test.mjs",
+  "node --test worker/test/cash-12-many-accounts.test.mjs",
 ];
 
 const INTEGRATION_TEST_COMMANDS = [
