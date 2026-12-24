@@ -382,7 +382,15 @@ test('mail that an earlier version saved gets its files read too', async t => {
   // As that version left it: the list of files, and nothing about reading them.
   f.sqlite.exec("DROP TRIGGER refresh_fence_documents_update");
   f.raw("UPDATE documents SET meta=json_remove(meta,'$.attachment_files','$.sender','$.original_sent_at')");
+  f.sqlite.exec("DROP TRIGGER refresh_fence_chunks_update");
+  f.raw("UPDATE chunks SET text=replace(text,'Attachments: report.csv','Attachments (contents not read): report.csv')");
+  const page = async () => (await f.post('/api/admin/brain/document-read',
+    { id: f.mail('m').doc_uid }, { 'X-Admin-Key': f.env.ADMIN_KEY })).json();
+  assert.match(JSON.stringify(await page()), /contents not read/);
   await f.turn();
+  const read = JSON.stringify(await page());
+  assert.doesNotMatch(read, /contents not read/);
+  assert.ok(read.includes(f.file('m', 'report.csv').doc_uid));
   assert.equal(f.status('m', 'report.csv'), 'extracted');
   assert.equal(f.source().stale_reason, null);
 });

@@ -132,13 +132,16 @@ export const OUTLINE_DESCRIPTION = 'The first page of a long record has an outli
  * name them. This finds them by their id, which starts with the id of the mail.
  */
 export async function savedAttachments(env, docUid, body) {
-  if (!/^Attachments: \S/m.test(body.slice(0, 6000))) return undefined;
+  const outlook = docUid.startsWith('outlook:outlook:message:');
+  if (!outlook && !/^Attachments: \S/m.test(body.slice(0, 6000))) return undefined;
   try {
     const { results } = await env.DB.prepare(
       `SELECT doc_uid,CASE WHEN json_valid(meta) THEN json_extract(meta,'$.attachment.filename') END AS name,
               CASE WHEN json_valid(meta) THEN json_extract(meta,'$.attachment.status') END AS status
-         FROM documents WHERE doc_uid>?1 AND doc_uid<?2 AND deleted_at IS NULL ORDER BY doc_uid LIMIT 21`,
-    ).bind(`${docUid}#mime`, `${docUid}#mimf`).all();
+         FROM documents WHERE ${outlook
+           ? "source='outlook' AND source_id LIKE 'outlook:attachment:%' AND doc_uid IN (SELECT doc_uid FROM document_family_index WHERE declared_family_uid=?1)"
+           : "doc_uid>?1 AND doc_uid<?2"} AND deleted_at IS NULL ORDER BY doc_uid LIMIT 21`,
+    ).bind(...(outlook ? [docUid] : [`${docUid}#mime`, `${docUid}#mimf`])).all();
     const files = (results || []).slice(0, 20).map(row => ({ id: row.doc_uid, name: row.name ? clean(row.name) : 'withheld for safety',
       ...(row.status === 'extracted' ? {} : { text: row.status === 'incomplete' ? 'read in part' : 'not readable' }) }));
     return files.length ? files : undefined;

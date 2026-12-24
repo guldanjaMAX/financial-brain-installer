@@ -751,7 +751,15 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
   }
   // Chunks overlap by design; joined text repeats a little at the seams.
   // Complete and slightly redundant beats trimmed and possibly wrong.
-  const body = rows.map((row) => row.text).join("\n\n");
+  let body = rows.map((row) => row.text).join("\n\n");
+  if (doc.doc_uid?.startsWith('outlook:outlook:message:') && body.includes('Attachments (contents not read):')) {
+    // Cloud backfill updates the receipt, not the old generated header. Keep page offsets intact.
+    let meta;
+    try { meta = JSON.parse(doc.meta); } catch {}
+    if (meta?.attachment_contents_read === true) {
+      body = body.replace(/^(\[[^\n]*\]\n\nSubject: [^\n]*\nFrom: [^\n]*\nTo: [^\n]*\nCc: [^\n]*\nDate: [^\n]*\nAttachments )\(contents not read\):/, '$1(stored separately):');
+    }
+  }
   const screened = filterThinkCandidates([{...doc,snippet:body}], {
     question:`Show the document titled ${JSON.stringify(doc.title || '')}`,
   });
