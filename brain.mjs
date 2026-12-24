@@ -20828,13 +20828,15 @@ const cmdIngestRemoteRun = async (
     });
     gmailPolicyChanged = state.gmail_policy_fingerprint !== policyFingerprint;
   }
+  // Going back to earlier rules can match the saved history while a walk
+  // under other rules is still open. That walk ends before a sweep counts.
+  const openedUnderOtherRules = which === "gmail" && Boolean(state.gmail_recovery) &&
+    state.gmail_recovery.policy_fingerprint !== policyFingerprint;
   let incremental = which === "drive"
     ? driveDecision.incremental
     : which === "imap"
       ? !flags.reset && !scannerPolicyChanged && !imapPolicyChanged && !!state.imap_folders
-      // Going back to earlier rules can match the saved history while a walk
-      // under other rules is still open. That walk ends before a sweep counts.
-      : !flags.reset && !scannerPolicyChanged && !gmailPolicyChanged && !state.gmail_recovery && Boolean(state.history_id);
+      : !flags.reset && !scannerPolicyChanged && !gmailPolicyChanged && !openedUnderOtherRules && Boolean(state.history_id);
   let recentOnlyPage = null;
   if (which === "gmail" && options.recentOnly === true) {
     const unfinished = readGmailBatchWindow({ history_id:state.history_id,
