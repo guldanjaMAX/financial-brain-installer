@@ -86,7 +86,7 @@ export function documentOutline(chunks) {
         const { depth = 1, ...named } = part, [[kind, name]] = Object.entries(named), key = kind + '\0' + name;
         // Our own marks and quoted messages have one place. A heading may return,
         // but the same one again and again is only the top line of each page.
-        const seen = last.get(key), returns = kind === 'heading' && offset - seen > SEAM_CHARS && found.at(-1).name !== name;
+        const seen = last.get(key), returns = kind === 'heading' && offset - seen > SEAM_CHARS && found.at(-1)?.name !== name;
         if (name && (seen === undefined || returns)) found.push({ offset, kind, name, depth });
         last.set(key, offset);
       }

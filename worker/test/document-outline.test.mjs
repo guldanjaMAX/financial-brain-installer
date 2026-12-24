@@ -111,6 +111,17 @@ test('headings, pages, slides and older attachment text are found; ordinary line
   assert.deepEqual(saved('Policy', Array.from({ length: 12 }, () => `Section 1. Cover\n${lines(20)}`).join('\n')).parts, [{ heading: 'Section 1. Cover' }]);
 });
 
+test('heading lines with no name are passed over, also when they return far apart', () => {
+  // Nothing is listed yet when the second empty heading arrives; reading the last entry threw,
+  // and the first page of such a record could not be fetched at all.
+  for (const empty of ['# #', '## **', '# ########']) {
+    const twice = `${empty}\n${lines(20)}\n${empty}\n${lines(300)}`;
+    assert.deepEqual(documentOutline([twice]).outline ?? [], [], empty);
+    const named = documentOutline([`${empty}\n${lines(20)}\n${empty}\n${lines(20)}\n# Paint order\n${lines(300)}`]);
+    assert.deepEqual((named.outline ?? []).map(part => part.heading), ['Paint order'], empty);
+  }
+});
+
 test('a very large record keeps a small outline that covers all of it, and names stay plain data', () => {
   const big = saved('Big.xlsx', Array.from({ length: 300 }, (_, i) => `Sheet: Tab ${i} with a long name\u0007 ${'n'.repeat(80)} (Big.xlsx)\n${lines(12)}`).join('\n\n'));
   assert.ok(Buffer.byteLength(JSON.stringify(big.map.outline)) <= 2500);
