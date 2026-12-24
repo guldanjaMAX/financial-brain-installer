@@ -241,7 +241,7 @@ function firstErrorReason(body) {
 function calendarRemaining({ deadlineAt = Infinity, now = Date.now } = {}) {
   const remaining = deadlineAt - now();
   if (remaining <= 0) throw new CalendarApiError("Calendar daily deadline reached; resume saved delivery on the next run");
-  return Math.max(1, Math.min(30_000, remaining));
+  return Math.max(1, Math.floor(Math.min(30_000, remaining)));
 }
 
 async function calendarBackoff(ctx, ms) {

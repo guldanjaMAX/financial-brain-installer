@@ -30499,7 +30499,7 @@ async function http(url, opts = {}, {
   try {
     return await guardBrainAdminFetch(fetchImpl, url, {
       ...opts,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(Math.floor(timeoutMs)),
     });
   } catch (error) {
     throw translatedHttpFailure(error, url, { timeoutMs, what });
