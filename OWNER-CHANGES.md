@@ -12,7 +12,6 @@
 - Account endings can come from an unambiguous account label when the bank leaves the separate field blank.
 - Later bills from the same supplier no longer look like reversals of a refund.
 - Assistant search, document and answer results use your local day and time for messages and calls when your time zone is known.
-- After this update, your Brain checks Gmail again for messages it may have skipped. Gmail shows “catching up” until the check finishes.
 - An unreadable attachment is reported separately from the result of a completed mailbox update.
 - Short questions can reach the reader without the assistant adding dates or places to search.
 - “What came in today?” identifies a mail-only answer. Asking how much came in or naming an account keeps the question about money.

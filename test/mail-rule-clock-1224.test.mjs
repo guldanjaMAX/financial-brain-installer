@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { revalidateIngestProgress } from '../operations/ingest-part-proof.mjs';
-import { gmailPolicyFingerprint, gmailQuery, DEFAULT_EXCLUDED_LABEL_IDS } from '../connectors/gmail.mjs';
+import { gmailPolicyFingerprint, gmailQuery, DEFAULT_EXCLUDED_LABEL_IDS, GMAIL_EXTRACTION_POLICY_VERSION } from '../connectors/gmail.mjs';
 import { fixture } from './helpers/gmail-batch-fixture.mjs';
 
 const database = {instance:'1'.repeat(32),nonce:'2'.repeat(32),generation:1}, geometry = {size:1500,overlap:300};
@@ -168,3 +169,10 @@ test('a refused mail with no saved copy still stays refused without a download',
   assert.deepEqual(f.reads, []);
   assert.ok(!f.stored.has(key));
 }));
+
+test('the owner note promises no Gmail re-check while the rules are the published ones', () => {
+  // Saved mail is read again only when a rule number moves. With the numbers of 0.4.80 no
+  // such check runs, so the note for owners must not announce one.
+  assert.equal(GMAIL_EXTRACTION_POLICY_VERSION, 2);
+  assert.doesNotMatch(readFileSync(new URL('../OWNER-CHANGES.md', import.meta.url), 'utf8'), /checks Gmail again/i);
+});
