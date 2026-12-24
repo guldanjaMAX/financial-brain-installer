@@ -412,6 +412,42 @@ export async function helpBankYearCoverage(env) {
   } catch { return null; }
 }
 
+// For a series the effective day belongs to the row (or the month being
+// closed). Convert transition instants in the owner's zone, including DST.
+// Only numeric seconds and generated dates go into the shared SQL calendar.
+async function seriesBalances(read, tokens, asOf, period) {
+  const events = await read(`SELECT DISTINCT unixepoch(coalesce(q.requested_at,i.removed_at)) AS stamp
+    FROM main.bank_feed_items i LEFT JOIN main.plaid_revocation_outbox q USING(tenant_id,item_ref)
+    UNION SELECT unixepoch(connected_at) FROM main.bank_feed_items`);
+  const calendar = Object.fromEntries(events.filter(e => Number.isSafeInteger(e.stamp))
+    .map(({stamp}) => [stamp,localDateFor({timeZone:asOf.time_zone,now:stamp*1000}).date]));
+  const month = tokens.some((t,i) => t.v==='as_of_date' && tokens[i+1]?.v===',' &&
+    tokens[i+2]?.v==='1' && tokens[i+3]?.v===',' && tokens[i+4]?.v==='7') ||
+    tokens.some(t => t.kind==='string' && t.v==='%y-%m');
+  const last = period?.to < asOf.date ? period.to : asOf.date;
+  const day = month ? `min(date(x.as_of_date,'start of month','+1 month','-1 day'),'${last}')` : 'x.as_of_date';
+  return `(WITH cuts AS MATERIALIZED (
+    SELECT i.tenant_id,'bank-feed:'||i.item_ref AS source_feed,i.status,opened.value AS started,
+      CASE WHEN g.source_feed IS NOT NULL THEN coalesce(closed.value,'${asOf.date}') END AS gone
+    FROM main.bank_feed_items i LEFT JOIN main.plaid_revocation_outbox q USING (tenant_id,item_ref)
+    LEFT JOIN mq_gone g ON g.tenant_id=i.tenant_id AND g.source_feed='bank-feed:'||i.item_ref
+    LEFT JOIN json_each('${JSON.stringify(calendar)}') opened ON opened.key=cast(unixepoch(i.connected_at) AS text)
+    LEFT JOIN json_each('${JSON.stringify(calendar)}') closed ON closed.key=cast(unixepoch(coalesce(q.requested_at,i.removed_at)) AS text)),
+  first_read AS MATERIALIZED (
+    SELECT tenant_id,account_slug,source_feed,min(as_of_date) AS first_day FROM mq_balance_observations
+    WHERE provenance='feed' AND basis_state='confirmed' AND current_minor IS NOT NULL GROUP BY 1,2,3)
+  SELECT ${MONEY_TABLE_COLUMNS.fin_balance_snapshots.map(c=>'b.'+c).join(',')}
+    FROM (SELECT x.*,${day} AS cutoff FROM mq_balance_observations x) b
+    LEFT JOIN mq_deposits a USING (tenant_id,account_slug)
+    LEFT JOIN cuts old ON old.tenant_id=b.tenant_id AND old.source_feed=b.source_feed
+    LEFT JOIN cuts link ON link.tenant_id=a.tenant_id AND link.source_feed=a.source_feed
+    LEFT JOIN first_read f ON f.tenant_id=a.tenant_id AND f.account_slug=a.account_slug AND f.source_feed=a.source_feed
+    WHERE b.cutoff<'${asOf.date}' AND (b.provenance<>'feed' OR old.gone IS NULL OR old.gone>b.cutoff
+      OR link.source_feed IS NULL OR (link.started<=b.cutoff AND (link.gone IS NULL OR link.gone>b.cutoff)
+        AND (link.status<>'connected' OR f.first_day IS NULL OR f.first_day>b.cutoff)))
+  UNION ALL SELECT x.* FROM mq_position x WHERE ${day}>='${asOf.date}' OR x.id<0)`;
+}
+
 export async function queryMoney(env, body, options = {}) {
   body = moneyDayArguments(body, body?.time_zone || env.BRAIN_TIMEZONE);
   // Only identical owner requests share an in-flight result. Internal
@@ -643,13 +679,13 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
     const position = balanceDay !== undefined
       ? { day: balanceDay && balanceDay < asOf.date ? balanceDay : null,
           through: balanceDay && balanceDay < asOf.date ? balanceDay : asOf.date, zone: asOf.time_zone } : null;
-    // A series of totals needs both sets of rows. Keep earlier dated readings
-    // and their accounts, but use the current position for the owner's day.
+    // Close each day or month using the links in force then.
     // A list of the stored observations remains a raw history read.
     const series = readsBalances && !position && checked.tokens.some(t => t.kind !== 'string' &&
       ['sum','total','avg'].includes(t.v)) && checked.tokens.some(t => t.kind !== 'string' &&
       ['current_minor','available_minor','provider_position_minor'].includes(t.v));
     const membershipDay = series ? { day: null, through: asOf.date, zone: asOf.time_zone } : position;
+    const seriesSource = series ? await seriesBalances(read, checked.tokens, asOf, period) : null;
     let removed = [];
     let amountMinorUnitGaps = [], minorUnitCheckUnavailable = false, summaryExample = null;
     // A JSON array alone is not a receipt: null or incomplete entries must
@@ -855,9 +891,7 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
     }
     const scopedTable = name => `SELECT a.* FROM main.${name} a WHERE ${ledgerScope(name, 'a')}`;
     const membership = membershipDay ? positionInputs(membershipDay, environment, balanceRead, accountReviewsUnavailable) : '';
-    const balanceSource = !readsBalances ? '' : series ? `(
-      SELECT ${MONEY_TABLE_COLUMNS.fin_balance_snapshots.join(',')} FROM mq_balance_observations WHERE as_of_date<'${asOf.date}'
-      UNION ALL SELECT * FROM mq_position WHERE as_of_date>='${asOf.date}')`
+    const balanceSource = !readsBalances ? '' : series ? seriesSource
       : position ? 'mq_position' : balanceRead ? 'mq_balance_observations' : `(${scopedTable('fin_balance_snapshots')})`;
     const balanceCurrencyCte = !readsBalances ? '' : `fin_balance_snapshots AS MATERIALIZED (
       SELECT * FROM ${balanceSource}${currency?` WHERE currency='${currency}'`:''})`;
