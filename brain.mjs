@@ -177,7 +177,7 @@ import {
   withBrainLifecycleLock,
   withBrainLifecycleLockWait,
 } from "./operations/brain-lifecycle-lock.mjs";
-import { DAILY_REENABLE, dailyHelpProbeStore, dailySourceAttention, dailyOwnerAttention, readDailyObservation, renderDailyObservation } from "./operations/daily-refresh-observation.mjs";
+import { DAILY_FOLDER_STOPS, DAILY_REENABLE, dailyHelpProbeStore, dailySourceAttention, dailyOwnerAttention, readDailyObservation, renderDailyObservation } from "./operations/daily-refresh-observation.mjs";
 import { assertNoUpdateRecovery, preparePendingUpdateRecovery, retireIdleUpdateRecovery } from "./operations/pending-update-recovery.mjs";
 import { dailyHelpIntakeRow } from "./operations/daily-help-intake.mjs";
 import { checkUpdateAnswerKey, readUpdateAnswerKeySecretNames } from "./operations/update-key-preflight.mjs";
@@ -759,6 +759,11 @@ function dieInputRefused(message, reason = null) {
   error.code = "INPUT_REFUSED";
   if (reason) error.reason = reason;
   throw error;
+}
+
+/** The message may name the path. The daily shows only the sentence for `stage`. */
+function dieFolder(stage, message) {
+  throw Object.assign(new Fatal(message), { folderCause: { issue_code: "INGEST_FAILED", stage } });
 }
 
 const SUPPORT_REMOTE_COMMANDS = new Set([
@@ -15542,7 +15547,7 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
     throw Object.assign(new Error(CHOSEN_ROOT_HOLD), { code: "CHOSEN_ROOT_IDENTITY_CHANGED" });
   }
   const rootExists = existsSync(root);
-  if (!rootExists && !chosenRoot && m?.corpora?.upload?.report_root === undefined) die(`no such folder: ${root}`);
+  if (!rootExists && !chosenRoot && m?.corpora?.upload?.report_root === undefined) dieFolder("folder_missing", `no such folder: ${root}`);
 
   const sourceExplicit = typeof flags.source === "string" && flags.source.trim() !== "";
   // A manifest that names a source for this folder is the answer, not "upload".
@@ -15577,7 +15582,7 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
   if (feedPolicy.outcome === "refused") {
     die(`${feedPolicy.reason}. Nothing was read, sent, or removed.`);
   }
-  if (!rootExists && !feedPolicy.reportFolder && !chosenRoot) die(`no such folder: ${root}`);
+  if (!rootExists && !feedPolicy.reportFolder && !chosenRoot) dieFolder("folder_missing", `no such folder: ${root}`);
   if (sourceExplicit && declaredSource && flags.source.trim() !== declaredSource) {
     die(
       `this manifest files "${root}" under source "${declaredSource}", but --source says ` +
@@ -15785,7 +15790,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   }
   if (!walkComplete) {
     await reportSkips(walkSkips);
-    die(
+    dieFolder("folder_unread",
       "the folder could not be read completely, so nothing was sent and no prior document was removed.\n" +
         "      Fix the reported permission or filesystem error, then re-run the same command."
     );
@@ -20033,12 +20038,13 @@ export async function cmdLoad(manifestPath, options = {}) {
         const localCode = ["ENOSPC", "EDQUOT"].includes(error.code) ? "INSTALL_DRIVE_SPACE_LOW"
           : ["EPERM", "EACCES"].includes(error.code) ? "INPUT_REFUSED" : error.code === "EIO" ? "EXTRACTION_FAILED" : null;
         const dailyCode = daily ? localCode || sourceReceiptIssueCode(error) : null;
-        const cause = error.driveCause || error.sourceCause || (daily ? {
+        const folderCause = daily ? error.folderCause : null;
+        const cause = error.driveCause || error.sourceCause || folderCause || (daily ? {
           issue_code: dailyCode, http_status: error.status,
         } : null);
         const reason = String(error.auto_apply_error
           ? "Automatic removal stopped before verified completion. The source is waiting for owner review."
-          : dailyCode || error?.message || error).replace(/\s+/g, " ").trim();
+          : DAILY_FOLDER_STOPS[folderCause?.stage] || dailyCode || error?.message || error).replace(/\s+/g, " ").trim();
         legFailures.push({ label, reason, ...(cause ? { cause } : {}),
           ...(daily ? { source: leg.source, observed_at: (options.dailyNow?.() ?? new Date()).toISOString() } : {}) });
         if (entry.legs.length > 1) legLines.push(`${label}: NOT loaded — ${reason}`);

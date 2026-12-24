@@ -23,7 +23,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { LOCAL_FILE_LOCKED, replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { dailyRefreshIdentity, dailyRefreshPrincipal, registeredDailyPlan } from "./daily-refresh-plan.mjs";
-import { dailyActiveStore, dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
+import { dailyActiveStore, dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, DAILY_FOLDER_STOPS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
 import { runDailyHelpIntake } from "./daily-help-intake.mjs";
 import { dailySlotCovered, decideDailyCatchup } from "./daily-catchup.mjs";
 import { acquireBrainLifecycleLock } from "./brain-lifecycle-lock.mjs";
@@ -136,6 +136,7 @@ function closedDailySourceCause(cause) {
   if (!SUPPORT_ERROR_CODES.includes(cause?.issue_code)) return null;
   const status = cause.http_status;
   return { issue_code: cause.issue_code, ...gmailStopFields(cause.gmail_stop),
+    ...(Object.hasOwn(DAILY_FOLDER_STOPS, cause.stage) ? { stage: cause.stage } : {}),
     ...(Number.isInteger(status) && status >= 400 && status <= 599 ? { http_status: status } : {}) };
 }
 
@@ -1085,7 +1086,7 @@ export async function runDailyRefresh({
         }
         const entryCause = failures[0]?.cause;
         const driveStop = source.run_key === "google_drive" ? driveStopFields(entryCause?.stage) : {};
-        const cause = (error.driveCause?.stage === "approved_root" ? error.driveCause : null) || closedDailySourceCause(entryCause ?? (source.key === "gmail" ? error.sourceCause : null));
+        const cause = (error.driveCause?.stage === "approved_root" ? error.driveCause : null) || closedDailySourceCause(entryCause ?? (source.key === "gmail" ? error.sourceCause : error.folderCause));
         const httpStatus = cause?.http_status;
         const issueCode = cause?.issue_code || dailyIssueCode(error);
         const repairAction = googleRefreshRecovery(source.key === "google_drive" ? "drive" : source.key, "broken", issueCode);
@@ -1134,8 +1135,9 @@ export async function runDailyRefresh({
           const fields = closedDailySourceCause(failure.cause);
           if (!fields || !source.source_names?.includes(failure.source)) continue;
           const issue = { ...fields, source: safeDiagnosticText(failure.source, 128) };
+          const attention = dailySourceAttention({ ...issue, cause: fields });
           await writeFailureLog({ ...issue, observed_at: validTimestamp(failure.observed_at) || receipt.completed_at,
-            detail: dailySourceAttention(issue).slice(0, 200) });
+            detail: attention.slice(0, 200), attention });
         }
         await recordSourceReceipt(receipt);
       }

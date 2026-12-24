@@ -26,6 +26,13 @@ export const DAILY_CATCHUP_REASONS = Object.freeze({
   daily_lock_pid_reused: "The previous daily run's process ID was reused. No sources ran. The next scheduled run will check the lock again. You can also retry with brain daily run after the lock recovery window.",
 });
 
+// A folder stop is one of these closed words, so the owner reads what to do
+// while the path and the raw error stay out of the daily record.
+export const DAILY_FOLDER_STOPS = Object.freeze({
+  folder_missing: "there is no such folder on this computer. Put it back, or ask your installer to use its new place.",
+  folder_unread: "the folder could not be read completely. Check that your Brain is allowed to open it on this computer, then run the refresh again.",
+});
+
 export function dailySourceAttention({ source, issue_code, attention, cause }) {
   if (attention) return attention;
   if (cause?.stage === "approved_root" && issue_code === "REMOTE_PERMISSION_DENIED") {
@@ -34,7 +41,7 @@ export function dailySourceAttention({ source, issue_code, attention, cause }) {
   if (cause?.stage === "approved_root" && issue_code === "NETWORK_UNREACHABLE") {
     return "Checking access to approved Google Drive folders timed out. Check folder access and try again.";
   }
-  const message = {
+  const message = DAILY_FOLDER_STOPS[cause?.stage] || {
     AUTH_DENIED: "needs you to reconnect your account, then run the refresh again.",
     AUTH_EXPIRED: "needs you to reconnect your account, then run the refresh again.",
     AUTH_REQUIRED: "needs you to reconnect your account, then run the refresh again.",
