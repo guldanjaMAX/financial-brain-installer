@@ -310,11 +310,11 @@ if (process.platform !== "win32") {
     sinceSchema?.type === "string" && sinceSchema?.format === "date" &&
     sinceSchema?.pattern === "^\\d{4}-\\d{2}-\\d{2}$",
     JSON.stringify(sinceSchema));
-  // Extraction policy 3 and authentication policy 2 recheck saved mail after the update.
+  // The same rules as the published 0.4.80: an update must not reload a mailbox.
   check("an absent Gmail floor preserves the query and current extraction-policy fingerprint",
     gmailQuery() === DEFAULT_QUERY &&
     gmailPolicyFingerprint({ credentialScannerFingerprint: "fixture-scanner" }) ===
-      "46983a07f1d9013bbab2707c5d704616cfa738433011b535477919ea7a7fbcf2",
+      "61aa6e108cc7f45586dd6a7ed8e4b41946706cd9a1b36da77a3dcea8d4aaf02a",
     gmailQuery());
   check("a Gmail floor changes both the full-list query and policy fingerprint",
     gmailQuery({ since: "2022-03-01" }) === `${DEFAULT_QUERY} after:2022/03/01` &&

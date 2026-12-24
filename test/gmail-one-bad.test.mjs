@@ -36,7 +36,7 @@ function pdfMail(parts) {
 }
 
 test("Gmail stores the year-end native 1099 as a verified child of its delivery message", () => fixture(async f => {
-  assert.equal(GMAIL_EXTRACTION_POLICY_VERSION, 3, "previous filename-only receipts must be reconsidered");
+  assert.equal(GMAIL_EXTRACTION_POLICY_VERSION, 2, "previous filename-only receipts must be reconsidered");
   f.ids = ["yearend-notice"];
   nativeBodies(f, () => { throw new Error("unrelated bad-message fixture must not be read"); });
   f.providerFetch = url => {

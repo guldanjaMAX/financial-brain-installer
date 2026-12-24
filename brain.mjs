@@ -11407,10 +11407,15 @@ export function gmailRetryMessageIds(state, sourceName = "gmail") {
   });
 }
 
+// Lists already rewritten below. Rewriting a long one for every added mail took hours.
+const exactGmailRetries = new WeakSet();
 function recordGmailRetry(state, plan, sourceName) {
-  const ids = gmailRetryMessageIds(state, sourceName);
-  // Read the legacy revision-valued map, but write only exact identities.
-  state.gmail_retry = Object.fromEntries(ids.map((id) => [`${sourceName}:${id}`, true]));
+  if (!exactGmailRetries.has(state.gmail_retry ?? {})) {
+    const ids = gmailRetryMessageIds(state, sourceName);
+    // Read the legacy revision-valued map, but write only exact identities.
+    state.gmail_retry = Object.fromEntries(ids.map((id) => [`${sourceName}:${id}`, true]));
+    exactGmailRetries.add(state.gmail_retry);
+  }
   delete state.gmail_retry[plan.stateKey];
   state.gmail_retry[plan.stateKey] = true;
 }
@@ -23000,10 +23005,19 @@ const cmdIngestRemoteRun = async (
     const proofStartedAt = gmailNow();
     const gmailProofDeadline = proofStartedAt + Math.min(120_000,
       Math.max(0, ((options.ingestDeadlineAt ?? Infinity) - proofStartedAt) / 3));
+    // After a rule change the mailbox walk visits every mail anyway. Until it
+    // ends, mail saved under the old rules waits for its page and is not marked.
+    const gmailRuleWalk = gmailPolicyChanged && !(work.mode === "bootstrap" && work.recovery?.complete);
+    let gmailOldRuleMail = false;
     // Leave the saved-mail audit and its checkpoint to the history leg.
     gmailProgressChecked = dry || (!gmailRecent && await revalidateIngestProgress({
       state, source:sourceName, proofs:Object.fromEntries(Object.entries(priorGmailProofs)
-        .filter(([key, proof]) => state.gmail_accepted_parts?.[key] === proof)), checkpointKey:"gmail_progress_recheck",
+        .filter(([key, proof]) => {
+          if (state.gmail_accepted_parts?.[key] !== proof) return false;
+          if (!gmailRuleWalk || proof?.policy_fingerprint === policyFingerprint) return true;
+          gmailOldRuleMail = true;
+          return false;
+        })), checkpointKey:"gmail_progress_recheck",
       policyFingerprint, batchGmail: true, maxEntries: Infinity, expired: () => gmailNow() >= gmailProofDeadline,
       onProgress: () => { gmailProofAdvanced = true; },
       read:async args => {
@@ -23025,7 +23039,7 @@ const cmdIngestRemoteRun = async (
           reason: "a saved Gmail part could not be confirmed in the current database" };
         recordGmailRetry(state, { stateKey: key }, sourceName);
       }, save:() => saveState(statePath,state),
-    }));
+    }) && !gmailOldRuleMail);
     // MIME children without an accepted body have their own revision map.
     // Recheck only after body settlement and removal decisions.
     if (!dry && !gmailRecent) gmailChildAudit = async () => revalidateIngestProgress({

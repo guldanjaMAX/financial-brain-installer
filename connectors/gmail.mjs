@@ -36,8 +36,9 @@ export { GMAIL_ATTACHMENT_POLICY_VERSION } from "../ingest/email-attachments.mjs
 export const API = "https://gmail.googleapis.com/gmail/v1";
 export const SOURCE_TYPE = "email";
 export const GMAIL_MAX_PAGES = 2_000;
-// Recheck previous inventories that treated attached images as decoration.
-export const GMAIL_EXTRACTION_POLICY_VERSION = 3;
+// A new number makes every owner's whole mailbox load again. Mail saved under
+// this one stays accepted, so an update keeps the progress of a running load.
+export const GMAIL_EXTRACTION_POLICY_VERSION = 2;
 const GMAIL_PAGE_TOKEN_MAX_LENGTH = 8_192;
 const MAX_RAW_MESSAGE_BYTES = 48 * 1024 * 1024;
 const MAX_RAW_RESPONSE_BYTES = Math.ceil(MAX_RAW_MESSAGE_BYTES / 3) * 4 + 64 * 1024;
@@ -77,11 +78,10 @@ function gmailOperationError(error, operationClass) {
 /** Stable identity for every choice that can change Gmail corpus membership. */
 export function gmailPolicyFingerprint({ credentialScannerFingerprint = "", since = null } = {}) {
   return createHash("sha256").update(JSON.stringify({
-    version: 2,
+    version: 1,
     query: gmailQuery({ since }),
     excludedLabelIds: [...DEFAULT_EXCLUDED_LABEL_IDS].sort(),
     extractionPolicyVersion: GMAIL_EXTRACTION_POLICY_VERSION,
-    mailAuthenticationPolicy: 2, // Revisit mail previously withheld for meeting and entry codes.
     credentialScannerFingerprint: String(credentialScannerFingerprint || ""),
   })).digest("hex");
 }

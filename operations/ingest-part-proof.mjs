@@ -106,6 +106,8 @@ function canResumeGmailCheck(check, observed, policyFingerprint) {
         check.database.generation < observed.database.generation));
 }
 
+const GMAIL_UNREAD_SAVE_ENTRIES = 5000;
+
 async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
   policyFingerprint, read, invalidate, save, maxEntries, expired, onProgress, revisionOf }) {
   let check = state[checkpointKey];
@@ -155,7 +157,12 @@ async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
 
   let count = 0;
   let batch = [];
+  // One save rewrites the whole progress file. Entries that need no answer from
+  // the database share saves, and always reach the disk before the next request.
+  let unsaved = 0;
+  const settle = () => { if (unsaved) { save(); unsaved = 0; } };
   const flush = async () => {
+    settle();
     if (!batch.length) return true;
     const [firstKey] = batch;
     const parts = batch.flatMap(key => proofs[key].parts);
@@ -196,12 +203,13 @@ async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
       partsInBatch = 0;
     }
     if (!reusable(key)) {
-      if (!await flush()) return false;
+      if (batch.length && !await flush()) return false;
       partsInBatch = 0;
+      if (expired()) { settle(); return false; }
       invalidate(key);
       delete proofs[key];
       check.after = key;
-      save();
+      if (++unsaved >= GMAIL_UNREAD_SAVE_ENTRIES) settle();
       onProgress?.();
       continue;
     }
