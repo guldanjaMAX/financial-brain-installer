@@ -4,6 +4,16 @@
 import { calendarDay, localMidnight, retrievalTimeZone } from './query-intent.js';
 import { MONEY_TABLE_COLUMNS } from './money-query-columns.js';
 
+// A legacy account can have the public assignment reference but no saved
+// feed. Never infer that binding from the bank name, mask or a raw ID.
+export function boundSourceSql(a) {
+  return `COALESCE(${a}.source_feed,(SELECT 'bank-feed:'||min(p.item_ref) FROM (
+    SELECT tenant_id,item_ref,account_ref FROM main.plaid_account_entity_assignments
+    UNION ALL SELECT tenant_id,item_ref,account_ref FROM main.simplefin_account_assignments
+  ) p WHERE p.tenant_id=${a}.tenant_id AND p.account_ref=${a}.external_ref
+  HAVING count(DISTINCT p.item_ref)=1))`;
+}
+
 export function removedBankSql(row, day, zone) {
   let cutoff = '';
   if (/^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day))) {
@@ -45,8 +55,8 @@ export function positionCtes({ accounts, balances, statements, day, zone, throug
     SELECT g.tenant_id,g.source_feed FROM (SELECT tenant_id,'bank-feed:'||item_ref AS source_feed FROM main.bank_feed_items) g
     WHERE ${removedBankSql('g',day,zone)}),
   mq_deposits AS MATERIALIZED (
-    SELECT a.tenant_id,a.account_slug,a.source_feed FROM ${accounts} a WHERE a.superseded_by_id IS NULL
-      AND a.account_kind IN ('checking','savings') AND a.balance_role='asset' AND a.source_feed GLOB 'bank-feed:*'),
+    SELECT a.tenant_id,a.account_slug,${boundSourceSql('a')} AS source_feed FROM ${accounts} a WHERE a.superseded_by_id IS NULL
+      AND a.account_kind IN ('checking','savings') AND a.balance_role='asset'),
   mq_retired AS MATERIALIZED (
     SELECT a.tenant_id,a.account_slug FROM mq_deposits a JOIN mq_gone g USING (tenant_id,source_feed)),
   mq_moved AS MATERIALIZED (

@@ -533,7 +533,7 @@ export async function readEffectiveBalances(env, accounts, {
   // Raw dated observations remain readable. For a current answer, rank
   // independent balances first, including either side of an approved link.
   // The removed-only receipt shares the inventory fence and contains no cents.
-  const current = onRemoved && selected.some(a => a.members.some(m => m.source_feed?.startsWith('bank-feed:')));
+  const current = onRemoved && selected.some(a => a.members.some(m => m.source_feed?.startsWith('bank-feed:') || !m.source_feed && m.external_ref));
   const scoped = current ? ', ' + positionInputs({day: null, through: observationTo}, moneyPlaidEnvironment(env), false) +
     ',fin_balance_snapshots AS (SELECT * FROM mq_position)' : '';
   const facts = await snapshotRows(env, accounts, `WITH observations AS (
