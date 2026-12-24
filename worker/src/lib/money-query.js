@@ -643,6 +643,13 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
     const position = balanceDay !== undefined
       ? { day: balanceDay && balanceDay < asOf.date ? balanceDay : null,
           through: balanceDay && balanceDay < asOf.date ? balanceDay : asOf.date, zone: asOf.time_zone } : null;
+    // A series of totals needs both sets of rows. Keep earlier dated readings
+    // and their accounts, but use the current position for the owner's day.
+    // A list of the stored observations remains a raw history read.
+    const series = readsBalances && !position && checked.tokens.some(t => t.kind !== 'string' &&
+      ['sum','total','avg'].includes(t.v)) && checked.tokens.some(t => t.kind !== 'string' &&
+      ['current_minor','available_minor','provider_position_minor'].includes(t.v));
+    const membershipDay = series ? { day: null, through: asOf.date, zone: asOf.time_zone } : position;
     let removed = [];
     let amountMinorUnitGaps = [], minorUnitCheckUnavailable = false, summaryExample = null;
     // A JSON array alone is not a receipt: null or incomplete entries must
@@ -847,9 +854,13 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
       executionGuard=`SELECT ${guards.map((_,i)=>`g${i}.ok`).join(' AND ')} AS ok FROM ${guards.map((s,i)=>`(${s}) AS g${i}`).join(' CROSS JOIN ')}`;
     }
     const scopedTable = name => `SELECT a.* FROM main.${name} a WHERE ${ledgerScope(name, 'a')}`;
-    const membership = position ? positionInputs(position, environment, balanceRead, accountReviewsUnavailable) : '';
+    const membership = membershipDay ? positionInputs(membershipDay, environment, balanceRead, accountReviewsUnavailable) : '';
+    const balanceSource = !readsBalances ? '' : series ? `(
+      SELECT ${MONEY_TABLE_COLUMNS.fin_balance_snapshots.join(',')} FROM mq_balance_observations WHERE as_of_date<'${asOf.date}'
+      UNION ALL SELECT * FROM mq_position WHERE as_of_date>='${asOf.date}')`
+      : position ? 'mq_position' : balanceRead ? 'mq_balance_observations' : `(${scopedTable('fin_balance_snapshots')})`;
     const balanceCurrencyCte = !readsBalances ? '' : `fin_balance_snapshots AS MATERIALIZED (
-      SELECT * FROM ${position?'mq_position':balanceRead?'mq_balance_observations':`(${scopedTable('fin_balance_snapshots')})`}${currency?` WHERE currency='${currency}'`:''})`;
+      SELECT * FROM ${balanceSource}${currency?` WHERE currency='${currency}'`:''})`;
     const accountsCte = position && checked.references.has('fin_accounts') ? `fin_accounts AS MATERIALIZED (
       SELECT a.* FROM (SELECT s.* FROM mq_balance_accounts s WHERE NOT EXISTS (
         SELECT 1 FROM mq_removed r WHERE r.tenant_id=s.tenant_id AND r.account_slug=s.account_slug

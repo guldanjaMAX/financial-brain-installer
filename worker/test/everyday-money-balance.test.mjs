@@ -524,3 +524,35 @@ test("a named balance request cannot pick up a different removed account", async
   assert.match(gone.totals_text, /bank removed/i);
   assert.doesNotMatch(gone.totals_text, /2,100\.45|no balance is saved/i);
 });
+
+test("mixed balance history keeps prior cash and excludes a removed bank from today's total", async t => {
+  const f = bankBook(t);
+  const insert = f.sqlite.prepare(`INSERT INTO fin_balance_snapshots
+    (account_slug,as_of_date,current_minor,provenance,source_feed,basis_state,recorded_at)
+    SELECT account_slug,?,?,'feed',source_feed,'confirmed',? FROM fin_accounts WHERE account_slug=?`);
+  for (const [date, checking, savings] of [["2026-07-31", 100000, 50000], ["2026-09-30", 120000, 70000]]) {
+    insert.run(date, checking, NOW, "checking-unit");
+    insert.run(date, savings, NOW, "savings-unit");
+  }
+  f.sqlite.exec(`UPDATE fin_balance_snapshots SET current_minor=CASE account_slug
+    WHEN 'checking-unit' THEN 130000 ELSE 75000 END WHERE account_slug IN ('checking-unit','savings-unit')
+      AND as_of_date='2026-10-29'`);
+  const source = `FROM fin_balance_snapshots b JOIN fin_accounts a
+    ON a.tenant_id=b.tenant_id AND a.account_slug=b.account_slug WHERE a.account_kind IN ('checking','savings')`;
+  const totals = `SELECT b.as_of_date, SUM(b.current_minor) AS cash_minor ${source} GROUP BY b.as_of_date ORDER BY b.as_of_date`;
+  const read = async (sql, options = cashClock) => (await queryMoney(f.env, { sql }, options)).rows;
+  const values = rows => rows.map(row => row.cash_minor);
+  assert.deepEqual(values(await read(totals)), [150000, 190000, 205000]);
+  f.remove("second", "2026-10-30T01:00:00.000Z"); // October 29 in the owner's time zone
+  for (const options of [cashClock, { ...cashClock, maxBinds: 1 }]) {
+    assert.deepEqual(values(await read(totals, options)), [150000, 190000, 130000]);
+    const monthly = `SELECT substr(b.as_of_date,1,7) AS month, SUM(b.current_minor) AS cash_minor
+      ${source} AND b.as_of_date IN ('2026-07-31','2026-09-30','2026-10-29') GROUP BY 1 ORDER BY 1`;
+    assert.deepEqual(values(await read(monthly, options)), [150000, 190000, 130000]);
+    const [pair] = await read(`SELECT SUM(CASE WHEN b.as_of_date='2026-09-30' THEN b.current_minor END) AS past_minor,
+      SUM(CASE WHEN b.as_of_date='2026-10-29' THEN b.current_minor END) AS today_minor ${source}`, options);
+    assert.deepEqual([pair.past_minor, pair.today_minor], [190000, 130000]);
+  }
+  const raw = await read("SELECT as_of_date,current_minor FROM fin_balance_snapshots WHERE account_slug='savings-unit' ORDER BY as_of_date");
+  assert.deepEqual(raw.map(row => row.current_minor), [50000, 70000, 75000]);
+});
