@@ -93,6 +93,7 @@ const RELEASE_REGRESSION_COMMANDS = [
   "node --test worker/test/cash-10-comparison.test.mjs",
   "node --test worker/test/cash-11-linked-warning.test.mjs",
   "node --test worker/test/cash-12-many-accounts.test.mjs",
+  "node --test worker/test/cash-13-names-kept.test.mjs",
 ];
 
 const INTEGRATION_TEST_COMMANDS = [

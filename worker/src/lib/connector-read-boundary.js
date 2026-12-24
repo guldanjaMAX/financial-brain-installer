@@ -62,10 +62,15 @@ export function connectorSqlTokens(sql) {
 
 // Cloudflare refuses a statement over 100,000 characters, and a scoped money
 // question repeats its rules at every level. Only the gaps between words shrink;
-// quoted text is one token and stays exactly as written.
+// quoted text is one token and stays exactly as written. SQLite reads only
+// space, tab, newline, form feed and return as a gap: a no-break space is a
+// letter to it, so a gap holding anything but those and comments stays as written.
 function compactSql(sql) {
   let out='', end=0;
-  for(const token of connectorSqlTokens(sql)) { out+=(token.start>end&&out?' ':'')+sql.slice(token.start,token.end); end=token.end; }
+  for(const token of connectorSqlTokens(sql)) {
+    const gap=sql.slice(end,token.start);
+    out+=(/[^ \t\n\f\r]/.test(gap.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g,''))?gap:gap&&out?' ':'')+sql.slice(token.start,token.end); end=token.end;
+  }
   return out;
 }
 
