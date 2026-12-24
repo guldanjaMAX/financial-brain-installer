@@ -1,4 +1,4 @@
-import { boundSourceSql, removedBankSql, replacedReadingSql } from "./bank-balance-scope.js";
+import { boundSourceSql, removedBankSql, removedDepositSql, replacedReadingSql } from "./bank-balance-scope.js";
 import { accountKindReviewSql, applyAccountKindReview, effectiveAccountKindSql } from "./fin-account-kinds.js";
 import { currentMoneyLinksSql } from "./feed-replaces-import.js";
 
@@ -596,9 +596,10 @@ export function minorRoundedFields(locator) {
  * eligible: a figure the extractor was unsure of is not a balance.
  */
 async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null) {
+  const removed = removedDepositSql("a", "figures", asOf, env.BRAIN_TIMEZONE);
   const { results, unavailable } = await safeAll(
     env,
-    `WITH figures AS (
+    `WITH ${asOf ? "all_figures" : "figures"} AS (
      SELECT period_end AS as_of, closing_balance_minor AS amount_minor, currency, tenant_id, provenance, recorded_at, id,
             'statement' AS figure_source, source_doc_uid, source_feed, NULL AS source_locator
        FROM fin_statements
@@ -611,17 +612,17 @@ async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null) {
        FROM fin_balance_snapshots
       WHERE tenant_id = ? AND account_slug = ?
         AND basis_state = 'confirmed' AND current_minor IS NOT NULL
-    )
-    SELECT f.*, ${removedBankSql("a", asOf, env.BRAIN_TIMEZONE)} AS removed_account,
+    )${asOf ? ", figures AS (SELECT * FROM all_figures WHERE as_of <= ?)" : ""}
+    SELECT f.*, ${removed} AS removed_account,
            (a.source_feed GLOB 'bank-feed:*' AND f.provenance='feed'
              AND ${removedBankSql("f", asOf, env.BRAIN_TIMEZONE)}
-             AND (${removedBankSql("a", asOf, env.BRAIN_TIMEZONE)} OR ${replacedReadingSql("a", "figures")})) AS removed_figure
+             AND (${removed} OR ${replacedReadingSql("a", "figures")})) AS removed_figure
       FROM (SELECT a.tenant_id,a.account_slug,a.superseded_by_id,${boundSourceSql("a")} AS source_feed
               FROM fin_accounts a) a LEFT JOIN figures f ON 1
      WHERE a.tenant_id=? AND a.account_slug=? AND a.superseded_by_id IS NULL
      ORDER BY removed_figure ASC, f.as_of DESC, f.recorded_at DESC, f.figure_source DESC, f.id DESC
      LIMIT 1`,
-    [tenantId, accountSlug, tenantId, accountSlug, tenantId, accountSlug],
+    [tenantId, accountSlug, tenantId, accountSlug, ...(asOf ? [asOf] : []), tenantId, accountSlug],
   );
   const row = results[0];
   // The flag rides alongside the figure rather than being dropped. Without it

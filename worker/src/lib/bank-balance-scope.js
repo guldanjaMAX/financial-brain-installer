@@ -32,6 +32,18 @@ export function removedBankSql(row, day, zone) {
       AND (i.status='removed' OR i.status='permission_revoked' AND q.state IN ('pending','retryable'))${cutoff}))`;
 }
 
+// Home reads one account at a time. As in mq_retired, a connection made
+// after the requested day cannot fill a gap left by a removed source.
+export function removedDepositSql(account, readings, day, zone) {
+  const gone = removedBankSql(account, day, zone);
+  if (!/^\d{4}-\d\d-\d\d$/.test(day) || !Number.isFinite(Date.parse(day))) return gone;
+  return `(${gone} OR (${account}.source_feed GLOB 'bank-feed:*' AND EXISTS (
+    SELECT 1 FROM main.bank_feed_items j JOIN ${readings} o ON o.tenant_id=j.tenant_id
+    WHERE j.tenant_id=${account}.tenant_id AND j.item_ref=substr(${account}.source_feed,11)
+      AND julianday(j.connected_at)>=julianday('${dayEnd(day, zone)}')
+      AND o.provenance='feed' AND ${removedBankSql('o', day, zone)})))`;
+}
+
 // An account that moved to another link is not removed. Its newest reading
 // stays until the connected link has one of its own: an undone replacement and
 // a new link that sent no balance both leave the owner's money where it was.
