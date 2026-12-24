@@ -108,6 +108,16 @@ test('independent integer oracle keeps ordinary expense, gross movement and whol
     assert.doesNotMatch(source, /from .*worker|ledger-analysis|ledger-question|sumMinor/);
   }
 });
+test('ordinary balance reads still use the reviewed three-bind query', () => {
+  const reads = run.observations.flatMap(o => o.trace.sql)
+    .filter(call => call.sql.includes('WITH observations AS ('));
+  assert.ok(reads.length > 0, 'the replay requested balance observations');
+  for (const call of reads) {
+    assert.equal(call.binds.length, 3);
+    assert.equal(call.kind, 'balances', 'the exact balance query passed the replay contract');
+  }
+  assert.ok(reads.some(call => call.row_count > 0), 'the balance query returned saved rows');
+});
 test('all cases execute with real decisions, no provider calls and no replay writes', () => {
   assert.equal(report.planned, 29); assert.equal(report.attempted, 29); assert.equal(report.complete, 29);
   assert.equal(report.invalid, 0); assert.equal(report.adjudicated, 29);

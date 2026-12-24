@@ -553,8 +553,8 @@ export async function readEffectiveBalances(env, accounts, {
     WHERE b.tenant_id=? AND b.as_of_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
       AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', moneyPlaidEnvironment(env))}
       AND date(b.as_of_date,'+0 days')=b.as_of_date AND b.as_of_date<=?)${scoped}
-    SELECT * FROM observations WHERE rank=1
-    ${current ? `UNION ALL SELECT NULL,r.account_slug,r.last_confirmed_as_of,NULL,NULL,
+    SELECT * FROM observations WHERE rank=1${current ? `
+    UNION ALL SELECT NULL,r.account_slug,r.last_confirmed_as_of,NULL,NULL,
       ${includeAvailable ? 'NULL,' : ''}NULL,'bank_removed',json_extract(m.value,'$.effective'),NULL,NULL
       FROM json_each(?1) m JOIN mq_removed r ON r.account_slug=json_extract(m.value,'$.slug')
       WHERE r.tenant_id=?2 AND NOT EXISTS (SELECT 1 FROM observations o
