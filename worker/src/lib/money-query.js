@@ -38,6 +38,7 @@ import { transactionInput, needsTenantProof, tenantProofSql, pairingWorkProbe, m
 import { loopWork, sourceAliases, callerCteNames, loopBounds, loopName, formatWorkMultiplier } from './money-query-plan.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
 import { readBalanceRecomputeSnapshot, balanceRecomputeCtes } from './money-balance-recompute.js';
+import { positionCtes } from './bank-balance-scope.js';
 import { removedAccount, balanceQuestionDay } from './bank-balance-scope.js';
 import { moneyAccountsCte, readMoneyBalanceEvidence, balanceResultScope, positionInputs } from './money-balance-evidence.js';
 import { DISCOVERED_LEDGER_REFERENCE_SQL, DISCOVERED_PROVIDER_CONFLICT_SQL, MONEY_FEED_ASSIGNMENTS_SQL,
@@ -262,6 +263,37 @@ export async function validateMoneySql(sql, read) {
   const callerCtes = callerCteNames(tokens);
   return { replacementTables:catalogue.some(r=>r.name==='plaid_item_replacements') && catalogue.some(r=>r.name==='bank_account_coverage_intervals'),
     occurrenceTables:catalogue.some(r=>r.name==='plaid_occurrence_heads'), sql: query, references, prefixEnd, tokens, loopPlan:qp, aliases:sourceAliases(tokens,callerCtes), callerCtes };
+}
+
+// Two independently ranked subqueries can carry the same old observation
+// to different endpoints. Give each SELECT its own membership before ranking.
+function comparisonSql(sql, asOf, currency) {
+  const tokens = tokensOf(sql);
+  if (tokens.filter(t => t.kind !== 'string' && t.v === 'fin_balance_snapshots').length < 2) return sql;
+  const stack = [], edits = [], targets = new Set();
+  for (let i=0; i<tokens.length; i++) {
+    const {v,kind} = tokens[i];
+    if (kind === 'string') continue;
+    if (v === '(') stack.push(i+1);
+    if (v === ')') {
+      const start = stack.pop();
+      if (!targets.has(start)) continue;
+      const part = tokens.slice(start,i);
+      if (!part.some(t => ['row_number','rank','max','limit'].includes(t.v))) continue;
+      const day = balanceQuestionDay(part);
+      if (day === undefined) continue;
+      const past = day && day < asOf.date ? day : null;
+      const inputs = positionCtes({accounts:'mq_balance_accounts',balances:'mq_balance_observations',
+        statements:'mq_balance_statements',day:past,through:past || asOf.date,zone:asOf.time_zone});
+      const offset = tokens[start].start;
+      edits.push([offset, `WITH fin_balance_snapshots AS (WITH ${inputs}
+        SELECT * FROM mq_position${currency ? ` WHERE currency='${currency}'` : ''}) `]);
+    }
+    if (v === 'fin_balance_snapshots' && ['from','join'].includes(tokens[i-1]?.v) && tokens[stack.at(-1)]?.v==='select')
+      targets.add(stack.at(-1));
+  }
+  for (const [at,prefix] of edits.sort((a,b)=>b[0]-a[0])) sql = sql.slice(0,at)+prefix+sql.slice(at);
+  return sql;
 }
 
 const busyDatabases = new WeakMap();
@@ -681,8 +713,10 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
           through: balanceDay && balanceDay < asOf.date ? balanceDay : asOf.date, zone: asOf.time_zone } : null;
     // Close each day or month using the links in force then.
     // A list of the stored observations remains a raw history read.
-    const series = readsBalances && !position && checked.tokens.some(t => t.kind !== 'string' &&
-      ['sum','total','avg'].includes(t.v)) && checked.tokens.some(t => t.kind !== 'string' &&
+    const compares = checked.tokens.filter(t => t.kind !== 'string' && t.v === 'fin_balance_snapshots').length > 1 &&
+      checked.tokens.some(t => t.kind !== 'string' && ['row_number','rank','max','limit'].includes(t.v));
+    const series = readsBalances && !position && (compares || checked.tokens.some(t => t.kind !== 'string' &&
+      ['sum','total','avg'].includes(t.v))) && checked.tokens.some(t => t.kind !== 'string' &&
       ['current_minor','available_minor','provider_position_minor'].includes(t.v));
     const membershipDay = series ? { day: null, through: asOf.date, zone: asOf.time_zone } : position;
     const seriesSource = series ? await seriesBalances(read, checked.tokens, asOf, period) : null;
@@ -922,7 +956,8 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
         'tenant_id',tenant_id,'currency',currency,'amount_minor',amount_minor,
         'direction',direction,'cents',${summary.column},'estimated',estimated,'estimate_reason',estimate_reason)
       FROM txn WHERE ${summary.predicate} ORDER BY estimated,posted_on,id LIMIT 1) END AS mq_example` : '';
-    const sql = !allCtes ? checked.sql : `WITH ${allCtes} SELECT *${summaryColumn} FROM (\n${checked.sql}\n)`;
+    const caller = series && !checked.callerCtes.has('fin_balance_snapshots') ? comparisonSql(checked.sql,asOf,currency) : checked.sql;
+    const sql = !allCtes ? caller : `WITH ${allCtes} SELECT *${summaryColumn} FROM (\n${caller}\n)`;
     // CROSS JOIN fixes the guard before the caller input. An outer WHERE alone
     // can evaluate only after SQLite has already aggregated an oversized input.
     // LIMIT -1 is an optimizer fence: the guard join must preserve caller ORDER BY.
