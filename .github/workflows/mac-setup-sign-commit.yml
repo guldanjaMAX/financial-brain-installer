@@ -13,14 +13,15 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE: 'c34453ae9cfb0b95cc9738705fce766c6b2e25c2'
-  SOURCE_TREE: 'c777d36ffc138ab1dbf7458c59b462bcc9276f7d'
+  SOURCE: '4a2668dd883e1ee5053a66bb2f54c4675157376e'
+  SOURCE_TREE: '55f3b104dbc5cc93bf78cba6d1c3350a7043b04e'
   # Fill both from the same privately reviewed snapshot before opening the workflow PR.
-  STORE_COMMIT: 'c34453ae9cfb0b95cc9738705fce766c6b2e25c2'
-  INVENTORY_SHA256: '19c71a3db036d099fb23f7018a25f517a7f341e24985c357bc0dd20a73fcefca'
+  STORE_COMMIT: '4a2668dd883e1ee5053a66bb2f54c4675157376e'
+  INVENTORY_SHA256: '2e478f2c6a999bb4052e16e46f6d3475c789edf6e6faac6020784728960f46da'
   ROOT: machine-prep/macwire
   APP: Financial Brain Setup.app
   ZIP: FinancialBrainSetup-mac.zip
+  HELPER: 'Contents/Helpers/Financial Brain.app'
   NODE_SHA: 83f766c7d54f39f0f8f99bf6ae4364c1db505399c2fb270155d3d975d2789c37
   BRAIN_NO_WRANGLER_LOGIN: '1'
 
@@ -167,11 +168,11 @@ jobs:
               meta, name = record.decode().split('\t', 1)
               mode, kind, oid = meta.split()
               require(kind == 'blob' and mode in ('100644', '100755'))
-              require(mode == '100644' or name.startswith('out/'))
+              require(mode == '100644' or name.startswith('out/') or name == 'packaging/repin.zsh')
               require(name.isprintable() and '\\' not in name and name not in blobs)
               require(not {'', '.', '..', '.git', 'google-desktop-client.json'}.intersection(name.casefold().split('/')))
-              require(name in ('README.md', 'reviewed.json', 'inventory.sha256') or
-                      name.startswith(('out/', 'inputs/engine/', 'inputs/screens/', 'inputs/node/', 'inputs/payload/')))
+              require(name in ('.gitattributes', 'README.md', 'reviewed.json', 'inventory.sha256') or
+                      name.startswith(('out/', 'packaging/', 'inputs/engine/', 'inputs/screens/', 'inputs/node/', 'inputs/payload/')))
               blobs[name] = (oid, int(mode, 8) & 0o777)
           require({'README.md', 'reviewed.json', 'inventory.sha256'} <= blobs.keys())
           inventory = git('cat-file', 'blob', blobs.pop('inventory.sha256')[0])
@@ -188,7 +189,7 @@ jobs:
               data = batch.read(int(header[2]))
               require(len(data) == int(header[2]) and batch.read(1) == b'\n')
               actual.append(f'{sha(data)}  {name}\n')
-              if e['GITHUB_JOB'] == 'sign' and name != 'reviewed.json' and not name.startswith('out/src/'):
+              if e['GITHUB_JOB'] == 'sign' and name != 'reviewed.json' and not name.startswith(('out/src/', 'inputs/node/')):
                   continue
               if e['GITHUB_JOB'] == 'smoke' and not name.startswith(('out/', 'inputs/screens/')):
                   continue
@@ -212,19 +213,11 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
           cd "$ROOT"
           test -z "$(find out inputs -type l -print -quit)"
-          mkdir -p in/macnode/in/app
-          mv inputs/engine in/macnode/in/app/
-          mv inputs/screens in/macnode/in/
-          mv inputs/payload out/
-          release=node-v24.24.0-darwin-arm64
-          cache="out/.work/$release"
-          mkdir -p out/.work/{home,tmp}
-          mv inputs/node "$cache"
-          echo "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14  $cache/$release.tar.gz" | shasum -a 256 -c -
-          env -i PATH=/usr/bin:/bin HOME="$PWD/out/.work/home" TMPDIR="$PWD/out/.work/tmp" \
-            BRAIN_NO_WRANGLER_LOGIN=1 /bin/zsh out/build.zsh
-          node="out/$APP/Contents/Helpers/node"
-          echo "$NODE_SHA  $node" | shasum -a 256 -c -
+          find inputs/engine out/src -type f -exec chmod 600 {} +
+          env -i PATH=/usr/bin:/bin BRAIN_NO_WRANGLER_LOGIN=1 /bin/zsh -f packaging/build.zsh ..
+          node="out/$APP/$HELPER/Contents/MacOS/Financial Brain"
+          echo "$NODE_SHA  out/.work/upstream-node" | shasum -a 256 -c -
+          codesign --verify --deep --strict "out/$APP"
           [[ "$(lipo -archs "$node")" == arm64 ]] || exit 1
           [[ "$(env -i PATH=/usr/bin:/bin HOME="$PWD/out/.work/home" TMPDIR="$PWD/out/.work/tmp" BRAIN_NO_WRANGLER_LOGIN=1 "$node" --version)" == v24.24.0 ]] || exit 1
           python3 -I - <<'PY'
@@ -311,10 +304,15 @@ jobs:
           require(side.read_bytes() == (e['UNSIGNED_SHA']+'  '+archive.name+'\n').encode())
           root = P(e['ROOT'])
           pins = json.loads((root/'reviewed.json').read_bytes())
-          require(len(pins) == 486)
+          require(len(pins) == 781)
           prefix = e['APP']+'/Contents/'
           expected = {'Resources/'+k:v for k,v in pins.items()}
-          expected['Helpers/node'] = e['NODE_SHA']
+          runtime = 'Helpers/Financial Brain.app/Contents/'
+          binary = runtime+'MacOS/Financial Brain'
+          discard = {binary, runtime+'_CodeSignature/CodeResources', '_CodeSignature/CodeResources'}
+          expected.update(dict.fromkeys(discard))
+          expected[runtime+'Info.plist'] = sha((root/'out/src/RuntimeInfo.plist').read_bytes())
+          expected[runtime+'Resources/AppIcon.icns'] = pins['AppIcon.icns']
           expected['Info.plist'] = sha((root/'out/src/Info.plist').read_bytes())
           expected['Resources/resource-pins.json'] = None
           host = 'MacOS/FinancialBrainSetup'
@@ -331,7 +329,7 @@ jobs:
                   require(stat.S_ISREG(f.external_attr >> 16))
                   require(not set(name.split('/')).intersection(('', '.', '..', 'google-desktop-client.json')))
                   data = z.read(f)
-                  if name == host:
+                  if name == host or name in discard:
                       continue  # Never run or sign the uploaded host. Relink with the final seal.
                   if name.startswith('Resources/'):
                       # No second native helper can enter this cut without a signing-policy review.
@@ -346,11 +344,28 @@ jobs:
                   dest.parent.mkdir(parents=True, exist_ok=True)
                   with dest.open('xb') as output:
                       output.write(data)
-          (stage/'Helpers/node').chmod(0o755)
+          # Rebuild nested code from the authenticated store. Discard both ad hoc seals.
+          import tarfile
+          release = 'node-v24.24.0-darwin-arm64'
+          upstream = root/'inputs/node'/(release+'.tar.gz')
+          require(sha(upstream.read_bytes()) == 'a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14')
+          with tarfile.open(upstream) as tar:
+              entry = tar.getmember(release+'/bin/node')
+              require(entry.isfile())
+              raw = tar.extractfile(entry).read()
+          require(sha(raw) == e['NODE_SHA'])
+          (stage/binary).parent.mkdir()
+          with (stage/binary).open('xb') as f:
+              f.write(raw)
+          (stage/binary).chmod(0o755)
           (stage/'MacOS').mkdir()
           PY
           cd "$RUNNER_TEMP/stage"
-          [[ "$(lipo -archs "$APP/Contents/Helpers/node")" == arm64 ]] || exit 1
+          node="$APP/$HELPER/Contents/MacOS/Financial Brain"
+          [[ "$(lipo -archs "$node")" == arm64 ]] || exit 1
+          codesign -d --entitlements - --xml "$node" > upstream.plist
+          python3 -I -c 'import plistlib,sys; sys.exit(plistlib.load(open("upstream.plist","rb")).get("com.apple.security.cs.allow-jit") is not True)'
+          chmod 644 "$APP/$HELPER/Contents/"{Info.plist,Resources/AppIcon.icns}
           find "$APP" -type d -exec chmod 755 {} +
           find "$APP/Contents/Resources" -type f -exec chmod 644 {} +
           chmod 644 "$APP/Contents/Info.plist"
@@ -393,10 +408,11 @@ jobs:
           [[ "$(openssl x509 -in leaf.pem -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)" == "$identity" ]] || exit 1
           openssl x509 -in leaf.pem -noout -checkend 0 -enddate >&3
           printf '%s\n' "$identity" > thumbprint
-          node="$APP/Contents/Helpers/node"
-          # This cut has one nested executable. The exact inventory above rejects additions.
-          codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" --entitlements jit.plist "$node" 2>&3
-          codesign --verify --strict "$node"
+          bundle="$APP/$HELPER"
+          node="$bundle/Contents/MacOS/Financial Brain"
+          codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" --entitlements jit.plist "$bundle" 2>&3
+          codesign --verify --strict "$bundle"
+          codesign -dvv "$bundle" 2>&1 | grep -Fx 'Identifier=ai.financialbrain.runtime'
           hash() { shasum -a 256 "$1" | cut -d' ' -f1; }
           signed_node=$(hash "$node")
           [[ "$signed_node" != "$NODE_SHA" ]] || exit 1
@@ -454,7 +470,9 @@ jobs:
               raise SystemExit('Kit receipt rewrite')
           meta_file.write_bytes(new_meta)
           adapter = res/'adapter/payload.mjs'
-          swap(adapter, [(f"size:{old_size},", f"size:{len(tgz)},"), (f"sha256:'{old_sha}'", f"sha256:'{sha(tgz)}'"),
+          def kit_pin(size, digest):
+              return "export const wrangler=Object.freeze({version:'" + meta['version'] + f"',size:{size},\n  sha256:'{digest}',"
+          swap(adapter, [(kit_pin(old_size, old_sha), kit_pin(len(tgz), sha(tgz))),
                          (f"{{size:{len(old_meta)},sha256:'{sha(old_meta)}'}}", f"{{size:{len(new_meta)},sha256:'{sha(new_meta)}'}}")])
           pins_file = res/'resource-pins.json'
           pins = json.loads(pins_file.read_bytes())
@@ -464,11 +482,11 @@ jobs:
           pins_file.write_bytes(json.dumps(pins, separators=(',', ':'), ensure_ascii=False).encode())
           PY
           inventory=$(hash "$APP/Contents/Resources/resource-pins.json")
-          # Same two constants as src/runtime-files.mjs. No candidate code runs in this job.
+          runtime_digest=$(cd "$bundle/Contents" && shasum -a 256 "MacOS/Financial Brain" Info.plist Resources/AppIcon.icns _CodeSignature/CodeResources | cut -c1-64 | xxd -r -p | shasum -a 256 | cut -c1-64)
           cat > ResourceSeal.swift <<SWIFT
           enum ResourceSeal {
               static let digest = "$inventory"
-              static let nodeDigest = "$signed_node"
+              static let runtimeDigest = "$runtime_digest"
           }
           SWIFT
           xcrun swiftc -swift-version 5 -O -target arm64-apple-macos13.5 \
@@ -542,7 +560,7 @@ jobs:
           xcrun stapler validate "$final"
           spctl -a -vv --type execute "$final" 2>&1 | tee assessment
           grep -Fx 'source=Notarized Developer ID' assessment
-          cmp "$APP/Contents/Helpers/node" "$final/Contents/Helpers/node"
+          diff -qr "$APP/$HELPER" "$final/$HELPER"
           archs=$(lipo -archs "$final/Contents/MacOS/FinancialBrainSetup")
           [[ "$(echo "$archs" | tr ' ' '\n' | LC_ALL=C sort | paste -sd ' ' -)" == 'arm64 x86_64' ]] || exit 1
           python3 -I - <<'PY'
@@ -566,7 +584,7 @@ jobs:
               store_commit=e['STORE_COMMIT'], inventory_sha256=e['INVENTORY_SHA256'],
               source_tree=e['SOURCE_TREE'], team_id=e['TEAM'], notary_id=result['id'],
               notary_status=result['status'], submission_sha256=digest(P('submission.zip')),
-              signed_node_sha256=digest(P(e['APP'],'Contents/Helpers/node')),
+              signed_node_sha256=digest(P(e['APP'],e['HELPER'],'Contents/MacOS/Financial Brain')),
               resource_pins_sha256=digest(P(e['APP'],'Contents/Resources/resource-pins.json')))
           (dest/'setup-artifact.json').write_text(json.dumps(receipt,indent=2)+'\n')
           (dest/(archive.name+'.sha256')).write_text(sha+'  '+archive.name+'\n')
@@ -626,7 +644,9 @@ jobs:
           [[ "$(plutil -extract workflow_sha raw -o - "$receipt")" == "$GITHUB_SHA" ]] || exit 1
           [[ "$(plutil -extract store_commit raw -o - "$receipt")" == "$STORE_COMMIT" ]] || exit 1
           [[ "$(plutil -extract inventory_sha256 raw -o - "$receipt")" == "$INVENTORY_SHA256" ]] || exit 1
-          node="$PWD/out/$APP/Contents/Helpers/node"
+          bundle="$PWD/out/$APP/$HELPER"
+          node="$bundle/Contents/MacOS/Financial Brain"
+          runtime_digest=$(cd "$bundle/Contents" && shasum -a 256 "MacOS/Financial Brain" Info.plist Resources/AppIcon.icns _CodeSignature/CodeResources | cut -c1-64 | xxd -r -p | shasum -a 256 | cut -c1-64)
           res="$PWD/out/$APP/Contents/Resources"
           ln -s "$res/engine" out/engine
           ln -s "$res/payload" out/payload
@@ -639,7 +659,7 @@ jobs:
           cat > out/.work/ResourceSeal.swift <<SWIFT
           enum ResourceSeal {
               static let digest = "$digest"
-              static let nodeDigest = "$helper"
+              static let runtimeDigest = "$runtime_digest"
           }
           SWIFT
           xcrun swiftc -swift-version 5 -module-cache-path out/.work/modules out/.work/ResourceSeal.swift \
@@ -649,6 +669,6 @@ jobs:
           "$node" out/checks/origin.mjs
           export BRAIN_SIGNIN_NATIVE_PROBE=1
           "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs | tee out/.work/journeys.tap
-          grep -Fx '# tests 106' out/.work/journeys.tap
-          grep -Fx '# pass 106' out/.work/journeys.tap
+          grep -Fx '# tests 144' out/.work/journeys.tap
+          grep -Fx '# pass 144' out/.work/journeys.tap
           "$node" --test --test-skip-pattern='^Finder reaches the live runtime check after approved choices$' out/checks/{bridge,opening,signin,owner-help}.test.mjs
