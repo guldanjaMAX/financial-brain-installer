@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE: '43038fd7f15161d535a74741973dfa9396349b51'
-  SOURCE_TREE: '360d881778f719e63cf08087f780bb6d29177f6d'
+  SOURCE: 'e115116eacfd2f6627584657e2636669992377da'
+  SOURCE_TREE: 'c808f177b80170115902231edbfaa42acf548bb7'
   # Fill both from the same privately reviewed snapshot before opening the workflow PR.
-  STORE_COMMIT: '43038fd7f15161d535a74741973dfa9396349b51'
-  INVENTORY_SHA256: '87f118aad9b8b2e6a3fe007f809fcc84bf1fd95c7eb5c62dd920a8c6780ef3bc'
+  STORE_COMMIT: 'e115116eacfd2f6627584657e2636669992377da'
+  INVENTORY_SHA256: 'a179ebe4c23f908ff66b3957564da9691f82bc41941e1606e618dfea0e6271eb'
   ROOT: machine-prep/macwire
   APP: Financial Brain Setup.app
   ZIP: FinancialBrainSetup-mac.zip
@@ -312,7 +312,7 @@ jobs:
           require(side.read_bytes() == (e['UNSIGNED_SHA']+'  '+archive.name+'\n').encode())
           root = P(e['ROOT'])
           pins = json.loads((root/'reviewed.json').read_bytes())
-          require(len(pins) == 781)
+          require(len(pins) == 784)
           prefix = e['APP']+'/Contents/'
           expected = {'Resources/'+k:v for k,v in pins.items()}
           runtime = 'Helpers/Financial Brain.app/Contents/'
@@ -663,49 +663,194 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          exec >/dev/null 2>&1
+          # Only fixed stage labels and filtered results may use the Actions log.
+          exec 3>&1 >/dev/null 2>&1
+          stage='runner and artifact identity'
+          SECONDS=0
+          finish_stage() {
+            printf '%s - %s (%ss)\n' "$1" "$stage" "$SECONDS" >&3
+          }
+          begin_stage() {
+            finish_stage ok
+            stage=$1
+            SECONDS=0
+            printf 'running - %s\n' "$stage" >&3
+          }
+          trap 'rc=$?; if (( rc != 0 )); then finish_stage "not ok"; fi; exit "$rc"' EXIT
           [[ "$(uname -m)" == arm64 && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          begin_stage 'workspace'
           cd "$ROOT"
-          "$RUNNER_TEMP/private/transfer" open signed "$RUNNER_TEMP/private/signed.key" "$RUNNER_TEMP/distribution/$ZIP"
+          begin_stage 'open signed transfer'
+          "$RUNNER_TEMP/private/transfer" open signed "$RUNNER_TEMP/private/signed.key" "$RUNNER_TEMP/distribution/$ZIP" 3>&-
+          begin_stage 'copy ZIP'
           cp "$RUNNER_TEMP/distribution/$ZIP" out/
+          begin_stage 'ZIP SHA-256'
           echo "$EXPECTED  out/$ZIP" | shasum -a 256 -c -
+          begin_stage 'extract ZIP'
           ditto -x -k "out/$ZIP" out
+          begin_stage 'deep signature'
           codesign --verify --deep --strict "out/$APP"
+          begin_stage 'stapled ticket'
           xcrun stapler validate "out/$APP"
+          begin_stage 'Gatekeeper'
           spctl -a -vv --type execute "out/$APP"
+          begin_stage 'isolated environment'
           mkdir -p out/.work/{home,tmp,modules}
           export HOME="$PWD/out/.work/home" TMPDIR="$PWD/out/.work/tmp" PATH=/usr/bin:/bin
           receipt="$RUNNER_TEMP/distribution/setup-artifact.json"
+          begin_stage 'receipt ZIP'
           [[ "$(plutil -extract sha256 raw -o - "$receipt")" == "$EXPECTED" ]] || exit 1
+          begin_stage 'receipt source'
           [[ "$(plutil -extract source_sha raw -o - "$receipt")" == "$SOURCE" ]] || exit 1
+          begin_stage 'receipt workflow'
           [[ "$(plutil -extract workflow_sha raw -o - "$receipt")" == "$GITHUB_SHA" ]] || exit 1
+          begin_stage 'receipt store'
           [[ "$(plutil -extract store_commit raw -o - "$receipt")" == "$STORE_COMMIT" ]] || exit 1
+          begin_stage 'receipt inventory'
           [[ "$(plutil -extract inventory_sha256 raw -o - "$receipt")" == "$INVENTORY_SHA256" ]] || exit 1
+          begin_stage 'helper bundle digest'
           bundle="$PWD/out/$APP/$HELPER"
           node="$bundle/Contents/MacOS/Financial Brain"
           runtime_digest=$(cd "$bundle/Contents" && shasum -a 256 "MacOS/Financial Brain" Info.plist Resources/AppIcon.icns _CodeSignature/CodeResources | cut -c1-64 | xxd -r -p | shasum -a 256 | cut -c1-64)
+          begin_stage 'engine and test inputs'
           res="$PWD/out/$APP/Contents/Resources"
           ln -s "$res/engine" out/engine
           ln -s "$res/payload" out/payload
           mkdir -p in/macnode/in
           mv inputs/screens in/macnode/in/
+          begin_stage 'resource and helper hashes'
           digest=$(shasum -a 256 "$res/resource-pins.json" | cut -d' ' -f1)
           helper=$(shasum -a 256 "$node" | cut -d' ' -f1)
+          begin_stage 'resource receipt'
           [[ "$digest" == "$(plutil -extract resource_pins_sha256 raw -o - "$receipt")" ]] || exit 1
+          begin_stage 'helper receipt'
           [[ "$helper" == "$(plutil -extract signed_node_sha256 raw -o - "$receipt")" ]] || exit 1
+          begin_stage 'resource seal'
           cat > out/.work/ResourceSeal.swift <<SWIFT
           enum ResourceSeal {
               static let digest = "$digest"
               static let runtimeDigest = "$runtime_digest"
           }
           SWIFT
+          begin_stage 'compile bridge probe'
           xcrun swiftc -swift-version 5 -module-cache-path out/.work/modules out/.work/ResourceSeal.swift \
             out/src/{Engine,BundleUI}.swift out/checks/Probe.swift -o out/.work/bridge-probe
+          begin_stage 'helper version'
           [[ "$("$node" --version)" == v24.24.0 ]] || exit 1
-          python3 out/checks/archive.py
-          "$node" out/checks/origin.mjs
+          begin_stage 'archive and integrity probes'
+          python3 out/checks/archive.py 3>&-
+          begin_stage 'entry origins and assets'
+          "$node" out/checks/origin.mjs 3>&-
+          begin_stage 'test output filter'
+          # Read to EOF so pipefail retains Node and tee failures. Do not forward
+          # comments, diagnostics, paths or unreviewed titles (including file failures).
+          cat > out/.work/results.py <<'PY'
+          import hashlib, re, sys
+
+          # First 128 bits of SHA-256 per reviewed UTF-8 title, in suite registration order.
+          # New names stay numbered until reviewed. This list never selects or skips tests.
+          reviewed = set("""
+          271b8e52cf8770bb14ecc421d2dd4895 220676d7be5e93f58da413479d1cbbe1 b2f1a434fe53c9195be2a3aaf7555f0c
+          23202495cedfc5bdc4ff80c38db152c6 943ec0da856b7542eb5270362a3fadeb 8538eb5f4946bbd423278e8358f30612
+          02fe8c205191d53ed51fd0fdf9d7038b 3dd31e10f67f032cf36c9657d957d07d 995a4c42f286ab9ba6bd7662dc97537c
+          28005bbc327038ae505594bc6914d8be 793ad334cee46dc35f96484b52f9cbcb c5cf75d19bab44aa7470391f75661ee5
+          0519dca1c40f2043b88f05109bbea1ec 4cba2cbd8121529a772a7eaf5e5b5fa5 60db215d4a918b61681512f22dc73773
+          cda50f75d25c9b9d13689030b9485f47 546de39d6d9ecc8514e6cd8b0de5d7ab 40e6b452dc37313891c3dc891c257e29
+          7db07a719e80f44b42bcefe07b1595f5 780386e4dc6a50047348bed3fbaa2c98 adae00f22d2a3fe9233fa9b047e7bb21
+          0155015eb2b4553b25775a5b154b29b9 0b29aac0fdfb38aad624452068a9b781 5d125875d54e760496dc1454158f1edf
+          3f70bc37421b9fedfd62e32802dc8484 2474ccecc4c7e82868c17a68c1d1a74a c911612574ef5d4a63ca88eb09bd1098
+          ed2a0cd72d2c7f4f54d818975b230bec b30b12e8986f68a933aef30f8a95a55e fac2066b7ff79017bd451fa738b52744
+          eb865670080f350c112d2a8e60316cad a3710d3b12701e85d40fac9d4c56bdc6 e3409e993a0cd409d89fd541d15531ea
+          5cb38d2980b6755bff1b5c8a9c08d9c7 9b616f1b8ff932ceeacaea126ab9440e c0eec2b58fd586f268c0f48b1a02fdd5
+          0bd05c6332230b32fa958a1910af33f0 75612f9ff3e561d55519c5e34c978a2c 5e542b5e8dde8736e3d7d18e2d896ce7
+          179e0dbfb2ff2cfbec0de20622ac625d 9eb21aaebd65d020b2a35ab7ae6cdac3 4d0c3432f677075e1675a7c48d24584e
+          5d43fa7d904da733a06ae51e8a931a46 b776430238e1372a25ebd6e421937c03 9fd4e1e8b4a675421f27c65df20fb897
+          e1af6536e1a5f0edc389c5dd0e05a361 e504e747e2e68bac3314c255cbae8dfe a2b7d3141e4b47be5adf8c08ed29b22d
+          05db4ef4ce83c68a54f4c02696d327f3 ac092eaa48503b4eca503a41c12f9f7a a59078427e25e219ff4fde0cf1dd75ee
+          a3f5910801456d2b81b675db0fae8a31 7d0bba09b5b2f1dcaf3aba1c5e38a0b0 70c68055437b8317bf1e4e2af4e2a566
+          4c4e39379b93b434a61a8406e1840ce5 52d446ccd2f806894cb7e8440486cb25 af9e52de113eb0608d952fdf6e83b3db
+          ca52d23f0186fe4a88b90bd6922f1820 1cbf6dad7d8af91b955655a2ed7d455c 0510d7cdfac50f855250cf2cc88ca6d3
+          fcb94d866a5ac8105e3d057d1262148f afcf42dae47be68c01264b16be47d6d8 ff020501182f5f9ca58abdfcb5411952
+          e9568cf2ff5b4929beab2e27929dc35e fd98d1ecbb45266e4d3b3047536fd525 f02c3a41e2801f58262878dbb051a1e6
+          1ed8ed057b99e0cb2237485d3eb08e31 96a4c3aff3b4eb65284f0f1dc1a64728 f890f43aadedde1cabed14c0b49784c3
+          5b36b38eecf518845eb9c4d718f02796 2e270515074f3fb483365495fb213539 fc28a5c54195e6c5d82e77c0dc06ed1c
+          24b74db84ba77b1f4df692b799f2f283 3ee7c244e4ae0b756db7b084301c0b4a b8b1829c52800f9317420d557edf33d8
+          aa432597fbc55e7279c8d6cff1189aeb 8a459a24d9fee617623bb0d7a4699693 8112a5c9609c01d32e2050a01b2a55f2
+          a7de3f742774e10c4de4ce173a2b019e 8e372f105377e73c2459ac11899abec6 ccef85a056fcfe27c6e1f1439a90124f
+          0bb03ee9e943698c563c44d49b17d469 294468ffd76456442f574af09b699f28 62deaf5fedc90175e0955daddd699b79
+          341d75999cf6724160afce8f762cf1cc 2cf40bd465ecb4d4085319d222950d5d cb7e5a00ffe1b0ca444a9a01accff650
+          a50728016624ef03df5c6f41bf3e9d58 40c59c75932b7fc630423bdaf271b98e e09fd009a8e91370cb04ae1f6f7a1148
+          e5ff72961ae3a1d408afa0f17abecf42 6ed21d6046425359f7fe66320962bf51 95dacd539d940ba1f4ba6d68d2ce989f
+          beeb4bef06abd38704e2865feef0b75e 9ffb9f1721dfbef036356642d8207ab5 e83e38d38d78c8d3742fbcf3b298adee
+          c5c7fb1b5eab6183582f997d87ea4ec8 ffe7f6adb3ca46a89d1b11f99abebe2b 8440ff6f1776991f6aa39161ada692c6
+          e54b75c658e0407a84391a7ff8ae2c8b 525e42de1c25d4516eaf331feaaf9266 d7374acfb6786b86ea2a5f895c7bdd80
+          978c669f9208b1e27974be5fc4e1b8cb 4db94fccdb5ef6a6d6fc4c77cd096f62 e1d52b701a2d16e4086beaee7547d0da
+          0c2fc2447e2c6f7089b9fe5e5d4a8ca4 b7168b553d8820c1ef66f40e068d2549 0f9ecc70554443d1735a3438cd201929
+          705e55c9f8da955c47431c4b6b8ccfb5 1a09ecbeb6aeff099db6f6766fd94d81 66c52d948bc306a4fa9c56c1b6112f9f
+          ee45a9d474a5a4cfd9e283f8d9b91e52 4fcdb42fa69d2f40e0169841c886c265 c90620341949a2175d4795bc75774c09
+          5ec4b7f03831c5af9e28da86bf1773d5 5cee7e02a4100ebfcb58e8f8fcd2d70f f06cea15b53179e9e08b409c1b5488cd
+          245e2c6f46fc9be0a1940fd5855ae44a 79da7b62ac9b528dfffbd558eebf0c4b 0706c0732328770888ac11a29bb29b13
+          4809c34136323af0c249687623756dc9 767e4692488838156c7ee0ced9ce748f df66990f1281a9f8ba55e2384509bcad
+          6b8e03948aa4060691ccdfca641668db 8c3c691ed4f75ba115a3277db79d0948 edf50ecb8fdd73149eaa82947de542df
+          81b944a4bc0476c0405ba668f7b922ee 38c93a202a30ee11f7bfcfb4b173be4a 6c093c73c683fb319d435948614443f3
+          8fd00270c54eb48bd189a934e56c42d5 e3167cd110c8a8845c7c7e6a8442ee1f 01aabdc9520ce456968c2c4e2d5e12ff
+          55f11de44d822b8af4345fd15dfa5b32 45cd6b9123ab7e1638e0a9f6e16371bd 09adcd8064b6276f2fe2ee2543c2d207
+          6e24381f311fdca78590c69b248ed1b3 6399c11dbd1190f3844fa28fc36b19e2 caaba5d19ffc9b3d7983271af9764134
+          2c9b4b53c6d317af94c84635eb95ab64 c46d3d0f6fd6080546caf154e53bc04f 770ffacf26745ea9dcc6cf875bd38359
+          62424bfd920a576b2b3ea01e88050695 fed4808209ad046cfb80e968fa8d5da1 42fc018621f939a863de4cf513e68f71
+          492b624d3d051e362ab44c654390c77b 19b9613d61eaddb2022e37453ba3ae47 361085e7670cc4833da85172e54c10d5
+          9e8fbb961a316b36bd7b040e77d85645 c3b7026917f2c804d6fa2a44f20b3605 c1625b9d11670a8b5d18c63cac348899
+          4104c60d894259e46381b1ce48541e49 0c7e657f3856a36112977e0c7361b063 f26d61203324fb2a0854fbd7b7dc5ed3
+          ea0566964371597c0107df6a329abc73 d37685355bed785efe028fe94bbde930 5e638c1056aa3a59365f16fc0915b05c
+          e5849055b58b4e58a401da346dfdcd2e 9559b7cced00e49209986c4fcae8f7ef 53bf67396982b3873914c2d5dc7ce9c0
+          1f58d116316f41563e2bfbdad5238040 12bbac7094e8926783fa340d38ec1df3 52ef911ba314661eabbdf077071458da
+          df793a186500a01ffc2d69534f6a93c6 9807af32be305acb28602666bb30d00a 26e4cca9aadf82b8c0a0e336765a8370
+          ca88d99872412c8d4cad3a4bbd2c2b2a e49a55820426155e30f83c7c4397a475 e031e318cca28c31cc915022c22ff132
+          ede26b8b9f13287354c78ca8881c4b66 12b874d4a3d0e5e1c05d2610286620e6 f402b195c75dbd8a84859a8c8dca5350
+          a48eab8557a498105d6625a2de78fda4 83d4475b6f52a1246fb5673971d3298b 137e06e182e56776486a2bc1414f0423
+          5bb73af392146bfc66c10c62c522f880 944e559ac9c177e7ce89bd1c8513ed10 0a7c33e3e2220c018b7e85b4982f6606
+          1b1bd8b4a673b8e53ae012b320634e82 fe60eb29318d6caf69af5f4bda3d2dd2 45ad076e2d085771ffd2869fc628c9d9
+          c4cb0d8d8f8f97ecc6443ff3674107ff 92ec170063a8906263527c9c649ec20e 9a7cde001fdb6d7b1e2874834b5dae79
+          a37ac84971bcee7fde1a145b8013810d ff26aaff01c539b6eaf5d34886e8d22c cf02f05949a320d2fa814c0f3bf98d69
+          f6489441afdb2124cfa3d1bc1b97ab0d 054fb5eed0d8cb0a7703207f9fe78c6e 0ea97391ee19580a1ad9ed7f3d8fbe1b
+          0083ad36cc5e34ec66576499602bc5f9 66af473f9cca0e270a96736881d854fc faa5127586c69e53e9c981a9fccd4529
+          c2b0481f93ce805168071b3bad0a401c 50a4e71dd37b78444ce895eb00e462f6 4f1e1f96f1f8d3406ceb10456b40a710
+          61d776857de93097cdeee0652601763d dee4df3a8dcb55fb1498f05febe93704 0630ed93fb0d855b104302f5773eccbd
+          0cfee87bd3cfa6151179ca8fd4837b3d c03d6ad6caf7d76a3a796ca38379023f 8e5f7995f7ec0765c16b4823b8c71284
+          03ac69c8597510683904b86e8e59fbb5 df40cd1bb2c423376f4fa79c296cd60a c1e1f93693b1a626c6a8d119cd0a6fa5
+          f9b0437ef414b977d09790c4a5db54e9 4a0a61d5c60cf9bd1616aa05952c0e86 dba875b1c1d07a0f559318cde9efcdef
+          d672aacac484a8e546839829d92c30fe d092f577eb0ee3bf2ec6df7027d26ba8 27620f1c7bce6d87373b0b1ed2d318b4
+          1b135f9dc79c0cd039c9c42b0ed05040
+          """.split())
+          result = re.compile(rb"(ok|not ok) ([0-9]{1,6}) - (.+)")
+          duration = re.compile(rb"  duration_ms: ([0-9]{1,12}(?:\.[0-9]{1,9})?)")
+          pending = None
+          for raw in sys.stdin.buffer:
+              line = raw.rstrip(b"\r\n")
+              row = result.fullmatch(line)
+              if row:
+                  if pending:
+                      print(pending, "(time unavailable)")
+                  status, number, title = row.groups()
+                  label = title.decode("utf-8") if hashlib.sha256(title).hexdigest()[:32] in reviewed else "unreviewed title"
+                  pending = f"{status.decode()} {number.decode()} - {label}"
+              elif pending:
+                  elapsed = duration.fullmatch(line)
+                  if elapsed:
+                      print(pending, f"({elapsed[1].decode()} ms)")
+                      pending = None
+          if pending:
+              print(pending, "(time unavailable)")
+          PY
           export BRAIN_SIGNIN_NATIVE_PROBE=1
-          "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs | tee out/.work/journeys.tap
+          begin_stage 'owner journeys'
+          "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs 3>&- | tee out/.work/journeys.tap |
+            python3 -I -u -X utf8 out/.work/results.py >&3
+          begin_stage '144 journeys registered'
           grep -Fx '# tests 144' out/.work/journeys.tap
+          begin_stage '144 journeys passed'
           grep -Fx '# pass 144' out/.work/journeys.tap
-          "$node" --test --test-skip-pattern='^Finder reaches the live runtime check after approved choices$' out/checks/{bridge,opening,signin,owner-help}.test.mjs
+          begin_stage 'bridge, opening, signin and owner help'
+          "$node" --test --test-reporter=tap --test-skip-pattern='^Finder reaches the live runtime check after approved choices$' out/checks/{bridge,opening,signin,owner-help}.test.mjs 3>&- |
+            python3 -I -u -X utf8 out/.work/results.py >&3
+          finish_stage ok
