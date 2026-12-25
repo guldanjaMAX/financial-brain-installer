@@ -227,3 +227,34 @@ test('a mixed-currency disjunction or quoted filter hint cannot label a total as
     assert.deepEqual(shown.rows,['currency not known'],sql);
   }
 });
+
+test('money in and money out never go into one total, and one side keeps its total', async t => {
+  const f = book(t), where = `WHERE ${IN_OCTOBER}`, mixed = /Money in and money out are not told apart here, so nothing is added up\. Add direction to the query\./;
+  const said = async sql => { const result = await queryMoney(f.env, { sql, ...OCTOBER }, { now: () => NOW }); assert.ok(result.rows?.length > 1, sql); return inDollars(result, sql)(result).in_dollars; };
+  for (const sql of [
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction IN ('inflow','outflow')`,
+    `SELECT payee,CASE WHEN direction='inflow' THEN 'in' ELSE 'out' END AS way,amount_minor,currency FROM txn ${where}`,
+    `SELECT CASE WHEN direction='inflow' THEN 'in' ELSE 'out' END AS way,SUM(amount_minor) AS cents,currency FROM txn ${where} GROUP BY way,currency`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} ORDER BY CASE WHEN direction='inflow' THEN 0 ELSE 1 END`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND (direction='outflow' OR payee IS NOT NULL)`,
+    `SELECT payee,amount_minor,currency FROM txn WHERE (direction='inflow' AND ${IN_OCTOBER}) OR posted_on>'2026-10-01'`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND currency IN (SELECT currency FROM txn WHERE direction='outflow')`,
+    `SELECT payee,SUM(amount_minor) AS cents,SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END) AS received,currency FROM txn ${where} GROUP BY payee,currency`,
+  ]) {
+    const { totals, note } = await said(sql);
+    assert.equal(totals, undefined, sql);
+    assert.match(note, mixed, sql);
+  }
+  for (const sql of [
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction='outflow'`,
+    `SELECT t.payee,t.amount_minor,t.currency FROM txn t WHERE t.direction='outflow' AND ${IN_OCTOBER}`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction<>'inflow'`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction IN ('outflow')`,
+    `SELECT payee,amount_minor,currency FROM txn WHERE (direction='outflow' AND ${IN_OCTOBER}) AND (payee IS NOT NULL OR id>0)`,
+    `SELECT CASE WHEN payee='a' OR payee='b' THEN 'x' ELSE payee END AS who,SUM(amount_minor) AS cents,currency FROM txn ${where} AND direction='outflow' GROUP BY who,currency`,
+    `WITH x AS (SELECT * FROM txn ${where} AND direction='outflow') SELECT payee,amount_minor,currency FROM x`,
+    `SELECT way.payee,way.cents,way.currency FROM (SELECT payee,direction AS d,SUM(amount_minor) AS cents,currency FROM txn ${where} GROUP BY payee,d,currency) way WHERE way.d='outflow'`,
+  ]) assert.match((await said(sql)).totals?.[0] ?? '', /^\$12,400\.82 \| \d rows$/, sql);
+  const both = await said(`SELECT payee,SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END) AS received,SUM(CASE WHEN direction='outflow' THEN amount_minor ELSE 0 END) AS paid,currency FROM txn ${where} GROUP BY payee,currency`);
+  assert.match(both.totals[0], /^received \$2,500\.07, paid \$12,400\.82 \| \d rows$/);
+});

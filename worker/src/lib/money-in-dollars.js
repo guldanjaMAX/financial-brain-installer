@@ -193,10 +193,41 @@ function readSql(sql) {
     return found;
   };
 
+  // True when every row of a statement is on one side: a condition that each row must meet says so, here or in the one list it reads.
+  const sideText = token => token?.kind === 'text' && ['inflow', 'outflow'].includes(token.v), oneSided = new Map();
+  function oneSide(tokens) {
+    let clause = null, cases = 0, either = false; const source = [], terms = [[]];
+    for (let at = 0; at < tokens.length; at++) {
+      const token = tokens[at], end = mark(token, '(') ? closing(tokens, at) : at;
+      if (word(token, 'case')) cases++; else if (cases && word(token, 'end')) cases--;
+      if (!clause && end > at && word(tokens[at - 1], 'as')) {
+        const columns = mark(tokens[at - 2], ')') ? tokens.findLastIndex((t, i) => i < at - 2 && mark(t, '(')) : at - 1;
+        oneSided.set(tokens[columns - 1]?.v, oneSide(tokens.slice(at + 1, end)));
+      }
+      if (!cases && word(token, 'select', 'from', 'where', 'group', 'having', 'window', 'order', 'limit', 'union', 'intersect', 'except')) clause = token.v;
+      else if (clause === 'from') source.push(...tokens.slice(at, end + 1));
+      else if (clause === 'where' && !cases && word(token, 'or')) either = true;
+      else if (clause === 'where' && !cases && word(token, 'and')) terms.push([]);
+      else if (clause === 'where') terms.at(-1).push(...tokens.slice(at, end + 1));
+      at = end;
+    }
+    return !either && terms.some(saysSide) || (mark(source[0], '(') ? oneSide(source.slice(1, closing(source, 0))) : Boolean(oneSided.get(source[0]?.v)));
+  }
+  function saysSide(term) {
+    if (mark(term[0], '(') && closing(term, 0) === term.length - 1) return oneSide([{ kind: 'word', v: 'where' }, ...term.slice(1, -1)]);
+    const [column, ...rest] = mark(term[1], '.') ? term.slice(2) : term, sign = rest.filter(token => token.kind === 'mark').map(token => token.v).join('');
+    const is = behind.get(column?.v) || [], side = word(column, 'direction') || is.length > 0 && is.every(parts => plain(parts) && parts.at(-1).v === 'direction');
+    return side && rest.filter(sideText).length === 1 && (['=', '==', '<>', '!='].includes(sign) && rest.length === sign.length + 1 ||
+      word(rest[0], 'in') && sign === '()' && rest.length === 4);
+  }
+
   let depth = 0;
   if (tokens.every(token => (depth += mark(token, '(') - mark(token, ')')) <= DEEPEST)) statement(tokens);
+  const whole = !unsure && oneSide(tokens);
   return {
-    several, joined, directed: tokens.some(({ kind, v }) => kind === 'text' && ['inflow', 'outflow'].includes(v)),
+    several, joined,
+    // A label or a sort order that names the sides does not tell the amounts apart. The amount's own expression does.
+    directed: key => whole || everything(squeeze(key)).some(sideText),
     column(key) {
       const name = squeeze(key), trace = { columns: new Set(), functions: new Set(), open: new Set() };
       const unit = unsure ? null : follow(name, trace);
@@ -295,7 +326,7 @@ export function inDollars(input, sql) {
   return reply => {
     if (!reply.rows?.length) return reply;
     const part = reply.truncated || reply.page?.offset > 0 || Boolean(reply.page?.more);
-    const list = reply.rows.length > 1 && added.length > 0, unsure = sizes && !split && !query.directed;
+    const list = reply.rows.length > 1 && added.length > 0, unsure = !split && added.some(({ key, columns }) => NO_SIGN.some(name => columns.has(name)) && !query.directed(key));
     const sums = list && !part && !unsure && !query.several && !query.joined ? totals(reply.rows) : [];
     const note = 'One line for each row, the amount first, already in dollars.' + (input.rows.some(row => !currencyOf(row)) ? ' The currency is not known for all of them. Add currency to the query.'
       : list && part ? ' This is not the whole list, so nothing is added up. For a total, use SUM in SQL.'
