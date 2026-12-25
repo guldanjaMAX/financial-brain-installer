@@ -46,6 +46,7 @@ jobs:
       id: ${{ steps.upload.outputs.artifact-id }}
       hash: ${{ steps.build.outputs.hash }}
       bytes: ${{ steps.build.outputs.bytes }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - &guard
         name: Require the reviewed commit on Apple silicon
@@ -138,7 +139,12 @@ jobs:
             *) exit 1 ;;
           esac
           for kind in "${kinds[@]}"; do
-            private/transfer derive "$kind" private/identity "private/$kind.key"
+            # GitHub may drop a job that never got a Mac. Rerunning that job alone raises the attempt number,
+            # so an input opens with the attempt that sealed it. The repository, commit and run must still match.
+            attempt=$GITHUB_RUN_ATTEMPT
+            case "$GITHUB_JOB/$kind" in sign/unsigned|smoke/signed) attempt=$INPUT_ATTEMPT ;; esac
+            [[ "$attempt" =~ ^[1-9][0-9]{0,3}$ && "$attempt" -le "$GITHUB_RUN_ATTEMPT" ]] || exit 1
+            GITHUB_RUN_ATTEMPT=$attempt private/transfer derive "$kind" private/identity "private/$kind.key"
           done
           rm -f private/identity
       - &verify
@@ -254,10 +260,12 @@ jobs:
     outputs:
       id: ${{ steps.distribution.outputs.artifact-id }}
       sha: ${{ steps.package.outputs.sha }}
+      attempt: ${{ github.run_attempt }}
     env:
       UNSIGNED_ID: ${{ needs.build.outputs.id }}
       UNSIGNED_SHA: ${{ needs.build.outputs.hash }}
       UNSIGNED_BYTES: ${{ needs.build.outputs.bytes }}
+      INPUT_ATTEMPT: ${{ needs.build.outputs.attempt }}
       TEAM: ${{ vars.APPLE_TEAM_ID }}
     steps:
       - name: Validate protected settings and build outputs
@@ -610,6 +618,8 @@ jobs:
     environment: artifact-signing
     permissions:
       contents: read
+    env:
+      INPUT_ATTEMPT: ${{ needs.sign.outputs.attempt }}
     steps:
       - *guard
       - *workflow
