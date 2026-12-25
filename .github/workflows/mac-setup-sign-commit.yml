@@ -453,11 +453,11 @@ jobs:
             fi
             codesign --verify --strict "$unpacked/$bin"
           done < native
-          rm "$kit/wrangler.tgz"
+          mv "$kit/wrangler.tgz" kit-before.tgz
           COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 -czf "$kit/wrangler.tgz" -C "$unpacked" package
           rm -rf "$unpacked" native
-          python3 -I - <<'PY'
-          import hashlib, json, os, pathlib
+          python3 -I - kit-before.tgz <<'PY'
+          import hashlib, json, os, pathlib, re, sys, tarfile
           res = pathlib.Path(os.environ['APP'], 'Contents/Resources')
           sha = lambda b: hashlib.sha256(b).hexdigest()
           def swap(path, pairs):
@@ -467,6 +467,28 @@ jobs:
                       raise SystemExit('Kit pin not found exactly once')
                   text = text.replace(old, new)
               path.write_text(text)
+          def tree(archive):
+              # Same digest the app compares with the installed tools (adapter/payload.mjs checkTree).
+              rows = {}
+              with tarfile.open(archive, 'r:gz') as f:
+                  for m in f:
+                      if m.name.rstrip('/') != 'package' and not m.name.startswith('package/'):
+                          raise SystemExit('Kit member outside package')
+                      if '..' in m.name.split('/') or any(c in m.name for c in '\r\n\0'):
+                          raise SystemExit('Unsafe kit member')
+                      path = m.name[8:].rstrip('/')
+                      if not path:
+                          continue
+                      for p in pathlib.PurePosixPath(path).parents:
+                          if str(p) != '.':
+                              rows[str(p)] = 'dir'
+                      if m.isdir():
+                          rows[path] = 'dir'
+                      elif m.isfile() and path not in rows:
+                          rows[path] = sha(f.extractfile(m).read())
+                      else:
+                          raise SystemExit('Unexpected kit member')
+              return sha(''.join(k + '\0' + rows[k] + '\n' for k in sorted(rows)).encode())
           tgz = (res/'payload/wrangler-kit/wrangler.tgz').read_bytes()
           meta_file = res/'payload/wrangler-kit/wrangler.json'
           old_meta = meta_file.read_bytes()
@@ -482,6 +504,10 @@ jobs:
               return "export const wrangler=Object.freeze({version:'" + meta['version'] + f"',size:{size},\n  sha256:'{digest}',"
           swap(adapter, [(kit_pin(old_size, old_sha), kit_pin(len(tgz), sha(tgz))),
                          (f"{{size:{len(old_meta)},sha256:'{sha(old_meta)}'}}", f"{{size:{len(new_meta)},sha256:'{sha(new_meta)}'}}")])
+          old_tree, new_tree = tree(sys.argv[1]), tree(res/'payload/wrangler-kit/wrangler.tgz')
+          if old_tree == new_tree or len(re.findall(r"^const toolTree=", adapter.read_text(), re.M)) != 1:
+              raise SystemExit('Installed tools digest')
+          swap(adapter, [(f"const toolTree='{old_tree}';", f"const toolTree='{new_tree}';")])
           pins_file = res/'resource-pins.json'
           pins = json.loads(pins_file.read_bytes())
           pins['payload/wrangler-kit/wrangler.tgz'] = sha(tgz)
@@ -489,6 +515,7 @@ jobs:
           pins['adapter/payload.mjs'] = sha(adapter.read_bytes())
           pins_file.write_bytes(json.dumps(pins, separators=(',', ':'), ensure_ascii=False).encode())
           PY
+          rm kit-before.tgz
           inventory=$(hash "$APP/Contents/Resources/resource-pins.json")
           runtime_digest=$(cd "$bundle/Contents" && shasum -a 256 "MacOS/Financial Brain" Info.plist Resources/AppIcon.icns _CodeSignature/CodeResources | cut -c1-64 | xxd -r -p | shasum -a 256 | cut -c1-64)
           cat > ResourceSeal.swift <<SWIFT
