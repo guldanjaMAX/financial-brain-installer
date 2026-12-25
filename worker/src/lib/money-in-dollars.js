@@ -223,7 +223,7 @@ function readSql(sql) {
 
   let depth = 0;
   if (tokens.every(token => (depth += mark(token, '(') - mark(token, ')')) <= DEEPEST)) statement(tokens);
-  const whole = !unsure && oneSide(tokens);
+  const whole = !unsure && oneSide(tokens.filter(token => !mark(token, ';')));
   return {
     several, joined,
     // A label or a sort order that names the sides does not tell the amounts apart. The amount's own expression does.

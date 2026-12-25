@@ -141,8 +141,10 @@ export function matchPayments(rows, decisions, search, period) {
   for (const row of back) {
     if (!named(row) && !RETURNED.test(row[CARRIED])) continue;
     // The payment with the same name comes first, then the latest one. Many banks write no name on a returned payment.
-    const like = p => 2 * (named(row) && named(p)) + Boolean(row.payee && p.payee === row.payee), said = direction === 'outflow' || RETURNED.test(row[CARRIED]);
-    const paid = mine.filter(p => !undone.has(p.id) && (said || p.amount_minor === p.wanted) && p.amount_minor === row.amount_minor && p.currency === row.currency && p.posted_on <= row.posted_on &&
+    const like = p => 2 * (named(row) && named(p)) + Boolean(row.payee && p.payee === row.payee), said = RETURNED.test(row[CARRIED]);
+    // Only the bank sends a payment back without the name on it. A refund with another name is that shop's own.
+    const shop = !named(row) && !RETURNED.test(row[CARRIED].replace(/refund(?:ed)?/gi, ''));
+    const paid = mine.filter(p => !undone.has(p.id) && !(shop && named(p) && p.amount_minor !== p.wanted) && (said || p.amount_minor === p.wanted) && p.amount_minor === row.amount_minor && p.currency === row.currency && p.posted_on <= row.posted_on &&
       days(p.posted_on, row.posted_on) <= 60 && (named(row) || p.account_slug === row.account_slug)).sort((a, b) => like(b) - like(a) || (a.posted_on < b.posted_on ? 1 : -1))[0];
     if (paid) undone.set(paid.id, row);
     // Money in from a seller is undone only by a row that says so. The next ordinary bill to the same seller is not money that came back.
@@ -262,11 +264,13 @@ export function paymentReply(search, snapshot, decisions, { period, partial = fa
       : best.sure === 'likely' ? incoming ? 'It looks like the money came in:' : 'It looks paid:' : 'Maybe. This bank row could be it:';
     lines.push(`${lead} ${line(best.row)}.${named(best.row)}`);
     if (returned) lines.push(`${cash(returned.amount_minor, returned.currency)} came back on ${day(returned.posted_on)}, so ${incoming ? 'you do not have this money' : 'this bill still looks open'}.`);
-    else {
+    const later = returned ? found.graded.filter(g => g !== best && !found.undone.has(g.row.id) && g.row.amount_minor === g.row.wanted && g.row.posted_on >= returned.posted_on).slice(0, 2) : [];
+    if (later.length) lines.push(`The same amount ${incoming ? 'came in' : 'went out'} after that: ${join(later.map(g => line(g.row) + (bankName(g.row) ? ` ("${bankName(g.row)}")` : '')))}. Check if that was for this bill.`);
+    if (!returned) {
       lines.push(...(best.sure === 'very likely' ? best.why.slice(1) : best.why));
       if (best.row.gap !== null && !best.why.some(w => w.includes('the date of the bill'))) lines.push(`That is ${after(best.row.gap)}.`);
     }
-    rows.push(shown(best.row, best.sure, best.why), ...again.slice(0, 4).map(g => shown(g.row, g.sure, [...g.why, 'Same amount and same name on another day: maybe for another bill.'])));
+    rows.push(shown(best.row, best.sure, best.why), ...again.slice(0, 4).map(g => shown(g.row, g.sure, [...g.why, 'Same amount and same name on another day: maybe for another bill.'])), ...later.map(g => shown(g.row, g.sure, g.why)));
     if (again.length && !returned) lines.push(`The same amount also went ${incoming ? 'in from' : 'to'} them on ${join(again.slice(0, 3).map(g => day(g.row.posted_on)))}${again.length > 3 ? ` and ${again.length - 3} more times` : ''}.`);
     // Several maybes: show them all rather than pick one for the owner.
     if (best.sure === 'maybe' && !returned) {

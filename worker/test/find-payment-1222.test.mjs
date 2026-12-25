@@ -344,3 +344,36 @@ test('a part that came back does not count as paid', async t => {
     assert.match(second.answer, /in 2 parts that add up to \$1,284\.50: \$1,000\.00 on November 14 .* and \$284\.50 on November 27/);
   }
 });
+
+test('a bill paid in parts stays paid when a shop refunds the same amount, or when the same person sends money', async t => {
+  const f = bank(t);
+  pay(f, 'shop', 64_225, '2026-11-10', 'TARGET 00012 PHOENIX');
+  pay(f, 'part-1', 64_225, '2026-11-14', 'Brightwater Plumbing');
+  pay(f, 'part-2', 64_225, '2026-11-20', 'Brightwater Plumbing');
+  cameIn(f, 'refund', 64_225, '2026-11-24', 'TARGET REFUND', 'PURCHASE REFUND');
+  const r = await find(f, bill);
+  assert.equal(r.status, 'found_in_parts');
+  assert.doesNotMatch(r.answer, /came back|still open/);
+  const g = bank(t);
+  pay(g, 'part-1', 60_000, '2026-11-14', 'John Smith');
+  pay(g, 'part-2', 60_000, '2026-11-20', 'John Smith');
+  cameIn(g, 'rent', 60_000, '2026-11-25', 'John Smith', 'ZELLE FROM JOHN SMITH RENT');
+  const own = await find(g, { amount: '1200', name: 'John Smith', date: '2026-11-12' });
+  assert.equal(own.status, 'found_in_parts');
+  assert.doesNotMatch(own.answer, /came back/);
+});
+
+test('after a payment came back, the same amount sent again under another name is still shown', async t => {
+  const f = bank(t);
+  pay(f, 'before', 128_450, '2026-11-13', 'Corner Clothing');
+  pay(f, 'plumber', 128_450, '2026-11-14', 'Brightwater Plumbing');
+  cameIn(f, 'back', 128_450, '2026-11-16', 'Brightwater Plumbing', 'RETURNED PAYMENT');
+  const open = await find(f, bill);
+  assert.equal(open.status, 'came_back');
+  assert.doesNotMatch(open.answer, /after that/);
+  pay(f, 'again', 128_450, '2026-11-19', 'ZELLE TO JOE RIVERA');
+  const r = await find(f, bill);
+  assert.equal(r.status, 'came_back');
+  assert.match(r.answer, /came back on November 16, so this bill still looks open\. The same amount went out after that: \$1,284\.50 on November 19 from checking .*JOE RIVERA.*Check if that was for this bill\./);
+  assert.deepEqual(r.rows.map(row => row.posted_on), ['2026-11-14', '2026-11-19']);
+});

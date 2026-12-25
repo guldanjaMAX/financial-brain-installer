@@ -250,6 +250,7 @@ test('money in and money out never go into one total, and one side keeps its tot
     `SELECT t.payee,t.amount_minor,t.currency FROM txn t WHERE t.direction='outflow' AND ${IN_OCTOBER}`,
     `SELECT payee,amount_minor,currency FROM txn ${where} AND direction<>'inflow'`,
     `SELECT payee,amount_minor,currency FROM txn ${where} AND direction IN ('outflow')`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction='outflow';`,
     `SELECT payee,amount_minor,currency FROM txn WHERE (direction='outflow' AND ${IN_OCTOBER}) AND (payee IS NOT NULL OR id>0)`,
     `SELECT CASE WHEN payee='a' OR payee='b' THEN 'x' ELSE payee END AS who,SUM(amount_minor) AS cents,currency FROM txn ${where} AND direction='outflow' GROUP BY who,currency`,
     `WITH x AS (SELECT * FROM txn ${where} AND direction='outflow') SELECT payee,amount_minor,currency FROM x`,
