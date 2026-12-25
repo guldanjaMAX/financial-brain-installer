@@ -20,6 +20,7 @@ const RELEASE_REGRESSION_COMMANDS = [
   "node --test test/drive-partly-read-again.test.mjs",
   "node --test test/drive-identity-retry.test.mjs",
   "node --test worker/test/drive-feed-checked.test.mjs",
+  "node --test worker/test/bad-item-is-not-stopped.test.mjs",
   "node --test test/fill82-bank-layouts.test.mjs",
   "node --test test/fill82-half-done-message.test.mjs",
   "node --test test/fill82-pending-rows.test.mjs",

@@ -4824,6 +4824,39 @@ async function driveFeedProgress(env, source, now) {
   return Number.isFinite(at) ? { [row.caught_up ? "feed_checked_at" : "feed_saved_at"]: new Date(at).toISOString() } : {};
 }
 
+/**
+ * A folder load with one unreadable file closes as an error, and last_ingest_at then stands still while
+ * every new file comes in. This finds the latest later run that read the whole folder and missed only
+ * files it could not read (feed_checked_at), or that stored records before it broke off (feed_saved_at).
+ * A run that stored nothing and proves nothing is neither. Newest first over idx_sync_runs_source.
+ */
+async function heldLoadProgress(env, source, now) {
+  // After a clean load last_ingest_at is the date itself.
+  if (source.status === "ready" && !source.stale_reason) return {};
+  let runs;
+  try {
+    ({ results: runs } = await env.DB.prepare(`SELECT finished_at, walk_complete, docs_added, docs_updated, docs_unchanged, docs_failed, refusal_reason
+      FROM sync_runs WHERE source=?1 AND started_at>?2 AND finished_at>=started_at AND finished_at<=?3 AND metrics_version=1
+      ORDER BY started_at DESC LIMIT 100`).bind(source.name, timestampMs(source.last_ingest_at) || 0, now).all());
+  } catch (error) {
+    // A Brain whose tables are still being updated keeps the older date.
+    if (missingSyncRunsTable(error) || missingCoverageRunColumns(error)) return {};
+    throw error;
+  }
+  for (const run of runs || []) {
+    const stored = run.docs_added + run.docs_updated > 0;
+    const { extraction_failed = 0, timeout = 0 } = parseUnreadInputs(run.refusal_reason)?.reasons ?? {};
+    const checked = run.walk_complete === 1 && (stored || run.docs_unchanged > 0) &&
+      extraction_failed + timeout > 0 && run.docs_failed <= extraction_failed + timeout;
+    if (checked || stored) return { [checked ? "feed_checked_at" : "feed_saved_at"]: new Date(run.finished_at).toISOString() };
+  }
+  return {};
+}
+
+/** Where each kind keeps the proof that new records still come in. */
+const loadProgress = (env, source, now) => source.kind === "drive" ? driveFeedProgress(env, source, now)
+  : source.kind === "upload" ? heldLoadProgress(env, source, now) : {};
+
 async function coverageGapAssessment(env, { now = Date.now(), allowedSources = null } = {}) {
   let rows;
   try {
@@ -4864,7 +4897,7 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
         const files = gmailFileProgress(source.name, run);
         if (files) assessment.gaps.push(files);
       }
-      if (source.kind === "drive") source.feed = await driveFeedProgress(env, source, now);
+      source.feed = await loadProgress(env, source, now);
       const failure = latestGoogleRefreshFailure(source, run);
       if (failure && !sourceRetirementState(source).retired &&
           !assessment.gaps.some(gap => gap.source === source.name && gap.type === "sync_broken")) {
@@ -4981,7 +5014,7 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
   return {...assessment,
     sources:rows.filter(row => allowedSources === null || allowedSources.includes(row.name))
       .map(row => ({name:row.name,kind:row.kind,last_ingest_at:row.last_ingest_at,last_complete_sweep_at:row.last_complete_sweep_at,
-        ...row.feed}))};
+        ...(row.kind === "upload" && !(Number(row.expected_refresh_seconds) > 0) ? {loaded_once:true} : {}), ...row.feed}))};
 }
 
 export async function coverageGapReport(env, options = {}) {
@@ -5273,8 +5306,8 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     catch { signInsUnavailable = true; }
   }
   const labels = sourceStatusLabels(rows);
-  const driveFeeds = new Map();
-  for (const row of rows) if (row.kind === "drive" && !sourceRetirementState(row).retired) driveFeeds.set(row.name, await driveFeedProgress(env, row, now));
+  const feeds = new Map();
+  for (const row of rows) if (!sourceRetirementState(row).retired) feeds.set(row.name, await loadProgress(env, row, now));
   // Kinds we can refresh without the client's machine being on.
   return {
     ...(storageCountsUnavailable ? { storage_counts_unavailable: true } : {}),
@@ -5429,7 +5462,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           timestampMs(latestRun.finished_at) === last && s.status === "ready"
           ? { gmail_verified_run_id: latestRun.run_id } : {}),
         last_failure: lastFailure,
-        ...driveFeeds.get(s.name),
+        ...feeds.get(s.name),
         ...(state === "broken" && !cloudFailure ? gmailRetryFields(s, latestRun, lastFailure, now) : {}),
         ...(continuation ? { continuation } : {}),
         ...(continuation === "rate_limited"

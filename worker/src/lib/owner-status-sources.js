@@ -64,7 +64,7 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
   const label = distinct(base);
   const at = value => { const ms = Date.parse(value ?? ''); return Number.isFinite(ms) && ms <= now ? ms : null; };
   const code = source.issue_code || source.reason_code, tried = at(source.last_attempt_at);
-  // Drive can finish checking a folder and still hold back single files.
+  // A source can be checked to the end and still hold back single files.
   const checked = at(source.feed_checked_at), kept = at(source.feed_saved_at);
   const accepted = at(saved?.last_ingest_at);
   const good = Math.max(accepted ?? 0, at(source.last_good_run_at) ?? 0, checked ?? 0, kept ?? 0, at(source.last_check_at) ?? 0) || null;
@@ -84,11 +84,12 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
     entry.line = `${label}: kept as it was and still searchable, but no longer updated${good === null ? '' : ` (last load ${clock.when(good)})`}.`;
     return entry;
   }
-  if (checked !== null && good === checked) say.push(`last checked for new files ${clock.when(checked)}.`);
+  const once = source.kind === 'upload' && every === null;
+  if (once && good !== null) say.push(`last added ${clock.when(good)}. New files come in when you add them.`);
+  else if (checked !== null && good === checked) say.push(`last checked for new ${unit} ${clock.when(checked)}.`);
   else if (kept !== null && good === kept) say.push(`last accepted records ${clock.when(kept)}.`);
   else if (accepted && good > accepted) say.push(`last accepted records ${clock.when(accepted)}.`);
-  else say.push(good === null ? (loading ? 'still loading for the first time.' : 'nothing has loaded yet.')
-    : source.kind === 'upload' && every === null ? `last added ${clock.when(good)}. New files come in when you add them.` : `last good load ${clock.when(good)}.`);
+  else say.push(good === null ? (loading ? 'still loading for the first time.' : 'nothing has loaded yet.') : `last good load ${clock.when(good)}.`);
 
   const provider = signInProvider(source.kind);
   if (source.state === 'needs_you' || source.repair_action === 'reconnect_google' || SIGN_IN.has(code) && source.state !== 'ok') {
