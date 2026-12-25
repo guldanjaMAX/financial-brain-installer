@@ -295,3 +295,52 @@ test('numbers from unrelated words cannot be spliced into an exact payment', asy
     assert.notEqual(result.status,'found',amount);
   }
 });
+
+const cameIn = (f, uid, cents, day, payee, memo, account = 'checking') => f.row(uid, account, cents, { day, direction: 'inflow', payee, memo });
+
+test('a returned payment goes with the payment of the same name, not with a later shop of the same amount', async t => {
+  for (const [payee, memo] of [['Brightwater Plumbing', 'RETURNED PAYMENT'], [null, 'ACH RETURN BRIGHTWATER PLUMBING R01']]) {
+    const f = bank(t);
+    pay(f, 'plumber', 128_450, '2026-11-14', 'Brightwater Plumbing');
+    pay(f, 'shop', 128_450, '2026-11-15', 'Corner Clothing');
+    cameIn(f, 'back', 128_450, '2026-11-16', payee, memo);
+    const r = await find(f, bill);
+    assert.deepEqual([r.status, r.rows[0].posted_on], ['came_back', '2026-11-14'], memo);
+    assert.match(r.answer, /^The money was sent, but it came back: .*\$1,284\.50 came back on November 16, so this bill still looks open/);
+  }
+  // The shop gave its own money back. The plumber stays paid.
+  const g = bank(t);
+  pay(g, 'shop', 128_450, '2026-11-13', 'Corner Clothing');
+  pay(g, 'plumber', 128_450, '2026-11-14', 'Brightwater Plumbing');
+  cameIn(g, 'back', 128_450, '2026-11-20', 'Corner Clothing', 'REFUND');
+  const paid = await find(g, bill);
+  assert.deepEqual([paid.status, paid.rows[0].posted_on], ['found', '2026-11-14']);
+  assert.doesNotMatch(paid.answer, /came back/);
+});
+
+test('a returned payment without a name still undoes the latest payment of that amount', async t => {
+  for (const memo of ['RETURNED ITEM NSF', 'ACH RETURNED PAYMENT INSUFFICIENT FUNDS', 'REVERSAL OF BILL PAYMENT']) {
+    const f = bank(t);
+    pay(f, 'plumber', 128_450, '2026-11-14', 'Brightwater Plumbing');
+    cameIn(f, 'back', 128_450, '2026-11-17', null, memo);
+    assert.equal((await find(f, bill)).status, 'came_back', memo);
+  }
+});
+
+test('a part that came back does not count as paid', async t => {
+  for (const [payee, memo] of [['Brightwater Plumbing', 'RETURNED PAYMENT'], [null, 'RETURNED ITEM NSF']]) {
+    const f = bank(t);
+    pay(f, 'part-1', 100_000, '2026-11-14', 'Brightwater Plumbing');
+    pay(f, 'part-2', 28_450, '2026-11-20', 'Brightwater Plumbing');
+    cameIn(f, 'back', 28_450, '2026-11-23', payee, memo);
+    const r = await find(f, bill);
+    assert.equal(r.status, 'not_found', memo);
+    assert.doesNotMatch(r.answer, /looks paid/);
+    assert.match(r.answer, /You did pay them other amounts: \$1,000\.00 on November 14 .*\$284\.50 is still open/);
+    assert.match(r.answer, /\$284\.50 went to them on November 20, but it came back on November 23\./);
+    pay(f, 'again', 28_450, '2026-11-27', 'Brightwater Plumbing');
+    const second = await find(f, bill);
+    assert.equal(second.status, 'found_in_parts');
+    assert.match(second.answer, /in 2 parts that add up to \$1,284\.50: \$1,000\.00 on November 14 .* and \$284\.50 on November 27/);
+  }
+});

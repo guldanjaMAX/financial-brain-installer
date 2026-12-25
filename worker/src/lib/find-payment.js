@@ -140,8 +140,10 @@ export function matchPayments(rows, decisions, search, period) {
   const back = inside.filter(row => row.direction !== direction).map(look).filter(row => !proved(row)).sort((a, b) => a.posted_on < b.posted_on ? -1 : 1);
   for (const row of back) {
     if (!named(row) && !RETURNED.test(row[CARRIED])) continue;
-    const paid = exact.filter(p => !undone.has(p.id) && p.amount_minor === row.amount_minor && p.currency === row.currency && p.posted_on <= row.posted_on &&
-      days(p.posted_on, row.posted_on) <= 60 && (named(row) || p.account_slug === row.account_slug)).sort((a, b) => a.posted_on < b.posted_on ? 1 : -1)[0];
+    // The payment with the same name comes first, then the latest one. Many banks write no name on a returned payment.
+    const like = p => 2 * (named(row) && named(p)) + Boolean(row.payee && p.payee === row.payee), said = direction === 'outflow' || RETURNED.test(row[CARRIED]);
+    const paid = mine.filter(p => !undone.has(p.id) && (said || p.amount_minor === p.wanted) && p.amount_minor === row.amount_minor && p.currency === row.currency && p.posted_on <= row.posted_on &&
+      days(p.posted_on, row.posted_on) <= 60 && (named(row) || p.account_slug === row.account_slug)).sort((a, b) => like(b) - like(a) || (a.posted_on < b.posted_on ? 1 : -1))[0];
     if (paid) undone.set(paid.id, row);
     // Money in from a seller is undone only by a row that says so. The next ordinary bill to the same seller is not money that came back.
     else if (named(row) && (direction === 'outflow' || RETURNED.test(row[CARRIED]))) smallerBack.push(row);
@@ -177,13 +179,17 @@ export function matchPayments(rows, decisions, search, period) {
   };
   // The payment right after the bill is the best one; an earlier day costs more.
   const cost = row => row.gap === null ? -days('2000-01-01', row.posted_on) : row.gap >= 0 ? row.gap : -3 * row.gap;
-  const order = (a, b) => (undone.has(a.row.id) - undone.has(b.row.id)) || SURE[b.sure] - SURE[a.sure] ||
+  // A payment to them that came back says more than another shop's payment of the same amount.
+  const place = g => undone.has(g.row.id) ? named(g.row) ? 1 : 3 : names.length && g.sure === 'maybe' && !named(g.row) && !g.row.fit.blank ? 2 : 0;
+  const order = (a, b) => place(a) - place(b) || SURE[b.sure] - SURE[a.sure] ||
     (b.row.amount_minor === b.row.wanted) - (a.row.amount_minor === a.row.wanted) || twice(a.row) - twice(b.row) || cost(a.row) - cost(b.row) || a.row.id - b.row.id;
   // Another shop's returned payment of the same amount says nothing about this bill.
   const graded = mine.map(grade).filter(g => g && !(g.sure === 'maybe' && undone.has(g.row.id) && !named(g.row))).sort(order);
   const best = graded[0] ?? null;
 
-  const party = mine.filter(row => named(row) && !graded.some(g => g.row.id === row.id) && !twice(row)).sort((a, b) => cost(a) - cost(b));
+  const party = mine.filter(row => named(row) && !graded.some(g => g.row.id === row.id) && !twice(row) && !(search.amount !== null && undone.has(row.id))).sort((a, b) => cost(a) - cost(b));
+  // Other amounts to them that came back pay for nothing, but the owner may remember sending them.
+  const bounced = mine.filter(row => search.amount !== null && named(row) && undone.has(row.id) && !graded.some(g => g.row.id === row.id));
   let split = null;
   if (search.amount !== null && names.length && (!best || SURE[best.sure] < 3 || undone.has(best.row.id))) {
     const byCurrency = new Map();
@@ -199,7 +205,7 @@ export function matchPayments(rows, decisions, search, period) {
     best.sure = 'likely';
     best.why.push('You pay this same amount more than once, so check that it is for this bill.');
   }
-  return { best, again, graded, split, party, own, undone, smallerBack };
+  return { best, again, graded, split, party, bounced, own, undone, smallerBack };
 }
 
 /** Where the bank rows of each open account end. Linked copies count once. */
@@ -294,6 +300,7 @@ export function paymentReply(search, snapshot, decisions, { period, partial = fa
         lines.push(only.amount_minor < only.wanted ? `If that was a part of this bill, ${cash(only.wanted - only.amount_minor, only.currency)} is still open.` : 'That is more than this bill, so it may cover more than one bill.');
       rows.push(...other.map(row => shown(row, 'maybe', ['The name fits, but the amount is different.'])));
     }
+    for (const row of found.bounced.slice(0, 2)) lines.push(`${cash(row.amount_minor, row.currency)} ${incoming ? 'came in from' : 'went to'} them on ${day(row.posted_on)}, but it ${incoming ? 'went' : 'came'} back on ${day(found.undone.get(row.id).posted_on)}.`);
   }
   const settled = status === 'found' || status === 'found_in_parts';
   const pending = settled || search.amount === null ? [] : snapshot.pending.filter(p => p.direction === search.direction && (!search.currency || p.currency === search.currency) &&
