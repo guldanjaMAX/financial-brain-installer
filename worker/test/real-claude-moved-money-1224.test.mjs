@@ -32,7 +32,8 @@ test('a movement with one side on record is said whole, and currencies stay apar
 test('the summary carries that line', async t => {
   const f = book(t);
   const spent = await queryMoney(f.env, { preset: 'summary', measure: 'spent', period_from: FROM, period_to: TO, account_slugs: ['operating', 'card'], include_coverage: true });
-  assert.equal(spent.excluded_movements.in_dollars, 'Not in income or spending: $850.00 moved between own accounts; $150.00 in card payments.');
+  assert.equal(spent.excluded_movements.in_dollars, "Not in income or spending: $850.00 moved between own accounts; $150.00 in card payments." +
+    " Still counted, but may be the owner's own move or card payment: $120.00 in income; $70.00 in spending.");
 });
 
 test('different one-sided transfers cannot be collapsed into the larger side', () => {
@@ -40,4 +41,14 @@ test('different one-sided transfers cannot be collapsed into the larger side', (
   assert.equal(out.row_count, 2);
   assert.match(out.in_dollars, /\$500\.00 out/);
   assert.match(out.in_dollars, /\$700\.00 in/);
+});
+
+// INCOMEW-1224: "Not in income or spending: $600.00 in card payments" stood beside
+// a spending total that held that $600.00, because only the card's side was proved.
+test('a half that is still counted is named, with its amount and side', () => {
+  const list = [row(1, 'inflow', 60000, 'card_payment'), row(2, 'outflow', 60000, 'ordinary'), row(3, 'inflow', 20000, 'ordinary'), row(4, 'outflow', 999, 'ordinary')];
+  list[1][1].estimate_reason = 'possible_card_payment_descriptor_counted';
+  list[2][1].estimate_reason = 'possible_own_transfer_counted';
+  assert.equal(excluded(...list).in_dollars, "Not in income or spending: $600.00 in card payments." +
+    " Still counted, but may be the owner's own move or card payment: $600.00 in spending; $200.00 in income.");
 });

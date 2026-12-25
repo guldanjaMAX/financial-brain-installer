@@ -19,7 +19,7 @@ test('a deposits total says what it is made of and does not call that money left
   assert.equal(deposits.excluded_movements, undefined, 'they are in the total');
 
   const received = await queryMoney(f.env, { ...ask, measure: 'received' });
-  assert.deepEqual(received.rows.map(row => row.cents), [112000], 'the part received from outside is the received measure');
+  assert.deepEqual(received.rows.map(row => row.cents), [112000], 'with no possible move, the part from outside is the received measure');
   assert.equal(received.deposit_parts, undefined);
   assert.ok(received.excluded_movements.row_count > 0, 'what came in leaves them out and says so');
 });
@@ -71,6 +71,18 @@ test('a credit that may be the owner\'s own move is not called money from outsid
   assert.deepEqual(deposits.rows.map(row => row.cents), [239700], 'the total itself does not change');
   assert.deepEqual(deposits.deposit_parts, ['business: $2,397.00 = $1,197.00 received from outside' +
     " + $850.00 moved in from the owner's own accounts" +
-    " + $200.00 that may be the owner's own money moved between accounts (the same amount left another account within three days)" +
+    " + $200.00 that may be the owner's own money moved between accounts (payments out of the same size left another account within three days)" +
     ' + $150.00 card payments arriving on a card']);
+});
+
+// INCOMEW-1224: 4 card purchases of $49 explained 124 sales of $49, so $6,076.00
+// of customer money was said to be perhaps the owner's own.
+test('one payment out explains at most one credit of the same amount', async t => {
+  const f = book(t), day = n => `2026-09-${String(10 + n % 10).padStart(2, '0')}`;
+  for (let n = 0; n < 40; n++) f.row('sale-' + n, 'operating', 4900, { day: day(n), payee: 'Client ' + n, memo: 'Invoice receipt', category: 'SALES' });
+  for (let n = 0; n < 4; n++) f.row('buy-' + n, 'card', 4900, { day: day(n * 2), direction: 'outflow', payee: 'Shop ' + n, memo: 'Purchase supplies', category: 'OFFICE_SUPPLIES' });
+  const deposits = await queryMoney(f.env, ask), received = await queryMoney(f.env, { ...ask, measure: 'received' });
+  assert.deepEqual(received.rows.map(row => row.cents), [112000 + 40 * 4900]);
+  assert.match(deposits.deposit_parts[0], /= \$2,884\.00 received from outside /);
+  assert.match(deposits.deposit_parts[0], /\$196\.00 that may be the owner's own money/);
 });
