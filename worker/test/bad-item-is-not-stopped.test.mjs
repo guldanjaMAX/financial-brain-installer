@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { emptyBrain, health, NOW } from './owner-status-fixture.mjs';
 import { coverageGapReport } from '../src/lib/store-d1.js';
 import { stoppedSourceLines } from '../src/lib/owner-source-status.js';
+import { localCloudWaitingReason } from '../src/lib/local-cloud-waiting.js';
 import { unreadInputsReason } from '../src/lib/unread-inputs.js';
 
 const DAY = 86_400_000, HOUR = 3_600_000, MINUTE = 60_000, iso = ms => new Date(ms).toISOString();
@@ -34,6 +35,31 @@ for (const good of [6, null]) test(`a folder read this morning with one damaged 
     assert.doesNotMatch(text, /stopped loading|too long ago|nothing has loaded yet|turn it on/);
     assert.deepEqual(warning, []);
     assert.ok(coverage.gaps.some(gap => gap.source === 'contracts' && gap.type === 'sync_broken'), 'a search still knows the folder is not whole');
+  }
+});
+
+// OneDrive and iCloud keep some files online only. The loader then never calls its walk complete.
+const partlyOnline = (ago, { bounded = false, ...more } = {}) => badFile(ago, { walk_complete: 0,
+  refusal_reason: unreadInputsReason({ version: 1, count: 1, reasons: { extraction_failed: 1 }, retrying: 0, review: 1 }, localCloudWaitingReason({ files: 2, bounded })), ...more });
+
+test('a folder read this morning with one damaged file and two files that are only online', async t => {
+  const { text, warning } = await owner(t, { runs: [partlyOnline(26 * HOUR), partlyOnline(HOUR)] });
+  assert.match(text, /Files from your computer \(contracts\): last checked for new files today at 11:05 AM\. 1 file could not be fully read: 1 .*2 files are only online and not on your computer yet\./);
+  assert.match(text, /Nothing needs you\./);
+  assert.doesNotMatch(text, /stopped loading|too long ago|turn it on/);
+  assert.deepEqual(warning, []);
+});
+
+test('files that are only online do not hide a folder that really stopped', async t => {
+  for (const run of [
+    partlyOnline(5 * DAY), // The computer went off after that.
+    partlyOnline(HOUR, { bounded: true }), // It gave up partway through the folder.
+    partlyOnline(HOUR, { docs_failed: 3 }), // Two new files could not be saved.
+    partlyOnline(HOUR, { docs_unchanged: 0 }), // Not one file could be read.
+  ]) {
+    const { text, warning } = await owner(t, { runs: [run] });
+    assert.match(text, /\(contracts\) stopped loading\./);
+    assert.equal(warning.length, 1);
   }
 });
 

@@ -4846,8 +4846,10 @@ async function heldLoadProgress(env, source, now) {
   for (const run of runs || []) {
     const stored = run.docs_added + run.docs_updated > 0;
     const { extraction_failed = 0, timeout = 0 } = parseUnreadInputs(run.refusal_reason)?.reasons ?? {};
+    // Files that are only online leave the walk open, although every file on the computer was read.
+    const walked = run.walk_complete === 1 || parseLocalCloudWaiting(run.refusal_reason, source.kind)?.bounded === false;
     // A mailbox that fails on mail and stores none may be refusing all of it.
-    const checked = run.walk_complete === 1 && (!run.error || run.error === "INGEST_FAILED") && (source.kind === "upload"
+    const checked = walked && (!run.error || run.error === "INGEST_FAILED") && (source.kind === "upload"
       ? (stored || run.docs_unchanged > 0) && extraction_failed + timeout > 0 && run.docs_failed <= extraction_failed + timeout
       : stored || run.docs_failed === 0);
     if (checked || stored) return { [checked ? "feed_checked_at" : "feed_saved_at"]: new Date(run.finished_at).toISOString() };
