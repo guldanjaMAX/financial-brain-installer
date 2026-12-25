@@ -641,7 +641,7 @@ describe("Worker document confidence contract", () => {
       expect(documentResponseConfidence(answer).percent).toBe(0);
       expect(documentResponseConfidence(answer).basis?.join(' ') || documentResponseConfidence(answer).reasons?.join(' ')).toContain('No bank rows have been read');
       expect(ownerReading(answer)).toContain('No bank rows have been read');
-      expect(ownerReading(answer)).toContain('Read the owner money overview and the requested account/date rows');
+      expect(ownerReading(answer)).toContain('Read the summary with coverage or follow the regular money route');
       expect(html).toBe('', 'handoff evidence already in the answer is not repeated');
     }
     expect(renderToStaticMarkup(<Trust answer={{answer:'The bank reading is incomplete.',confidence:{percent:0,band:'Low'}}} />)).toContain('may be incomplete.');
