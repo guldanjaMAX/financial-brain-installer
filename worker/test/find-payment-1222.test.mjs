@@ -319,7 +319,7 @@ test('a returned payment goes with the payment of the same name, not with a late
 });
 
 test('a returned payment without a name still undoes the latest payment of that amount', async t => {
-  for (const memo of ['RETURNED ITEM NSF', 'ACH RETURNED PAYMENT INSUFFICIENT FUNDS', 'REVERSAL OF BILL PAYMENT']) {
+  for (const memo of ['RETURNED ITEM NSF', 'ACH RETURNED PAYMENT INSUFFICIENT FUNDS', 'REVERSAL OF BILL PAYMENT', 'ACH RETURN R01', 'DEPOSITED ITEM RETURN']) {
     const f = bank(t);
     pay(f, 'plumber', 128_450, '2026-11-14', 'Brightwater Plumbing');
     cameIn(f, 'back', 128_450, '2026-11-17', null, memo);
@@ -351,6 +351,7 @@ test('a bill paid in parts stays paid when a shop refunds the same amount, or wh
   pay(f, 'part-1', 64_225, '2026-11-14', 'Brightwater Plumbing');
   pay(f, 'part-2', 64_225, '2026-11-20', 'Brightwater Plumbing');
   cameIn(f, 'refund', 64_225, '2026-11-24', 'TARGET REFUND', 'PURCHASE REFUND');
+  cameIn(f, 'return', 64_225, '2026-11-25', 'TARGET', 'MERCHANDISE RETURN');
   const r = await find(f, bill);
   assert.equal(r.status, 'found_in_parts');
   assert.doesNotMatch(r.answer, /came back|still open/);

@@ -90,7 +90,7 @@ export function preparePaymentSearch(body, today) {
 }
 
 const DAY = 86400000, SURE = { 'very likely': 3, likely: 2, maybe: 1 };
-const RETURNED = /\b(?:returned?|reversed|reversal|refund(?:ed)?|bounced|nsf|chargeback|stop(?:ped)? payment|void(?:ed)?)\b/i;
+const RETURNED = /\b(?:return(?:s|ed)?|reversed|reversal|refund(?:ed)?|bounced|nsf|chargeback|stop(?:ped)? payment|void(?:ed)?)\b/i;
 const CARRIED = Symbol('text');
 const days = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / DAY);
 const after = n => n === 0 ? 'on the same day as the bill' : `${Math.abs(n)} day${Math.abs(n) === 1 ? '' : 's'} ${n < 0 ? 'before' : 'after'} the date of the bill`;
@@ -142,8 +142,8 @@ export function matchPayments(rows, decisions, search, period) {
     if (!named(row) && !RETURNED.test(row[CARRIED])) continue;
     // The payment with the same name comes first, then the latest one. Many banks write no name on a returned payment.
     const like = p => 2 * (named(row) && named(p)) + Boolean(row.payee && p.payee === row.payee), said = RETURNED.test(row[CARRIED]);
-    // Only the bank sends a payment back without the name on it. A refund with another name is that shop's own.
-    const shop = !named(row) && !RETURNED.test(row[CARRIED].replace(/refund(?:ed)?/gi, ''));
+    // Only the bank sends a payment back without the name on it. A shop's refund or returned goods are that shop's own.
+    const shop = !named(row) && !RETURNED.test(row[CARRIED].replace(/refund(?:ed)?|\b(?:purchase|merchandise|merch|goods)\s+returns?\b/gi, ''));
     const paid = mine.filter(p => !undone.has(p.id) && !(shop && named(p) && p.amount_minor !== p.wanted) && (said || p.amount_minor === p.wanted) && p.amount_minor === row.amount_minor && p.currency === row.currency && p.posted_on <= row.posted_on &&
       days(p.posted_on, row.posted_on) <= 60 && (named(row) || p.account_slug === row.account_slug)).sort((a, b) => like(b) - like(a) || (a.posted_on < b.posted_on ? 1 : -1))[0];
     if (paid) undone.set(paid.id, row);
