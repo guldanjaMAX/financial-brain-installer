@@ -486,10 +486,12 @@ export function stoppedSourceLines({ sources, gaps } = {}, { timeZone, now = Dat
   try { if (timeZone) new Intl.DateTimeFormat('en-US', { timeZone }); }
   catch { timeZone = undefined; }
   const late = new Set((gaps || []).filter(gap => gap.type === "sync_broken" || gap.type === "coverage_stale" && gap.expected_every_days).map(gap => gap.source));
+  // Two folders or mailboxes need their own names, or the line blames the one that works.
+  const labels = sourceStatusLabels(sources || [], row => LABELS[row.kind] || row.name);
   // A folder that was loaded once has nothing to stop.
   return (sources || []).filter(source => late.has(source.name) && source.kind !== "bank_activity" && !source.loaded_once).flatMap(source => {
     // The last whole load can be months old while every new record comes in.
-    const loaded = Math.max(...[source.last_ingest_at, source.feed_checked_at, source.feed_saved_at].map(value => time(value, now) ?? 0)) || null, label = LABELS[source.kind] || source.name;
+    const loaded = Math.max(...[source.last_ingest_at, source.feed_checked_at, source.feed_saved_at].map(value => time(value, now) ?? 0)) || null, label = labels.get(source);
     if (loaded === null || now - loaded < STOPPED_MS) return [];
     const at = new Intl.DateTimeFormat("en-US", { timeZone: timeZone || "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric",
       hour: "numeric", minute: "2-digit", ...(timeZone ? {} : { timeZoneName: "short" }) }).format(loaded).replace(/\s/g, " ");

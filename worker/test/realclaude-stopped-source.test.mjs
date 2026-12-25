@@ -44,3 +44,14 @@ test('a missing or invalid owner clock cannot suppress the stopped-source warnin
     assert.match(lines[0], /Sep 20, 2026.*UTC/);
   }
 });
+
+test('two folders and two parts of Microsoft are told apart, and one alone keeps its short name', async () => {
+  const { stoppedSourceLines } = await import('../src/lib/owner-source-status.js');
+  const row = (name, kind, days) => ({ name, kind, last_ingest_at: new Date(NOW - days * 86_400_000).toISOString() });
+  const lines = (sources, ...late) => stoppedSourceLines({ sources, gaps: late.map(source => ({ type: 'coverage_stale', source, expected_every_days: 1 })) },
+    { timeZone: 'America/Phoenix', now: NOW });
+  const since = 'stopped loading. Nothing that came in after Fri, Dec 18, 2026, 10:30 AM is here.';
+  assert.deepEqual(lines([row('usb-archive', 'upload', 5), row('work-files', 'upload', 0.1), row('outlook', 'microsoft', 0.1), row('outlook-calendar', 'microsoft', 5)],
+    'usb-archive', 'outlook-calendar'), [`Saved files (usb archive) ${since}`, `Microsoft 365 (outlook calendar) ${since}`]);
+  assert.deepEqual(lines([row('usb-archive', 'upload', 5), row('mail', 'gmail', 0.1)], 'usb-archive'), [`Saved files ${since}`]);
+});
