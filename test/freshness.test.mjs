@@ -377,6 +377,10 @@ const DAILY = 86400;
     JSON.stringify(f));
 }
 
+/* The look for the last load that still came in (heldLoadProgress); these stand-ins hold none. */
+const HELD_LOAD_READ = /docs_failed, refusal_reason, error\s+FROM sync_runs WHERE source=\?1/;
+const NO_HELD_LOADS = { bind: () => ({ all: async () => ({ results: [] }) }) };
+
 /* ---- latest Gmail failure evidence remains closed across schema versions ---- */
 const GMAIL_FAILURE_EVIDENCE_FIXTURE = {
   version: 1,
@@ -405,6 +409,7 @@ const GMAIL_FAILURE_EVIDENCE_FIXTURE = {
             failure_evidence: JSON.stringify(GMAIL_FAILURE_EVIDENCE_FIXTURE),
           }] }) };
         }
+        if (HELD_LOAD_READ.test(sql)) return NO_HELD_LOADS;
         throw new Error("unexpected SQL");
       },
     },
@@ -430,6 +435,7 @@ const GMAIL_FAILURE_EVIDENCE_FIXTURE = {
             failure_evidence: JSON.stringify(GMAIL_FAILURE_EVIDENCE_FIXTURE),
           }] }) };
         }
+        if (HELD_LOAD_READ.test(sql)) return NO_HELD_LOADS;
         throw new Error("unexpected SQL");
       },
     },
@@ -462,6 +468,7 @@ const GMAIL_FAILURE_EVIDENCE_FIXTURE = {
             docs_refused: 0, docs_failed: 0, metrics_version: 1,
           }] }) };
         }
+        if (HELD_LOAD_READ.test(sql)) return NO_HELD_LOADS;
         throw new Error("unexpected SQL");
       },
     },
@@ -500,6 +507,7 @@ const GMAIL_FAILURE_EVIDENCE_FIXTURE = {
             confirmed_through: joinedAnOlderRange ? daysAgo(20) : null,
           }] }) };
         }
+        if (HELD_LOAD_READ.test(sql)) return NO_HELD_LOADS;
         throw new Error("unexpected SQL");
       },
     },
@@ -625,6 +633,7 @@ const GMAIL_FAILURE_EVIDENCE_FIXTURE = {
             }),
           };
         }
+        if (HELD_LOAD_READ.test(sql)) return NO_HELD_LOADS;
         throw new Error("unexpected SQL");
       },
     },
