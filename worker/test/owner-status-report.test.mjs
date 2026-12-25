@@ -413,3 +413,18 @@ test('Outlook that the Brain no longer loads is stopped, and no computer is blam
   f.source('calendar', 'calendar', '2026-12-13T19:05:00.000Z');
   assert.match(await status(f, 'is anything stuck'), /^2 things need you\. Start with this one: Google Calendar stopped loading\. If the computer that loads your Brain was off, turn it on\. If it was on, say "Help with my Brain"\. After that: Outlook stopped loading; say "Help with my Brain"\.$/m);
 });
+
+test('a mailbox that loaded today was not last checked weeks ago', async t => {
+  const f = await emptyBrain(t);
+  f.source('gmail', 'gmail', '2026-12-22T16:05:00.000Z');
+  f.run('gmail', '2026-12-05T16:27:00.000Z');
+  f.raw(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,metrics_version,docs_added) VALUES ('today','gmail','daily',?,?,0,1,40)`,
+    Date.parse('2026-12-22T16:00:00Z'), Date.parse('2026-12-22T16:05:00Z'));
+  f.source('whatsapp', 'whatsapp', '2026-12-22T15:05:00.000Z');
+  f.source('dropbox', 'dropbox', null, { status: 'pending' });
+  const text = await status(f, 'is anything stuck');
+  assert.match(text, /^- Gmail: last good load today at 9:05 AM\..*\nLast checked today at 9:05 AM\./m);
+  assert.match(text, /^- WhatsApp: last good load today at 8:05 AM\.\nLast checked today at 8:05 AM\./m);
+  assert.match(text, /^- Dropbox: nothing has loaded yet\..*\nLast check unknown\./m, 'unknown is said only when it is unknown');
+  assert.doesNotMatch(text, /December 5/);
+});

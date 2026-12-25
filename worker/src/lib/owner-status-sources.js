@@ -61,7 +61,7 @@ export async function savedSources(env) {
 }
 
 /**
- * { label, areas, line, needs?, gap?, stopped?, emailsOnly?, loading, cloud, files, reasons, attachments, held }
+ * { label, areas, line, needs?, gap?, stopped?, emailsOnly?, loading, cloud, good, files, reasons, attachments, held }
  * `needs` is set only when a person has to act. `gap` is what is not in yet.
  */
 export function readSource(source, saved, siblings, { now, clock, origin, distinct = label => label }) {
@@ -85,7 +85,7 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
   const moving = loading && !failed && tried !== null && now - tried <= Math.max(2, (every ?? 1) * 1.5) * DAY;
   const since = good ?? at(saved?.created_at);
   const stopped = every !== null && !moving && since !== null && now - since > Math.max(3, every * 3) * DAY;
-  const say = [], entry = { source, areas, label, loading, cloud: Boolean(cloud), files: 0, reasons: {}, attachments: 0, held: 0 };
+  const say = [], entry = { source, areas, label, loading, cloud: Boolean(cloud), good, files: 0, reasons: {}, attachments: 0, held: 0 };
 
   if (source.state === 'manual' && String(source.reason).startsWith('historical')) {
     entry.line = `${label}: kept as it was and still searchable, but no longer updated${good === null ? '' : ` (last load ${clock.when(good)})`}.`;
