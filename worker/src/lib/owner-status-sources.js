@@ -52,23 +52,30 @@ export async function savedSources(env) {
     (SELECT r.refusal_reason FROM sync_runs r WHERE r.source=s.name AND r.finished_at IS NOT NULL
       AND (r.error IS NULL OR substr(r.refusal_reason,1,17)='unread_inputs_v1:') ORDER BY r.started_at DESC LIMIT 1) AS last_reason
     FROM sources s ORDER BY s.name LIMIT 500`).all();
-  return new Map(results.map(row => [row.name, row]));
+  const saved = new Map(results.map(row => [row.name, row]));
+  try {
+    const cloud = await env.DB.prepare("SELECT source,kind,last_attempt_at FROM refresh_sources WHERE mode='cloud'").all();
+    for (const row of cloud.results) if (saved.has(row.source)) saved.get(row.source).cloud = row;
+  } catch { /* A Brain without cloud loading has no such table. */ }
+  return saved;
 }
 
 /**
- * { label, areas, line, needs?, gap?, stopped?, emailsOnly?, loading, files, reasons, attachments, held }
+ * { label, areas, line, needs?, gap?, stopped?, emailsOnly?, loading, cloud, files, reasons, attachments, held }
  * `needs` is set only when a person has to act. `gap` is what is not in yet.
  */
 export function readSource(source, saved, siblings, { now, clock, origin, distinct = label => label }) {
   const { areas, label: base } = placeOf(source, siblings), unit = UNITS[areas[0]];
   const label = distinct(base);
   const at = value => { const ms = Date.parse(value ?? ''); return Number.isFinite(ms) && ms <= now ? ms : null; };
-  const code = source.issue_code || source.reason_code, tried = at(source.last_attempt_at);
+  const code = source.issue_code || source.reason_code;
+  // The Brain loads these itself, so no computer has to be on. Cloud Outlook keeps its own times.
+  const cloud = saved?.cloud ?? null, tried = at(source.last_attempt_at) ?? at(cloud?.last_attempt_at ? new Date(cloud.last_attempt_at).toISOString() : null);
   // A source can be checked to the end and still hold back single files.
   const checked = at(source.feed_checked_at), kept = at(source.feed_saved_at);
   const accepted = at(saved?.last_ingest_at);
   const good = Math.max(accepted ?? 0, at(source.last_good_run_at) ?? 0, checked ?? 0, kept ?? 0, at(source.last_check_at) ?? 0) || null;
-  const every = source.expected_every_days > 0 ? source.expected_every_days : null, daily = every === 1 ? 'every day' : `every ${every} days`;
+  const every = source.expected_every_days > 0 ? source.expected_every_days : cloud?.kind === 'microsoft' ? 1 : null, daily = every === 1 ? 'every day' : `every ${every} days`;
   const loading = driveOnlyWaits(source, now) || source.state === 'indexing' || LOADING.has(code) || source.content_pending_count > 0 ||
     ['catching_up', 'checking_saved_mail'].includes(source.continuation);
   const newer = tried !== null && tried > (good ?? 0);
@@ -78,7 +85,7 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
   const moving = loading && !failed && tried !== null && now - tried <= Math.max(2, (every ?? 1) * 1.5) * DAY;
   const since = good ?? at(saved?.created_at);
   const stopped = every !== null && !moving && since !== null && now - since > Math.max(3, every * 3) * DAY;
-  const say = [], entry = { source, areas, label, loading, files: 0, reasons: {}, attachments: 0, held: 0 };
+  const say = [], entry = { source, areas, label, loading, cloud: Boolean(cloud), files: 0, reasons: {}, attachments: 0, held: 0 };
 
   if (source.state === 'manual' && String(source.reason).startsWith('historical')) {
     entry.line = `${label}: kept as it was and still searchable, but no longer updated${good === null ? '' : ` (last load ${clock.when(good)})`}.`;
@@ -118,7 +125,7 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
   } else if (['review', 'broken'].includes(source.state) && (checked === null || newer || areas[0] === 'mail')) {
     say.push(`The last check could not confirm that everything came in.${every ? ' It checks again by itself.' : ''}`);
     entry.gap = `${label} could not be fully checked`;
-  } else if (every === null && source.kind !== 'upload') {
+  } else if (every === null && source.kind !== 'upload' && source.state !== 'ok') { // Zoom sends its calls by itself.
     say.push('It does not load by itself.');
     if (good !== null && now - good > 7 * DAY && source.kind !== 'iphone-backup') entry.gap = `${label} does not load by itself`;
   } else if (code === OPEN_TEXTS) say.push('The newest conversations come in a few hours after they go quiet.');

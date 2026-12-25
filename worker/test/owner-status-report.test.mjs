@@ -380,3 +380,36 @@ test('a live account without a connection rules out an all-current answer even w
   assert.doesNotMatch(text,/Everything here is up to date/);
   assert.match(text,/1 bank account is not connected to a bank now/);
 });
+
+/** Outlook as the Brain itself loads it: once a day, with no schedule of its own in the source row. */
+const cloudOutlook = (f, name, good, { attempt = '2026-12-22T14:05:00.000Z', ...more } = {}) => {
+  f.source(name, 'microsoft', good, { every: null, ...more });
+  f.raw(`INSERT INTO refresh_sources(source,kind,binding,cursor_format,bridge_version,cursor,mode,last_attempt_at)
+    VALUES (?,'microsoft','{}','fixture','fixture','{}','cloud',?)`, name, Date.parse(attempt));
+};
+
+test('Outlook and Zoom that the Brain loads itself are never called something that does not load by itself', async t => {
+  const f = await emptyBrain(t);
+  cloudOutlook(f, 'outlook', '2026-12-22T14:05:00.000Z');
+  cloudOutlook(f, 'outlook-calendar', null, { status: 'pending', stale: 'OUTLOOK_CALENDAR_REFRESH_PENDING', created: '2026-12-16T15:00:00.000Z' });
+  Object.assign(f.env, { ZOOM_ACCOUNT_ID: 'a', ZOOM_CLIENT_ID: 'b', ZOOM_CLIENT_SECRET: 'c', ZOOM_WEBHOOK_SECRET_TOKEN: 'd' });
+  f.raw("UPDATE zoom_reconciliation SET status='idle',completed_at_ms=?,next_page_token=NULL WHERE id=1", NOW - 600_000);
+  f.source('zoom', 'zoom', '2026-12-10T19:05:00.000Z', { every: null });
+  f.source('notes', 'granola', '2026-12-22T14:05:00.000Z', { every: null });
+  const text = await status(f, 'is anything stuck');
+  assert.match(text, /^- Outlook: last good load today at 7:05 AM\.$/m);
+  assert.match(text, /^- Outlook calendar: still loading for the first time\. The rest comes in by itself/m, 'a long first load is not a stopped one');
+  assert.match(text, /^- Zoom: last accepted records Thursday, December 10 at 12:05 PM \(12 days ago\)\.$/m, 'two weeks without a call are normal');
+  assert.match(text, /^- Granola: last good load today at 7:05 AM\. It does not load by itself\.$/m, 'this one really does not');
+  assert.match(text, /^Nothing needs you\.$/m);
+});
+
+test('Outlook that the Brain no longer loads is stopped, and no computer is blamed for it', async t => {
+  const f = await emptyBrain(t);
+  cloudOutlook(f, 'outlook', '2026-12-13T19:05:00.000Z', { attempt: '2026-12-13T19:05:00.000Z' });
+  const alone = await status(f, 'is anything stuck');
+  assert.match(alone, /^One thing needs you: Outlook stopped loading; say "Help with my Brain"\.$/m);
+  assert.match(alone, /^- Outlook: last good load Sunday, December 13 at 12:05 PM \(9 days ago\)\. That is too long ago: it should load every day\.$/m);
+  f.source('calendar', 'calendar', '2026-12-13T19:05:00.000Z');
+  assert.match(await status(f, 'is anything stuck'), /^2 things need you\. Start with this one: Google Calendar stopped loading\. If the computer that loads your Brain was off, turn it on\. If it was on, say "Help with my Brain"\. After that: Outlook stopped loading; say "Help with my Brain"\.$/m);
+});

@@ -201,7 +201,10 @@ export async function readOwnerStatusReport(env, options = {}) {
     : `${percent}% full, so photos, older history and new sources wait`}. To make room, ${HELP}` });
   // Sources that stop together have one cause: the computer that loads them.
   if (stopped.length && paused) gaps.push(`${list(stopped.map(entry => entry.label))} stopped loading`);
-  else if (stopped.length) needs.push({ rank: 4, text: `${list(stopped.map(entry => entry.label))} stopped loading. If the computer that loads your Brain was off, turn it on. If it was on, ${HELP}` });
+  else for (const cloud of [false, true]) {
+    const own = stopped.filter(entry => entry.cloud === cloud).map(entry => entry.label);
+    if (own.length) needs.push({ rank: 4, text: `${list(own)} stopped loading${cloud ? `; ${HELP}` : `. If the computer that loads your Brain was off, turn it on. If it was on, ${HELP}`}` });
+  }
   // The first days of a month are empty for everybody too.
   const holes = (bank?.empty ?? []).filter(row => year !== clock.year || clock.date > 10 || row.empty.some(month => month !== clock.month));
   if (holes.length) gaps.push(`${count(holes.length, 'bank account has', 'bank accounts have')} months with no rows in ${year}`);
