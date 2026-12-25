@@ -2,7 +2,7 @@ import { moneyText } from './money-format.js';
 
 // A deposits total holds every credit on every account. Money the owner moved
 // and card or loan payments that arrived are in it: name them as parts.
-const DEPOSIT_PARTS = { received:"with no matching payment out of the owner's other accounts",own_transfer:"moved in from the owner's own accounts",
+const DEPOSIT_PARTS = { received:"not matched to a payment out of the owner's other accounts within three days",own_transfer:"moved in from the owner's own accounts",
   maybe_transfer:"that may be the owner's own money moved between accounts (payments out of the same size left another account within three days)",
   loan_proceeds:'borrowed money',card_payment:'card payments arriving on a card',loan_payment:'loan payments arriving on a loan',refund:'refunds',other:'other credits' };
 export function moneyDepositParts({snapshot,decisions,period,accountSlugs,totals}) {
@@ -14,7 +14,9 @@ export function moneyDepositParts({snapshot,decisions,period,accountSlugs,totals
   // Match as many as can be true at once, or a move already used by another
   // credit would leave the owner's own money named as money from outside.
   const dayKey=(r,shift=0)=>JSON.stringify([r.tenant_id,r.currency,r.amount_minor,Date.parse(r.posted_on)/86400000+shift]);
-  for(const r of snapshot.rows)if(r.direction==='outflow' && byId.get(r.id)?.money_kind==='ordinary') {
+  // So is a payment out already read as the owner's own move that still waits for its other half.
+  const waiting=d=>d?.money_kind==='ordinary' || d?.money_kind==='own_transfer' && d.estimate_reason==='unmatched_leg_candidate';
+  for(const r of snapshot.rows)if(r.direction==='outflow' && waiting(byId.get(r.id))) {
     const accounts=left.get(dayKey(r))||new Map(),place=accounts.get(r.account_identity)||{open:0,held:new Map()};
     place.open++;accounts.set(r.account_identity,place);left.set(dayKey(r),accounts);
   }
