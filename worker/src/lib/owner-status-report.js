@@ -174,7 +174,7 @@ export async function readOwnerStatusReport(env, options = {}) {
     const zone = ownerZone(timeZone, env.BRAIN_TIMEZONE);
     for (const entry of entries) {
       const { source } = entry;
-      const checked = Date.parse(source.last_check_at ?? '');
+      const checked = Math.max(...[source.last_check_at, source.feed_checked_at].map(value => Date.parse(value ?? '') || 0)) || NaN;
       const at = Number.isFinite(checked) && checked <= now ? new Date(checked).toISOString() : null;
       const item = newest?.get(source.name);
       const date = value => Date.parse(value) > now ? (zone ? clock.dayOf(Date.parse(value)) : value.slice(0, 10))

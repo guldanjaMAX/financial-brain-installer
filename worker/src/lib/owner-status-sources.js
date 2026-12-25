@@ -6,6 +6,7 @@ import { normalizeUnreadSummary, parseUnreadInputs } from './unread-inputs.js';
 import { reconnectUrl, signInProvider } from './provider-signin.js';
 import { count, list } from './owner-status-words.js';
 import { reasonCounts } from './unread-names.js';
+import { driveOnlyRemoved, driveOnlyWaits, driveTryUnfinished, removedFilesMessage } from './owner-source-status.js';
 
 const DAY = 86_400_000;
 export const HELP = 'say "Help with my Brain"';
@@ -64,11 +65,11 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
   const at = value => { const ms = Date.parse(value ?? ''); return Number.isFinite(ms) && ms <= now ? ms : null; };
   const code = source.issue_code || source.reason_code, tried = at(source.last_attempt_at);
   // Drive can finish checking a folder and still hold back single files.
-  const checked = source.kind === 'drive' && source.state === 'review' && source.last_failure?.feed_caught_up === true ? tried : null;
+  const checked = at(source.feed_checked_at), kept = at(source.feed_saved_at);
   const accepted = at(saved?.last_ingest_at);
-  const good = Math.max(accepted ?? 0, at(source.last_good_run_at) ?? 0, checked ?? 0, at(source.last_check_at) ?? 0) || null;
+  const good = Math.max(accepted ?? 0, at(source.last_good_run_at) ?? 0, checked ?? 0, kept ?? 0, at(source.last_check_at) ?? 0) || null;
   const every = source.expected_every_days > 0 ? source.expected_every_days : null, daily = every === 1 ? 'every day' : `every ${every} days`;
-  const loading = source.state === 'indexing' || LOADING.has(code) || source.content_pending_count > 0 ||
+  const loading = driveOnlyWaits(source, now) || source.state === 'indexing' || LOADING.has(code) || source.content_pending_count > 0 ||
     ['catching_up', 'checking_saved_mail'].includes(source.continuation);
   const newer = tried !== null && tried > (good ?? 0);
   const failed = newer && Boolean(source.last_attempt_code) && !LOADING.has(source.last_attempt_code);
@@ -83,7 +84,9 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
     entry.line = `${label}: kept as it was and still searchable, but no longer updated${good === null ? '' : ` (last load ${clock.when(good)})`}.`;
     return entry;
   }
-  if (accepted && good > accepted) say.push(`last accepted records ${clock.when(accepted)}.`);
+  if (checked !== null && good === checked) say.push(`last checked for new files ${clock.when(checked)}.`);
+  else if (kept !== null && good === kept) say.push(`last accepted records ${clock.when(kept)}.`);
+  else if (accepted && good > accepted) say.push(`last accepted records ${clock.when(accepted)}.`);
   else say.push(good === null ? (loading ? 'still loading for the first time.' : 'nothing has loaded yet.')
     : source.kind === 'upload' && every === null ? `last added ${clock.when(good)}. New files come in when you add them.` : `last good load ${clock.when(good)}.`);
 
@@ -92,7 +95,8 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
     say.push('It needs you to sign in again.');
     entry.needs = { rank: 2, text: provider ? `sign in to ${provider === 'google' ? 'Google' : 'Microsoft'} again. Open Access${origin ? ` (${origin}${reconnectUrl(provider)})` : ' in your Brain'}`
       : `${label} needs a new sign-in; ${HELP}` };
-  } else if (source.setup_issue || NEEDS_HELP.has(code) || source.kind === 'custom_api' && source.issue_code) {
+  } else if (source.setup_issue || NEEDS_HELP.has(code) && !driveTryUnfinished(source) || source.kind === 'custom_api' && source.issue_code ||
+      source.kind === 'drive' && source.last_failure?.error_class === 'auth') {
     say.push('It cannot load until it is repaired.');
     entry.needs = { rank: 3, text: `${label} needs a repair; ${HELP}` };
   } else if (stopped) {
@@ -110,7 +114,7 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
   } else if (late) {
     say.push(`It is behind: it should load ${daily}. Newer ${unit} may be missing.`);
     entry.gap = `${label} is behind`;
-  } else if (['review', 'broken'].includes(source.state) && checked === null) {
+  } else if (['review', 'broken'].includes(source.state) && (checked === null || newer)) {
     say.push(`The last check could not confirm that everything came in.${every ? ' It checks again by itself.' : ''}`);
     entry.gap = `${label} could not be fully checked`;
   } else if (every === null && source.kind !== 'upload') {
@@ -141,8 +145,10 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
   if (source.refused_rows > 0) say.push(`${count(source.refused_rows, 'record')} could not be read in the last load.`);
   if (source.cloud_waiting) say.push(source.cloud_waiting.files ? `${count(source.cloud_waiting.files, 'file is', 'files are')} only online and not on your computer yet.`
     : 'Some files are only online and not on your computer yet.');
+  const removed = driveOnlyRemoved(source);
+  if (removed) say.push(removedFilesMessage(removed));
   // The Brain's own judgement still counts when nothing above explains it.
-  if (source.owner_status?.tier === 'needs_you' && !source.owner_status.delayed && code !== OPEN_TEXTS && !entry.needs && !entry.gap && !entry.stopped &&
+  if (source.owner_status?.tier === 'needs_you' && !source.owner_status.delayed && !removed && code !== OPEN_TEXTS && !entry.needs && !entry.gap && !entry.stopped &&
       !unread?.count && !entry.files && !entry.held && !source.gmail_set_aside_count) {
     say.push('The last check found something that needs a look.');
     entry.needs = { rank: 4, text: `${label} needs a look; ${HELP}` };

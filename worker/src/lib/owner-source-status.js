@@ -456,6 +456,28 @@ export function sourceTiming({ last_check_at, newest_item_at, last_successful_ru
   return check + (item === null ? " Newest item date unknown." : ` Newest dated item ${format(item)}.`);
 }
 
+/** The latest Drive run read every new change, and older files still wait for their turn. A refused
+ * connection is no waiting file, and a run that failed later proves nothing about today. */
+export function driveOnlyWaits(source, now) {
+  const checked = time(source.feed_checked_at, now);
+  return source.kind === "drive" && source.state === "broken" && source.reason_code === "INGEST_FAILED" &&
+    source.last_failure?.feed_caught_up === true && source.last_failure.error_class !== "auth" &&
+    checked !== null && checked >= Date.parse(source.last_attempt_at) &&
+    now - checked <= Math.max(MAX_IDLE_MS, positive(source.expected_every_days) * 1.5 * 86400000);
+}
+
+const removedFiles = source => {
+  const { operation_class: work, reason_counts: counts = {} } = source.last_failure ?? {};
+  return source.kind === "drive" && source.state === "review" && work === "drive_changes_check" &&
+    Object.keys(counts).every(reason => ["removal_hold", "removal_kept"].includes(reason)) ? positive(counts.removal_hold) : 0;
+};
+/** How many removed files wait to be settled, when nothing else is open in a Drive that was just checked. */
+export const driveOnlyRemoved = source => source.last_failure?.error_class === "file_attention" &&
+  Date.parse(source.feed_checked_at) >= Date.parse(source.last_attempt_at) ? removedFiles(source) : 0;
+/** A run that ended before the end of the change list reports removed files as a safety review. The next
+ * run goes on by itself, so it is an unfinished try and no repair. */
+export const driveTryUnfinished = source => source.reason_code === "SAFETY_REVIEW_REQUIRED" && removedFiles(source) > 0;
+
 // Hours do not matter here: a daily source can be a little late without anything missing.
 const STOPPED_MS = 24 * 60 * 60 * 1000;
 /** One plain line for each source that stopped loading, with the last time it did. An old email
@@ -465,7 +487,8 @@ export function stoppedSourceLines({ sources, gaps } = {}, { timeZone, now = Dat
   catch { timeZone = undefined; }
   const late = new Set((gaps || []).filter(gap => gap.type === "sync_broken" || gap.type === "coverage_stale" && gap.expected_every_days).map(gap => gap.source));
   return (sources || []).filter(source => late.has(source.name) && source.kind !== "bank_activity").flatMap(source => {
-    const loaded = time(source.last_ingest_at, now), label = LABELS[source.kind] || source.name;
+    // Drive's last whole load can be months old while every new change comes in.
+    const loaded = Math.max(...[source.last_ingest_at, source.feed_checked_at, source.feed_saved_at].map(value => time(value, now) ?? 0)) || null, label = LABELS[source.kind] || source.name;
     if (loaded === null || now - loaded < STOPPED_MS) return [];
     const at = new Intl.DateTimeFormat("en-US", { timeZone: timeZone || "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric",
       hour: "numeric", minute: "2-digit", ...(timeZone ? {} : { timeZoneName: "short" }) }).format(loaded).replace(/\s/g, " ");

@@ -8,7 +8,7 @@ import { bankLinkAnswers } from './bank-link-answers.js';
 import { dailyHealthCauses } from './health-causes.js';
 import { PUBLIC_INSTALL_SMOKE_SOURCE } from './install-smoke.js';
 import { BRAIN_UPDATE_INSTRUCTIONS } from './brain-update-guidance.js';
-import { distinctSourceNames, sourceStatusLabels } from './owner-source-status.js';
+import { distinctSourceNames, driveOnlyRemoved, driveOnlyWaits, driveTryUnfinished, removedFilesMessage, sourceStatusLabels } from './owner-source-status.js';
 import { phoneService } from './phone-request.js';
 import { signInProvider } from './provider-signin.js';
 import { freshnessReport } from './store-d1.js';
@@ -89,14 +89,14 @@ const OWN_NAMES = { 'microsoft outlook': 'Outlook', 'microsoft outlook-calendar'
 // computer, unless its own cloud connection has taken over.
 const ALWAYS_CLOUD = ['custom_api', 'zoom'];
 
-function sourceRow(source, all, when, cloud, shared, distinct) {
+function sourceRow(source, all, when, cloud, shared, distinct, now) {
   // Two accounts of one kind need their own names. Never show a long number.
   const typed = String(source.name ?? '').replace(/[-_]+/g, ' ').trim();
   const own = /^(?!.*\d{4})\p{L}[\p{L}\d .]{0,39}$/u.test(typed) ? typed : '', folder = source.kind === 'upload';
   const base = folder ? own ? `Folder "${capital(own)}"` : 'A folder' : OWN_NAMES[`${source.kind} ${source.name}`] || KINDS[source.kind] || capital(own) || 'Another source';
   const twin = source.kind === 'custom_api' || !folder && source.kind !== 'microsoft' && all.some(other => other !== source && other.kind === source.kind);
   const label = distinct(twin && own && own.toLowerCase() !== base.toLowerCase() ? `${base} (${own})` : base);
-  const at = Math.max(...[source.last_good_run_at, source.last_complete_sweep_at, source.indexing_started_at ? null : source.coverage?.last_progress_at]
+  const at = Math.max(...[source.last_good_run_at, source.last_complete_sweep_at, source.feed_checked_at, source.feed_saved_at, source.indexing_started_at ? null : source.coverage?.last_progress_at]
     .map(value => Date.parse(value ?? '')).filter(ms => when(ms)));
   const loaded = when(at);
   const row = (group, text) => ({ source, label, group, text, at, computer: !cloud.has(source.name) && !ALWAYS_CLOUD.includes(source.kind) });
@@ -107,6 +107,9 @@ function sourceRow(source, all, when, cloud, shared, distinct) {
     return row('you', `${label} needs you to sign in again.${since}`);
   }
   if (source.state === 'never_synced') return row('empty', `${label} has nothing loaded yet.`);
+  if (driveOnlyWaits(source, now)) return row('loading', `${label} is still loading; the rest comes in by itself. Last checked for new files ${loaded}.`);
+  if (driveTryUnfinished(source)) return row('late', `${label}: the last try did not finish. It tries again by itself.${since}`);
+  if (driveOnlyRemoved(source)) return row('ok', `${label} is up to date. Last checked for new files ${loaded}. ${removedFilesMessage(driveOnlyRemoved(source))}`);
   if (sentence.includes('The network is unavailable')) return row('late', `${label} could not load, because there was no internet.${since}`);
   // Keep the shared sentence with every count and set-aside item in it. Only
   // its London-time days and its words for an installer change here.
@@ -201,7 +204,7 @@ async function readBrain(env, { origin, canSeeMoney, now, fetchImpl, release }) 
   // Each bank has its own line, so the shared summary of all banks has none.
   const shown = (sources || []).filter(source => source.kind !== 'bank_activity' && source.name !== PUBLIC_INSTALL_SMOKE_SOURCE);
   const shared = sourceStatusLabels(sources || []), distinct = distinctSourceNames();
-  const read = [...shown.map(source => sourceRow(source, shown, when, cloud || new Set(), shared.get(source), distinct)), ...(banks || []).flatMap(bank => bankRows(bank, feed.provider, when, now, answers))];
+  const read = [...shown.map(source => sourceRow(source, shown, when, cloud || new Set(), shared.get(source), distinct, now)), ...(banks || []).flatMap(bank => bankRows(bank, feed.provider, when, now, answers))];
   const order = Object.keys(GROUPS), kinds = Object.keys(KINDS);
   const place = row => order.indexOf(row.group) * 100 + (row.bank ? 99 : (kinds.indexOf(row.source.kind) + 1 || 98));
   const dailyAge = daily?.daily_last_run_age_h ?? null;

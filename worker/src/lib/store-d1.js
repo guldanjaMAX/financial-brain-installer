@@ -4795,6 +4795,35 @@ function gmailFileProgress(source, run) {
   return { type: 'history_unproven', source, reason_code: 'gmail_attachment_progress', detail: missing, missing };
 }
 
+/**
+ * last_ingest_at moves only when a whole Drive pass finishes, which can take months while every new
+ * file comes in. This finds the latest later run that read Google's change list to its end
+ * (feed_checked_at) or that stored files and saved its place (feed_saved_at). A run that failed
+ * early is neither. Newest first over idx_sync_runs_source: one row on most days, never over 2,000.
+ */
+async function driveFeedProgress(env, source, now) {
+  // After a whole pass last_ingest_at is the date itself.
+  if (source.status === "ready" && !source.stale_reason) return {};
+  let row;
+  try {
+    const { results } = await env.DB.prepare(`SELECT finished_at, caught_up FROM (
+        SELECT finished_at, error, walk_complete, metrics_version, docs_added + docs_updated + docs_unchanged AS accepted,
+               started_at, provider_check_complete = 1 OR COALESCE(CASE WHEN json_valid(failure_evidence) THEN
+                 json_extract(failure_evidence,'$.operation_class') = 'drive_changes_check' AND
+                 json_extract(failure_evidence,'$.feed_caught_up') = 1 END, 0) AS caught_up
+          FROM sync_runs WHERE source=?1 AND started_at>?2 ORDER BY started_at DESC LIMIT 2000)
+      WHERE finished_at>=started_at AND finished_at<=?3 AND
+        (caught_up OR error IS NULL AND walk_complete=0 AND metrics_version=1 AND accepted>0) LIMIT 1`)
+      .bind(source.name, timestampMs(source.last_ingest_at) || 0, now).all();
+    row = results?.[0];
+  } catch (error) {
+    // A Brain whose tables are still being updated keeps the older date.
+    if (!missingSyncRunsTable(error) && !/no such column/i.test(String(error?.message || error))) throw error;
+  }
+  const at = timestampMs(row?.finished_at);
+  return Number.isFinite(at) ? { [row.caught_up ? "feed_checked_at" : "feed_saved_at"]: new Date(at).toISOString() } : {};
+}
+
 async function coverageGapAssessment(env, { now = Date.now(), allowedSources = null } = {}) {
   let rows;
   try {
@@ -4835,6 +4864,7 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
         const files = gmailFileProgress(source.name, run);
         if (files) assessment.gaps.push(files);
       }
+      if (source.kind === "drive") source.feed = await driveFeedProgress(env, source, now);
       const failure = latestGoogleRefreshFailure(source, run);
       if (failure && !sourceRetirementState(source).retired &&
           !assessment.gaps.some(gap => gap.source === source.name && gap.type === "sync_broken")) {
@@ -4950,7 +4980,8 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
   }
   return {...assessment,
     sources:rows.filter(row => allowedSources === null || allowedSources.includes(row.name))
-      .map(row => ({name:row.name,kind:row.kind,last_ingest_at:row.last_ingest_at,last_complete_sweep_at:row.last_complete_sweep_at}))};
+      .map(row => ({name:row.name,kind:row.kind,last_ingest_at:row.last_ingest_at,last_complete_sweep_at:row.last_complete_sweep_at,
+        ...row.feed}))};
 }
 
 export async function coverageGapReport(env, options = {}) {
@@ -5242,6 +5273,8 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     catch { signInsUnavailable = true; }
   }
   const labels = sourceStatusLabels(rows);
+  const driveFeeds = new Map();
+  for (const row of rows) if (row.kind === "drive" && !sourceRetirementState(row).retired) driveFeeds.set(row.name, await driveFeedProgress(env, row, now));
   // Kinds we can refresh without the client's machine being on.
   return {
     ...(storageCountsUnavailable ? { storage_counts_unavailable: true } : {}),
@@ -5396,6 +5429,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           timestampMs(latestRun.finished_at) === last && s.status === "ready"
           ? { gmail_verified_run_id: latestRun.run_id } : {}),
         last_failure: lastFailure,
+        ...driveFeeds.get(s.name),
         ...(state === "broken" && !cloudFailure ? gmailRetryFields(s, latestRun, lastFailure, now) : {}),
         ...(continuation ? { continuation } : {}),
         ...(continuation === "rate_limited"
