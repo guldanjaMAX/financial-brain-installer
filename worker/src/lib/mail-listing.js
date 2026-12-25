@@ -117,6 +117,9 @@ export async function storedMail(env, { filters, access, scope, request }) {
   // A person is found through the word index, everything else by date.
   const person = words.length && `AND chunks_fts MATCH ${bind(words.map(word => `"${word}"`).join(' AND '))}${words.map(word =>
     ` AND (${spellings(word).map(name => `instr(' '||${fromLine}||' ',${bind(' ' + name + ' ')})>0`).join(' OR ')})`).join('')}`;
+  // Mail from one person or from one day cannot say how far the mailbox itself
+  // is loaded. The newest saved items can, whoever they are from.
+  const narrowed = Boolean(words.length || range);
   // A reader of single shared documents sees only those, never which mailboxes
   // exist or when they were loaded.
   const shared = access?.kind === 'grant';
@@ -147,6 +150,9 @@ export async function storedMail(env, { filters, access, scope, request }) {
       : listed(pointer, 'documents d', '', limit)}
     ), mail AS MATERIALIZED (${messages('found')}${words.length ? ' AND ready' : ''}${range ? ' AND receipt IS NOT NULL' : ''}
     )${words.length ? `, latest AS MATERIALIZED (${listed(pointer, 'documents d', '', NEWEST_LOOKBACK)}
+    )` : ''}${narrowed && !shared ? `, recent AS MATERIALIZED (SELECT d.source, CASE WHEN d.deleted_at IS NULL AND d.date_reliable=1
+        AND d.date_source IN (${quoted(MAIL_CLOCKS)}) THEN ${mailArrivalSql} END AS receipt
+      FROM documents d WHERE d.document_date<=${Date.now()} ORDER BY d.document_date DESC LIMIT ${NEWEST_LOOKBACK}
     )` : ''}, unread AS MATERIALIZED (SELECT receipt, unsaved FROM (${messages(words.length ? 'latest' : 'found')}) WHERE NOT ready
     ), picked AS (
       SELECT doc_uid, receipt, inbox, unfiled, row_number() OVER (ORDER BY receipt DESC, doc_uid) AS arrival FROM mail WHERE ready
@@ -161,11 +167,11 @@ export async function storedMail(env, { filters, access, scope, request }) {
           WHERE d.document_date IS NULL AND d.deleted_at IS NULL AND ${mail}${visible(pointer)})` : ''} AS undated,
         ${shared ? 'NULL' : `(SELECT json_group_array(json_object('name',box.source,'kind',box.kind,'ingest',box.last_ingest_at,'cursor',box.cursor_updated_at,
           'run',(SELECT run.finished_at FROM sync_runs run WHERE run.source=box.source AND run.finished_at IS NOT NULL
-            AND run.walk_complete=1 AND run.error IS NULL AND run.refusal_reason IS NULL
+            AND run.walk_complete=1 AND run.error IS NULL AND (run.refusal_reason IS NULL OR run.refusal_reason GLOB 'unread_inputs_v1:*')
             AND coalesce(run.docs_refused,0)=0 AND coalesce(run.docs_failed,0)=0 ORDER BY run.finished_at DESC LIMIT 1),
           'open',(SELECT CASE WHEN run.finished_at IS NULL THEN run.started_at END FROM sync_runs run WHERE run.source=box.source
             ORDER BY run.started_at DESC LIMIT 1),
-          'newest',(SELECT max(receipt) FROM found WHERE found.source=box.source),
+          'newest',(SELECT max(receipt) FROM ${narrowed ? 'recent' : 'found'} seen WHERE seen.source=box.source),
           'filling',EXISTS (SELECT 1 FROM refresh_history_loads load WHERE load.source=box.source AND load.baseline_done=0)
             OR coalesce((SELECT instr(event.detail,'; more_history=1') FROM source_events event
               WHERE event.source_name=box.source AND event.event='ingest' ORDER BY event.at DESC LIMIT 1),0)>0))

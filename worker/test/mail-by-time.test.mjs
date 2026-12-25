@@ -9,6 +9,7 @@ import { connectorScopedEnvironment } from '../src/lib/connector-read-boundary.j
 import { storedMail } from '../src/lib/mail-listing.js';
 import { mailQuestion } from '../src/lib/mail-question.js';
 import { NOW, at, mailBrain, today, yesterday } from './helpers/mail-brain.mjs';
+import { unreadInputsReason } from '../src/lib/unread-inputs.js';
 
 const first = reply => reply.answer.split('\n')[0];
 const refs = reply => reply.citations.map(citation => citation.ref);
@@ -469,4 +470,45 @@ test('the time list never walks the whole mailbox', async t => {
     assert.ok(plan.some(step => /\bd USING INDEX idx_documents_date\b/.test(step)), plan.join('\n'));
     assert.ok(!plan.some(step => /SCAN (?:d|c)\b(?! USING INDEX idx_documents_date)/.test(step)), plan.join('\n'));
   }
+});
+
+/** One clean load on December 1, then one load a day. */
+function dailyLoads(t, last, { walk = 1, refusal = null, error = null } = {}) {
+  const mailbox = mailBrain(t, { sources:{ gmail:last } });
+  const run = mailbox.db.prepare(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,metrics_version,docs_added,refusal_reason,error)
+    VALUES (?,'gmail','incremental',?,?,?,1,12,?,?)`);
+  const first = Date.parse(at('01', '09:00'));
+  run.run('clean', first - 60_000, first, 1, null, null);
+  for (let ago = 19; ago >= 0; ago--) run.run('run-' + ago, NOW - ago * 86_400_000 - 14 * 60_000, NOW - ago * 86_400_000 - 13 * 60_000, walk, refusal, error);
+  mailbox.save('kickoff', '2026-11-28T09:00:00-07:00', { from:'Owen Park <owen@example.invalid>', subject:'Kickoff' });
+  mailbox.save('roof', today('12:50'), { subject:'Roof' });
+  return mailbox;
+}
+const NARROW = ['What is the latest email from Owen Park?', 'Did I get any email from Owen Park today?', 'What emails did I get on November 28?', 'What is my newest email?'];
+
+test('a mailbox with a locked attachment was last loaded today, not on its last day without one', async t => {
+  const refusal = unreadInputsReason({ version:1, count:3, reasons:{ attachment:3 }, retrying:0, review:3 });
+  const mailbox = dailyLoads(t, today('13:40'), { refusal });
+  for (const q of NARROW) {
+    const { answer } = await mailbox.think(q);
+    assert.match(answer, /^Mail was last loaded today, Monday, December 21, at 1:40 PM\. Anything that came in after that is not here yet\.$/m, q);
+    assert.doesNotMatch(answer, /December 1\b/, q);
+  }
+});
+
+test('a question about one person or one day still knows that newer mail is here', async t => {
+  for (const [last, load] of [[today('13:40'), { walk:0 }], [at('01', '09:00'), { error:'INGEST_FAILED' }]]) {
+    const mailbox = dailyLoads(t, last, load);
+    for (const q of NARROW) assert.match((await mailbox.think(q)).answer,
+      /^Mail was last fully loaded on Tuesday, December 1, at 9:00 AM\. Some newer mail is here too, but maybe not all of it\.$/m, q);
+    t.mock.timers.reset();
+  }
+});
+
+test('mail that really stopped is not called newer because of a later event or file', async t => {
+  const mailbox = mailBrain(t, { sources:{ gmail:at('01', '09:00'), calendar:today('13:40') } });
+  mailbox.save('kickoff', '2026-11-28T09:00:00-07:00', { from:'Owen Park <owen@example.invalid>', subject:'Kickoff' });
+  mailbox.save('later', today('12:50'), { source:'calendar', subject:'Site visit' });
+  for (const q of NARROW) assert.match((await mailbox.think(q)).answer,
+    /^Mail was last loaded on Tuesday, December 1, at 9:00 AM\. Anything that came in after that is not here yet\.$/m, q);
 });
