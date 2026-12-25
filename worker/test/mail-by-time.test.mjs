@@ -512,3 +512,17 @@ test('mail that really stopped is not called newer because of a later event or f
   for (const q of NARROW) assert.match((await mailbox.think(q)).answer,
     /^Mail was last loaded on Tuesday, December 1, at 9:00 AM\. Anything that came in after that is not here yet\.$/m, q);
 });
+
+test('thousands of newer files do not hide that newer mail is here', async t => {
+  const mailbox = dailyLoads(t, at('01', '09:00'), { error:'INGEST_FAILED' });
+  mailbox.save('visit', at('19', '09:00'), { from:'Owen Park <owen@example.invalid>', subject:'Site visit' });
+  mailbox.db.exec("UPDATE documents SET deleted_at='2026-12-21' WHERE source_id='roof'");
+  mailbox.db.exec('BEGIN');
+  for (let i = 0; i < 2_100; i++) mailbox.save('file-' + i, new Date(NOW - 3_600_000 - i * 1000).toISOString(), { source:'drive', text:false });
+  mailbox.db.exec('COMMIT');
+  for (const q of ['What is the latest email from Owen Park?', 'What emails did I get on December 19?', 'What is my newest email?']) {
+    const { answer } = await mailbox.think(q);
+    assert.match(answer, /Site visit/, q);
+    assert.match(answer, /^Mail was last fully loaded on Tuesday, December 1, at 9:00 AM\. Some newer mail is here too, but maybe not all of it\.$/m, q);
+  }
+});

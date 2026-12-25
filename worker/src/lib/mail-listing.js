@@ -118,7 +118,8 @@ export async function storedMail(env, { filters, access, scope, request }) {
   const person = words.length && `AND chunks_fts MATCH ${bind(words.map(word => `"${word}"`).join(' AND '))}${words.map(word =>
     ` AND (${spellings(word).map(name => `instr(' '||${fromLine}||' ',${bind(' ' + name + ' ')})>0`).join(' OR ')})`).join('')}`;
   // Mail from one person or from one day cannot say how far the mailbox itself
-  // is loaded. The newest saved items can, whoever they are from.
+  // is loaded. The newest saved items can, whoever they are from. Those may all
+  // be files, so the mail that the answer shows counts too.
   const narrowed = Boolean(words.length || range);
   // A reader of single shared documents sees only those, never which mailboxes
   // exist or when they were loaded.
@@ -171,7 +172,7 @@ export async function storedMail(env, { filters, access, scope, request }) {
             AND coalesce(run.docs_refused,0)=0 AND coalesce(run.docs_failed,0)=0 ORDER BY run.finished_at DESC LIMIT 1),
           'open',(SELECT CASE WHEN run.finished_at IS NULL THEN run.started_at END FROM sync_runs run WHERE run.source=box.source
             ORDER BY run.started_at DESC LIMIT 1),
-          'newest',(SELECT max(receipt) FROM ${narrowed ? 'recent' : 'found'} seen WHERE seen.source=box.source),
+          'newest',(SELECT max(receipt) FROM (SELECT source,receipt FROM found${narrowed ? ' UNION ALL SELECT source,receipt FROM recent' : ''}) seen WHERE seen.source=box.source),
           'filling',EXISTS (SELECT 1 FROM refresh_history_loads load WHERE load.source=box.source AND load.baseline_done=0)
             OR coalesce((SELECT instr(event.detail,'; more_history=1') FROM source_events event
               WHERE event.source_name=box.source AND event.event='ingest' ORDER BY event.at DESC LIMIT 1),0)>0))
