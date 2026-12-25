@@ -1,6 +1,6 @@
-// One damaged file closes every load of a folder as an error, so the date of its last clean load
-// stands still. The owner then read "stopped loading. If the computer was off, turn it on" and every
-// search said that nothing new was here, although new files came in each day. All data is invented.
+// One damaged file or email closes every load of a folder or mailbox as an error, so the date of its
+// last clean load stands still. The owner then read "stopped loading. If the computer was off, turn it on" and every
+// search said that nothing new was here, although new ones came in each day. All data is invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyBrain, health, NOW } from './owner-status-fixture.mjs';
@@ -70,4 +70,36 @@ test('a folder that was loaded once has nothing to stop', async t => {
   assert.match(text, /last added Thursday, November 12 at 12:05 PM \(40 days ago\)\. New files come in when you add them\. 1 file could not be fully read/);
   assert.match(text, /Nothing needs you\./);
   assert.deepEqual(warning, []);
+});
+
+// What the Gmail loader leaves behind: five tries of the bad email, then it is set aside for good.
+const retrying = (ago, more) => brokeOff(ago, { docs_added: 1, docs_failed: 1, ...more });
+const setAside = (ago, more) => brokeOff(ago, { walk_complete: 1, docs_unchanged: 1, ...more });
+
+for (const [name, kind, label, runs] of [
+  ['gmail', 'gmail', 'Gmail', [retrying(26 * HOUR), retrying(HOUR)]],
+  ['gmail', 'gmail', 'Gmail', [setAside(26 * HOUR), brokeOff(2 * HOUR, { docs_added: 4 }), setAside(HOUR)]],
+  ['imap', 'imap', 'Email', [setAside(HOUR, { docs_added: 12, docs_failed: 1 })]],
+]) test(`${label} with one email that cannot be read, ${runs.at(-1).walk_complete ? 'read to the end' : 'still trying'}`, async t => {
+  const { text, warning, coverage } = await owner(t, { name, kind, good: 9, runs });
+  assert.match(text, new RegExp(`${label}: last ${runs.at(-1).walk_complete ? 'checked for new emails' : 'accepted records'} today at 11:05 AM\\. The last check could not confirm that everything came in\\. It checks again by itself\\.`));
+  assert.match(text, new RegExp(`Nothing needs you\\.\nNot everything is in yet: ${label} could not be fully checked\\.`));
+  assert.doesNotMatch(text, /stopped loading|too long ago|up to date/);
+  assert.deepEqual(warning, []);
+  assert.ok(coverage.gaps.some(gap => gap.source === name && gap.type === 'sync_broken'), 'a search still knows the mailbox is not whole');
+});
+
+test('a mailbox that takes no mail in is still a stopped mailbox', async t => {
+  for (const run of [
+    brokeOff(HOUR, { error: 'NETWORK_UNREACHABLE' }),
+    setAside(HOUR, { docs_failed: 12, docs_unchanged: 0 }), // Every email is refused.
+    setAside(5 * DAY), // Read to the end once, and then the computer went off.
+  ]) {
+    const { text, warning } = await owner(t, { name: 'gmail', kind: 'gmail', good: 9, runs: [run] });
+    assert.match(text, /Gmail stopped loading\./);
+    assert.match(warning[0], run.ago === HOUR ? /after Sun, Dec 13, 2026/ : /after Thu, Dec 17, 2026/);
+  }
+  const signIn = await owner(t, { name: 'gmail', kind: 'gmail', good: 9, runs: [setAside(26 * HOUR), brokeOff(HOUR, { error: 'AUTH_EXPIRED' })] });
+  assert.match(signIn.text, /One thing needs you: sign in to Google again/);
+  assert.equal(signIn.warning.length, 1);
 });

@@ -115,7 +115,7 @@ export function readSource(source, saved, siblings, { now, clock, origin, distin
   } else if (late) {
     say.push(`It is behind: it should load ${daily}. Newer ${unit} may be missing.`);
     entry.gap = `${label} is behind`;
-  } else if (['review', 'broken'].includes(source.state) && (checked === null || newer)) {
+  } else if (['review', 'broken'].includes(source.state) && (checked === null || newer || areas[0] === 'mail')) {
     say.push(`The last check could not confirm that everything came in.${every ? ' It checks again by itself.' : ''}`);
     entry.gap = `${label} could not be fully checked`;
   } else if (every === null && source.kind !== 'upload') {

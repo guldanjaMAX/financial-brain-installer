@@ -4825,9 +4825,9 @@ async function driveFeedProgress(env, source, now) {
 }
 
 /**
- * A folder load with one unreadable file closes as an error, and last_ingest_at then stands still while
- * every new file comes in. This finds the latest later run that read the whole folder and missed only
- * files it could not read (feed_checked_at), or that stored records before it broke off (feed_saved_at).
+ * One unreadable file or email closes every load of a folder or mailbox as an error, and last_ingest_at
+ * then stands still while all new records come in. This finds the latest later run that read to the end
+ * and missed only such items (feed_checked_at), or that stored records before it broke off (feed_saved_at).
  * A run that stored nothing and proves nothing is neither. Newest first over idx_sync_runs_source.
  */
 async function heldLoadProgress(env, source, now) {
@@ -4835,7 +4835,7 @@ async function heldLoadProgress(env, source, now) {
   if (source.status === "ready" && !source.stale_reason) return {};
   let runs;
   try {
-    ({ results: runs } = await env.DB.prepare(`SELECT finished_at, walk_complete, docs_added, docs_updated, docs_unchanged, docs_failed, refusal_reason
+    ({ results: runs } = await env.DB.prepare(`SELECT finished_at, walk_complete, docs_added, docs_updated, docs_unchanged, docs_failed, refusal_reason, error
       FROM sync_runs WHERE source=?1 AND started_at>?2 AND finished_at>=started_at AND finished_at<=?3 AND metrics_version=1
       ORDER BY started_at DESC LIMIT 100`).bind(source.name, timestampMs(source.last_ingest_at) || 0, now).all());
   } catch (error) {
@@ -4846,8 +4846,10 @@ async function heldLoadProgress(env, source, now) {
   for (const run of runs || []) {
     const stored = run.docs_added + run.docs_updated > 0;
     const { extraction_failed = 0, timeout = 0 } = parseUnreadInputs(run.refusal_reason)?.reasons ?? {};
-    const checked = run.walk_complete === 1 && (stored || run.docs_unchanged > 0) &&
-      extraction_failed + timeout > 0 && run.docs_failed <= extraction_failed + timeout;
+    // A mailbox that fails on mail and stores none may be refusing all of it.
+    const checked = run.walk_complete === 1 && (!run.error || run.error === "INGEST_FAILED") && (source.kind === "upload"
+      ? (stored || run.docs_unchanged > 0) && extraction_failed + timeout > 0 && run.docs_failed <= extraction_failed + timeout
+      : stored || run.docs_failed === 0);
     if (checked || stored) return { [checked ? "feed_checked_at" : "feed_saved_at"]: new Date(run.finished_at).toISOString() };
   }
   return {};
@@ -4855,7 +4857,7 @@ async function heldLoadProgress(env, source, now) {
 
 /** Where each kind keeps the proof that new records still come in. */
 const loadProgress = (env, source, now) => source.kind === "drive" ? driveFeedProgress(env, source, now)
-  : source.kind === "upload" ? heldLoadProgress(env, source, now) : {};
+  : ["upload", "gmail", "imap"].includes(source.kind) ? heldLoadProgress(env, source, now) : {};
 
 async function coverageGapAssessment(env, { now = Date.now(), allowedSources = null } = {}) {
   let rows;
@@ -4883,6 +4885,11 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
   const customApiReceipts = await currentCustomApiReceipts(env, rows);
   rows = await attachGoogleContentCounts(env, rows);
   const assessment = assessCoverageRows(rows, { now, allowedSources, activeCustomJobs, customApiReceipts });
+  try {
+    for (const row of rows) if (allowedSources === null || allowedSources.includes(row.name)) row.feed = await loadProgress(env, row, now);
+  } catch {
+    return { gaps: assessment.gaps, unavailable: true, counts: assessment.counts, sources: [] };
+  }
   // A current check can accept siblings while earlier evidence stays omitted.
   // A prior sweep cannot override the latest measured hold at answer scoring.
   for (const source of rows.filter(row => ["imessage", "calendar", "gmail", "drive", "dropbox", "upload"].includes(row.kind) &&
@@ -4897,7 +4904,6 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
         const files = gmailFileProgress(source.name, run);
         if (files) assessment.gaps.push(files);
       }
-      source.feed = await loadProgress(env, source, now);
       const failure = latestGoogleRefreshFailure(source, run);
       if (failure && !sourceRetirementState(source).retired &&
           !assessment.gaps.some(gap => gap.source === source.name && gap.type === "sync_broken")) {
