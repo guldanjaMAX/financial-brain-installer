@@ -20605,6 +20605,7 @@ const cmdIngestRemoteRun = async (
       loadStore: dry
         ? options.loadGoogleTokensReadOnly ?? loadTokensReadOnly
         : options.loadGoogleTokens ?? loadTokens,
+      identityPause: options.ingestRetrySleep,
     });
   // OCR, and what it will cost, decided ONCE per run and stated out loud
   // before the first page is sent. The estimate lands while the owner can
@@ -25947,7 +25948,8 @@ export async function cmdDisconnectZoom(manifestPath, flags = {}, options = {}) 
 }
 
 /** The token provider for a stored Google connection, or a clear refusal. */
-function googleAuth(needed, { storageOptions, loadStore = loadTokens } = {}) {
+function googleAuth(needed, { storageOptions, loadStore = loadTokens,
+  identityPause = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const store = loadStore(storageOptions).google;
   if (!store?.refresh_token) {
     die("no Google connection on this machine. Run `brain connect google --scopes drive,gmail` first.");
@@ -25977,7 +25979,19 @@ function googleAuth(needed, { storageOptions, loadStore = loadTokens } = {}) {
     return access;
   };
   verified.driveOriginal=store.drive_legacy_verified===true || !driveAccountIdOK(store.drive_account_id);
-  verified.driveIdentity=async()=>{await verified();return {account_id:identity.account_id,grant_generation:identity.grant_generation};};
+  // Every Drive window starts by asking Google twice, once each: a sign-in
+  // refresh and whose Drive this is. One lost answer ended Drive for the day.
+  // Ask up to three times. A dead sign-in or another account is an answer.
+  verified.driveIdentity=async()=>{
+    for (let attempt=0;;attempt++) {
+      try { await verified(attempt ? {force:true} : undefined); break; }
+      catch (error) {
+        if (attempt>=2 || error?.needsReauth || error?.message===DRIVE_ACCOUNT_MISMATCH) throw error;
+        await identityPause(1000*(attempt+1));
+      }
+    }
+    return {account_id:identity.account_id,grant_generation:identity.grant_generation};
+  };
   return verified;
 }
 
