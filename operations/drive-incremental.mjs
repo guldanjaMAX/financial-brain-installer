@@ -1674,7 +1674,7 @@ export async function driveIncrementalCommand({
       ...(!ready ? { issue_code: result.review_required && result.feed_caught_up !== true ? "SAFETY_REVIEW_REQUIRED" : "INGEST_FAILED",
         failure_evidence: driveFailureDetail(state, {feedCaughtUp:result.feed_caught_up,
           error: result.cause ? {driveCause:result.cause} : null,
-          blocked:Boolean(result.progress_checked !== true || result.recovery_pending || state.drive_change_page || state.drive_removal_recheck_error || driveRepairPending(state))}),
+          blocked:Boolean(result.progress_checked !== true || result.recovery_pending || state.drive_change_page || state.drive_removal_recheck_error || driveRepairPending(state) || firstLoadPending(state))}),
       } : {}) });
     if (verifyHistory) write(reviewed
       ? `Drive history checked against current stored copies (${reviewed} files). Verify the history date in source status.`

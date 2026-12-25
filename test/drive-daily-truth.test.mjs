@@ -10,7 +10,7 @@ import { loadState, saveState, loadedStateDigest } from '../ingest/run.mjs';
 import { openStateJournal } from '../ingest/state-journal.mjs';
 import { readCurrentIngestParts } from '../operations/ingest-part-proof.mjs';
 import { runDailyRefresh } from '../operations/daily-refresh-run.mjs';
-import { syncDriveFirstLoad } from '../operations/drive-repair.mjs';
+import { driveFirstLoadProgress, syncDriveFirstLoad } from '../operations/drive-repair.mjs';
 import { ownerSourceStatus } from '../worker/src/lib/owner-source-status.js';
 import { FAST, virtualClock, world } from './fixtures/drive-fast-replay.mjs';
 
@@ -173,8 +173,40 @@ test('a waiting file does not hide that deleted files wait for a removal review'
   const { row, told } = await h.day();
   assert.equal(h.w.stored.size, 5, 'the deleted files still answer in the Brain');
   assert.equal(row.drive_removal_reviews, 5);
-  assert.equal(told.tier, 'needs_you');
-  assert.match(told.sentence, /1 more is still waiting.*5 files are awaiting removal review\. They stay in your Brain until you decide\. Say "Help with my Brain" in Claude\./);
+  assert.equal(told.tier, 'catching_up', 'the copies stay by themselves, so the number alone asks nothing');
+  assert.match(told.sentence, /1 more is still waiting.*5 files were deleted in Google Drive, or are no longer shared with you or chosen for your Brain\. Your Brain keeps its copies\. You do not have to do anything\.$/);
+  assert.doesNotMatch(told.sentence, /until you decide|Help with my Brain/);
+});
+
+test('one deleted file has its own words, and what does need the owner keeps its place', () => {
+  const row = { kind: 'drive', status: 'partial', reason_code: 'drive_backlog', drive_files_read: 3, drive_waiting: 1, drive_removal_reviews: 1 };
+  const told = ownerSourceStatus(row, { scheduled: true, now: start });
+  assert.equal(told.tier, 'catching_up');
+  assert.match(told.sentence, / 1 file was deleted in Google Drive, or is no longer shared with you or chosen for your Brain\. Your Brain keeps its copy\. You do not have to do anything\.$/);
+  assert.equal(ownerSourceStatus({ ...row, drive_waiting: 0, drive_held: 2 }, { scheduled: true, now: start }).tier, 'needs_you');
+  assert.equal(ownerSourceStatus({ ...row, reason_code: 'drive_file_errors', cause: { stage: 'file_failed' } }, { scheduled: true, now: start }).tier, 'needs_you');
+});
+
+test('a deleted file does not make a Drive in its first load look finished', async t => {
+  const h = owner(t, { state: { drive_first_load: null }, prepare(w, state) {
+    delete state.drive_first_load; old(w, 'old', 400); loaded(w, state, 5);
+    w.files.delete('kept0'); w.change('kept0', start - 1000, { removed: true });
+  } });
+  const { state } = await h.day({ minutes: 3 }), progress = driveFirstLoadProgress(state);
+  assert.ok(progress.complete < progress.total, 'the first load is still open');
+  const read = h.w.receipts.filter(row => row.status === 'error' && row.failure_evidence.feed_caught_up);
+  assert.ok(read.length);
+  for (const row of read) assert.equal(row.failure_evidence.error_class, 'unknown');
+});
+
+test('a deleted file that was never loaded is not told as a kept copy', async t => {
+  const h = owner(t, { unreadable: ['again'], state: { drive_failures: waiting('again') }, prepare(w, state) {
+    loaded(w, state, 2);
+    w.files.delete('kept0'); w.change('kept0', start - 1000, { removed: true });
+    for (let i = 0; i < 3; i++) w.change('stranger' + i, start - 1000, { removed: true });
+  } });
+  const { row } = await h.day();
+  assert.equal(row.drive_removal_reviews, 1);
 });
 
 test('Google that never answers the change list is a failed check, not a Drive that is still loading', async t => {

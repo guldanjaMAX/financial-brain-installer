@@ -168,6 +168,13 @@ function catchingUp(label, source, count) {
   return `${label} is catching up with ${number(count)} ${unit}${count === 1 ? "" : "s"} left${batch} for the next scheduled update.`;
 }
 
+/** Files that are gone from Drive, or that the owner's choices now leave out. Their copies stay, and the
+ * wait before each one is settled as kept ends by itself. */
+export function removedFilesMessage(n) {
+  return `${number(n)} ${n === 1 ? "file was" : "files were"} deleted in Google Drive, or ${n === 1 ? "is" : "are"} no longer shared with you or chosen for your Brain. ` +
+    `Your Brain keeps its ${n === 1 ? "copy" : "copies"}. You do not have to do anything.`;
+}
+
 export function driveBacklogMessage(read, waiting, fileErrors = false, label = LABELS.drive, { more = false, reviews = 0, held = 0 } = {}) {
   const progress = (read ? `${number(read)} ${read === 1 ? "file" : "files"} came in` : "No new files came in") +
     (more ? ", and more are still to load." : ".");
@@ -175,7 +182,7 @@ export function driveBacklogMessage(read, waiting, fileErrors = false, label = L
     (waiting ? ` ${number(waiting)} more ${waiting === 1 ? "is" : "are"} still waiting and will be tried again at the next update.` : "") +
     (held ? ` ${number(held)} ${held === 1 ? "file" : "files"} could not be read and ${held === 1 ? "is" : "are"} tried again only after a change in Drive.` : "") +
     (fileErrors ? " Some files could not be read this time." : "") +
-    (reviews ? ` ${number(reviews)} ${reviews === 1 ? "file is" : "files are"} awaiting removal review. They stay in your Brain until you decide. ${HELP}` : "");
+    (reviews ? ` ${removedFilesMessage(reviews)}` : "");
 }
 
 // A folder check can finish while a few files stay unreadable. Saving a file
@@ -266,7 +273,7 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
        source.status === "deferred" && code === "drive_continuation_budget")) {
     const reviews = positive(source.drive_removal_reviews);
     const waiting = positive(source.drive_waiting), more = source.drive_more === true;
-    return make(driveErrors || reviews || (heldFiles && !waiting && !more) ? "needs_you" : "catching_up",
+    return make(driveErrors || (heldFiles && !waiting && !more) ? "needs_you" : "catching_up",
       driveBacklogMessage(positive(source.drive_files_read), waiting, driveErrors, label, { more, reviews, held: heldFiles }));
   }
   const drivePending = source.kind === "drive" && !source.issue_code && (
