@@ -480,12 +480,13 @@ export const driveTryUnfinished = source => source.reason_code === "SAFETY_REVIE
 
 // Hours do not matter here: a daily source can be a little late without anything missing.
 const STOPPED_MS = 24 * 60 * 60 * 1000;
-/** One plain line for each source that stopped loading, with the last time it did. An old email
+/** One plain line for each source that stopped loading, or only now catches up, with the last time it did. An old email
  * looks like the newest one, and an empty search looks like proof, unless the reader is told. */
 export function stoppedSourceLines({ sources, gaps } = {}, { timeZone, now = Date.now() } = {}) {
   try { if (timeZone) new Intl.DateTimeFormat('en-US', { timeZone }); }
   catch { timeZone = undefined; }
   const late = new Set((gaps || []).filter(gap => gap.type === "sync_broken" || gap.type === "coverage_stale" && gap.expected_every_days).map(gap => gap.source));
+  const loading = new Set((gaps || []).filter(gap => gap.type === "sync_in_progress").map(gap => gap.source));
   // Two folders or mailboxes need their own names, or the line blames the one that works.
   const labels = sourceStatusLabels(sources || [], row => LABELS[row.kind] || row.name);
   // A folder that was loaded once has nothing to stop.
@@ -495,6 +496,7 @@ export function stoppedSourceLines({ sources, gaps } = {}, { timeZone, now = Dat
     if (loaded === null || now - loaded < STOPPED_MS) return [];
     const at = new Intl.DateTimeFormat("en-US", { timeZone: timeZone || "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric",
       hour: "numeric", minute: "2-digit", ...(timeZone ? {} : { timeZoneName: "short" }) }).format(loaded).replace(/\s/g, " ");
+    if (loading.has(source.name)) return [`${label} is loading now. What came in after ${at} may not be here yet.`];
     return [`${label} stopped loading. Nothing that came in after ${at} is here.`];
   });
 }

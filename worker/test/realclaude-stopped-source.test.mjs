@@ -55,3 +55,15 @@ test('two folders and two parts of Microsoft are told apart, and one alone keeps
     'usb-archive', 'outlook-calendar'), [`Saved files (usb archive) ${since}`, `Microsoft 365 (outlook calendar) ${since}`]);
   assert.deepEqual(lines([row('usb-archive', 'upload', 5), row('mail', 'gmail', 0.1)], 'usb-archive'), [`Saved files ${since}`]);
 });
+
+test('a computer that is back on and loading is not called stopped', async t => {
+  const f = await brain(t, { hours: 72 });
+  f.raw("UPDATE sources SET status='indexing' WHERE name='gmail'");
+  f.raw("INSERT INTO sync_runs(run_id,source,lane,started_at) VALUES ('now','gmail','daily',?)", NOW - 120_000);
+  const line = 'Gmail is loading now. What came in after Sun, Dec 20, 2026, 10:30 AM may not be here yet.';
+  assert.equal(JSON.parse(await f.tool('search', { query: 'kickoff scope' })).stopped_sources, line + ' Tell the owner this with your answer.');
+  assert.ok((await f.tool('ask', { question: 'what scope does owen park want' })).startsWith(line));
+  // A load that never came back is no load.
+  f.raw("UPDATE sync_runs SET started_at=? WHERE run_id='now'", NOW - 7 * 3_600_000);
+  assert.match(JSON.parse(await f.tool('search', { query: 'kickoff scope' })).stopped_sources, /^Gmail stopped loading\. Nothing that came in after Sun, Dec 20, 2026/);
+});
