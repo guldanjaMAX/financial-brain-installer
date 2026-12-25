@@ -2,31 +2,47 @@ import { moneyText } from './money-format.js';
 
 // A deposits total holds every credit on every account. Money the owner moved
 // and card or loan payments that arrived are in it: name them as parts.
-const DEPOSIT_PARTS = { received:'received from outside',own_transfer:"moved in from the owner's own accounts",
+const DEPOSIT_PARTS = { received:"with no matching payment out of the owner's other accounts",own_transfer:"moved in from the owner's own accounts",
   maybe_transfer:"that may be the owner's own money moved between accounts (payments out of the same size left another account within three days)",
   loan_proceeds:'borrowed money',card_payment:'card payments arriving on a card',loan_payment:'loan payments arriving on a loan',refund:'refunds',other:'other credits' };
 export function moneyDepositParts({snapshot,decisions,period,accountSlugs,totals}) {
   const byId=new Map(decisions.map(d=>[d.id,d])),key=r=>JSON.stringify([r.tenant_id,r.side,r.currency]),groups=new Map(),left=new Map();
   // The other half of an unproved move is still an ordinary payment. Until it
-  // is settled, the credit is never stated as money from outside.
+  // is settled, the credit is never stated as money from outside. A credit with
+  // no other half on record says only that: the other account may not be connected.
   // One payment out explains at most one credit: a repeated price is not a move.
+  // Match as many as can be true at once, or a move already used by another
+  // credit would leave the owner's own money named as money from outside.
   const dayKey=(r,shift=0)=>JSON.stringify([r.tenant_id,r.currency,r.amount_minor,Date.parse(r.posted_on)/86400000+shift]);
   for(const r of snapshot.rows)if(r.direction==='outflow' && byId.get(r.id)?.money_kind==='ordinary') {
-    const accounts=left.get(dayKey(r))||new Map();
-    accounts.set(r.account_identity,(accounts.get(r.account_identity)||0)+1);left.set(dayKey(r),accounts);
+    const accounts=left.get(dayKey(r))||new Map(),place=accounts.get(r.account_identity)||{open:0,held:new Map()};
+    place.open++;accounts.set(r.account_identity,place);left.set(dayKey(r),accounts);
   }
-  const maybeMoved=r=>{
-    for(const shift of [0,-1,1,-2,2,-3,3])for(const [account,open] of left.get(dayKey(r,shift))||[]) {
-      if(open<1 || account===r.account_identity)continue;
-      left.get(dayKey(r,shift)).set(account,open-1);return true;
+  const creditKey=r=>JSON.stringify([dayKey(r),r.account_identity]),full=new Set();
+  const hold=(place,row,n)=>{const held=place.held.get(creditKey(row))||{row,count:0};held.count+=n;place.held.set(creditKey(row),held);};
+  const explain=r=>{
+    if(full.has(creditKey(r)))return false;
+    const seen=new Set(),queue=[{row:r}];
+    for(const step of queue)for(const shift of [0,-1,1,-2,2,-3,3])for(const [account,place] of left.get(dayKey(step.row,shift))||[]) {
+      if(account===step.row.account_identity || seen.has(place))continue;
+      seen.add(place);
+      if(!place.open) {for(const held of place.held.values())if(held.count)queue.push({row:held.row,from:place,back:step});continue;}
+      place.open--;
+      for(let s=step,to=place;s;to=s.from,s=s.back) {hold(to,s.row,1);if(s.from)hold(s.from,s.row,-1);}
+      return true;
     }
-    return false;
+    full.add(creditKey(r));return false;
   };
+  const wanted=r=>r.direction==='inflow' && r.amount_minor>0 && !(accountSlugs && !accountSlugs.includes(r.account_slug)) &&
+    r.posted_on>=period.from && r.posted_on<=period.to && byId.get(r.id)?.money_kind==='ordinary' && !['card','loan','line_of_credit'].includes(r.account_kind);
+  // A credit the bank itself words as a move comes first, a named sale last.
+  const rank=r=>{const d=byId.get(r.id);return /^possible_own_transfer/.test(d.estimate_reason||'') ? 0 : d.classification==='income' ? 2 : 1;};
+  const moved=new Set(snapshot.rows.filter(wanted).sort((a,b)=>rank(a)-rank(b)).filter(explain).map(r=>r.id));
   for(const r of snapshot.rows) {
     if(r.direction!=='inflow' || !(r.amount_minor>0) || accountSlugs && !accountSlugs.includes(r.account_slug) ||
         r.posted_on<period.from || r.posted_on>period.to)continue;
     const kind=byId.get(r.id)?.money_kind,parts=groups.get(key(r))||new Map();
-    const part=kind==='ordinary' && !['card','loan','line_of_credit'].includes(r.account_kind) ? (maybeMoved(r) ? 'maybe_transfer' : 'received') : DEPOSIT_PARTS[kind] ? kind : 'other';
+    const part=kind==='ordinary' && !['card','loan','line_of_credit'].includes(r.account_kind) ? (moved.has(r.id) ? 'maybe_transfer' : 'received') : DEPOSIT_PARTS[kind] ? kind : 'other';
     parts.set(part,(parts.get(part)||0)+r.amount_minor);groups.set(key(r),parts);
   }
   return totals.map(row=>{
