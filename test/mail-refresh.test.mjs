@@ -13,7 +13,9 @@ import { isolatedLifecycleOptions } from "./fixtures/isolated-update-schedulers.
 import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
 import { cmdIngestRemote, cmdScheduleAllConfigured, credentialScannerFingerprint } from "../brain.mjs";
 import { gmailPolicyFingerprint } from "../connectors/gmail.mjs";
+import { DriveError } from "../connectors/google-drive.mjs";
 import { batchStream, saveState } from "../ingest/run.mjs";
+import { openGmailBatchWindow } from "../operations/gmail-batch-window.mjs";
 import { acquireBrainLifecycleLock } from "../operations/brain-lifecycle-lock.mjs";
 import { acquireSourceIngestLock } from "../operations/source-ingest-lock.mjs";
 import { dailySlotCovered } from "../operations/daily-catchup.mjs";
@@ -415,13 +417,331 @@ for (const [name, patch] of Object.entries({
   "one message is in review": { gmail_retry_review: { "gmail:held-1": true } },
   "the mail rules changed": { gmail_policy_fingerprint: "old-policy" },
   "the safety scan changed": { credential_scanner_fingerprint: "old-scan" },
-})) test(`T4 not at rest, ${name}: no Google call, no record, no change`, async () => atRest(async x => {
-  x.newest = ["new-1"];
+})) test(`T4 ${name}: only the new body is added, with a current proof`, async () => atRest(async x => {
+  x.newest = ["new-1", "known-1"];
   x.f.setState({ ...x.f.state(), ...patch });
-  const before = x.bytes();
-  assert.equal((await x.mail()).result, "not_at_rest");
-  assert.equal(x.lists.length, 0);
-  x.untouched(before);
+  const before = x.f.state();
+  x.f.captureSaves = true;
+  const run = await x.mail();
+  assert.equal(x.lists.length, 1);
+  assert.deepEqual([run.result, run.saved], ["saved", 1]);
+  assert.deepEqual(x.f.calls, [["new-1"]]);
+  assert.ok(x.f.partProofCalls.length);
+  assert.equal(x.f.state().gmail_accepted_parts["gmail:new-1"].policy_fingerprint, policy);
+  assert.ok(x.f.saves.length);
+  for (const saved of x.f.saves) for (const field of protectedFields) assert.deepEqual(saved[field], before[field], field);
+  assert.equal(x.f.historyReads + x.f.previews + x.f.forgotten, 0);
+  assert.ok(x.free());
+  x.clock += 30 * MINUTE;
+  assert.equal((await x.mail()).result, "idle");
+  assert.equal(x.f.calls.length, 1);
+}));
+
+const protectedFields = ["history_id", "gmail_history_continuation", "gmail_policy_fingerprint",
+  "credential_scanner_fingerprint", "gmail_recovery", "gmail_batch_window", "gmail_sweep_pending",
+  "gmail_retry", "gmail_retry_attempts", "gmail_retry_review", "gmail_owner_removals",
+  "removed", "ingest_pending_families", "ingest_removal_plan", "gmail_progress_recheck"];
+
+function duringWalk(x) {
+  const state = x.f.state();
+  state.gmail_policy_fingerprint = "prior-policy";
+  state.gmail_recovery = recovery;
+  state.gmail_sweep_pending = { blocked: true };
+  openGmailBatchWindow(state, { ids: ["older"], deletedIds: [], mode: "bootstrap",
+    historyId: "anchor", hasMore: true, recovery: { ...recovery, page_token: "3000", pages_completed: 6 } }, policy);
+  x.f.setState(state);
+  x.newest = ["arrival", "known-1"];
+}
+
+test("T4 a parked walk and its decisions survive every save, even with the same IDs in the newest list", () => atRest(async x => {
+  duringWalk(x);
+  const state = { ...x.f.state(), gmail_retry: { "gmail:retry": "old-revision" },
+    gmail_retry_attempts: { "gmail:retry": 3 }, gmail_retry_review: { "gmail:review": true },
+    removed: { "gmail:kept": "2026-12-01" }, gmail_owner_removals: { "gmail:gone": "explicit_deletion" },
+    ingest_removal_plan: { targets: ["gmail:gone"] },
+    ingest_pending_families: { "gmail:known-2": { stateKey: "gmail:known-2", hash: "revision",
+      family: { family_kind: "structural", base_doc_uid: "gmail:known-2", keep_doc_uids: ["gmail:known-2"] } } } };
+  x.f.setState(state);
+  x.newest.unshift("retry", "review", "gone", "kept");
+  x.f.captureSaves = true;
+  const result = await x.mail();
+  assert.deepEqual(x.f.policyReads, ["arrival"]);
+  assert.deepEqual(x.f.calls, [["arrival"]]);
+  assert.equal(result.result, "saved");
+  assert.ok(x.f.saves.length > 1);
+  for (const saved of x.f.saves) for (const field of protectedFields) assert.deepEqual(saved[field], state[field], field);
+  assert.equal(x.f.previews + x.f.historyReads + x.f.forgotten, 0);
+  assert.deepEqual(x.f.receipts, [], "old retries do not create another failure");
+}));
+
+test("T4 the daily verifies current parts and resumes the exact parked page without sending again", () => atRest(async x => {
+  duringWalk(x);
+  const state = x.f.state();
+  state.gmail_batch_window.ids.push("arrival");
+  state.gmail_batch_window.remaining_ids.push("arrival");
+  x.f.setState(state);
+  assert.equal((await x.mail()).saved, 1);
+  const proofs = x.f.partProofCalls.length;
+  x.f.options = { ...x.extra, ingestDeadlineAt: x.clock + 45 * MINUTE, deferGmailRemovals: true };
+  const daily = await x.f.once();
+  assert.ifError(daily.error);
+  assert.equal(daily.state.gmail_recovery.page_token, "3000");
+  assert.equal(daily.state.history_id, "prior");
+  assert.equal(daily.state.gmail_policy_fingerprint, "prior-policy");
+  assert.ok(x.f.partProofCalls.slice(proofs).flat().includes("arrival"));
+  assert.deepEqual(x.f.calls.flat(), ["arrival", "older"]);
+  assert.equal(daily.receipt.complete_sweep, false);
+}));
+
+test("T4 first use keeps the daily's first anchor and stored-mail review independent", () => atRest(async x => {
+  x.f.setState({ version: 1, done: {}, skipped: {} });
+  x.newest = ["first"];
+  assert.equal((await x.mail()).saved, 1);
+  const state = x.f.state();
+  for (const field of ["history_id", "gmail_policy_fingerprint", "credential_scanner_fingerprint", "gmail_recovery"])
+    assert.equal(state[field], undefined);
+  assert.equal(state.credential_scanner_progress.accepted["gmail:first"], "revision");
+  x.f.marker = "later";
+  x.f.options = { ...x.extra, deferGmailRemovals: true };
+  const daily = await x.f.once();
+  assert.ifError(daily.error);
+  assert.equal(daily.state.gmail_recovery.anchor_history_id, "later");
+  assert.equal(daily.state.gmail_recovery.stage, "stored");
+  assert.deepEqual(x.f.calls.flat(), ["first"]);
+}));
+
+test("T4 a later deletion and a move to trash still need removal review", () => atRest(async x => {
+  const old = { ...x.f.state(), gmail_retry: { "gmail:retry": true } };
+  x.f.setState(old);
+  x.newest = ["deleted", "trash", "kept", "known-1"];
+  assert.equal((await x.mail()).saved, 3);
+  x.f.history = () => ({ ids: ["trash", "kept"], deletedIds: ["deleted"], historyId: "later", hasMore: false,
+    removal_causes: { deleted: "explicit_deletion" } });
+  x.f.policy = id => id === "trash" ? { allowed: false, policy_skip: true, removal_cause: "scope_or_filter_change",
+    skip: { id, reason: "excluded label" } } : { allowed: true };
+  x.f.options = { ...x.extra, deferGmailRemovals: true };
+  const daily = await x.f.once();
+  assert.ifError(daily.error);
+  assert.equal(x.f.historyReads, 1);
+  assert.equal(daily.state.history_id, "later");
+  assert.deepEqual(daily.state.gmail_owner_removals, { "gmail:deleted": "explicit_deletion", "gmail:trash": "scope_or_filter_change" });
+  assert.equal(x.f.calls.flat().filter(id => id === "kept").length, 1);
+  assert.equal(x.f.forgotten, 0);
+}));
+
+test("T4 the usual owner, label and password checks run on a busy mailbox", () => atRest(async x => {
+  duringWalk(x);
+  x.newest.unshift("excluded", "trash", "withheld");
+  const asked = [];
+  x.extra.listOwnerRemovedFamilies = async ({ uids }) => { asked.push(...uids); return new Set(["gmail:excluded"]); };
+  x.f.policy = id => id === "trash" ? { allowed: false, policy_skip: true, skip: { id, reason: "excluded label" } } : { allowed: true };
+  x.f.content = id => id === "withheld" ? "Your bank account one-time passcode is 482913" : null;
+  assert.equal((await x.mail()).saved, 1);
+  assert.ok(asked.includes("gmail:excluded"));
+  assert.ok(x.f.policyReads.includes("trash"));
+  assert.deepEqual(x.f.reads, ["withheld", "arrival"]);
+  assert.deepEqual(x.f.calls.flat(), ["arrival"]);
+  assert.equal(x.f.state().gmail_refusals["gmail:withheld"].policy_fingerprint, policy);
+  assert.equal(x.f.receipts.at(-1).docs_refused, 1);
+  assert.doesNotMatch(x.f.receipts.at(-1).detail || "", /newest_mail=1/);
+  assert.equal(x.f.previews + x.f.forgotten, 0);
+}));
+
+test("T4 an interrupted recent send resumes from exact storage readback after every save", () => atRest(async x => {
+  duringWalk(x);
+  x.newest.unshift("second");
+  const start = x.f.state();
+  const cuts = [];
+  x.f.beforeSave = state => cuts.push([structuredClone(state), new Map(x.f.remoteParts)]);
+  const result = await x.mail();
+  assert.equal(result.saved, 2);
+  assert.ok(cuts.length >= 3);
+  // Also lose the local receipt just after the first remote commit.
+  const first = cuts.findIndex(([, parts]) => parts.size > 0);
+  assert.ok(first > 0);
+  cuts.push([cuts[first - 1][0], cuts[first][1]]);
+  x.f.beforeSave = null;
+  for (const [state, parts] of cuts) {
+    x.f.setState(state);
+    x.f.remoteParts = new Map(parts);
+    x.f.stored = new Set([...parts.keys()].map(id => "gmail:" + id));
+    x.f.calls.length = 0;
+    x.clock += 30 * MINUTE;
+    const resumed = await x.mail();
+    assert.ok(["idle", "saved"].includes(resumed.result));
+    assert.deepEqual([...parts.keys(), ...x.f.calls.flat()].sort(), ["arrival", "second"]);
+    assert.equal(x.f.state().done["gmail:arrival"], "revision");
+    for (const field of protectedFields) assert.deepEqual(x.f.state()[field], start[field], field);
+    assert.ok(x.free());
+  }
+}));
+
+test("T4 a page shifts while listing more than fifty arrivals", () => atRest(async x => {
+  duringWalk(x);
+  const ids = Array.from({ length: 115 }, (_, i) => "new-" + i);
+  x.newest = [...ids, "known-1"];
+  x.f.messagePage = (_, { pageToken, pageSize }) => {
+    x.lists.push(pageToken);
+    if (x.lists.length === 2) x.newest.shift();
+    const from = Number(pageToken);
+    return { ids: x.newest.slice(from, from + pageSize), nextPageToken: from + pageSize < x.newest.length ? String(from + pageSize) : null };
+  };
+  x.f.policy = id => id === ids[0] ? { allowed: false, source_deleted: true, skip: { id, reason: "gone" } } : { allowed: true };
+  await x.mail();
+  assert.ok(x.lists.includes("50"));
+  x.clock += 30 * MINUTE;
+  await x.mail();
+  assert.deepEqual(x.f.calls.flat().sort(), ids.slice(1).sort());
+  assert.equal(x.f.state().gmail_recovery.page_token, "2500");
+}));
+
+test("T4 two mail turns and a daily contend, release, and retry on the next slot", () => atRest(async x => {
+  duringWalk(x);
+  x.newest.unshift("second");
+  const send = x.f.respond;
+  let busy;
+  x.f.respond = async docs => {
+    busy = await x.mail();
+    assert.throws(() => x.lock("daily-refresh"), { code: "brain_lifecycle_busy" });
+    return send(docs);
+  };
+  const first = await x.mail();
+  assert.equal(busy?.result, "busy");
+  assert.equal(first.result, "stepped_aside");
+  assert.equal(first.saved, 1);
+  x.lock("daily-refresh").release();
+  x.f.respond = send;
+  x.clock += 30 * MINUTE;
+  assert.equal((await x.mail()).saved, 1);
+  assert.deepEqual(x.f.calls.flat(), ["second", "arrival"]);
+  assert.ok(x.free());
+}));
+
+for (const [name, failure] of Object.entries({
+  "sign-in": { needsReauth: true, providerStatus: 401 },
+  permission: { providerStatus: 403, providerReason: "insufficientPermissions" },
+  storage: { code: "storage_full" },
+})) test(`T4 ${name} still stops the recent turn`, () => atRest(async x => {
+  duringWalk(x);
+  const before = x.f.state();
+  let reached = 0;
+  const stop = () => { reached++; throw Object.assign(new Error("synthetic stop"), failure); };
+  if (name === "storage") x.f.inventory = stop;
+  else x.f.policy = stop;
+  const run = await x.mail();
+  assert.ok(reached);
+  assert.equal(run.result, "failed");
+  assert.deepEqual(x.f.calls, []);
+  assert.deepEqual(x.f.state().gmail_batch_window, before.gmail_batch_window);
+  assert.ok(x.free());
+}));
+
+test("T4 only a finished newest check can make the two-part source line", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: SLOT });
+  const product = await createProductFixture();
+  t.after(() => product.close());
+  await atRest(async x => {
+    duringWalk(x);
+    product.raw("INSERT INTO sources(name,kind,status,created_at,expected_refresh_seconds) VALUES ('gmail','gmail','ready','2026-01-01',86400)");
+    assert.equal((await x.mail()).saved, 1);
+    storeReadableGmail(product, "arrival");
+    assert.equal(x.f.receipts.length, 2);
+    for (const receipt of x.f.receipts) assert.equal((await product.post("/api/admin/brain/source-receipt", receipt,
+      { "X-Admin-Key": product.env.ADMIN_KEY })).status, 200);
+    const lines = async now => {
+      const report = (await freshnessReport(product.env, { now })).sources.find(s => s.name === "gmail");
+      const row = (await sourceInventory(product.env, { now })).rows.find(s => s.name === "gmail");
+      const latest = row.receipt.latest_run;
+      assert.equal(latest.walk_complete, false);
+      assert.equal(latest.provider_check_complete, false);
+      assert.equal(report.last_complete_sweep_at, null);
+      assert.equal(dailySlotCovered("gmail", { ...row.receipt, kind: row.kind, state: row.freshness.state }, SLOT - MINUTE, now), false);
+      return [report.owner_status, inventoryOwnerSourceStatus(row, { now, scheduled: true })];
+    };
+    // It says up to when the newest mail was read. That stays true, "is current" ran out after half an hour.
+    for (const now of [SLOT, SLOT + 31 * MINUTE]) for (const status of await lines(now)) {
+      assert.equal(status.tier, "catching_up");
+      assert.equal(status.sentence, "Gmail is still being checked. The newest mail was last checked Tue, Dec 22, 2026, 9:15 PM UTC. The full check is not finished yet, so some older emails may still be missing.");
+    }
+  });
+});
+
+test("T4 Windows uses the daily's spare time for new mail while a walk is parked", () => atRest(async x => {
+  await withOlderFiles(x, 24);
+  duringWalk(x);
+  // The saved counts must describe the parked checkpoint on disk.
+  const refreshCounts = await x.f.once({ "attachments-only": true });
+  assert.ifError(refreshCounts.error);
+  const original = x.f.state();
+  const m = JSON.parse(readFileSync(x.f.manifestPath, "utf8"));
+  writeFileSync(x.f.manifestPath, JSON.stringify({ ...m, operations: { daily_refresh: { max_runtime_minutes: 90 } } }));
+  x.onFile = () => { x.clock += 2 * MINUTE; };
+  const files = await refresh.readFilesAfterDaily(x.f.manifestPath, finished(x), { ...x.options, platform: "win32" });
+  assert.ok(files > 0 && x.fileRuns.length > 1, JSON.stringify([files, x.fileRuns.length, x.lists.length, x.clock - SLOT, x.f.calls.length]));
+  assert.deepEqual(x.f.calls.flat().filter(id => !id.includes("#mime")), ["arrival"]);
+  assert.deepEqual(x.f.state().gmail_batch_window, original.gmail_batch_window);
+  assert.ok(x.free());
+}));
+
+test("T4 a reader with a different policy cannot reuse the newer policy's proof", () => atRest(async x => {
+  duringWalk(x);
+  assert.equal((await x.mail()).saved, 1);
+  const old = x.f.state();
+  assert.equal(old.gmail_accepted_parts["gmail:arrival"].policy_fingerprint, policy);
+  x.f.setSince("2026-12-01");
+  x.f.options = { ...x.extra, deferGmailRemovals: true };
+  x.newest = ["arrival"];
+  x.f.content = () => "Your bank account one-time passcode is 482913";
+  const daily = await x.f.once();
+  assert.ifError(daily.error);
+  assert.equal(x.f.reads.filter(id => id === "arrival").length, 2, "the changed policy read the body again");
+  assert.equal(daily.state.gmail_owner_removals["gmail:arrival"], "blank_or_quality");
+  assert.equal(x.f.calls.length, 1);
+  assert.equal(x.f.forgotten, 0);
+}));
+
+test("T4 a damaged checkpoint cannot be mistaken for a first load", () => atRest(async x => {
+  duringWalk(x);
+  writeFileSync(x.statePath, "{");
+  const run = await x.mail();
+  assert.equal(run.result, "failed");
+  assert.ok(x.f.leases > 0);
+  assert.equal(x.bytes(), "{");
+  assert.equal(x.f.calls.length + x.lists.length, 0);
+  assert.ok(x.free());
+}));
+
+test("T4 more than a page arrives ahead of a saved recent page", () => atRest(async x => {
+  duringWalk(x);
+  const fresh = Array.from({ length: 93 }, (_, i) => "new-" + i);
+  const prior = Array.from({ length: 50 }, (_, i) => "saved-" + i);
+  const state = x.f.state();
+  for (const id of prior) state.done["gmail:" + id] = "revision";
+  state.gmail_recent_page = { policy, anchor: "anchor", token: "saved", listed: prior.length };
+  x.f.setState(state);
+  x.newest = [...fresh, ...prior, "gap", "known-1"];
+  x.f.messagePage = (_, { pageToken, pageSize }) => {
+    x.lists.push(pageToken);
+    const from = pageToken === "saved" ? fresh.length + prior.length : Number(pageToken);
+    return { ids: x.newest.slice(from, from + pageSize), nextPageToken: from + pageSize < x.newest.length ? String(from + pageSize) : null };
+  };
+  await x.mail();
+  assert.ok(x.lists.length >= 2);
+  x.clock += 30 * MINUTE;
+  await x.mail();
+  assert.deepEqual(x.f.calls.flat().sort(), [...fresh, "gap"].sort());
+  assert.equal(x.f.state().gmail_recent_page, undefined);
+}));
+
+test("T4 a storage refusal on the first write stops all later sends", () => atRest(async x => {
+  duringWalk(x);
+  x.newest.unshift("first");
+  x.f.respond = () => Response.json({ error: "storage_full", code: "storage_full" }, { status: 507 });
+  assert.equal((await x.mail()).result, "failed");
+  assert.deepEqual(x.f.calls.flat(), ["first"]);
+  assert.deepEqual(x.f.state().gmail_recent_window.remaining_ids, ["first", "arrival"]);
+  assert.equal(x.f.state().gmail_recovery.page_token, "2500");
+  assert.ok(x.free());
 }));
 
 test("T4 a finished but unsaved recent window never falls through to a history window", async () => atRest(async x => {
@@ -619,11 +939,15 @@ test("T9 a run that could not save one message says so in its log", async () => 
   const result = await x.mail();
   assert.equal(result.result, "held");
   assert.match(x.log(), /^\S+ held saved=1 /mu);
-  // Until the daily has dealt with that message, later starts stand down without a Google call.
+  // The next turn leaves the retry for the daily and admits only later mail.
+  const held = x.f.state().gmail_retry;
   const lists = x.lists.length;
+  x.newest.unshift("new-3");
   x.clock += 30 * MINUTE;
-  assert.equal((await x.mail()).result, "not_at_rest");
-  assert.equal(x.lists.length, lists);
+  assert.equal((await x.mail()).result, "saved");
+  assert.equal(x.lists.length, lists + 1);
+  assert.deepEqual(x.f.state().gmail_retry, held);
+  assert.deepEqual(x.f.calls.flat(), ["new-2", "new-1", "new-3"]);
 }));
 
 test("T9 a start after sleep lets a waking daily go first", async () => atRest(async x => {
@@ -868,4 +1192,52 @@ test('the half-hourly pass saves 16 bodies before all 16 files without listing o
   assert.equal(pages.length,1);
   assert.equal(x.f.state().history_id,'prior');
   assert.equal(x.f.state().gmail_attachment_backfill,undefined);
+}));
+
+test("T4 adding a failed body to the daily retry list preserves earlier values and order", () => atRest(async x => {
+  duringWalk(x);
+  const prior = { "gmail:retry": "prior-revision", "gmail:later": true };
+  x.f.setState({ ...x.f.state(), gmail_retry: prior });
+  x.f.respond = docs => Response.json({ results: docs.map(doc => ({ source_id: doc.source_id, status: "failed", error: "synthetic" })) });
+  assert.equal((await x.mail()).result, "held");
+  assert.deepEqual(x.f.calls.flat(), ["arrival"]);
+  assert.deepEqual(Object.entries(x.f.state().gmail_retry), [...Object.entries(prior), ["gmail:arrival", true]]);
+}));
+
+test("T4 a refused write does not propose removing a body that never existed", () => atRest(async x => {
+  duringWalk(x);
+  x.f.respond = docs => Response.json({ results: docs.map(doc => ({ source_id: doc.source_id, status: "refused", chunks: 0 })) });
+  await x.mail();
+  assert.deepEqual(x.f.calls.flat(), ["arrival"]);
+  assert.equal(x.f.state().gmail_refusals["gmail:arrival"].policy_fingerprint, policy);
+  assert.equal(x.f.state().gmail_owner_removals, undefined);
+  assert.equal(x.f.previews + x.f.forgotten, 0);
+}));
+
+test("T4 a denied body read stops the turn with both IDs still waiting", () => atRest(async x => {
+  duringWalk(x);
+  x.newest.unshift("first");
+  x.f.onEnvelope = () => { throw Object.assign(new Error("denied"), { status: 403 }); };
+  assert.equal((await x.mail()).result, "failed");
+  assert.ok(x.f.reads.length);
+  assert.deepEqual(x.f.calls, []);
+  assert.deepEqual(x.f.state().gmail_recent_window.remaining_ids, ["first", "arrival"]);
+  assert.equal(x.f.state().gmail_retry, undefined);
+  assert.ok(x.free());
+}));
+
+for (const status of [403, 507]) test(`T4 a provider ${status} stops before the next body even with a good control`, () => atRest(async x => {
+  duringWalk(x);
+  x.newest.unshift("first");
+  x.f.onEnvelope = id => {
+    if (id === "first") throw Object.assign(new DriveError("denied", status, "synthetic",
+      { providerStatus: status, providerReason: status === 403 ? "forbidden" : "storageFull" }),
+      { operationClass: "gmail_message_read" });
+  };
+  const result = await x.mail();
+  assert.ok(x.f.reads.includes("first"));
+  assert.deepEqual(x.f.calls, []);
+  assert.equal(result.result, "failed");
+  assert.deepEqual(x.f.state().gmail_recent_window.remaining_ids, ["first", "arrival"]);
+  assert.ok(x.free());
 }));

@@ -96,7 +96,7 @@ function morning(t, { restores = 264, retries = 82, changes = 3, pause = 0, expi
           } });
         try {
           const result = await w.run({ ...FAST, concurrency: interrupt || split || loseLease ? 1 : FAST.concurrency,
-            state: current, drive, dailyRecent: lease.dailyRecent,
+            state: current, drive, driveTurn: lease.driveTurn, dailyRecent: lease.dailyRecent,
             statePath: windows ? win32.join('C:\\Synthetic Folder', '.brain-ingest-drive.json') : path,
             receipt(row) { w.receipts.push(row); },
             deadlineAt: lease.deadlineAt, checkpoint: journal.checkpoint, save() {
@@ -394,4 +394,25 @@ test('the first changes request and its retries share one minute, then resume th
   assert.equal(row.drive_files_read, 3);
   assert.equal(state.sync_token, 'c3');
   preserved(state, 264);
+});
+
+test('Windows busy rename preserves the new failure once across reloads and accepts it next run', async t => {
+  const h = morning(t, { windows: true, restores: 0, retries: 0 });
+  const read = h.w.drive.getFileMetadata;
+  let blocked = true;
+  h.w.drive.getFileMetadata = (get, id, opts) => {
+    if (blocked && id === 'new2') throw new Error('single file fault');
+    return read(get, id, opts);
+  };
+  const first = await h.run();
+  assert.ok(h.events.includes('busy'));
+  assert.deepEqual(h.events.filter(id => id.startsWith('new')), ['new2', 'new1', 'new0']);
+  assert.equal(first.row.drive_waiting, 1);
+  assert.equal(first.state.drive_failures['drive:new2'].retryable, true);
+  assert.equal(h.w.log.length, 2);
+  blocked = false;
+  const second = await h.run();
+  assert.deepEqual(h.w.log.map(item => item.id).sort(), ['new0', 'new1', 'new2']);
+  assert.deepEqual(second.state.drive_failures, {});
+  preserved(second.state, 0, 0);
 });

@@ -42,8 +42,10 @@ import { verifiedStoreLead, DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH,
 import { DOCUMENT_SET_ASIDE_EMPTY } from "./worker/src/lib/think-candidate-policy.js";
 import { withoutSavedCallNote } from "./worker/src/lib/saved-call-note.js";
 import { withoutFileOwnerNote } from "./worker/src/lib/file-owner.js";
+import { withoutPartialSearchLine } from "./worker/src/lib/retrieval-status.js";
 import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
 import { projectionQueryCatchupEligible } from "./worker/src/lib/store-d1.js";
+import { sourceNeedsYou } from "./worker/src/lib/health-causes.js";
 import { identityClarificationAnswer } from './worker/src/lib/answer-identity.js';
 import { ANSWER_TIME_GAP, BUSY_BRAIN_LINE, RECORDS_IN_TIME_LINE } from "./worker/src/lib/answer-budget.js";
 import { projectQueryTiming } from './worker/src/lib/query-timing.js';
@@ -262,6 +264,14 @@ function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
   return null;
 }
 
+// A search that lost a part leads with one fixed line. Admit exactly that line,
+// only above cited records and only with the low score such a search must carry.
+function withoutPartialLine(payload) {
+  const contract = payload.answer_contract;
+  return contract?.kind === "document" && [1, 2, 3].includes(contract.rung) && payload.citations.length > 0 &&
+    payload.confidence?.percent <= 10 ? withoutPartialSearchLine(payload) : payload;
+}
+
 // An answer that ran out of time leads with one fixed line. Admit exactly that
 // line, only in front of quoted records and only with its own gap.
 function withoutTimeLine(payload) {
@@ -383,8 +393,8 @@ export function answerResponseContractDiagnostic(payload) {
       !nonemptyResponseText(evidenceGate.error)) {
     return "the Worker returned an incomplete or incompatible evidence gate";
   }
-  // This line stands above everything else in the answer.
-  payload = withoutTimeLine(payload);
+  // These two lines stand above everything else in the answer, in this order.
+  payload = withoutPartialLine(withoutTimeLine(payload));
   const evidenceGateHasError = Boolean(evidenceGate) &&
     Object.prototype.hasOwnProperty.call(evidenceGate, "error");
 
@@ -750,7 +760,7 @@ export function credentialGateRefusalVerdict({ status, text }) {
  * a green acceptance report is being told their brain is current, and a source
  * in one of these states makes that sentence false.
  */
-const FRESHNESS_DEAD = new Set(["stale", "broken", "never_synced", "review"]);
+const stoppedUpdating = (s) => sourceNeedsYou(s.state, s.expected_every_days !== null);
 
 /** One sentence a person can act on at 9pm, per dead state. */
 const FRESHNESS_SENTENCE = {
@@ -759,6 +769,7 @@ const FRESHNESS_SENTENCE = {
     `${s.expected_every_days ?? "?"} day(s); anything added since is not in the brain`,
   broken: (s) => s.reason || "the last sync failed",
   review: () => "the source is held for review and is not current",
+  needs_you: () => "its sign-in ended, so nothing new comes in until somebody signs in again",
   never_synced: () =>
     "expected to refresh but has never completed a sync, so its contents may be missing entirely",
 };
@@ -838,8 +849,9 @@ export function freshnessVerdicts({ ok, status, payload, expectedBackend = "d1" 
     }];
   }
 
-  const dead = sources.filter((s) => FRESHNESS_DEAD.has(s.state));
-  const unscheduled = sources.filter((s) => s.state === "unscheduled");
+  const dead = sources.filter(stoppedUpdating);
+  // Without a schedule nothing is late, also when its last load stopped part way.
+  const unscheduled = sources.filter((s) => s.state === "unscheduled" || (s.state === "stale" && !stoppedUpdating(s)));
   const manual = sources.filter((s) => s.state === "manual");
   const indexing = sources.filter((s) => s.state === "indexing");
   const current = sources.filter((s) => s.state === "ok");

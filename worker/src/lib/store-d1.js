@@ -1,12 +1,18 @@
+import { retryCounts } from "./refresh-item-retry.js";
+import { embeddingThrottled } from "./supabase.js";
 import { cryptoStep } from "./crypto-boundary.js";
 import { promoteCopies, readableCopy, pointer } from './dedupe.js';
 import { singleAttemptEnv, waitForD1 } from './d1-turns.js';
 import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { emailAttachmentPart } from './email-attachment-identity.js';
 import { maskedDropboxScope, dropboxCursorCustody } from "./dropbox-configuration.js";
-import { ownerSourceStatus, sourceStatusLabels } from "./owner-source-status.js";
+import { attachmentCount, lateGap, lateSourceLabels, ownerSourceStatus, sourceStatusLabels } from "./owner-source-status.js";
+import { savedSources } from "./owner-status-sources.js";
+import { readUnreadAttachments } from "./unread-names.js";
 import { sourceHealthProjection } from './health-causes.js';
-import { parseUnreadInputs, unreadInputsFields, unreadInputsOwnerCopy, unreadInputsPrevious, unreadInputsRemedy } from "./unread-inputs.js";
+import { gmailUnreadOwnerCopy, parseUnreadInputs, unreadInputsFields, unreadInputsOwnerCopy, unreadInputsPrevious, unreadInputsRemedy } from "./unread-inputs.js";
+import { INDEXING_STUCK_MS, SOURCE_ARRIVAL_COLUMNS, goodLoadSql, mailLoad, needsRepair, sourceArrivals } from './source-arrivals.js';
+import { judgeSource, stateClock, stateSentence } from './source-state.js';
 import { GOOGLE_CONTENT_PENDING, attachGoogleContentCounts, googleContentSummary, attachGoogleContentDebt } from './google-content-debt.js';
 import { attachMicrosoftRetainedStatus } from "./microsoft-retained-status.js";
 import { sourceSignIns, signInCopy, reconnectUrl, signInProvider } from './provider-signin.js';
@@ -112,6 +118,7 @@ import {
 import { customApiConfigFromEnv, customApiSourceNameClashes } from "./custom-api.js";
 import { RETRIEVAL_HINT_MAX } from "./retrieval-routing.js";
 import { startPersonCalls, placePersonCalls } from "./person-calls.js";
+import { meetingView } from './think-candidate-policy.js';
 import { whoseFile } from "./file-owner.js";
 
 const RRF_K = 60;
@@ -490,8 +497,20 @@ function validatedFilterDates(filters = {}) {
 
 // Private to a verified receipt request. Never accept this as a caller filter.
 export const MAIL_CHANNEL = Symbol('mail channel');
-export function narrowingFilterSql(filters, alias, nextParam) {
+// The laptop stores an Outlook message's local calendar day in document_date.
+// Both listing and authorized reread join documents d. Use the original Graph instant.
+export const mailArrivalSql = `CASE WHEN d.date_source='microsoft:provider_timestamp' AND d.source_id LIKE 'outlook:message:%'
+  THEN CASE WHEN d.date_reliable=1 AND json_valid(d.meta) THEN CASE
+    WHEN json_extract(d.meta,'$.original_received_at') GLOB '[0-9]*T*:*:*Z'
+    THEN CAST(round(unixepoch(json_extract(d.meta,'$.original_received_at'),'subsec')*1000) AS INTEGER) END END
+  ELSE d.document_date END`;
+export function narrowingFilterSql(filters, alias, nextParam, { named = false } = {}) {
   const dates = validatedFilterDates(filters);
+  // `named` is for a statement that already names its records. SQLite has no
+  // row counts here (no ANALYZE), so it could pick the filter's index and walk
+  // a whole source to find fifty known ids. The unary plus changes no
+  // comparison. It only takes the filter's index out of that choice.
+  const own = named ? `+${alias}` : alias;
   const parts = [];
   const params = [];
   const add = (frag, val) => { parts.push(frag.replace("?N", "?" + nextParam++)); params.push(val); };
@@ -502,27 +521,33 @@ export function narrowingFilterSql(filters, alias, nextParam) {
     parts.push(`(${alias}.source=${key} OR (NOT EXISTS (SELECT 1 FROM sources WHERE name=${key})
       AND ${alias}.source IN (SELECT name FROM sources WHERE kind IN (${filters[MAIL_CHANNEL].map(kind => `'${kind}'`).join(',')}))))`);
     params.push(filters.source);
-  } else if (filters.source) add(`${alias}.source = ?N`, filters.source);
+  } else if (filters.source) add(`${own}.source = ?N`, filters.source);
   // Business scope lives on documents. Both retrieval paths hydrate chunks
   // through D1, so this exact predicate is the authority even when Vectorize
   // was queried with the equivalent client pre-filter for candidate recall.
   if (filters.entity_slug) {
     add(`EXISTS (SELECT 1 FROM documents scope_d WHERE scope_d.doc_uid = ${alias}.doc_uid AND scope_d.entity_slug = ?N)`, filters.entity_slug);
   }
-  if (filters.client) add(`${alias}.client = ?N`, filters.client);
-  if (filters.category) add(`${alias}.category = ?N`, filters.category);
-  if (filters.top_folder) add(`${alias}.top_folder = ?N`, filters.top_folder);
-  if (filters.platform) add(`${alias}.platform = ?N`, filters.platform);
+  if (filters.client) add(`${own}.client = ?N`, filters.client);
+  if (filters.category) add(`${own}.category = ?N`, filters.category);
+  if (filters.top_folder) add(`${own}.top_folder = ?N`, filters.top_folder);
+  if (filters.platform) add(`${own}.platform = ?N`, filters.platform);
   // A date filter must not swallow undated rows silently, but it must not keep
   // them either: "since June" cannot be answered by a document with no date.
   // They are excluded, and the undated count is what the gap engine reports.
-  if (dates.from !== null) add(`${alias}.document_date >= ?N`, dates.from);
-  if (dates.to !== null) add(`${alias}.document_date <= ?N`, dates.to);
-  return { clause: parts.length ? " AND " + parts.join(" AND ") : "", params, nextParam };
+  // Preserve the date index. Local midnight encoded as UTC can differ by more than a day.
+  if (filters[MAIL_CHANNEL] && alias === 'd') {
+    if (dates.from !== null) add('d.document_date >= ?N', dates.from - 2 * 86400000);
+    if (dates.to !== null) add('d.document_date <= ?N', dates.to + 2 * 86400000);
+  }
+  const stamp = filters[MAIL_CHANNEL] ? mailArrivalSql : `${own}.document_date`;
+  if (dates.from !== null) add(`${stamp} >= ?N`, dates.from);
+  if (dates.to !== null) add(`${stamp} <= ?N`, dates.to);
+  return { clause: parts.length ? " AND " + parts.join(" AND ") : "", parts, params, nextParam };
 }
 
-export function filterSql(filters = {}, alias = "c", nextParam = 3) {
-  const narrowed = narrowingFilterSql(filters, alias, nextParam);
+export function filterSql(filters = {}, alias = "c", nextParam = 3, options = {}) {
+  const narrowed = narrowingFilterSql(filters, alias, nextParam, options);
   if (alias === "c") narrowed.clause = activeChunkSql(alias) + narrowed.clause;
   return narrowed;
 }
@@ -661,6 +686,18 @@ const KEYWORD_INITIAL_CANDIDATES = 400;
 // exact eligible query below still owns the result and the requested limit.
 const KEYWORD_MAX_CANDIDATES = 800;
 const KEYWORD_RECOVERY_CANDIDATES = 400;
+// A filter used to join `chunks` while ranking. That opened the wide text row
+// of every hit: on a Brain with a million chunks, 8 to 18 seconds for one
+// question in a database that runs one statement at a time. A filter is now a
+// set of chunk ids, read from its column's own index and compared with the
+// rowid FTS5 already holds. Only columns with such an index belong here.
+const KEYWORD_SET_COLUMNS = ["source", "client", "category", "top_folder", "platform", "document_date"];
+// Building a larger set costs more than it saves. That filter then waits for
+// the page, which looks through this many times the requested rows, best first.
+// Chunk ids come from one index. Each document has to be opened for its key.
+const KEYWORD_SET_CHUNKS = 150_000;
+const KEYWORD_SET_DOCUMENTS = 10_000;
+const KEYWORD_WIDE_PAGES = 50;
 
 function keywordCandidateLimit(value) {
   // Only a code-built, bounded integer may become SQL text. A literal keeps
@@ -699,6 +736,59 @@ function keywordQueryPlan(query) {
 export function keywordSearchTerms(query) {
   return keywordQueryPlan(query).terms;
 }
+
+/** The rules of one keyword search as sets of chunk ids. */
+function keywordIdSets(filter, scope, access) {
+  // One set per column, because two columns in one set would open the rows
+  // again. Both ends of a date range are the same column.
+  const sets = KEYWORD_SET_COLUMNS
+    .map(column => filter.parts.filter(part => part.startsWith(`c.${column} `)).join(" AND "))
+    .filter(Boolean)
+    .map(rule => ({ ids: `SELECT c.id FROM chunks c WHERE 1 = 1 AND ${rule}`,
+      sample: `SELECT 1 FROM chunks c WHERE ${rule}`, most: KEYWORD_SET_CHUNKS }));
+  const ofDocuments = (from, uid, rules) => sets.push({
+    ids: `SELECT c.id FROM ${from} CROSS JOIN chunks c ON c.doc_uid = ${uid} WHERE 1 = 1${rules}`,
+    sample: `SELECT 1 FROM ${from} WHERE 1 = 1${rules}`, most: KEYWORD_SET_DOCUMENTS });
+  // Entity and zone belong to the document. A chunk holds only a copy of the
+  // source, which must not decide who may read it.
+  const entity = /scope_d\.(entity_slug = \?\d+)/.exec(filter.clause)?.[1];
+  const [grant, grantEntity] = [/grant_id = \?\d+/, /entity_slug = \?\d+/].map(rule => rule.exec(access.clause)?.[0]);
+  const rules = (entity ? ` AND d.${entity}` : "") + scope.clause + (grant ? "" : access.clause);
+  if (rules) ofDocuments("documents d", "d.doc_uid", rules);
+  // A grant has its own short list, however large its entity is.
+  if (grant) ofDocuments("document_access_documents listed", "listed.document_id",
+    ` AND listed.${grant} AND listed.${grantEntity} AND listed.revoked_at IS NULL`);
+  return sets;
+}
+
+/**
+ * Let the ranking statement itself choose which sets to use, so that one
+ * search stays one turn in the database. Few hits need no set: the page reads
+ * them all. A set only decides what is ranked. The page repeats every rule, and
+ * `pages` is how many times the requested rows the ranking hands over to it.
+ */
+function keywordSetChoice(sets, limit) {
+  // A rule without an index of its own is decided by the page alone.
+  if (!sets.length) return { predicates: "", pages: String(KEYWORD_WIDE_PAGES) };
+  const wide = KEYWORD_WIDE_PAGES * limit;
+  const small = sets.map((set, i) => `CASE WHEN many
+        THEN (SELECT count(*) <= ${set.most} FROM (${set.sample} LIMIT ${set.most + 1})) ELSE 0 END AS small_${i}`);
+  return {
+    plan: `keyword_hits AS MATERIALIZED (
+      SELECT count(*) > ${wide} AS many FROM (SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT ${wide + 1})
+    ), keyword_plan AS MATERIALIZED (
+      SELECT ${small.join(", ")} FROM keyword_hits
+    ), `,
+    predicates: sets.map((set, i) => `
+        AND CASE WHEN (SELECT small_${i} FROM keyword_plan) THEN ${inKeywordSet(set)} ELSE 1 END`).join(""),
+    // With every filter applied, a long page still meets a retired row now and
+    // then. A second one spares it a second ranking.
+    pages: `(SELECT CASE WHEN ${sets.map((_, i) => `small_${i}`).join(" AND ")}
+        THEN ${limit < 50 ? 1 : 2} ELSE ${KEYWORD_WIDE_PAGES} END FROM keyword_plan)`,
+  };
+}
+// Without the plus, FTS5 is searched again for every id in the set.
+const inKeywordSet = set => `+chunks_fts.rowid IN (${set.ids})`;
 
 // Omit an oversized field before it crosses the binding. A partial projection
 // cannot establish authority or clear the admission screen.
@@ -774,7 +864,7 @@ function rankedMailBody(row) {
   } catch { return false; }
 }
 
-export async function searchKeyword(env, query, { limit, filters = {}, access = null, scope = null, readPlan = "standard", boundThinkText = false, exactOwnerNote = false } = {}) {
+export async function searchKeyword(env, query, { limit, filters = {}, access = null, scope = null, readPlan = "standard", boundThinkText = false, exactOwnerNote = false, citationCheck = false } = {}) {
   const terms = keywordSearchTerms(query);
   if (!terms && !exactOwnerNote) return [];
 
@@ -782,39 +872,46 @@ export async function searchKeyword(env, query, { limit, filters = {}, access = 
   const sc = scopeSql(scope, "d", f.nextParam);
   const a = documentAccessSql(access, "c", "d", sc.nextParam);
   const narrowing = f.clause + sc.clause + a.clause;
+  const sets = keywordIdSets(f, sc, a);
   const projection = (score) => `
     SELECT ${retrievalCandidateProjection(boundThinkText, false, {uri:'d.uri', occurred_at:retrievalOccurredAt})},
            ${score} AS score`;
   // Drive the joins from FTS or its materialized page. In recovery, a corpus
   // index must not become the outer loop for a broad source or date filter.
-  const chunkJoin = (rowid) => `
-    CROSS JOIN chunks c ON c.id = ${rowid}`;
-  const corpusJoins = (rowid) => `${chunkJoin(rowid)}
+  const corpusJoins = (rowid) => `
+    CROSS JOIN chunks c ON c.id = ${rowid}
     CROSS JOIN documents d ON d.doc_uid = c.doc_uid`;
   const joins = (rowid) => `${corpusJoins(rowid)}
     LEFT JOIN sources src ON src.name = d.source`;
-  const rankNarrowingJoins = sc.clause || a.clause ? corpusJoins("chunks_fts.rowid")
-    : f.clause ? chunkJoin("chunks_fts.rowid") : "";
   const visibility = (memoryClause, withCurrentPointer) =>
     `${activeChunkSql("c", "d")}${customApiVisibilitySql("d", withCurrentPointer)}${memoryClause}`;
 
-  // Recovery samples FTS before joining or checking visibility. Its caller
-  // reports unknown coverage because the page may omit eligible hits.
+  // For a newest-title check or a current question, stream FTS backwards
+  // before both limits. Historical lookups keep their original page, and so does
+  // the second look ("oldest") of the title check. Within either page the title
+  // check applies newestCitation's tie-breaks: a whole Drive batch can share a
+  // timestamp. Either sample can omit eligible hits, so the caller still
+  // reports unknown coverage.
+  const newestFirst = readPlan === "bounded_keyword" &&
+    (citationCheck ? citationCheck !== "oldest" : hasExplicitCurrentIntent(query));
+  const recoveryOrder = citationCheck
+    ? "coalesce(d.document_date, d.ingested_at) DESC, d.ingested_at DESC, d.doc_uid, top.rowid"
+    : newestFirst ? "top.rowid DESC" : "top.rowid";
   const recoverySql = (memoryClause, withCurrentPointer) => `
     WITH keyword_recovery_candidates AS MATERIALIZED (
-      SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT ${KEYWORD_RECOVERY_CANDIDATES}
+      SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1${newestFirst ? " ORDER BY rowid DESC" : ""} LIMIT ${KEYWORD_RECOVERY_CANDIDATES}
     )
     ${projection("0")}
     FROM keyword_recovery_candidates top${joins("top.rowid")}
     WHERE d.deleted_at IS NULL${narrowing}${visibility(memoryClause, withCurrentPointer)}
-    ORDER BY top.rowid LIMIT ?2`;
+    ORDER BY ${recoveryOrder} LIMIT ?2`;
 
-  const sql = (candidateLimit, rankJoins, rankPredicates, pagePredicates) => `
-    WITH keyword_candidates AS MATERIALIZED (
+  const sql = (candidateLimit, rankJoins, rankPredicates, pagePredicates, { plan = "", pages = "" } = {}) => `
+    WITH ${plan}keyword_candidates AS MATERIALIZED (
       SELECT chunks_fts.rowid AS rowid, bm25(chunks_fts) AS score
       FROM chunks_fts${rankJoins}
       WHERE chunks_fts MATCH ?1${rankPredicates}
-      ORDER BY score, rowid LIMIT ${candidateLimit}
+      ORDER BY score, rowid LIMIT ${candidateLimit}${pages && ` * ${pages}`}
     ), keyword_matches AS (
       ${projection("top.score")}, top.rowid AS _keyword_rowid
       FROM keyword_candidates top${joins("top.rowid")}
@@ -822,7 +919,7 @@ export async function searchKeyword(env, query, { limit, filters = {}, access = 
       ORDER BY top.score, top.rowid LIMIT ?2
     )
     SELECT keyword_matches.*,
-           (SELECT count(*) FROM keyword_candidates) AS _keyword_candidate_count
+           (SELECT count(*) FROM keyword_candidates)${pages && ` / ${pages}`} AS _keyword_candidate_count
     FROM (SELECT 1) LEFT JOIN keyword_matches ON 1 = 1
     ORDER BY score, _keyword_rowid`;
 
@@ -846,8 +943,8 @@ export async function searchKeyword(env, query, { limit, filters = {}, access = 
         return env.DB.prepare(recoverySql(memoryClause, withCurrentPointer)).bind(...params).all();
       }
       const visible = visibility(memoryClause, withCurrentPointer);
-      const rankedPage = async (candidateLimit, rankJoins, rankPredicates, pagePredicates) => {
-        const response = await env.DB.prepare(sql(candidateLimit, rankJoins, rankPredicates, pagePredicates)).bind(...params).all();
+      const rankedPage = async (...shape) => {
+        const response = await env.DB.prepare(sql(...shape)).bind(...params).all();
         const page = response.results || [];
         // The outer join preserves the count even if every candidate was
         // excluded. Never mistake that sentinel for an eligible chunk.
@@ -862,13 +959,17 @@ export async function searchKeyword(env, query, { limit, filters = {}, access = 
         // revision and current-document checks to this bounded page, so a
         // broad source need not inspect every matched document's metadata.
         const candidates = narrowing ? limit : Math.min(KEYWORD_MAX_CANDIDATES, Math.max(KEYWORD_INITIAL_CANDIDATES, 10 * limit));
-        const page = await rankedPage(narrowing ? "?2" : keywordCandidateLimit(candidates), rankNarrowingJoins, narrowing, visible);
+        const choice = narrowing ? keywordSetChoice(sets, limit) : { predicates: "" };
+        const page = await rankedPage(narrowing ? "?2" : keywordCandidateLimit(candidates), "", choice.predicates, narrowing + visible, choice);
         if (page.results.length >= limit || page.candidateCount !== candidates) return page;
       }
+      // Too many of the best rows were ruled out. Rank everything inside the
+      // filters, still without opening a row per hit, and read down that list.
+      if (narrowing) return rankedPage("-1", "", sets.map(set => ` AND ${inKeywordSet(set)}`).join(""), narrowing + visible);
       // Rank only eligible rows and materialize at most the requested page.
       // This also preserves SQLite's zero/negative LIMIT semantics for direct
       // store callers. Public search supplies a fixed positive candidate depth.
-      return rankedPage("?2", corpusJoins("chunks_fts.rowid"), narrowing + visible, "");
+      return rankedPage("?2", corpusJoins("chunks_fts.rowid"), visible, "");
     };
     return readWithCustomApiVisibility(env, execute, { probe: readPlan !== "bounded_keyword" });
   };
@@ -928,7 +1029,7 @@ async function nameVariantMetadata(env, { filters, access, scope, boundThinkText
 async function hydrateNameMetadata(env, candidates, options) {
   const ids = [...new Set(candidates.map(row => row.doc_uid).filter(Boolean))].slice(0, 10);
   if (!ids.length) return [];
-  const f = filterSql(options.filters, "d", ids.length + 1);
+  const f = filterSql(options.filters, "d", ids.length + 1, { named: true });
   const sc = scopeSql(options.scope, "d", f.nextParam);
   const a = documentAccessSql(options.access, "c", "d", sc.nextParam);
   const run = memoryClause => readWithCustomApiVisibility(env, withCurrentPointer => env.DB.prepare(`
@@ -1006,7 +1107,7 @@ export async function unchunkedTaxDocumentCandidates(env, {
 }
 
 /** Vector search over Vectorize, hydrated and filtered in D1. */
-export async function searchVector(env, embedding, { limit, filters = {}, scope = null, timing = null, boundThinkText = false, onIncompleteProjection } = {}) {
+export async function searchVector(env, embedding, { limit, filters = {}, scope = null, timing = null, boundThinkText = false, onIncompleteProjection, read = run => run() } = {}) {
   const topK = Math.min(limit, VECTOR_TOPK_MAX);
   const vectorFilter = await vectorFilterFor(filters);
   const hasFilter = Object.keys(vectorFilter).length > 0;
@@ -1044,9 +1145,9 @@ export async function searchVector(env, embedding, { limit, filters = {}, scope 
   let hashMap = new Map();
   if (hashed.length && !boundThinkText) {
     const ph = hashed.map((_, i) => "?" + (i + 1)).join(",");
-    const { results: mapped } = await env.DB.prepare(
+    const { results: mapped } = await read(() => env.DB.prepare(
       `SELECT chunk_uid, vector_id FROM chunks WHERE vector_id IN (${ph})`
-    ).bind(...hashed).all();
+    ).bind(...hashed).all());
     hashMap = new Map((mapped || []).map((r) => [r.vector_id, r.chunk_uid]));
   }
   const resolved = ids.map((i) => hashMap.get(i) || i);
@@ -1067,7 +1168,7 @@ export async function searchVector(env, embedding, { limit, filters = {}, scope 
     const match = `c.chunk_uid IN (${slots.join(",")})`;
     const extras = {uri:'d.uri', occurred_at:retrievalOccurredAt,
       ...(hashedPredicate ? {retrieval_vector_id:`CASE WHEN ${hashedPredicate} THEN c.vector_id END`} : {})};
-    const f = filterSql(filters, "c", batch.length + 1);
+    const f = filterSql(filters, "c", batch.length + 1, { named: true });
     const sc = scopeSql(scope, "d", f.nextParam);
     const sql = (memoryClause, withCurrentPointer = true) =>
       `SELECT ${retrievalCandidateProjection(boundThinkText, false, extras)}
@@ -1082,7 +1183,7 @@ export async function searchVector(env, embedding, { limit, filters = {}, scope 
     };
     let response;
     try {
-      response = await run(currentMemorySql("d"));
+      response = await read(() => run(currentMemorySql("d")));
     } catch (error) {
       if (!await legacySchemaMayReadWithoutMemorySupersessions(env, error)) throw error;
       response = await run("");
@@ -1134,8 +1235,9 @@ export async function search(env, {
     throw retrievalFilterError("invalid_supplemental_filters", "supplemental retrieval filters are invalid");
   }
   for (const hint of supplementalFilters) validatedFilterDates(hint);
-  // Search owns the two keyword plans. Hydration and readiness also have
-  // single-read budgets and must not replay independently under pressure.
+  // Search owns every repeat: the two keyword plans, and one more try for each
+  // stage that D1 refused (onceMore). Readiness keeps its single read. Nothing
+  // else may replay independently under pressure.
   env = singleAttemptEnv(env);
   // Reading mail by the time it came in is independent of relevance. Do it
   // before FTS, embedding, vector queries and successor discovery. Only the
@@ -1209,11 +1311,29 @@ export async function search(env, {
       return { attempted: true, results: [], error };
     },
   );
+  // A 7429 means that D1 had no room and ran nothing. Asking once more after a
+  // short pause saves half a search when two people ask at the same moment. The
+  // first keyword read has its smaller plan for this (below). All other reads of
+  // a stage share one repeat. A timeout is not repeated: that read may still run.
+  const askedAgain = new Set();
+  const onceMore = async (stage, run) => {
+    try { return await run(); } catch (error) {
+      if (askedAgain.has(stage) || memorySupersessionIntegrityFailure(error) ||
+          searchFailureCategory(error).category !== "d1_overloaded") throw error;
+      askedAgain.add(stage);
+      console.warn(JSON.stringify({ event: "d1_pressure", code: 7429, attempt: 1 }));
+      await waitForD1(150, 350);
+      return run();
+    }
+  };
+  const vectorLane = filters => settleModality("vector", measureQueryStage(timing, "vector", () =>
+    searchVector(env, resolvedEmbedding, { limit: pool, filters, scope, timing, boundThinkText, onIncompleteProjection,
+      read: run => onceMore("vector", run) })));
   let recovery = readPlan === "bounded_keyword";
   let retrievalCoverage;
   const runKeyword = plan => settleModality("keyword",
     measureQueryStage(timing, "keyword", () => searchKeyword(env, query, {
-      limit: pool, filters, access, scope, readPlan: plan, boundThinkText,
+      limit: pool, filters, access, scope, readPlan: plan, boundThinkText, citationCheck: requireKeywordRead,
     })));
   const keywordAttemptPromise = (async () => {
     let attempt = await runKeyword(readPlan);
@@ -1244,10 +1364,10 @@ export async function search(env, {
   const hintAttemptsPromise = keywordAttemptPromise.then(base => recovery ? [] :
     Promise.all(supplementalFilters.map(async hint => {
       const [keyword, vector] = await Promise.all([
-        settleModality("keyword", measureQueryStage(timing, "keyword", () =>
-          searchKeyword(env, query, { limit: pool, filters: hint, access, scope, boundThinkText }))),
+        settleModality("keyword", measureQueryStage(timing, "keyword", () => onceMore("keyword", () =>
+          searchKeyword(env, query, { limit: pool, filters: hint, access, scope, boundThinkText })))),
         vectorEligible
-          ? settleModality("vector", measureQueryStage(timing, "vector", () => searchVector(env, resolvedEmbedding, { limit: pool, filters: hint, scope, timing, boundThinkText, onIncompleteProjection })))
+          ? vectorLane(hint)
           : Promise.resolve({ attempted: false, results: [], error: null }),
       ]);
       return { keyword, vector };
@@ -1255,7 +1375,7 @@ export async function search(env, {
   const [keywordAttempt, vectorAttempt, projection, hintAttempts] = await Promise.all([
     keywordAttemptPromise,
     vectorEligible
-      ? settleModality("vector", measureQueryStage(timing, "vector", () => searchVector(env, resolvedEmbedding, { limit: pool, filters, scope, timing, boundThinkText, onIncompleteProjection })))
+      ? vectorLane(filters)
       : Promise.resolve({ attempted: false, results: [], error: null }),
     // Vectorize may return some old/current candidates while a newer accepted
     // changeset is still processing. Non-empty semantic results therefore do
@@ -1288,8 +1408,8 @@ export async function search(env, {
   const expansionRows = [];
   let expansionFailed = false;
   const extraKeyword = async (text, depth = pool, exactOwnerNote = false) => {
-    const attempt = await settleModality("keyword", measureQueryStage(timing, "keyword", () =>
-      searchKeyword(env, text, { limit: depth, filters, access, scope, boundThinkText, exactOwnerNote })));
+    const attempt = await settleModality("keyword", measureQueryStage(timing, "keyword", () => onceMore("keyword", () =>
+      searchKeyword(env, text, { limit: depth, filters, access, scope, boundThinkText, exactOwnerNote }))));
     if (memorySupersessionIntegrityFailure(attempt.error)) throw attempt.error;
     if (attempt.error) expansionFailed = true;
     if (attempt.results.some(row => row.retrieval_projection_incomplete)) onIncompleteProjection();
@@ -1305,7 +1425,7 @@ export async function search(env, {
   // exact verified correction edges from a bounded, authorized historical seed
   // page; never republish the suppressed predecessor as current evidence.
   if (!recovery && !keywordAttempt.error && keywordAttempt.results.length===0) {
-    try { expansionRows.push(...await discoverCorrectionSearchSeeds(env,query,{filters,access,scope,boundThinkText,onIncompleteProjection})); }
+    try { expansionRows.push(...await onceMore("keyword", () => discoverCorrectionSearchSeeds(env,query,{filters,access,scope,boundThinkText,onIncompleteProjection}))); }
     catch(error) {
       if(memorySupersessionIntegrityFailure(error)) throw error;
       expansionFailed=true;
@@ -1328,7 +1448,7 @@ export async function search(env, {
     if (expansionFailed) continue;
     if (metadata === null) {
       try {
-        metadata = await nameVariantMetadata(env, { filters, access, scope, boundThinkText, names });
+        metadata = await onceMore("keyword", () => nameVariantMetadata(env, { filters, access, scope, boundThinkText, names }));
         metadataIncomplete = metadata.some(row => row.retrieval_projection_incomplete);
       }
       catch (error) {
@@ -1341,7 +1461,7 @@ export async function search(env, {
       (row.retrieval_projection_incomplete && row['name_match_' + index]));
     if (exactMetadata.length) {
       try {
-        const hydrated = await hydrateNameMetadata(env, exactMetadata, nameHydrationOptions);
+        const hydrated = await onceMore("keyword", () => hydrateNameMetadata(env, exactMetadata, nameHydrationOptions));
         const omitted = new Set(exactMetadata.filter(row => row.retrieval_projection_incomplete).map(row => row.doc_uid));
         expansionRows.push(...hydrated.map(row => omitted.has(row.doc_uid)
           ? {...row, retrieval_projection_incomplete:1} : row));
@@ -1357,8 +1477,8 @@ export async function search(env, {
     if (!variant) continue;
     const matched = await extraKeyword(variant.matched);
     try {
-      const hydrated = await hydrateNameMetadata(env,
-        metadata.filter(row => containsName(row, variant.matched)), nameHydrationOptions);
+      const hydrated = await onceMore("keyword", () => hydrateNameMetadata(env,
+        metadata.filter(row => containsName(row, variant.matched)), nameHydrationOptions));
       matched.push(...hydrated);
     } catch (error) {
       if (memorySupersessionIntegrityFailure(error)) throw error;
@@ -1374,8 +1494,12 @@ export async function search(env, {
   const kw = keywordAttempt.results.map(assessStoredProvenance);
   const expanded = expansionRows.map(assessStoredProvenance);
   const vec = vectorAttempt.results.map(assessStoredProvenance);
-  const keywordFailed = (keywordAttempt.attempted && Boolean(keywordAttempt.error)) || expansionFailed;
-  const vectorFailed = vectorAttempt.attempted && Boolean(vectorAttempt.error);
+  // A hint lane looks where the main lanes did not reach. When D1 refused it
+  // twice, that part was not searched, and the reader has to know.
+  const refused = lane => hintAttempts.some(attempt =>
+    searchFailureCategory(attempt[lane].error).category === "d1_overloaded");
+  const keywordFailed = (keywordAttempt.attempted && Boolean(keywordAttempt.error)) || expansionFailed || refused("keyword");
+  const vectorFailed = (vectorAttempt.attempted && Boolean(vectorAttempt.error)) || refused("vector");
 
   // Empty is a valid result from either modality. A zero-row success must never
   // be guessed into an outage, just as a caught query error must never be
@@ -1584,7 +1708,7 @@ export async function search(env, {
   // hoisted above better-ranked documents; a linked row that collapse removed
   // stays, directly after the row that took its family slot.
   fused = await attachMicrosoftRetainedStatus(env, fused, { access, scope });
-  fused = await attachGoogleContentDebt(env, fused);
+  fused = await attachGoogleContentDebt(env, fused, { kept: access === null && scopeIsUnrestricted(scope) });
   const collapsed = newestGmail ? fused : collapseTitleFamilies(fused, query);
   const kept = new Set(collapsed.map(row => row.doc_uid));
   const removedLinked = fused.filter(row => row.selection?.state === 'unresolved' && !kept.has(row.doc_uid));
@@ -1629,6 +1753,7 @@ async function projectSearchPage(env, fused, { query, filters, access, scope, li
       [UNREADABLE_SOURCE_CHUNK]: _internalUnreadableSourceChunk,
       scanned: _unverifiedScanned,
       note_saved_at: noteSavedAt,
+      kept_copy: keptCopy,
       ...publicRow
     } = row;
     const writeProvenance = publicOwnerNoteProvenance(
@@ -1640,8 +1765,8 @@ async function projectSearchPage(env, fused, { query, filters, access, scope, li
       row.authority_meta ?? row._authority_meta,
       publicRow.source_id,
     );
-    const whose = forOwner ? whoseFile(row, { owner: env.BRAIN_OWNER }) : null;
-    documents.push(attachEvidenceLineage({
+    const whose = forOwner ? whoseFile(row, { owner: env.BRAIN_OWNER, kept: keptCopy }) : null;
+    documents.push(attachEvidenceLineage(meetingView({
       ...publicRow,
       ...calendarCancellationPresentation(row),
       ...(/^calendar:(?:event_start|all_day_start)$/.test(row.date_source || '')
@@ -1654,7 +1779,7 @@ async function projectSearchPage(env, fused, { query, filters, access, scope, li
       authority,
       lineage: lineage.lineage,
       ...(writeProvenance ? { write_provenance: writeProvenance } : {}),
-    }, lineage));
+    }), lineage));
   }
   await annotateLineageFamilyTokens(documents);
   finishAuthority();
@@ -3132,6 +3257,12 @@ async function drainOutboxBatch(env, {
     selectedPending.map((row) => [row.chunk_uid, row.generation])
   );
   const poisoned = [];
+  // A provider hold applies to the invocation. Nothing has been submitted
+  // yet. Leave every generation queued without charging it a failed attempt.
+  const throttled = async () => ({
+    drained:0, deleted:0, upserted:0, submitted:0, waiting:0, failed:0,
+    errors:[], provider_hold:true, ...await remainingReceipt(selectedPending.length),
+  });
 
   // Embed in groups when the caller can. One round trip per group instead of one
   // per chunk is the difference between 1,200 chunks/hour and a number that
@@ -3150,11 +3281,13 @@ async function drainOutboxBatch(env, {
           throw new Error(`embedBatch returned ${out?.length ?? 0} vectors for ${group.length} texts`);
         }
         out.forEach((v, k) => { embedded[i + k] = v; });
-      } catch {
+      } catch (error) {
+        if (embeddingThrottled(error)) return throttled();
         for (let k = 0; k < group.length; k++) {
           try {
             embedded[i + k] = await embed(group[k].text);
           } catch (e) {
+            if (embeddingThrottled(e)) return throttled();
             poisoned.push({ chunk_uid: group[k].chunk_uid, error: String(e.message || e).slice(0, 200) });
           }
         }
@@ -3170,6 +3303,7 @@ async function drainOutboxBatch(env, {
       try {
         values = await embed(row.text);
       } catch (e) {
+        if (embeddingThrottled(e)) return throttled();
         // One unembeddable chunk must not strand every chunk behind it. Record the
         // failure against that row and carry on; the queue keeps draining.
         poisoned.push({ chunk_uid: row.chunk_uid, error: String(e.message || e).slice(0, 200) });
@@ -3236,7 +3370,7 @@ async function drainOutboxBatch(env, {
       failureCode: "embedding_failure",
       error: poison.error,
       now: lease.now(),
-    }))).catch(() => {});
+    })));
   }
 
   return {
@@ -3245,6 +3379,7 @@ async function drainOutboxBatch(env, {
     upserted: 0,
     submitted,
     waiting: submitted,
+    deferred: poisoned.length,
     failed: poisoned.length,
     ...await remainingReceipt(submitted + poisoned.length),
     errors: poisoned.slice(0, 3).map((p) => p.error),
@@ -3339,7 +3474,10 @@ async function drainOutboxWithLease(env, options, lease) {
     // confirms it without another embedding bill.
     if (!result.has_remaining) break;
     if (part.waiting && !part.submitted) break;
-    if (!part.drained && !part.submitted) break;
+    if (part.provider_hold) { result.provider_hold=true; break; }
+    // Moving a bad row out of the eligible set is progress only after its
+    // exact-generation retry receipt is durable. The normal caps still apply.
+    if (!part.drained && !part.submitted && !part.deferred) break;
   }
 
   if (!result.has_remaining) {
@@ -4167,7 +4305,6 @@ export async function diagnose(env, {
  *    manual rather than broken. Calling it stale would be blaming the client for
  *    a limit of the architecture.
  */
-const INDEXING_STUCK_MS = 6 * 60 * 60 * 1000;
 const SOURCE_REVIEW_ISSUE_CODE = "SAFETY_REVIEW_REQUIRED";
 const AUTOMATABLE_SOURCE_KINDS = new Set(["drive", "gmail", "calendar", "custom_api"]);
 const REFRESHABLE_SOURCE_KINDS = new Set([
@@ -4201,6 +4338,9 @@ function sourceOwnerRemedy(source, concern = "refresh") {
     ? "Check this source's connection and schedule, then run its normal refresh again."
     : "Run a complete source load with no item or date limit, then resolve every reported skip or failure.";
 }
+
+/** What a gap knows beside the state of its source. The state itself has one sentence in every place (source-state.js). */
+const BESIDE = Symbol("beside the state");
 
 function gapWithRemedy(source, concern, gap) {
   const remedy = sourceOwnerRemedy(source, concern);
@@ -4506,7 +4646,7 @@ export const sourceFreshnessSql = ({
   ${includeStorageCounts ? `WITH source_storage AS (
     SELECT d.source, COUNT(*) AS stored_documents,
            MAX(CASE WHEN d.date_reliable=1 AND typeof(d.document_date)='integer'
-             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN d.document_date END) AS newest_item_at,
+             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN ${mailArrivalSql} END) AS newest_item_at,
            SUM(EXISTS (SELECT 1 FROM chunks c WHERE c.doc_uid=d.doc_uid AND trim(c.text) <> '')) AS text_documents
       FROM documents d
      WHERE d.deleted_at IS NULL${customApiVisibilitySql('d', includeCurrentCustomApi)}${freshnessSourceFilter('d.source', sourceCount)}
@@ -4518,7 +4658,7 @@ export const sourceFreshnessSql = ({
          COALESCE(storage.text_documents,0) AS text_documents` : ''}
     FROM (
       SELECT s.name, s.kind, s.zone, s.status, s.last_ingest_at, ${includeUploadHistory ? completeHistorySql : "s.last_complete_sweep_at"} AS last_complete_sweep_at,
-             s.expected_refresh_seconds, s.stale_reason, s.document_count,
+             s.expected_refresh_seconds, s.stale_reason, s.document_count, s.cursor_updated_at,${SOURCE_ARRIVAL_COLUMNS},
              ${includeDetails
                ? `${gmailIngestDetailSql}, ${includeGmailOmissions ? gmailPreviousGoodSql : "NULL AS gmail_previous_good"},
                  ${includeGmailOmissions ? `CASE WHEN s.kind = 'gmail' THEN ${gmailUnreadableCountSql} END`
@@ -4526,7 +4666,9 @@ export const sourceFreshnessSql = ({
                  ${includeGmailSetAside ? gmailSetAsideSql + "," : ""} ${CUSTOM_API_ENDPOINT_EVENT_COLUMNS}`
                : ""}
              ${includeCustomApiJobs
-               ? `COALESCE(
+               ? `(SELECT sr.started_at FROM sync_runs sr WHERE sr.source = s.name AND typeof(sr.started_at) <> 'text'
+                     ORDER BY sr.started_at DESC LIMIT 1) AS last_run_at,
+                   COALESCE(
                    (SELECT MIN(sr.started_at)
                       FROM sync_runs sr
                      WHERE sr.source = s.name AND sr.finished_at IS NULL),
@@ -4554,13 +4696,13 @@ export const sourceFreshnessSql = ({
              'unregistered' AS kind, NULL AS zone, 'unregistered' AS status,
              NULL AS last_ingest_at, NULL AS last_complete_sweep_at,
              NULL AS expected_refresh_seconds, NULL AS stale_reason,
-             NULL AS document_count,
+             NULL AS document_count, NULL AS cursor_updated_at, NULL AS last_saved_at, NULL AS last_moved_at,
              ${includeDetails
                ? `NULL AS gmail_ingest_detail, NULL AS gmail_previous_good, NULL AS gmail_unreadable_count,
                   ${includeGmailSetAside ? "NULL AS gmail_set_aside," : ""}
                   NULL AS custom_api_attempt_at, NULL AS custom_api_ingest_detail, NULL AS custom_api_error_detail,`
                : ""}
-             NULL AS indexing_started_at,
+             ${includeCustomApiJobs ? "NULL AS last_run_at," : ""} NULL AS indexing_started_at,
              NULL AS retired_at,
              0 AS registered
         FROM document_source_inventory source_inventory
@@ -4602,7 +4744,18 @@ function assessCoverageRows(rows, {
     if (!Number.isSafeInteger(total)) throw new Error("source count exceeds the safe integer range");
     const last = s.last_ingest_at ? Date.parse(s.last_ingest_at) : NaN;
     const ageSec = Number.isFinite(last) ? Math.floor((now - last) / 1000) : null;
-    const days = ageSec === null ? null : Math.floor(ageSec / 86400);
+    // The full check can be months old while records come in every day.
+    const { arriving: comes, coming, newest, saved } = sourceArrivals({ ...s, indexing_started_at: s.indexing_started_at ?? activeCustomJobs.get(String(s.name)) ?? null }, now);
+    // Without a schedule no next load goes on by itself, so the advice to load it again stays.
+    const arriving = comes && Number(s.expected_refresh_seconds) > 0;
+    const newestSec = newest === null ? ageSec : Math.floor((now - newest) / 1000);
+    const days = newestSec === null ? null : Math.floor(newestSec / 86400);
+    const stillArriving = arriving ? { still_arriving: true } : {};
+    const comesIn = arriving && (coming ? `New records from the "${s.name}" source do come in; the newest was saved ${refreshDuration(Math.floor((now - saved) / 1000))} ago.`
+      : `The "${s.name}" source is still being checked; the last run that got something done was ${refreshDuration(newestSec)} ago.`);
+    // "Reconnect" and "load it all again" are no advice for a source that does bring records in.
+    const advise = (concern, gap) => arriving && !needsRepair(s.stale_reason)
+      ? { ...gap, remedy: "No action needed. The next loads go on with what still waits." } : gapWithRemedy(s, concern, gap);
     const retirement = sourceRetirementState(s);
     if (retirement.retired) {
       if (!s.last_complete_sweep_at) {
@@ -4646,13 +4799,18 @@ function assessCoverageRows(rows, {
       });
     }
     if (checkpointPending) {
+      // Nothing came in and no run moved for longer than its rhythm: it does not load any more,
+      // so no answer may say that it is still loading. The code below is what makes them say it.
+      const halted = !arriving && Number(s.expected_refresh_seconds) > 0 && newestSec > s.expected_refresh_seconds * 1.5;
       gaps.push({
         type: "coverage_stale",
         source: s.name,
-        ...(s.kind === "drive" && ["ready", "indexing"].includes(s.status) && s.stale_reason === DRIVE_CHECKPOINT_PENDING
+        ...(!halted && s.kind === "drive" && ["ready", "indexing"].includes(s.status) && s.stale_reason === DRIVE_CHECKPOINT_PENDING
           ? { reason_code: DRIVE_CHECKPOINT_PENDING } : {}),
         days_since_ingest: days,
+        ...(halted ? { expected_every_days: Math.round(s.expected_refresh_seconds / 86400) || null } : stillArriving),
         detail: `${operational.reason}. Material after the checkpoint may be missing.`,
+        [BESIDE]: `${s.stale_reason === DRIVE_FOLDER_REVIEW_PENDING ? operational.reason + " " : ""}Material after the checkpoint may be missing.`,
         ...(s.stale_reason === DRIVE_FOLDER_REVIEW_PENDING ? {
           missing: "The latest content or access for some Drive files is still unverified. Saved copies may be older.",
           remedy: "Check sharing for files you still want the Brain to refresh.",
@@ -4662,11 +4820,16 @@ function assessCoverageRows(rows, {
 
     if (operational.state === "broken") {
       sourceIsStale = true;
-      gaps.push(gapWithRemedy(s, "refresh", {
+      gaps.push(advise("refresh", {
         type: "sync_broken",
         source: s.name,
         days_since_ingest: days,
-        detail: `The "${s.name}" source stopped updating${days === null ? "" : ` ${days} day(s) ago`}: ${operational.reason}. Anything added since is not in the brain.`,
+        ...stillArriving,
+        // Without a schedule no next load repairs this. The words "stopped updating" are what lowers the score of an answer.
+        detail: comes
+          ? `${arriving ? `${comesIn} The latest run did not finish` : `The latest run of the "${s.name}" source stopped updating before its end`}: ${String(operational.reason).replace(/\.$/, "")}. Records that wait or could not be read may be missing.`
+          : `The "${s.name}" source stopped updating${days === null ? "" : ` ${days} day(s) ago`}: ${operational.reason}. Anything added since is not in the brain.`,
+        [BESIDE]: `${String(operational.reason).replace(/^./, first => first.toUpperCase()).replace(/\.$/, "")}.${comes ? " Records that wait or could not be read may be missing." : ""}`,
       }));
     }
     if (operational.state === "review") {
@@ -4682,11 +4845,12 @@ function assessCoverageRows(rows, {
 
     const syncInProgress = operational.state === "indexing";
     if (syncInProgress) {
-      gaps.push(gapWithRemedy(s, "refresh", {
+      gaps.push(advise("refresh", {
         type: "sync_in_progress",
         source: s.name,
         days_since_ingest: days,
         detail: `The ${historicalSourceLabel(s.kind)} source is currently updating. Records accepted before this run remain usable, but material still being discovered may be absent from results, so a missing result is provisional.`,
+        [BESIDE]: "Records that are already here remain usable, but material still being discovered may be absent from results, so a missing result is provisional.",
       }));
     }
 
@@ -4716,10 +4880,13 @@ function assessCoverageRows(rows, {
 
     if (ageSec === null) {
       sourceIsStale = true;
-      gaps.push(gapWithRemedy(s, "refresh", {
+      gaps.push(advise("refresh", {
         type: "never_synced",
         source: s.name,
-        detail: `The "${s.name}" source is expected to refresh but has never completed one, so its contents may be missing entirely.`,
+        ...stillArriving,
+        detail: arriving
+          ? `${comesIn} Its first full load is not finished, so records that still wait may be missing.`
+          : `The "${s.name}" source is expected to refresh but has never completed one, so its contents may be missing entirely.`,
       }));
     }
 
@@ -4729,21 +4896,24 @@ function assessCoverageRows(rows, {
       sourceIsStale = true;
       const heldForReview = operational.state === "review" &&
         String(s.stale_reason || "").trim().toUpperCase() === SOURCE_REVIEW_ISSUE_CODE;
-      gaps.push(gapWithRemedy(s, "refresh", {
+      gaps.push(advise("refresh", {
         type: "coverage_stale",
         source: s.name,
         days_since_ingest: days,
         expected_every_days: Math.round(expected / 86400) || null,
         ...(heldForReview ? { held_for_review: true } : {}),
-        detail: heldForReview
+        ...stillArriving,
+        detail: arriving && !heldForReview
+          ? `${comesIn} Its last full check, from beginning to end, was ${refreshDuration(ageSec)} ago, so records that still wait may be missing.`
+          : heldForReview
           ? `The "${s.name}" source is held for review. Its last complete refresh finished ${days} day(s) ago. Records loaded since then may already be in the brain, but newer material is not guaranteed until the review is resolved.`
-          : `The "${s.name}" source was last read ${refreshDuration(ageSec)} ago and is expected to refresh about every ${refreshDuration(expected)}. Material added since then is not in the brain, and would not show up as a missing answer.`,
+          : `The "${s.name}" source was last read ${refreshDuration(newestSec)} ago and is expected to refresh about every ${refreshDuration(expected)}. Material added since then is not in the brain, and would not show up as a missing answer.`,
       }));
     }
 
     if (!s.last_complete_sweep_at) {
-      const hasRecords = Number(s.document_count || 0) > 0;
-      gaps.push(gapWithRemedy(s, "history", {
+      const hasRecords = arriving || Number(s.document_count || 0) > 0;
+      gaps.push(advise("history", {
         type: "history_unproven",
         source: s.name,
         detail: hasRecords
@@ -4775,14 +4945,82 @@ function gmailFileProgress(source, run) {
   if (counts) {
     const [read, waiting, unread] = counts.slice(1).map(Number);
     if (!waiting && !unread && !older) return null;
-    missing = `Gmail attachments found at the last check included ${read} read, ${waiting} waiting and ${unread} not read.` +
+    // The load counts logos and mail reports as well. How many attachments could not be read is said by the status alone.
+    missing = `Gmail attachments found at the last check: ${read} read, ${waiting} waiting.` + (unread ? ' Some were not read.' : '') +
       (older ? ' Older files were still loading.' : '');
   }
   if (run.error) missing += ' The mail check did not finish.';
   return { type: 'history_unproven', source, reason_code: 'gmail_attachment_progress', detail: missing, missing };
 }
 
-async function coverageGapAssessment(env, { now = Date.now(), allowedSources = null } = {}) {
+/**
+ * last_ingest_at moves only when a whole Drive pass finishes, which can take months while every new
+ * file comes in. This finds the latest later run that read Google's change list to its end
+ * (feed_checked_at) or that stored files and saved its place (feed_saved_at). A run that failed
+ * early is neither. Newest first over idx_sync_runs_source: one row on most days, never over 2,000.
+ */
+async function driveFeedProgress(env, source, now) {
+  // After a whole pass last_ingest_at is the date itself.
+  if (source.status === "ready" && !source.stale_reason) return {};
+  let row;
+  try {
+    const { results } = await env.DB.prepare(`SELECT finished_at, caught_up FROM (
+        SELECT finished_at, error, walk_complete, metrics_version, docs_added + docs_updated + docs_unchanged AS accepted,
+               started_at, provider_check_complete = 1 OR COALESCE(CASE WHEN json_valid(failure_evidence) THEN
+                 json_extract(failure_evidence,'$.operation_class') = 'drive_changes_check' AND
+                 json_extract(failure_evidence,'$.feed_caught_up') = 1 END, 0) AS caught_up
+          FROM sync_runs WHERE source=?1 AND started_at>?2 ORDER BY started_at DESC LIMIT 2000)
+      WHERE finished_at>=started_at AND finished_at<=?3 AND
+        (caught_up OR error IS NULL AND walk_complete=0 AND metrics_version=1 AND accepted>0) LIMIT 1`)
+      .bind(source.name, timestampMs(source.last_ingest_at) || 0, now).all();
+    row = results?.[0];
+  } catch (error) {
+    // A Brain whose tables are still being updated keeps the older date.
+    if (!missingSyncRunsTable(error) && !/no such column/i.test(String(error?.message || error))) throw error;
+  }
+  const at = timestampMs(row?.finished_at);
+  return Number.isFinite(at) ? { [row.caught_up ? "feed_checked_at" : "feed_saved_at"]: new Date(at).toISOString() } : {};
+}
+
+/**
+ * One unreadable file or email closes every load of a folder or mailbox as an error, and last_ingest_at
+ * then stands still while all new records come in. This finds the latest later run that read to the end
+ * and missed only such items (feed_checked_at), or that stored records before it broke off (feed_saved_at).
+ * A run that stored nothing and proves nothing is neither. Newest first over idx_sync_runs_source.
+ */
+async function heldLoadProgress(env, source, now) {
+  // After a clean load last_ingest_at is the date itself.
+  if (source.status === "ready" && !source.stale_reason) return {};
+  let runs;
+  try {
+    ({ results: runs } = await env.DB.prepare(`SELECT finished_at, walk_complete, provider_check_complete, files_seen, docs_added, docs_updated, docs_unchanged, docs_failed, refusal_reason, error
+      FROM sync_runs WHERE source=?1 AND started_at>?2 AND finished_at>=started_at AND finished_at<=?3 AND metrics_version=1
+      ORDER BY started_at DESC LIMIT 100`).bind(source.name, timestampMs(source.last_ingest_at) || 0, now).all());
+  } catch (error) {
+    // A Brain whose tables are still being updated keeps the older date.
+    if (missingSyncRunsTable(error) || missingCoverageRunColumns(error)) return {};
+    throw error;
+  }
+  for (const run of runs || []) {
+    const stored = run.docs_added + run.docs_updated > 0;
+    const { extraction_failed = 0, timeout = 0 } = parseUnreadInputs(run.refusal_reason)?.reasons ?? {};
+    // Files that are only online leave the walk open, although every file on the computer was read.
+    const walked = run.walk_complete === 1 || parseLocalCloudWaiting(run.refusal_reason, source.kind)?.bounded === false;
+    // A mailbox that fails on mail and stores none may be refusing all of it. And a run that saw mail, took none
+    // of it and did not prove its end has checked nothing.
+    const checked = walked && (!run.error || run.error === "INGEST_FAILED") && (source.kind === "upload"
+      ? (stored || run.docs_unchanged > 0) && extraction_failed + timeout > 0 && run.docs_failed <= extraction_failed + timeout
+      : stored || run.docs_failed === 0 && (run.docs_unchanged > 0 || run.files_seen === 0 && !run.refusal_reason || run.provider_check_complete === 1));
+    if (checked || stored) return { [checked ? "feed_checked_at" : "feed_saved_at"]: new Date(run.finished_at).toISOString() };
+  }
+  return {};
+}
+
+/** Where each kind keeps the proof that new records still come in. */
+const loadProgress = (env, source, now) => source.kind === "drive" ? driveFeedProgress(env, source, now)
+  : ["upload", "gmail", "imap"].includes(source.kind) ? heldLoadProgress(env, source, now) : {};
+
+async function coverageGapAssessment(env, { now = Date.now(), allowedSources = null, includeSources = false } = {}) {
   let rows;
   try {
     const r = await env.DB.prepare(sourceFreshnessSql({ includeUploadHistory: false })).all();
@@ -4807,7 +5045,13 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
   const activeCustomJobs = await activeCustomApiJobStarts(env, rows);
   const customApiReceipts = await currentCustomApiReceipts(env, rows);
   rows = await attachGoogleContentCounts(env, rows);
+  let progressRead = true;
+  try {
+    for (const row of rows) if (allowedSources === null || allowedSources.includes(row.name)) Object.assign(row, await loadProgress(env, row, now));
+  } catch { progressRead = false; }
   const assessment = assessCoverageRows(rows, { now, allowedSources, activeCustomJobs, customApiReceipts });
+  if (!progressRead) return { gaps: assessment.gaps, unavailable: true, counts: assessment.counts, sources: [] };
+  const failedCounts = new Map();
   // A current check can accept siblings while earlier evidence stays omitted.
   // A prior sweep cannot override the latest measured hold at answer scoring.
   for (const source of rows.filter(row => ["imessage", "calendar", "gmail", "drive", "dropbox", "upload"].includes(row.kind) &&
@@ -4819,21 +5063,27 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
           WHERE source_name=?1 AND event IN ('ingest','error') ORDER BY at DESC, id DESC LIMIT 1) AS mail_detail` : ""}
         FROM sync_runs WHERE source=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1`).bind(source.name).first();
       if (source.kind === "gmail" && !sourceRetirementState(source).retired) {
+        if (olderMailWaiting(run?.mail_detail,run)) {
+          const missing = "Some older mail is still waiting to be read.";
+          assessment.gaps.push({type:"history_unproven", source:source.name, reason_code:"gmail_older_waiting", detail:missing, missing});
+        }
         const files = gmailFileProgress(source.name, run);
         if (files) assessment.gaps.push(files);
       }
+      if (Number(run?.metrics_version) >= 1) failedCounts.set(source.name, Number(run.docs_failed) || 0);
       const failure = latestGoogleRefreshFailure(source, run);
       if (failure && !sourceRetirementState(source).retired &&
           !assessment.gaps.some(gap => gap.source === source.name && gap.type === "sync_broken")) {
         assessment.gaps.push(gapWithRemedy(source, "refresh", {
           type: "sync_broken", source: source.name,
           detail: `The latest ${historicalSourceLabel(source.kind)} refresh did not finish. Saved records remain available.`,
+          [BESIDE]: "Saved records remain available.",
         }));
       }
       latestUnread = parseUnreadInputs(run?.refusal_reason);
       // A saved page can be operationally healthy while a prior complete
       // sweep says nothing about corrections in the unfinished mailbox.
-      if (source.kind === "gmail" && source.last_complete_sweep_at && run?.metrics_version === 1 && run.walk_complete === 0 &&
+      if (source.kind === "gmail" && !olderMailWaiting(run?.mail_detail,run) && source.last_complete_sweep_at && run?.metrics_version === 1 && run.walk_complete === 0 &&
           run.finished_at != null && !run.error && !latestUnread && !run.docs_refused && !run.docs_failed) {
         assessment.gaps.push({ type: "history_unproven", source: source.name,
           detail: "Gmail is still checking saved mail and older messages.",
@@ -4889,8 +5139,9 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
       source.last_complete_sweep_at && timestampMs(source.last_complete_sweep_at) === timestampMs(run?.finished_at) &&
       onlyPartlyRead(source.kind, { ...run, unread_inputs: unread });
     if (unread && !storedPartial) {
+      const detail = (source.kind === "gmail" ? gmailUnreadOwnerCopy : unreadInputsOwnerCopy)(unread);
       assessment.gaps.push({ type: "history_unproven", reason_code: "unread_inputs", source: source.name,
-        detail: unreadInputsOwnerCopy(unread), missing: `${unreadInputsOwnerCopy(unread)} The unread contents may contain additional facts or corrections; their effect on this answer is unknown.`,
+        detail, missing: `${detail} The unread contents may contain additional facts or corrections; their effect on this answer is unknown.`,
         remedy: unreadInputsRemedy(unread) });
     }
     const cloudWaiting = parseLocalCloudWaiting(run?.refusal_reason, source.kind);
@@ -4935,13 +5186,40 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
           : "Keep the existing checkpoint, resolve the omitted items and let the next check verify them." });
     }
   }
+  const inScope = rows.filter(row => allowedSources === null || allowedSources.includes(row.name));
+  const speaking = new Set(assessment.gaps.filter(gap => lateGap(gap) || gap[BESIDE]).map(gap => gap.source));
+  const states = includeSources ? await loadStates(env, inScope.filter(row => speaking.has(row.name)).map(row => row.name), now) : new Map();
   return {...assessment,
-    sources:rows.filter(row => allowedSources === null || allowedSources.includes(row.name))
-      .map(row => ({name:row.name,kind:row.kind,last_ingest_at:row.last_ingest_at,last_complete_sweep_at:row.last_complete_sweep_at}))};
+    sources:inScope
+      .map(row => ({name:row.name,...(states.get(row.name) ? {load_state:states.get(row.name)} : {}),kind:row.kind,last_ingest_at:row.last_ingest_at,last_complete_sweep_at:row.last_complete_sweep_at,
+        last_saved_at:row.last_saved_at,last_moved_at:row.last_moved_at,expected_refresh_seconds:row.expected_refresh_seconds,stale_reason:row.stale_reason,
+        indexing_started_at:row.indexing_started_at ?? activeCustomJobs.get(String(row.name)) ?? null,
+        // The items a run left waiting are also in its failed count. Say them once.
+        ...(row.content_pending_count > 0 ? {waiting:row.content_pending_count} : {failed:failedCounts.get(row.name) || 0}),
+        ...(row.kind === "upload" && !(Number(row.expected_refresh_seconds) > 0) ? {loaded_once:true} : {}),
+        ...(row.feed_checked_at ? {feed_checked_at:row.feed_checked_at} : row.feed_saved_at ? {feed_saved_at:row.feed_saved_at} : {})}))};
+}
+
+/**
+ * A gap about the state of a source opens with the one sentence for that state, as the line in front of a search does.
+ * Behind it stands what only the gap knows. Before, one reply called a Drive that waits for its service "stopped updating".
+ * An answer is as sure as before: the words "stopped updating" lowered it, and now the gap says so itself.
+ */
+function sayStates(gaps, sources, timeZone) {
+  const labels = lateSourceLabels(sources), when = stateClock(timeZone), rows = new Map(sources.map(row => [row.name, row]));
+  for (const gap of gaps) {
+    const beside = gap[BESIDE], row = rows.get(gap.source), state = row?.load_state;
+    delete gap[BESIDE];
+    if (!beside || !state) continue;
+    const next = gap.remedy && gap.detail.endsWith(` Next: ${gap.remedy}`) ? `Next: ${gap.remedy}` : "";
+    if (/stopped updating/.test(gap.detail)) gap.lowers_confidence = true;
+    gap.detail = [stateSentence(state, labels.get(row), row.kind, { when }), state.id === "waits" ? "" : beside, next].filter(Boolean).join(" ");
+  }
 }
 
 export async function coverageGapReport(env, options = {}) {
   const report = await coverageGapAssessment(env, options);
+  sayStates(report.gaps, report.sources || [], env.BRAIN_TIMEZONE);
   return { gaps: report.gaps, unavailable: report.unavailable, ...(options.includeSources ? {sources:report.sources || []} : {}) };
 }
 
@@ -5009,6 +5287,31 @@ export function sourceRefreshContinuation(source, run, failure, now) {
   return null;
 }
 
+// Presentation only. Require the same matched, incomplete receipt as the
+// continuation, and date the head check from its start, not a later save.
+function olderMailWaiting(detail,run) {
+  if (!run?.run_id || run.error || !run.finished_at || run.metrics_version !== 1 || run.docs_failed !== 0 ||
+      Number(run.walk_complete) !== 0 || !detail?.endsWith(` run_id=${run.run_id}`) || !detail.includes("; more_history=1;")) return 0;
+  const count = Number(/; older_waiting=([1-9]\d{0,14}); /u.exec(detail)?.[1]);
+  return Number.isSafeInteger(count) ? count : 0;
+}
+
+function newestMailCheck(source, run, continuation) {
+  const count = continuation === "catching_up" && olderMailWaiting(source.gmail_ingest_detail,run);
+  const waiting = count ? {gmail_older_waiting:count} : {};
+  if (continuation === "catching_up" && source.gmail_ingest_detail?.includes("; storage_wait=1; unreadable="))
+    return { gmail_storage_wait: true };
+  if (continuation !== "catching_up" || run.docs_refused !== 0 ||
+      !source.gmail_ingest_detail?.includes("; newest_mail=1; unreadable=")) return waiting;
+  if (source.gmail_ingest_detail.includes("; newest_check=")) {
+    const started = /; newest_check=([^;]+); newest_mail=1;/u.exec(source.gmail_ingest_detail)?.[1];
+    if (!started || inventoryTimestamp(started) !== started || Date.parse(started) > timestampMs(run.started_at)) return waiting;
+    return { ...waiting, gmail_newest_checked_at: started };
+  }
+  if (!(run.docs_added + run.docs_updated > 0)) return waiting;
+  return { ...waiting, gmail_newest_checked_at: inventoryTimestamp(run.started_at) };
+}
+
 // Help's successful observation may live outside generic sync_runs. Join exact
 // source and kind; a newer failed ingest timestamp is never a success receipt.
 async function successfulSourceObservations(env, rows, now) {
@@ -5067,7 +5370,7 @@ export async function recentSourceItemDates(env) {
     WITH recent AS MATERIALIZED (
       SELECT rowid AS id FROM documents INDEXED BY idx_documents_date ORDER BY document_date DESC LIMIT 5000
     )
-    SELECT d.source, MAX(d.document_date) AS newest FROM recent
+    SELECT d.source, MAX(${mailArrivalSql}) AS newest FROM recent
       CROSS JOIN documents d ON d.rowid=recent.id
       WHERE d.deleted_at IS NULL AND d.date_reliable=1 AND typeof(d.document_date)='integer'
         AND d.document_date BETWEEN -62135596800000 AND 253402300799999${customApiVisibilitySql("d", present)}
@@ -5075,8 +5378,38 @@ export async function recentSourceItemDates(env) {
   return new Map((result.results || []).map(row => [row.source, inventoryTimestamp(row.newest)]));
 }
 
-/** Source status for health views and bounded, supplemental answer metadata. */
-export async function freshnessReport(env, { now = Date.now(), sourceNames = null, includeStorageCounts = true } = {}) {
+/**
+ * What the judge of a source has to know and no source row says. The Brain loads cloud Outlook and its calendar
+ * once a day itself, without a schedule in their rows. No computer has to be on for a source that it loads itself.
+ * And a source that has nothing yet is only late when it was connected some days ago.
+ */
+async function loadPlans(env, rows, now) {
+  const plans = { cloud: new Map(), connected: new Map() };
+  const read = async (sql, keep) => { try { for (const row of (await env.DB.prepare(sql).all()).results ?? []) keep(row); } catch { /* Then the row alone decides. */ } };
+  if (rows.some(row => row.kind === "microsoft" && !(Number(row.expected_refresh_seconds) > 0) || !(timestampMs(row.last_ingest_at) > now - 2 * 86400000))) {
+    await read("SELECT source,kind,last_attempt_at FROM refresh_sources WHERE mode='cloud'", row => plans.cloud.set(row.source, row));
+  }
+  if (rows.some(row => row.registered !== 0 && !row.setup_issue && !row.last_ingest_at && !row.last_saved_at && !row.last_moved_at)) {
+    await read("SELECT name,created_at FROM sources WHERE last_ingest_at IS NULL LIMIT 500", row => plans.connected.set(row.name, row.created_at));
+  }
+  return plans;
+}
+
+/**
+ * The state of each source for the readers that have rows of their own (the source inventory, the lines in front of
+ * a search). They take it from the one report, so they cannot judge a source in another way. Unknown when the report
+ * cannot be read: then those readers say less, and never something else.
+ */
+export async function loadStates(env, names, now, known = {}) {
+  // D1 binds at most 100 values.
+  const report = names.length ? await freshnessReport(env, { ...known, now, sourceNames: names.length <= 90 ? names : null, includeStorageCounts: false }).catch(() => null) : null;
+  return new Map((report?.sources ?? []).map(source => [source.name, source.load_state]));
+}
+
+/** Source status for health views and bounded, supplemental answer metadata.
+ * `attachments` counts what could not be read in the saved mail. An answer has no time for that and only says that there is some. */
+export async function freshnessReport(env, { now = Date.now(), sourceNames = null, includeStorageCounts = true, zoomCounts,
+  attachments = sourceNames ? null : readUnreadAttachments } = {}) {
   if (sourceNames?.length === 0) return { sources: [] };
   const sourceCount = sourceNames?.length || 0;
   const readAll = sql => {
@@ -5116,6 +5449,10 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     }
   }
   rows = await attachGoogleContentCounts(env, rows);
+  // One number for every view. While a new load runs, or after one that failed, the last finished load still knows what
+  // it found. A read that fails makes no zero and never costs the report.
+  const [unreadMail, lastLoads] = attachments && rows.some(row => row.kind === "gmail")
+    ? await Promise.all([attachments, savedSources].map(async read => { try { return await read(env, now); } catch { return null; } })) : [];
   let customConfig;
   let setupIssue;
   try {
@@ -5143,9 +5480,11 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     }];
   }
   const cloudFailures = await cloudGoogleRefreshFailures(env, sourceNames);
+  const retries = rows.some(s => ['gmail','microsoft','calendar'].includes(s.kind))
+    ? await retryCounts(env).catch(() => new Map()) : new Map();
   const sourceSuccesses = await successfulSourceObservations(env, rows, now);
   const zoomStatus = rows.some(s => s.name === "zoom" && s.kind === "zoom")
-    ? await zoomSourceStatus(env, { now }).catch(() => null) : null;
+    ? zoomCounts ?? await zoomSourceStatus(env, { now }).catch(() => null) : null;
   const latestRuns = new Map();
   try {
     let result;
@@ -5162,13 +5501,14 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     const lastGood = `strftime('%Y-%m-%dT%H:%M:%fZ',
       MAX(CASE WHEN walk_complete=1 AND metrics_version=1 AND docs_failed=0 AND error IS NULL
         AND (${finished})>=(${started}) AND round(${finished})<=round(${registered}) THEN (${finished}) END)
-      OVER (PARTITION BY source)/1000.0,'unixepoch') AS last_good_run_at`;
+      OVER (PARTITION BY source)/1000.0,'unixepoch') AS last_good_run_at,
+      MAX(CASE WHEN ${goodLoadSql('sr', `round(${registered})`, 'registry.kind')} THEN sr.finished_at END) OVER (PARTITION BY source) AS last_load_run_at`;
     const selectedRuns = freshnessSourceFilter('sr.source', sourceCount, 'WHERE');
     const currentRunSql =
       `SELECT run_id,source,lane,started_at,finished_at,walk_complete,files_seen,
               docs_added,docs_updated,docs_unchanged,docs_refused,docs_failed,metrics_version,
               confirmed_from,confirmed_through,target_from,target_through,refusal_reason,error,
-              failure_evidence,last_good_run_at
+              failure_evidence,last_good_run_at,last_load_run_at
          FROM (
            SELECT sr.*,
                   ${lastGood},
@@ -5179,7 +5519,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     const coverageRunSql =
       `SELECT source,lane,started_at,finished_at,walk_complete,files_seen,
               docs_added,docs_updated,docs_unchanged,docs_refused,docs_failed,metrics_version,
-              confirmed_from,confirmed_through,target_from,target_through,refusal_reason,error,last_good_run_at
+              confirmed_from,confirmed_through,target_from,target_through,refusal_reason,error,last_good_run_at,last_load_run_at
          FROM (
            SELECT sr.*,
                   ${lastGood},
@@ -5229,6 +5569,12 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     catch { signInsUnavailable = true; }
   }
   const labels = sourceStatusLabels(rows);
+  const feeds = new Map();
+  for (const row of rows) if (!sourceRetirementState(row).retired) {
+    feeds.set(row.name, await loadProgress(env, row, now));
+    Object.assign(row, feeds.get(row.name));
+  }
+  const plans = await loadPlans(env, rows, now);
   // Kinds we can refresh without the client's machine being on.
   return {
     ...(storageCountsUnavailable ? { storage_counts_unavailable: true } : {}),
@@ -5236,11 +5582,21 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     sources: rows.map((s) => {
       const unregistered = s.registered === 0 || s.registered === false || String(s.registered) === "0";
       const last = s.last_ingest_at ? Date.parse(s.last_ingest_at) : NaN;
-      const days = Number.isFinite(last) ? Math.floor((now - last) / 86400000) : null;
       const expected = Number(s.expected_refresh_seconds) || null;
       const automatable = AUTOMATABLE_SOURCE_KINDS.has(String(s.kind));
       const retirement = sourceRetirementState(s);
+      const latestRun = latestRuns.get(s.name) || null;
+      // A mailbox has one clock for its last good load, here and in the mail list.
+      const load = ["gmail", "imap", "microsoft"].includes(s.kind) && !unregistered ? mailLoad({ run: latestRun?.last_load_run_at,
+        whole: 1, cloud: sourceSuccesses.get(s.name), ingest: s.last_ingest_at, cursor: s.cursor_updated_at }, now) : null;
       const effectiveIndexingStartedAt = s.indexing_started_at ?? activeCustomJobs.get(String(s.name)) ?? null;
+      const arrivals = sourceArrivals({ ...s, indexing_started_at: effectiveIndexingStartedAt,
+        ...(load?.proven ? { last_ingest_at: Math.max(load.proven, timestampMs(s.last_ingest_at) || 0) } : {}) }, now, cloudFailures.get(s.name) ?? s.stale_reason);
+      const days = arrivals.newest === null ? null : Math.floor((now - arrivals.newest) / 86400000);
+      // The full check is late, but records do come in or a run got something done.
+      const checkLate = !unregistered && !retirement.retired && expected !== null &&
+        (arrivals.full === null || (now - arrivals.full) / 1000 > expected * 1.5);
+      const stillArriving = arrivals.arriving && checkLate;
       const customApiReceipt = customApiReceipts.get(String(s.name)) || null;
       const customApiRefusedRows = customApiReceipt?.refusedRows || 0;
       const operational = operationalFreshness({
@@ -5250,6 +5606,10 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
         custom_api_issue_code: customApiReceipt?.issueCode || null,
         custom_api_display_name: customApiReceipt?.displayName || null,
       }, now);
+      // The last sign of life after that check, also of a source that has stopped since. Without a
+      // schedule no check is late, but one that failed leaves the date of the full one behind too.
+      const lastArrival = (checkLate || !unregistered && !retirement.retired && expected === null && operational.state === "broken") &&
+        arrivals.newest > (arrivals.full ?? 0) ? inventoryTimestamp(arrivals.newest) : null;
       let state = unregistered ? "unregistered" : "ok";
       let reason = unregistered ? "the source registry entry is missing" : operational.reason;
       if (!unregistered && retirement.retired) {
@@ -5261,9 +5621,9 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
         if (s.kind === "upload") reason = `not watched; changes only when files are loaded again; ${Number.isFinite(last) ? `last loaded ${new Date(last).toISOString().slice(0, 10)}` : "no files loaded yet"}`;
         else reason = `no refresh scheduled; ${Number.isFinite(last) ? `last read ${new Date(last).toISOString().slice(0, 10)}` : "no read recorded"}`;
       }
+      else if (stillArriving) { state = "indexing"; reason = "new records do come in; the full check is not finished"; }
       else if (!unregistered && !Number.isFinite(last)) state = "never_synced";
       else if (!unregistered && (now - last) / 1000 > expected * 1.5) state = "stale";
-      const latestRun = latestRuns.get(s.name) || null;
       const zoom = !retirement.retired && zoomObservation(s, zoomStatus, state);
       if (zoom) ({ state, reason } = zoom);
       // Store pulls use source_events, independently of document sync_runs.
@@ -5343,6 +5703,11 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
         ...(storageCountsUnavailable ? { documents_with_searchable_text: null }
           : Number.isSafeInteger(s.text_documents) ? { documents_with_searchable_text: s.text_documents } : {}),
         days_since_ingest: days,
+        ...(lastArrival ? { last_arrival_at: lastArrival } : {}),
+        // The search reply calls this one stopped. No other place may say that it still loads.
+        ...(checkLate && arrivals.quiet && !zoom ? { quiet: true } : {}),
+        ...(stillArriving ? { still_arriving: arrivals.coming ? "saving" : arrivals.running ? "running" : "checking",
+          last_saved_at: inventoryTimestamp(arrivals.saved), last_moved_at: inventoryTimestamp(arrivals.moved) } : {}),
         expected_every_days: expected ? Math.max(1, Math.round(expected / 86400)) : null,
         // A failed or legacy run cannot advance this successful-run observation.
         last_attempt_at: Number.isFinite(lastAttempt) && lastAttempt <= now
@@ -5351,7 +5716,11 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           SOURCE_RECEIPT_ISSUE_CODES.includes(latestRun.error) ? latestRun.error : "other",
         last_attempt_refused: latestRun?.metrics_version === 1 ? latestRun.docs_refused : null,
         last_good_run_at: successfulAt,
-        last_check_at: zoom ? zoomStatus.last_check_at : registryCheck(s, latestRun, now) || successfulAt,
+        ...(load?.at ? { last_load_at: inventoryTimestamp(load.at) } : {}),
+        last_check_at: zoom ? zoomStatus.last_check_at : stillArriving && !arrivals.running && arrivals.moved !== null || load?.proven
+          ? inventoryTimestamp(Math.max(stillArriving && !arrivals.running ? arrivals.moved ?? 0 : 0, load?.proven ?? 0,
+            timestampMs(registryCheck(s, latestRun, now) || successfulAt) || 0))
+          : registryCheck(s, latestRun, now) || successfulAt,
         newest_item_at: inventoryTimestamp(s.newest_item_at),
         last_complete_sweep_at: s.last_complete_sweep_at || null,
         indexing_started_at: Number.isFinite(timestampMs(effectiveIndexingStartedAt))
@@ -5374,8 +5743,13 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
       const projected = {
         ...report,
         ...gmailSetAside,
+        // The full status answer reads the source, not the short sentence.
+        // Pass the same validated counts, never names or a raw receipt.
+        ...(withheld?.reasons.drive_file_old_word ? { docs_withheld:withheld.count, withheld_reasons:withheld.reasons } : {}),
         ...localCloudWaitingFields(latestRun?.refusal_reason, s.kind),
         ...unreadInputsFields(latestRun?.refusal_reason),
+        ...(s.kind === "gmail" ? { unread_attachments: attachmentCount(unreadMail?.of(s.name) ?? null,
+          parseUnreadInputs(lastLoads ? lastLoads.get(s.name)?.last_reason : latestRun?.refusal_reason), parseGmailSetAside(s.gmail_set_aside)?.reasons) } : {}),
         ...(Number.isSafeInteger(unreadable) && unreadable > 0 ? { gmail_unreadable_count: unreadable } : {}),
         ...(s.kind === "gmail" && latestRun?.run_id && !latestRun.error &&
           Number(latestRun.walk_complete) === 1 && Number(latestRun.metrics_version) === 1 &&
@@ -5383,8 +5757,10 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           timestampMs(latestRun.finished_at) === last && s.status === "ready"
           ? { gmail_verified_run_id: latestRun.run_id } : {}),
         last_failure: lastFailure,
+        ...feeds.get(s.name),
         ...(state === "broken" && !cloudFailure ? gmailRetryFields(s, latestRun, lastFailure, now) : {}),
         ...(continuation ? { continuation } : {}),
+        ...newestMailCheck(s, latestRun, continuation),
         ...(continuation === "rate_limited"
           ? { retry_observed_at: new Date(timestampMs(latestRun.finished_at)).toISOString() } : {}),
         coverage: sourceCoverageFromEvidence({
@@ -5393,6 +5769,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           // Overdue display must not promote a held source's evidence state.
           state: attention ? "review" : report.state,
           live_updates_current: attention?.state === 'review',
+          ...(stillArriving ? { continuation: "catching_up", last_arrival_at: inventoryTimestamp(arrivals.running ? arrivals.moved : arrivals.newest) } : {}),
           last_ingest_at: s.last_ingest_at || null,
           expected_every_days: expected ? Math.max(1, Math.round(expected / 86400)) : null,
         }, {
@@ -5404,6 +5781,17 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           projectionPending: null,
         }),
       };
+      // Keep the current state vocabulary. A completed page can still have
+      // individual unread items. Never add two counts of the same hold.
+      if (retries.has(s.name)) projected.item_retries = retries.get(s.name);
+      const waiting = projected.item_retries || (zoom && zoomStatus.unidentified);
+      if (waiting) projected.content_pending_count = Math.max(projected.content_pending_count || 0, waiting);
+      const zoomChecked = zoom ? timestampMs(zoomStatus.last_check_at) || null : null;
+      const load_state = judgeSource(projected, zoomChecked ? { full: zoomChecked, saved: null, moved: null, newest: zoomChecked, arriving: false } : arrivals, {
+        now, rhythm: expected ? expected * 1000 : zoom || plans.cloud.get(s.name)?.kind === "microsoft" ? 86400000 : null, cloud: plans.cloud.has(s.name),
+        checked: zoom ? null : timestampMs(successfulAt), attempted: plans.cloud.get(s.name)?.last_attempt_at,
+        open: timestampMs(effectiveIndexingStartedAt), created: plans.connected.get(s.name), timeZone: env.BRAIN_TIMEZONE });
+      if (load_state) projected.load_state = load_state;
       // sync_runs uses millisecond clocks; normalize only this owner projection.
       const ownerFileCheck = lastFailure?.error_class === "file_attention" && latestRun
         ? driveFileAttentionPresentation(lastFailure, { ...latestRun,
@@ -5412,7 +5800,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           }, now, expected || 86400) : null;
       return { ...projected, owner_status: ownerSourceStatus({ ...projected,
         only_partly_read: onlyPartlyRead(s.kind, { ...latestRun, ...unreadInputsFields(latestRun?.refusal_reason) }),
-        ...(zoom ? { checked_at: zoomStatus.last_check_at } : {}),
+        ...(zoom ? { checked_at: zoomStatus.last_check_at, unidentified: zoomStatus.unidentified } : {}),
         ...(ownerFileCheck?.state === "review" ? { checked_at: new Date(timestampMs(latestRun.finished_at)).toISOString() } : {}),
         ...(withheld ? { docs_withheld: withheld.count, withheld_reasons: withheld.reasons } : {}),
       }, { now, label: labels.get(s) }) };
@@ -5651,7 +6039,7 @@ const inventoryDocumentCtesSql = ({ includeCurrentCustomApi = true, bounded = fa
            d.source AS physical_source,
            d.source_id,
            CASE WHEN d.date_reliable=1 AND typeof(d.document_date)='integer'
-             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN d.document_date END AS item_date,
+             AND d.document_date BETWEEN -62135596800000 AND 253402300799999 THEN ${mailArrivalSql} END AS item_date,
            d.ingested_at,
            d.text_source,
            d.text_reliable,
@@ -5906,7 +6294,7 @@ export const sourceInventorySql = ({
          s.sync_cursor,
          s.cursor_updated_at,
          s.expected_refresh_seconds,
-         s.stale_reason,
+         s.stale_reason,${SOURCE_ARRIVAL_COLUMNS},
          ${includeGmailSetAside ? [gmailSetAsideSql, gmailIngestDetailSql, gmailPreviousGoodSql].join(",") + "," : ""}
          s.document_count AS reported_logical_documents,
          CASE WHEN s.name IS NULL THEN 0 ELSE 1 END AS registered,
@@ -6149,21 +6537,24 @@ export async function sourceInventorySlice(env, {
     const physicalDocuments = inventoryCount(row.physical_documents);
     const logicalDocuments = inventoryCount(row.logical_documents);
     const last = timestampMs(row.last_ingest_at);
-    const days = Number.isFinite(last) ? Math.floor((now - last) / 86400000) : null;
+    const openedAt = (row.run_finished_at === null ? row.run_started_at : null) ?? activeCustomJobs.get(sourceId) ?? null;
+    const arrivals = sourceArrivals({ ...row, indexing_started_at: openedAt }, now);
+    const days = arrivals.newest === null ? null : Math.floor((now - arrivals.newest) / 86400000);
     const expectedSeconds = Number(row.expected_refresh_seconds) > 0
       ? Math.floor(Number(row.expected_refresh_seconds))
       : null;
     const customApiReceipt = customApiReceipts.get(sourceId) || null;
     const operational = operationalFreshness({
       ...row,
-      indexing_started_at: (row.run_finished_at === null ? row.run_started_at : null) ??
-        activeCustomJobs.get(sourceId) ?? null,
+      indexing_started_at: openedAt,
       custom_api_refused_rows: customApiReceipt?.refusedRows || 0,
       custom_api_issue_code: customApiReceipt?.issueCode || null,
       custom_api_display_name: customApiReceipt?.displayName || null,
     }, now);
     const automatable = AUTOMATABLE_SOURCE_KINDS.has(String(row.kind || "").toLowerCase());
     const retirement = retirements.get(sourceId) || { retired: false, retiredAt: null };
+    const stillArriving = arrivals.arriving && registered && !retirement.retired && expectedSeconds !== null &&
+      (arrivals.full === null || (now - arrivals.full) / 1000 > expectedSeconds * 1.5);
     let state = registered ? "ok" : "unregistered";
     let reason = registered ? operational.reason : "the source registry entry is missing";
     if (registered && retirement.retired) {
@@ -6175,6 +6566,7 @@ export async function sourceInventorySlice(env, {
       if (row.kind === "upload") reason = `not watched; changes only when files are loaded again; ${Number.isFinite(last) ? `last loaded ${new Date(last).toISOString().slice(0, 10)}` : "no files loaded yet"}`;
       else reason = `no refresh scheduled; ${Number.isFinite(last) ? `last read ${new Date(last).toISOString().slice(0, 10)}` : "no read recorded"}`;
     }
+    else if (stillArriving) { state = "indexing"; reason = "new records do come in; the full check is not finished"; }
     else if (registered && !Number.isFinite(last)) state = "never_synced";
     else if (registered && (now - last) / 1000 > expectedSeconds * 1.5) state = "stale";
 
@@ -6264,6 +6656,7 @@ export async function sourceInventorySlice(env, {
       ...(waitingForMessages ? { reason_code: row.stale_reason } : {}),
       ...(state === "broken" ? gmailRetryFields(row, { ...latestRun, error: row.run_error_code }, lastFailure, now) : {}),
       ...(gmailContinuation ? { continuation: gmailContinuation } : {}),
+      ...newestMailCheck(row, latestRun, gmailContinuation),
       ...(row.stale_reason===GOOGLE_CONTENT_PENDING?{content_pending_count:row.content_pending_count,continuation:"catching_up"}:{}),
       ...(row.kind === "drive" && row.status === "ready" && state === "stale" &&
         row.stale_reason === DRIVE_CHECKPOINT_PENDING ? { reason_code: DRIVE_CHECKPOINT_PENDING } : {}),
@@ -6271,6 +6664,8 @@ export async function sourceInventorySlice(env, {
       reason,
       ...(repairAction ? { repair_action: repairAction, reason_code: refreshFailure || normalizeSourceReceiptIssueCode(row.stale_reason) } : {}),
       days_since_ingest: days,
+      ...(stillArriving ? { still_arriving: arrivals.coming ? "saving" : arrivals.running ? "running" : "checking",
+        last_saved_at: inventoryTimestamp(arrivals.saved), last_moved_at: inventoryTimestamp(arrivals.moved) } : {}),
       expected_refresh_seconds: expectedSeconds,
       expected_every_days: expectedSeconds ? Math.max(1, Math.round(expectedSeconds / 86400)) : null,
       last_ingest_at: inventoryTimestamp(row.last_ingest_at),
@@ -6284,7 +6679,8 @@ export async function sourceInventorySlice(env, {
     freshness.coverage = sourceCoverageFromEvidence({
       kind: String(row.kind || "unregistered"),
       content_pending_count:row.content_pending_count,
-      continuation: freshness.continuation,
+      continuation: stillArriving ? "catching_up" : freshness.continuation,
+      ...(stillArriving ? { last_arrival_at: inventoryTimestamp(arrivals.running ? arrivals.moved : arrivals.newest) } : {}),
       state: attention ? "review" : state,
       live_updates_current: attention?.state === 'review',
       documents: logicalDocuments,
@@ -6491,6 +6887,10 @@ export async function sourceInventorySlice(env, {
 
   if (rows.length !== total) {
     throw new Error("source inventory did not return the complete bounded snapshot");
+  }
+  if (documentPage.after === 0 && !receiptPage?.events && !receiptPage?.runs) {
+    const states = await loadStates(env, rows.filter(row => row.registered).map(row => row.name), now, { zoomCounts: zoomStatus ?? undefined });
+    for (const row of rows) if (states.get(row.name)) row.freshness.load_state = states.get(row.name);
   }
   const families = documentPage ? await inventoryFamilyDigests(env, rawRows) : undefined;
   return { total, rows, ...(documentPage ? { families } : {}),

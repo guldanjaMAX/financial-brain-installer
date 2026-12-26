@@ -240,6 +240,7 @@
     "tests": [
       "test/verified-recovery.test.mjs",
       "test/cloudflare-recovery-adapter.test.mjs",
+      "test/disposable-recovery-adapter.test.mjs",
       "worker/test/health-honesty.test.mjs",
       "test/recovery-mutation-boundaries.test.mjs"
     ],
@@ -773,6 +774,7 @@
     "tests": [
       "test/cloudflare-oauth-session.test.mjs",
       "test/cloudflare-recovery-adapter.test.mjs",
+      "test/disposable-recovery-adapter.test.mjs",
       "test/doctor.test.mjs",
       "test/wrangler-oauth.test.mjs",
       "test/wrangler-spec-pinned.test.mjs"

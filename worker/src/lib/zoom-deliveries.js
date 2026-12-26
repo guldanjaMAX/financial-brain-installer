@@ -232,7 +232,7 @@ export async function claimZoomReconciliation(env, {
   ).bind(owner, expires, now).run();
   if (changes(result) !== 1) return { acquired: false };
   const row = await db.prepare(
-    `SELECT window_from,next_page_token,next_run_at_ms
+    `SELECT window_from,next_page_token,next_run_at_ms,last_error_code
        FROM zoom_reconciliation WHERE id=1 AND lease_owner=?1`
   ).bind(owner).first();
   if (!row) throw new Error("Zoom reconciliation lease could not be verified");
@@ -294,7 +294,7 @@ export const zoomDeliveryStore = Object.freeze({
 export async function zoomSourceStatus(env, { now = Date.now() } = {}) {
   const db = requireDatabase(env);
   const row = await db.prepare(
-    `SELECT status, completed_at_ms,
+    `SELECT status, completed_at_ms,last_error_code,
             CASE WHEN next_page_token IS NULL THEN 0 ELSE 1 END AS pagination_pending
        FROM zoom_reconciliation WHERE id=1`,
   ).first();
@@ -331,6 +331,8 @@ export async function zoomSourceStatus(env, { now = Date.now() } = {}) {
     state,
     last_check_at: completed === null ? null : new Date(completed).toISOString(),
     pagination_pending: paginationPending,
+    ...(/^recording_identity:(\d{1,9}):(\d{1,2})$/.test(row?.last_error_code)
+      ? {unidentified:Number(row.last_error_code.split(':')[1])} : {}),
     counts_available: countsAvailable,
     deliveries,
     // The rolling reconciliation window is not an approved historical range.

@@ -64,9 +64,11 @@ one-shot remain mandatory; an ambient continuation variable cannot enable the ow
    that exact marker and amount. This proves the daily source path, not a timer firing unattended.
 8. One document question about the synthetic invoice and one money question about a dated, observed
    Sandbox transaction row go to the real owner answer endpoint. Each must carry the five parts,
-   a resolved numbered citation, the exact observed minor-unit amount, no visible confidence and
-   all reported missing evidence below internal 100. No answer or internal score is stored in the
-   journey receipt. This focused check is not the full wrong-high/refusal answer evaluator.
+   a resolved numbered citation, the exact observed minor-unit amount, no confidence in the words
+   or in the reply's fields, and a gap line that names what is missing. The signed-in owner never
+   receives the internal score; the Worker tests compare its list of gaps with the owner's words.
+   No answer or internal score is stored in the journey receipt. This focused check is not the
+   full wrong-high/refusal answer evaluator.
 
 The fresh result file has `schema: 1`, `kind: setup-test-owner-journey`, `mode: LIVE_TEST`, `pass`,
 `firstAnswerMatched`, `finishReached`, and separate bank/daily/folder/connector/moneyAnswer/

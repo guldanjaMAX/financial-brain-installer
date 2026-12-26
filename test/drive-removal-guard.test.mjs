@@ -773,8 +773,10 @@ for (const field of ["storedFamilies", "activeFamilies", "policyCandidates", "va
 }
 assert.doesNotMatch(remote, /reconcilePreparedFamilies\(/,
   "remote obsolete-family cleanup must not bypass the separate decision");
-assert.match(remote, /removalReview\.remember\(which === "gmail"\s+\? outcome\.completed\.filter\(plan => !plan\.keptSourceIds && gmailNeedsFamilyReconciliation\(plan\)\) : outcome\.completed\)/,
-  "accepted non-kept families must retain their review checkpoint; kept copies use verified part readback");
+// The files of a mail are stored after its body, so a keep list that lacks them
+// must never be remembered: it would offer those files for removal.
+assert.match(remote, /removalReview\.remember\(which === "gmail"\s+(?:\/\/[^\n]*\n\s*)*\? outcome\.completed\.filter\(plan => !plan\.keptSourceIds && !plan\.hasFiles && gmailNeedsFamilyReconciliation\(plan\)\) : outcome\.completed\)/,
+  "accepted non-kept families must retain their review checkpoint; kept copies use verified part readback and mails with files are never offered for removal");
 const boundarySource = readFileSync(new URL("../operations/ingest-removal-plan.mjs", import.meta.url), "utf8");
 const approvalIndex = boundarySource.indexOf("assertDriveRemovalPlanSafe(plan.sourcePlan");
 const applyIndex = boundarySource.indexOf('action: "apply"');

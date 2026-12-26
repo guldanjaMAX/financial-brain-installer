@@ -132,6 +132,10 @@ export function checkpointGmailBatch(state, stateKeys, source, now = () => new D
   if (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))) invalid();
   state.gmail_last_batch_at = timestamp;
   if (!window) return;
+  // A mail saved now no longer carries an older refusal.
+  for (const key of stateKeys) {
+    if (state.gmail_refusals?.[key] && !Object.hasOwn(state.skipped || {}, key)) delete state.gmail_refusals[key];
+  }
   const accepted = new Set(stateKeys.map(key => key.slice(source.length + 1)));
   for (const key of stateKeys) if (!Object.hasOwn(state.skipped || {}, key) && window.skip_outcomes) {
     delete window.skip_outcomes[key.slice(source.length + 1)];
@@ -171,21 +175,32 @@ const count = (value, missing) => Number.isSafeInteger(value) && value >= 0 ? va
 // mail do not use up the run's pages: a mark may never last until the next day,
 // and a computer with one run a day still has to get behind its known mail.
 export async function listRecentGmailWindow({ state, policyFingerprint, anchor, daily, unseen,
-  saved, now, deadlineAt, list, save, refused = () => false }) {
+  saved, now, deadlineAt, list, save, refused = () => false, verifyHead = false, listing = {} }) {
+  listing.ended = false;
   const prior = readGmailBatchWindow({ history_id: state.history_id,
     gmail_batch_window: state.gmail_recent_window }, policyFingerprint);
   const page = state.gmail_recent_page;
   let token = page?.policy === policyFingerprint && page.anchor === anchor ? page.token : null;
   if (token !== null && (typeof token !== 'string' || !token.length || token.length > 8192)) invalid();
   let listed = token === null ? 0 : count(page.listed, RECENT_PAGES * RECENT_PAGE_SIZE);
-  let passing = token === null ? 0 : count(page.passing, 0);
-  const pending = (prior?.remaining_ids || []).filter(unseen);
+  // A new policy or history anchor invalidates the mark just like a refused
+  // token. Walk past its settled prefix, even if we stop on the first page.
+  let passing = count(page?.passing, 0);
+  if (page && token === null) passing += count(page.listed, RECENT_PAGES * RECENT_PAGE_SIZE);
+  // readGmailBatchWindow validated the identities even when the policy no
+  // longer matched. Rebuild as an incremental window without old decisions.
+  const pending = (state.gmail_recent_window?.remaining_ids || []).filter(unseen);
   const held = new Set(pending);
   const additions = new Set();
   const known = id => held.has(id) || additions.has(id) || !unseen(id);
   const tokens = new Set();
   let pages = 0;
   let window = prior;
+  if (!prior && pending.length) {
+    window = openRecentGmailWindow({ history_id: state.history_id }, pending, policyFingerprint, anchor, unseen);
+    window.paged = true;
+    state.gmail_recent_window = window;
+  }
   let resuming = token !== null, startedOver = false;
   // A window without the paged mark came from a version that listed one page
   // only. Saved mail in front of its waiting mail is not the far edge: walk on
@@ -207,7 +222,19 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
       pages++;
       const fresh = [...new Set(head.ids)].filter(id => !held.has(id) && unseen(id))
         .slice(0, GMAIL_BATCH_WINDOW_MAX_IDS - pending.length);
-      if (fresh.length) {
+      // A whole new page can hide still more arrivals ahead of the mark.
+      // Walk from the head through the known prefix as for an expired mark.
+      if (verifyHead && head.nextPageToken && fresh.length === head.ids.length && fresh.length) {
+        startedOver = true; resuming = false; token = null;
+        passing += listed; listed = 0; pages = 0;
+      } else if (fresh.length) {
+        // If the parked read fails and its mark later expires, the next
+        // restart must pass these arrivals as well as the old saved prefix.
+        if (verifyHead) {
+          for (const id of fresh) held.add(id);
+          listed += fresh.length;
+          state.gmail_recent_page = { ...page, listed };
+        }
         pending.unshift(...fresh);
         window = openRecentGmailWindow({ history_id: state.history_id }, pending, policyFingerprint, anchor, unseen);
         window.paged = true;
@@ -236,6 +263,7 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
     }
     if (!next) break;
     if (!Array.isArray(next.ids) || next.ids.length > RECENT_PAGE_SIZE || !next.ids.every(identity)) invalid();
+    if (token === null) head = next;
     let reached = false;
     if (!passing || !next.ids.length || !next.ids.every(known)) pages++;
     const here = next.ids.some(id => waiting.has(id));
@@ -258,7 +286,17 @@ export async function listRecentGmailWindow({ state, policyFingerprint, anchor, 
     if (window) { window.paged = true; state.gmail_recent_window = window; }
     else delete state.gmail_recent_window;
     save();
-    if (!token) break;
+    if (!token) { listing.ended = true; break; }
+  }
+  // An offset may move under a multi-page list. Before any admitted body
+  // becomes a stopping point, check the head again. Keep the pending IDs
+  // (including any that disappeared) and merge one fresh walk on change.
+  if (verifyHead && head && !token && pages > 1 && now() < deadlineAt) {
+    const again = await list(null);
+    if (again && JSON.stringify(again.ids) !== JSON.stringify(head.ids)) {
+      return listRecentGmailWindow({ state, policyFingerprint, anchor, daily, unseen, saved, now, deadlineAt,
+        list: mark => mark === null ? again : list(mark), save, refused, listing });
+    }
   }
   return window;
 }

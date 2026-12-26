@@ -1,3 +1,4 @@
+import { acceptsOwnerHtml, ownerMessageResponse } from './owner-message-response.js';
 /** Owner-account Microsoft consent. Tokens never leave the Worker's sealed D1 row. */
 import { openWriter, commit, prepare } from './commit-boundary.js';
 import { jsonResponse, privateNoStore } from './core.js';
@@ -34,7 +35,11 @@ function headers() {
 function cookie(value, maxAge = 600) {
   return `${COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 }
-function callbackResult() {
+function callbackResult(request, accepted = false) {
+  // A stale browser tab must not discard a newer sign-in cookie.
+  if (!accepted && acceptsOwnerHtml(request)) {
+    return new Response(null, { status:303, headers:{...headers(), Vary:'Accept', Location:RESULT+'?retry=1'} });
+  }
   // Remove provider codes and state from the address bar, even on failure.
   return new Response(null, { status: 303, headers: {
     ...headers(), Location: RESULT, 'Set-Cookie': cookie('', 0),
@@ -224,15 +229,22 @@ async function acceptCallback(env, request, url, db, config, epoch, fetchImpl) {
     const { enrollMicrosoftCloudSources } = await import('./microsoft-cloud-enroll.js');
     await enrollMicrosoftCloudSources(env);
   }
+  return true;
 }
 
 export async function handleMicrosoftConsent(env, request, url, path, { fetchImpl = globalThis.fetch } = {}) {
-  if (path === RESULT && request.method === 'GET') return new Response(
-    '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Microsoft return</title><main><p>Microsoft returned to your Brain. Check your connection to finish enabling the reviewed sources.</p><p><a href="/app/connect/microsoft">Return to Access &gt; Microsoft</a></p></main></html>',
-    { headers: { ...headers(), Refresh: '0; url=/app/connect/microsoft', 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" } },
-  );
+  if (path === RESULT && request.method === 'GET') {
+    const retry = url.searchParams.has('retry');
+    const href = '/app/connect/microsoft';
+    return ownerMessageResponse({
+      title: 'Microsoft return',
+      line: retry ? 'Sign-in could not be confirmed. Check your connection and try again.'
+        : 'Microsoft returned to your Brain. Check your connection to finish enabling the reviewed sources.',
+      action: { label:'Return to Access > Microsoft', href },
+    }, 200, { ...headers(), ...(!retry && { Refresh:'0; url='+href }) });
+  }
   const callback = path === MICROSOFT_CONSENT_CALLBACK;
-  if (callback && request.method !== 'GET') return callbackResult();
+  if (callback && request.method !== 'GET') return callbackResult(request);
   if (!callback && ![`${MICROSOFT_CONSENT_PREFIX}/start`, `${MICROSOFT_CONSENT_PREFIX}/status`, `${MICROSOFT_CONSENT_PREFIX}/disconnect`, `${MICROSOFT_CONSENT_PREFIX}/enroll`].includes(path)) {
     return reply({ error: 'not_found' }, 404);
   }
@@ -246,15 +258,15 @@ export async function handleMicrosoftConsent(env, request, url, path, { fetchImp
     }
     const status = path.endsWith('/status');
     const disconnect = path.endsWith('/disconnect');
-    if (paused(env) && !status) return callback ? callbackResult() : reply({ error: 'paused_for_upgrade' }, 503);
+    if (paused(env) && !status) return callback ? callbackResult(request) : reply({ error: 'paused_for_upgrade' }, 503);
     const config = disconnect ? null : settings(env, url);
     if (callback) {
       const guarded = await guardPublicRequest(env, request, url, path);
-      if (guarded.response) return callbackResult();
+      if (guarded.response) return callbackResult(request);
     }
     const db = env.DB.withSession?.('first-primary') ?? env.DB;
     const epoch = status ? null : await consentEpoch(db);
-    if (!status && epoch === null) return callback ? callbackResult() : reply({ error: 'paused_for_upgrade' }, 503);
+    if (!status && epoch === null) return callback ? callbackResult(request) : reply({ error: 'paused_for_upgrade' }, 503);
     if (disconnect) {
       await db.prepare(`DELETE FROM microsoft_cloud_connections WHERE tenant_id = ? AND ${consentAdmission}`)
         .bind(TENANT, epoch).run();
@@ -263,8 +275,8 @@ export async function handleMicrosoftConsent(env, request, url, path, { fetchImp
       return reply({ connected: false });
     }
     if (callback) {
-      await acceptCallback(env, request, url, db, config, epoch, fetchImpl);
-      return callbackResult();
+      const accepted = await acceptCallback(env, request, url, db, config, epoch, fetchImpl);
+      return callbackResult(request, accepted);
     }
     if (path.endsWith('/start')) return await startConsent(db, config, epoch);
     if (path.endsWith('/enroll')) {
@@ -287,7 +299,7 @@ export async function handleMicrosoftConsent(env, request, url, path, { fetchImp
       enrollment: connected ? await microsoftCloudEnrollmentStatus(env) : {enrolled:false,state:'needs_reconnect',sources:[]} });
   } catch {
     // Provider, database, crypto, and configuration errors never enter logs or responses.
-    return callback ? callbackResult() : reply({ error: 'microsoft_connection_unavailable' }, 503);
+    return callback ? callbackResult(request) : reply({ error: 'microsoft_connection_unavailable' }, 503);
   }
 }
 

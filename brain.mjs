@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { LOCAL_CHECK_MS, runLocalCheck, LocalCheckTimeout } from "./operations/local-check.mjs";
 import { atStorageLimit, storageLine, storageHold, storageWait, STORAGE_FULL, isStorageFull } from "./worker/src/lib/storage.js";
+import { storagePaceLine } from "./worker/src/lib/storage-pace.js";
 import { photoMime, isImageFile, PHOTOS_OFF_LINE } from "./worker/src/lib/folder-photo-format.js";
 import { gmailAttachmentBudget, gmailFileFailures, deferGmailChildren, runWaitingGmailAttachments, gmailAttachmentOwnerLine, gmailAttachmentSummary, runGmailAttachmentBackfill } from './operations/gmail-attachments.mjs';
-import { brainNotReadyMessage, currentInventoryRun, inventoryOwnerSourceStatus, sourceStatusLabels, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary, sourceTiming } from "./worker/src/lib/owner-source-status.js";
+import { attachmentCount, brainNotReadyMessage, currentInventoryRun, inventoryOwnerSourceStatus, sourceStatusLabels, ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusSummary, sourceTiming, GMAIL_NEWEST_CURRENT, GMAIL_STORAGE_WAIT, olderMailLine } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { activateMetadataIndexes } from "./operations/vectorize-metadata.mjs";
 import { withSetupTimings, setupTimingStep, isReadinessRetry } from "./operations/setup-timings.mjs";
@@ -13,20 +14,22 @@ import { verifiedInstallerSession, installerBinding, installerPause, installerEr
 export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
 import { openUpdateProgress, startFinalChecks } from "./operations/update-progress.mjs";
 import { OCR_SPEND_HOLD } from "./ingest/ocr-spend.mjs";
-import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputDecision, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
-import { unreadInputsOwnerCopy, unreadInputsRemedy, normalizeUnreadSummary } from "./worker/src/lib/unread-inputs.js";
+import { canReadOldWord, oldWordName, oldWordCount, newestOldWordFirst, OLD_WORD_LIMIT, OLD_WORD_WAIT, OLD_WORD_UNSUPPORTED } from "./ingest/old-word.mjs";
+import { pictureRetries } from "./ingest/picture-retry.mjs";
+import { needsPictureRetry, canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputDecision, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
+import { gmailUnreadOwnerCopy, SOME_ATTACHMENTS_UNREAD, unreadInputsOwnerCopy, unreadInputsRemedy, normalizeUnreadSummary } from "./worker/src/lib/unread-inputs.js";
 import { checkDecision, withInstalledCheckPolicy } from './operations/check-policy.mjs';
 import { runCanaryCli } from './operations/canary-cli.mjs';
 import { imessageFailureDetail } from './operations/imessage-capture-proof.mjs';
 import { ensureWindowsBrainDirectoryAccess, WINDOWS_BRAIN_FOLDER_ACCESS, WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE } from "./operations/current-user-file.mjs";
-import { localUpdateRemedies, runOwnerCommand, runQuietOwnerUpdate } from "./operations/owner-commands.mjs";
+import { localUpdateRemedies, queueStopDetails, runOwnerCommand, runQuietOwnerUpdate, supportCodeLine, updateRecoveryWords, updateStopWords } from "./operations/owner-commands.mjs";
 import { cmdCloudRefresh } from "./operations/refresh-ownership.mjs";
 import { sourceIngestGrantFromFlags } from './operations/source-ingest-grant.mjs';
 import { MONTHLY_REPORT_ANSWER } from './worker/src/lib/monthly-report-contract.js';
 import { ensureWorkersDevSubdomain, maskedSubdomainMessage } from "./operations/workers-subdomain.mjs";
 import { CLOUD_COMMIT_GATE_SCHEMA, closeCloudCommitGate, resumeCloudCommitGate } from "./operations/cloud-commit-gate.mjs";
 import { commitMissingDomain, saveMissingDomain } from "./operations/brain-domain-save.mjs";
-import { calendarDeliveryDigest, sendCalendarWindows } from "./connectors/calendar-delivery.mjs";
+import { calendarDeliveryDigest, calendarRevision, sendCalendarWindows } from "./connectors/calendar-delivery.mjs";
 import { readSingleDatesOnce } from './operations/calendar-single-dates.mjs';
 import { SINGLE_DATES_READ } from './worker/src/lib/calendar-single-dates.js';
 import { providerAuthCode } from './worker/src/lib/provider-signin.js';
@@ -77,11 +80,12 @@ import {
   openUpdateSelfcheck, sourceSelfcheckRows, updateSelfcheckMessage, UPDATE_SELFCHECK_RECEIPT_FAILED,
 } from "./operations/update-selfcheck.mjs";
 import { createUpdateReadRetry, isTransientUpdateRead, retryUpdateRead, UPDATE_READ_BUDGET_MS } from "./operations/update-read-retry.mjs";
+import { createPatientReads, isBusyRead, mayRunUpdateAgain, onlyReads, patiently, withPatientReads } from "./operations/patient-update-reads.mjs";
 import { observeUpdateFinishCheck, openUpdateFinishRecheck, finishCheckState, sendUpdateMismatchHelp,
   acceptanceFinishState, freshnessFinishState, persistUpdateFinishResult } from './operations/update-finish-checks.mjs';
 import { canWaitForUpdateQueue, createUpdateQueueWait } from "./operations/update-queue-wait.mjs";
 import {
-  acceptanceDiagnostics, acceptanceFailureDiagnostics, ownerAcceptanceRows, ownerCloudSyncRows, ownerDailyRefreshRow, ownerDoctorRow, ownerSelfcheckRows, ownerSourceRows, ownerUpdateRows,
+  acceptanceDiagnostics, acceptanceFailureDiagnostics, ownerAcceptanceRows, ownerCloudSyncRows, ownerDailyRefreshRow, ownerDoctorRow, ownerSelfcheckRows, ownerSourceRows, ownerUpdateEnding, ownerUpdateRows,
 } from "./operations/owner-checklist.mjs";
 import { basename, delimiter, extname, isAbsolute, join, dirname, relative, resolve, sep, posix, win32 as pathWin32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,10 +94,11 @@ import { freshVectorizeIndexName, installerVectorizeIndexMatches } from "./opera
 import { AsyncLocalStorage } from "node:async_hooks";
 import { windowsUpdatePlatform, windowsUpdateStopMessage } from "./operations/windows-update-signin.mjs";
 import { discoverClaudeMcpCommand } from "./operations/claude-mcp-discovery.mjs";
-import { checkFinishedBrain, finishedBrainLines } from "./operations/finished-brain.mjs";
-import { isInstallerUpdateRuntimePath, recognizedMovedPriorInstallerRuntime, recognizedPriorInstallerRuntime } from "./operations/mcp-prior-runtime.mjs";
+import { checkFinishedBrain, finishedBrainLines, verifiedDailyOff } from "./operations/finished-brain.mjs";
+import { directWindowsPackage, isInstallerUpdateRuntimePath, recognizedMovedPriorInstallerRuntime, recognizedPriorInstallerRuntime } from "./operations/mcp-prior-runtime.mjs";
 import { activateStableRuntime, checkStableRuntimeLauncher, findStableLauncher, stableLauncherTarget } from "./operations/stable-runtime.mjs";
-import { activateWindowsCurrentLaunchers, planWindowsCurrentLaunchers } from "./operations/windows-current-launchers.mjs";
+import { activateWindowsCurrentLaunchers, oldLauncherProblem, planWindowsCurrentLaunchers } from "./operations/windows-current-launchers.mjs";
+import { bankImportWordsProblem } from "./operations/windows-command-line.mjs";
 import { verifyWindowsPublicUpdateShadows, windowsClaudeCacheRoot } from "./operations/windows-update-shadow.mjs";
 import { saveUpdateConnectionRollback, restoreUpdateConnectionRollback } from "./operations/update-connection-rollback.mjs";
 import { hasPrivateUpdateFlags, parsePrivateUpdateArgv, runPrivateUpdate } from "./operations/private-update-command.mjs";
@@ -136,7 +141,8 @@ import {
   GOOGLE_REFRESH_KINDS,
 } from "./worker/src/lib/source-receipt.js";
 import { localCloudWaitingCounts, localCloudWaitingReason } from "./worker/src/lib/local-cloud-waiting.js";
-import { recordGmailRefusal, hasGmailRefusal, gmailRefusalOwnerLine } from "./operations/gmail-refusal.mjs";
+import { oldGmailReads, recheckGmailReads } from "./operations/gmail-read-reasons.mjs";
+import { recordGmailRefusal, hasGmailRefusal, olderGmailRefusals, gmailRefusalOwnerLine } from "./operations/gmail-refusal.mjs";
 import { selectCalendarSafety, settleCalendarSafety } from "./operations/calendar-refusal.mjs";
 import { PLAID_PROFILE, manifestBankFeedProvider } from "./worker/src/lib/bank-feed-profiles.js";
 import {
@@ -170,6 +176,7 @@ import {
 } from "./worker/src/lib/store-d1.js";
 import { BANK_ACCESS_WRAPPING_KEY_SECRET } from "./operations/bank-access-wrapping-key.mjs";
 import {
+  BRAIN_BUSY_WORDS,
   BrainLifecycleLockError,
   BRAIN_LIFECYCLE_PARENT_ENV,
   adoptParentBrainLifecycleLock,
@@ -177,8 +184,8 @@ import {
   withBrainLifecycleLock,
   withBrainLifecycleLockWait,
 } from "./operations/brain-lifecycle-lock.mjs";
-import { DAILY_REENABLE, dailyHelpProbeStore, dailySourceAttention, dailyOwnerAttention, readDailyObservation, renderDailyObservation } from "./operations/daily-refresh-observation.mjs";
-import { assertNoUpdateRecovery, preparePendingUpdateRecovery, retireIdleUpdateRecovery } from "./operations/pending-update-recovery.mjs";
+import { DAILY_FOLDER_STOPS, DAILY_REENABLE, dailyHelpProbeStore, dailySourceAttention, dailyOwnerAttention, readDailyObservation, renderDailyObservation } from "./operations/daily-refresh-observation.mjs";
+import { assertNoUpdateRecovery, preparePendingUpdateRecovery, renewPendingUpdateRecovery, retireIdleUpdateRecovery, startPendingUpdateRecovery, wakePendingUpdateRecovery } from "./operations/pending-update-recovery.mjs";
 import { dailyHelpIntakeRow } from "./operations/daily-help-intake.mjs";
 import { checkUpdateAnswerKey, readUpdateAnswerKeySecretNames } from "./operations/update-key-preflight.mjs";
 import { createFreshInstallReceipt, createMigrationStatementIntentStore } from "./operations/migration-statement-intent.mjs";
@@ -205,6 +212,7 @@ import {
   clearDailyRefreshUpdateTransaction,
   createNativeDailyRefreshAdapter,
   DAILY_WINDOWS_SIGN_IN_COPY,
+  isMacRuntimeApp,
   installDailyRefreshSchedule,
   pauseDailyRefreshSchedule,
   readDailyRefreshUpdateTransaction,
@@ -215,6 +223,7 @@ import {
   dailyRefreshUpdateTransactionPath,
   statusDailyRefreshSchedule,
 } from "./operations/daily-refresh-scheduler.mjs";
+import { changeSecondDaily, readSecondDailies, secondDailySentence, withSecondDailies } from "./operations/second-daily.mjs";
 import {
   clearCustomApiClipboard,
   readCustomApiClipboard,
@@ -355,7 +364,9 @@ import { GOOGLE_INSTALL_KIT_FILENAME, GOOGLE_INSTALL_KIT_PACKAGE_EXCLUSION, GOOG
 import { cmdGoogleConnection, googleTestingReminder } from "./operations/google-connection.mjs";
 import {
   redact as redactConfirmedSecrets,
+  redactAll,
   scanEnvelope as scanEnvelopeSecrets,
+  isMailEnvelope, hasSensitiveTransportIdentity,
   sanitizeEnvelope as sanitizeIngestEnvelope,
   GATE_VERSION as CREDENTIAL_GATE_VERSION,
 } from "./worker/src/lib/secret-scan.js";
@@ -403,6 +414,7 @@ import {
   previewSupportJournal,
   productRelativeFingerprint,
   recordSupportEvent,
+  saveTechnicalStop,
   resolveCompletedUpdateFailures,
 } from "./support-journal.mjs";
 import { helpCheckupBinding, readHelpReviewInput, recordHelpCheckup, runSupportSend, runReadOnlyHelpCheckup } from "./support-send.mjs";
@@ -414,7 +426,7 @@ import { assertNotInRepair, REPAIR_IN_FLIGHT_ENV } from "./operations/repair/gua
 import { REPAIR_REGISTRY, runRepair } from "./operations/repair/runner.mjs";
 import { SUPPORT_RECOVERY_CATALOG, renderSupportRecovery, supportRecovery } from "./support-recovery.mjs";
 import { renderCliCommands } from "./operations/cli-guidance.mjs";
-import { quotePowerShellArgument, quotePosixArgument } from "./operations/command-display.mjs";
+import { quotedPath, quotePowerShellArgument, quotePosixArgument } from "./operations/command-display.mjs";
 export { brainCliPrefix, renderCliCommands } from "./operations/cli-guidance.mjs";
 import { readAdminKeyFile, validateAdminKeyValue } from "./operations/admin-key-file.mjs";
 import { createIngestFinalizationRetryBudget, retryIngestFinalization } from "./operations/ingest-finalization-retry.mjs";
@@ -436,6 +448,7 @@ import { commitManifestDailyTransaction, DAILY_OFF, manifestHasDailyTask, rebind
 import { withManifestSettingsLock } from "./operations/manifest-settings-lock.mjs";
 import { GOOGLE_CORPORA } from "./operations/installer-google-sources.mjs";
 import { assertCurrentChosenRoot, chosenFolderEntries } from "./operations/chosen-folders.mjs";
+import { readSheetsAgain, finishSheet, sameSheetLayout } from "./ingest/sheet-reread.mjs";
 import { CHOSEN_ROOT_HOLD, summarizeChosenWalk } from "./ingest/chosen-root.mjs";
 export function writeManifestAtomically(path, manifest, options = {}) {
   return withManifestSettingsLock(path, () => {
@@ -661,8 +674,10 @@ const c = {
 export function successMark(isTTY = process.stdout.isTTY === true) {
   return isTTY ? c.green("✓") : "✓";
 }
-const ok = (s) => console.log(`  ${successMark()}    ${renderCliCommands(s)}`);
-const info = (s) => console.log(`  ${c.dim("·")}    ${renderCliCommands(s)}`);
+// Windows PowerShell 5.1 decodes piped Node output using the console code page.
+const windowsPipe = process.platform === "win32" && !process.stdout.isTTY;
+const ok = (s) => console.log(`  ${windowsPipe ? "OK" : successMark()}    ${renderCliCommands(s)}`);
+const info = (s) => console.log(`  ${windowsPipe ? "-" : c.dim("·")}    ${renderCliCommands(s)}`);
 const warn = (s) => console.log(`  ${c.yellow("!")}    ${renderCliCommands(s)}`);
 /**
  * Human output with no status word in front of it, still rendered.
@@ -687,6 +702,13 @@ const sayErr = (s) => console.error(renderCliCommands(s));
  * vanish from the history.
  */
 class Fatal extends Error {}
+// Preserve the local lease decision through the fixed-copy Gmail wrapper.
+// Provider text, including a lookalike error code, cannot establish contention.
+class IngestBusy extends Fatal {}
+function throwIngestLockFailure(error) {
+  if (error.code === "source_ingest_already_running") throw new IngestBusy(error.message);
+  die(error.message);
+}
 
 function storageFullError() {
   return Object.assign(new Fatal(STORAGE_FULL), {
@@ -718,8 +740,8 @@ const die = (s) => {
   throw new Fatal(s);
 };
 
-function dieWithSupportCode(message, supportCode) {
-  const error = new Fatal(message);
+function dieWithSupportCode(message, supportCode, details) {
+  const error = Object.assign(new Fatal(message), details);
   error.supportCode = supportCode;
   throw error;
 }
@@ -761,6 +783,11 @@ function dieInputRefused(message, reason = null) {
   throw error;
 }
 
+/** The message may name the path. The daily shows only the sentence for `stage`. */
+function dieFolder(stage, message) {
+  throw Object.assign(new Fatal(message), { folderCause: { issue_code: "INGEST_FAILED", stage } });
+}
+
 const SUPPORT_REMOTE_COMMANDS = new Set([
   "check", "deploy", "diagnose", "drain", "health", "migrate", "provision",
   "reindex", "rollback", "secrets", "update", "upgrade", "verify",
@@ -770,15 +797,17 @@ export const PROVIDER_CONNECTOR_IDS = Object.freeze([
 ]);
 let currentSupportCommand = "";
 
-export function supportSourceForCommand(command = "") {
+export function supportSourceForCommand(command = "", argv = process.argv.slice(3)) {
   if (command === "schedule" || command === "folder") return "scheduler";
   if (command === "ocr-preflight" || command === "provenance-assess" ||
       command === "ingest-file-preview") return "local";
   if (command === "update-preview" || command === "ingest-file-apply") return "brain-data-plane";
   if (["financial-picture", "machine-continuity", "ledger", "money", "content"].includes(command)) return "brain-data-plane";
   if (command === "ingest") {
-    const index = process.argv.indexOf("--from");
-    const remote = index >= 0 ? process.argv[index + 1] : null;
+    const index = argv.lastIndexOf("--from");
+    const remote = index >= 0 ? String(argv[index + 1]).toLowerCase() : null;
+    if (remote === "iphone") return "iphone-backup";
+    if (["quickbooks-desktop", "quickbooks_desktop", "quickbooks-desktop-reports"].includes(remote)) return "quickbooks";
     if ([
       "calendar", "drive", "gmail", "imap", "imessage", "iphone-backup", "whatsapp",
       ...PROVIDER_CONNECTOR_IDS,
@@ -805,6 +834,10 @@ function heldByLocalFileLock(error) {
 
 /** Classify in memory; the raw message is never passed to the journal. */
 export function supportErrorCode(error, { command = "", unexpected = false } = {}) {
+  if (command === "ingest" && (error instanceof IngestBusy ||
+      (error instanceof BrainLifecycleLockError && error.code === "brain_lifecycle_busy") ||
+      (error instanceof SourceIngestLockError && error.code === "source_ingest_already_running"))) return "INGEST_BUSY_RETRY";
+  if (error instanceof BrainLifecycleLockError && error.code === "brain_lifecycle_busy") return "UPDATE_BRAIN_BUSY";
   if (error instanceof DriveRemovalReviewRequired) return "SAFETY_REVIEW_REQUIRED";
   const declaredCode = typeof error?.supportCode === "string" ? error.supportCode : error?.code;
   const typedCode = typeof declaredCode === "string" ? declaredCode.trim().toUpperCase() : "";
@@ -903,7 +936,7 @@ export function supportProductRelativeLocation(error, options = {}) {
 }
 
 function recordSupportFailure(error, {
-  unexpected = false, command = currentSupportCommand, record = recordSupportEvent,
+  unexpected = false, command = currentSupportCommand, record = recordSupportEvent, saveTechnical = saveTechnicalStop,
 } = {}) {
   // These machine-readable audits promise a filesystem-zero boundary,
   // including failure paths. Do not create a local support journal entry.
@@ -912,6 +945,12 @@ function recordSupportFailure(error, {
       command === "provenance-assess" || command === "update-preview" ||
       command === "ingest-file-preview") return null;
   const errorCode = supportErrorCode(error, { command, unexpected });
+  // The screen shows only the short words, so their technical lines are kept here.
+  // A checklist can quote the owner's own questions, so it is never written.
+  if (error?.ownerMessage && (!error.ownerChecklist || error.keepOwnerMessage) && error.message !== error.ownerMessage) {
+    try { saveTechnical({ command, code: errorCode, text: redactAll(String(error.message)) }); }
+    catch { /* A full or locked disk must never replace the command's own failure. */ }
+  }
   try {
     const productRelativeLocation = supportProductRelativeLocation(error);
     const doctorCheck = unexpected && command === "doctor" ? failedDoctorCheck(error) : undefined;
@@ -931,8 +970,16 @@ function recordSupportFailure(error, {
 
 function printSupportReceipt(receipt, write = console.error) {
   if (!receipt?.errorCode) return;
-  if (["COMMAND_FAILED", "CONFIG_INVALID"].includes(receipt.errorCode)) return;
+  if (["COMMAND_FAILED", "CONFIG_INVALID"].includes(receipt.errorCode)) {
+    write(`  Need help? Say "Help with my Brain" in Claude. Code: ${receipt.errorCode}.`);
+    return;
+  }
   write(renderCliCommands(`  Need help with this? Run: brain support --explain ${receipt.errorCode}`));
+}
+
+function printSupportCode(words, receipt, write) {
+  const line = supportCodeLine(words, receipt?.errorCode);
+  if (line) write(line);
 }
 
 const cloudflareTokenSession = new AsyncLocalStorage();
@@ -2021,7 +2068,13 @@ function token() {
   return t;
 }
 
+// While an update keeps the Brain closed, a read waits out a busy moment here.
+// A write goes through once, as before.
 async function cf(path, options = {}) {
+  return onlyReads(path, options) ? patiently(() => cfSignedIn(path, options)) : cfSignedIn(path, options);
+}
+
+async function cfSignedIn(path, options = {}) {
   try {
     return await cfOnce(path, options);
   } catch (error) {
@@ -2104,6 +2157,12 @@ async function cfOnce(path, {
     error.cloudflareErrorCodes = Object.freeze(
       (Array.isArray(json.errors) ? json.errors : []).map((entry) => entry?.code),
     );
+    // A malformed, mixed or ambiguous reply never authorizes a second write.
+    if (["POST", "PUT"].includes(method) && [400, 402, 403].includes(res.status) &&
+        json.success === false && json.result == null &&
+        (hasOnlyCloudflareCode(error, 10027) || hasOnlyCloudflareCode(error, 100328))) {
+      error.workersPlanRefused = true;
+    }
     throw error;
   }
   if (envelope === true) return { result: json.result, result_info: json.result_info };
@@ -2575,9 +2634,15 @@ export async function ensureMetadataIndex({
   const denied = error => error?.recoverySafeAfterProvisionRefusal === true || [401, 403].includes(error?.status);
   const request = async ({ propertyName, indexType }, attempt, signal) => {
     try {
+      // A lost create reply may hide an active filter. Check again before
+      // repeating the request, including on the existing transient retry path.
+      if (attempt > 1 && list) {
+        const rows = await list(signal);
+        if (rows.some(row => row.propertyName === propertyName)) return;
+      }
       await create({ propertyName, indexType }, signal);
     } catch (e) {
-      if (e?.recoverySafeAfterProvisionRefusal === true) throw e;
+      if (e instanceof Fatal || e?.recoverySafeAfterProvisionRefusal === true) throw e;
       const msg = e?.message || String(e);
       if (!denied(e) && !e?.permissionRefused) {
         if (/already|exists|conflict/i.test(msg)) return;
@@ -2737,7 +2802,53 @@ export async function assertAdoptable(acctId, db, dbName, slug, query = d1Query,
   }
 }
 
-export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCommand = wrangler, onProvisionStep } = {}) {
+// Only approved creates use this window. A plan probe, authentication failure
+// or uncertain write must never start it. Share the deadline across Setup.
+async function withWorkersPaid(wait, create) {
+  if (!wait) return create(cf, false);
+  const { now = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = wait;
+  const remaining = () => {
+    const left = wait.deadline - now();
+    if (left < 1) die("Cloudflare still doesn’t show Workers Paid for this account. Please check the plan and try again.");
+    return left;
+  };
+  // Do not let a late read, slow request or another retry policy outlive the window.
+  const bounded = async (path, init) => {
+    try {
+      return await cfOnce(path, { ...init, strictResponse: true, timeoutMs: Math.min(HTTP_TIMEOUT_MS, remaining()) });
+    } catch (error) {
+      remaining();
+      throw error;
+    }
+  };
+  for (let retry = false; ; retry = true) {
+    try {
+      return await create(retry ? bounded : cf, retry);
+    } catch (error) {
+      if (!error.workersPlanRefused) throw error;
+      wait.deadline ??= now() + 180_000;
+      await sleep(Math.min(10_000, remaining()));
+      remaining();
+    }
+  }
+}
+
+function createNamedResource(path, body, wait) {
+  return withWorkersPaid(wait, async (request, retry) => {
+    if (retry) {
+      const { result, result_info: page } = await request(path, { envelope: true });
+      const rows = path.endsWith("/r2/buckets") ? result?.buckets : result;
+      // A name match is not proof that this invocation owns a resource.
+      if (!Array.isArray(rows) || rows.some(row => typeof row?.name !== "string" || !row.name || row.name === body.name) ||
+          page?.total_pages > 1 || page?.total_count > rows.length || page?.cursor || result?.truncated) {
+        die("Setup paused to avoid creating a duplicate. Please check your Cloudflare account.");
+      }
+    }
+    return request(path, { method: "POST", body });
+  });
+}
+
+export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCommand = wrangler, onProvisionStep, planWait = {} } = {}) {
   const { path, m } = loadManifest(manifestPath);
   const acct = await resolveAccount(m);
   info(`provisioning into "${acct.name}" (${acct.id})`);
@@ -2760,10 +2871,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
     await assertAdoptable(acct.id, db, dbName, slug, d1Query, cfg.d1_database_id);
     ok(`D1 "${dbName}" already exists (${db.uuid}), adopting it`);
   } else {
-    db = await cf(`/accounts/${acct.id}/d1/database`, {
-      method: "POST",
-      body: { name: dbName },
-    });
+    db = await createNamedResource(`/accounts/${acct.id}/d1/database`, { name: dbName }, planWait);
     ok(`D1 "${dbName}" created (${db.uuid})`);
   }
   cfg.d1_database_id = db.uuid;
@@ -2785,13 +2893,11 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
       if (found) {
         ok(`R2 bucket "${cfg.r2_bucket}" already exists, adopting it`);
       } else {
-        await cf(`/accounts/${acct.id}/r2/buckets`, {
-          method: "POST",
-          body: { name: cfg.r2_bucket },
-        });
+        await createNamedResource(`/accounts/${acct.id}/r2/buckets`, { name: cfg.r2_bucket }, planWait);
         ok(`R2 bucket "${cfg.r2_bucket}" created`);
       }
     } catch (e) {
+      if (e instanceof Fatal) throw e;
       warn(`R2 step skipped: ${e.message.slice(0, 140)}`);
     }
   }
@@ -2907,14 +3013,11 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
         ok(`Vectorize "${idxName}" already exists and this manifest names it, adopting it`);
       } else if (viaApi) {
         try {
-          await cf(`/accounts/${acct.id}/vectorize/v2/indexes`, {
-            method: "POST",
-            body: {
-              name: idxName,
-              description: `retrieval index for ${m.client?.display_name || "brain"}`,
-              config: { dimensions: 768, metric: "cosine" },
-            },
-          });
+          await createNamedResource(`/accounts/${acct.id}/vectorize/v2/indexes`, {
+            name: idxName,
+            description: `retrieval index for ${m.client?.display_name || "brain"}`,
+            config: { dimensions: 768, metric: "cosine" },
+          }, planWait);
         } catch (error) {
           throw recoverableVectorizeProvisionRefusal(error, acct.id);
         }
@@ -2958,8 +3061,15 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
         async create({ propertyName, indexType }, signal) {
           if (viaApi) {
             try {
-              return await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/create`, {
-                method: "POST", body: { propertyName, indexType },
+              const root = `/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index`;
+              return await withWorkersPaid(planWait, async (request, retry) => {
+                if (retry) {
+                  const rows = (await request(root + "/list"))?.metadataIndexes;
+                  if (!Array.isArray(rows)) die("Cloudflare could not confirm the search filters. Please try again later.");
+                  if (rows.some(row => row.propertyName === propertyName)) return;
+                }
+                signal.throwIfAborted();
+                return request(root + "/create", { method: "POST", body: { propertyName, indexType } });
               });
             } catch (error) {
               throw recoverableVectorizeProvisionRefusal(error, acct.id);
@@ -2975,7 +3085,8 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
           if (viaApi) {
             try {
               const found = await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/list`);
-              return found?.metadataIndexes || [];
+              if (!Array.isArray(found?.metadataIndexes)) throw new Error("missing metadata index list");
+              return found.metadataIndexes;
             } catch (error) {
               throw recoverableVectorizeProvisionRefusal(error, acct.id);
             }
@@ -3730,7 +3841,7 @@ function workerScheduleRows(result) {
 
 const activeWorkerSchedule = row => row.enabled !== false && row.paused !== true;
 
-export async function ensureVectorDrainSchedule({ accountId, scriptName, cfg, context }) {
+export async function ensureVectorDrainSchedule({ accountId, scriptName, cfg, context, planWait = context === "setup" ? {} : null }) {
   // The cron that drains the vector outbox. Without it the D1 install writes
   // text that keyword search can find and vector search cannot, forever, and
   // reports itself healthy the whole time because both systems are up.
@@ -3741,13 +3852,12 @@ export async function ensureVectorDrainSchedule({ accountId, scriptName, cfg, co
     // issue a PUT that can fail. This call was unconditional and died on a real
     // install where the cron had been added in the dashboard minutes earlier.
     const schedulePath = `/accounts/${accountId}/workers/scripts/${scriptName}/schedules`;
-    const readSchedules = async () => workerScheduleRows(await cf(schedulePath));
     const setupRetryMessage = "Setup could not confirm your Brain's indexing schedule. Nothing needs undoing. Wait a minute, then run the same setup command again.";
     let readingInventory;
     try {
-      await withSubdomainRetry(accountId, async () => {
+      await withSubdomainRetry(accountId, () => withWorkersPaid(planWait, async request => {
         readingInventory = true;
-        const schedules = await readSchedules();
+        const schedules = workerScheduleRows(await request(schedulePath));
         readingInventory = false;
         if (schedules.some(row => row.cron === schedule && activeWorkerSchedule(row))) {
           ok(`vector drain already scheduled (${schedule})`);
@@ -3755,15 +3865,16 @@ export async function ensureVectorDrainSchedule({ accountId, scriptName, cfg, co
         }
         // The API replaces the entire collection. Retain every observed cron.
         const desired = [...new Set([...schedules.map(row => row.cron), schedule])];
-        await cf(schedulePath, { method: "PUT", body: desired.map(cron => ({ cron })) });
-        const observed = await readSchedules();
+        await request(schedulePath, { method: "PUT", body: desired.map(cron => ({ cron })) });
+        const observed = workerScheduleRows(await request(schedulePath));
         if (!desired.every(cron => observed.some(row => row.cron === cron)) ||
             !observed.some(row => row.cron === schedule && activeWorkerSchedule(row))) {
           throw new Error("the required schedules did not read back after the write");
         }
         ok(`vector drain scheduled (${schedule}); schedule presence read back`);
-      });
+      }));
     } catch (e) {
+      if (e instanceof Fatal) throw e;
       if (hasOnlyCloudflareCode(e, 10063) || e.code === "CLOUDFLARE_WORKERS_SUBDOMAIN_REGISTER_FAILED") {
         dieWithSupportCode("Cloudflare could not confirm the workers.dev subdomain needed for your Brain's indexing schedule. Check the subdomain under Workers & Pages, then run the same command again.",
           "CLOUDFLARE_WORKERS_SUBDOMAIN_REGISTER_FAILED");
@@ -3963,10 +4074,17 @@ async function cmdDeployWithPrompts(manifestPath, options = {}) {
   // Preparation cannot change the deployed models. Dispatch can, even when
   // the upload's reply is lost, so notify the update before sending the PUT.
   options.onWorkerUploadDispatch?.();
-  await cf(`/accounts/${acct.id}/workers/scripts/${scriptName}`, {
-    method: "PUT",
-    body: form,
-    raw: true,
+  await withWorkersPaid(options.planWait, async (request, retry) => {
+    const script = `/accounts/${acct.id}/workers/scripts/${scriptName}`;
+    if (retry) {
+      try {
+        await request(script + "/settings");
+        die("Setup stopped because this Worker already exists in Cloudflare.");
+      } catch (error) {
+        if (!isWorkerScriptMissingError(error)) throw error;
+      }
+    }
+    await request(script, { method: "PUT", body: form, raw: true });
   });
   ok(`deployed "${scriptName}"`);
 
@@ -4054,7 +4172,7 @@ async function cmdDeployWithPrompts(manifestPath, options = {}) {
     ok(`saved the live address https://${domain}`);
   }
 
-  await ensureVectorDrainSchedule({ accountId: acct.id, scriptName, cfg, context: "deploy" });
+  await ensureVectorDrainSchedule({ accountId: acct.id, scriptName, cfg, context: "deploy", planWait: options.planWait });
   if (targetBankProvider === "simplefin") {
     try {
       const liveProvider = await readBankProvider({
@@ -4804,11 +4922,18 @@ export function localUnreadInputHealth(manifestPath, { details = true } = {}) {
         const counts = readGmailCounts(path);
         const state = counts ? null : readHelpLocalJson(path);
         const files = counts?.gmail_attachments ?? (state?.gmail_attachment_messages ? gmailAttachmentSummary(state) : null);
-        if (files) rows.push(gmailAttachmentOwnerLine(files, counts ? counts.older : state.gmail_attachment_backfill?.complete === false));
+        if (files) rows.push(gmailAttachmentOwnerLine({ ...files, cannot_read: 0 }, counts ? counts.older : state.gmail_attachment_backfill?.complete === false));
         if (state?.ocr_spend_hold || state?.drive_last_spend_hold) rows.push(OCR_SPEND_HOLD);
         const summary = counts ? normalizeUnreadSummary(counts.unread) : unreadInputSummary(state);
-        for (const key of ["count", "retrying", "review"]) total[key] += summary[key];
-        for (const [reason, count] of Object.entries(summary.reasons)) total.reasons[reason] = (total.reasons[reason] || 0) + count;
+        // This computer counts emails, logos and mail reports. How many attachments could not be read is for the Brain to say, so there is one number.
+        const mail = files ? summary.reasons.attachment ?? 0 : 0;
+        if (mail || Object.keys(files?.reasons ?? {}).some(reason => reason !== "inline_excluded")) {
+          rows.push(`${SOME_ATTACHMENTS_UNREAD} Ask your Brain: "Which attachments could you not read?"`);
+        }
+        total.count += summary.count - mail;
+        total.retrying += summary.retrying;
+        total.review += summary.review - mail;
+        for (const [reason, count] of Object.entries(summary.reasons)) if (!mail || reason !== "attachment") total.reasons[reason] = (total.reasons[reason] || 0) + count;
       } catch { rows.push("Unread file recovery counts could not be checked on this computer."); }
     }
     if (names.length > 1000) rows.push("Additional unread file recovery counts have not been checked.");
@@ -6040,8 +6165,8 @@ function migrationCheckUnreachableError(message, { cause, descriptor }) {
 
 function slowAddedColumnDeadlineMessage(descriptor) {
   return `The database change is unconfirmed (${descriptor.table}.${descriptor.column}). ` +
-    "The column is still absent; this does not prove whether the change was delivered or is running. " +
-    "The installer must review the saved migration intent and exact column definition before deciding how to recover. " +
+    "The column is still absent. This does not prove whether the change was delivered or is running. " +
+    "Run the update again. It checks the change first. If it stops here again, the installer must review the saved migration intent and exact column definition. " +
     "The update will not resend this change without proof that it was never delivered.";
 }
 
@@ -7920,6 +8045,18 @@ function updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName) 
 }
 
 export async function cmdUpgrade(manifestPath, options = {}) {
+  // An earlier attempt can have left this Brain closed for new documents already.
+  const reads = createPatientReads({ ...options.patientReadOptions,
+    closed: options.initialUpdateBacklog?.paused_for_upgrade === true });
+  try {
+    return await withPatientReads(reads, () => runUpgradeStages(manifestPath, options, reads));
+  } catch (error) {
+    if (reads.gaveUp()) error.updateWasBusy = true;
+    throw error;
+  }
+}
+
+async function runUpgradeStages(manifestPath, options, reads) {
   if ((options.answerSetupNeedsRecovery ?? answerSetupNeedsRecovery)(manifestPath)) {
     die(HALF_RUN(manifestPath));
   }
@@ -7931,7 +8068,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
   const bootstrapProjection = options.cmdBootstrap ?? cmdAcceleratedBootstrap;
   const reconcileProviders = options.reconcileWorkerProviderSecrets ?? reconcileWorkerProviderSecrets;
   const drainProjection = options.cmdDrain ?? cmdDrain;
-  const verifyHealth = options.cmdHealth ?? cmdHealth;
+  const verifyHealth = (path, settings) => (options.cmdHealth ?? cmdHealth)(path, { ...settings, request: reads.request(http) });
   const verifyAcceptance = options.cmdTest ?? cmdTest;
   const commitVersion = options.commitManifestVersion ?? commitManifestVersion;
   const persistBookmark = options.saveUpgradeBookmark ?? saveUpgradeBookmark;
@@ -8232,6 +8369,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
     const beginRemote = () => {
       options.beforeRemoteMutation?.();
       remoteStarted = true;
+      reads.brainIsClosed();
     };
     let corpusPauseMayStillBeServing = false;
     let cloudGatePause = null;
@@ -8271,6 +8409,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
         : /verif|convergence/iu.test(name) ? "verify" : "engine";
       observeHelpUpdateStep(helpStage);
       stage = name;
+      reads.nextCheck();
       const context = await assertStageContext(name);
       const result = await action(context);
       assertStageFiles(name);
@@ -8388,6 +8527,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
               dieWithSupportCode(
                 updateBacklogUnreadableMessage(error, "pre-pause"),
                 error?.preInventoryWorker === true ? "UPGRADE_FAILED" : "UPDATE_BRAIN_BUSY",
+                queueStopDetails(error),
               );
             }
             if (updateBacklogHasQueuedWork(immediateBacklog) &&
@@ -8851,12 +8991,13 @@ export async function cmdUpgrade(manifestPath, options = {}) {
     } catch (error) {
       const full = isStorageFull(error);
       if (full && !remoteStarted) throw storageFullError();
-      if (cloudGateMayBePaused) warn("Cloud sync may remain paused. Run the verified update again to finish and verify its write gate.");
+      const cloudGateWarning = "Cloud sync may remain paused until the update finishes.";
       const modelRecovery = switchedModelsMayBeDeployed && !switchedModelsCommitted
         ? "Your Brain may already be answering with the new models. Run brain update again to finish.\n"
         : "";
       if (error instanceof UpdateBacklogQueuedRefusal || (!corpusPauseMayStillBeServing &&
           ["UPDATE_BRAIN_BUSY", "UPDATE_WAITING_FOR_INDEXING", "UPGRADE_FAILED"].includes(error?.supportCode))) {
+        if (cloudGateMayBePaused) warn(cloudGateWarning);
         if (modelRecovery) error.message += `\n${renderCliCommands(modelRecovery.trimEnd())}`;
         throw error;
       }
@@ -8872,13 +9013,15 @@ export async function cmdUpgrade(manifestPath, options = {}) {
         : "      This install does not use the D1 Vectorize outbox cutover, so no paused reindex or drain\n" +
           "      restriction is being claimed for this failure. Review this backend's restore impact.\n";
       const slowMigration = error?.supportCode === "MIGRATION_STILL_APPLYING";
+      // Never on screen next to "Please do not start it again."
+      if (cloudGateMayBePaused && !slowMigration) warn(cloudGateWarning);
       const migrationOutage = stage === "migration" && (
         error?.supportCode === "NETWORK_UNREACHABLE" || migrationFailureKind(error) === "unreachable"
       );
       const ownerRecovery = slowMigration
         ? corpusPauseMayStillBeServing
-          ? "The database change is unconfirmed. Your Brain may still be paused and unable to take new documents. Ask your installer to review the saved migration intent and exact database state before retrying."
-          : "The database change is unconfirmed. Ask your installer to review the saved migration intent and exact database state before retrying."
+          ? "The database change is unconfirmed. Your Brain may still be paused and unable to take new documents. Run brain update again. It checks the change first. If it stops here again, ask your installer to review the saved migration intent and exact database state."
+          : "The database change is unconfirmed. Run brain update again. It checks the change first. If it stops here again, ask your installer to review the saved migration intent and exact database state."
         : corpusPauseMayStillBeServing
           ? pauseUploadAcknowledged
             ? "The update stopped partway with a confirmed pause upload. Document writes may still be paused; retrieval and acceptance have not been fully verified. Keep the recovery bookmark and run brain update once more."
@@ -8896,12 +9039,13 @@ export async function cmdUpgrade(manifestPath, options = {}) {
           (typeof error?.migrationFirstReply === "string"
             ? `      ${error.migrationFirstReply}\n`
             : "") +
+          (cloudGateMayBePaused && slowMigration ? "      Cloud sync may remain paused until this update is finished.\n" : "") +
           `      D1 recovery bookmark: ${bookmark}\n` +
           (typeof bookmarkReceiptPath === "string" ? `      D1 recovery receipt: ${bookmarkReceiptPath}\n` : "") +
           "      Do not restore it as the first response. A D1 restore discards newer writes.\n" +
           projectionRecovery +
           (slowMigration
-            ? "      Ask your installer to review the saved intent before retrying; do not remove it to force a resend."
+            ? "      Run brain update again first. If it stops here again, review the saved intent. Do not remove it to force a resend."
             : "      Safe default: fix the reported issue and run brain update again.") +
           (corpusPauseMayStillBeServing
             ? !pauseUploadAcknowledged
@@ -8921,20 +9065,22 @@ export async function cmdUpgrade(manifestPath, options = {}) {
               "      accepting_documents false while this lasts."
             : "");
       if (full) throw Object.assign(new Fatal(failureMessage), { updateStorageRecovery:true });
+      const stop = { ownerMessage: updateStopWords(slowMigration), updateStopped: !slowMigration };
       if (slowMigration || migrationOutage) {
         dieWithSupportCode(
           failureMessage,
           slowMigration ? "MIGRATION_STILL_APPLYING" : "NETWORK_UNREACHABLE",
+          stop,
         );
       }
-      if (heldByLocalFileLock(error)) dieWithSupportCode(failureMessage, LOCAL_FILE_LOCKED);
+      if (heldByLocalFileLock(error)) dieWithSupportCode(failureMessage, LOCAL_FILE_LOCKED, stop);
       if (ownerAcceptanceFailure) {
         const failure = new Fatal(failureMessage);
         failure.ownerMessage = ownerAcceptanceFailure;
         failure.ownerChecklist = true;
         throw failure;
       }
-      die(failureMessage);
+      throw Object.assign(new Fatal(failureMessage), stop, isBusyRead(error) ? { updateWasBusy: true } : {});
     }
     // All pinned remote stages and verified history are complete. Only now may
     // the owner manifest gain its Brain domain; immutable execution copies stay put.
@@ -9534,7 +9680,7 @@ async function resumePendingClaudeRouteProof(manifestPath, options = {}) {
 
 function reportPendingClaudeConnection(proof) {
   if (proof.receipt_missing_reason) info(`Answer receipt missing (${proof.receipt_missing_reason}).`);
-  info("Claude is connected. The answer check has not confirmed yet.");
+  info("Claude is connected. Your Brain will retry the answer check at the next daily refresh or health check.");
 }
 
 export async function resumeClaudeRouteAfterCommand(command, [target, next], options = {}) {
@@ -11346,11 +11492,19 @@ function storedPartly(state, key) {
 function localOmissions(skips, state, stored, sourceName, revisions) {
   if (!stored || !skips.length) return null;
   const storedKeys = stored instanceof Set ? stored : new Set(stored);
+  const unreadKeys = Object.keys(state.unread_inputs?.items || {});
   const files = new Map(), reasons = {};
   for (const skip of skips) {
     const key = skip.localKey || String(skip.path || "").split(sep).join("/");
+    // Windows keeps junctions in Documents. Only count a deliberately
+    // preserved link alongside unread files, never over a stored subtree.
+    const link = skip.subtree === true && skip.coverage_gap === false && skip.adjudication === "preserve_external_subtree";
+    if (link) {
+      if (!unreadKeys.length) return null;
+      for (const id of storedKeys) if (id.startsWith(sourceName + ":" + key + "/")) return null;
+    }
     if (!key.trim() || key === "." || !skip.reason || skip.failed || skip.retryable || skip.waiting ||
-        skip.bounded || skip.subtree || files.has(key) || storedKeys.has(sourceName + ":" + key) ||
+        skip.bounded || (skip.subtree && !link) || files.has(key) || storedKeys.has(sourceName + ":" + key) ||
         Object.hasOwn(state.done, key)) return null;
     const unread = unreadEntry(state, key);
     let reason;
@@ -11359,15 +11513,18 @@ function localOmissions(skips, state, stored, sourceName, revisions) {
           !["unsupported", "too_large", "scan", "password_protected"].includes(unread.reason)) return null;
       reason = "local_file_" + unread.reason;
     } else if (skip.localKey && skip.code === "credential_refused") reason = "local_file_credential_hold";
+    else if (link) reason = "local_file_excluded";
     else if (skip.scope === "file" && skip.coverage_gap === false && skip.adjudication === "empty_content") reason = "local_file_empty";
     else if (skip.scope === "file" && skip.coverage_gap === false && skip.adjudication === "source_policy") reason = "local_file_excluded";
     else return null;
     files.set(key, reason);
     reasons[reason] = (reasons[reason] || 0) + 1;
   }
-  if (Object.keys(state.unread_inputs?.items || {}).some(key => !files.has(key) && !storedPartly(state, key))) return null;
+  if (unreadKeys.some(key => !files.has(key) && !storedPartly(state, key))) return null;
   if (files.size - (reasons.local_file_unsupported || 0) > LOCAL_OMISSION_LIMIT) return null;
-  return {files:Object.fromEntries(files), reasons};
+  // Validate every identity above. Only the private display list is sampled.
+  const named = [...files].slice(0, LOCAL_OMISSION_LIMIT);
+  return { files: Object.fromEntries(named), more: files.size - named.length, reasons };
 }
 
 /** Record the current local skip under one portable key, retiring its old alias. */
@@ -11407,11 +11564,20 @@ export function gmailRetryMessageIds(state, sourceName = "gmail") {
   });
 }
 
-function recordGmailRetry(state, plan, sourceName) {
-  const ids = gmailRetryMessageIds(state, sourceName);
-  // Read the legacy revision-valued map, but write only exact identities.
-  state.gmail_retry = Object.fromEntries(ids.map((id) => [`${sourceName}:${id}`, true]));
-  delete state.gmail_retry[plan.stateKey];
+// Lists already read below. Reading or rewriting a long one for every added mail took hours.
+const exactGmailRetries = new WeakSet(), checkedGmailRetries = new WeakSet();
+function recordGmailRetry(state, plan, sourceName, appendOnly = false) {
+  const seen = appendOnly ? checkedGmailRetries : exactGmailRetries;
+  if (!seen.has(state.gmail_retry ?? {})) {
+    const ids = gmailRetryMessageIds(state, sourceName);
+    // Read the legacy revision-valued map, but write only exact identities.
+    // The half-hour check adds its own mail and leaves the daily's list as it is.
+    if (appendOnly) state.gmail_retry ??= {};
+    else state.gmail_retry = Object.fromEntries(ids.map((id) => [`${sourceName}:${id}`, true]));
+    seen.add(state.gmail_retry);
+  }
+  if (state.gmail_rule_rechecks?.[plan.stateKey]) clearGmailLocalOutcome(state, "gmail_rule_rechecks", plan.stateKey);
+  if (!appendOnly) delete state.gmail_retry[plan.stateKey];
   state.gmail_retry[plan.stateKey] = true;
 }
 
@@ -11472,7 +11638,7 @@ function clearGmailLocalOutcome(state, field, key) {
 
 function clearGmailRetry(state, stateKey, sourceName) {
   if (state.gmail_set_aside) clearGmailSetAside(state, stateKey.slice(sourceName.length + 1));
-  for (const field of ["gmail_retry_attempts", "gmail_retry_review", "gmail_unreadable"]) {
+  for (const field of ["gmail_retry_attempts", "gmail_retry_review", "gmail_unreadable", "gmail_rule_rechecks"]) {
     clearGmailLocalOutcome(state, field, stateKey);
   }
   clearGmailParts(state, stateKey);
@@ -11615,8 +11781,10 @@ export function messageIngestionResult(result, tally) {
   const updated = Math.max(0, Math.trunc(Number(tally?.updated || 0)));
   const unchanged = Math.max(0, Math.trunc(Number(tally?.unchanged || 0)));
   const refused = Math.max(0, Math.trunc(Number(tally?.refused || 0)));
-  const partial = refused > 0 || !!result?.truncated || !!result?.bounded;
+  const waiting = result?.pending_deliveries || result?.pending_rows || 0;
+  const partial = waiting > 0 || refused > 0 || !!result?.truncated || !!result?.bounded;
   const reasons = [
+    waiting ? "Some messages are waiting for another read." : null,
     refused ? `${refused} conversation document(s) were refused` : null,
     result?.truncated || result?.bounded ? "the source was bounded before its full history was read" : null,
   ].filter(Boolean).join("; ");
@@ -11673,7 +11841,11 @@ export function validateBatchReceipt(body, group) {
 
 /** Refuse a complete logical document before any size-based splitting. */
 export function credentialRefusalOf(envelope, enabled = true) {
-  if (!enabled || typeof envelope?.content !== "string") return null;
+  const mail = isMailEnvelope(envelope);
+  if ((!enabled && !mail) || typeof envelope?.content !== "string") return null;
+  if (mail && hasSensitiveTransportIdentity(envelope)) {
+    return { reason: "refused: sensitive transport identity", labels: ["sensitive_transport_identity"] };
+  }
   const result = scanEnvelopeSecrets(envelope);
   if (!result.shouldRefuse) return null;
   return {
@@ -12172,28 +12344,32 @@ function validateSourceInventoryPage(body) {
         (row.registered ? !row.receipt : row.receipt !== null)) {
       throw new SourceInventoryClientError("inventory_contract_invalid", "the Brain returned an invalid source row");
     }
-    if (row.last_failure !== null) {
-      const latestRun = row.receipt?.latest_run ?? null;
-      try {
-        normalizeSourceFailureEvidence(row.last_failure, {
-          // A run can save useful changes and still carry error evidence.
-          status: "error",
-          kind: row.kind,
-          metricsVersion: latestRun?.metrics_version ?? null,
-          measuredDocsFailed: latestRun?.metrics_version === 1 ? latestRun.docs_failed : null,
-          measuredDocsRefused: latestRun?.docs_refused ?? null,
-        });
-      } catch {
-        throw new SourceInventoryClientError(
-          "inventory_contract_invalid",
-          "the Brain returned invalid connector failure evidence",
-        );
-      }
-    }
+    validateSourceFailure(row);
     assertSourceInventoryPrivacy(row, "source");
   }
   assertSourceInventoryPrivacy(body.recovery_plan_summary, "recovery_plan_summary");
   return body;
+}
+
+function validateSourceFailure(row) {
+  if (row.last_failure != null) {
+    const latestRun = row.receipt?.latest_run ?? null;
+    try {
+      normalizeSourceFailureEvidence(row.last_failure, {
+        // A run can save useful changes and still carry error evidence.
+        status: "error",
+        kind: row.kind,
+        metricsVersion: latestRun?.metrics_version ?? null,
+        measuredDocsFailed: latestRun?.metrics_version === 1 ? latestRun.docs_failed : null,
+        measuredDocsRefused: latestRun?.docs_refused ?? null,
+      });
+    } catch {
+      throw new SourceInventoryClientError(
+        "inventory_contract_invalid",
+        "the Brain returned invalid connector failure evidence",
+      );
+    }
+  }
 }
 
 function assertSourceInventoryPrivacy(value, root = "inventory") {
@@ -12404,6 +12580,12 @@ export async function collectSourceInventoryPages(requestPage, {
   throw new SourceInventoryClientError("inventory_page_limit", "the source inventory exceeded its safe pagination bound");
 }
 
+// One event with two names. The Brain itself names a change that falls inside
+// one page (source_inventory_changed). This computer names a change between two
+// pages. Records that still arrive cause both, and both are read again.
+const sourceInventoryChanged = (error) =>
+  ["inventory_snapshot_changed", "source_inventory_changed"].includes(error?.code);
+
 /**
  * A freshly deployed Worker can accept a source write before its next read is
  * consistently routable. Only the inventory read is repeated; the preceding
@@ -12438,10 +12620,10 @@ async function collectSourceInventoryWithReadinessRetry(requestPage, base, optio
       delayMs: 250,
       maxDelayMs: 1_000,
       sleep,
-      shouldRetry: (error) => error?.retryable === true || error?.code === "inventory_snapshot_changed",
+      shouldRetry: (error) => error?.retryable === true || sourceInventoryChanged(error),
     });
   } catch (error) {
-    if (attempts === 4 && (error?.retryable || error?.code === "inventory_snapshot_changed") && error.inventoryDiagnostic) {
+    if (attempts === 4 && (error?.retryable || sourceInventoryChanged(error)) && error.inventoryDiagnostic) {
       error.inventoryDiagnostic.retry_exhausted = true;
     }
     throw error;
@@ -12623,8 +12805,10 @@ export async function readSourceFreshness(manifestPath, options = {}) {
   const { m } = loadManifest(manifestPath);
   const sourceManifest = !m.brain?.domain && options.resolvedDomain
     ? { ...m, brain: { ...m.brain, domain: options.resolvedDomain } } : m;
-  const { base, requestPage } = sourceInventoryAccess(manifestPath, sourceManifest, options);
+  return collectSourceFreshness(sourceInventoryAccess(manifestPath, sourceManifest, options), options);
+}
 
+async function collectSourceFreshness({ base, requestPage }, options = {}, { retryRequest = true, validateRows } = {}) {
   const now = options.sourceInventoryNow ?? Date.now;
   const sleep = options.sourceInventorySleep;
   const deadline = now() + 600000;
@@ -12638,13 +12822,16 @@ export async function readSourceFreshness(manifestPath, options = {}) {
   const context = { mode: "freshness", pagesRead: 0 };
   const translateBodyError = error => translatedHttpFailure(error, base, { what: "the source freshness response" });
   try {
-    const response = await requestInventoryPage(boundedRequest, { mode: "freshness" }, { sleep, now, deadline, context, translateBodyError });
+    const response = await requestInventoryPage(boundedRequest, { mode: "freshness" },
+      { sleep, now, deadline, context, translateBodyError, retryRequest });
     if (!response.ok) throw new SourceInventoryClientError("source_inventory_unavailable", "source freshness is unavailable");
     let body = await response.json();
     if (body?.kind === "source_freshness_scan") {
       const remaining = deadline - now();
       if (remaining <= 0) throw new SourceInventoryClientError("inventory_time_limit", "source freshness reached its total time bound");
-      body = await collectBoundedInventory(body, boundedRequest, { now, sleep, maxDurationMs: remaining, context, translateBodyError });
+      body = await collectBoundedInventory(body, boundedRequest, {
+        now, sleep, maxDurationMs: remaining, context, translateBodyError, retryRequest, validateRows,
+      });
     }
     if (body?.contract_version !== 3 || body.kind !== "source_freshness" ||
         !Array.isArray(body.sources) || body.sources.length > 10000) {
@@ -12897,7 +13084,7 @@ export async function cmdSources(manifestPath, options = {}) {
       });
     } catch (error) {
       if (!writeAccepted) throw error;
-      const pending = error?.retryable === true || error?.code === "inventory_snapshot_changed";
+      const pending = error?.retryable === true || sourceInventoryChanged(error);
       if (!pending) {
         const errorCode = error instanceof SourceInventoryClientError
           ? String(error.code || "source_inventory_verification_failed")
@@ -12952,10 +13139,11 @@ export async function cmdSources(manifestPath, options = {}) {
         // Drive run carry distinct evidence outside the general grade.
         const status = statuses[index];
         const retry = driveRetry(row);
-        const manual = row.freshness.state === "manual" && row.freshness.reason;
+        const judged = Boolean(row.freshness.load_state);
+        const manual = !judged && row.freshness.state === "manual" && row.freshness.reason;
         const quiet = providerNoChangeCheckAt(row.kind, currentInventoryRun(row));
-        const line = manual || (retry ? `${row.freshness.reason} ${retry}` : ownerStatusLine(status));
-        const dates = sourceTiming(row.receipt || {}, Date.parse(inventory.as_of), {
+        const line = manual || (retry ? `${judged ? ownerStatusLine(status) : row.freshness.reason} ${retry}` : ownerStatusLine(status));
+        const dates = sourceTiming({ ...row.receipt, last_check_at: row.receipt?.last_check_at ?? row.freshness.load_state?.checked_at }, Date.parse(inventory.as_of), {
           quiet: quiet && row.receipt.status === "ready" && row.freshness.reason_code !== "IMESSAGE_OPEN_CONVERSATIONS",
         });
         console.log(`    ${line} ${dates}`);
@@ -12981,7 +13169,7 @@ export async function cmdSources(manifestPath, options = {}) {
         const checkWindow = (row.freshness.expected_refresh_seconds || 86400) * 1000 * 1.5;
         const checkLabel = checkAge >= 0 && checkAge <= checkWindow
           ? (withheldAt ? "checked (withheld by design)" : "checked (no changes)") : null;
-        const gmailAttention = gmailSetAsideOwnerCopy(row.receipt);
+        const gmailAttention = gmailSetAsideOwnerCopy(row.receipt, true);
         const gmailStatus = gmailAttention && row.freshness.state === "ok" ? `ok, ${gmailAttention}` : null;
         const failedLabel = row.storage.readable_documents > 0 ? "refresh failed; saved text is still available to search" : "refresh failed";
         const ownerStatus = flags.diagnostics ? null : inventoryOwnerSourceStatus(row, { now: Date.parse(inventory.as_of), label: sourceLabels.get(row) });
@@ -15395,6 +15583,7 @@ async function runMutatingSourceIngest({
   sharedRecordSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   sharedRecordNow = () => Date.now(),
   onSharedRecordWait = () => {},
+  onSharedRecordDeadline = null,
   dryRun,
   lockDryRun = false,
   options = {},
@@ -15441,6 +15630,10 @@ async function runMutatingSourceIngest({
             const sharedBusy = !sharedTaskEntered &&
               error instanceof SourceIngestLockError &&
               error.code === "source_ingest_already_running";
+            if (sharedBusy && onSharedRecordDeadline && sharedRecordNow() >= options.ingestDeadlineAt) {
+              assertSourceOwned();
+              return onSharedRecordDeadline();
+            }
             if (!sharedBusy || waitLimit === 0 || elapsed >= waitLimit) throw error;
             assertSourceOwned();
             if (!waitingAnnounced) {
@@ -15454,7 +15647,7 @@ async function runMutatingSourceIngest({
       },
     );
   } catch (error) {
-    if (error instanceof SourceIngestLockError) die(error.message);
+    if (error instanceof SourceIngestLockError) throwIngestLockFailure(error);
     throw error;
   }
 }
@@ -15537,7 +15730,7 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
     throw Object.assign(new Error(CHOSEN_ROOT_HOLD), { code: "CHOSEN_ROOT_IDENTITY_CHANGED" });
   }
   const rootExists = existsSync(root);
-  if (!rootExists && !chosenRoot && m?.corpora?.upload?.report_root === undefined) die(`no such folder: ${root}`);
+  if (!rootExists && !chosenRoot && m?.corpora?.upload?.report_root === undefined) dieFolder("folder_missing", `no such folder: ${root}`);
 
   const sourceExplicit = typeof flags.source === "string" && flags.source.trim() !== "";
   // A manifest that names a source for this folder is the answer, not "upload".
@@ -15572,7 +15765,7 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
   if (feedPolicy.outcome === "refused") {
     die(`${feedPolicy.reason}. Nothing was read, sent, or removed.`);
   }
-  if (!rootExists && !feedPolicy.reportFolder && !chosenRoot) die(`no such folder: ${root}`);
+  if (!rootExists && !feedPolicy.reportFolder && !chosenRoot) dieFolder("folder_missing", `no such folder: ${root}`);
   if (sourceExplicit && declaredSource && flags.source.trim() !== declaredSource) {
     die(
       `this manifest files "${root}" under source "${declaredSource}", but --source says ` +
@@ -15780,7 +15973,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   }
   if (!walkComplete) {
     await reportSkips(walkSkips);
-    die(
+    dieFolder("folder_unread",
       "the folder could not be read completely, so nothing was sent and no prior document was removed.\n" +
         "      Fix the reported permission or filesystem error, then re-run the same command."
     );
@@ -15853,7 +16046,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
         const cutoff = BigInt(state.photos_off_through_ms) * 1000000n;
         return !identity || BigInt(identity.ctimeNs) > cutoff || BigInt(identity.mtimeNs) > cutoff;
       }) : files;
-  const limited = flags.limit ? eligible.slice(0, parseInt(flags.limit, 10)) : eligible;
+  const ordered = newestOldWordFirst(eligible);
+  const limited = flags.limit ? ordered.slice(0, parseInt(flags.limit, 10)) : ordered;
   if (flags.limit) warn(`--limit ${flags.limit}: only the first ${limited.length} file(s) will be considered`);
   const photosOff = walkSkips.filter(skip => skip.reason_code === "photos_off");
   for (const skip of photosOff) {
@@ -15899,6 +16093,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const scannerOn = m.safety?.credential_scanner?.enabled !== false;
   const scannerFingerprint = credentialScannerFingerprint(scannerOn);
   const scannerPolicyChanged = state.credential_scanner_fingerprint !== scannerFingerprint;
+  const rereadSheet = reportFolder || dry ? () => false : readSheetsAgain(state, { now: unreadNow() });
   const alreadyDone = Object.keys(state.done).length;
   if (alreadyDone && !flags.reset) info(`resuming: ${alreadyDone} file(s) already loaded`);
 
@@ -16086,30 +16281,90 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // a raw V8 abort no handler can catch, and an interrupt during that silent
   // phase threw away every minute of extraction. Peak memory here is one batch.
   let folderStorage;
+  let wordAttempts = 0;
+  const pictures = pictureRetries({ state, ocr: ocrCallback, now: unreadNow,
+    deadlineAt: options.ingestDeadlineAt, save: () => saveState(statePath, state) });
+  const wordRevisions = new Map();
+  const rememberWord = key => {
+    if (wordRevisions.has(key) && state.done[key])
+      (state.old_word_read ||= {})[key] = {revision:wordRevisions.get(key), hash:state.done[key], scanner:scannerFingerprint};
+  };
   const prepareOne = async (f) => {
     const inputKey = String(f.rel).split(sep).join("/");
     const holdPhoto = photoMime(extname(f.name).toLowerCase()) && storageWait(folderStorage,"photo");
     const storageSkip = () => ({skip:{path:f.rel,code:"storage_wait",reason:storageLine(folderStorage),waiting:true,coverage_gap:true}});
     if (holdPhoto && (!state.done[inputKey] || scannerPolicyChanged || flags.reset)) return storageSkip();
-    const revision = unreadRevision(f, unreadPolicy);
+    const word = !reportFolder && oldWordName(f.name) && canReadOldWord(options.oldWord);
+    const revision = unreadRevision(f, word ? unreadPolicy + ":word-v1" : unreadPolicy);
+    if (word) {
+      const saved = state.old_word_read?.[inputKey];
+      // The approved identity covers inode, size, change and modification
+      // times. Only accepted text under the current scanner can save a read.
+      if (!flags.reset && f._localApproval?.identity && saved?.revision === revision && saved.hash &&
+          saved.hash === state.done[inputKey] && saved.scanner === scannerFingerprint && !unreadEntry(state,inputKey)) {
+        acceptedOriginals.add(inputKey);
+        unchanged++;
+        return {unchanged:true};
+      }
+      if (wordAttempts >= OLD_WORD_LIMIT || storageWait(folderStorage,"history"))
+        return {skip:{path:f.rel,code:"old_word_wait",reason:OLD_WORD_WAIT,coverage_gap:true}};
+      wordRevisions.set(inputKey,revision);
+    }
     const partly = storedPartly(state, inputKey);
     if (partly && !scannerPolicyChanged && !flags.reset && !canAttemptUnread(state, inputKey, revision, unreadNow())) {
       unchanged++;
       return { unchanged: true };
     }
-    if (!partly && ((unreadEntry(state,inputKey) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, inputKey, revision, unreadNow()))) {
+    // Photo OCR can save a partial review before the batch is accepted.
+    // Its hash identifies prepared bytes. Only a matching done entry proves storage.
+    // 0.4.80 saved no hash. Without a done entry such a photo gets one more read,
+    // and that read saves the hash, or an empty one when there is nothing to store.
+    const entry = unreadEntry(state, inputKey);
+    const unsentPhoto = entry?.reason === "partial" && (entry.stored_hash ?? !state.done[inputKey]) &&
+      photoMime(extname(f.name).toLowerCase());
+    const held = !canAttemptUnread(state, inputKey, revision, unreadNow());
+    const retryScan = held && !partly && extname(f.name).toLowerCase() === ".pdf" &&
+      needsPictureRetry(state, inputKey, ocrCallback) && pictures.available();
+    if (!partly && ((entry && unreadRecoveryAttempts >= 10) || (!unsentPhoto && held && !retryScan))) {
       skippedRevisions.set(inputKey, revision);
       return { skip: { path: f.rel, code: "unread_input_held", coverage_gap: true,
         reason: unreadInputHoldReason(unreadEntry(state,inputKey)) } };
     }
-    if (unreadEntry(state,inputKey) && !partly) unreadRecoveryAttempts++;
+    if (entry && !partly) unreadRecoveryAttempts++;
+    if (word) wordAttempts++;
     const isReportFile = [".csv", ".xlsx"].includes(extname(f.name).toLowerCase());
+    const layout = state.sheet_rechecks?.[inputKey] && !scannerPolicyChanged && !dry ? sameSheetLayout() : null;
+    const acceptedPdfHash = ocrCallback && !entry && !scannerPolicyChanged && !flags.reset &&
+      extname(f.name).toLowerCase() === ".pdf" ? state.done[inputKey] : undefined;
+    const pictureReview = retryScan ? pictures.review(inputKey, { refused: true })
+      : acceptedPdfHash && pictures.pending(inputKey) && pictures.available() ? pictures.review(inputKey, {
+        prior: async () => (await readCurrentIngestParts({
+          base, adminKey, source: sourceName, pictureId: inputKey, assertOwned: assertLockOwned,
+          request: options.pictureRequest ?? http, deadlineAt: options.ingestDeadlineAt, now: unreadNow,
+        })).picturePages,
+      }) : null;
     const r = reportFolder && !capture && !isReportFile ? {} : await prepare(f, {
-      sourceName, ocr: ocrCallback, photos, holdPhoto,
+      acceptedPdfHash, pictureReview,
+      ...(layout ? { onTable: layout.observe } : {}),
+      sourceName, ocr: ocrCallback, photos, holdPhoto, oldWord:options.oldWord,
       acceptedPhotoHash: !scannerPolicyChanged && !flags.reset ? state.done[inputKey] : undefined,
       ...(reportFolder && !capture ? { readReportCompany: true } : {}),
     });
     if (r.photoHeld) return storageSkip();
+    if (retryScan && pictureReview.deferred) {
+      skippedRevisions.set(inputKey, revision);
+      return { skip: { path: f.rel, code: "unread_input_held", coverage_gap: true, reason: unreadInputHoldReason(entry) } };
+    }
+    // A rejected improvement is not a fresh failure of the original. Keep
+    // the old acceptance, citation and unread decisions completely intact.
+    const samePdf = acceptedPdfHash && r.hash === acceptedPdfHash;
+    const improved = samePdf && pictureReview?.improved(r);
+    if (samePdf && !improved) {
+      if (pictureReview && !pictureReview.deferred) pictures.finish(inputKey);
+      acceptedOriginals.add(inputKey);
+      unchanged++;
+      return { unchanged: true };
+    }
     const unread = recordUnreadInput(state, inputKey, revision, r, unreadNow());
     if (unread) {
       unreadEntry(state, inputKey).stored_hash = r.skip ? "" : r.hash;
@@ -16210,7 +16465,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
 
     const key = r.envelope ? r.envelope.source_id : String(f.rel).split(sep).join("/");
     const stored = state.done[key];
-    if (!scannerPolicyChanged && stored && (stored === r.hash || stored === r.readHash)) {
+    if (stored && stored === r.hash && r.envelope && layout?.unchanged()) finishSheet(state, key);
+    if (!improved && !scannerPolicyChanged && stored && (stored === r.hash || stored === r.readHash) && !(r.envelope && rereadSheet(key))) {
       recordAcceptedDocumentState(state, {
         stateKey: key,
         hash: stored,
@@ -16220,7 +16476,10 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       });
       if (readableForDelivery.has(key) || stored === r.readHash) resolveUnreadInput(state, key);
       unchanged++;
-      if (completelyReadOriginals.has(inputKey)) acceptedOriginals.add(inputKey);
+      if (completelyReadOriginals.has(inputKey)) {
+        acceptedOriginals.add(inputKey);
+        rememberWord(inputKey);
+      }
       return { unchanged: true };
     }
     if (r.skip) {
@@ -16238,6 +16497,11 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     const envelope = sanitizeIngestEnvelope(r.envelope);
     const refusal = credentialRefusalOf(envelope, scannerOn);
     if (refusal) {
+      if (improved) {
+        pictures.finish(key);
+        unchanged++;
+        return { unchanged: true };
+      }
       const skip = { path: safeIngestDisplay(f.rel), reason: refusal.reason, localKey:key, code:"credential_refused" };
       recordLocalSkippedDocumentState(state, {
         stateKey: key, nativePath: f.rel, reason: refusal.reason,
@@ -16341,7 +16605,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   try {
 
   folderStorage = opening?.storage_percent;
-  if (!previouslyKnownKeys.size && !feedMode && !reportFolder && storageWait(folderStorage,"first"))
+  // A successful walk of an empty folder also saved its scanner fingerprint.
+  if (!previouslyKnownKeys.size && !savedState.credential_scanner_fingerprint && !feedMode && !reportFolder && storageWait(folderStorage,"first"))
     throw storageHold(folderStorage);
   const pendingLocalUids = Object.keys(state.removed || {});
   if (pendingLocalUids.some((uid) => !uid.startsWith(`${sourceName}:`))) {
@@ -16416,11 +16681,17 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       if (changedFolderInputs?.has(plan.stateKey)) options.folderLoadCounts.accepted(plan.stateKey, folderKinds.get(plan.stateKey));
       if (completelyReadOriginals.has(plan.stateKey)) acceptedOriginals.add(plan.stateKey);
       recordAcceptedDocumentState(state, { ...plan, protectedSkipKeys: protectedLocalSkipKeys });
+      rememberWord(plan.stateKey);
+      pictures.finish(plan.stateKey);
+      finishSheet(state, plan.stateKey);
       if (readableForDelivery.has(plan.stateKey)) resolveUnreadInput(state, plan.stateKey);
     }
     for (const plan of outcome.incomplete) {
       options.folderLoadCounts?.skipped(plan.stateKey,"ingest_refused",plan.stateKey);
       rejectedOriginals.add(plan.stateKey);
+      // An optional replacement has its own retry. The rejected write did
+      // not revoke the accepted original or its minimum reading quality.
+      if (plan.hash === state.done[plan.stateKey] && pictures.pending(plan.stateKey)) continue;
       delete state.done[plan.stateKey];
       const statuses = [...new Set(rejectedFamilyParts.get(plan.stateKey) || ["failed"])];
       state.skipped[plan.stateKey] = `logical document was not indexed because part status was ${statuses.join(", ")}`;
@@ -16472,6 +16743,9 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     await removalReview.finish();
   }
 
+  const wordUnread = skips.filter(skip => oldWordName(skip.path)).length;
+  if (wordUnread) info(oldWordCount(wordUnread) + (canReadOldWord(options.oldWord) ? "" : " " + OLD_WORD_UNSUPPORTED));
+  const wordWaiting = skips.some(skip => skip.code === "old_word_wait");
   const storageWaiting = skips.some(skip => skip.code === "storage_wait");
   const cloudWaiting = localCloudWaitingCounts(skips.filter(skip => skip.code !== "storage_wait"), walkResult.bounded === true);
   const cloudWaitingReason = localCloudWaitingReason(cloudWaiting);
@@ -16509,7 +16783,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // Committing the new scanner fingerprint now would let the next run short-circuit
   // that revision as unchanged, so it would never meet the current scanner. The
   // remote lanes already commit their fingerprint only on a failure-free run.
-  if (tally.failed === 0 && !deferredScanner && !(scannerPolicyChanged && (cloudWaitingReason || storageWaiting)) &&
+  if (tally.failed === 0 && !(wordWaiting && scannerPolicyChanged && previouslyKnownKeys.size) && !deferredScanner && !(scannerPolicyChanged && (cloudWaitingReason || storageWaiting)) &&
       !(scannerPolicyChanged && Object.keys(state.unread_inputs?.items || {}).some(key => previouslyKnownKeys.has(key) && !storedPartly(state, key))) &&
       !(appendOnlySource && scannerPolicyChanged && missingScannerKeys.length)) {
     state.credential_scanner_fingerprint = scannerFingerprint;
@@ -16541,7 +16815,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const unreadSummary = unreadInputSummary(state);
   const readFailure = unreadSummary.reasons.extraction_failed || unreadSummary.reasons.timeout;
   const finalStatus = tally.failed || failedReads || chosenFamilyFailed || readFailure ? "error" : "ready";
-  const localWalkComplete = !flags.limit && walkComplete && !cloudWaitingReason && !storageWaiting;
+  const localWalkComplete = !flags.limit && walkComplete && !wordWaiting && !cloudWaitingReason && !storageWaiting;
   let photosChecked = Boolean(checkedLocalFamilies);
   if (appendOnlySource && opening?.photo_copy_check && localWalkComplete && !walkResult.bounded &&
       finalStatus === "ready" && !localCoverage.docsRefused && !skips.length) {
@@ -16568,16 +16842,21 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const omissions = measuredWalk && finalStatus === "ready" && refusedFiles === skips.length
     ? localOmissions(skips, state, checkedLocalFamilies, sourceName, skippedRevisions) : null;
   const previousOmissions = state.last_check_omissions;
+  const previousMore = state.last_check_omissions_more;
+  // An older Worker cannot verify more than 25 omissions. Keep all measured
+  // counts on that wire, but leave the check open until both sides support it.
+  const verifiedOmissions = omissions && (!omissions.more || opening?.local_omission_overflow === true);
   const unsupportedOnly = omissions?.reasons.local_file_unsupported === skips.length;
   if (unreadSummary.count && !unsupportedOnly) {
     warn(unreadInputsOwnerCopy(unreadSummary));
     info(unreadInputsRemedy(unreadSummary));
   }
-  // Keep the exact list private, beside the resumable state. Only the
-  // closed aggregate crosses the receipt boundary.
+  // Recovery still tracks every original. Only closed counts go online.
   if (omissions || state.last_check_omissions) {
     if (omissions) state.last_check_omissions = omissions.files;
     else delete state.last_check_omissions;
+    if (omissions?.more) state.last_check_omissions_more = omissions.more;
+    else delete state.last_check_omissions_more;
     saveState(statePath, state);
   }
   chosenReadGuard?.();
@@ -16594,7 +16873,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       !localCoverage.docsRefused && !Object.keys(state.ingest_pending_families || {}).length &&
       !state.ingest_removal_plan?.targets?.length ? {delete_action:"photo_sources_checked"} : {}),
     walk_complete: localWalkComplete,
-    ...(omissions ? { provider_check_complete:true, refusal_reason:providerWithheldReason(omissions.reasons) } : {}),
+    ...(verifiedOmissions ? { provider_check_complete:true, refusal_reason:providerWithheldReason(omissions.reasons) } : {}),
     ...(cloudWaitingReason ? { refusal_reason: cloudWaitingReason } : {}),
     files_seen: scanned,
     docs_added: tally.created,
@@ -16604,7 +16883,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     docs_failed: tally.failed + failedReads,
     detail: `local folder ingest ${finalStatus === "ready" ? "completed" : "completed with document failures"}; ` +
       `coverage_gaps=${localCoverageGaps}; adjudicated_skips=${adjudicatedSkips}` +
-      (photosOff.length ? `; photos_off=${photosOff.length}` : ""),
+      (photosOff.length ? `; photos_off=${photosOff.length}` : "") +
+      (wordUnread ? " " + oldWordCount(wordUnread) : ""),
     ...(tally.failed ? { error: `${tally.failed} document(s) failed` } : {}),
     ...(chosenFamilyFailed ? { issue_code: 'INDEX_WRITE_FAILED', error: 'A chosen original was not completely stored.' } : {}),
   });
@@ -16637,7 +16917,17 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     return !omissions || omissions.files[key] !== "local_file_unsupported" ||
       previousOmissions?.[key] !== "local_file_unsupported" || skip.code !== "unread_input_held";
   });
-  if (unsupportedOnly) {
+  if (omissions?.more) {
+    const unchangedList = unsupportedOnly && previousMore === omissions.more &&
+      skips.every(skip => skip.code === "unread_input_held") &&
+      Object.keys(omissions.files).every(key => previousOmissions?.[key] === "local_file_unsupported");
+    if (!unchangedList) {
+      if (!options.dailyOwnerSummary) info(providerSetAsideOwnerCopy({ docs_withheld: skips.length, withheld_reasons: omissions.reasons }));
+      for (const skip of skips.slice(0, LOCAL_OMISSION_LIMIT)) info("  " + safeIngestDisplay(skip.path));
+      info(`  ${omissions.more} more file${omissions.more === 1 ? "" : "s"}.`);
+      if (unsupportedOnly) info(unreadInputsRemedy(unreadSummary));
+    }
+  } else if (unsupportedOnly) {
     if (newSkips.length) {
       // The daily CLI prints the aggregate once, alongside the verified source result.
       if (!options.dailyOwnerSummary) info(providerSetAsideOwnerCopy({docs_withheld:newSkips.length, withheld_reasons:{local_file_unsupported:newSkips.length}}));
@@ -16663,7 +16953,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     docs_refused: refusedFiles,
     docs_excluded: adjudicatedSkips + photosOff.length,
     ...(photosOff.length ? { photos_off: photosOff.length } : {}),
-    ...(omissions ? { local_check:{source:sourceName, run_id:sourceRunId, reasons:omissions.reasons} } : {}),
+    ...(verifiedOmissions ? { local_check:{source:sourceName, run_id:sourceRunId, reasons:omissions.reasons} } : {}),
     // A partly read sibling was stored too, so it proves the walk as well.
     ...(wholeWalk && failedReads > 0 && tally.created + tally.updated + tally.unchanged + unchanged > 0
       ? { local_check:{source:sourceName, run_id:sourceRunId, failedReads} } : {}),
@@ -16672,7 +16962,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     waiting_for_cloud: cloudWaiting.files,
     cloud_waiting: cloudWaiting,
     unread_inputs: unreadSummary,
-    complete: !cloudWaitingReason && !storageWaiting && !flags.limit && !chosenFamilyFailed &&
+    ...(wordUnread ? {old_word_unread:wordUnread} : {}),
+    complete: !wordWaiting && !cloudWaitingReason && !storageWaiting && !flags.limit && !chosenFamilyFailed &&
       Object.keys(state.unread_inputs?.items || {}).every(key => storedPartly(state, key)),
     ...(options.installerFirstFiles === true ? { installerFilesRemaining: eligible.length - limited.length } : {}),
     bounded: walkResult.bounded === true,
@@ -17594,6 +17885,8 @@ export async function cmdIngestCalendar(m, manifestPath, flags, options = {}) {
     sharedRecordRetryMs: options.calendarSharedRecordRetryMs ?? 60_000,
     sharedRecordSleep: options.calendarSharedRecordSleep,
     sharedRecordNow: options.calendarSharedRecordNow,
+    onSharedRecordDeadline: options.allowPartialRefresh === true
+      ? () => ({ result: { ok: false }, sent: {}, budget_continuation: {} }) : null,
     onSharedRecordWait: options.onCalendarSharedRecordWait ?? (() => info(
       "another Google source or connection is active; Calendar will wait for that credential-safe boundary instead of skipping this refresh",
     )),
@@ -17654,6 +17947,14 @@ async function cmdIngestCalendarRun(
     ...(options.installerGoogleSample === true ? {sampleLimit:3} : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   });
+
+  if (!dry && result.calendars.some(cal => cal.paused) && !result.calendars.some(cal => cal.error)) {
+    if (options.allowPartialRefresh !== true) {
+      throw Object.assign(new Error("Calendar read deadline reached"), { reason: "requestDeadline" });
+    }
+    // Do not open a receipt, send partial calendars or commit any sync token.
+    return { result, sent: {}, budget_continuation: {} };
+  }
 
   info(
     `${result.summary.events_seen} event(s) seen across ${result.summary.calendars_ok}/${result.calendars.length} calendar(s); ` +
@@ -17730,7 +18031,7 @@ async function cmdIngestCalendarRun(
       textReliable: envelope.text_reliable,
     });
     // Store the revision with the document so same-ID restores can invalidate a checkpoint.
-    return { ...stamped, metadata: { ...stamped.metadata, calendar_revision: calendarDeliveryDigest(stamped) } };
+    return { ...stamped, metadata: { ...stamped.metadata, calendar_revision: calendarRevision(stamped) } };
   });
   // npm excludes AppleDouble-prefixed directories, even beneath an
   // allowlisted product directory. Keep owner state outside package inventory.
@@ -17744,24 +18045,31 @@ async function cmdIngestCalendarRun(
     refusalOf: envelope => credentialRefusalOf(sanitizeIngestEnvelope(envelope), m.safety?.credential_scanner?.enabled !== false),
   });
   const sent = await sendCalendarWindows({
+    pauseAtDeadline: options.allowPartialRefresh === true,
     envelopes: safety.envelopes,
     deletions: result.deletions,
     scope,
     checkpoint,
     loadedBefore: !flags.reset && result.calendars.some(({ calendar_key }) => state[calendar_key]?.sync_token),
+    fullRead: result.calendars.some(({ mode }) => mode === "full"),
     readStored: async (envelopes) => {
       // A restored family can have the same ID and an older revision.
       try {
         const proof = await (options.readCurrentIngestParts ?? readCurrentIngestParts)({
           base, adminKey, source: sourceName, envelopes: envelopes.map(sanitizeIngestEnvelope),
-          assertOwned: assertLockOwned, matchCalendarRevision: true, request: http,
+          assertOwned: assertLockOwned, matchCalendarRevision: true, request: proofHttp, deferProofTimeout: true,
           deadlineAt: options.ingestDeadlineAt,
         });
-        return new Set(proof?.parts.map(({ source_id }) => source_id));
+        return { stored: new Set(proof?.parts.map(({ source_id }) => source_id)),
+          cut: proof?.database && calendarDeliveryDigest([proof.database, proof.geometry]) };
       } catch (error) {
-        if (error?.code === "source_ingest_lock_lost") throw error;
+        if (error?.code === "source_ingest_lock_lost" || error?.reason === "requestDeadline") throw error;
+        if (Date.now() >= options.ingestDeadlineAt &&
+            (error?.transport === "timeout" || ["TimeoutError", "AbortError"].includes(error?.name))) {
+          throw Object.assign(new Error("Calendar proof timed out", { cause: error }), { reason: "requestDeadline" });
+        }
         warn("Calendar could not verify stored event revisions and will resend events from the delivery checkpoint.");
-        return new Set();
+        return { stored: new Set() };
       }
     },
     saveCheckpoint: (checkpoint) => {
@@ -17773,6 +18081,21 @@ async function cmdIngestCalendarRun(
       deadlineAt: options.ingestDeadlineAt,
     }),
   });
+
+  if (sent.paused) {
+    // The delivery checkpoint, not this incomplete walk, owns pending work.
+    // Close the open run without certifying a provider check or a new cursor.
+    const failed = !result.ok || sent.errors.length > 0 || sent.refused.length > 0;
+    await recordSourceReceipt({
+      source: sourceName, kind: "calendar", status: failed ? "error" : "ready",
+      run_id: runId, lane: "manual", started_at: startedAt, completed_at: new Date().toISOString(),
+      files_seen: result.summary.events_seen, docs_added: sent.created, docs_updated: sent.updated,
+      docs_unchanged: sent.unchanged, docs_resumed: sent.resumed_skipped,
+      docs_failed: sent.errors.length, docs_refused: sent.refused.length,
+      walk_complete: false, provider_check_complete: false, complete_sweep: false,
+    });
+    return { result: { ...result, ok: false }, sent, ...(!failed ? { budget_continuation: {} } : {}) };
+  }
 
   const removed = 0;
   const removalPending = 0;
@@ -17841,8 +18164,10 @@ async function cmdIngestCalendarRun(
   const configuredFrom = config.fullSyncSince || null;
   // An empty walk without a token already fails the quiet-check gate. Do
   // not let writes from earlier pages bypass that gate via accepted work.
-  const unconfirmedWork = walkComplete && !result.bounded && !authoritativeSnapshot && result.documents.length > 0;
-  const finalStatus = walkComplete && !deliveryIncomplete && !unconfirmedWork ? "ready" : "error";
+  const waitingEvents = result.calendars.reduce((sum,cal)=>sum + (cal.retry_count || 0),0);
+  const tokensConfirmed = result.calendars.every(cal=>cal.authoritative_snapshot || cal.terminal_token_received);
+  const unconfirmedWork = walkComplete && !result.bounded && !tokensConfirmed && result.documents.length > 0;
+  const finalStatus = walkComplete && !deliveryIncomplete && !unconfirmedWork && !waitingEvents ? "ready" : "error";
   const readFailure = result.calendars.find(calendar => calendar.error?.needsReconsent)?.error ??
     result.calendars.find(calendar => calendar.error)?.error;
   const calendarCause = readFailure ? {
@@ -17850,6 +18175,7 @@ async function cmdIngestCalendarRun(
     ...(Number.isInteger(readFailure.status) ? {http_status:readFailure.status} : {}),
   } : null;
   const incompleteReason = [
+    waitingEvents ? "some calendar events need another read" : null,
     unconfirmedWork ? "the calendar read did not earn a terminal sync token" : null,
     sent.errors.length ? `${sent.errors.length} event send(s) failed` : null,
     sent.refused.length ? `${sent.refused.length} event(s) were refused` : null,
@@ -17867,7 +18193,7 @@ async function cmdIngestCalendarRun(
     ...(finalStatus === "ready" && authoritativeSnapshot && result.deletions.length
       ? { calendar_cancellations_checked: result.deletions.length } : {}),
     docs_refused: sent.refused.length + result.summary.skipped + safetyCount,
-    docs_failed: sent.errors.length,
+    docs_failed: sent.errors.length + waitingEvents,
     // Setup's sample saves real events, but cannot cover a scheduled walk.
     walk_complete: walkComplete && !result.bounded,
     provider_check_complete: authoritativeSnapshot,
@@ -17890,8 +18216,11 @@ async function cmdIngestCalendarRun(
     ...(finalStatus === 'error' && result.summary.needs_reconsent ? { provider_auth_code: 'invalid_grant' } : {}),
   });
 
-  const calendarSummary = `${sent.created} created, ${sent.updated} updated, ${sent.unchanged} unchanged, ${sent.resumed_skipped} resumed, ${cancelled} cancellation(s) kept and marked`;
-  if (finalStatus === "ready") ok(calendarSummary);
+  const calendarSummary = waitingEvents
+    ? `${waitingEvents} calendar event${waitingEvents === 1 ? "" : "s"} could not be read yet. I'll try again.`
+    : `${sent.created} created, ${sent.updated} updated, ${sent.unchanged} unchanged, ${sent.resumed_skipped} resumed, ${cancelled} cancellation(s) kept and marked`;
+  if (waitingEvents && walkComplete && !deliveryIncomplete && !unconfirmedWork) info(calendarSummary);
+  else if (finalStatus === "ready") ok(calendarSummary);
   else if (!cancellationError) warn(`Calendar sync incomplete: ${calendarSummary}. Code: INGEST_FAILED. Help: https://github.com/guldanjaMAX/financial-brain-installer/blob/main/onboarding/06-runbook-top-ten-failures.md#calendar-cancellation-marking`);
   if (sent.refused.length) {
     warn(`${sent.refused.length} event(s) refused and will be retried on the next run`);
@@ -17899,7 +18228,7 @@ async function cmdIngestCalendarRun(
   if (safetyCount) warn(`${safetyCount} calendar event(s) held by the credential safety check. Remove credentials from those events so their next edit can be loaded; other readable events were checked.`);
   if (sent.errors.length) warn(`${sent.errors.length} event(s) failed to send and will be retried on the next run`);
   if (cancellationError) throw cancellationError;
-  if (unconfirmedWork) result.ok = false;
+  if (unconfirmedWork || waitingEvents) result.ok = false;
   return { result, sent, removed, removalPending, cancelled, withheld: safetyCount, ...(calendarCause ? {cause:calendarCause} : {}) };
 }
 
@@ -18091,9 +18420,10 @@ export async function cmdIngestImessage(m, manifestPath, flags, options = {}) {
 
   const tally = { created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0 };
   let failureOperation = "imessage_read";
-  const sendEnvelopes = async (envelopes) => {
+  const sendEnvelopes = async (envelopes, { finalOnly = false } = {}) => {
     failureOperation = "imessage_ingest_batch";
-    const refusedSourceIds = new Set(), acceptedSourceIds = new Set();
+    let firstFailure;
+    const refusedSourceIds = new Set(), acceptedSourceIds = new Set(), failedSourceIds = new Set();
     const unique = dedupeImessageEnvelopes(envelopes);
     const docs = unique.envelopes
       // The session envelope's generic "message" source_type becomes THIS
@@ -18139,16 +18469,25 @@ export async function cmdIngestImessage(m, manifestPath, flags, options = {}) {
         const sourceId = doc?.metadata?.part_of || r.source_id;
         if (r.status === "refused") refusedSourceIds.add(sourceId);
         else if (r.status !== "failed") acceptedSourceIds.add(sourceId);
+        // Only a validated, per-document failure is isolatable. A missing
+        // or ambiguous receipt still leaves the entire page unacknowledged.
         if (r.status === "failed") {
-          failureOperation = "imessage_ingest_batch";
-          throw Object.assign(new Error(options.scheduledCapture ? "Messages document failed"
-            : `the brain reported a document failure for ${r.source_id}: ${r.error || "unknown"}`), { reason: "capture_document_failed", code: "INDEX_WRITE_FAILED" });
+          firstFailure ??= r;
+          failedSourceIds.add(sourceId);
         }
       }
     }
+    if (finalOnly && firstFailure && failedSourceIds.size === unique.envelopes.length) {
+      failureOperation = "imessage_ingest_batch";
+      throw Object.assign(new Error(options.scheduledCapture ? "Messages document failed"
+        : `the brain reported a document failure for ${firstFailure.source_id}: ${firstFailure.error || "unknown"}`),
+        { reason: "capture_document_failed", code: "INDEX_WRITE_FAILED" });
+    }
     // A split document remains refused if any one of its parts was refused.
     failureOperation = "imessage_read";
-    return { refusedSourceIds: [...refusedSourceIds], acceptedSourceIds: [...acceptedSourceIds].filter(id => !refusedSourceIds.has(id)),
+    return { refusedSourceIds: [...refusedSourceIds],
+      failedSourceIds: [...failedSourceIds].filter(id => !refusedSourceIds.has(id)),
+      acceptedSourceIds: [...acceptedSourceIds].filter(id => !refusedSourceIds.has(id) && !failedSourceIds.has(id)),
       conflictingSourceIds: [...unique.conflicts] };
   };
 
@@ -18310,14 +18649,14 @@ export async function cmdIngestImessage(m, manifestPath, flags, options = {}) {
   else if (bounded) warn("the capture stopped before it reached the current end of the Messages database, so it is NOT a complete source load");
 
   await postReceipt(base, adminKey, {
-    source: sourceName, kind: "imessage", status: "ready",
+    source: sourceName, kind: "imessage", status: result.pending_deliveries ? "error" : "ready",
     run_id: runId, lane: "manual", started_at: startedAt, completed_at: new Date().toISOString(),
     files_seen: result.rows_seen,
     docs_added: tally.created, docs_updated: tally.updated, docs_unchanged: tally.unchanged,
-    docs_refused: durableGaps, docs_failed: tally.failed,
+    docs_refused: durableGaps - (result.pending_deliveries ?? 0), docs_failed: result.pending_deliveries ?? tally.failed,
     sessions_open: result.sessions_open,
     walk_complete: walkComplete, complete_sweep: completeSweep,
-    provider_check_complete: result.caught_up === true,
+    provider_check_complete: result.caught_up === true && !result.pending_deliveries,
     // This is the span this pass delivered out of the local database, not a
     // confirmed provider history range: deleted messages and messages retained
     // only on another device are not visible to chat.db.
@@ -18395,6 +18734,7 @@ export async function cmdIngestWhatsapp(m, manifestPath, flags, options = {}) {
 
   const tally = { created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0 };
   const sendEnvelopes = async (envelopes) => {
+    const failed = new Set(), refused = new Set(), accepted = new Set();
     const docs = envelopes
       // The session envelope's generic "message" source_type becomes THIS
       // load's name, so `brain forget --source whatsapp` scopes to exactly
@@ -18416,11 +18756,15 @@ export async function cmdIngestWhatsapp(m, manifestPath, flags, options = {}) {
       const results = validateBatchReceipt(body, group);
       for (const r of results) {
         tally[r.status]++;
-        if (r.status === "failed") {
-          throw new Error(`the brain reported a document failure for ${r.source_id}: ${r.error || "unknown"}`);
-        }
+        const doc = group.find(item => item.envelope.source_id === r.source_id)?.envelope;
+        const id = doc?.metadata?.part_of || r.source_id;
+        if (r.status === "failed") failed.add(id);
+        else if (r.status === "refused") refused.add(id);
+        else accepted.add(id);
       }
     }
+    return {failedSourceIds:[...failed].filter(id=>!refused.has(id)), refusedSourceIds:[...refused],
+      acceptedSourceIds:[...accepted].filter(id=>!failed.has(id) && !refused.has(id))};
   };
 
   const runId = `sync_${randomBytes(16).toString("hex")}`;
@@ -18487,18 +18831,18 @@ export async function cmdIngestWhatsapp(m, manifestPath, flags, options = {}) {
   else if (bounded) warn("the drain stopped before it reached the current end of the local outbox, so it is NOT a complete local outbox traversal");
 
   const rowRefusals = skipped.media_only + skipped.no_text + skipped.no_identity + skipped.no_timestamp;
-  const walkComplete = !flushOnly && !flags.limit && result.caught_up === true;
+  const walkComplete = !flushOnly && !flags.limit && result.caught_up === true && !result.pending_deliveries;
   const localRangeComplete = walkComplete && result.started_watermark === 0;
   const measuredRange = localRangeComplete && (result.first_row_at || result.last_row_at)
     ? { from: result.first_row_at, through: result.last_row_at }
     : null;
 
   await postReceipt(base, adminKey, {
-    source: sourceName, kind: "whatsapp", status: "ready",
+    source: sourceName, kind: "whatsapp", status: result.pending_deliveries ? "error" : "ready",
     run_id: runId, lane: "manual", started_at: startedAt, completed_at: new Date().toISOString(),
     files_seen: result.rows_seen,
     docs_added: tally.created, docs_updated: tally.updated, docs_unchanged: tally.unchanged,
-    docs_refused: tally.refused + rowRefusals, docs_failed: tally.failed,
+    docs_refused: tally.refused + rowRefusals, docs_failed: result.pending_deliveries ?? tally.failed,
     walk_complete: walkComplete,
     complete_sweep: false,
     // The outbox span starts only when phone linkage began and has no
@@ -18514,6 +18858,7 @@ export async function cmdIngestWhatsapp(m, manifestPath, flags, options = {}) {
   info(summary);
   const acceptedSummary = `${tally.created} created, ${tally.updated} updated, ${tally.unchanged} unchanged`;
   if (tally.refused || bounded) warn(`WhatsApp load incomplete: ${acceptedSummary}`);
+  else if (result.pending_deliveries) info(`${result.pending_deliveries} conversation${result.pending_deliveries===1?"":"s"} could not be saved yet. I'll try again.`);
   else ok(acceptedSummary);
   if (tally.refused) {
     warn(`${tally.refused} conversation document(s) refused by the credential gate (a live credential was messaged)`);
@@ -18622,8 +18967,31 @@ export async function cmdIngestIphoneBackup(m, manifestPath, flags, options = {}
   const sendBatch = options.requestIngestBatch ?? requestIngestBatch;
 
   const tally = { created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0 };
+  // A backup is a supervised full replay. Persist only retry metadata for
+  // exact versions beside the manifest. The backup remains read-only.
+  const {saveDrainState} = await import("./connectors/whatsapp.mjs");
+  const {nextItemRetry} = await import("./worker/src/lib/item-retry.js");
+  const retryPath = join(dirname(resolve(manifestPath)), `.brain-ingest-${sourceName}.backup-retries`);
+  const items = new Map();
+  if (!dry && existsSync(retryPath)) {
+    try {
+      const saved=JSON.parse(readFileSync(retryPath,"utf8"));
+      for (const [key,item] of Object.entries(saved.items)) {
+        if (/^[a-f0-9]{64}$/.test(key) && item?.reason==="delivery_failed" &&
+            Number.isSafeInteger(item.attempts) && Number.isSafeInteger(item.retry_at))
+          items.set(key,{reason:"delivery_failed",attempts:item.attempts,retry_at:item.retry_at});
+      }
+    } catch { /* No valid deferral proof. Re-read the selected snapshot. */ }
+  }
   const sendEnvelopes = async (envelopes) => {
-    const docs = envelopes
+    const keys = new Map(envelopes.map(doc=>[doc.source_id,createHash("sha256")
+      .update(JSON.stringify([sourceName,located.path,doc])).digest("hex")]));
+    const failed=new Set(), refused=new Set();
+    const docs = envelopes.filter(doc=>{
+      if (!(items.get(keys.get(doc.source_id))?.retry_at > Date.now())) return true;
+      failed.add(doc.source_id);
+      return false;
+    })
       // The session envelope's generic "message" source_type becomes THIS
       // load's name, so `brain forget --source iphone-backup` scopes to
       // exactly these documents and nothing else.
@@ -18644,11 +19012,23 @@ export async function cmdIngestIphoneBackup(m, manifestPath, flags, options = {}
       const results = validateBatchReceipt(body, group);
       for (const r of results) {
         tally[r.status]++;
-        if (r.status === "failed") {
-          throw new Error(`the brain reported a document failure for ${r.source_id}: ${r.error || "unknown"}`);
-        }
+        const doc=group.find(item=>item.envelope.source_id===r.source_id).envelope;
+        const id=doc.metadata?.part_of || r.source_id;
+        if (r.status === "failed") failed.add(id);
+        if (r.status === "refused") refused.add(id);
       }
     }
+    let changed=false;
+    for (const [id,key] of keys) {
+      const entry=items.get(key);
+      if (failed.has(id)) {
+        if (entry?.retry_at > Date.now()) continue;
+        items.set(key,nextItemRetry(entry,"delivery_failed",Date.now()));
+        changed=true;
+      } else if (items.delete(key)) changed=true;
+    }
+    if (changed) saveDrainState(retryPath,{version:1,items:Object.fromEntries(items)});
+    return {failedSourceIds:[...failed],refusedSourceIds:[...refused]};
   };
 
   const runId = `sync_${randomBytes(16).toString("hex")}`;
@@ -18677,6 +19057,11 @@ export async function cmdIngestIphoneBackup(m, manifestPath, flags, options = {}
         process.stdout.write(`\r  page ${page}: ${rows} message row(s) read   `);
       },
     });
+    // Let every page try first. A wholly failed import must still
+    // close as failed, even though its retry metadata is durable.
+    if (tally.failed && !(tally.created || tally.updated || tally.unchanged || tally.refused)) {
+      throw new Error("The backup had a document failure and no conversations were saved.");
+    }
   } catch (error) {
     if (receiptOpened) {
       try {
@@ -18714,7 +19099,7 @@ export async function cmdIngestIphoneBackup(m, manifestPath, flags, options = {}
   if (bounded) warn(`--limit stopped or bounded this load; it is NOT a complete history of the backup`);
 
   const rowRefusals = skipped.no_text + skipped.no_timestamp + skipped.no_guid;
-  const walkComplete = !bounded;
+  const walkComplete = !bounded && !result.pending_deliveries;
   const measuredRange = walkComplete && (result.earliest || result.latest)
     ? { from: result.earliest, through: result.latest }
     : null;
@@ -18723,13 +19108,13 @@ export async function cmdIngestIphoneBackup(m, manifestPath, flags, options = {}
     : null;
 
   await postReceipt(base, adminKey, {
-    source: sourceName, kind: "iphone-backup", status: "ready",
+    source: sourceName, kind: "iphone-backup", status: result.pending_deliveries ? "error" : "ready",
     run_id: runId, lane: "manual", started_at: startedAt, completed_at: new Date().toISOString(),
     complete_sweep: walkComplete && rowRefusals === 0 && tally.refused === 0 && tally.failed === 0,
     walk_complete: walkComplete,
     files_seen: result.rows_seen,
     docs_added: tally.created, docs_updated: tally.updated, docs_unchanged: tally.unchanged,
-    docs_refused: tally.refused + rowRefusals, docs_failed: tally.failed,
+    docs_refused: tally.refused + rowRefusals, docs_failed: Math.max(tally.failed,result.pending_deliveries ?? 0),
     ...(confirmedRange ? { confirmed_range: confirmedRange } : {}),
     ...(measuredRange ? { target_range: measuredRange } : {}),
     detail: `iPhone backup one-time history load (snapshot, not live capture): ${summary}; ${tally.refused} refused`,
@@ -18739,6 +19124,7 @@ export async function cmdIngestIphoneBackup(m, manifestPath, flags, options = {}
   info(summary);
   const acceptedSummary = `${tally.created} created, ${tally.updated} updated, ${tally.unchanged} unchanged`;
   if (tally.refused || bounded) warn(`iPhone backup load incomplete: ${acceptedSummary}`);
+  else if (result.pending_deliveries) info(`${result.pending_deliveries} conversation${result.pending_deliveries===1?"":"s"} could not be saved yet. Include this backup on the next import.`);
   else ok(acceptedSummary);
   if (tally.refused) {
     warn(`${tally.refused} conversation document(s) refused by the credential gate (a live credential was texted)`);
@@ -19759,8 +20145,9 @@ export function describeLoadResult(result) {
       if (result.skipped && !unsupportedOnly) extra.push(`${result.skipped} skipped`);
       if (waitingCopy) extra.push(waitingCopy);
       if (result.gmail_review_count) extra.push(`${result.gmail_review_count} Gmail message(s) need review after repeated read failures`);
+      if (result.gmail_older_waiting) extra.push(olderMailLine(result.gmail_older_waiting));
       if (heldForRetry) extra.push(`${heldForRetry} held for retry`);
-      if (result.unread_inputs?.count && !unsupportedOnly) extra.push(unreadInputsOwnerCopy(result.unread_inputs));
+      if (result.unread_inputs?.count && !unsupportedOnly) extra.push((result.gmail_run_id ? gmailUnreadOwnerCopy : unreadInputsOwnerCopy)(result.unread_inputs));
       if (result.held && result.message === CHOSEN_ROOT_HOLD) extra.push(CHOSEN_ROOT_HOLD);
       return {
         known: true,
@@ -19770,6 +20157,7 @@ export function describeLoadResult(result) {
         more_history: result.more_history === true,
         ...(result.cause ? { cause: result.cause } : {}),
         ...(result.recent_pass ? { recent_pass: true, recent_run_id: result.recent_run_id } : {}),
+        ...(result.gmail_older_waiting ? { gmail_older_waiting:result.gmail_older_waiting } : {}),
         gmail_review_count: result.gmail_review_count || 0,
         gmail_unreadable_count: result.gmail_unreadable_count || 0,
         ...gmailSetAsideFields(normalizeGmailSetAside(result.gmail_set_aside_reasons)),
@@ -20028,12 +20416,13 @@ export async function cmdLoad(manifestPath, options = {}) {
         const localCode = ["ENOSPC", "EDQUOT"].includes(error.code) ? "INSTALL_DRIVE_SPACE_LOW"
           : ["EPERM", "EACCES"].includes(error.code) ? "INPUT_REFUSED" : error.code === "EIO" ? "EXTRACTION_FAILED" : null;
         const dailyCode = daily ? localCode || sourceReceiptIssueCode(error) : null;
-        const cause = error.driveCause || error.sourceCause || (daily ? {
+        const folderCause = daily ? error.folderCause : null;
+        const cause = error.driveCause || error.sourceCause || folderCause || (daily ? {
           issue_code: dailyCode, http_status: error.status,
         } : null);
         const reason = String(error.auto_apply_error
           ? "Automatic removal stopped before verified completion. The source is waiting for owner review."
-          : dailyCode || error?.message || error).replace(/\s+/g, " ").trim();
+          : DAILY_FOLDER_STOPS[folderCause?.stage] || dailyCode || error?.message || error).replace(/\s+/g, " ").trim();
         legFailures.push({ label, reason, ...(cause ? { cause } : {}),
           ...(daily ? { source: leg.source, observed_at: (options.dailyNow?.() ?? new Date()).toISOString() } : {}) });
         if (entry.legs.length > 1) legLines.push(`${label}: NOT loaded — ${reason}`);
@@ -20063,7 +20452,7 @@ export async function cmdLoad(manifestPath, options = {}) {
       entry.budget_continuation = legResults.length === 1 ? legResults[0].budget_continuation : {};
       entry.more_history = true;
     }
-    for (const key of ["gmail_window_stalled", "gmail_progress_deferred", "gmail_review_count", "gmail_run_id"]) {
+    for (const key of ["gmail_window_stalled", "gmail_progress_deferred", "gmail_review_count", "gmail_older_waiting", "gmail_run_id"]) {
       if (legResults.some(result => result[key])) entry[key] = legResults.find(result => result[key])[key];
     }
     if (entry.manifestKey === "gmail" && legResults.length) {
@@ -20292,7 +20681,13 @@ const GMAIL_DOCUMENT_FAILURE_OPERATIONS = new Set([
 const isPlainJsonRecord = (value) => value !== null && typeof value === "object" &&
   !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 
-function readGmailCheckpointState(statePath, { missingIsEmpty = false } = {}) {
+// The saved place of a full Gmail check must be readable before a turn goes on
+// from it, and before a pause on it can be called calm.
+const validGmailRecovery = (recovery) => recovery?.version === 1 && !!recovery.anchor_history_id &&
+  Number.isSafeInteger(recovery.pages_completed) && recovery.pages_completed >= 0 &&
+  (recovery.page_token === null || typeof recovery.page_token === "string");
+
+function readGmailCheckpointState(statePath, { missingIsEmpty = false, expected } = {}) {
   let parsed;
   try {
     parsed = JSON.parse(readFileSync(statePath, "utf8"));
@@ -20305,12 +20700,15 @@ function readGmailCheckpointState(statePath, { missingIsEmpty = false } = {}) {
   if (!isPlainJsonRecord(parsed) || !isPlainJsonRecord(parsed.done) || !isPlainJsonRecord(parsed.skipped)) {
     return { verified: false };
   }
+  if (expected && !["done", "skipped", "gmail_refusals", "gmail_sweep_pending", "gmail_recovery"]
+      .every(key => isDeepStrictEqual(parsed[key], expected[key]))) return { verified: false };
   const cursorPresent = Object.hasOwn(parsed, "history_id");
   if (cursorPresent && (typeof parsed.history_id !== "string" || !parsed.history_id.trim())) {
     return { verified: false };
   }
   return {
     verified: true,
+    recovery: parsed.gmail_recovery,
     done: Object.keys(parsed.done).length,
     skipped: Object.keys(parsed.skipped).length,
     cursorPresent,
@@ -20351,6 +20749,9 @@ export function gmailFailureEvidence(error, statePath, beforeState, { workerRead
 
 export async function cmdIngestRemote(m, manifestPath, flags, options = {}) {
   const attachmentsOnly = gmailAttachmentsOnly(flags);
+  if (options.recentOnly && (flags.reset || flags["apply-removals"] || flags["dry-run"] || attachmentsOnly)) {
+    throw new Error("A new mail check can only add mail.");
+  }
   if (flags["apply-removals"] !== undefined) return cmdApplyIngestRemovals(m, manifestPath, flags, options);
   const which = String(flags.from).toLowerCase();
   if (!["drive", "gmail", "imap"].includes(which)) {
@@ -20456,11 +20857,8 @@ export async function cmdIngestRemote(m, manifestPath, flags, options = {}) {
     if (which === "gmail" && error?.code !== "source_ingest_lock_lost") {
       // A local lease collision needs a wait instruction, not a failed-refresh
       // diagnosis. Keep provider exceptions behind the fixed-copy boundary.
-      // runMutatingSourceIngest has already converted the local lock error to
-      // Fatal. Match its complete product-owned message, never exception text.
       const busyMessage = "Gmail ingest is already running on this computer. Wait for it to finish, then re-run the same command.";
-      const failure = new Fatal(error instanceof Fatal && error.message === busyMessage
-        ? busyMessage : gmailFailureMessage(error));
+      const failure = error instanceof IngestBusy ? new IngestBusy(busyMessage) : new Fatal(gmailFailureMessage(error));
       failure.sourceCause = gmailIngestFailureCause(error);
       failure.supportCode = "INGEST_FAILED";
       failure.ownerMessage = failure.message;
@@ -20526,11 +20924,17 @@ const cmdIngestRemoteRun = async (
     assertLockOwned?.();
     const unread = unreadInputSummary(state, scheduledGmail ? gmailAttachments?.setAside : undefined);
     if (supplemental && mailOpening) {
-      if (receipt.status === "ready" && cleanAdditions && !unread.count) return;
+      if (cleanAdditions && !unread.count) return;
       const opening = mailOpening;
       mailOpening = null;
-      await postReceipt(base, adminKey, opening, undefined, { assertOwned:assertLockOwned });
+      const opened = await postReceipt(base, adminKey, opening, undefined, { assertOwned:assertLockOwned });
       assertLockOwned?.();
+      // The opening was buffered until the body was saved. This is our first
+      // storage reading, and the same hold that stops the daily applies here.
+      remoteStorage = opened?.storage_percent;
+      if (receipt.detail && storageWait(remoteStorage, "history")) {
+        receipt = { ...receipt, detail: receipt.detail.replace("; newest_mail=1", "; storage_wait=1") };
+      }
     }
     const driveScope = which === "drive" && sourcePolicy
       ? localDriveScopeReceipt({policy:sourcePolicy,policyFingerprint,state}) : null;
@@ -20592,6 +20996,7 @@ const cmdIngestRemoteRun = async (
       loadStore: dry
         ? options.loadGoogleTokensReadOnly ?? loadTokensReadOnly
         : options.loadGoogleTokens ?? loadTokens,
+      identityPause: options.ingestRetrySleep,
     });
   // OCR, and what it will cost, decided ONCE per run and stated out loud
   // before the first page is sent. The estimate lands while the owner can
@@ -20721,11 +21126,12 @@ const cmdIngestRemoteRun = async (
           persist: value => saveState(statePath, value, { digest: true }) });
       }
       const runDrive = () => driveIncrementalCommand({
-        dailyRecent: options.dailyRecent,
+        dailyRecent: options.dailyRecent, driveTurn: options.driveTurn,
         ...driveMode, ownerRemovedAmong,
         drive, getToken, state, save: driveJournal ? driveJournal.save : () => saveState(statePath, state),
         checkpoint: driveJournal?.checkpoint, sourceName,
         folderLoadCounts:options.folderLoadCounts, folderLoadId:options.folderLoadId,
+        policyFingerprintForIds: excludeFileIds => drivePolicyFingerprint({ ...sourcePolicy, excludeFileIds }, scannerOn, ocrCfg.enabled),
         policy: sourcePolicy, policyFingerprint, scannerOn, scannerFingerprint, ocr: ocrCallback, photos: m.safety?.ocr?.photos !== false,
         batchStream, splitOversized, sendBatches: sendPreparedBatches, retrySleep: options.ingestRetrySleep,
         sanitize: sanitizeIngestEnvelope, refusalOf: credentialRefusalOf,
@@ -20769,7 +21175,8 @@ const cmdIngestRemoteRun = async (
           // systemic failures still use the ingest command's error contract.
           failure.driveCause = error.driveCause;
           failure.supportCode = error.driveCause?.issue_code || "INGEST_FAILED";
-          failure.status = error.status;
+          // A refused receipt carries its answer under another name.
+          failure.status = error.status ?? error.httpStatus;
           return failure;
         },
       });
@@ -20823,40 +21230,81 @@ const cmdIngestRemoteRun = async (
     });
     gmailPolicyChanged = state.gmail_policy_fingerprint !== policyFingerprint;
   }
+  // Going back to earlier rules can match the saved history while a walk
+  // under other rules is still open. That walk ends before a sweep counts.
+  const openedUnderOtherRules = which === "gmail" && Boolean(state.gmail_recovery) &&
+    state.gmail_recovery.policy_fingerprint !== policyFingerprint;
   let incremental = which === "drive"
     ? driveDecision.incremental
     : which === "imap"
       ? !flags.reset && !scannerPolicyChanged && !imapPolicyChanged && !!state.imap_folders
-      : !flags.reset && !scannerPolicyChanged && !gmailPolicyChanged && Boolean(state.history_id);
-  let recentOnlyPage = null;
-  if (which === "gmail" && options.recentOnly === true) {
-    const unfinished = readGmailBatchWindow({ history_id:state.history_id,
-      gmail_batch_window:state.gmail_recent_window }, policyFingerprint);
-    const parked = readGmailBatchWindow(state, policyFingerprint);
-    if (!incremental || state.gmail_recovery || parked?.mode === "bootstrap" || gmailRetriesAtStart.size ||
-        Object.keys(state.gmail_retry_review || {}).length) return { recent_only:"not_at_rest" };
+      : !flags.reset && !scannerPolicyChanged && !gmailPolicyChanged && !openedUnderOtherRules && Boolean(state.history_id);
+  // Include the initial list and any wake-up delay in the half-hour cutoff.
+  const runStartedAt = new Date(supplemental ? options.mailCheckStartedAt ?? Date.now() : Date.now()).toISOString();
+  const checkingOlder = which === "gmail" && (!incremental || !!state.gmail_recovery || state.gmail_batch_window?.mode === "bootstrap");
+  const recentListing = {};
+  let recentOnlyPage = null, bodiesOnly = false;
+  const reviewsAtStart = supplemental ? Object.keys(state.gmail_retry_review || {}).length : 0;
+  const ruleRecheck = id => {
+    const key = sourceName + ":" + id;
+    return state.gmail_rule_rechecks?.[key] === true && !state.gmail_entry_failures?.[key] &&
+      !state.gmail_retry_attempts?.[key] && !state.gmail_retry_review?.[key] && !state.gmail_unreadable?.[key];
+  };
+  const olderAtStart = [...gmailRetriesAtStart].filter(ruleRecheck).length;
+  const idleRecent = () => ({ recent_only: "idle", ...(bodiesOnly ? { bodies_only: true } : {}),
+    ...(olderAtStart ? { gmail_older_waiting:olderAtStart } : {}),
+    ...(gmailRetriesAtStart.size > olderAtStart ? { held_for_retry: gmailRetriesAtStart.size - olderAtStart } : {}),
+    ...(reviewsAtStart ? { gmail_review_count: reviewsAtStart } : {}) });
+  // Validate the whole checkpoint before using even its identities. A changed
+  // policy invalidates decisions and receipts, but the waiting IDs still need
+  // a fresh policy read and may have a write awaiting exact confirmation.
+  let interruptedRecent;
+  if (which === "gmail" && !dry && state.gmail_recent_window !== undefined) {
+    readGmailBatchWindow({ history_id: state.history_id, gmail_batch_window: state.gmail_recent_window }, policyFingerprint);
+    interruptedRecent = new Set(state.gmail_recent_window.remaining_ids);
+  }
+  const savedBody = id => Object.hasOwn(state.done || {}, sourceName + ":" + id);
+  // The daily owns these decisions, including those on a page from a prior
+  // policy. Use the same predicate for the cheap idle check and every page.
+  const unseenBody = id => {
+    const key = sourceName + ":" + id;
+    return !savedBody(id) && !Object.hasOwn(state.skipped, key) && !gmailRetriesAtStart.has(id) &&
+      !gmailSetAsideRecord(state, id) && !state.gmail_batch_window?.deleted_ids.includes(id) &&
+      !state.gmail_retry_review?.[key] && !state.gmail_retry_attempts?.[key] && !state.gmail_unreadable?.[key] &&
+      !state.gmail_owner_removals?.[key] && !state.removed?.[key] && !state.ingest_pending_families?.[key];
+  };
+  if (supplemental) {
+    assertLockOwned?.();
+    if (!gmailCheckpointBefore.verified) throw new Error("The saved mail check could not be read.");
+    readGmailBatchWindow(state, policyFingerprint);
+    bodiesOnly = checkingOlder || gmailRetriesAtStart.size > 0 || reviewsAtStart > 0;
     const now = options.ingestNowMs || Date.now;
     const quota = options.gmailQuota ?? createGmailQuota({ now });
-    options = { ...options, gmailQuota:quota, dailyRecent:true };
+    options = { ...options, gmailQuota:quota, dailyRecent:true, deferGmailRemovals:true };
     if (!state.gmail_recent_page) {
-      recentOnlyPage = await (options.gmail ?? await import("./connectors/gmail.mjs")).listMessagePage(getToken,
-        { query:gmailFullQuery, pageToken:null, pageSize:50, opts:{ deadlineAt:options.ingestDeadlineAt, now, quota } });
-      const unseen = id => !Object.hasOwn(state.done || {}, sourceName + ":" + id) &&
-        !Object.hasOwn(state.skipped || {}, sourceName + ":" + id) &&
-        !gmailSetAsideRecord(state, id) && !parked?.deleted_ids.includes(id);
-      const boundary = recentOnlyPage.ids.findIndex(id => Object.hasOwn(state.done || {}, sourceName + ":" + id));
-      if (!recentOnlyPage.ids.slice(0,boundary === -1 ? undefined : boundary).some(unseen) &&
-          !unfinished?.remaining_ids.some(unseen) && (boundary >= 0 || !recentOnlyPage.nextPageToken)) return {recent_only:"idle"};
+      try {
+        recentOnlyPage = await (options.gmail ?? await import("./connectors/gmail.mjs")).listMessagePage(getToken,
+          { query:gmailFullQuery, pageToken:null, pageSize:50, opts:{ deadlineAt:options.ingestDeadlineAt, now, quota } });
+      } catch (error) {
+        // No receipt is open yet. A spent turn must not start a failure cooldown.
+        if (error?.reason === "requestDeadline") return { recent_only:"stepped_aside" };
+        if (error?.reason === GMAIL_QUOTA_EXHAUSTED) return { recent_only:"slow_down" };
+        throw error;
+      }
+      const boundary = recentOnlyPage.ids.findIndex(savedBody);
+      if (!recentOnlyPage.ids.slice(0,boundary === -1 ? undefined : boundary).some(unseenBody) &&
+          !state.gmail_recent_window?.remaining_ids.some(unseenBody) && (boundary >= 0 || !recentOnlyPage.nextPageToken))
+        return idleRecent();
     }
   }
   assertRemoteLimitSafe({
     source: which === "drive" ? "Drive" : which === "imap" ? "IMAP" : "Gmail",
     limit, dryRun: dry, incremental,
   });
-  if (!dry && !flags["attachments-only"] && scannerPolicyChanged) {
+  if (!dry && !supplemental && !flags["attachments-only"] && scannerPolicyChanged) {
     ensureCredentialScannerProgress(state, scannerFingerprint);
     saveState(statePath, state);
-  } else if (!dry && !flags["attachments-only"] && state.credential_scanner_progress) {
+  } else if (!dry && !supplemental && !flags["attachments-only"] && state.credential_scanner_progress) {
     // A completed fingerprint is authoritative. Any leftover progress receipt
     // is stale bookkeeping from an older build or interrupted cleanup.
     delete state.credential_scanner_progress;
@@ -20870,7 +21318,6 @@ const cmdIngestRemoteRun = async (
     lane = "bounded_preview";
   }
   const runId = `sync_${randomBytes(16).toString("hex")}`;
-  const runStartedAt = new Date().toISOString();
   let runOpeningAttempted = false;
   let runClosed = false;
 
@@ -20897,9 +21344,10 @@ const cmdIngestRemoteRun = async (
   let gmailProofAdvanced = false;
   let gmailMoreHistory = false;
   let gmailRecent = false;
-  let activeGmailWindow;
+  let activeGmailWindow, checkOldMail;
   let remoteStorage;
   let gmailWindowPaused = false;
+  let gmailDeadlineReached = false;
   let gmailQuotaPaused = false;
   // A Gmail run outside the daily saw the daily waiting for the lifecycle lock.
   let gmailYielded = false;
@@ -21318,6 +21766,13 @@ const cmdIngestRemoteRun = async (
       saveState: gmailOnePart ? () => { gmailSaveOwed = true; } : saveState, assertOwned: assertLockOwned,
       retryFinalization: which === "gmail", retrySleep: options.ingestRetrySleep,
       retryBudget: finalizationRetryBudget,
+      onUnconfirmed: item => {
+        const plan = item.familyPlan?.gmailParts;
+        if (!plan) return;
+        const part = plan.parts.find(p => p.source_id === item.envelope.source_id);
+        (plan.progress.unconfirmed ??= {})[part.part_index] = part;
+        (state.gmail_part_progress ??= {})[item.stateKey] = plan.progress;
+      },
       ...(which === "gmail" ? { deadlineAt: options.ingestDeadlineAt, now: options.ingestNowMs || Date.now } : {}),
       onAccepted: (item) => {
         if (which !== "gmail" || !item.familyPlan?.gmailParts) return;
@@ -21370,7 +21825,7 @@ const cmdIngestRemoteRun = async (
       // Local receipts and structural keep lists cannot prove current D1.
       // Re-read after writes too, before done/cursor settlement can clear debt.
       const confirm = () => (options.readCurrentIngestParts ?? readCurrentIngestParts)({
-        base, adminKey, source: sourceName, envelopes: plan.envelopes, request: http,
+        base, adminKey, source: sourceName, envelopes: plan.envelopes, request: proofHttp, deferProofTimeout: true,
         keptSourceIds: plan.keptSourceIds,
         // Finish the in-flight write's bounded readback before the next
         // admission deadline, as with its durable checkpoint. No source read
@@ -21384,6 +21839,8 @@ const cmdIngestRemoteRun = async (
         try { proof = await confirm(); break; }
         catch (error) {
           if (error && typeof error === "object" && Object.isExtensible(error)) error.operationClass ||= "gmail_saved_mail_check";
+          if (scheduledGmail && (error?.transport === "timeout" || ["AbortError","TimeoutError"].includes(error?.name)) &&
+              (options.ingestNowMs || Date.now)() >= options.ingestDeadlineAt) throw gmailDeadlineError();
           if (attempt !== 1 || error?.transport !== "timeout") throw error;
           if (gmailSaveOwed) persistGroup();
           if ((options.ingestNowMs || Date.now)() + HTTP_TIMEOUT_MS > (options.ingestDeadlineAt ?? Infinity)) throw error;
@@ -21394,7 +21851,7 @@ const cmdIngestRemoteRun = async (
       state.gmail_accepted_parts[plan.stateKey] = { ...proof, revision:plan.hash, policy_fingerprint:policyFingerprint };
     }
     const settlement = remoteFamilySettlement(outcome, rejectedFamilyParts);
-    removalReview.remember(which === "gmail"
+    if (!supplemental) removalReview.remember(which === "gmail"
       // The files of a mail are stored after its body. A keep list without them would offer them for removal.
       ? outcome.completed.filter(plan => !plan.keptSourceIds && !plan.hasFiles && gmailNeedsFamilyReconciliation(plan)) : outcome.completed);
     for (const plan of outcome.completed) {
@@ -21431,7 +21888,7 @@ const cmdIngestRemoteRun = async (
       const failedParts = (rejectedFamilyParts.get(plan.stateKey) || statuses)
         .filter((status) => status === "failed").length;
       if (which === "gmail" && failedParts > 0) {
-        recordGmailRetry(state, plan, sourceName);
+        recordGmailRetry(state, plan, sourceName, supplemental);
         state.gmail_entry_failures ||= {};
         state.gmail_entry_failures[plan.stateKey] = { version: 1, class: "store_unconfirmed",
           reason: "Gmail storage remains unconfirmed; the message was retained for retry" };
@@ -21451,7 +21908,7 @@ const cmdIngestRemoteRun = async (
           window.refusal_counts ||= {};
           const refusedPartStatuses = rejectedFamilyParts.get(plan.stateKey);
           window.refusal_counts[id] = refusedPartStatuses?.length || statuses.length;
-          if (!plan.keptSourceIds) {
+          if (!supplemental && !plan.keptSourceIds) {
             state.gmail_owner_removals ||= {};
             state.gmail_owner_removals[plan.stateKey] = "blank_or_quality";
           }
@@ -21841,7 +22298,8 @@ const cmdIngestRemoteRun = async (
       const unreadVersionFor = tooLarge => JSON.stringify([listedVersion, unreadPolicy,
         ...(tooLarge && limit > drive.DOWNLOAD_LIMIT ? [limit] : [])]);
       const unreadVersion = unreadVersionFor(unreadEntry(state,key)?.reason === "too_large");
-      if ((unreadEntry(state,key) && unreadRecoveryAttempts >= 10) || !canAttemptUnread(state, key, unreadVersion, unreadNow())) {
+      if ((unreadEntry(state,key) && unreadRecoveryAttempts >= 10) ||
+          (!canAttemptUnread(state, key, unreadVersion, unreadNow()) && !needsPictureRetry(state, key, ocrCallback))) {
         if (dry) unreadDrivePreviewUids.add(key);
         return { skip: { path: f.name, id: f.id, code: "unread_input_held", coverage_gap: true,
           reason: unreadInputHoldReason(unreadEntry(state,key)) } };
@@ -22085,6 +22543,7 @@ const cmdIngestRemoteRun = async (
       // hand is saved first and the saved window resumes with nothing resent.
       if (!gmailYielded && options.lifecycleYieldRequested?.() === true) gmailYielded = true;
       if (!gmailYielded && (!Number.isFinite(options.ingestDeadlineAt) || gmailNow() < options.ingestDeadlineAt)) return false;
+      if (!gmailYielded) gmailDeadlineReached = true;
       gmailWindowPaused = true; gmailMoreHistory = true; return true;
     };
     const gmailRead = async task => {
@@ -22095,6 +22554,7 @@ const cmdIngestRemoteRun = async (
         // siblings that already fetched successfully.
         if (error?.reason === GMAIL_QUOTA_EXHAUSTED) gmailQuotaPaused = true;
         else if (error?.reason !== "requestDeadline") throw error;
+        else gmailDeadlineReached = true;
         gmailWindowPaused = true; gmailMoreHistory = true; return null;
       }
     };
@@ -22105,6 +22565,8 @@ const cmdIngestRemoteRun = async (
       for (;;) {
         try { return await listPreparedSourceFamilies({ base, adminKey, source: sourceName, requireIndexed: true, ...request, ...opts }); }
         catch (error) {
+          if (gmailNow() >= opts.deadlineAt &&
+              (error?.transport === "timeout" || ["TimeoutError", "AbortError"].includes(error?.name))) throw gmailDeadlineError();
           if (await brainReady.again(error, options.ingestDeadlineAt)) continue;
           if (brainReady.ended) gmailYielded = true;
           throw error;
@@ -22130,7 +22592,7 @@ const cmdIngestRemoteRun = async (
     const attachmentDelivery = {
       policyFingerprint,
       readCurrentParts: args => (options.readCurrentIngestParts ?? readCurrentIngestParts)({
-        base, adminKey, source: sourceName, request: http, assertOwned: assertLockOwned, ...args,
+        base, adminKey, source: sourceName, request: proofHttp, deferProofTimeout: true, assertOwned: assertLockOwned, ...args,
         deadlineAt:attachmentDeadline, now:gmailNow,
       }),
       deliver: async envelopes => {
@@ -22157,14 +22619,14 @@ const cmdIngestRemoteRun = async (
       return brain ? Boolean(error.transport) || [400, 413, 422].includes(error.status)
         : isGmailItemFailure(error) || Boolean(gmailMessageHttpFailure(error));
     };
-    const attachmentOptions = (deadlineAt = end) => {
+    const attachmentOptions = (deadlineAt = end, requestQuota = quota) => {
       attachmentDeadline = deadlineAt;
       const attachmentBudget = gmailAttachmentBudget(gmailNow, deadlineAt, yielded);
-      const opts = { now: gmailNow, deadlineAt, quota };
-      const ownersRemoved = async ids => {
+      const opts = { now: gmailNow, deadlineAt, quota: requestQuota };
+      const ownersRemoved = async (ids, fetchImpl) => {
         const uid = id => sourceName + ':' + id;
         const removed = await (options.listOwnerRemovedFamilies ?? listOwnerRemovedFamilies)({
-          base, adminKey, source: sourceName, uids: ids.map(uid), ...opts,
+          base, adminKey, source: sourceName, uids: ids.map(uid), fetchImpl, ...opts,
         });
         return new Set(ids.filter(id => removed.has(uid(id))));
       };
@@ -22215,7 +22677,7 @@ const cmdIngestRemoteRun = async (
         await runWaitingGmailAttachments(attachmentOptions(end));
       }
     };
-    if (!dry) runGmailFiles = async () => {
+    if (!dry && !bodiesOnly) runGmailFiles = async () => {
       // Most runs on a long list end in the middle of a request. What failed
       // before that counts all the same, or a bad mail would never be settled.
       try { await readGmailFiles(); }
@@ -22245,7 +22707,7 @@ const cmdIngestRemoteRun = async (
         return false;
       }
       const proof = await gmailRead(opts => (options.readCurrentIngestParts ?? readCurrentIngestParts)({
-        base, adminKey, source:sourceName, proof:saved, request:http, assertOwned:assertLockOwned, ...opts,
+        base, adminKey, source:sourceName, proof:saved, request: proofHttp, deferProofTimeout: true, assertOwned:assertLockOwned, ...opts,
       }));
       if (!proof) return false;
       if (proof.parts.length !== saved.parts.length) {
@@ -22257,7 +22719,7 @@ const cmdIngestRemoteRun = async (
       return true;
     };
     // Split legacy combined proofs without changing any proof bytes.
-    if (!dry) for (const [key, proof] of Object.entries(state.gmail_accepted_parts || {})) {
+    if (!dry && !supplemental) for (const [key, proof] of Object.entries(state.gmail_accepted_parts || {})) {
       if (proof?.parts?.length < 2) continue;
       const prefix = key.slice(sourceName.length + 1) + "#mime";
       const children = proof?.parts?.filter(p => p.source_id.startsWith(prefix));
@@ -22267,7 +22729,7 @@ const cmdIngestRemoteRun = async (
       }
     }
     const savedGmailWindow = !dry ? readGmailBatchWindow(state, policyFingerprint) : null;
-    if (!dry) pruneGmailSinglePartPlans(state, sourceName);
+    if (!dry && !supplemental) pruneGmailSinglePartPlans(state, sourceName);
     let nextHistory = null;
     let ids;
     let policyById = null;
@@ -22285,18 +22747,30 @@ const cmdIngestRemoteRun = async (
     // Give unseen additions their own bounded admission and normal policy,
     // scanner, owner-removal and exact part checks. The provider cursor stays
     // behind them even if the process stops before the first part is saved.
-    const anchor = state.gmail_recovery?.anchor_history_id || state.history_id;
+    // Before first load, bind the private recent queue to a real mailbox
+    // marker. Only the daily can take and commit the anchor for the full walk.
+    const anchor = state.gmail_recovery?.anchor_history_id || state.history_id ||
+      (supplemental && (state.gmail_recent_page?.anchor || state.gmail_recent_window?.to_history_id ||
+        await gmailRead(opts => gmail.currentHistoryId(getToken, opts))));
     if (!dry && (options.dailyRecent || state.gmail_recent_window || state.gmail_recent_page) &&
         anchor && Number.isFinite(options.ingestDeadlineAt)) {
       const start = gmailNow();
       const deadlineAt = options.dailyRecent ? start + Math.max(0, (options.ingestDeadlineAt - start) / 2) : options.ingestDeadlineAt;
-      const saved = id => Object.hasOwn(state.done || {}, sourceName + ":" + id);
+      const saved = savedBody;
       const recent = await listRecentGmailWindow({
         state, policyFingerprint, anchor, daily: options.dailyRecent, now: gmailNow, deadlineAt, saved, refused: isRefusedPageMark,
-        list: pageToken => !pageToken && recentOnlyPage ? recentOnlyPage : gmailRead(opts => gmail.listMessagePage(getToken,
-          { query: gmailFullQuery, pageToken, pageSize: 50, opts: { ...opts, deadlineAt } })),
+        verifyHead: supplemental, listing: recentListing,
+        list: pageToken => {
+          if (!pageToken && recentOnlyPage) {
+            const first = recentOnlyPage;
+            recentOnlyPage = null;
+            return first;
+          }
+          return gmailRead(opts => gmail.listMessagePage(getToken,
+            { query: gmailFullQuery, pageToken, pageSize: 50, opts: { ...opts, deadlineAt } }));
+        },
         save: () => saveState(statePath, state),
-        unseen: id => !saved(id) && !Object.hasOwn(state.skipped || {}, sourceName + ":" + id) &&
+        unseen: supplemental ? unseenBody : id => !saved(id) && !Object.hasOwn(state.skipped || {}, sourceName + ":" + id) &&
           !gmailRetriesAtStart.has(id) && !gmailSetAsideRecord(state, id) && !savedGmailWindow?.deleted_ids.includes(id),
       });
       if (recent) {
@@ -22305,7 +22779,7 @@ const cmdIngestRemoteRun = async (
         window = recent;
       }
     }
-    if (supplemental && !gmailRecent) return { recent_only:"idle" };
+    if (supplemental && !gmailRecent) return idleRecent();
     if (!dry && !gmailRecent && gmail.GMAIL_ATTACHMENT_POLICY_VERSION && Number.isFinite(options.ingestDeadlineAt)) {
       options = { ...options, ingestDeadlineAt:end - Math.min(span / 3, turn.fresh + turn.old) };
     }
@@ -22341,9 +22815,7 @@ const cmdIngestRemoteRun = async (
           if (!dry && anchor) { state.gmail_recovery = recovery; saveState(statePath, state); }
         }
         if (!gmailWindowPaused) {
-          if (recovery.version !== 1 || !recovery.anchor_history_id ||
-              !Number.isSafeInteger(recovery.pages_completed) || recovery.pages_completed < 0 ||
-              (recovery.page_token !== null && typeof recovery.page_token !== "string")) {
+          if (!validGmailRecovery(recovery)) {
             throw new Error("invalid saved Gmail recovery; progress was kept");
           }
           let page;
@@ -22394,13 +22866,62 @@ const cmdIngestRemoteRun = async (
         .filter(id => !deletedIds.has(id) && !history.ids.includes(id))
         .slice(0, Math.min(100, GMAIL_BATCH_WINDOW_MAX_IDS - history.ids.length - history.deletedIds.length));
       if (!dry && !gmailWindowPaused) {
-        window = openGmailBatchWindow(state, history, policyFingerprint, retryIds);
+        const room = GMAIL_BATCH_WINDOW_MAX_IDS - history.ids.length - history.deletedIds.length - retryIds.length;
+        const recheck = olderGmailRefusals(state, sourceName, policyFingerprint, history, retryIds, room);
+        window = openGmailBatchWindow(state, { ...history, ids: [...history.ids, ...recheck] }, policyFingerprint, retryIds);
         saveState(statePath, state);
       }
     }
     activeGmailWindow = window;
-    const priorGmailProofs = { ...state.gmail_accepted_parts };
-    const priorGmailAttachmentProofs = { ...state.gmail_attachment_accepted_parts };
+    // A separate, bounded read after ordinary cursor settlement. Never add
+    // these ids to the saved page or ask a recovery to advance past them.
+    if (window && !dry && incremental && !flags.reset && !flags.limit && !supplemental && !gmailRecent &&
+        !savedGmailWindow && !state.gmail_recovery && !state.gmail_history_continuation && !state.ingest_removal_plan &&
+        !scannerPolicyChanged && !storageWait(remoteStorage,"history") && !history?.hasMore && !turn.checkedOldMail) {
+      const active = new Set([...window.ids,...window.deleted_ids]);
+      if (state.gmail_unreadable) checkOldMail = async () => {
+        if (quota.slowed) return;
+        const until = Math.min(end, options.ingestDeadlineAt ?? Infinity, gmailNow() + 5 * 60_000);
+        const pass = attachmentOptions(until, quota.noRetry);
+        if (pass.budget.expired()) return;
+        const old = oldGmailReads(state,sourceName,active);
+        await recheckGmailReads({
+          state, source:sourceName, ids:old, turn, gmailMessageHttpFailure,
+          // A ledger page near the cutoff must not get a fresh minute.
+          removed:ids => pass.ownersRemoved(ids, (url, init, opts) => http(url, init, {
+            ...opts, timeoutMs:Math.max(1, Math.min(opts.timeoutMs, Math.floor(until - gmailNow()))),
+          })),
+          expired:() => pass.budget.expired(), save:() => saveState(statePath,state),
+          read:id => pass.read(id,{defer:true}),
+          onAttempt:() => { scanned++; },
+          store:async (key,result) => {
+            const envelope = sanitizeIngestEnvelope(result.envelope);
+            if (credentialRefusalOf(envelope,scannerOn)) {
+              recordGmailRefusal(state,key,policyFingerprint);
+              return "message_private";
+            }
+            const envelopes = splitOversized(envelope);
+            // A prior stored copy is never a removal or replacement target
+            // for this check. An exact match is already a successful read.
+            let proof = await pass.readCurrentParts({envelopes});
+            if (proof?.parts.length !== envelopes.length) {
+              if (state.done[key] || state.gmail_accepted_parts?.[key] ||
+                  (await listPreparedSourceFamilies({base,adminKey,source:sourceName,requireIndexed:true,
+                    uids:[key],deadlineAt:until,now:gmailNow})).has(key)) return "message_unconfirmed";
+              await pass.deliver(envelopes);
+              proof = await pass.readCurrentParts({envelopes});
+            }
+            if (proof?.parts.length !== envelopes.length) return "message_unconfirmed";
+            if (result.attachments) deferGmailChildren(state,key,result);
+            (state.gmail_accepted_parts ||= {})[key] = {...proof,revision:result.version,policy_fingerprint:policyFingerprint};
+            recordAcceptedDocumentState(state,{stateKey:key,hash:result.version});
+            return null;
+          },
+        });
+      };
+    }
+    const priorGmailProofs = gmailRecent ? null : { ...state.gmail_accepted_parts };
+    const priorGmailAttachmentProofs = gmailRecent ? null : { ...state.gmail_attachment_accepted_parts };
     const gmailReadAttempts = options.gmailReadAttempts ?? new Set();
     if (window) {
       // Recovery is independent of provider history. Enroll restored entries
@@ -22460,6 +22981,7 @@ const cmdIngestRemoteRun = async (
       for (const id of work.deleted_ids) {
         const key = `${sourceName}:${id}`;
         state.gmail_owner_removals[key] = "explicit_deletion";
+        if (state.gmail_refusals?.[key]) delete state.gmail_refusals[key];
         clearGmailLocalOutcome(state, "gmail_retry_review", key);
         clearGmailLocalOutcome(state, "gmail_unreadable", key);
         if (state.gmail_set_aside) clearGmailSetAside(state, id);
@@ -22562,7 +23084,7 @@ const cmdIngestRemoteRun = async (
       if (state.gmail_entry_failures[key]?.class !== "store_unconfirmed") {
         state.gmail_entry_failures[key] = { version: 1, class: failureClass, reason };
       }
-      recordGmailRetry(state, { stateKey: key }, sourceName);
+      recordGmailRetry(state, { stateKey: key }, sourceName, supplemental);
       // The cursor may cross this identity only in the same durable save as
       // its recovery obligation. Its previous document is deliberately kept.
       if (!dry) {
@@ -22596,6 +23118,9 @@ const cmdIngestRemoteRun = async (
 
     const successfulReads = new Set();
     const httpCandidates = [];
+    // A later successful read cannot clear a permission or storage stop.
+    const stopRecent = error => supplemental &&
+      (isStorageFull(error) || [401, 403, 507].includes(error?.providerStatus ?? error?.status));
     const messageRead = async (id, operation, task) => {
       try {
         // The durable message schedule owns retries for provider 5xx. Auth,
@@ -22605,6 +23130,7 @@ const cmdIngestRemoteRun = async (
             result.unreadable_content || result.policy_skip)) successfulReads.add(operation);
         return { result };
       } catch (error) {
+        if (stopRecent(error)) throw error;
         const failureClass = gmailMessageHttpFailure(error);
         if (!failureClass) throw error;
         return { isolated: { id, error, failureClass } };
@@ -22689,12 +23215,14 @@ const cmdIngestRemoteRun = async (
       if (dry) return;
       if (failureClass) {
         recordGmailSetAside(state, id, failureClass, gmailNow());
+        if (state.gmail_refusals?.[key]?.version === 1) delete state.gmail_refusals[key];
         // Retire legacy read retry state once the hashed record owns recovery.
         if (state.gmail_retry?.[key]) {
           delete state.gmail_retry[key];
           if (!Object.keys(state.gmail_retry).length) delete state.gmail_retry;
         }
         clearGmailLocalOutcome(state, "gmail_retry_attempts", key);
+        clearGmailLocalOutcome(state, "gmail_rule_rechecks", key);
         clearGmailLocalOutcome(state, "gmail_entry_failures", key);
       }
       if (unreadable) (state.gmail_unreadable ||= {})[key] = true;
@@ -22773,9 +23301,13 @@ const cmdIngestRemoteRun = async (
           scannerProgressCanCommit = false;
         }
         if (!dry && window && r.cursor_blocking !== true) {
+          // A current policy or deletion decision supersedes the old hold.
+          if (state.gmail_refusals?.[key] && (r.policy_skip || r.source_deleted || unreadable || r.retry_review)) {
+            delete state.gmail_refusals[key];
+          }
           // An interrupt must not replay a slow skip-only prefix forever. Save
           // its owner decision before settling the identity, just like a batch.
-          if (previouslyAccepted && r.retain_existing !== true) {
+          if (!supplemental && previouslyAccepted && r.retain_existing !== true) {
             state.gmail_owner_removals ||= {};
             state.gmail_owner_removals[key] = r.removal_cause || "unknown";
           }
@@ -22793,6 +23325,7 @@ const cmdIngestRemoteRun = async (
       // unchanged locally.
       const storedFamilyConfirmed = storedBeforeSweep == null || storedBeforeSweep.has(key);
       if (!gmailRetriesAtStart.has(id) && storedFamilyConfirmed &&
+          !state.gmail_refusals?.[key] &&
           (!scannerPolicyChanged || scannerResumeAccepted) && state.done[key] === r.version &&
           !dry && await verifyGmailAccepted(key,r.version)) {
         if (state.gmail_set_aside && gmailSetAsideRecord(state, id)) clearGmailRetry(state, key, sourceName);
@@ -22817,7 +23350,7 @@ const cmdIngestRemoteRun = async (
         gmailRemovalCauses[key] = "blank_or_quality";
         clearGmailRetry(state, key, sourceName);
         if (!dry && window) {
-          if (storedBeforeSweep.has(key)) {
+          if (!supplemental && storedBeforeSweep.has(key)) {
             state.gmail_owner_removals ||= {};
             state.gmail_owner_removals[key] = "blank_or_quality";
           }
@@ -22826,13 +23359,19 @@ const cmdIngestRemoteRun = async (
         return { skip };
       }
       const envelopes = splitOversized(envelope);
-      const currentProof = !dry && state.gmail_part_progress?.[key]
+      // A crash can lose the local part receipt after the store committed.
+      // Only recover a pending identity from the interrupted queue, after fresh
+      // eligibility, screening and exact readback of the prepared bytes.
+      const recoverRecent = storedFamilyConfirmed && interruptedRecent?.has(id) &&
+        !Object.hasOwn(state.done, key);
+      const needProof = !dry && (recoverRecent || state.gmail_part_progress?.[key]);
+      const currentProof = needProof
         ? await gmailRead(opts => (options.readCurrentIngestParts ?? readCurrentIngestParts)({
-          base, adminKey, source:sourceName, envelopes, request:http, assertOwned:assertLockOwned, ...opts,
+          base, adminKey, source:sourceName, envelopes, request: proofHttp, deferProofTimeout: true, assertOwned:assertLockOwned, ...opts,
         })) : null;
-      if (!dry && state.gmail_part_progress?.[key] && !currentProof) return null;
+      if (needProof && !currentProof) return null;
       const gmailParts = planGmailParts(state, { stateKey: key, revision: r.version,
-        envelopes, policyFingerprint, stored: storedFamilyConfirmed, currentProof });
+        envelopes, policyFingerprint, stored: storedFamilyConfirmed, currentProof, recoverRecent });
       if (!dry && state.gmail_part_progress?.[key]) saveState(statePath,state);
       sentFamilyParts.set(key, gmailParts.accepted);
       acceptedFamilyParts.set(key, gmailParts.accepted);
@@ -22856,8 +23395,9 @@ const cmdIngestRemoteRun = async (
       // Eight 48 MiB messages plus decoded Office/PDF state exceed the local
       // budget even if each message's files are parsed serially.
       concurrency: gmail.GMAIL_ATTACHMENT_POLICY_VERSION ? 1 : GMAIL_FETCH_CONCURRENCY,
-      isItemFailure: error => !(error instanceof Fatal) && isGmailItemFailure(error),
+      isItemFailure: error => !(error instanceof Fatal) && isGmailItemFailure(error) && !stopRecent(error),
       onDeadline: () => {
+        gmailDeadlineReached = true;
         gmailWindowPaused = true; gmailMoreHistory = true;
         // A timed-out split or retry still belongs to the saved window. Never
         // settle an identity merely because some of its parts may have landed.
@@ -23000,32 +23540,58 @@ const cmdIngestRemoteRun = async (
     const proofStartedAt = gmailNow();
     const gmailProofDeadline = proofStartedAt + Math.min(120_000,
       Math.max(0, ((options.ingestDeadlineAt ?? Infinity) - proofStartedAt) / 3));
+    // After a rule change the mailbox walk visits every mail anyway. Until it
+    // ends, mail saved under the old rules waits for its page and is not marked.
+    // recovery.complete is only the next place, also for a page that paused.
+    const lastPageSettled = work.mode === "bootstrap" && work.recovery?.complete &&
+      !gmailWindowPaused && !work.remaining_ids.length && !gmailLabelGaps && !gmailHistoryMarkerMissing;
+    const gmailRuleWalk = (gmailPolicyChanged || work.mode === "bootstrap") && !lastPageSettled;
+    let gmailOldRuleMail = false;
     // Leave the saved-mail audit and its checkpoint to the history leg.
     gmailProgressChecked = dry || (!gmailRecent && await revalidateIngestProgress({
       state, source:sourceName, proofs:Object.fromEntries(Object.entries(priorGmailProofs)
-        .filter(([key, proof]) => state.gmail_accepted_parts?.[key] === proof)), checkpointKey:"gmail_progress_recheck",
+        .filter(([key, proof]) => {
+          if (state.gmail_accepted_parts?.[key] !== proof) return false;
+          if (!gmailRuleWalk || proof?.policy_fingerprint === policyFingerprint) return true;
+          gmailOldRuleMail = true;
+          return false;
+        })), checkpointKey:"gmail_progress_recheck",
       policyFingerprint, batchGmail: true, maxEntries: Infinity, expired: () => gmailNow() >= gmailProofDeadline,
       onProgress: () => { gmailProofAdvanced = true; },
       read:async args => {
         if (gmailNow() >= gmailProofDeadline) return null;
         try { return await (options.readCurrentIngestParts ?? readCurrentIngestParts)({
-          base,adminKey,source:sourceName,request:http,assertOwned:assertLockOwned,...args,
+          base,adminKey,source:sourceName,request: proofHttp, deferProofTimeout: true,assertOwned:assertLockOwned,...args,
           deadlineAt:gmailProofDeadline,now:gmailNow,
         }); } catch (error) {
           if (error?.code === "source_ingest_lock_lost") throw error;
-          if (error?.reason !== "requestDeadline") gmailOperationalFailure = error;
+          if (scheduledGmail && (error?.reason === "requestDeadline" ||
+              error?.transport === "timeout" && gmailNow() >= gmailProofDeadline)) gmailDeadlineReached = true;
+          else if (error?.reason !== "requestDeadline") gmailOperationalFailure = error;
           return null;
         }
       },
       invalidate:key => {
+        // The proof audit rejects a changed policy before looking at the
+        // bytes. Keep the durable retry identity, but distinguish that work
+        // from missing parts, a failed upload or an actual reading error.
+        const prior = priorGmailProofs[key];
+        const rulesChanged = prior?.parts?.length && prior.revision && prior.revision === state.done[key] &&
+          prior.policy_fingerprint && prior.policy_fingerprint !== policyFingerprint && !state.gmail_retry?.[key] &&
+          !state.gmail_entry_failures?.[key] && !state.skipped?.[key];
+        recordGmailRetry(state, { stateKey: key }, sourceName);
         delete state.done[key];
         delete state.gmail_accepted_parts[key];
-        state.gmail_entry_failures ||= {};
-        state.gmail_entry_failures[key] = { version: 1, class: "store_unconfirmed",
-          reason: "a saved Gmail part could not be confirmed in the current database" };
-        recordGmailRetry(state, { stateKey: key }, sourceName);
+        // This mail was saved after any refusal still on file. Read it again.
+        if (state.gmail_refusals?.[key]) delete state.gmail_refusals[key];
+        if (rulesChanged) (state.gmail_rule_rechecks ||= {})[key] = true;
+        else {
+          state.gmail_entry_failures ||= {};
+          state.gmail_entry_failures[key] = { version: 1, class: "store_unconfirmed",
+            reason: "a saved Gmail part could not be confirmed in the current database" };
+        }
       }, save:() => saveState(statePath,state),
-    }));
+    }) && !gmailOldRuleMail);
     // MIME children without an accepted body have their own revision map.
     // Recheck only after body settlement and removal decisions.
     if (!dry && !gmailRecent) gmailChildAudit = async () => revalidateIngestProgress({
@@ -23039,7 +23605,7 @@ const cmdIngestRemoteRun = async (
       read: async args => {
         if (gmailNow() >= gmailProofDeadline) return null;
         try { return await (options.readCurrentIngestParts ?? readCurrentIngestParts)({
-          base, adminKey, source: sourceName, request: http, assertOwned: assertLockOwned, ...args,
+          base, adminKey, source: sourceName, request: proofHttp, deferProofTimeout: true, assertOwned: assertLockOwned, ...args,
           deadlineAt: gmailProofDeadline, now: gmailNow,
         }); } catch (error) {
           if (error?.code === 'source_ingest_lock_lost') throw error;
@@ -23068,7 +23634,7 @@ const cmdIngestRemoteRun = async (
     // lost. Pre-run D1 truth settles that ambiguity. Clear an absent pending
     // family before counting active unreadable messages as unresolved; keep a
     // newly accepted re-post's fresh done marker intact.
-    if (storedBeforeSweep && !gmailWindowPaused) {
+    if (!supplemental && storedBeforeSweep && !gmailWindowPaused) {
       for (const uid of Object.keys(state.removed || {})) {
         if (!scope.includes(uid) || storedBeforeSweep.has(uid)) continue;
         delete state.removed[uid];
@@ -23085,7 +23651,7 @@ const cmdIngestRemoteRun = async (
     );
     // ADD-ONLY: unresolved removal markers retain the stored copy. Actual
     // unread policy/body work already has a durable retry, independently.
-    for (const uid of gmailAcceptedUids) {
+    if (!supplemental) for (const uid of gmailAcceptedUids) {
       // Resumed accepted outcomes may lie outside this run's inventory slice.
       // Only a freshly checked family can resolve its saved owner decision.
       if (!checked.has(uid)) continue;
@@ -23104,7 +23670,7 @@ const cmdIngestRemoteRun = async (
         uids: [...gmailIntentionalUids, ...intentionalRemovalUids],
         base, adminKey, state, dryRun: true, label: "intentional source skip",
       });
-    } else if (!gmailWindowPaused && gmailLabelGaps === 0 && gmailHistoryMarkerMissing === 0) {
+    } else if (!supplemental && !gmailWindowPaused && gmailLabelGaps === 0 && gmailHistoryMarkerMissing === 0) {
       const pendingDecisionUids = pendingScope.filter(uid => checked.has(uid) && !gmailAcceptedUids.has(uid) &&
         (!gmailActiveUids.has(uid) || currentGmailRemovalUids.has(uid)) &&
         (Object.hasOwn(state.removed || {}, uid) || Object.hasOwn(state.gmail_owner_removals || {}, uid)));
@@ -23185,7 +23751,9 @@ const cmdIngestRemoteRun = async (
       ? { ...(work.recovery || state.gmail_recovery), awaiting_owner: true } : null;
     if (gmailRecent) {
       if (!gmailWindowPaused) delete state.gmail_recent_window;
-      if (sweepPending) state.gmail_sweep_pending = sweepPending;
+      if (sweepPending && (!supplemental || (sweepPending.blocked && !state.gmail_sweep_pending?.blocked))) {
+        state.gmail_sweep_pending = sweepPending;
+      }
       saveState(statePath, state);
     } else pendingCursor = {
       key: "history_id",
@@ -23614,12 +24182,22 @@ const cmdIngestRemoteRun = async (
   // the cursor above.
   // Body settlement is already durable. This separate bounded pass can never
   // move the normal body cursor or discard its pending window.
+  if (checkOldMail && cursorCanAdvance && !gmailMoreHistory && !gmailOperationalFailure && !gmailQuotaPaused &&
+      !gmailYielded && !gmailSourceRemovalPlan?.total && !state.ingest_removal_plan && !tally.failed) {
+    // This short pass has its own deadline. A reserved item already says
+    // the check stopped, and the rest still belong to the next run.
+    try { await checkOldMail(); }
+    catch (error) {
+      if (error?.reason !== "requestDeadline" && error?.reason !== GMAIL_QUOTA_EXHAUSTED) throw error;
+    }
+  }
   const gmailBodiesSaved = tally.created + tally.updated;
   const totalRefused = tally.refused + localRefused;
-  const gmailRetryBacklog = which === "gmail" ? gmailRetryMessageIds(state, sourceName).length : 0;
-  if (gmailRetryBacklog) gmailMoreHistory = true;
-  const gmailNewRetryFailures = which === "gmail"
-    ? gmailRetryMessageIds(state, sourceName).filter((id) => !gmailRetriesAtStart.has(id)).length : 0;
+  const pendingMail = which === "gmail" ? gmailRetryMessageIds(state, sourceName) : [];
+  const olderWaiting = pendingMail.filter(ruleRecheck).length;
+  const gmailRetryBacklog = pendingMail.length - olderWaiting;
+  if (pendingMail.length) gmailMoreHistory = true;
+  const gmailNewRetryFailures = pendingMail.filter(id => !ruleRecheck(id) && !gmailRetriesAtStart.has(id)).length;
   const driveReviewRequired = which === "drive" &&
     (protectedDriveUids().size > 0 || malformedDriveIdentityCount > 0);
   const gmailRemovalReviews = which === "gmail" ? Object.values(state.gmail_owner_removals || {}) : [];
@@ -23634,7 +24212,8 @@ const cmdIngestRemoteRun = async (
     durableRetries: gmailRetryBacklog,
   });
   const hasRemoteGap = itemGap || gmailMoreHistory || gmailReviewCount > 0 || !gmailProgressChecked;
-  const gmailStalled = which === "gmail" && !gmailRecent && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
+  const dailyDeadline = scheduledGmail && options.allowPartialRefresh === true && gmailDeadlineReached && !gmailQuotaPaused;
+  const gmailStalled = which === "gmail" && !dailyDeadline && !gmailRecent && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
     JSON.stringify([...gmailRetriesAtStart]) === JSON.stringify(gmailRetryMessageIds(state, sourceName));
   const gmailSweepReady = Boolean(state.gmail_sweep_pending) && !state.gmail_sweep_pending.blocked;
   if (which === "gmail") {
@@ -23685,7 +24264,7 @@ const cmdIngestRemoteRun = async (
   }
   if (which === "gmail") gmailAttachments = gmailAttachmentSummary(state);
   const backfillPending = which === "gmail" && state.gmail_attachment_backfill?.complete === false;
-  const gmailSetAside = which === "gmail" ? gmailSetAsideSummary(state) : null;
+  const gmailSetAside = which === "gmail" ? gmailSetAsideSummary(state,sourceName) : null;
   if (gmailAttachments?.unsupported) {
     gmailSetAside.reasons.unsupported_attachment = gmailAttachments.unsupported;
     gmailSetAside.count += gmailAttachments.unsupported;
@@ -23705,7 +24284,10 @@ const cmdIngestRemoteRun = async (
       proofAdvanced: gmailProofAdvanced });
     gmailBudgetState = advanced ? "progress" : "pending";
   }
-  const gmailHealthyContinuation = which === "gmail" && gmailProviderMore && cursorCanAdvance && !gmailStalled &&
+  const waitingOnly = olderWaiting > 0 && !itemGap && !gmailReviewCount && !gmailOperationalFailure &&
+    !gmailMeasuredFailure && !gmailQuotaPaused && !gmailLabelGaps && !gmailHistoryMarkerMissing &&
+    scannerProgressCanCommit && !gmailBudgetBlockedByReview;
+  const gmailHealthyContinuation = which === "gmail" && (gmailProviderMore || waitingOnly) && cursorCanAdvance && (!gmailStalled || waitingOnly) &&
     !gmailWindowPaused && (gmailRecent || gmailProgressChecked || gmailBudgetState === "progress") && !gmailReviewCount && !gmailRetryBacklog &&
     (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit) && !tally.failed && !coverageGaps;
   // A fresh refusal is settled without storing its bytes. During a scanner
@@ -23715,20 +24297,53 @@ const cmdIngestRemoteRun = async (
     !gmailReviewCount && !gmailRetryBacklog && !coverageGaps && !tally.failed &&
     (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit);
   const gmailProofCause = gmailOperationalFailure ? gmailIngestFailureCause(gmailOperationalFailure) : null;
+  // A scheduled turn can pause before checking the first walk's stored
+  // mail. Require the same saved recovery position and intact local work.
+  // A question that waits for the owner is no failure of this turn: it stays
+  // counted in the receipt and keeps the sweep incomplete.
+  const pausedCheckpoint = scheduledGmail && options.allowPartialRefresh === true && !supplemental &&
+    (gmailQuotaPaused || gmailDeadlineReached) && gmailWindowPaused && !scanned &&
+    gmailCheckpointBefore.recovery?.stage === "stored" && validGmailRecovery(gmailCheckpointBefore.recovery) &&
+    !gmailCheckpointBefore.cursorPresent && gmailCheckpointBefore.done > 0
+    ? readGmailCheckpointState(statePath, { expected: state }) : null;
+  const gmailStoredPause = pausedCheckpoint?.verified && !pausedCheckpoint.cursorPresent &&
+    pausedCheckpoint.done === gmailCheckpointBefore.done && pausedCheckpoint.skipped === gmailCheckpointBefore.skipped &&
+    isDeepStrictEqual(pausedCheckpoint.recovery, gmailCheckpointBefore.recovery);
   // Stepping aside for the daily is not a failure. With nothing else wrong the
   // window closes as catching up, and walk_complete, complete_sweep and
   // provider_check_complete below stay false, so it can never read as current.
-  const gmailYieldedCalmly = which === "gmail" && (gmailYielded ||
-    (options.recentOnly === true && gmailWindowPaused && !gmailQuotaPaused)) && !itemGap && !gmailReviewCount && !gmailRetryBacklog &&
+  const gmailOutOfTime = gmailYielded || dailyDeadline || (options.recentOnly === true && gmailWindowPaused && !gmailQuotaPaused);
+  // New reading rules start the check again from a new saved place. Running
+  // out of time there is calm too, as long as the file holds that place.
+  const gmailYieldedCalmly = which === "gmail" && (pausedCheckpoint ? gmailStoredPause ||
+    (gmailOutOfTime && pausedCheckpoint.verified && validGmailRecovery(pausedCheckpoint.recovery)) : gmailOutOfTime) && !itemGap && !gmailReviewCount && !gmailRetryBacklog &&
     !tally.failed && !coverageGaps && !gmailLabelGaps && !gmailHistoryMarkerMissing && !gmailMeasuredFailure &&
     (!totalRefused || !scannerPolicyChanged || scannerProgressCanCommit);
-  // A yield before the first item is a clean handoff with no new progress.
-  const gmailPageAdvanced = gmailHealthyContinuation || (gmailYieldedCalmly && (gmailBudgetState === "progress" || options.recentOnly === true));
+  // The stored page is still owed even when this turn advanced nothing.
+  // Keep this display flag separate from the daily's measured progress.
+  const gmailShowMoreHistory = gmailHealthyContinuation || (gmailYieldedCalmly &&
+    (gmailStoredPause || gmailBudgetState === "progress" || options.recentOnly === true));
   const finalStatus = gmailProofCause || (hasRemoteGap && !gmailHealthyContinuation && !gmailYieldedCalmly &&
     !(gmailOnlyProofDeferred && gmailBudgetState === "progress")) ? "error" : "ready";
-  cleanAdditions = supplemental && gmailRecent && gmailHealthyContinuation && !state.gmail_recent_page &&
+  // A retry already parked by the daily is not a failure of this check.
+  const headSettled = supplemental && gmailRecent && recentListing.ended && !gmailWindowPaused && !state.gmail_recent_page &&
     !state.gmail_recent_window && !gmailYielded && !gmailQuotaPaused && !gmailLabelGaps &&
-    !gmailUnreadableSkips && !totalRefused && !gmailOperationalFailure && gmailBodiesSaved > 0;
+    !gmailUnreadableSkips && !totalRefused && !gmailOperationalFailure && !gmailMeasuredFailure &&
+    !gmailNewRetryFailures && !tally.failed && !coverageGaps && gmailBodiesSaved > 0;
+  const canReportNewest = (checkingOlder || waitingOnly) && gmailHealthyContinuation && !skips.length && scannerProgressCanCommit &&
+    !gmailYielded && !gmailQuotaPaused && !gmailOperationalFailure && !gmailMeasuredFailure && !totalRefused &&
+    !storageWait(remoteStorage, "history");
+  const newestCurrent = headSettled && canReportNewest;
+  cleanAdditions = headSettled && !newestCurrent;
+  // The daily can write several more receipts after its newest-first pass.
+  // Carry only that pass's start and outcome within this turn. A quiet list
+  // is complete, but a later historical save cannot turn it into a new arrival.
+  const dailyTurn = !supplemental && which === "gmail" && options.gmailAttachmentTurn;
+  if (dailyTurn && options.dailyRecent) {
+    dailyTurn.newest = recentListing.ended && !state.gmail_recent_window && !state.gmail_recent_page && canReportNewest
+      ? { started: runStartedAt, saved: gmailRecent && gmailBodiesSaved > 0 } : null;
+  }
+  const dailyHead = canReportNewest && dailyTurn?.newest;
   assertLockOwned?.();
   await recordSourceReceipt({
     source: sourceName, kind: which, status: finalStatus, run_id: runId,
@@ -23775,11 +24390,16 @@ const cmdIngestRemoteRun = async (
             (gmailAttachments && (backfillPending || gmailAttachments.waiting || gmailAttachments.missing || gmailAttachments.unsupported)
               ? `; gmail_files=${gmailAttachments.read},${gmailAttachments.waiting},${gmailAttachments.cannot_read}` : "") +
             (backfillPending ? "; attachment_backfill_pending=1" : "") +
-            (which === "gmail" ? `; unreadable=${gmailUnreadableCount}${gmailPageAdvanced ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}${gmailOnlyProofDeferred ? "; saved_mail_check=1" : ""}` : ""),
+            (olderWaiting ? `; older_waiting=${olderWaiting}` : "") +
+            (dailyHead ? `; newest_check=${dailyHead.saved ? dailyHead.started : "empty"}` : "") +
+            (newestCurrent || dailyHead ? "; newest_mail=1" : "") +
+            (which === "gmail" ? `; unreadable=${gmailUnreadableCount}${gmailShowMoreHistory ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}${gmailOnlyProofDeferred ? "; saved_mail_check=1" : ""}` : ""),
         }),
   });
   runClosed = true;
 
+  if (supplemental && newestCurrent) info(storageWait(remoteStorage, "history") ? GMAIL_STORAGE_WAIT :
+    olderWaiting ? "Newest mail is current." : GMAIL_NEWEST_CURRENT);
   const summary = `${tally.created} created, ${tally.updated} updated, ${unchanged + tally.unchanged} unchanged`;
   if (tally.failed || retryableOcrSkips || gmailRetryBacklog) info(summary);
   else ok(summary);
@@ -23790,7 +24410,8 @@ const cmdIngestRemoteRun = async (
       info(gmailAttachmentOwnerLine(gmailAttachments, backfillPending));
   }
   if (gmailReviewCount) info(renderCliCommands(GMAIL_REVIEW_ACTION));
-  if (gmailSetAside?.count) info(`Gmail ${finalStatus === "ready" && !gmailMoreHistory ? "ok, " : ""}${gmailSetAsideOwnerCopy(gmailSetAsideFields(gmailSetAside))}`);
+  if (gmailSetAside?.count) info(`Gmail ${finalStatus === "ready" && !gmailMoreHistory ? "ok, " : ""}${gmailSetAsideOwnerCopy(gmailSetAsideFields(gmailSetAside), true)}`);
+  if (olderWaiting) info(olderMailLine(olderWaiting));
   if (gmailRetryBacklog) info(`${gmailRetryBacklog} held for retry; ${gmailNewRetryFailures} newly held. This ingest remains incomplete.`);
   if (which === "gmail" && state.gmail_last_batch_at) info(`Last successful Gmail batch: ${state.gmail_last_batch_at}`);
   if (gmailQuotaPaused) info(GMAIL_QUOTA_PAUSE);
@@ -23891,7 +24512,9 @@ const cmdIngestRemoteRun = async (
     ...(gmailRecent ? { recent_pass: true, gmail_bodies_saved:gmailBodiesSaved, ...(gmailHealthyContinuation && !totalRefused &&
       !gmailUnreadableSkips && scannerProgressCanCommit && tally.created + tally.updated > 0
         ? { recent_run_id: runId } : {}) } : {}),
-    ...(which === "gmail" ? { held_for_retry: gmailRetryBacklog,
+    ...(bodiesOnly ? { bodies_only:true } : {}),
+    ...(supplemental ? { recent_held: gmailNewRetryFailures > 0 || gmailReviewCount > reviewsAtStart } : {}),
+    ...(which === "gmail" ? { held_for_retry: gmailRetryBacklog, gmail_older_waiting:olderWaiting,
       ...gmailSetAsideFields(gmailSetAside),
       gmail_review_count: gmailReviewCount,
       gmail_progress_deferred: gmailOnlyProofDeferred,
@@ -23960,7 +24583,7 @@ const cmdIngestRemoteRun = async (
 /** POST every batch, recording progress after each so a stop is resumable. */
 async function sendBatches({
   base, adminKey, groups, state, statePath, skips, quiet = false,
-  onAccepted = null, onResult = null, saveState: saveStateOverride = null,
+  onAccepted = null, onUnconfirmed = null, onResult = null, saveState: saveStateOverride = null,
   assertOwned = null,
   retryFinalization = false, retrySleep = undefined,
   retryBudget = undefined,
@@ -23993,7 +24616,15 @@ async function sendBatches({
       const docs = group.map((g) => g.envelope);
       ({ res, raw, failureStatuses } = retryFinalization
         ? await retryIngestFinalization({
-            docs, send: (pending) => request(pending, 1), assertOwned, sleep: retrySleep, retryBudget,
+            docs, send: async pending => {
+              try { return await request(pending, 1); }
+              catch (error) {
+                if (error.transport !== "timeout" || now() + 1 <= deadlineAt) throw error;
+                // A timed-out POST may have landed. Save candidates only, never acknowledgments.
+                for (const item of group) if (pending.includes(item.envelope)) onUnconfirmed?.(item);
+                throw gmailDeadlineError();
+              }
+            }, assertOwned, sleep: retrySleep, retryBudget,
             onAccepted: (doc, result) => onAccepted?.(group.find(item => String(item.envelope.source_id) === String(doc.source_id)), result),
             validate: (body, pending) => validateBatchReceipt(body, pending.map((envelope) => ({ envelope }))),
             onRetry: (attempt, retries) => info(`Gmail ingest is temporarily unconfirmed. Retrying ${attempt}/${retries}.`),
@@ -25703,6 +26334,7 @@ export async function cmdDisconnectAnthropic(manifestPath, flags = {}, options =
       die(UPDATE_FIRST(manifestPath));
     }
     if (error instanceof BrainLifecycleLockError || /^brain_lifecycle_/u.test(String(error?.code || ""))) {
+      if (error.ownerMessage) dieWithSupportCode(error.message, "UPDATE_BRAIN_BUSY", { ownerMessage: error.ownerMessage });
       die(error.message);
     }
     throw error;
@@ -25916,7 +26548,8 @@ export async function cmdDisconnectZoom(manifestPath, flags = {}, options = {}) 
 }
 
 /** The token provider for a stored Google connection, or a clear refusal. */
-function googleAuth(needed, { storageOptions, loadStore = loadTokens } = {}) {
+function googleAuth(needed, { storageOptions, loadStore = loadTokens,
+  identityPause = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const store = loadStore(storageOptions).google;
   if (!store?.refresh_token) {
     die("no Google connection on this machine. Run `brain connect google --scopes drive,gmail` first.");
@@ -25946,7 +26579,19 @@ function googleAuth(needed, { storageOptions, loadStore = loadTokens } = {}) {
     return access;
   };
   verified.driveOriginal=store.drive_legacy_verified===true || !driveAccountIdOK(store.drive_account_id);
-  verified.driveIdentity=async()=>{await verified();return {account_id:identity.account_id,grant_generation:identity.grant_generation};};
+  // Every Drive window starts by asking Google twice, once each: a sign-in
+  // refresh and whose Drive this is. One lost answer ended Drive for the day.
+  // Ask up to three times. A dead sign-in or another account is an answer.
+  verified.driveIdentity=async()=>{
+    for (let attempt=0;;attempt++) {
+      try { await verified(attempt ? {force:true} : undefined); break; }
+      catch (error) {
+        if (attempt>=2 || error?.needsReauth || error?.message===DRIVE_ACCOUNT_MISMATCH) throw error;
+        await identityPause(1000*(attempt+1));
+      }
+    }
+    return {account_id:identity.account_id,grant_generation:identity.grant_generation};
+  };
   return verified;
 }
 
@@ -26530,6 +27175,10 @@ export async function readOwnerCheckupEvidence(manifestPath, base, options = {})
     if (retry && body?.unavailable === true) throw Object.assign(new Error("Source status is unavailable."), { status: 503 });
     return body;
   }, retry);
+  if (options.bankHelp) {
+    const result = await read("/api/admin/brain/freshness?status_only=1&bank_help=1", "the bank check");
+    return { diagnostics: { bank_check: result?.bank_check ?? { unavailable: true } } };
+  }
   const [freshness, documents] = await Promise.allSettled([
     read("/api/admin/brain/freshness?status_only=1" + (options.sealedHelp ? "&sealed_help=1" : ""), "the source check", options.updateRetry),
     options.updateRetry ? null : read("/api/admin/brain/documents", "the search readiness check"),
@@ -26555,11 +27204,12 @@ export async function readOwnerCheckupEvidence(manifestPath, base, options = {})
     typeof source?.name !== "string" || typeof source.kind !== "string" || typeof source.state !== "string")) {
     throw Object.assign(new Error("Source status is unavailable."), { code: freshness.reason?.code ?? "INVALID_DATA", helpDiagnostics: diagnostics });
   }
-  return { sources: result.sources, storage: result.storage, photoCopyPieces: result.photo_copy_pieces, bankConnection: result.help_diagnostics?.bank_connection,
+  return { sources: result.sources, storage: result.storage, storagePace: result.storage_pace, photoCopyPieces: result.photo_copy_pieces, bankConnection: result.help_diagnostics?.bank_connection,
     bankBalanceLines: Array.isArray(result.bank_balance_check_lines) ? result.bank_balance_check_lines : [], diagnostics };
 }
 
 function printOwnerChecklist(text) {
+  if (windowsPipe) return console.log(text.replace(/^✔/gmu, "OK"));
   console.log(process.stdout.isTTY ? text.replace(/^✔/gmu, c.green("✔")) : text);
 }
 
@@ -26616,13 +27266,26 @@ async function runDoctor(manifestPath, options) {
   }
 
   const ownerChecklist = existingBrain && !options.diagnostic;
+  const progress = ownerChecklist ? options.reportChecklist ?? printOwnerChecklist : null;
+  progress?.("Checking this computer.");
+  // The machine reader both calls onResult and returns its checks as an
+  // array. Keep one copy of each line for the owner and the support summary.
+  const shown = new Set();
+  const googleExpected = ownerChecklist && ["google_drive", "gmail", "calendar"].some(kind => doctorManifest.corpora?.[kind]?.enabled === true);
+  const showCheck = check => {
+    const line = ownerDoctorRow(check, { googleExpected });
+    if (line && !shown.has(line)) {
+      shown.add(line);
+      progress(line);
+    }
+  };
   if ((IS_MAIN && manifestPath) || (ownerChecklist && options.helpCheckupOptions)) {
     options.helpCheckup.ownerReasonOutput = options.reportChecklist ?? printOwnerChecklist;
   }
   let workerSchedule;
   const printResult = x => {
     options.helpCheckup.checks.push(x);
-    if (ownerChecklist) return;
+    if (ownerChecklist) return showCheck(x);
     const mark = x.status === D_OK ? c.green("ok  ") : x.status === D_WARN ? c.yellow("warn") : c.red("FAIL");
     console.log(`  ${mark}  ${x.name.padEnd(18)}  ${x.detail}`);
   };
@@ -26661,10 +27324,12 @@ async function runDoctor(manifestPath, options) {
     }));
 
   options.helpCheckup.checks = checks.slice();
+  if (ownerChecklist) checks.forEach(showCheck);
 
   // An install-state check, not a machine-readiness check: only meaningful
   // once a manifest names a real, presumably-deployed brain.
   if (manifestPath && existsSync(manifestPath)) {
+    progress?.("Checking your Brain online.");
     const runDeployedCheck = (name, build, input) => withDoctorCheck(name, async () => {
       const check = await build(input);
       if (!check || typeof check.name !== "string" || !check.name.trim() ||
@@ -26731,13 +27396,16 @@ async function runDoctor(manifestPath, options) {
   }
 
   return withDoctorCheck("checklist", () => finishDoctor(checks, {
-    ownerChecklist, doctorManifest, manifestPath, options, existingBrain, workerSchedule,
+    ownerChecklist, doctorManifest, manifestPath, options, existingBrain, workerSchedule, progress, shown,
   }));
 }
 
-async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPath, options, existingBrain, workerSchedule }) {
+async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPath, options, existingBrain,
+  workerSchedule, progress, shown = new Set() }) {
   let gmailInventory;
-  const finishedBrain = existingBrain && (IS_MAIN || options.finishedBrainReaders)
+  const checkSetup = existingBrain && (IS_MAIN || options.finishedBrainReaders);
+  if (checkSetup) progress?.("Checking what has loaded.");
+  const finishedBrain = checkSetup
     ? await readFinishedBrain(manifestPath, options, inventory => {
         if (inventory?.complete === true && Array.isArray(inventory.sources)) {
           gmailInventory = inventory.sources.find(row => row?.name === "gmail" && row.registered === true);
@@ -26746,15 +27414,20 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
   const s = doctorSummarize(checks);
   if (options.helpCheckup) options.helpCheckup.checks = checks.slice();
   if (ownerChecklist) {
-    const googleExpected = ["google_drive", "gmail", "calendar"].some(kind => doctorManifest.corpora?.[kind]?.enabled === true);
-    const checklist = checks.map(check => ownerDoctorRow(check, { googleExpected })).filter(Boolean);
+    const write = options.reportChecklist ?? printOwnerChecklist;
+    const show = line => {
+      if (!line || shown.has(line)) return;
+      shown.add(line);
+      write(line);
+    };
+    if (finishedBrain) for (const line of finishedBrainLines(finishedBrain)) write(line);
     const dailyPlatform = options.dailyRefreshOptions?.platform ?? process.platform;
     const readDaily = options.readOwnerDaily ?? ((IS_MAIN || options.dailyRefreshOptions?.schedulerAdapter || options.dailyRefreshOptions?.schedulerOptions?.adapter) &&
       ["darwin", "win32"].includes(dailyPlatform)
-      ? () => readOwnerDailySchedule(doctorManifest, manifestPath, options.dailyRefreshOptions, { includeHelpIntake: true })
+      ? () => readOwnerDailySchedule(doctorManifest, manifestPath, options.dailyRefreshOptions, { includeHelpIntake: true, secondDaily: true })
       : null);
     let cloudConnections, bankBalanceLines;
-    const storageLines = [];
+    const storageLines = [], checklist = [];
     const readSources = options.readOwnerFreshness ?? (IS_MAIN || options.readOwnerCheckupEvidence ? async () => {
       // Address resolution may need the credential scoped to deployed checks.
       const base = checks.find(check => check.name === "upgrade state")?.brainBase;
@@ -26763,25 +27436,63 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
       cloudConnections = evidence.diagnostics?.cloud_connections;
       bankBalanceLines = evidence.bankBalanceLines;
       if (/^Storage: (?:8[5-9]|9[0-9]|100)% full$/.test(evidence.storage)) storageLines.push(evidence.storage);
+      const pace = evidence.storagePace && storagePaceLine(evidence.storagePace);
+      if (pace) storageLines.push(pace);
       if (Number.isSafeInteger(evidence.photoCopyPieces) && evidence.photoCopyPieces >= 0)
         storageLines.push("Photo copy pieces left: " + evidence.photoCopyPieces);
       // A successful configuration check can coexist with stale bank data.
       const links = evidence.diagnostics?.bank;
+      const bankActionShown = finishedBrain?.missing.some(row => ["bank_check_failed", "bank_attention"].includes(row.code));
       const attention = Array.isArray(links) ? links.filter(link =>
         ["attention", "reconnect-required", "sign-in-required"].includes(link?.state)).length : 0;
       if (attention) checklist.push((attention === 1 ? "1 bank connection needs" : attention + " bank connections need") +
-        " attention. Open Connections in your Brain.");
+        (bankActionShown ? " attention." : " attention. Open Connections in your Brain."));
       if (options.helpCheckup) {
         options.helpCheckup.bankConnection = evidence.bankConnection;
         options.helpCheckup.diagnostics = { ...options.helpCheckup.diagnostics, ...evidence.diagnostics };
       }
+      storageLines.forEach(write);
+      checklist.forEach(show);
       return evidence.sources;
     } : null);
-    const [daily, sources, answers] = await Promise.allSettled([
-      readDaily && Promise.resolve().then(readDaily),
-      readSources && Promise.resolve().then(() => readSources(manifestPath)),
-      (IS_MAIN || options.answerSelfcheckOptions) && readAnswerSelfcheck(updateAnswerSelfcheckInputs(manifestPath, doctorManifest, { ...options, answerSelfcheckCommand: "doctor" })),
-    ]);
+    // Start independent reads together. Only the source labels depend on
+    // the daily schedule. A slow answer check must not delay either result.
+    const observe = async read => {
+      try { return { status: "fulfilled", value: await read() }; }
+      catch (reason) { return { status: "rejected", reason }; }
+    };
+    if (readDaily || readSources) progress?.("Checking for new records.");
+    const dailyRead = observe(() => readDaily?.());
+    const sourceRead = observe(() => readSources?.(manifestPath));
+    const answerRead = observe(() => {
+      if (!(IS_MAIN || options.answerSelfcheckOptions)) return;
+      progress?.("Checking your answers.");
+      return readAnswerSelfcheck(updateAnswerSelfcheckInputs(manifestPath, doctorManifest, { ...options, answerSelfcheckCommand: "doctor" }));
+    }).then(result => {
+      for (const line of result.value?.lines || []) write(line);
+      return result;
+    });
+
+    const daily = await dailyRead;
+    const dailyEvidence = daily.value;
+    if (daily.status === "rejected") show('Daily update could not be checked. Say "Help with my Brain" in Claude.');
+    const dailyRow = ownerDailyRefreshRow(dailyEvidence);
+    show(dailyRow);
+    show(dailyEvidence?.secondDaily);
+    if (dailyEvidence?.helpIntake !== undefined) write(dailyHelpIntakeRow(dailyEvidence.helpIntake));
+    const sources = await sourceRead;
+    if (sources.status === "rejected") {
+      show('Source updates could not be checked. Say "Help with my Brain" in Claude.');
+    } else if (sources.value) {
+      const now = (options.helpCheckupOptions?.now ?? Date.now)();
+      const rows = sources.value.map(source => doctorGmailProgress(source, gmailInventory, dailyEvidence, now));
+      ownerSourceRows(rows, { daily: dailyEvidence, workerSchedule, now, details: options.details,
+        onSummary: write }).forEach(show);
+      ownerCloudSyncRows(cloudConnections).forEach(show);
+      bankBalanceLines?.forEach(show);
+    }
+    const answers = await answerRead;
+    const outstanding = [...shown].filter(row => !row.startsWith("✔ "));
     if (options.helpCheckup) options.helpCheckup.sources = sources.status === "fulfilled" && Array.isArray(sources.value) ? sources.value : null;
     if (options.helpCheckup) {
       options.helpCheckup.dailyEvidence = daily.status === "fulfilled" ? daily.value : null;
@@ -26803,29 +27514,6 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
           { part: "run", status: "ok", code: "CHECK_OK" },
         ] };
     }
-    const dailyEvidence = daily.value;
-    let sourceSummary;
-    if (daily.status === "rejected") checklist.push('Daily update could not be checked. Say "Help with my Brain" in Claude.');
-    const dailyRow = ownerDailyRefreshRow(dailyEvidence);
-    if (dailyRow) checklist.push(dailyRow);
-    if (sources.status === "rejected") {
-      checklist.push('Source updates could not be checked. Say "Help with my Brain" in Claude.');
-    } else if (sources.value) {
-      const now = (options.helpCheckupOptions?.now ?? Date.now)();
-      const rows = sources.value.map(source => doctorGmailProgress(source, gmailInventory, dailyEvidence, now));
-      checklist.push(...ownerSourceRows(rows, { daily: dailyEvidence, workerSchedule, now, details: options.details,
-        onSummary: line => { sourceSummary = line; } }));
-      checklist.push(...ownerCloudSyncRows(cloudConnections));
-      checklist.push(...(bankBalanceLines || []));
-    }
-    const write = options.reportChecklist ?? printOwnerChecklist;
-    if (sourceSummary) write(sourceSummary);
-    for (const line of storageLines) write(line);
-    for (const row of new Set(checklist.filter(row => row.startsWith("✔ ")))) write(row);
-    if (dailyEvidence?.helpIntake !== undefined) write(dailyHelpIntakeRow(dailyEvidence.helpIntake));
-    for (const row of answers.value?.lines || []) write(row);
-    if (finishedBrain) for (const line of finishedBrainLines(finishedBrain)) write(line);
-    const outstanding = [...new Set(checklist.filter(row => !row.startsWith("✔ ")))];
     if (options.helpCheckup) {
       // Reuse the existing observations and owner classification. These rows
       // are help metadata only; they do not alter doctor's fatal/exit decision.
@@ -26843,9 +27531,9 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
       const error = new Fatal("The Brain checkup found a problem.");
       error.ownerMessage = outstanding.join("\n");
       error.ownerChecklist = true;
+      error.ownerChecklistPrinted = true;
       throw error;
     }
-    for (const row of outstanding) write(row);
     return finishedBrain;
   }
   console.log("");
@@ -27274,7 +27962,7 @@ export async function ensureSetupDrainSchedule(manifestPath, options = {}) {
   if ((cfg.storage || "d1") !== "d1") return;
   const account = await (options.resolveAccount ?? resolveAccount)(m);
   const scriptName = m.brain?.worker_name || `${m.client?.slug || "client"}-brain`;
-  await ensureVectorDrainSchedule({ accountId: account.id, scriptName, cfg, context: "setup" });
+  await ensureVectorDrainSchedule({ accountId: account.id, scriptName, cfg, context: "setup", planWait: options.planWait });
 }
 
 /** Capture the same required pre-migration recovery point used by update. */
@@ -27645,7 +28333,8 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
   observe("provision", "discovery", target);
   console.log(`\n  ${c.bold("STEP 3 of 6 · creating your Brain · about 3 min")}\n`);
   await setupTimingStep("verify", 1, () => (options.cmdVerify ?? cmdVerify)(target));
-  await (options.cmdProvision ?? cmdProvision)(target, { nextSteps: false, onProvisionStep: options.onProvisionStep });
+  const planWait = options.planWait ?? {};
+  await (options.cmdProvision ?? cmdProvision)(target, { nextSteps: false, onProvisionStep: options.onProvisionStep, planWait });
   const migrateSetup = (path, migrateOptions = {}) => (options.cmdMigrate ?? cmdMigrate)(path, {
     ...migrateOptions, ...(installer ? {installerMigrations: true} : {}),
   });
@@ -27657,6 +28346,7 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
     // Setup saves once on the owner manifest after its final deploy check.
     persistDomain: false,
     bankWrappingKeyMemory: setupBankWrappingKeyMemory,
+    planWait,
   });
   const healthSetup = options.cmdHealth ?? cmdHealth;
   const drainSetup = options.cmdDrain ?? cmdDrain;
@@ -27724,7 +28414,7 @@ async function cmdSetupWithTimings(manifestPath, options, observe) {
       }
       await runPinnedSetupStage(
         "setup drain schedule check",
-        (pinnedPath) => (options.ensureSetupDrainSchedule ?? ensureSetupDrainSchedule)(pinnedPath),
+        (pinnedPath) => (options.ensureSetupDrainSchedule ?? ensureSetupDrainSchedule)(pinnedPath, { planWait }),
       );
       ok(`this brain is already installed and live on ${PRODUCT_VERSION}; no cutover, migration or deploy needed`);
     } else if (workerAlreadyExisted && usesD1 && preparedAdminKey?.source === "generated" &&
@@ -28317,6 +29007,14 @@ export function mcpRegistrationIsInstallerOwned(entry, desired) {
   const hasLauncher = Boolean(desired.installerServerPath);
   const currentRuntime = actual?.args?.length === 1 && (samePath(actual.args[0], desired.args[0]) ||
     (hasLauncher && samePath(actual.args[0], desired.installerServerPath)));
+  // A Mac app can be the previous interpreter for either entry point.
+  // Recognize only a command change at the exact owner locator. Never run
+  // the old executable or combine this with a profile or manifest move.
+  if (process.platform === "darwin" && hasLauncher && isMacRuntimeApp(actual?.command) &&
+      desired.env.BRAIN_AGENT_PROFILE === LOCAL_OWNER_AGENT_PROFILE && actual.args.length === 1 &&
+      [desired.args[0], desired.installerServerPath].includes(actual.args[0])) {
+    return mcpRegistrationIsExact(entry, { ...desired, command: actual.command, args: actual.args });
+  }
   const priorRuntimeIdentity = !transitionName && sameManifest &&
     (sameStringMap(actual?.env, desired.env) || oldLocatorOwned);
   const priorRuntime = actual?.args?.length === 1 && !currentRuntime && priorRuntimeIdentity && (
@@ -30304,11 +31002,13 @@ function crash(err) {
   const supportEventId = recordSupportFailure(err, { unexpected: true });
   const write = (line) => console.log(line);
   if (err?.ownerChecklist) {
-    printOwnerChecklist(err.ownerMessage);
+    if (!err.ownerChecklistPrinted) printOwnerChecklist(err.ownerMessage);
+    printSupportCode(err.ownerMessage, supportEventId, write);
     process.exit(1);
   }
   if (err?.ownerMessage) {
     write(`\n${c.red("fail")}  ${err.ownerMessage}`);
+    printSupportCode(err.ownerMessage, supportEventId, write);
     process.exit(1);
   }
   const networkCode = String(err?.cause?.code || err?.code || "");
@@ -30462,15 +31162,19 @@ export function translatedHttpFailure(error, url, { timeoutMs = HTTP_TIMEOUT_MS,
   return translated;
 }
 
+// These proof reads carry a shorter per-turn timer than the default HTTP timeout.
+const proofHttp = (url, opts) => http(url, opts, { keepSignal: true });
 async function http(url, opts = {}, {
+  keepSignal = false,
   timeoutMs = HTTP_TIMEOUT_MS,
   what = "the request",
   fetchImpl = fetch,
 } = {}) {
   try {
+    const timeout = AbortSignal.timeout(Math.floor(timeoutMs));
     return await guardBrainAdminFetch(fetchImpl, url, {
       ...opts,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: keepSignal && opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
     });
   } catch (error) {
     throw translatedHttpFailure(error, url, { timeoutMs, what });
@@ -32539,6 +33243,19 @@ function supportCommandOperation(label, operation) {
   }
 }
 
+// The bank lines of "Help with my Brain": two independent reads. An older
+// Worker can lack this route and a local scheduler may be unavailable.
+// Neither erases the other proof.
+export async function collectBankHelp(path, { manifest, base, resolveKey, request, settings, plan } = {}) {
+  const m = manifest ?? loadManifest(path).m;
+  const [remote, local] = await Promise.allSettled([
+    readOwnerCheckupEvidence(path, base, { bankHelp: true, resolveKey, request }),
+    readOwnerDailySchedule(m, path, settings, { bankHelp: true, plan }),
+  ]);
+  return { bank_check: remote.value?.diagnostics?.bank_check, daily_proof: local.value?.reasonEvidence,
+    daily_last_run_at: local.value?.last_run_at, daily_last_result: local.value?.last_result };
+}
+
 function helpNoteContext(manifestPath, { useRemembered = true } = {}) {
   const target = () => manifestPath || (useRemembered ? discoverInstalledManifest()?.path : undefined);
   return {
@@ -32556,6 +33273,7 @@ function helpNoteContext(manifestPath, { useRemembered = true } = {}) {
       return path ? loadManifest(path).m.operations?.help_reply_to : undefined;
     },
     runCheckup: (options) => runReadOnlyHelpCheckup(target(), options),
+    readBankHelp: () => collectBankHelp(target()),
     readSealedBinding: () => helpCheckupBinding(target()),
     readLocalEvidence: ({ sealed } = {}) => {
       const path = target();
@@ -33642,7 +34360,14 @@ export async function refreshDailyBankFeed(manifestPath, options = {}) {
   return refresh({base,adminKey,request:options.request ?? http,...(options.now ? {now:options.now} : {})});
 }
 
-// Doctor already reads inventory for the completion check. Its later freshness
+// This command has just loaded the source to its end, so it is up to date, although no schedule loads it again.
+const loadedNow = source => ({ ...source, state: "ok",
+  ...(source.load_state?.id === "unplanned" ? { load_state: { ...source.load_state, id: "up_to_date" } } : {}) });
+
+// The Brain has judged this run by its receipt. Only the journal of this computer knows why it ended.
+const timeWasUp = status => ({ ...status, sentence: status.sentence + " The time for this update was up." });
+
+// Doctor already reads load receipts for completion. Its later freshness
 // read must still describe that attempt before we use the journal proof.
 function doctorGmailProgress(source, row, daily, now) {
   const run = row?.receipt?.latest_run;
@@ -33653,6 +34378,7 @@ function doctorGmailProgress(source, row, daily, now) {
       source.last_attempt_at !== run.started_at || source.failed_documents !== 0 ||
       source.last_attempt_refused !== run.docs_refused ||
       gmailDailyCheckpointIssue(row, { ...daily, source_issues: daily.reasonEvidence?.issues }, now) !== "GMAIL_CONTINUATION") return source;
+  if (source.load_state) return { ...source, owner_status: timeWasUp(ownerSourceStatus(source, { now, scheduled: true })) };
   return { ...source, owner_status: ownerSourceStatus({ ...source, reason_code: "gmail_continuation_budget",
     gmail_run_id: run.run_id, docs_refused: run.docs_refused }, { now, scheduled: true }) };
 }
@@ -33770,21 +34496,30 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
             ? "local scheduler"
             : source.class === "snapshot" ? "snapshot" : "not scheduled";
     const ownerStatuses = receiptRows.map(row => row
-      ? inventoryOwnerSourceStatus(row, { now: asOf, label: labels.get(row), scheduled: dailyOwnedAndRunnable || effectiveOwner === "worker-cron" })
+      ? inventoryOwnerSourceStatus(row, { now: asOf, label: labels.get(row), scheduled: dailyOwnedAndRunnable || effectiveOwner === "worker-cron" ||
+        Boolean(row.freshness?.load_state) && ["push", "resident-capture", "existing-local-scheduler"].includes(effectiveOwner) })
       : ownerSourceStatus({ kind: source.key, state: "unavailable" }, { now: asOf, scheduled: false }));
     let ownerStatus = ownerStatuses.find(row => row.tier === "needs_you") ||
       ownerStatuses.find(row => row.tier === "catching_up") || ownerStatuses[0];
     const checkpointIssue = source.key === "gmail" && source.class === "machine-pull" && dailyOwnedAndRunnable && names.length === 1
       ? gmailDailyCheckpointIssue(receiptRows[0], schedule, asOf) : null;
-    const retryPending = source.key === "gmail" && ownerStatus?.tier === "catching_up" && receiptRows[0]?.freshness?.gmail_retry_pending;
+    const judged = receiptRows.some(row => row?.freshness?.load_state);
+    const retryPending = source.key === "gmail" && (ownerStatus?.tier === "catching_up" || judged && ownerStatus?.delayed) && receiptRows[0]?.freshness?.gmail_retry_pending;
+    const textsPending = currentState === "stale" && source.key === "imessage" &&
+      ownerStatuses.length > 0 && ownerStatuses.every(status => status.tier === "catching_up");
     const progressAt = checkpointIssue === "GMAIL_CONTINUATION" ? latestRuns[0].finished_at : null;
     if (progressAt && schedule.gmail_checkpoint?.gmail_run_id === latestRuns[0].run_id) {
       dailyAttention ??= schedule.gmail_checkpoint.attention;
     }
     const stalled = checkpointIssue === "SOURCE_PROGRESS_STALLED";
-    if (stalled || progressAt) {
+    if (judged && (stalled || progressAt)) {
+      ownerStatus = stalled ? { ...ownerStatus, tier: "needs_you", label: "Needs you", delayed: false,
+        sentence: ownerStatus.sentence.replace(/ Say "Help with my Brain" in Claude\.$/, "") + ' It gets no further by itself. Say "Help with my Brain" in Claude.' }
+        : timeWasUp(ownerStatus);
+    } else if (stalled || progressAt) {
       ownerStatus = ownerSourceStatus({ kind: "gmail", reason_code: stalled ? "source_progress_stalled" : "gmail_continuation_budget",
         gmail_run_id: latestRuns[0].run_id, ...gmailSetAsideFields(gmailSetAside),
+        unread_attachments: attachmentCount(null, latestRuns[0].unread_inputs, gmailSetAside?.reasons),
         docs_refused: latestRuns[0].docs_refused }, { now: asOf, scheduled: true });
     } else if (source.class === "connect-required") {
       ownerStatus = { tier: null, label: "Skipped", sentence: `${source.key} was skipped because it is not connected on this machine.` };
@@ -33794,10 +34529,11 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
     return Object.freeze({
       source: source.key,
       owner_status: ownerStatuses.length <= 1 || ownerStatus?.tier == null || ownerStatus?.tier === "needs_you" ? ownerStatus
+        : judged ? { ...ownerStatus, sentence: ownerStatuses.filter(status => status.tier === ownerStatus.tier).map(status => status.sentence).join(" ") }
         : ownerStatus?.tier === "catching_up"
           ? { ...ownerStatus, sentence: "This source is catching up across its connections; their combined caught-up-through date has not been recorded. It will continue on its scheduled runs and finish on its own." }
           : { ...ownerStatus, sentence: "This source is up to date across its connections; Sources has the details about any set-aside items." },
-      current_state: stalled ? "broken" : progressAt || retryPending ? "catching_up" : currentState,
+      current_state: stalled ? "broken" : progressAt || retryPending || textsPending ? "catching_up" : currentState,
       last_run_outcome: progressAt ? "partial" : lastRunOutcome,
       ...(progressAt ? { last_progress_at: progressAt, receipt_run_outcome: lastRunOutcome } : {}),
       docs_refused: measuredCount("docs_refused"),
@@ -33957,7 +34693,7 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
       const { removeMailRefreshSchedule } = await import("./operations/mail-refresh.mjs");
       removeMailRefreshSchedule(plan.identity, schedulerOptions);
     } else {
-      schedule = statusDailyRefreshSchedule(plan, schedulerOptions);
+      schedule = withSecondDailies(statusDailyRefreshSchedule(plan, schedulerOptions), m, schedulerOptions);
     }
   } catch (error) {
     let schedulerRollbackError = null;
@@ -34088,14 +34824,43 @@ export async function reregisterQuickBooksAfterManifestChange(manifestPath, opti
   });
 }
 
+/** An older daily update of this same Brain on Windows. Without --approve it only
+ * reads and says what it would do; the approval names exactly that one change. */
+async function cmdSecondDaily(action, manifestPath, flags, options) {
+  if (flags.approve !== undefined && !/^[a-f0-9]{16}$/u.test(String(flags.approve))) die("--approve needs the approval shown for this change");
+  const schedulerOptions = { platform: options.platform ?? process.platform, ...options.schedulerOptions,
+    ...(options.schedulerAdapter ? { adapter: options.schedulerAdapter } : {}) };
+  const change = async () => {
+    const { m } = loadManifest(manifestPath);
+    const plan = await buildConfiguredDailyPlan(m, manifestPath, options);
+    return changeSecondDaily(action, { manifest: m, plan, approve: flags.approve ?? null, options: schedulerOptions,
+      readOwn: () => statusDailyRefreshSchedule(plan, schedulerOptions) });
+  };
+  const lock = options.withBrainLifecycleLock ?? withBrainLifecycleLock;
+  const result = flags.approve && schedulerOptions.platform === "win32"
+    ? await lock({ manifestPath, operation: "daily-schedule", ...options.lifecycleLockOptions }, change) : await change();
+  if (IS_MAIN && flags.approve && !["switched_off", "switched_on"].includes(result.status)) process.exitCode = 1;
+  if (options.quiet) return result;
+  const log = options.log || console.log;
+  if (flags.json) log(JSON.stringify(result, null, 2));
+  else {
+    log(result.message);
+    if (result.approval) log(`After the owner says yes: ${renderCliCommands(`brain daily ${action}`, { platform: schedulerOptions.platform })} ` +
+      `${quotePowerShellArgument(manifestPath)} --approve ${result.approval}`);
+  }
+  return result;
+}
+
 export async function cmdDaily(argv = process.argv.slice(3), options = {}) {
   const [action, manifestPath, ...rest] = argv;
-  if (!new Set(["on", "off", "status", "run"]).has(action) || !manifestPath) {
-    die("usage: brain daily <on|off|status|run> <manifest> [--json]");
+  const second = action === "second-off" || action === "second-on";
+  if (!new Set(["on", "off", "status", "run"]).has(action) && !second || !manifestPath) {
+    die("usage: brain daily <on|off|status|run|second-off|second-on> <manifest> [--json]");
   }
   const flags = options.flags ?? parseFlags(rest);
-  assertKnownFlags(flags, ["json", "definition-hash", "retire-idle-recovery"], "brain daily");
+  assertKnownFlags(flags, second ? ["json", "approve"] : ["json", "definition-hash", "retire-idle-recovery"], "brain daily");
   if (flags.json !== undefined && flags.json !== true) die("--json does not take a value");
+  if (second) return cmdSecondDaily(action, manifestPath, flags, options);
   if (flags["retire-idle-recovery"] !== undefined) {
     const platform = options.platform ?? process.platform;
     if (action !== "on" || platform !== "darwin" || flags["retire-idle-recovery"] !== true || flags["definition-hash"]) {
@@ -38710,6 +39475,21 @@ function windowsPublicClaudeEntry(pin, options = {}) {
   return { desired, ...windowsPublicClaudeState(desired, options) };
 }
 
+// On a first update there may be no selected release yet. Retain only
+// a package from a verified local binding, never an arbitrary old command.
+function firstWindowsRollbackPackage(pin, options) {
+  if (process.platform !== "win32" || pin.manifest.brain?.version !== "0.4.80" ||
+      findStableLauncher({ home: options.home })) return null;
+  let state;
+  try { state = windowsPublicClaudeEntry(pin, options.updateAgentOptions); }
+  catch { return null; } // An ordinary install need not have Claude configured.
+  for (const entry of state.bindings) {
+    const root = directWindowsPackage(normalizedRegistration(entry, state.desired.name)?.args?.[0]);
+    if (root && mcpRegistrationIsInstallerOwned(entry, state.desired)) return root;
+  }
+  return null;
+}
+
 // Store a commitment to the verified local bindings. The repeat check only
 // reads the manifest, the selected Claude entry and the native daily task.
 export async function windowsPublicUpdateCheckpoint(manifestPath, {
@@ -38815,11 +39595,17 @@ export async function windowsPublicUpdateIsCurrent(manifestPath, { checkpoint, .
   return order > 0 || (order === 0 && !online.paused);
 }
 
-export function reportWindowsPublicUpdateComplete(version, report = printOwnerChecklist, { figureMismatchOnly = false } = {}) {
+export function reportWindowsPublicUpdateComplete(version, report = printOwnerChecklist, { figureMismatchOnly = false, ending = ownerUpdateEnding() } = {}) {
   safelyReportUpdateResult(report, figureMismatchOnly
     ? `Done. Your Brain is now on version ${version}.`
     : `Done. Your Brain is now on version ${version} and passed its checks.`);
-  safelyReportUpdateResult(report, "Please close Claude fully and open it again.");
+  safelyReportUpdateResult(report, ending);
+}
+
+/** The app to reopen. Codex only when no Claude app was reconnected. */
+function updatedAssistant(refresh) {
+  const connected = refresh?.wired ?? [];
+  return connected.includes("Codex") && !connected.some(name => name.startsWith("Claude")) ? "Codex" : "Claude";
 }
 
 async function readOwnerDailySchedule(manifest, manifestPath, settings = {}, observed = {}) {
@@ -38834,11 +39620,14 @@ async function readOwnerDailySchedule(manifest, manifestPath, settings = {}, obs
   let inspectionUnknown = false;
   let reasonEvidence = {};
   let boundSources = [];
+  let secondDaily = null;
   try {
-    const status = statusDailyRefreshSchedule(plan, {
+    const schedulerOptions = {
       platform, home: settings.home, ...(settings.schedulerOptions || {}),
       ...(settings.schedulerAdapter ? { adapter: settings.schedulerAdapter } : {}),
-    });
+    };
+    const status = statusDailyRefreshSchedule(plan, schedulerOptions);
+    if (observed.secondDaily && status.enabled) secondDaily = secondDailySentence(status, readSecondDailies(manifest, status, schedulerOptions));
     job = projectUpdateDailyJob({
       exists: status.installed, enabled: status.enabled, definition: status.state?.definition,
     }, platform);
@@ -38855,6 +39644,15 @@ async function readOwnerDailySchedule(manifest, manifestPath, settings = {}, obs
     reasonEvidence = { present: job.present, enabled: status.enabled, fired: status.native_fired,
       last_run_at: status.native_last_run_at, exit_code: status.native_exit_code,
       last_attempt_at: status.last_run_at, issues: status.source_issues };
+    if (observed.bankHelp) {
+      Object.assign(reasonEvidence, { trigger: trigger?.trigger_enabled, definition: status.plan_matches_registered_definition,
+        node: status.registered_node_usable, runner: status.registered_runner_usable,
+        plan: plan.enabled && plan.ready, reason: status.reason_code });
+      try {
+        const { latestDailySlot } = await import("./operations/daily-catchup.mjs");
+        reasonEvidence.slot = latestDailySlot(plan, new Date(Date.now()));
+      } catch { /* A missing slot is never evidence of a missed launch. */ }
+    }
     if (job.present && status.plan_matches_registered_definition) boundSources = readySources;
   } catch {
     inspectionUnknown = true;
@@ -38881,6 +39679,7 @@ async function readOwnerDailySchedule(manifest, manifestPath, settings = {}, obs
     } catch { /* Unknown state remains unknown. */ }
   }
   return { ...job, inspectionUnknown, runnable, requiredSources, replacementSources, reasonEvidence, boundSources,
+    ...(secondDaily ? { secondDaily } : {}),
     ...(observed.includeHelpIntake ? { helpIntake: dailyHelpProbeStore(plan.identity, settings).read() } : {}),
     sourceNames: runnable ? readySources : [] };
 }
@@ -39033,10 +39832,9 @@ export async function readFinishedBrain(manifestPath, options = {}, observeInven
     },
     async sources() {
       base();
-      const { requestPage } = sourceInventoryAccess(manifestPath, manifest, options.finishedBrainSourceOptions);
-      if (!options.afterUpdate) return collectSourceInventoryPages(requestPage, { bounded: true });
-      const retry = createUpdateReadRetry(options.updateReadRetryOptions);
-      return collectSourceInventoryPages(payload => retryUpdateRead(async timeoutMs => {
+      const { base: address, requestPage } = sourceInventoryAccess(manifestPath, manifest, options.finishedBrainSourceOptions);
+      const retry = options.afterUpdate && createUpdateReadRetry(options.updateReadRetryOptions);
+      const readPage = !retry ? requestPage : payload => retryUpdateRead(async timeoutMs => {
         const response = await requestPage(payload, { timeoutMs });
         if (isTransientUpdateRead(response) && !/:(?:query|guard)$/u.test(response.headers?.get("X-Brain-Inventory-Failure") ?? "")) {
           throw Object.assign(new Error("Source inventory read failed"), { status: response.status, response });
@@ -39048,7 +39846,40 @@ export async function readFinishedBrain(manifestPath, options = {}, observeInven
       }, retry).catch(error => {
         if (error.response) return error.response;
         throw error;
-      }), { bounded: true, retryRequest: false });
+      });
+
+      // Each receipt page repeats the whole registry, even when its run
+      // history spans pages. Check identity before the accumulator merges it.
+      let registry;
+      const validateRows = rows => {
+        const identity = rows.map(row => {
+          if (row?.registered !== true || typeof row.name !== "string" || row.source_id !== row.name ||
+              typeof row.kind !== "string" || !row.kind || !row.receipt || typeof row.receipt !== "object" ||
+              Array.isArray(row.receipt) || typeof row.freshness?.state !== "string") {
+            throw new Error("Invalid registered source receipt");
+          }
+          validateSourceFailure(row);
+          assertSourceInventoryPrivacy(row);
+          return [row.name, row.kind, row.receipt.registered_at];
+        });
+        const current = JSON.stringify(identity);
+        if (registry !== undefined && registry !== current) throw new Error("Source registration changed");
+        registry = current;
+      };
+      const body = await collectSourceFreshness({ base: address, requestPage: readPage },
+        options.finishedBrainSourceOptions, { retryRequest: !retry, validateRows });
+      // Compact v3 is terminal by contract. Never promote an explicitly
+      // partial or unavailable reply, even if all expected names are present.
+      if (!Number.isFinite(Date.parse(body.as_of)) || new Date(body.as_of).toISOString() !== body.as_of ||
+          body.unavailable || body.cursor != null ||
+          (body.truncated !== undefined && body.truncated !== false) ||
+          (body.complete !== undefined && body.complete !== true) ||
+          (body.total !== undefined && body.total !== body.sources.length) ||
+          (body.returned !== undefined && body.returned !== body.sources.length)) {
+        throw new Error("Incomplete source load receipts");
+      }
+      validateRows(body.sources);
+      return { ...body, complete: true };
     },
     async bank() {
       if (manifest.corpora?.bank_feed?.not_wanted === true && manifest.corpora.bank_feed.enabled !== true) return [];
@@ -39090,6 +39921,7 @@ export async function readFinishedBrain(manifestPath, options = {}, observeInven
   }
   return checkFinishedBrain({ manifest,
     ...(options.afterUpdate ? {finishOptions: {...options.updateReadRetryOptions, ...options.updateFinishCheckOptions,
+      verifiedOffBeforeUpdate: options.verifiedOffBeforeUpdate,
       retryHandled: ['bank', 'sources'].filter(key => !options.finishedBrainReaders?.[key])}} : {}), readers });
 }
 
@@ -39097,8 +39929,9 @@ export async function readFinishedBrain(manifestPath, options = {}, observeInven
  * The CLI maps it to exit 1; imported callers receive the complete gap list.
  */
 export async function cmdFinishedBrain(manifestPath, options = {}) {
-  const result = await readFinishedBrain(manifestPath, options);
   const write = options.write ?? console.log;
+  if (!options.json) write("Checking what has loaded.");
+  const result = await readFinishedBrain(manifestPath, options);
   if (options.json) write(JSON.stringify(result));
   else for (const line of finishedBrainLines(result)) write(line);
   return result;
@@ -39304,6 +40137,16 @@ export function targetUpdateProgress(manifestPath, options = {}) {
   });
 }
 
+// Windows security or a virus scanner can still be at work on freshly copied
+// program files. Each file was already read again for some seconds before this.
+const RUNTIME_BUSY_WAITS_MS = [5_000, 10_000, 20_000, 40_000, 60_000];
+const RUNTIME_BUSY_BEFORE = "Another program on this computer was still checking the new Brain files, so the update did not start. " +
+  "Nothing was changed. Wait a few minutes, then run the update again.";
+const RUNTIME_BUSY_WAITING = "Another program on this computer is still checking the new Brain files. " +
+  "The update waits for it for up to 3 minutes. Keep this window open.";
+const RUNTIME_BUSY_AFTER = "Your online Brain is updated, but this computer still uses the earlier Brain tools: " +
+  "another program kept the new files busy. Daily updates are paused until the update is finished. Run the update again to finish it.";
+
 async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const ownerUpdate = IS_MAIN || options.scheduledQueueUpdate === true || options.pendingUpdateRecovery === true;
   observeHelpUpdateStep("discovery");
@@ -39360,6 +40203,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const modelSwitch = legacyModelSwitchFor(installedManifest);
   assertReviewedAnswerModels(updateAnswerManifest(installedManifest, { legacyModelSwitch: true }), { manifestPath: installed.path });
   const switchStableRuntime = !options.setupCutover && (IS_MAIN || options.pendingUpdateRecovery);
+  const rollbackPackage = switchStableRuntime && firstWindowsRollbackPackage(keyPreflightPin, options);
   const switchCurrentLaunchers = !options.setupCutover && (options.activateCurrentLaunchers || (ownerUpdate && process.platform === "win32"));
   const currentLauncherOptions = {
     platform: process.platform, localAppData: process.env.LOCALAPPDATA,
@@ -39376,11 +40220,12 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     // Copy the new tools now. A full disk then stops the update before the
     // online Brain changes, not after it.
     if (switchStableRuntime) {
-      try { (options.stageStableRuntime ?? activateStableRuntime)({ home: options.home, stageOnly: true }); }
+      try { (options.stageStableRuntime ?? activateStableRuntime)({ home: options.home, stageOnly: true, rollbackPackage }); }
       catch (error) {
         // For a failed folder copy on Windows only the number is right: 112 is a full disk.
-        if (error?.code !== "ENOSPC" && error?.errno !== 112) throw error;
-        const message = "This computer's disk is full, so the update did not start. Free at least 1 GB, then run the update again.";
+        if (error?.code !== "RUNTIME_FILE_BUSY" && error?.code !== "ENOSPC" && error?.errno !== 112) throw error;
+        const message = error.code === "RUNTIME_FILE_BUSY" ? RUNTIME_BUSY_BEFORE
+          : "This computer's disk is full, so the update did not start. Free at least 1 GB, then run the update again.";
         throw Object.assign(new Fatal(message, { cause: error }), { ownerChecklist: true, ownerMessage: message, supportCode: "UPGRADE_FAILED" });
       }
     }
@@ -39440,6 +40285,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           dieWithSupportCode(
             updateBacklogUnreadableMessage(error, "initial"),
             error?.preInventoryWorker === true ? "UPGRADE_FAILED" : "UPDATE_BRAIN_BUSY",
+            queueStopDetails(error),
           );
         }
         warn(renderCliCommands(
@@ -39585,6 +40431,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let customApiMoveLine;
   let movedSourceName;
   let verifiedDailyJob;
+  let verifiedOffBeforeUpdate = false;
   let repairedDaily = false;
   let dailyResumeAt;
   let workerSchedule;
@@ -39747,6 +40594,23 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
             definition: dailyStatus.state.definition,
           })
         : Object.freeze({ identity: dailyPlan.identity, exists: false, enabled: false, definition: null }));
+      // The Mac app can leave a completed install with no daily job.
+      // Limit this to its exact local owner connection. A missing job alone
+      // or a paused job from an earlier update proves no such choice.
+      if (dailyPlatform === "darwin" && dailySnapshot.exists === false &&
+          verifiedDailyOff(beforeUpdateManifest, dailyPlan, dailyStatus)) {
+        try {
+          const settings = options.updateAgentOptions || {};
+          const { entry } = readClaudeRegistration({ name: beforeUpdateManifest.client.slug }, settings);
+          if (isMacRuntimeApp(entry?.command)) {
+            const expected = mcpRegistrationDescriptor(beforeUpdateManifest, pin.target, {
+              baseUrl: `https://${beforeUpdateManifest.brain.domain}`, nodePath: entry.command,
+              environment: settings.environment, platform: dailyPlatform,
+            });
+            verifiedOffBeforeUpdate = mcpRegistrationIsExact(entry, expected);
+          }
+        } catch { /* An unreadable registration keeps the ordinary daily check. */ }
+      }
       if (selfcheck && !selfcheckCheckpoint.before) {
         // A private-package parent or earlier attempt may already have paused
         // the job. Its validated pre-pause snapshot is the owner's baseline.
@@ -39790,10 +40654,13 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       // Even a Brain with no machine imports can pause its Worker. Its update
       // needs the same pending record and independent recovery job; otherwise
       // there is no ordinary daily task left to discover an interrupted run.
-      dailyRecovery ??= preparePendingUpdateRecovery(dailyPlan, {
-        ...dailyTransactionOptions,
-        ...options.dailyRefreshOptions?.recoverySchedulerOptions,
-      });
+      const recoveryOptions = { ...dailyTransactionOptions, ...options.dailyRefreshOptions?.recoverySchedulerOptions };
+      // A helper that rests, or is gone, must work again for this new try. A
+      // helper that runs this update itself must never replace its own job.
+      if (dailyRecovery && options.startsRecovery !== false && !options.pendingUpdateRecovery) {
+        dailyRecovery = renewPendingUpdateRecovery(dailyPlan, dailyRecovery, { ...recoveryOptions, keep: parentOwnsPackageRollback });
+      }
+      dailyRecovery ??= preparePendingUpdateRecovery(dailyPlan, recoveryOptions);
       persistDailyTransaction("preparing");
       dailyTransactionActive = true;
       if (bridgeSnapshots.length) bridgeGuard.pause(bridgeSnapshots, () => persistDailyTransaction("paused"));
@@ -39903,10 +40770,22 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     failureState.remote = "verified";
     if (options.setupCutover && acceptance?.passed !== true) throw new Error("Setup acceptance is incomplete");
     if (switchStableRuntime) {
-      try { activateStableRuntime({ home: options.home }); }
-      catch (error) {
-        if (dailyTransactionActive) persistDailyTransaction("recovery_required");
-        throw error;
+      // The online Brain is updated now. A stop here leaves this computer on the
+      // earlier tools, so a program that still holds the new files is waited for.
+      for (let attempt = 0; ; attempt++) {
+        try { (options.activateStableRuntime ?? activateStableRuntime)({ home: options.home, rollbackPackage }); break; }
+        catch (error) {
+          const wait = error?.code === "RUNTIME_FILE_BUSY" ? RUNTIME_BUSY_WAITS_MS[attempt] : undefined;
+          if (wait !== undefined) {
+            if (!attempt) info(RUNTIME_BUSY_WAITING);
+            await (options.runtimeBusySleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(wait);
+            continue;
+          }
+          if (dailyTransactionActive) persistDailyTransaction("recovery_required");
+          if (error?.code !== "RUNTIME_FILE_BUSY") throw error;
+          throw Object.assign(new Fatal(RUNTIME_BUSY_AFTER, { cause: error }),
+            { ownerChecklist: true, ownerMessage: RUNTIME_BUSY_AFTER, ownerRunsAgain: true, supportCode: "UPGRADE_FAILED" });
+        }
       }
     }
     if (switchCurrentLaunchers) {
@@ -40022,8 +40901,9 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         }
         if (!manageAnyLocalSchedule) await verifyUpdateSchedulerInventory(afterUpdateManifest, pin.target, legacySnapshots, { nativeSchedulerInventory: ownerUpdate, ...(options.dailyRefreshOptions || {}) });
         verifiedDailyJob = await readOwnerDailySchedule(afterUpdateManifest, pin.target, options.dailyRefreshOptions, {
-          plan: updatedPlan, bridgeGuard, bridgeSnapshots,
+          plan: updatedPlan, bridgeGuard, bridgeSnapshots, secondDaily: true,
         });
+        if (verifiedDailyJob.secondDaily) updateAttention.push(verifiedDailyJob.secondDaily);
         repairedDaily = permanentDailyVerified && obsoleteDaily;
         if (permanentDailyVerified && dailyPlatform === "darwin" && !options.setupCutover && options.assertOwned) {
           // The independent RunAtLoad recovery job shares the daily label prefix.
@@ -40097,11 +40977,29 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       } else if (dailyTransactionActive && !(error instanceof DailyRecoveryReportedError)) {
         persistDailyTransaction("recovery_required");
       }
+      // A busy response can start the saved helper before the next scheduled check.
+      const canRecover = dailyTransactionActive && !provenPreMutation && options.startsRecovery !== false &&
+        !options.setupCutover && !parentOwnsPackageRollback;
+      const recoveryOptions = { ...dailyTransactionOptions, ...options.dailyRefreshOptions?.recoverySchedulerOptions };
+      const helperIsLive = canRecover && wakePendingUpdateRecovery(dailyPlan, dailyRecovery, recoveryOptions);
+      let started = false;
+      if (helperIsLive && mayRunUpdateAgain(error)) {
+        try {
+          started = startPendingUpdateRecovery(dailyPlan, recoveryOptions);
+        } catch { /* A saved task is not proof of a start. */ }
+      }
+      // A saved job may still run, even if an immediate start failed. Never
+      // direct a second writer to start beside it. Keep safety stops intact.
+      if (started || (helperIsLive && error.updateStopped)) {
+        error.updateRecovery = started ? "started" : "pending";
+        error.ownerMessage = updateRecoveryWords(error.updateRecovery, error.supportCode ?? error.code);
+      }
       if (dailyTransactionActive && !String(error.message).includes("Daily recovery receipt:")) {
         error.message += `\nDaily recovery receipt: ${dailyRefreshUpdateTransactionPath(dailyPlan.identity, dailyTransactionOptions)}`;
       }
       const dailyOwnerAction = "Daily updates are paused. Ask your installer to finish the update.";
-      if (error.ownerChecklist && dailyTransactionActive) error.ownerMessage += `\n${dailyOwnerAction}`;
+      // One instruction only: the stop for busy files says what to do itself, and it needs no installer.
+      if (error.ownerChecklist && dailyTransactionActive && !error.ownerRunsAgain && !error.updateRecovery) error.ownerMessage += `\n${dailyOwnerAction}`;
       if (bridgeGuard && bridgeSnapshots.length && !parentOwnsPackageRollback) {
         // Re-read the durable transaction, including on a fresh retry. A
         // current preflight refusal cannot undo an earlier ambiguous dispatch.
@@ -40117,8 +41015,11 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           );
           if (error.ownerChecklist) {
             paused.ownerChecklist = true;
-            paused.ownerMessage = error.ownerMessage;
           }
+          if (error.ownerMessage) paused.ownerMessage = error.ownerMessage;
+          if (error.updateRecovery) paused.updateRecovery = error.updateRecovery;
+          // These two decide what the owner may do next. Other codes keep their own route.
+          if (["MIGRATION_STILL_APPLYING", "NETWORK_UNREACHABLE"].includes(error.supportCode)) paused.supportCode = error.supportCode;
           throw paused;
         }
         try {
@@ -40195,7 +41096,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           : "Needs you: Gmail: Newer records may be missing. Say \"Help with my Brain\" in Claude.");
       }
       if (gmail) {
-        gmail = { ...gmail, state: "ok" };
+        gmail = loadedNow(gmail);
         gmail.owner_status = ownerSourceStatus(gmail, { scheduled: false });
         verifiedManualGmail = gmail;
       }
@@ -40264,11 +41165,12 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
             catch {console.log(windowsPublicUpdateStop); process.exitCode = 1; return;}
           }
           try {resolveCompletedUpdateFailures(failureState.staleSupportFailures ?? [], failureState.supportOptions);} catch { /* Metadata only. */ }
+          const ending = ownerUpdateEnding({ assistant: updatedAssistant(ownerAgentRefreshResult), rows: updateAttention });
           safelyReportUpdateResult(options.reportUpdateCompletion ?? (result => printOwnerChecklist(result.message)), {
             status: 'attention', updateComplete: true, finishChecks: state, recheckScheduled,
-            message: `Done. Your Brain is now on version ${PRODUCT_VERSION}.${scanReadingNote}\n${note}`,
+            message: `Done. Your Brain is now on version ${PRODUCT_VERSION}.${scanReadingNote}\n${note}`, ending,
           });
-          safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, 'Please close Claude fully and open it again.');
+          safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, ending);
         };
       };
       await markFinishedPhase("assistants_complete");
@@ -40298,7 +41200,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
             if (!verifiedManualGmail || source.kind !== "gmail" || source.name !== verifiedManualGmail.name ||
                 source.gmail_verified_run_id !== verifiedManualGmail.gmail_verified_run_id ||
                 !["ok", "manual", "unscheduled"].includes(source.state)) return source;
-            const current = {...source, state: "ok"};
+            const current = loadedNow(source);
             return {...current, owner_status: ownerSourceStatus(current, {scheduled: false})};
           }) : sources), {...finishOptions, classify: freshnessFinishState});
       finishObservations.push(result);
@@ -40364,8 +41266,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
 
   // Write-capable guidance is refreshed only after this exact Claude Code
   // registration has passed runtime, tool-list, and config readback proof.
-  let claudeWorkspaceGuideWritten = false;
-  let codexWorkspaceGuideWritten = false;
   if (updateWorkspaceGuide && ownerAgentRefreshResult?.wired?.includes("Claude Code")) {
     const workspaceGuideResult = refreshClaudeWorkspaceGuideAfterUpdate(pin.target, {
       writeClaudeWorkspaceGuide: typeof updateWorkspaceGuide === "function" ? updateWorkspaceGuide : undefined,
@@ -40377,7 +41277,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       reportInfo: options.reportWorkspaceGuideRefreshInfo,
       reportWarning: options.reportWorkspaceGuideRefreshWarning ?? (() => {}),
     });
-    claudeWorkspaceGuideWritten = workspaceGuideResult?.status === "written";
     addGuideRefreshAttention("CLAUDE.md", workspaceGuideResult);
   }
 
@@ -40393,7 +41292,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       reportInfo: options.reportWorkspaceGuideRefreshInfo,
       reportWarning: options.reportWorkspaceGuideRefreshWarning ?? (() => {}),
     });
-    codexWorkspaceGuideWritten = workspaceGuideResult?.status === "written";
     addGuideRefreshAttention("AGENTS.md", workspaceGuideResult);
   }
 
@@ -40438,7 +41336,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     : attention;
   let finishedBrain;
   if (ownerUpdate || options.finishedBrainReaders) {
-    const result = await observeUpdateFinishCheck(() => readFinishedBrain(pin.target, {...options, afterUpdate: true}), {
+    const result = await observeUpdateFinishCheck(() => readFinishedBrain(pin.target, {...options, afterUpdate: true, verifiedOffBeforeUpdate}), {
       ...finishOptions, classify: value => value.finish_state ?? (value.finished ? 'passed' : 'not_finished'),
     });
     finishedBrain = result.value;
@@ -40455,9 +41353,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const {note: finishNote, recheckScheduled} = await persistFinish(finishState);
   failureState.stopFinalChecks?.();
   failureState.stopFinalChecks = undefined;
-  const sessionFolderLabel = ownerSessionFolderLabel(pin.target, options);
   const brainFolderWarning = ownerBrainFolderWarning(pin.target, options);
-  const closing = ownerUpdateRows({
+  const closingRows = ownerUpdateRows({
     version: PRODUCT_VERSION,
     acceptance: finishState === 'passed' ? updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName)
       : acceptance ? updateAcceptanceWithoutCustomApiAddresses({
@@ -40475,7 +41372,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       ...(mailTransition ? [microsoftMailTransitionSummary(mailTransition)] : []),
       ...(brainFolderWarning ? [brainFolderWarning] : []),
     ],
-  }).join("\n");
+  });
+  const closing = closingRows.join("\n");
   if (customApiMoveLine && (ownerUpdate || options.readOwnerWorkerSchedule) && workerSchedule !== true) {
     customApiMoveLine += workerSchedule === false
       ? " The Worker pull schedule is off."
@@ -40490,43 +41388,17 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     [closing, ...(showAnswerRows ? answerSelfcheckResult?.lines ?? [] : []), ...(customApiMoveLine ? [customApiMoveLine] : []),
       ...(finishedBrain?.finished ? finishedBrainLines(finishedBrain) : [])].join("\n"));
   safelyReportUpdateResult(options.reportUpdateSchedulers ?? (() => {}), schedulerResults);
-  let restartCommand;
-  if (sessionFolderLabel) {
-    const brainFolder = dirname(pin.target);
-    const windowsShell = (options.platformName ?? options.platform ?? process.platform) === "win32";
-    try {
-      restartCommand = windowsShell
-        ? `Set-Location -LiteralPath ${quotePowerShellArgument(brainFolder)} -ErrorAction Stop; claude`
-        : `cd ${quotePosixArgument(brainFolder)} && claude`;
-    } catch {
-      // A verified folder may contain characters the shell display rejects.
-      // Keep the path out of the restart block and give manual navigation steps.
-    }
-  }
-  const restart = [
-    "One last step: quit Claude Code (and Codex, if you use it) and open it again, so it connects to the updated Brain.",
-    sessionFolderLabel && claudeWorkspaceGuideWritten && codexWorkspaceGuideWritten
-      ? `In Claude Code type /exit, then open a terminal in your Financial Brain folder and run: ${restartCommand ?? "claude"}. For Codex, open that same folder. The answer rules load there.`
-      : "In Claude Code type /exit, then claude --continue.",
-    "Then ask: check my Brain.",
-    ...(!brainFolderWarning && restartCommand && sessionFolderLabel !== "another folder" ? [
-      `Next time, open Claude Code (or Codex) in your Financial Brain folder, ${displayPath(dirname(pin.target))}. This conversation runs in ${sessionFolderLabel}, which can be tidied away or synced.`,
-    ] : []),
-  ].join("\n");
   // The lifecycle lock and private outcome receipt can still fail after this
   // point. Publish the completion marker only after the outer command's cleanup.
   failureState.reportCompletion = async () => {
-    // Capture runs after the lifecycle lease is released. Carry its pending
-    // owner action in the completion receipt too: quiet updates discard stdout.
+    // Capture runs after the lifecycle lease is released. Its switch is not in
+    // the rows above, so it is the one thing named. Owners never use a terminal:
+    // the last words name no terminal, no command and no folder. The completion
+    // receipt carries them too, because quiet updates discard stdout.
     const capture = failureState.imessageCapture;
+    const ending = ownerUpdateEnding({ assistant: updatedAssistant(ownerAgentRefreshResult), rows: closingRows,
+      first: capture?.reason === "full_disk_access_denied" ? capture.message : undefined });
     const publishCompletion = options.reportUpdateCompletion ?? ((result) => printOwnerChecklist(result.message));
-    let captureCarried = false;
-    const reportCompletion = result => {
-      captureCarried = capture?.reason === "full_disk_access_denied";
-      return publishCompletion({ ...result,
-        message: captureCarried ? `${result.message}\n${capture.message}` : result.message,
-      });
-    };
     if (options.windowsPublicUpdate) {
       try {
         if (!ownerAgentRefreshResult?.wired.includes("Claude Code") ||
@@ -40535,7 +41407,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         try {await progress?.mark("complete");} catch { /* Completion metadata cannot reverse the verified update. */ }
         if (finishNote) safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, finishNote);
         if (scanReadingNote) safelyReportUpdateResult(printOwnerChecklist, SCAN_READING_UPDATE);
-        reportWindowsPublicUpdateComplete(PRODUCT_VERSION, printOwnerChecklist, {figureMismatchOnly: finishState !== 'passed'});
+        reportWindowsPublicUpdateComplete(PRODUCT_VERSION, printOwnerChecklist, {figureMismatchOnly: finishState !== 'passed', ending});
         try {resolveCompletedUpdateFailures(failureState.staleSupportFailures ?? [], failureState.supportOptions);} catch { /* Best effort metadata. */ }
       } catch {
         console.log(windowsPublicUpdateStop);
@@ -40550,14 +41422,11 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       const completion = finishState === 'passed'
         ? `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`
         : `Done. Your Brain is now on version ${PRODUCT_VERSION}.\n${finishNote}`;
-      safelyReportUpdateResult(reportCompletion, {status: finishState === 'passed' ? 'verified' : 'attention',
-        updateComplete: true, finishChecks: finishState, recheckScheduled, message: completion + scanReadingNote +
+      safelyReportUpdateResult(publishCompletion, {status: finishState === 'passed' ? 'verified' : 'attention',
+        updateComplete: true, finishChecks: finishState, recheckScheduled, ending, message: completion + scanReadingNote +
           (repairedDaily ? "\nYour daily refresh schedule was out of date and has been restored." : "")});
     }
-    if (!captureCarried && capture?.reason === "full_disk_access_denied") {
-      safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, capture.message);
-    }
-    safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, restart);
+    safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, ending);
   };
   options.onCaptureRepairTarget?.({ path: pin.target, manifest: pin.manifest });
   if (deferredQueuePath) unlinkSync(deferredQueuePath);
@@ -40758,6 +41627,7 @@ async function cmdUpdateCore(manifestPath, options = {}) {
           error.message,
           error?.code === "brain_lifecycle_busy" ? "UPDATE_BRAIN_BUSY" :
             (error?.supportCode || error?.code) === "BRAIN_LOCK_FOLDER_UNUSABLE" ? "BRAIN_LOCK_FOLDER_UNUSABLE" : "UPGRADE_FAILED",
+          error.ownerMessage ? { ownerMessage: error.ownerMessage, keepOwnerMessage: true, readyStop: "writer" } : undefined,
         );
       }
       throw error;
@@ -40803,16 +41673,16 @@ async function cmdUpdateCore(manifestPath, options = {}) {
         if (!(error instanceof Fatal)) error = Object.assign(new Fatal(error.message, { cause: error }), error);
         error.ownerChecklist = true;
         error.ownerMessage = busy
-          ? "Another import is still running; wait for it to finish, then ask me to update your Brain again."
+          ? error.ownerMessage || BRAIN_BUSY_WORDS
           : 'The connection needed for this update could not be checked; say "Help with my Brain" so I can check it and retry the update.';
       }
     }
     if (windowsUpdatePlatform(options) === "win32" && !preflightGuidance && !error.ownerChecklist) {
       const supportCode = error.supportCode || error.code;
-      const lockGuidance = supportCode === "BRAIN_LOCK_FOLDER_UNUSABLE" ||
-        (supportCode === "UPDATE_BRAIN_BUSY" &&
-          error.message.includes("https://financialbrain.ai/help/UPDATE_BRAIN_BUSY"));
-      error.ownerMessage = lockGuidance ? error.message : windowsUpdateStopMessage(error);
+      // The lock and the ready check bring the words for their own cause.
+      if (!error.keepOwnerMessage && !error.updateRecovery) {
+        error.ownerMessage = supportCode === "BRAIN_LOCK_FOLDER_UNUSABLE" ? error.message : windowsUpdateStopMessage(error);
+      }
     }
     throw error;
   } finally {
@@ -41323,7 +42193,7 @@ export async function cmdIngestProvider(m, manifestPath, flags, options = {}) {
       ),
     );
   } catch (error) {
-    if (error instanceof SourceIngestLockError) die(error.message);
+    if (error instanceof SourceIngestLockError) throwIngestLockFailure(error);
     throw error;
   }
 }
@@ -41398,6 +42268,7 @@ async function cmdIngestProviderRun(
     connection: access.connection,
     cursor,
     ...providerAdapterOptions(provider, configuration, access.connection),
+    ...(provider === "quickbooks" ? { searchRecordsOnly:true } : {}),
     ...(dropboxSelection ? { pathRoot: dropboxSelection.pathRoot } : {}),
     ...(["dropbox","microsoft"].includes(provider) ? batchOptions : {}),
     ...(provider === "microsoft" ? { ownerTimeZone: m.client?.timezone || null, ocr: providerOcr, photos: m.safety?.ocr?.photos !== false, sourceName } : {}),
@@ -42560,8 +43431,11 @@ export async function cmdBankProvider(argv = process.argv.slice(3), options = {}
   }
 }
 
+// Keep the practice flag ahead of names that a Windows shell could cut short.
+const BANK_IMPORT_PREVIEW = "brain import bank <settings file> --dry-run --file <statement.ofx|.qfx|.csv>";
+
 /**
- * `brain import bank <manifest> --file <export>` — the operator's way in.
+ * Preview or load a bank export.
  *
  * WHY A COMMAND OF ITS OWN, AND NOT A FILE EXTENSION
  *
@@ -42589,10 +43463,10 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
   assertNotInRepair("cmdImportBank");
   const filePath = flags.file;
   const usage =
-    "usage: brain import bank <manifest> --file <statement.ofx|.qfx|.csv>\n" +
-    "  Optional: --dry-run to see what WOULD land and send nothing,\n" +
-    "            --format ofx|qfx|csv when the file's extension does not say,\n" +
-    "            --entity <slug> is required to name the business that owns these records,\n" +
+    `usage: ${BANK_IMPORT_PREVIEW}\n` +
+    "  This previews the file without sending anything.\n" +
+    "  To load it after review, remove --dry-run and use --entity <slug> to name the business.\n" +
+    "  Optional: --format ofx|qfx|csv when the file's extension does not say,\n" +
     "            --account <slug> --institution <name> --account-kind <checking|savings|card|...>\n" +
     "            --currency <ISO code> for a CSV, which carries none of that itself";
   if (!filePath || filePath === true) die(`brain import bank needs --file <path>.\n      ${usage}`);
@@ -42630,7 +43504,14 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
   }
 
   const { readBankExport, formatMinor } = await import("./ingest/bank-export.mjs");
-  const envelope = readBankExport(readFileSync(filePath), {
+  let bytes;
+  try { bytes = readFileSync(filePath); } catch (error) {
+    // Windows: another program, for example Excel, holds the file for itself.
+    if (error.code !== "EBUSY") throw error;
+    die(`Nothing was loaded. Another program has this file open: ${resolve(filePath)}\n` +
+      "      Close it in the other program, then run the same line again.");
+  }
+  const envelope = readBankExport(bytes, {
     name: basename(filePath),
     format,
     currency: currency || "USD",
@@ -42659,6 +43540,12 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
   }
   if (entitySlug && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(entitySlug)) {
     die("--entity takes a short lowercase name: letters, digits, - and _, up to 64 characters");
+  }
+  // A CSV does not say which account it is. Without a name each file became an account of its own, and a payment
+  // that two downloads of one account both hold counted twice. The upload page asks for the name as well.
+  if (!dry && format === "csv" && !accountSlug) {
+    die("brain import bank needs --account <name> for a CSV file, because the file does not say which account it is.\n" +
+      "      Use one short name for every file of the same bank account, for example --account checking. Nothing was loaded.");
   }
   info(`read ${basename(filePath)}: ${envelope.format.toUpperCase()} bank export`);
   info(`sign convention: ${envelope.signConvention}`);
@@ -42768,11 +43655,15 @@ export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
     `${receipt.unread_lines} unread line(s) · ${receipt.statements} statement(s) · ` +
     `${receipt.balance_snapshots} balance snapshot(s)`
   );
-  if (receipt.already_in_ledger) info(`${receipt.already_in_ledger} more line(s) are payments that an earlier file already brought in under other words; they stay counted once`);
+  if (receipt.already_in_ledger) {
+    const n = receipt.already_in_ledger;
+    info(receipt.overlap_note || `${n} ${n === 1 ? "line" : "lines"} may repeat payments from an earlier file. Each pair of lines was counted once.`);
+  }
   // The identity property, said out loud, because the alternative is an
   // operator who is afraid to re-run a command that is safe to re-run.
   info("importing this same file again updates those rows in place; it does not add a second copy");
-  info(`the searchable copy of this file is a separate job: brain ingest ${manifestPath} --path <folder>`);
+  // PowerShell refuses the sign <. Loading a whole folder is the owner's choice, so its place stays open.
+  info(`the searchable copy of this file is a separate job: brain ingest ${quotedPath(manifestPath)} --path 'the folder with this file'`);
   return receipt;
 }
 
@@ -42788,15 +43679,21 @@ async function cmdImport(target) {
   if (which !== "bank") {
     die(
       "brain import supports bank.\n" +
-      "  Usage: brain import bank <manifest> --file <statement.ofx|.qfx|.csv> [--dry-run]"
+      `  Usage: ${BANK_IMPORT_PREVIEW}`
     );
   }
   const manifestPath = process.argv[4];
   if (!manifestPath || manifestPath.startsWith("--")) {
-    die("usage: brain import bank <manifest> --file <statement.ofx|.qfx|.csv> [--dry-run]");
+    die(`usage: ${BANK_IMPORT_PREVIEW}`);
   }
+  const words = process.argv.slice(4), wordsProblem = bankImportWordsProblem(words);
+  if (wordsProblem) die(wordsProblem);
+  const flags = parseFlags(words);
+  assertKnownFlags(flags, ["file", "format", "account", "account-kind", "institution", "currency", "entity", "entity-label", "dry-run"], "brain import bank");
+  const launcherProblem = oldLauncherProblem({ scriptPath: fileURLToPath(import.meta.url), dryRun: Boolean(flags["dry-run"]) });
+  if (launcherProblem) die(launcherProblem);
   const { m } = loadManifest(manifestPath);
-  return cmdImportBank(m, manifestPath, parseFlags(process.argv.slice(4)));
+  return cmdImportBank(m, manifestPath, flags);
 }
 
 /** Ask the deployed Worker to run the same custom API path used by cron. */
@@ -42913,6 +43810,7 @@ export async function cmdMoney(argv, options = {}) {
 }
 
 export async function cmdLedger(argv, options = {}) {
+  assertNotInRepair("cmdLedger");
   if (argv[0] === "guide") {
     const { moneyGuideFor } = await import("./worker/src/lib/money-query-contract.js");
     const guide = moneyGuideFor({ section: argv[1] ?? "basics", timeZone: process.env.BRAIN_TIMEZONE });
@@ -42920,7 +43818,6 @@ export async function cmdLedger(argv, options = {}) {
     (options.write ?? console.log)(guide);
     return;
   }
-  assertNotInRepair("cmdLedger");
   const { parseLedgerRekeyArgs, runLedgerRekey, parseLedgerLinkArgs, runLedgerLink, parseLedgerRemoveArgs, runLedgerRemove } = await import("./operations/ledger-rekey.mjs");
   const { parseLedgerAccountKindArgs, runLedgerAccountKind } = await import("./operations/ledger-account-kind.mjs");
   const linking = argv[0] === 'link-accounts';
@@ -42964,7 +43861,9 @@ async function runOwnerUpdateChild(path) {
     receipt = { completion };
   } catch (error) {
     if (!(error instanceof LocalCheckTimeout)) recordSupportFailure(error, { unexpected: !(error instanceof Fatal) });
-    receipt = { code: error?.supportCode ?? error?.code ??
+    receipt = { ...(error?.updateRecovery && { recovery: error.updateRecovery }),
+      ...(error?.readyStop && { readyStop: error.readyStop }),
+      code: error?.supportCode ?? error?.code ??
       (error?.ownerChecklist ? "UPDATE_OWNER_CHECK_FAILED" : undefined) };
     process.exitCode = 1;
   }
@@ -43317,6 +44216,9 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain daily      on|off|status <manifest>
                                            install, remove, or inspect one manifest-derived
                                            per-Brain/per-user daily import definition
+    brain daily      second-off|second-on <manifest> [--approve <id>] [--json]
+                                           Windows only, show an older daily update of this same Brain;
+                                           switch it off or on again only with the owner's yes
     brain daily      on <manifest> --retire-idle-recovery  Mac only, verify daily and retire an idle update helper
     brain schedule   <manifest> --status --all-configured [--local-only] [--json]
                                            join native ownership with one freshness line per source
@@ -43409,8 +44311,8 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            Dropbox or HubSpot through common receipts
     brain ingest     <manifest> --from iphone-backup  one-time message history from an unencrypted
                                            local iPhone backup; a snapshot, not live capture (any OS)
-    brain import bank <manifest> --file <statement.ofx|.qfx|.csv>  a bank export the owner
-                                           downloaded, into the structured ledger (--dry-run previews)
+    ${BANK_IMPORT_PREVIEW}
+                                           preview a bank file without sending anything
     brain mcp-config <manifest>            config to connect the client's AI tools
     brain mcp-config <manifest> --apply    connect them for real: registers the brain with
                                            Claude Code and Codex, whichever are installed
@@ -43523,8 +44425,10 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
   A custom business API is also stated as a skip because the owner's Worker pulls
   it on its own cadence; use brain custom-api <manifest> --dry-run to preview it.
 
-  brain import bank reads the file on THIS machine and sends figures, never the
-  file and never a full account number. A .csv is only a bank export when you say
+  The bank preview reads the file on this machine and sends nothing.
+  To load it after review, remove --dry-run and use --entity <slug> to name the business.
+  A load sends figures, never the file or a full account number.
+  A .csv is only a bank export when you say
   so with this command; every other .csv stays an ordinary document. It refuses a
   file whose direction of money cannot be established, naming the column or the
   balance that would have settled it, and it says per account whether the
@@ -43585,12 +44489,14 @@ export function reportAnticipatedCliFailure(error, { write = console.log, suppor
   }
   const supportEventId = recordSupportFailure(error, support);
   if (error.ownerChecklist) {
-    write(error.ownerMessage);
+    if (!error.ownerChecklistPrinted) write(error.ownerMessage);
+    printSupportCode(error.ownerMessage, supportEventId, write);
     return true;
   }
   const label = reviewRequired ? c.yellow("review required") : c.red("fail");
   write(`${label}  ${renderCliCommands(error.ownerMessage || error.message)}`);
-  if (!error.ownerMessage) printSupportReceipt(supportEventId, write);
+  if (error.ownerMessage) printSupportCode(error.ownerMessage, supportEventId, write);
+  else printSupportReceipt(supportEventId, write);
   return true;
 }
 

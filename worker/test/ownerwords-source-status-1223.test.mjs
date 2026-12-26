@@ -1,7 +1,7 @@
 // OWNERWORDS-1223: the lines an owner reads on Home, on Connections and in the daily message.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ownerSourceStatus, ownerStatusSummary } from '../src/lib/owner-source-status.js';
+import { inventoryOwnerSourceStatus, ownerSourceStatus, ownerStatusSummary } from '../src/lib/owner-source-status.js';
 import { localSignInPage } from '../src/lib/provider-signin-page.js';
 
 const NOW = Date.parse('2026-12-01T12:00:00Z');
@@ -52,5 +52,24 @@ test('no line sends an owner to an installer they may not have', () => {
     assert.equal(row.tier, 'needs_you', JSON.stringify(source));
     assert.doesNotMatch(row.sentence, /installer/, row.sentence);
     assert.match(row.sentence, /Say "Help with my Brain" in Claude\./, row.sentence);
+  }
+});
+
+test('the half-hour notice expires while the unread attachment warning remains in inventory', () => {
+  const at = new Date(NOW).toISOString();
+  const row = { kind: 'gmail', receipt: {
+    status: 'ready', gmail_newest_checked_at: at,
+    gmail_set_aside_count: 9, gmail_set_aside_reasons: { unsupported_attachment: 9 },
+    latest_run: { continuation: 'catching_up', finished_at: at },
+  } };
+  const read = ms => inventoryOwnerSourceStatus(row, { now: NOW + ms, scheduled: true });
+  const current = read(30 * 60_000 - 1);
+  const expired = read(30 * 60_000);
+  assert.match(current.sentence, /^Newest mail is current\. Older mail is still being checked\./);
+  assert.doesNotMatch(expired.sentence, /Newest mail is current/);
+  for (const line of [current, expired]) {
+    assert.equal(line.tier, 'catching_up');
+    assert.match(line.sentence, /Some email attachments could not be read\./);
+    assert.doesNotMatch(line.sentence, /9 (?:unsupported|email)/);
   }
 });

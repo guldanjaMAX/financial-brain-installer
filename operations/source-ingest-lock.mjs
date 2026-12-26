@@ -270,6 +270,30 @@ function releaseOwner(lockPath, expectedToken, platform) {
   return true;
 }
 
+// A Windows reader can temporarily deny deletion. While this process is
+// alive, a failed release otherwise looks like an active writer indefinitely.
+// Retry only the exact token, also on the next synchronous acquisition.
+const pendingReleases = new Map();
+function finishRelease(lockPath, token, platform, delay = 100) {
+  const retry = () => {
+    clearTimeout(timer);
+    pendingReleases.delete(lockPath);
+    try {
+      assertPrivateDirectory(lockPath, "ingest lock", platform);
+      return releaseOwner(lockPath, token, platform);
+    } catch (error) {
+      if (platform === "win32" && ["EBUSY", "EPERM", "EACCES"].includes(error?.code)) {
+        pendingReleases.set(lockPath, retry);
+        timer = setTimeout(retry, delay).unref();
+        delay = Math.min(5000, delay * 2);
+      }
+      return false;
+    }
+  };
+  let timer;
+  return retry();
+}
+
 function removeStaleOwner(lockPath, expectedOwner, { isOwnerAlive, platform, identity }) {
   const matches = (owner) => owner && !owner.malformed && owner.schemaVersion === 2 &&
     owner.host === identity.host && owner.user === identity.user;
@@ -325,6 +349,7 @@ export function acquireSourceIngestLock({
   let recovered = false;
   let ownerToken = null;
 
+  pendingReleases.get(lockPath)?.();
   while (!ownerToken) {
     try {
       mkdirSync(lockPath, { mode: 0o700 });
@@ -432,7 +457,7 @@ export function acquireSourceIngestLock({
     released = true;
     clearInterval(heartbeat);
     process.removeListener("exit", release);
-    try { return releaseOwner(lockPath, ownerToken, platform); } catch { return false; }
+    return finishRelease(lockPath, ownerToken, platform);
   };
   process.once("exit", release);
   try {

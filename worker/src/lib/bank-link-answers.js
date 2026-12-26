@@ -4,13 +4,19 @@
 // is saved with the warning of the read and given back here, for words only: no
 // figure, coverage date or score depends on it.
 
-/** The banks this answer names as not reached. Null unless every other account on the link answered in full. */
-export function banksNotReached({ accounts, errlist }, { advisory, answered }) {
-  const problems = errlist.filter(entry => !advisory(entry));
+// SimpleFIN's own words stay out of storage and off every page: they can carry private data.
+// Only these sentences take their place, so the owner still learns what to do.
+export const BANK_SIGN_IN_ISSUE = 'A bank needs a new sign-in. Open SimpleFIN Bridge to see which one.';
+export const UNSHOWN_ISSUE = 'SimpleFIN reported an issue. Open SimpleFIN Bridge to read its message.';
+
+/** The banks this answer names as not reached, also when no other bank is on the link. Null unless every other account on the link answered in full. */
+export function banksNotReached({ accounts, errlist, errors }, { advisory, answered }) {
+  const told = new Set((errlist ?? []).map(entry => entry?.msg));
+  const problems = [...(errlist ?? []), ...(errors ?? []).filter(entry => !told.has(entry))].filter(entry => !advisory(entry));
   if (!problems.length || problems.some(entry => typeof entry?.conn_id !== 'string' || !entry.conn_id)) return null;
   const banks = [...new Set(problems.map(entry => entry.conn_id))];
   const others = accounts.filter(account => !banks.includes(account.conn_id ?? ''));
-  if (!others.length || !others.every(answered)) return null;
+  if (!others.every(account => answered(account) && !problems.some(entry => entry.account_id === account.id))) return null;
   // The protocol's own code for a bank login that no longer works: https://www.simplefin.org/protocol.html
   return banks.map(id => ({ id, sign_in: problems.some(entry => entry.conn_id === id && entry.code === 'con.auth') }));
 }

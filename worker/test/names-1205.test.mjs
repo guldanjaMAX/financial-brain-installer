@@ -8,7 +8,7 @@ const { withLedgerAnswer } = await import(process.env.PRODUCT_CONTRACT_ROOT
   ? pathToFileURL(resolve(process.env.PRODUCT_CONTRACT_ROOT,'worker/src/lib/ledger-answer.js')).href
   : '../src/lib/ledger-answer.js');
 import { answerResponseContractDiagnostic } from '../../acceptance.mjs';
-import { identityClarificationAnswer } from '../src/lib/answer-identity.js';
+import { documentIdentityDecision, identityClarificationAnswer } from '../src/lib/answer-identity.js';
 import { cmdAsk } from '../../brain.mjs';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -146,6 +146,16 @@ test('an existing client filter supplies context without exposing another client
   assert.doesNotMatch(JSON.stringify(body),/Riley South|987\.00/);
   assert.ok(body.citations.length > 0);
   contract(body);
+});
+
+test('an unlabelled record that names the chosen subject stays in its reading', () => {
+  const labelled = {client:'Riley North LLC',entity_slug:'a',title:'Contract',snippet:'The Riley North LLC fee is $125.'};
+  const mail = {client:null,title:'Price change',snippet:'Riley North raises its fee to $150.'};
+  const unrelated = {client:null,title:'Water bill',snippet:'Amount due: $40.'};
+  const other = {client:'Casey East',entity_slug:'b',title:'Contract',snippet:'Casey East wrote to Riley North.'};
+  const decision = documentIdentityDecision([labelled,mail,unrelated,other],'What fee does Riley North charge?');
+  assert.equal(decision.state,'resolved');
+  assert.deepEqual(decision.rows,[labelled,mail],'the newer mail stays, other subjects and unrelated records do not');
 });
 
 test('a person and company with the same short label remain separate identities', async t => {

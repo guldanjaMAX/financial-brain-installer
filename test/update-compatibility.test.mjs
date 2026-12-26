@@ -16,6 +16,7 @@ import { dailyRefreshIdentity } from "../operations/daily-refresh-plan.mjs";
 import { buildDailyRefreshDefinition, escapeTaskXml } from "../operations/daily-refresh-scheduler.mjs";
 import { installedManifestPointerPath } from "../operations/installed-manifest.mjs";
 import { expectedWindowsNodeLauncherBytes } from "../operations/update-preview.mjs";
+import { windowsBrainCmd } from "../operations/windows-current-launchers.mjs";
 
 function snapshot(root) {
   const rows = [];
@@ -135,7 +136,8 @@ function fixture(t, platform, version, setupRun, { windowless = false } = {}) {
     serialized = serialized.replace(/<Command>.*?<\/Command>/u, "<Command>" + escapeTaskXml(args[0]) + "</Command>")
       .replace(/<Arguments>.*?<\/Arguments>/u, "<Arguments>" + escapeTaskXml(args.slice(1).map(a => '"' + a + '"').join(" ")) + "</Arguments>");
   }
-  const tasks = [name], calls = [], unexpected = [];
+  const tasks = [name], calls = [], unexpected = [], retryReads = [];
+  const retryName = "\\Financial Brain\\Catch up " + identity.id;
   const spawn = (exe, argv) => {
     if (mac && exe === "/bin/launchctl") {
       if (argv.join(" ") === "list") return { status: 0, stdout: "PID\tStatus\tLabel\n" + tasks.map(n => "-\t0\t" + n).join("\n") };
@@ -146,6 +148,12 @@ function fixture(t, platform, version, setupRun, { windowless = false } = {}) {
     if (!mac && exe.endsWith("\\whoami.exe") && argv[0] === "/user") return { status: 0, stdout: '"fixture","' + windowsSid + '"' };
     if (!mac && exe.endsWith("\\schtasks.exe")) {
       if (argv.join(" ") === "/Query /FO CSV /NH") return { status: 0, stdout: tasks.map(n => '"' + n + '","",""').join("\r\n") };
+      // These old installations only registered a morning task. The paired
+      // reader requires both the named lookup and the independent inventory.
+      if (argv.length === 4 && argv[0] === "/Query" && argv[1] === "/TN" && argv[2] === retryName && argv[3] === "/XML") {
+        retryReads.push(argv[2]);
+        return { status: 1, stderr: "ERROR: The system cannot find the file specified." };
+      }
       if (argv[0] === "/Query" && tasks.includes(argv[2]) && argv[3] === "/XML") return { status: 0, stdout: Buffer.from(serialized) };
     }
     unexpected.push("native operation");
@@ -190,16 +198,19 @@ function fixture(t, platform, version, setupRun, { windowless = false } = {}) {
     assert.doesNotMatch(lines[1], /sample-worker|example\.invalid|synthetic-client|brain-mcp\.mjs/u);
     return receipt;
   };
-  return { run, db, tasks, prefix, home, manifestPath, manifest, options, calls, actualBindings };
+  return { run, db, tasks, prefix, home, manifestPath, manifest, options, calls, actualBindings, retryReads, retryName };
 }
 
-for (const [label, platform, version, setup, broken, verdict, step] of [
+for (const [label, platform, version, setup, broken, verdict, step, renewed] of [
   ["npm Mac", "darwin", "0.4.39", null, false, "READY", null],
   ["npm Windows", "win32", "0.4.34", null, false, "READY", null],
   ["Setup 0436", "win32", "0.4.36", "0436", false, "NEEDS-HELP", "setup_hold"],
   ["edited Windows launcher", "win32", "0.4.34", null, true, "NEEDS-HELP", "launcher"],
+  ["renewed Windows launcher", "win32", "0.4.34", null, false, "READY", null, true],
+  ["renewed and edited Windows launcher", "win32", "0.4.34", null, true, "NEEDS-HELP", "launcher", true],
 ]) test(label + " is inspected without writes or live services", async t => {
   const f = fixture(t, platform, version, setup);
+  if (renewed) save(join(f.prefix, "brain.cmd"), windowsBrainCmd("node_modules\\brain-installer\\brain.mjs"));
   if (broken) save(join(f.prefix, "brain.cmd"), Buffer.concat([readFileSync(join(f.prefix, "brain.cmd")), Buffer.from("rem edited\r\n")]));
   const result = await f.run();
   assert.equal(result.verdict, verdict, JSON.stringify(result.evidence));
@@ -213,6 +224,7 @@ for (const [label, platform, version, setup, broken, verdict, step] of [
   assert.equal(result.evidence.manifest_pointer, setup ? "absent" : "selected");
   assert.equal(result.evidence.daily_tasks.count, 1);
   assert.equal(result.evidence.daily_tasks.tasks[0].enabled, true);
+  assert.deepEqual(f.retryReads, platform === "win32" ? [f.retryName] : []);
 });
 
 test("finished Setup pilot requires the remembered 0436 owner and matching Finish and optional Start receipts", async t => {
@@ -358,6 +370,15 @@ test("only the published 95 and 96 exceptions pass, with observed refresh owners
   assert.doesNotMatch(JSON.stringify(receipt), /private-fixture-source/u);
   f.db.exec("PRAGMA query_only=OFF; UPDATE schema_migrations SET checksum='12c8854557fec523' WHERE version=95; PRAGMA query_only=ON");
   assert.equal((await f.run()).verdict, "UNKNOWN");
+});
+
+test("a listed catch-up task with a missing XML reply cannot prove a legacy schedule", async t => {
+  const f = fixture(t, "win32", "0.4.34");
+  f.tasks.push(f.retryName);
+  const result = await f.run();
+  assert.deepEqual(f.retryReads, [f.retryName]);
+  assert.equal(result.verdict, "UNKNOWN");
+  assert.equal(result.evidence.daily_tasks.tasks[0].matches, "unknown");
 });
 
 test("enumeration finds a second enabled task outside the expected identity", async t => {

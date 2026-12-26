@@ -289,7 +289,7 @@ for (const mismatch of [false, true]) test(`finished update keeps answer ${misma
   assert.equal(completions.at(-1)?.status, 'attention');
   assert.match(completions.at(-1)?.message, /^Done\. Your Brain is now on version/u);
   assert.equal(completions.at(-1)?.updateComplete, true);
-  assert.match(completions.at(-1)?.message, mismatch ? /Please ask your installer to review a money check/u : /Some checks did not finish/u);
+  assert.match(completions.at(-1)?.message, mismatch ? /Please ask your installer to review a money check/u : /Your update is in\. The remaining checks will run again after the next daily refresh/u);
   assert.doesNotMatch(completions.at(-1)?.message, /passed its checks/u);
   assert.doesNotMatch(f.closing.join('\n'), /money check|Some answer checks|help note/iu);
 });

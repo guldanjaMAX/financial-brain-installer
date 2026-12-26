@@ -17,14 +17,21 @@ function chainOf(root) {
   }
 }
 
+// Some Mac selections persist only paths and inodes across remounts. A
+// partially stripped chain is never one of those selections.
+function withoutDevices(binding) {
+  return binding.platform === 'darwin' && binding.ancestors.every(row => row && !Object.hasOwn(row, 'dev'));
+}
+
 export function validateChosenRootBinding(binding) {
   if (binding?.version !== CHOSEN_ROOT_VERSION || binding.platform !== process.platform ||
       typeof binding.realpath !== 'string' || !isAbsolute(binding.realpath) ||
       resolve(binding.realpath) !== binding.realpath || !Array.isArray(binding.ancestors)) fail();
   const paths = chainOf(binding.realpath);
+  const portable = withoutDevices(binding);
   if (paths.length !== binding.ancestors.length || paths.some((path, index) => {
     const row = binding.ancestors[index];
-    return row?.path !== path || !/^[0-9]+$/u.test(row.dev) || !/^[1-9][0-9]*$/u.test(row.ino);
+    return row?.path !== path || (!portable && !/^[0-9]+$/u.test(row.dev)) || !/^[1-9][0-9]*$/u.test(row.ino);
   })) fail();
   return binding;
 }
@@ -37,7 +44,7 @@ export function assertChosenRootBinding(binding) {
   try {
     for (const row of binding.ancestors) {
       const stat = lstatSync(row.path, { bigint: true });
-      if (!stat.isDirectory() || stat.isSymbolicLink() || String(stat.dev) !== row.dev || String(stat.ino) !== row.ino) fail();
+      if (!stat.isDirectory() || stat.isSymbolicLink() || (Object.hasOwn(row, 'dev') && String(stat.dev) !== row.dev) || String(stat.ino) !== row.ino) fail();
     }
     if (physicalPath(binding.realpath) !== binding.realpath) fail();
   } catch { fail(); }
@@ -72,6 +79,12 @@ export const chosenSourceForBinding = binding => {
  * exact metadata inventory reviewed before Go, including waiting/skipped work.
  * No filename leaves this aggregate result. The per-file approvals stay in RAM. */
 export function summarizeChosenWalk(result, binding) {
+  const portable = withoutDevices(binding);
+  const inventoryIdentity = identity => {
+    if (!portable) return identity;
+    const { dev, ...persistent } = identity;
+    return persistent;
+  };
   const waiting = result.skipped.filter(skip => skip.waiting);
   const cloudWaiting = waiting.filter(skip => skip.reason_code === 'cloud_file_waiting');
   const metadataWaiting = waiting.filter(skip => skip.reason_code !== 'cloud_file_waiting');
@@ -92,7 +105,7 @@ export function summarizeChosenWalk(result, binding) {
     lower_bound: !exact,
     scanned_entries: result.scannedEntries,
     fingerprint: digest({ binding,
-      files: result.files.map(file => [file.rel, file._localApproval.identity]).sort((a, b) => a[0].localeCompare(b[0])),
+      files: result.files.map(file => [file.rel, inventoryIdentity(file._localApproval.identity)]).sort((a, b) => a[0].localeCompare(b[0])),
       skipped: result.skipped.map(skip => [skip.path, skip.reason_code, !!skip.subtree]).sort((a, b) => a[0].localeCompare(b[0])),
       complete: result.complete, bounded: result.bounded }),
   };

@@ -1,3 +1,4 @@
+import { savedTextRefresh } from './saved-texts.js';
 import {createDriveHistoryAdapter} from './drive-history.js';
 import {DRIVE_HISTORY_FORMAT} from './drive-history-protocol.js';
 import { acquireSource, sourceState, completeUnit, releaseSource, exactText } from './refresh-store.js';
@@ -33,6 +34,10 @@ export async function handleLaptopRefresh(env,request,adapters) {
       return result;
     },15_000);
     const body=JSON.parse(new TextDecoder().decode(bytes));
+    // Native Messages stays on the Mac. Its one-time title repair has no
+    // cloud cursor or adapter, and must never enter the ownership protocol.
+    if(body?.source==='imessage' && ['text-page','text-members'].includes(body.action))
+      return await savedTextRefresh(scoped,body,respond);
     if(!body || !exactText(body.source,256) || !['claim','unit','finish'].includes(body.action) ||
       Object.keys(body).some(k=>!['source','action','expected','leaseId','generation','proposal','failed','retryAt'].includes(k))) return respond({code:'invalid'},400);
     const row=await sourceState(scoped,body.source,body.action!=='finish');
@@ -61,8 +66,10 @@ export async function handleLaptopRefresh(env,request,adapters) {
     const unit=await budget.timed(()=>adapter.fromLaptop(body.proposal,publicState(row)));
     if(!unit || typeof unit.complete!=='boolean' || (!unit.item && !unit.complete && !unit.guards?.length && unit.checkpoint!==true))return respond({code:'invalid'},400);
     if(unit.item)budget.source().admit({...unit.item,statements:[...unit.item.statements,...(unit.guards??[])]});
-    const outcome=await completeUnit(scoped,row,{...unit,cursor:row.cursor});
-    return respond({code:'covered',outcome,cursor:unit.nextCursor,complete:unit.complete,...(unit.coverage?{coverage:unit.coverage}:{}),
+    const coverage={};
+    const outcome=await completeUnit(scoped,row,{...unit,cursor:row.cursor},coverage);
+    return respond({code:'covered',outcome,cursor:unit.nextCursor,complete:unit.complete,...(coverage.waiting?{waiting:true}:{}),
+      ...(unit.coverage?{coverage:unit.coverage}:{}),
       ...(adapter.proposalContext?{proposalContext:await proposalContext(adapter,unit.nextCursor)}:{})});
   } catch(error) {if(error.code==='too_large')return respond({code:'too_large'},413);return respond({code:['fenced','conflict','cursor','budget'].includes(error.code)?error.code:'unavailable'},409);}
   finally {budget.close();}

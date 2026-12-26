@@ -70,7 +70,7 @@ for (const fault of ['checksum', 'npm-cache']) test(`private package ${fault} gi
   assert.equal(digest(readFileSync(join(runtime, 'brain.mjs'))), original, 'the prior CLI is intact');
   const output = [];
   assert.equal(reportAnticipatedCliFailure(error, { write: line => output.push(line), support: { command: 'update' } }), true);
-  assert.equal(output.length, 1, 'only one owner-facing line is rendered');
+  assert.deepEqual(output.slice(1), ['Code for support: UPGRADE_FAILED.'], 'one owner sentence, then only its code');
   assert.match(output[0], /ask me to download|say "Help with my Brain"/i);
   assert.doesNotMatch(output[0], /Terminal|sudo|npm |stack|bug in the installer|PRIVATE_OFFER_/i);
 });

@@ -36,7 +36,7 @@ for (const needle of [
   "const part = await sendPreparedBatches({",
   "const outcome = remoteFamilyOutcomes(",
   "const settlement = remoteFamilySettlement(",
-  "removalReview.remember(which === \"gmail\"",
+  "if (!supplemental) removalReview.remember(which === \"gmail\"",
   "await acknowledgeStoredOcrPages({",
   "recordAcceptedDocumentState(state, plan);",
   "clearGmailRetry(state, plan.stateKey, sourceName);",
@@ -45,7 +45,7 @@ for (const needle of [
 ]) brain("const consumeGroup =", needle, "group[0]?.stateKey");
 brain("const consumeGroup =", "recordCredentialScannerProgress(state, scannerFingerprint, plan.stateKey, plan.hash);", "group[0]?.stateKey", "scanner");
 brain("const consumeGroup =", "await paceSleep(delayMilliseconds);", "group[0]?.stateKey", "paced");
-brain("const consumeGroup =", "recordGmailRetry(state, plan, sourceName);", "group[0]?.stateKey", "worker-failed");
+brain("const consumeGroup =", "recordGmailRetry(state, plan, sourceName, supplemental);", "group[0]?.stateKey", "worker-failed");
 brain("processEntry: async (id, item) =>", "await consumeGroup(group);", "id");
 // The shared sender's I/O errors preserve their account/transport semantics.
 // Ordinary processing exceptions at the same call interfaces remain local.

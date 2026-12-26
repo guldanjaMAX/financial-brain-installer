@@ -70,7 +70,7 @@ test('Google refresh receipts override a ready registry and route the exact leg 
     assert.equal(status.sources.find(s=>s.kind===kind).repair_action, action);
     assert.equal(status.sources.find(s=>s.kind===kind).coverage.live_updates.state, 'stale');
   }
-  assert.match(ownerSourceRows(freshness.sources).join('\n'), /Calendar: Open Connections in your Brain and choose Reconnect/);
+  assert.match(ownerSourceRows(freshness.sources).join('\n'), /Calendar needs you to sign in again\..* Open Connections in your Brain and choose Reconnect\./);
   const checkup = {...freshness,completed:true,checks:[{name:'Google connection',status:'ok'}]};
   const note = buildHelpEvidence(checkup,NOW);
   assert.equal(validHelpEvidence(note), true);

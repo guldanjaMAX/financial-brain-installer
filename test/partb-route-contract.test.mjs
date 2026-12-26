@@ -1238,7 +1238,7 @@ async function assertFinalizedSmokeReconnect(t, workerBody, ready, {
   if (!ready) assert.equal(outcome.value.route_readiness.money_link_verified, true);
   const lines = outcome.output.split("\n");
   assert.equal(lines.filter(line => line.includes("Claude answer route ready:")).length, Number(ready));
-  assert.equal(lines.filter(line => line.includes("Claude is connected. The answer check has not confirmed yet.")).length, Number(!ready));
+  assert.equal(lines.filter(line => line.includes("Claude is connected. Your Brain will retry the answer check at the next daily refresh or health check.")).length, Number(!ready));
   assert.equal(deliveredAnswer, visibleAnswer);
   assert.deepEqual(deliveredCitations, visibleCitations);
   assert.ok(deliveredConfidence.percent < 90, "the reserved check does not prove broader coverage");

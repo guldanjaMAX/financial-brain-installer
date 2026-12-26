@@ -1,3 +1,4 @@
+import { sourceHasRetry } from './refresh-item-retry.js';
 import { storagePercent, storageWait, refreshWork } from './storage.js';
 import { sourceProgress, refreshCheckpoint, providerRetryAt, SOURCE_STALL_LIMIT, SOURCE_RECOVERY_MS } from './source-progress-policy.js';
 import { commit, openWriter, prepare, preparedPayloadDigest } from './commit-boundary.js';
@@ -155,7 +156,7 @@ function fence(row,cursor) {
     [row.source,row.generation,row.lease_id,row.lease_actor,row.mode,row.binding,row.cursor_format,row.bridge_version,cursor]);
 }
 /** `loadedAt`: everything the source reports was in at that time; what follows, such as attached files, is extra. */
-export async function completeUnit(env,row,{cursor,nextCursor,complete,loadedAt=null,item,guards=[]}) {
+export async function completeUnit(env,row,{cursor,nextCursor,complete,loadedAt=null,item,guards=[]},coverage={}) {
   if(typeof nextCursor!=='string' || nextCursor.length>65536 || (!complete && nextCursor===cursor)) throw closed('cursor');
   if(!Array.isArray(guards) || guards.length>20)throw closed('guards');
   if(loadedAt!==null && !(Number.isSafeInteger(loadedAt) && loadedAt>0))throw closed('loaded_at');
@@ -180,15 +181,20 @@ export async function completeUnit(env,row,{cursor,nextCursor,complete,loadedAt=
         .bind(row.source,item.id,item.revision,item.order,payloadHash));
     }
   }
+  // A terminal provider cursor is still useful while an item waits. Check
+  // after this unit's hold/clear writes, before publishing a successful load.
+  const waiting = (complete || loadedAt!==null) && ['gmail','calendar','microsoft'].includes(row.kind)
+    ? sourceHasRetry : '0';
   writes.push(prepare(`UPDATE refresh_sources SET cursor=?,attempts=CASE WHEN ? THEN 0 ELSE 1 END,next_attempt_at=0,
     next_cloud_at=CASE WHEN mode='cloud' AND ? THEN ${clock}+CASE WHEN kind='microsoft' THEN 86400000 ELSE 900000 END ELSE next_cloud_at END,
-    last_success_at=CASE WHEN ? THEN COALESCE(MIN(?,${clock}),${clock}) ELSE last_success_at END,
-    ${(row.kind==='microsoft' || row.kind==='gmail' && row.mode==='cloud') && (complete || loadedAt!==null) ? 'last_failure_code=NULL,' : ''}outcome=? WHERE source=?`)
+    last_success_at=CASE WHEN ? AND NOT ${waiting} THEN COALESCE(MIN(?,${clock}),${clock}) ELSE last_success_at END,
+    ${(row.kind==='microsoft' || row.kind==='gmail' && row.mode==='cloud') && (complete || loadedAt!==null) ? 'last_failure_code=NULL,' : ''}outcome=CASE WHEN ${waiting} THEN 'partial' ELSE ? END WHERE source=?`)
     .bind(nextCursor,Number(complete),Number(complete),Number(complete || loadedAt!==null),loadedAt,complete?'complete':'partial',row.source));
   writes.push(prepare('DELETE FROM refresh_commit_guard WHERE source=? AND generation=? AND lease_id=?').bind(row.source,row.generation,row.lease_id));
   await save(env,writes);
   const saved=await sourceState(env,row.source);
   if(saved?.generation!==row.generation || saved.cursor!==nextCursor || saved.lease_id!==row.lease_id) throw closed('fenced');
+  coverage.waiting=Boolean(complete && saved.outcome==='partial');
   return outcome;
 }
 export async function releaseSource(env,row,{failed=false,trackProgress=false,hold=null,retryAfter=null,authCode=null,checked=false,retryAt=0,failureCode=null}={}) {
@@ -204,6 +210,11 @@ export async function releaseSource(env,row,{failed=false,trackProgress=false,ho
     progress = sourceProgress(prior, { checkpoint_revision:await fingerprint(checkpoint.position), phase:checkpoint.phase,
       queued_work:checkpoint.queued_work, folder_pending:checkpoint.folder_pending, advanced:await fingerprint(refreshCheckpoint(row.cursor).position) !== await fingerprint(checkpoint.position),
       provider_check_complete:complete, unfinished:!complete, hold, retry_at:providerRetryAt(retryAfter,current.progress_now) }, current.progress_now);
+    // A temporary outage with an explicit deadline is distinct from a
+    // rate limit. Keep the provider's wait without imposing a six-hour hold.
+    if (failureCode === 'provider_unavailable' && progress.reason_code === 'provider_cooldown' && retryAt > current.progress_now) {
+      progress = Object.freeze({ ...progress, next_retry_at: Math.max(retryAt, providerRetryAt(retryAfter, current.progress_now) ?? 0) });
+    }
     // A run can advance and then fail at its next item. That resets the progress
     // counter but leaves one execution charged to the new cursor. Do not let
     // the lease's hard limit strand it before the ledger schedules recovery.

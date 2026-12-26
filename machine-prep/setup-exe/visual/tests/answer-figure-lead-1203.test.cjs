@@ -5,7 +5,7 @@ const source=path.resolve(__dirname,'../source/setup-exe');
 const {transport}=require('./fixtures/answer-figure-lead-transport.cjs');
 const target={text:'Invoice amount: USD 731.29.',clause:'Invoice amount: USD 731.29.',synthetic:true};
 const wrap=lead=>({answer:lead+'\nCoverage: Synthetic records.\nMissing or counted twice: Original verification.\nEstimates: None.\nHow to check: Open the source.',
-  answer_contract:{version:1,kind:'document'},confidence:{percent:70,missing:['Original verification.']},citations:[{source:'documents',ref:'fixture',n:1,ts:'2026-12-03',date_reliable:true}]});
+  answer_contract:{version:1,kind:'document'},citations:[{source:'documents',ref:'fixture',n:1,ts:'2026-12-03',date_reliable:true}]});
 const quoted=value=>'As of 2026-12-03, the record "Invoice" says: '+JSON.stringify(value)+' [1].';
 test('wrong first figure in the same source quotation is rejected at the reached lead decision',()=>{
   const text='Other amount: USD 42.19. Invoice amount: USD 731.29.';

@@ -20,7 +20,7 @@ import { collectHelpBundle } from "./help-bundle-data.mjs";
 import { helpEncryptionAvailable, MAX_SEALED_HELP_BYTES, sealHelpBundle } from "./help-seal.mjs";
 
 import { HELP_ADDRESS as ADDRESS, HELP_SCHEMA_VERSION, HELP_VERSION as VERSION, HELP_REFERENCE as REFERENCE,
-  HELP_MAX_BODY_BYTES as MAX_BODY, HELP_MAX_SUMMARY_LENGTH, HELP_MAX_NOTE_LENGTH, HELP_REQUIRED_FIELDS,
+  HELP_MAX_BODY_BYTES as MAX_BODY, HELP_MAX_DIAGNOSTICS_BYTES, HELP_MAX_SUMMARY_LENGTH, HELP_MAX_NOTE_LENGTH, HELP_REQUIRED_FIELDS,
   HELP_OPTIONAL_FIELDS, HELP_PROBE_REPLY, HELP_PRIVACY_REJECTION, CHECKUP_PHRASES, REFRESH, CONNECTION, FIGURE, INCOMPLETE,
   UNAVAILABLE, EMPTY, GENERIC, isHelpSummaryLine } from "./help-intake-contract.mjs";
 
@@ -143,11 +143,20 @@ function validate(payload, manual = false) {
       Buffer.byteLength(JSON.stringify(payload)) > MAX_BODY) throw new Error("Invalid help payload");
 }
 
+// The receipt of a checkup that was stopped is reused as it is, with no new checkup: it is short too.
+const shortCheckup = payload => /^(?:Checkup unavailable: |Collection checks: failed \(CHECKUP_TIMEOUT\)|Checkup completion: interrupted$)/mu.test(payload.diagnostics ?? "");
+
 export function renderHelpReview(payload, encrypted = false) {
   return [
     "Help with my Brain",
+    ...(shortCheckup(payload) ? [
+      "The checkup did not finish, so this note is short. You can send it now or decline and ask for help again later to run a new checkup.",
+    ] : []),
     ...(/^Check Daily update: attention \(SCHEDULE_RUN_FAILED\)$/mu.test(payload.summary) ? [DAILY_REENABLE] : []),
     encrypted ? "🔒 " + SEALED_HELP_COPY : "Only the note shown here will be sent. Please leave out passwords, sign-in codes, balances, account numbers, file contents and private messages.",
+    ...(/^Bank check count: /mu.test(payload.diagnostics ?? "") ? [
+      "The bank check lines include dates, account types and the rough size and direction of differences. They leave out account numbers, names and individual payments.",
+    ] : []),
     "To: " + ADDRESS,
     "Reply email: " + payload.reply_to,
     "Reference: " + payload.reference_id,
@@ -455,7 +464,7 @@ export async function runReadOnlyHelpCheckup(manifestPath, {
   sealed = false,
   command = [process.execPath, fileURLToPath(new URL("./brain.mjs", import.meta.url)), "doctor", manifestPath,
     ...(sealed ? ["--sealed-help"] : [])],
-  timeoutMs = 60_000, run = spawn, environment = process.env,
+  timeoutMs = 15 * 60_000, run = spawn, environment = process.env, progress,
 } = {}) {
   const failure = code => Object.assign(new Error("Help checkup unavailable"), { code });
   if (!manifestPath) throw failure("CHECKUP_MANIFEST_MISSING");
@@ -467,9 +476,10 @@ export async function runReadOnlyHelpCheckup(manifestPath, {
       env, stdio: "ignore", windowsHide: true, shell: false, detached: process.platform !== "win32",
     });
   } catch { throw failure("CHECKUP_FAILED"); }
+  const heartbeat = progress && setInterval(() => progress("Your checkup is still running. Nothing has been sent."), 60_000);
   await new Promise((resolveCheckup, reject) => {
     const timer = setTimeout(() => {
-      reject(failure("CHECKUP_TIMEOUT"));
+      reject(Object.assign(failure("CHECKUP_TIMEOUT"), { timeoutMs }));
       killHelpCheckupTree(child, env);
     }, timeoutMs);
     child.once("error", () => {
@@ -481,7 +491,8 @@ export async function runReadOnlyHelpCheckup(manifestPath, {
       if (signal) reject(failure("CHECKUP_FAILED"));
       else resolveCheckup();
     });
-  });
+    progress?.("I’m checking your Brain. This can take up to 15 minutes. You’ll review the note before sending.");
+  }).finally(() => clearInterval(heartbeat));
 }
 
 /** Parsed modes. Only the reviewed diagnostic projection enters the payload. */
@@ -577,13 +588,18 @@ export async function runSupportSend(options, overrides = {}) {
     const needsCheckup = !diagnostics || !/^Brain base URL: /mu.test(diagnostics) || !/^Daily sources: /mu.test(diagnostics);
     const refreshedCheckup = Boolean((needsCheckup || checkupError || (sealedHelp && !bundle)) && deps.runCheckup);
     if (refreshedCheckup) {
-      try { await deps.runCheckup({ sealed: sealedHelp }); }
+      // Keep prepare stdout a single JSON document for the assistant.
+      const progress = options.prepare ? console.error : deps.write;
+      try { await deps.runCheckup({ sealed: sealedHelp, progress }); }
       catch (error) { checkupAttemptError = error; }
       try {
         const receipt = (deps.readCheckup ?? readHelpCheckup)(checkupOptions);
         if (!receipt?.summary || !receipt.diagnostics) throw Object.assign(new Error("Missing checkup result"), { code: "CHECKUP_NO_RESULT" });
         if (checkupAttemptError === undefined) summary = receipt.summary;
         diagnostics = receipt.diagnostics;
+        if (!/^Checkup completion: completed$/mu.test(diagnostics)) {
+          checkupAttemptError ??= { code: "CHECKUP_FAILED" };
+        }
         bundle = receipt.bundle;
         checkupError = undefined;
       } catch (error) {
@@ -627,6 +643,25 @@ export async function runSupportSend(options, overrides = {}) {
       reply_to: reply,
       ...(options.note === undefined || options.note === "" ? {} : { note: options.note }),
     };
+    // A Brain with a bank link adds its bank check to the same reviewed note:
+    // one line per link and per account, in listed words only. It is read
+    // here and nowhere else, and a failed read leaves the note as it was.
+    if (!options.diagnosisFailed && deps.readBankHelp) {
+      try {
+        const { formatBankHelp } = await import("./worker/src/lib/help-bank-check.js");
+        const observed = await deps.readBankHelp();
+        for (const budget of [14000, 9000, 5000, 2500]) {
+          const lines = formatBankHelp(observed, deps.now(), budget).diagnostics;
+          if (!lines) break;
+          const added = { ...payload, diagnostics: payload.diagnostics + "\n" + lines };
+          if (Buffer.byteLength(added.diagnostics) <= HELP_MAX_DIAGNOSTICS_BYTES && Buffer.byteLength(JSON.stringify(added)) < MAX_BODY &&
+              Buffer.byteLength(renderHelpReview(added)) < 24000) {
+            payload = added;
+            break;
+          }
+        }
+      } catch { /* The ordinary note is complete without these lines. */ }
+    }
     // Bound the final JSON and visible note together, after journal/run merging.
     // Keep section totals and collection failures even when detail lists overflow.
     let omitted = 0;
@@ -694,8 +729,9 @@ export async function runSupportSend(options, overrides = {}) {
 
   deps.write("Sending your reviewed note\u2026");
   let result = await postHelp(payload, payloadJson, deps, attachment);
+  const detail = shortCheckup(payload) ? " The note went out without a full checkup." : "";
   if (attachment && result === "confirmed") {
-    return local("Sent encrypted. Reference " + payload.reference_id + ". We'll reply by email.", "sent");
+    return local("Sent encrypted. Reference " + payload.reference_id + "." + detail + " We'll reply by email.", "sent");
   }
   if (result === "attachment-unavailable") result = await postHelp(payload, payloadJson, deps);
   if (attachment && (["unconfirmed", "confirmed", "note-only"].includes(result))) {
@@ -708,7 +744,7 @@ export async function runSupportSend(options, overrides = {}) {
     }
   }
   if (result === "confirmed" || result === "note-only") {
-    return local("Sent. Reference " + payload.reference_id + ". A team member will reply by email.", "sent");
+    return local("Sent. Reference " + payload.reference_id + "." + detail + " A team member will reply by email.", "sent");
   }
   if (result === "unsafe") return local(UNSAFE, "invalid");
   if (result === "rejected") {

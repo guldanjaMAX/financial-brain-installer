@@ -17,7 +17,7 @@ export const mutations = {
   run_budget_guard: ["retry", "if (retryBudget.remaining <= 0) break;", "if (false) break;"],
   run_budget_spend: ["retry", "retryBudget.remaining--;", "void 0;"],
   run_budget_size: ["retry", "() => ({ remaining: 4 });", "() => ({ remaining: 0 });"],
-  run_budget_scope: ["brain", "retryBudget: finalizationRetryBudget,\n      ...(which === \"gmail\"", "retryBudget: createIngestFinalizationRetryBudget(),\n      ...(which === \"gmail\""],
+  run_budget_scope: ["brain", "\n      retryBudget: finalizationRetryBudget,", "\n      retryBudget: createIngestFinalizationRetryBudget(),"],
   run_budget_forward: ["brain", "sleep: retrySleep, retryBudget,", "sleep: retrySleep,"],
   load_complete_flag: ["brain", "result.complete === false || heldForRetry > 0", "false || heldForRetry > 0"],
   load_held_count: ["brain", "result.complete === false || heldForRetry > 0", "result.complete === false || false"],

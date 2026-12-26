@@ -14,16 +14,16 @@ const texts = {
   bank: 'Join Zoom meeting\nYour bank account one-time passcode is 482913',
 };
 
-test('an upgrade rereads previously refused mail and resolves only accepted removal decisions', async t => {
+test('a rule change rereads previously refused mail and resolves only accepted removal decisions', async t => {
   t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-12-23T12:00:00Z')});
   await fixture(async f => {
     f.ids = Object.keys(texts);
     f.content = id => texts[id];
     const state = f.state();
     const credentialScannerFingerprint = state.credential_scanner_fingerprint;
-    const policy = mailAuthenticationPolicy => createHash('sha256').update(JSON.stringify({
-      version:2, query:gmailQuery({since:null}), excludedLabelIds:[...DEFAULT_EXCLUDED_LABEL_IDS].sort(),
-      extractionPolicyVersion:3, mailAuthenticationPolicy, credentialScannerFingerprint,
+    const policy = extractionPolicyVersion => createHash('sha256').update(JSON.stringify({
+      version:1, query:gmailQuery({since:null}), excludedLabelIds:[...DEFAULT_EXCLUDED_LABEL_IDS].sort(),
+      extractionPolicyVersion, credentialScannerFingerprint,
     })).digest('hex');
     state.gmail_policy_fingerprint = policy(1);
     state.gmail_owner_removals = {};

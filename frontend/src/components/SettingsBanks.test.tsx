@@ -42,9 +42,9 @@ describe("Banks and Access layout", () => {
   it("shows verified sync receipts and the read-only note", () => {
     const html = render([healthy, signin]);
     expect(html).toContain("Bank connections are read-only.");
-    expect(html).toContain("Last complete sync");
-    expect(html).toContain("UTC");
-    expect(html).toContain("Sign-in expired");
+    expect(html).toContain("Connected. Last full check today at ");
+    expect(html).not.toContain("UTC");
+    expect(html).toContain("Your bank asks you to sign in again. New records wait until you do.");
     expect(html).toContain("Up to date");
     expect(html.indexOf("Sign-in bank")).toBeLessThan(html.indexOf("Current bank"));
   });
@@ -53,7 +53,8 @@ describe("Banks and Access layout", () => {
     const html = renderToStaticMarkup(<BankConnectionsSection readState="unavailable"
       banks={{ configured: true, connections: [healthy, signin] }} busy={false} onDisconnect={() => undefined} />);
     expect(html).toContain("Last known");
-    expect(html).toContain("Last complete sync");
+    expect(html).toContain("Last full check <time");
+    expect(html).not.toMatch(/>Connected|Up to date/);
     expect(html).not.toMatch(/mode=reauthorise|>Disconnect|>Connect a bank/);
   });
 
@@ -105,10 +106,11 @@ describe("Banks and Access layout", () => {
       status_line: "No successful bank sync for more than 48 hours.",
       health: { state: "overdue", overdue: true, last_successful_sync_at: "2026-11-14T12:00:00.000Z" },
     }]);
-    expect(html).toContain(">Sync behind<");
-    expect(html).toContain("No successful bank sync for more than 48 hours.");
-    expect(html).toContain("14 accounts need an owner.");
-    expect(html).toMatch(/href="\/app\/connect\/bank#accounts"[^>]*>Choose owners<\/a>/);
+    expect(html).toContain(">Choose owner<");
+    expect(html).toContain("Last full check Nov 14 at ");
+    expect(html).not.toContain("Connected. Your saved records");
+    expect(html).toContain("14 accounts need an owner: a person or a business.");
+    expect(html).toMatch(/href="\/app\/connect\/bank#accounts"[^>]*>Choose owner<\/a>/);
     // Exclude the section's Connect action; this real row has exactly one action.
     const row = html.split("Waiting bank")[1].split("</li>")[0];
     expect(row.match(/<button\b|<a\b/g)).toHaveLength(1);
@@ -121,10 +123,11 @@ describe("Banks and Access layout", () => {
       health: { state: "needs_reconnect", needs_reconnect: true, last_error_code: "BANK_ACCESS_REFERENCE_UNREADABLE" },
     };
     const html = render([bank]);
-    expect(html).toContain(recovery === "signin" ? "Sign-in expired" : "Bank needs re-link");
-    expect(html).toContain(recovery === "signin" ? "Sign in again" : "Re-link bank");
-    expect(html).not.toMatch(/ITEM_LOGIN_REQUIRED|BANK_ACCESS_REFERENCE_UNREADABLE/);
-    expect(html).toContain("14 accounts need an owner.");
+    expect(html).toContain(recovery === "signin" ? "Your bank asks you to sign in again." : "This bank must be linked once more.");
+    expect(html).toContain(recovery === "signin" ? ">Sign in again" : ">Link again");
+    // The code is for support only: inside the closed Account details, never in the row.
+    expect(html.replace(/<details[\s\S]*?<\/details>/g, "")).not.toMatch(/ITEM_LOGIN_REQUIRED|BANK_ACCESS_REFERENCE_UNREADABLE/);
+    expect(html).toContain("14 accounts need an owner: a person or a business.");
     const row = html.split(bank.institution_label!)[1].split("</li>")[0];
     expect(row.match(/<button\b|<a\b/g)).toHaveLength(1);
     expect(row).not.toContain("Choose owners");
@@ -133,9 +136,9 @@ describe("Banks and Access layout", () => {
 
   it("does not repeat the count in the calm owner-choice row (green control)", () => {
     const html = render([waiting]);
-    expect(html).toContain(">Owner needed<");
-    expect(html.match(/2 accounts need an owner\./g)).toHaveLength(1);
-    expect(html).toContain(">Choose owners</a>");
+    expect(html).toContain(">Choose owner<");
+    expect(html.match(/2 accounts need an owner:/g)).toHaveLength(1);
+    expect(html).toMatch(/href="\/app\/connect\/bank#accounts"[^>]*>Choose owner<\/a>/);
   });
 
   it("gives the Technical details summary its own 44 px target", () => {
@@ -147,10 +150,9 @@ describe("Banks and Access layout", () => {
 
   it("shows one sign-in action without a connector code across four distinct states", () => {
     const html = render([waiting, firstSync, healthy, signin]);
-    expect(html).not.toContain("ITEM_LOGIN_REQUIRED");
-    expect(html.match(/Sign in again so this bank can keep sending records\./g)).toHaveLength(1);
-    expect(html.match(/>Sign-in expired</g)).toHaveLength(1);
-    expect(html.match(/>Importing transactions</g)).toHaveLength(1);
+    expect(html.replace(/<details[\s\S]*?<\/details>/g, "")).not.toContain("ITEM_LOGIN_REQUIRED");
+    expect(html.match(/Your bank asks you to sign in again\./g)).toHaveLength(1);
+    expect(html.match(/>Loading</g)).toHaveLength(1);
     // Each name begins a real row; count both button elements and links styled as actions.
     const rows = html.split(/(?:Waiting bank|Loading bank|Current bank|Sign-in bank)/).slice(1);
     expect(rows).toHaveLength(4);
@@ -163,13 +165,13 @@ describe("Banks and Access layout", () => {
     expect(html).not.toContain("Connection details");
     expect(html).toContain("Account details");
     expect(html).not.toMatch(/<details\b[^>]*\bopen/);
-    expect(html).toContain("No complete sync recorded yet.");
+    expect(html).toContain("No full check yet. Your saved records are safe.");
   });
 
   it("uses a verified last complete sync on healthy rows", () => {
     const html = render([healthy]);
     expect(html).toContain("Up to date");
-    expect(html).toContain("Last complete sync");
+    expect(html).toContain("Connected. Last full check today at ");
   });
 
   it("gives a sign-in action without repeating the provider explanation", () => {
@@ -181,7 +183,7 @@ describe("Banks and Access layout", () => {
   it("uses owner wording even when the provider sends a joined detail sentence", () => {
     const detail = "The bank needs review. Your saved history stays available.";
     const html = render([{ ...firstSync, status: "error", status_detail: detail }]);
-    expect(html).toContain("Sync behind");
+    expect(html).toContain("The last check did not finish. We try again by ourselves. Nothing for you to do.");
     expect(html).not.toContain(detail);
   });
 
@@ -195,11 +197,11 @@ describe("Banks and Access layout", () => {
 
   it("shows owner-facing states, coverage caveat, and guarded Disconnect", () => {
     const html = render([waiting, firstSync, healthy, signin]);
-    expect(html).toContain("Owner needed");
-    expect(html).toContain("Importing transactions");
+    expect(html).toContain(">Choose owner<");
+    expect(html).toContain(">Loading<");
     expect(html).toContain("Up to date");
-    expect(html).toContain("Sign-in expired");
-    expect(html).toContain("Answers about money won&#x27;t include this bank until loading finishes.");
+    expect(html).toContain(">Sign in again<");
+    expect(html).toContain("Until this is done, answers may miss some of this bank.");
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
     expect(html.match(/mode=reauthorise/g)).toHaveLength(1);
   });

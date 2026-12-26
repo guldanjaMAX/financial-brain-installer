@@ -155,3 +155,33 @@ test("permanent refusals retain removal review and ownership guards", async () =
   assert.equal(owned.calls.saves, 0);
   assert.equal(owned.receipts.length, 1, "the old owner cannot publish a terminal receipt");
 });
+
+for(const source of ['microsoft','workmail'])test('Outlook mail is screened locally before splitting '+source,async()=>{
+  const f=fixture({statuses:[{status:'created'},{status:'created'}]});
+  const read=f.options.sync,delivered=[];
+  const value='provider'+'A4'.repeat(10),link='https://example.invalid/order?token='+value;
+  const marker=['sk','proj','M4'.repeat(20)].join('-');
+  f.options.sync=async args=>{
+    const result=await read(args);
+    for (const [index,doc] of result.documents.entries()) {
+      doc.source_type='microsoft';
+      doc.source_id='outlook:message:'+index;
+      doc.metadata={workload:'outlook',snippet:link};
+      doc.content='Synthetic total 38.42 '+link+(index?' invoice'.repeat(60000)+' '+marker:'');
+    }
+    return result;
+  };
+  const send=async args=>({results:args.docs.map(doc=>({source_id:doc.source_id,status:"created"}))});
+  f.options.sendBatch=async args=>{delivered.push(...args.docs);return send(args);};
+  const result=await runProviderConnector({...f.options,source});
+  assert.equal(f.calls.sync,1);
+  assert.equal(delivered.length,1,'one clean copy crosses the real transport');
+  assert.equal(delivered[0].source_id,'outlook:message:0');
+  assert.match(delivered[0].content,/38\.42 .*order\?token=\[REDACTED\]/);
+  for (const text of [value,marker]) assert.equal(JSON.stringify([delivered,f.receipts]).includes(text),false);
+  assert.equal(result.tally.withheld,1);
+  assert.equal(result.tally.sent,1);
+  assert.equal(f.receipts.at(-1).docs_refused,1);
+  assert.equal(f.receipts.at(-1).files_seen,2);
+  assert.equal(result.cursor_advanced,true);
+});

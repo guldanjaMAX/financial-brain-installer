@@ -170,6 +170,13 @@ test('the daily response keeps an earlier purchase when the current listing reus
     assert.deepEqual([rows[0].id,rows[0].txn_uid,rows[0].category],[prior.id,prior.txn_uid,'supplies']);
     assert.notEqual(rows[0].txn_uid,rows[1].txn_uid);
   }
-  assert.deepEqual(s.requests.map(r=>r.days),[3,3,3]);
+  // Days four and five had no pull. After the usual request of day six,
+  // one more covers the payments made after day three's morning check.
+  assert.deepEqual(s.requests, [
+    { day: 3, from: '2026-12-01', days: 3 },
+    { day: 6, from: '2026-12-04', days: 3 },
+    { day: 6, from: '2026-12-03', days: 1 },
+    { day: 7, from: '2026-12-05', days: 3 },
+  ]);
   assert.equal(s.unfinished(),0);
 });

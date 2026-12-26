@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {fixture} from './helpers/gmail-batch-fixture.mjs';
 import {listMessagePage} from '../connectors/gmail.mjs';
+import {createTokenProvider} from '../connectors/google-auth.mjs';
+import {ingestEnvelopes} from '../connectors/google-calendar.mjs';
 const NOW=Date.parse('2026-12-02T12:00:00Z');
 test('an odd daily allowance reaches the actual Gmail page request',async t=>{
  t.mock.timers.enable({apis:['Date'],now:NOW});
@@ -40,4 +42,22 @@ test('a short third of the remaining budget gives one request, an expired budget
    assert.equal(tokens+fetches,0);
   }
  }
+});
+test('a new Google sign-in token can be fetched when half a millisecond is left over',async()=>{
+ for(const remaining of [28500.5,1000/3,0.5]){
+  let fetches=0;
+  const token=createTokenProvider({clientId:'c',refreshToken:'r',fetchImpl:async(_url,init)=>{
+   fetches++;assert.ok(init.signal);return Response.json({access_token:'t',expires_in:3600});
+  }});
+  assert.equal(await token({deadlineAt:NOW+remaining,now:()=>NOW}),'t');
+  assert.equal(fetches,1);
+ }
+});
+test('a calendar event is sent when half a millisecond is left over',async()=>{
+ let fetches=0;
+ const out=await ingestEnvelopes({baseUrl:'https://brain.example.test',adminKey:'k',
+  envelopes:[{source_id:'e1'}],now:()=>NOW,deadlineAt:NOW+20000.5,sleep:async()=>{},
+  fetchImpl:async(_url,init)=>{fetches++;assert.ok(init.signal);return Response.json({action:'created'});}});
+ assert.equal(fetches,1);
+ assert.deepEqual(out.errors,[]);
 });

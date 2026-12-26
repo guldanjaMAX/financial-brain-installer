@@ -84,6 +84,27 @@ test("keys from the wrong Plaid environment are explained with the --replace-key
   } finally { fixture.close(); }
 });
 
+test("Plaid Link customization has a specific fix without exposing the provider reply", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(NOW) });
+  const fixture = await createProductFixture({ env: ENV });
+  t.after(() => fixture.close());
+  let calls = 0;
+  const { status, body } = await postLinkToken(fixture, async () => {
+    calls++;
+    return plaidError("INVALID_LINK_CUSTOMIZATION", "INVALID_INPUT", "fixture provider detail");
+  });
+  assert.equal(calls, 1);
+  assert.equal(status, 502);
+  assert.equal(body.code, "INVALID_LINK_CUSTOMIZATION");
+  assert.equal(body.reason, "link_customization");
+  const line = "Please publish your reason for linking in the Plaid dashboard.";
+  assert.equal(body.error, line);
+  assert.equal(bankFeedOwnerErrorMessage(body, status), line);
+  assert.equal(bankFeedOwnerErrorMessage({ reason: body.reason }, status), line);
+  assert.match(bankFeedOwnerErrorMessage({ ...body, outcome_unknown: true, retry_safe: false }, 503),
+    /Please do not try again yet/);
+});
+
 test("an unrelated invalid field keeps the generic retry message and its reference code", async () => {
   const fixture = await createProductFixture({ env: ENV });
   try {
@@ -708,8 +729,8 @@ test("saved connection copy names pending owners and keeps first-sync progress c
     });
     const rows = nodes.get("connections").children;
     assert.equal(rows.length, 2, "both connection-message arms were rendered");
-    assert.ok(textOf(rows[0]).includes("△ Needs you · 2 accounts need an owner."), textOf(rows[0]));
-    assert.ok(textOf(rows[1]).includes("○ Working on it · Loading your transactions."), textOf(rows[1]));
+    assert.ok(textOf(rows[0]).includes("2 accounts need an owner: a person or a business. New records wait until you choose."), textOf(rows[0]));
+    assert.ok(textOf(rows[1]).includes("Connected. Your first records are on their way."), textOf(rows[1]));
   } finally { fixture.close(); }
 });
 

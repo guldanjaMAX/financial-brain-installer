@@ -369,7 +369,8 @@ test("R152-03: non-UTF-8 Windows stdin preserves ASCII and Unicode receipt paths
             // escapes retain the exact path under either console code page.
             const request = JSON.parse(Buffer.from(options.input, "utf8").toString("latin1"));
             lookups++;
-            const found = fs.existsSync(request.path);
+            // On a Mac, Node's Windows path rules turn the fixture's slashes round.
+            const found = fs.existsSync(process.platform === "win32" ? request.path : request.path.replaceAll("\\", "/"));
             return { status: found ? 0 : 1, stdout: Buffer.from(found ? "private" : ""), stderr: Buffer.alloc(0) };
           },
         });

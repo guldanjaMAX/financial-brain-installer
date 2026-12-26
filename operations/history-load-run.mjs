@@ -5,10 +5,11 @@ import { canonicalSourceIngestStatePath } from './source-ingest-lock.mjs';
 import { localDriveScopeReceipt } from './drive-scope-receipt.mjs';
 import { sameDriveScope } from '../worker/src/lib/drive-source-scope.js';
 import { configuredRefreshClient } from './refresh-ownership.mjs';
-import { parseGmailBinding, gmailDigest, GMAIL_ORIGINS } from '../worker/src/lib/gmail-refresh-protocol.js';
+import { gmailItemFault, parseGmailBinding, gmailDigest, GMAIL_ORIGINS } from '../worker/src/lib/gmail-refresh-protocol.js';
 import { HISTORY_CURSOR_FORMAT, HISTORY_BRIDGE_VERSION, parseHistoryCursor } from '../worker/src/lib/gmail-history-protocol.js';
 import { EMAIL_ATTACHMENT_LIMITS } from '../worker/src/lib/email-attachments.js';
 import { createRefreshBudget } from '../worker/src/lib/refresh-runner.js';
+import {gmailTransferEnvelope} from '../worker/src/lib/gmail-attachment-state.js';
 import {readMessage as readStructuredMessage,readAttachment} from '../worker/src/lib/cloud-gmail-reader.js';
 const incomplete=()=>Object.assign(new Error('History loading is incomplete. Saved progress is retained.'),{code:'HISTORY_LOAD_PENDING'});
 export function durableRetryAt(error,now) {
@@ -60,22 +61,30 @@ export async function runHistoryLoadSlice({client,source='gmail',read,now=Date.n
       const result=await budget.timed(()=>read({state:owned,operation,id:c.pending?.ids[0],pageToken:c.pageToken,
         history:c.history,continuation:c.continuation,budget:sourceBudget,context,position:c.pending?.attachments}));
       let proposal;
-      if(operation==='profile') {
+      if(['message','attachment'].includes(operation) && !sourceBudget.providerHold && gmailItemFault(result)) {
+        proposal={from:cursor,type:'defer'};
+      } else if(operation==='profile') {
         if(await gmailDigest(result.mailbox)!==binding.mailbox)throw incomplete();
         verified=true;proposal={from:cursor,type:'anchor',history:result.historyId};
       } else if(operation==='message') {
+        if (result.code) throw incomplete();
         // Legacy/injected readers without a durable MIME plan cannot certify
         // independent children that they returned but never submitted.
         const attachments=result.attachments?.filter(x=>x.status!=='inline_excluded')??[];
         if(result.envelope&&attachments.length)result.envelope={...result.envelope,text_reliable:false,
           partial_flags:{...result.envelope.partial_flags,attachments_omitted:true,attachments_omitted_count:attachments.length}};
-        const content=result.envelope?.content;
+        const safe=gmailTransferEnvelope(result.envelope);
+        const content=safe?.content;
         const withinBound=typeof content==='string' && new TextEncoder().encode(content).length<=450000;
         const outcome=result.envelope && withinBound?'loaded':result.envelope?'blocked':result.policy_skip || result.removal_cause==='explicit_deletion'?'excluded':'blocked';
-        proposal={from:cursor,type:'message',id:c.pending.ids[0],result:{outcome,...(outcome==='loaded'?{envelope:result.envelope,
+        proposal={from:cursor,type:'message',id:c.pending.ids[0],result:{outcome,...(outcome==='loaded'?{envelope:safe,
           ...(result.attachmentsComplete?{attachmentsComplete:true}:{})}:{})}};
       } else if(operation==='attachment') {
         if(result.code)throw incomplete();
+        if(result.envelope) {
+          result.envelope=gmailTransferEnvelope(result.envelope);
+          if(!result.envelope)throw incomplete();
+        }
         proposal={from:cursor,type:'attachment',result};
       } else if(operation==='inventory')proposal={from:cursor,type:'page',page:result};
       else if(result.expired)proposal={from:cursor,type:'expired'};
@@ -126,6 +135,7 @@ export function createLocalHistoryReader({tokenProvider,loadStore,storageOptions
     // attachment would otherwise be downloaded twice and could exceed the
     // baseline's response budget before its bounded child cursor existed.
     const full=await readStructuredMessage(id,await structuredDeps());
+    if(!budget.providerHold && gmailItemFault(full))return full;
     if(full.code||full.cursor_blocking)throw incomplete();
     if(full.outcome==='excluded')return {policy_skip:true};
     if(full.outcome==='removed')return full.reason==='deleted'?{removal_cause:'explicit_deletion'}:{policy_skip:true};

@@ -1,3 +1,4 @@
+import {holdRead,clearRead,dueReads,hasRetry} from './refresh-item-retry.js';
 import { prepare, preparedPayloadDigest } from './commit-boundary.js';
 import { gmailAuthority, installationAuthority } from './gmail-refresh.js';
 import { gmailDigest } from './gmail-refresh-protocol.js';
@@ -47,21 +48,43 @@ export function calendarRefreshRegistration({ now = Date.now } = {}) {
     }
     async function build(proposal, cursor, current) {
       const unit = calendarTransition(proposal, cursor, scope);
+      if (proposal.retryId && !(await dueReads(env,row.source,now())).includes(proposal.retryId)) throw calendarFailure();
       const guards = [check(`EXISTS(SELECT 1 FROM sources WHERE name='calendar' AND kind='calendar' AND scope=?)
         AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND client_slug=? AND installed_at=?)`,
         scopeText, current.client_slug, current.installed_at)];
       if (row.mode === 'cloud') guards.push(check(`EXISTS(SELECT 1 FROM google_cloud_connections
         WHERE tenant_id='primary' AND state_hash=? AND token_sealed IS NOT NULL AND scopes=? AND client_id=? AND redirect_uri=?)`,
         binding.consent, current.scopes, env.GOOGLE_CLIENT_ID, env.GOOGLE_OAUTH_REDIRECT_URI));
+      // The status statement follows ledger changes, including a failure
+      // on the last event. A quiet sync cannot clear a missing event.
+      const eventId=proposal.retryId ?? proposal.event?.id;
+      const beforeStatus=guards.length;
+      let afterStatus=beforeStatus;
+      const defer=async () => {
+        // Preserve identity and removal checks, discard the provisional
+        // success receipt and clear operation when this read is incomplete.
+        guards.splice(beforeStatus,afterStatus-beforeStatus);
+        guards.push(await holdRead(env,row.source,eventId,'event',now()));
+        guards.push(prepare("UPDATE sources SET status='pending',stale_reason=COALESCE(stale_reason,'CALENDAR_REFRESH_PENDING') WHERE name='calendar'"));
+        return {...unit,guards};
+      };
+      if (proposal.retryId && !proposal.event) return defer();
+      if (eventId) guards.push(clearRead(row.source,eventId));
       if (unit.complete) guards.push(prepare(`UPDATE sources SET last_ingest_at=${nowSQL},
         status=CASE WHEN stale_reason IS NULL OR stale_reason='CALENDAR_REFRESH_PENDING' THEN 'ready' ELSE status END,
         stale_reason=CASE WHEN stale_reason='CALENDAR_REFRESH_PENDING' THEN NULL ELSE stale_reason END
-        WHERE name='calendar'`));
+        WHERE name='calendar' AND NOT ${hasRetry('calendar')}`));
       else guards.push(prepare(`UPDATE sources SET status='indexing',stale_reason=COALESCE(stale_reason,'CALENDAR_REFRESH_PENDING')
         WHERE name='calendar'`));
+      afterStatus=guards.length;
       if (!proposal.event) return { ...unit, guards };
 
-      const result = buildEnvelope(proposal.event, options);
+      let result;
+      try { result=buildEnvelope(proposal.event, options); }
+      catch (error) {
+        if (error instanceof TypeError && eventId) return defer();
+        throw error;
+      }
       const uid = 'calendar:' + result.source_id;
       const prior = await env.DB.prepare('SELECT meta,date_source,deleted_at FROM documents WHERE doc_uid=?').bind(uid).first();
       const meta = prior ? JSON.parse(prior.meta) : null;
@@ -87,7 +110,7 @@ export function calendarRefreshRegistration({ now = Date.now } = {}) {
         return { ...unit, guards };
       }
       if (result.kind === 'skip') {
-        if (prior || result.reason === 'event has no start time') throw calendarFailure();
+        if (prior || result.reason === 'event has no start time') return defer();
         return { ...unit, guards };
       }
       const updated = Date.parse(result.envelope.metadata.updated);
@@ -97,7 +120,7 @@ export function calendarRefreshRegistration({ now = Date.now } = {}) {
       const incoming = restampFirstPartySourceProvenance(sanitizeEnvelope(result.envelope), {
         sourceType: 'calendar', textSource: 'native', textReliable: true,
       });
-      if (scanEnvelope(incoming).shouldRefuse) throw calendarFailure();
+      if (scanEnvelope(incoming).shouldRefuse) return defer();
       const digest = await gmailDigest(encode(incoming));
       const built = await prepareD1RefreshDocument(env, incoming, { digest, observedAt: now() });
       if (!built.atomic_statements) return { ...unit, guards };
@@ -108,7 +131,15 @@ export function calendarRefreshRegistration({ now = Date.now } = {}) {
         chunks: built.chunks, statements: statements.slice(0, 1), debt: statements.slice(1),
       } };
     }
+    let checkedRetries=false;
+    async function proposalContext() {
+      if (checkedRetries) return null;
+      checkedRetries=true;
+      const [retryId]=await dueReads(env,row.source,now());
+      return retryId ? {retryId} : null;
+    }
     return {
+      proposalContext,
       binding: row.binding, cursorFormat: CALENDAR_REFRESH_FORMAT, bridgeVersion: CALENDAR_REFRESH_FORMAT,
       origins: CALENDAR_ORIGINS,
       async next({ cursor, budget }) {
@@ -116,15 +147,16 @@ export function calendarRefreshRegistration({ now = Date.now } = {}) {
         const acquired = await googleCloudAccessToken(env, { expectedStateHash: binding.consent,
           transport: (url, opts) => budget.request(url, opts, { metadata: true }) });
         if (!acquired.accessToken) throw Object.assign(calendarFailure(), { retryAfter: acquired.retryAfter });
+        const retryId=(await proposalContext())?.retryId;
         let proposal;
         try {
-          proposal = await readCalendarProposal({ cursor, scope, budget, accessToken: acquired.accessToken });
+          proposal = await readCalendarProposal({ cursor, scope, budget, retryId, accessToken: acquired.accessToken });
         } catch (error) {
           if (!error.rejectedToken) throw error;
           const renewed = await googleCloudAccessToken(env, { expectedStateHash: binding.consent, rejectedToken: acquired.accessToken,
             transport: (url, opts) => budget.request(url, opts, { metadata: true }) });
           if (!renewed.accessToken) throw Object.assign(calendarFailure(), { retryAfter: renewed.retryAfter });
-          proposal = await readCalendarProposal({ cursor, scope, budget, accessToken: renewed.accessToken });
+          proposal = await readCalendarProposal({ cursor, scope, budget, retryId, accessToken: renewed.accessToken });
         }
         return build(proposal, cursor, current);
       },

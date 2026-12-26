@@ -253,7 +253,10 @@ for (const collision of [false, true]) {
     assert.equal(body.evidence_gate.fact_span, undefined);
     // 0.4.28 attributes the observed balance to its dated source record.
     assert.match(body.answer, /As of 2026-10-07, the record .* says: "Bank account Checking: balance USD 1,201\.00/);
-    assert.equal(body.confidence.percent, 51);
+    // 0.4.36 gave 51. A reading now also gives up eight points when the search
+    // for newer versions of the cited record did not finish, as here.
+    assert.equal(body.confidence.percent, 43);
+    assert.ok(body.confidence.deductions.some(item => item.amount === 8 && /^Related-record discovery did not complete/.test(item.reason)));
     assert.match(body.answer, /1,201\.00/);
     assert.ok(!body.answer.includes(VALUES.address));
     assert.deepEqual(body.citations.map((doc) => doc.n), probe.seen.observed.evidence);
@@ -315,6 +318,14 @@ for (const [field, value] of Object.entries(VALUES)) {
 }
 
 const second = (overrides) => record({ doc_uid: "curated:contact-two", chunk_uid: "curated:contact-two#0", source_id: "contact-two", ...overrides });
+// Records without a client label are never set aside by the subject step, so
+// twelve of them fill the citation window and a thirteenth stays outside it.
+const fullWindow = [record({ client: null }), ...Array.from({ length: 11 }, (_, index) => record({
+  doc_uid: `curated:unrelated-${index}`, chunk_uid: `curated:unrelated-${index}#0`, source_id: `unrelated-${index}`,
+  client: null, text: "Name: Different Subject\nAddress: 300 Example Street",
+}))];
+const movedMail = second({ client: null, title: "Mail from Example Contact", document_date: ANCHOR - 3600000,
+  text: "From: Example Contact\nSubject: We moved\n\nExample Contact has moved. The new address is 200 Example Lane, Example City, AZ 85001." });
 const fallbackCases = [
   ["conflicting address", { rows: [record(), second({ text: record().text.replace(VALUES.address, "200 Example Lane") })] }],
   ["two people with the same name", { rows: [record(), second({ text: record().text.replace(VALUES.email, "second@example.invalid") })] }],
@@ -353,11 +364,9 @@ const fallbackCases = [
     rows: [record({ client: "my accountant", text: record().text.replace("Name: Example Contact", "Name: my accountant") })],
   }],
   ["conflict after the citation window", {
-    rows: [record(), ...Array.from({ length: 11 }, (_, index) => record({
-      doc_uid: `curated:unrelated-${index}`, chunk_uid: `curated:unrelated-${index}#0`, source_id: `unrelated-${index}`,
-      client: "Different Subject", text: "Name: Different Subject\nAddress: 300 Example Street",
-    })), second({ text: record().text.replace(VALUES.address, "200 Example Lane") })],
+    rows: [...fullWindow, second({ client: null, text: record().text.replace(VALUES.address, "200 Example Lane") })],
   }],
+  ["newer mail without a client label", { rows: [record(), movedMail] }],
 ];
 for (const [label, options] of fallbackCases) {
   test(`${label} reaches retrieval and keeps the normal answer path`, async (t) => {
@@ -373,6 +382,32 @@ for (const [label, options] of fallbackCases) {
     }
   });
 }
+
+test("a full citation window without a conflict still gives the exact contact fact", async (t) => {
+  const { body, counts } = await run(t, { rows: fullWindow });
+  assert.equal(body.results.length, 12);
+  assert.equal(counts.answer + counts.verifier, 0);
+  assert.equal(body.evidence_gate.method, "exact_contact_fact", "only the thirteenth record can decline the shortcut");
+});
+
+test("a newer unlabelled mail about the same person stays beside the labelled contact record", async (t) => {
+  const { body } = await run(t, { rows: [record(), movedMail] });
+  assert.deepEqual(body.results.map((row) => row.source_id), ["contact-one", "contact-two"]);
+  assert.match(body.answer, /100 Example Road/);
+  assert.match(body.answer, /As of 2026-10-07, the record "Mail from Example Contact" says: .*200 Example Lane/,
+    "the owner sees the newer address with its date and source");
+  assert.deepEqual(body.citations.map((doc) => doc.n), [1, 2]);
+});
+
+test("records about someone else stay out of a named contact's reading", async (t) => {
+  const { body } = await run(t, { rows: [record(),
+    second({ client: "Another Contact", text: "Example Contact forwarded this.\nName: Another Contact\nAddress: 300 Example Street" }),
+    second({ doc_uid: "curated:third", chunk_uid: "curated:third#0", source_id: "third", client: null,
+      title: "Other note", text: "Name: Another Contact\nAddress: 400 Example Street" }),
+  ] });
+  assert.deepEqual(body.results.map((row) => row.source_id), ["contact-one"]);
+  assert.doesNotMatch(JSON.stringify(body), /300 Example Street|400 Example Street/);
+});
 
 test("revoked access stops before retrieval while authorized controls reach it", async (t) => {
   const { status, counts } = await run(t, { authorized: false });
@@ -403,10 +438,11 @@ test("native multiline card keeps exact offsets when semantic search has no hit"
 });
 
 test("fact citation keeps its retrieval number beyond the requested result limit", async (t) => {
+  // Neither record carries a client label, so the subject step keeps both.
   const { body, counts } = await run(t, { rows: [record({
     doc_uid: "curated:other", chunk_uid: "curated:other#0", source_id: "other",
-    client: "Different Subject", text: "Name: Different Subject\nAddress: 300 Example Street",
-  }), record()] });
+    client: null, text: "Name: Different Subject\nAddress: 300 Example Street",
+  }), record({ client: null })] });
   assert.equal(counts.answer + counts.verifier, 0);
   assert.equal(body.evidence_gate.method, "exact_contact_fact");
   assert.deepEqual(body.citations.map(c => c.n), [1, 2]);

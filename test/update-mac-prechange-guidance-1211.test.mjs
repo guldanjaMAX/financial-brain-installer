@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { updateFixture } from './fixtures/update-completion-1202.mjs';
 import { reportAnticipatedCliFailure } from '../brain.mjs';
-import { acquireBrainLifecycleLock } from '../operations/brain-lifecycle-lock.mjs';
+import { acquireBrainLifecycleLock, BRAIN_BUSY_WORDS } from '../operations/brain-lifecycle-lock.mjs';
 
 for (const fault of ['held-lock', 'install-state', 'corpus-inventory']) test(`Mac ${fault} stop gives one action without Terminal after the real decision`, async t => {
   const f = updateFixture(t, { installedVersion: '0.4.46', throughSchema: 101, acceptanceOptions: { healthyRetrieval: true } });
@@ -35,7 +35,7 @@ for (const fault of ['held-lock', 'install-state', 'corpus-inventory']) test(`Ma
   const output = [];
   assert.equal(reportAnticipatedCliFailure(error, { write: line => output.push(line) }), true);
   const expected = fault === 'held-lock'
-    ? 'Another import is still running; wait for it to finish, then ask me to update your Brain again.'
+    ? BRAIN_BUSY_WORDS
     : 'The connection needed for this update could not be checked; say "Help with my Brain" so I can check it and retry the update.';
   assert.deepEqual(output, [expected]);
 });

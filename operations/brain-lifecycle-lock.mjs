@@ -29,6 +29,15 @@ import { removeFileWithRetrySync, replaceFileWithRetrySync } from "./rename-retr
 
 const CURRENT_PROCESS_INSTANCE = `process-lifetime:${randomBytes(16).toString("hex")}`;
 const WINDOWS_PROCESS_START = /^win32:\d{15,20}$/u;
+const WINDOWS_EPOCH_TICKS = 621_355_968_000_000_000n;
+
+/** Windows gives the number of a stopped process to a new one. A process that
+ * began after this instant cannot be the one that wrote something at it. Any
+ * doubt is false: only the operating system's own start time is evidence. */
+export function processStartedAfter(processStart, instantMs) {
+  if (typeof processStart !== "string" || !WINDOWS_PROCESS_START.test(processStart) || !Number.isFinite(instantMs)) return false;
+  return Number((BigInt(processStart.slice(6)) - WINDOWS_EPOCH_TICKS) / 10_000n) > instantMs + 2_000;
+}
 
 const OWNER_RE = /^owner-(\d+)-([a-f0-9]{32})\.json$/u;
 const OWNER_FILE = "owner.json";
@@ -40,9 +49,14 @@ import { BrainLifecycleLockError, resolveBrainLockRoot, resolveBrainAccountLockR
   resolveLegacyBrainLockRoot, legacyBrainLockUnavailable, announcePrivateBrainLock } from "./brain-lock-root.mjs";
 export { BrainLifecycleLockError } from "./brain-lock-root.mjs";
 
+/** The holder is not always a load, so the owner's words name no kind of work. */
+export const BRAIN_BUSY_WORDS = "Your Brain is busy with another task, so this has to wait. Try again in about 15 minutes. " +
+  'If it is still busy after an hour, say "Help with my Brain" in Claude.';
+
 function failure(code, message, options) {
-  return new BrainLifecycleLockError(code, code === "brain_lifecycle_busy"
-    ? `${message} UPDATE_BRAIN_BUSY: https://financialbrain.ai/help/UPDATE_BRAIN_BUSY` : message, options);
+  if (code !== "brain_lifecycle_busy") return new BrainLifecycleLockError(code, message, options);
+  return Object.assign(new BrainLifecycleLockError(code,
+    `${message} UPDATE_BRAIN_BUSY: https://financialbrain.ai/help/UPDATE_BRAIN_BUSY`, options), { ownerMessage: BRAIN_BUSY_WORDS });
 }
 
 function boundedEnvironment(environment, names) {
@@ -93,7 +107,7 @@ export function processStartIdentity(pid, {
   return null;
 }
 
-function dailyProcessStartIdentity(pid, { platform }) {
+export function dailyProcessStartIdentity(pid, { platform }) {
   // Only the Windows catch-up path uses the OS process-start proof. The
   // POSIX ps timestamp lacks the precision required to distinguish reuse.
   if (platform !== "win32" || process.platform !== "win32") return null;
@@ -488,6 +502,12 @@ function acquireLifecycleSlot({
     return typeof observedStart === "string" && WINDOWS_PROCESS_START.test(observedStart)
       ? observedStart === owner.process_start : null;
   };
+  // Every operation can leave a lock when its process is stopped. Its holder
+  // beats every few seconds, so a live process that began after the last beat
+  // (and after the lock was taken) only inherited the number.
+  const numberReused = (owner, live, stale) => platform === "win32" && stale && live === true && !owner.empty &&
+    owner.pid !== process.pid &&
+    processStartedAfter(identifyProcess(owner.pid, { platform }), Math.max(owner.mtimeMs, Date.parse(owner.created_at)));
   const currentTime = () => {
     const value = now();
     if (!(value instanceof Date) || !Number.isFinite(value.getTime())) throw new TypeError("the lifecycle lock clock is invalid");
@@ -603,7 +623,7 @@ function acquireLifecycleSlot({
         owner,
         live,
         contenderProcessInstance: contenderInstance,
-      }) || recycled;
+      }) || recycled || numberReused(owner, live, stale);
       // The forward updater explicitly opts into recovery. A published owner
       // whose PID is definitely gone cannot resume writing; confirm that fact
       // again under the reaper guard instead of stranding the retry for 30m.
@@ -640,7 +660,7 @@ function acquireLifecycleSlot({
             owner: current,
             live: currentLive,
             contenderProcessInstance: contenderInstance,
-          }) || dailyProcessMatch(current, currentLive) === false;
+          }) || dailyProcessMatch(current, currentLive) === false || numberReused(current, currentLive, currentStale);
           if (current.token === owner.token && current.mtimeMs === owner.mtimeMs &&
               ((currentStale && currentDead) || (canRecover(owner, live) && canRecover(current, currentLive)))) {
             assertSameDirectory(path, recoveryDirectory);

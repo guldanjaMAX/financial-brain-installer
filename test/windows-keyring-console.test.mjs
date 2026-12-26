@@ -231,9 +231,8 @@ test("brain update preserves a separate-console keyring refusal and gives the ow
       // Inherited console output is deliberately unavailable for diagnosis.
       // Preserve the bounded keyring refusal and replace CLI homework only
       // in the owner rendering; the assistant retains the technical message.
-      assert.match(error.ownerMessage, /protected storage/);
-      assert.equal((error.ownerMessage.match(/Click /g) || []).length, 1);
-      assert.match(error.ownerMessage, /Click back into this assistant conversation/);
+      assert.match(error.ownerMessage, /^Cloudflare sign-in did not finish\./);
+      assert.match(error.ownerMessage, /Say "Help with my Brain" in this chat/);
       assert.doesNotMatch(error.ownerMessage, /\brun\b|\btype\b|hidden token entry|saved Cloudflare key/i);
       return true;
     });

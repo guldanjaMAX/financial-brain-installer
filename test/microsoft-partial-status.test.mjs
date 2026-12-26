@@ -190,7 +190,8 @@ for (const failure of ["delivery", "calendar"]) {
     assert.equal(f.row.freshness.state, "broken");
     assert.equal(f.health.state, "broken");
     assert.equal(f.owner.state, "broken");
-    assert.match(f.health.reason, /did not finish/);
+    // Microsoft answered 503 for the calendar: the owner waits. Our own delivery failed: the installer retries.
+    assert.match(f.health.reason, failure === "calendar" ? /^The source is temporarily unavailable\. It is safe to try again later\./ : /did not finish/);
     assert.equal(f.health.days_since_ingest, 39);
     assert.equal(f.row.receipt.last_ingest_receipt_at, BEFORE);
     assert.match(f.logs, /Needs you:/);

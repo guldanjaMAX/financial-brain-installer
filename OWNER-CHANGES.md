@@ -12,13 +12,20 @@
 - Account endings can come from an unambiguous account label when the bank leaves the separate field blank.
 - Later bills from the same supplier no longer look like reversals of a refund.
 - Assistant search, document and answer results use your local day and time for messages and calls when your time zone is known.
-- After this update, your Brain checks Gmail again for messages it may have skipped. Gmail shows “catching up” until the check finishes.
 - An unreadable attachment is reported separately from the result of a completed mailbox update.
 - Short questions can reach the reader without the assistant adding dates or places to search.
 - “What came in today?” identifies a mail-only answer. Asking how much came in or naming an account keeps the question about money.
 - You can find texts for a day without knowing who sent them.
 - For an upcoming event you name, the assistant is prompted to look for newer requests to reschedule it.
 - Search and answers warn you when a source stopped loading and give the last recorded load time.
+- A source that still brings in new records is no longer called stopped. You see when the last new record was saved and how many files still wait.
+- The status line, your answers, the phone, the note in front of a search, the daily report and the Settings page now say the same about a source, in the same words.
+- A source is called behind when its next load is late. It is called stopped when nothing came in for three times its usual pause, and for at least three days.
+- The Settings page and the status line no longer ask you to review files that were deleted in Google Drive. Your Brain keeps its copies, and you do not have to do anything.
+- The mail list, the search reply and the health answer give the same time for the last mail load.
+- Texts that are still being saved are shown too, with a note that their last messages may be missing.
+- A payment that stands in an old bank file and in the bank link counts once, also on the days where the file ends and the link begins, and also when the bank words the payee in another way. A payment that is not clearly the same stays counted and is shown as a possible double.
+- When you ask what you have to do after a meeting, your Brain also reads the next steps in the meeting notes and says where they come from.
 - During an upgrade, recorded amounts stay available when the daily bank comparison is missing. The answer explains which check is missing.
 - Spending keeps the card purchase and shows the matching repayment separately, along with moves between your accounts.
 - When a linked loan acknowledges a matching payment, the answer separates it from purchases and flags interest and fees for review.

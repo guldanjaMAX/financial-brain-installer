@@ -111,3 +111,10 @@ export async function validateSessionCookie(request, env, currentGeneration, now
 export function clearSessionCookie() {
   return `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`;
 }
+
+// Navigation only. Clear it on return and on explicit sign-out.
+export const BANK_RETURN_PREFIX = "__Host-brain-bank-return=";
+export function bankReturnCookie(remember = "") {
+  return BANK_RETURN_PREFIX + encodeURIComponent(remember) +
+    "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" + (remember ? 3600 : 0);
+}

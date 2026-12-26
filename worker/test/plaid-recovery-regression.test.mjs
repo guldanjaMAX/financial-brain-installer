@@ -34,23 +34,33 @@ function provider() {
 
 class Node {
   constructor() { this.children = []; this.textContent = ""; this.disabled = false; this.value = ""; }
+  querySelectorAll() { return []; }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
 }
 // Execute the shipped inline script and its actual owner mutation routes. Only
 // unrelated read views and the provider SDK are fakes; storage survives reloads.
-async function tab(f, fetchImpl, storage = new Map()) {
+async function tab(f, fetchImpl, storage = new Map(), search = "") {
   const nodes = new Map();
   const node = id => { if (!nodes.has(id)) nodes.set(id, new Node()); return nodes.get(id); };
   const headers = await f.ownerHeaders();
-  const requests = [], responses = [], opened = [];
+  const requests = [], responses = [], opened = [], reads = [];
+  const location = new URL("https://brain.invalid/app/connect/bank" + search);
   const context = vm.createContext({
     document: { getElementById: node, createElement: () => new Node() },
-    crypto, URLSearchParams, location: { search: "", href: "https://brain.invalid/app/connect/bank" },
+    crypto, URL, URLSearchParams, location,
+    history: { replaceState(_state, _title, url) { location.href = new URL(url, location).href; } },
     sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     Plaid: { create: config => ({ open: () => opened.push(config) }) },
     setTimeout: () => 0,
     fetch: async (path, init = {}) => {
+      if (search && path === "/api/bank-feed/status") {
+        const url = new URL(path, location);
+        const response = await handleBankFeed(f.env, new Request(url, { ...init, headers: { ...init.headers, ...headers } }),
+          url, path, { bankFeedNow: NOW, bankFeedFetchImpl: fetchImpl });
+        reads.push(await response.clone().json());
+        return response;
+      }
       if (!["/api/bank-feed/link-token", "/api/bank-feed/exchange"].includes(path)) return json({ entities: [], accounts: [], connections: [], summary: {} });
       requests.push({ path, body: JSON.parse(init.body) });
       const url = new URL(path, "https://brain.invalid");
@@ -64,7 +74,8 @@ async function tab(f, fetchImpl, storage = new Map()) {
   const scripts = [...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)].map(m => m[1]).filter(Boolean);
   assert.equal(scripts.length, 1);
   vm.runInContext(scripts[0], context);
-  return { storage, requests, responses, nodes, opened, connect: () => node("start").onclick(),
+  await vm.runInContext("initialConnections", context);
+  return { storage, requests, responses, nodes, opened, reads, connect: () => node("start").onclick(),
     finish: (institution = "synthetic-bank") => opened.at(-1).onSuccess("synthetic-public-next", {
       institution: { institution_id: institution, name: "Synthetic Bank" },
       accounts: [{ id: "incoming-account", name: "Operating", mask: "1234" }],
@@ -295,4 +306,39 @@ test("identical invalid pages back off to a daily cap, remain visible, and reset
     assert.equal(queue().attempts, 1);
     assert.equal(Date.parse(queue().due_at) - Date.parse(at), 5 * 60_000);
   } finally { f.close(); }
+});
+
+test("website returns follow the exact saved operation across copied tabs and keep duplicate review", async t => {
+  const f = await createProductFixture({ env: CONFIG });
+  t.after(() => f.close());
+  const p = provider();
+  const start = async ref => {
+    const saved = await link(f, ref, p.fetchImpl);
+    return new Map([["bank_link_session", JSON.stringify(saved)], ["bank_link_request_id:connect:", ref]]);
+  };
+  const first = await start("fixture-session-first");
+  const copy = new Map(first);
+  const second = await start("fixture-session-second");
+  const comeBack = storage => tab(f, p.fetchImpl, storage, "?oauth_state_id=fixture");
+  const page = await comeBack(first);
+  assert.equal(page.opened.length, 1);
+  await page.finish();
+  assert.equal(page.responses[0].item_ref, "item-1");
+  const replay = await comeBack(copy);
+  assert.equal(replay.reads[0].connections.length, 1);
+  assert.equal(replay.reads[0].link_return, "completed");
+  assert.equal(replay.opened.length, 0);
+  assert.equal(replay.storage.has("bank_link_request_id:connect:"), false);
+  const next = await comeBack(second);
+  assert.equal(next.reads[0].link_return, "ready");
+  assert.equal(next.opened.length, 1);
+  await next.finish();
+  assert.equal(next.requests[0].path, "/api/bank-feed/exchange");
+  assert.equal(next.responses[0].code, "plaid_duplicate_connection_review");
+  assert.match(next.nodes.get("status").textContent, /already be connected/);
+  assert.equal(p.calls.filter(path => path === "/item/public_token/exchange").length, 1);
+  const different = await comeBack(await start("fixture-session-third"));
+  await different.finish("different-bank");
+  assert.equal(different.responses[0].item_ref, "item-2");
+  assert.equal(p.calls.filter(path => path === "/item/public_token/exchange").length, 2);
 });

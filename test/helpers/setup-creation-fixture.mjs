@@ -10,9 +10,12 @@ import {freshVectorizeIndexName} from '../../operations/vectorize-index-name.mjs
 export async function creationFixture(manifest, provider, {fault, recreatedNameFault,
   recreatedNameAfterCreates = 0, metadataVisibleAfterMs} = {}) {
   const source = readFileSync(new URL('../../brain.mjs', import.meta.url), 'utf8');
+  // Include both production create helpers so retries use this same provider.
+  const helpers = source.indexOf('async function withWorkersPaid(');
+  const named = source.indexOf('function createNamedResource(');
   const start = source.indexOf('export async function cmdProvision(');
   const end = source.indexOf('\nexport ', start + 1);
-  assert.ok(start >= 0 && end > start, 'complete real provisioning function found');
+  assert.ok(helpers >= 0 && helpers < named && named < start && end > start, 'complete provisioning and create helpers found');
   const state = JSON.parse(readFileSync(provider));
   const calls = [], frames = [];
   let injected = false, metadataCreates = 0;
@@ -64,7 +67,7 @@ export async function creationFixture(manifest, provider, {fault, recreatedNameF
     },
   };
   vm.createContext(context);
-  vm.runInContext(source.slice(start,end).replace(/^export /,'')+';this.run=cmdProvision;',context);
+  vm.runInContext(source.slice(helpers,end).replace(/^export /m,'')+';this.run=cmdProvision;',context);
   const result={state,calls,frames};
   try {await context.run(manifest,{nextSteps:false,wranglerCommand:()=>{throw Error('HOST_TOOL_FORBIDDEN');}});return result;}
   catch(error) {error.fixture=result;throw error;}

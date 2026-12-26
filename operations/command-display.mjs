@@ -6,6 +6,8 @@
  * single-quoted value as literal; their embedded-quote escapes differ.
  */
 
+import { resolve } from "node:path";
+
 function displayValue(value, label = "command argument") {
   const text = String(value ?? "");
   if (!text || /[\u0000-\u001f\u007f]/.test(text)) {
@@ -25,6 +27,11 @@ export function quotePowerShellArgument(value) {
   // U+201B as quote characters too, so a folder named with a curly apostrophe
   // would end the string early. Doubling each one keeps it literal.
   return `'${text.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
+}
+
+/** The full path of the owner's file for a line to copy. It works from any folder and always stands in quotes. */
+export function quotedPath(path, { platformName = process.platform } = {}) {
+  return (platformName === "win32" ? quotePowerShellArgument : quotePosixArgument)(resolve(path));
 }
 
 export function renderCopyableCommand(command, args = [], {

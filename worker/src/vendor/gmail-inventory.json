@@ -5,8 +5,8 @@
     {
       "path": "worker/src/lib/gmail-shared/extract.mjs",
       "source": "ingest/extract.mjs",
-      "source_sha256": "431cba68e8df9b98c2d9df3d1f2923325c4b8003bf534d187386ab621d3d1220",
-      "output_sha256": "19047ea510594f3b75f24047c781c5b21125f1cfd89cbe3f02afe09bc05cd9c8"
+      "source_sha256": "5b32c232f7a32edf3fe481292810ad37455e443ef6abb3647421a7706d48210d",
+      "output_sha256": "1c8ca974a1277cb4050b0dedf15932bcd16f69100aaafa17c32909682ddbf839"
     },
     {
       "path": "worker/src/lib/gmail-shared/quality.mjs",
@@ -17,8 +17,8 @@
     {
       "path": "worker/src/lib/gmail-shared/office-readers.mjs",
       "source": "ingest/office-readers.mjs",
-      "source_sha256": "4bbccfc392bc689337038c87e27a82ac96f4565cb588f0395d6f61a467443cef",
-      "output_sha256": "a920b185d5fad3641346c43b7c492d4a7089a6fff1e902c5e250fe7d00ad175e"
+      "source_sha256": "4058cc371d99d09862b08d07ed1646df1090ee69865bbb0f60f8bb330e802f87",
+      "output_sha256": "2ed427d6615a29c8a2ec69b6e8aaf90a5f07c63e84832b51ae5deb1e8a15b2ba"
     },
     {
       "path": "worker/src/lib/gmail-shared/pdf-result.mjs",
@@ -53,8 +53,8 @@
     {
       "path": "worker/src/lib/gmail-shared/bank-export.mjs",
       "source": "ingest/bank-export.mjs",
-      "source_sha256": "1493fbb565556e10de7c75826447f37aba7323694453390cab4bbf9da57adfbf",
-      "output_sha256": "c5669cf73185e62a6b8b7ed20240d002086281a56887410fadc492eb950cc07e"
+      "source_sha256": "e204ef78be7800a0a1c72f7d473063e36cb2e3e2473165a066ba65e7eeb3c4f9",
+      "output_sha256": "f2d1b7dc47aad9ae554e1d929c6c523c5dfb5ec6aedc7c43ec351a18c11234f0"
     },
     {
       "path": "worker/src/lib/gmail-shared/pptx.mjs",
@@ -180,7 +180,7 @@
       "path": "worker/src/vendor/gmail-pdfjs.mjs",
       "source": "node_modules/unpdf/dist/pdfjs.mjs",
       "source_sha256": "6c826bd6198f20a1ac5c7bf99649cee30a0cc5d0a0730f15f238d5523dcd30b8",
-      "output_sha256": "ac9db9128a250ec275ee8b7428db23a5dc4f9f385696c8232327a5a41407365b"
+      "output_sha256": "e4a32f98b592a02ecefdebacaffeb4f86bd7d02bb0bdbbd7b0aab69a19b1fa01"
     },
     {
       "path": "worker/src/vendor/gmail-fflate.LICENSE.txt",
@@ -199,6 +199,30 @@
       "source": "node_modules/unpdf/LICENSE",
       "source_sha256": "4a57080b8ecdb3a53ec678828121849ce5df877a99b1ad8d50e165d8a2aded1b",
       "output_sha256": "4a57080b8ecdb3a53ec678828121849ce5df877a99b1ad8d50e165d8a2aded1b"
+    },
+    {
+      "path": "worker/src/vendor/pdfjs-jbig2.mjs",
+      "source": "npm:pdfjs-dist@6.1.200/wasm/jbig2_nowasm_fallback.js",
+      "source_sha256": "04c795a6657a4553a64b781ea3e85256203d913c3b71b72b85fa3ce00622f458",
+      "output_sha256": "d11296101fc5bb690566ae576e31955a9e489611960eb14bf615ec2db68635ca"
+    },
+    {
+      "path": "worker/src/vendor/pdfjs-jbig2.LICENSE.txt",
+      "source": "npm:pdfjs-dist@6.1.200/wasm/LICENSE_PDFJS_JBIG2 + LICENSE_JBIG2",
+      "source_sha256": "b5b283f385b933dfbdbdbff86e9e6524ae58cdf18e1b22520aa4df10745abcc4",
+      "output_sha256": "b5b283f385b933dfbdbdbff86e9e6524ae58cdf18e1b22520aa4df10745abcc4"
+    },
+    {
+      "path": "worker/src/vendor/pdfjs-openjpeg.mjs",
+      "source": "npm:pdfjs-dist@6.1.200/wasm/openjpeg_nowasm_fallback.js",
+      "source_sha256": "0f998419819da4491d8302222aa9e2ff2494685641aa2a6c21c3760c29f3e319",
+      "output_sha256": "3608829ef9e2825920978c23fd30da0f91d13d88c38d9346280cc096060a092e"
+    },
+    {
+      "path": "worker/src/vendor/pdfjs-openjpeg.LICENSE.txt",
+      "source": "npm:pdfjs-dist@6.1.200/wasm/LICENSE_PDFJS_OPENJPEG + LICENSE_OPENJPEG",
+      "source_sha256": "37de253ec769759734a7b36588e0be1b04d8d0ea84e144e70de7f1e89522be61",
+      "output_sha256": "12c6e9c7a883a1871129ca80da171376471ed970ba85b13a0d8eabe3b8d4bed1"
     }
   ]
 }

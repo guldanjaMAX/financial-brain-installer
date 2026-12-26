@@ -34,7 +34,7 @@ function scheduledDatabase() {
     CREATE TABLE sources (
       name TEXT PRIMARY KEY, kind TEXT NOT NULL, zone TEXT, status TEXT NOT NULL,
       created_at TEXT NOT NULL, last_ingest_at TEXT, document_count INTEGER NOT NULL DEFAULT 0,
-      last_complete_sweep_at TEXT, expected_refresh_seconds INTEGER, stale_reason TEXT
+      last_complete_sweep_at TEXT, expected_refresh_seconds INTEGER, stale_reason TEXT, cursor_updated_at TEXT
     );
     CREATE TABLE source_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, source_name TEXT NOT NULL, event TEXT NOT NULL,
@@ -42,10 +42,12 @@ function scheduledDatabase() {
     );
     CREATE TABLE documents (
       doc_uid TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT,
-      meta TEXT, deleted_at TEXT, document_date INTEGER, date_reliable INTEGER DEFAULT 0
+      meta TEXT, deleted_at TEXT, document_date INTEGER, date_reliable INTEGER DEFAULT 0,
+      date_source TEXT
     );
     CREATE TABLE chunks (doc_uid TEXT NOT NULL, text TEXT NOT NULL);
     CREATE TABLE document_source_inventory (source TEXT PRIMARY KEY);
+    CREATE TABLE corpus_stats (source TEXT PRIMARY KEY, documents INTEGER, chunks INTEGER, last_ingest_at INTEGER);
     CREATE TABLE sync_runs (
       run_id TEXT PRIMARY KEY, source TEXT, lane TEXT, started_at TEXT, finished_at TEXT,
       walk_complete INTEGER, files_seen INTEGER, docs_added INTEGER, docs_updated INTEGER,

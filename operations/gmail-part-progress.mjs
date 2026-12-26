@@ -7,7 +7,7 @@ const samePart = (a, b) => a?.source_id === b.source_id && a?.part_index === b.p
 // These receipts are private source state, never document text or removal
 // authority. Bind every receipt to the current revision, split geometry and
 // policy. A family-level inventory hit alone cannot prove an accepted part.
-export function planGmailParts(state, { stateKey, revision, envelopes, policyFingerprint, stored, currentProof }) {
+export function planGmailParts(state, { stateKey, revision, envelopes, policyFingerprint, stored, currentProof, recoverRecent = false }) {
   const parts = envelopes.map((envelope, index) => ({ source_id: envelope.source_id,
     part_index: index + 1, content_hash: digest(envelope.content) }));
   const prior = state.gmail_part_progress?.[stateKey];
@@ -15,8 +15,11 @@ export function planGmailParts(state, { stateKey, revision, envelopes, policyFin
     prior.policy_fingerprint === policyFingerprint && prior.expected_parts === parts.length;
   const accepted = {};
   const confirmed = new Set(currentProof?.parts?.map(part => part.source_id) || []);
-  if (compatible) for (const part of parts) {
-    if (confirmed.has(part.source_id) && samePart(prior.parts?.[part.part_index], part)) accepted[part.part_index] = part;
+  if (compatible || (stored && recoverRecent)) for (const part of parts) {
+    const saved = prior?.parts?.[part.part_index] ?? prior?.unconfirmed?.[part.part_index];
+    if (confirmed.has(part.source_id) && (recoverRecent || samePart(saved, part))) {
+      accepted[part.part_index] = part;
+    }
   }
   const progress = { version: 1, revision, policy_fingerprint: policyFingerprint,
     expected_parts: parts.length, parts: accepted, database:currentProof?.database || null };

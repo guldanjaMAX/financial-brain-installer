@@ -9,6 +9,7 @@ import test from "node:test";
 import {
   acquireBrainLifecycleLock, adoptParentBrainLifecycleLock, brainLifecycleCoordinates, clearBrainRecoveryFence,
   readBrainRecoveryFence, readBrainRecoveryFenceReadOnly, writeBrainRecoveryFence,
+  BRAIN_BUSY_WORDS, BrainLifecycleLockError,
 } from "../operations/brain-lifecycle-lock.mjs";
 import { previewSupportJournal } from "../support-journal.mjs";
 import { supportRecovery } from "../support-recovery.mjs";
@@ -418,8 +419,8 @@ test("one Windows account cannot enter a second update after shared access is re
       },
     }), error => {
       assert.equal(supportErrorCode(error, { command: "update" }), "UPDATE_BRAIN_BUSY");
-      assert.match(error.ownerMessage, /UPDATE_BRAIN_BUSY/);
-      assert.match(error.ownerMessage, /https:\/\/financialbrain\.ai\/help\/UPDATE_BRAIN_BUSY/);
+      assert.match(error.message, /https:\/\/financialbrain\.ai\/help\/UPDATE_BRAIN_BUSY/);
+      assert.equal(error.ownerMessage, BRAIN_BUSY_WORDS);
       return true;
     });
     assert.ok(f.calls.some(([method, path, code]) => method === "lstatSync" && path === f.shared && code === "EACCES"), "revoked shared-access boundary reached");
@@ -688,7 +689,7 @@ test("unrelated Windows readiness failures keep their existing owner rendering",
       throw Object.assign(new Error("synthetic readiness detail"), { supportCode: "UPDATE_BRAIN_BUSY" });
     },
   }), error => {
-    assert.match(error.ownerMessage, /The Brain still has work in progress/);
+    assert.match(error.ownerMessage, /^Your Brain is busy with other work\./);
     assert.doesNotMatch(error.ownerMessage, /synthetic readiness detail/);
     return true;
   });
@@ -696,14 +697,14 @@ test("unrelated Windows readiness failures keep their existing owner rendering",
   await assert.rejects(cmdUpdate(f.manifestPath, { platform: "win32",
     withBrainLifecycleLockWait() {
       reached++;
-      throw Object.assign(new Error("UPDATE_BRAIN_BUSY: https://financialbrain.ai/help/UPDATE_BRAIN_BUSY"),
-        { supportCode: "UPDATE_BRAIN_BUSY" });
+      throw new BrainLifecycleLockError("brain_lifecycle_busy", "synthetic lock detail");
     },
   }), error => {
-    assert.match(error.ownerMessage, /https:\/\/financialbrain\.ai\/help\/UPDATE_BRAIN_BUSY/);
+    assert.match(error.ownerMessage, /^Your Brain is busy with other work\./);
+    assert.doesNotMatch(error.ownerMessage, /synthetic lock detail/);
     return true;
   });
-  assert.equal(reached, 2, "the linked lock-guidance green control reached the same wrapper");
+  assert.equal(reached, 2, "the bare lock failure reached the same wrapper");
 });
 
 for (const failure of ["EACCES", "EPERM", "unsafe-root", "unsafe-slot"]) {

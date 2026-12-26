@@ -91,7 +91,10 @@ function fixture({ kind = "calendar", source = kind === "google_drive" ? "drive"
     close: () => { store.db.close(); rmSync(home, { recursive: true, force: true }); } };
 }
 
-test("Drive incremental ingest keeps removals pending with a reached addition control", async t => {
+// A finished first load of the approved folder is what lets a feed check count as
+// a complete provider check. While that load is open the receipt must say so.
+for (const firstLoad of ["finished", "unfinished"])
+test(`Drive incremental ingest keeps removals pending with a reached addition control (first load ${firstLoad})`, async t => {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "drive-pending-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const manifestPath = join(home, "brain.manifest.json");
@@ -101,7 +104,8 @@ test("Drive incremental ingest keeps removals pending with a reached addition co
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const keyPath = join(home, ".brain-admin-key");
   writeFileSync(keyPath, randomBytes(32).toString("hex"), { mode: 0o600 });
-  const state = { version: 1, done: { "drive:removed": "prior-version" }, skipped: {}, sync_token: "prior-cursor" };
+  const state = { version: 1, done: { "drive:removed": "prior-version" }, skipped: {}, sync_token: "prior-cursor",
+    ...(firstLoad === "finished" && { drive_first_load: [{ id: "fixture-root", shallow: false, checked: 1 }] }) };
   const files = [{ id: "removed", trashed: true }, { id: "addition", name: "addition.txt",
     mimeType: "text/plain", parents: ["fixture-root"], modifiedTime: "2026-11-01T00:00:00Z" }];
   const changes = driveChangesFixture(drive, files);
@@ -145,7 +149,8 @@ test("Drive incremental ingest keeps removals pending with a reached addition co
   assert.equal(result.complete, false, "a pending owner removal cannot claim completed coverage");
   assert.equal(receipts.at(-1).status, "error");
   assert.equal(receipts.at(-1).issue_code, "INGEST_FAILED");
-  assert.equal(receipts.at(-1).provider_check_complete, true);
+  assert.equal(receipts.at(-1).provider_check_complete, firstLoad === "finished",
+    "only a finished first load may claim a complete provider check");
   assert.equal(receipts.at(-1).failure_evidence.reason_counts.removal_hold, 1);
   assert.equal(receipts.at(-1).failure_evidence.retained_old_count, 1);
   assert.equal(receipts.at(-1).docs_failed, 0);

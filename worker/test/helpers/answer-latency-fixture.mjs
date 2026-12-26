@@ -67,7 +67,9 @@ export function answerLatencyFixture(t) {
     assert.equal(envelope.error, undefined);
     assert.equal(envelope.result.isError, undefined, 'tool must retain a useful result');
     const payload = JSON.parse(envelope.result.content[0].text);
-    const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    // The assistant gets each moment on the owner's own clock. The digest is of the moments themselves.
+    const sha = value => createHash('sha256').update(JSON.stringify(value).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?[+-]\d\d:\d\d/g,
+      (at, fraction = '') => new Date(at).toISOString().replace(/\.\d+Z$/, fraction + 'Z'))).digest('hex');
     f.toolMetrics.push({ name, bytes: Buffer.byteLength(wire),
       ...(name === 'brain_money_overview' ? {
         // The same facts written as dollars. money-in-dollars-1222.test.mjs checks them.

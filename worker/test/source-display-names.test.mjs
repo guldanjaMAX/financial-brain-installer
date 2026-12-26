@@ -30,7 +30,7 @@ test('a quiet old WhatsApp export cannot be described as the current Messages co
   const archived = fresh.find(row => row.kind === 'whatsapp');
   assert.equal(archived.days_since_ingest,46);
   assert.equal(archived.state,'manual');
-  assert.match(archived.owner_status.sentence, /^WhatsApp is a saved copy last checked 46 days ago\./);
+  assert.match(archived.owner_status.sentence, /^WhatsApp does not load by itself\. Nothing that came in after Fri, Feb 21, 2031, 3:30 PM UTC is here\./);
   assert.equal(page.find(row => row.kind === 'whatsapp').label,'WhatsApp');
   assert.equal(page.find(row => row.kind === 'imessage').label,'Messages');
   assert.match(inventoryOwnerSourceStatus(inventory.find(row => row.kind === 'whatsapp'),{now}).sentence,/^WhatsApp /);
@@ -60,11 +60,12 @@ test('a label collision after spacing or an unsuitable name never yields identic
 test('a stopped daily check says when it stopped without repeating the older ingest date', async () => {
   const { readSource } = await import('../src/lib/owner-status-sources.js');
   const { ownerClock } = await import('../src/lib/owner-status-words.js');
-  const row = { kind: 'gmail', name: 'inbox', expected_every_days: 1, last_check_at: '2031-04-01T15:30:00Z' };
+  const row = { kind: 'gmail', name: 'inbox', expected_every_days: 1, last_check_at: '2031-04-01T15:30:00Z', load_state: { id: 'stopped', at: '2031-04-01T15:30:00Z', checked_at: '2031-04-01T15:30:00Z', scheduled: true } };
   const entry = readSource(row, { last_ingest_at: old }, [row], { now, clock: ownerClock(now, 'UTC') });
-  assert.equal(entry.stopped, true);
-  assert.equal((entry.line.match(/last accepted records/g) ?? []).length, 1);
-  assert.match(entry.line, /it should load every day/);
+  assert.deepEqual(entry.stopped, ['stopped loading', 'stopped loading'], 'one source and several sources');
+  assert.match(entry.line, /^Gmail stopped loading\. Nothing that came in after .*April 1.* is here\./);
+  assert.equal((entry.line.match(/February 21/g) ?? []).length, 1, 'the older date once, as what it is');
+  assert.match(entry.line, /The last full check, from beginning to end, was .*February 21/);
 });
 
 test('the status answer also distinguishes folders with the same plain spelling', async t => {

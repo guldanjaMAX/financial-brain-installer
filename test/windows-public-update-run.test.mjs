@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const instruction = "One thing I need from you: hold the Windows key and press R, press Ctrl+V, then press Enter. I'll take it from there.";
 const status = "WINDOWS_UPDATE_RUN_REQUIRED";
 const done = "Done. Your Brain is now on version 0.4.40 and passed its checks.";
-const restart = "Please close Claude fully and open it again.";
+const restart = "Close Claude and open it again.";
 const windows = process.platform === "win32";
 const powershell = windows && join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const options = { skip: !windows, timeout: 90_000 };

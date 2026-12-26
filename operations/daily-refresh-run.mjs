@@ -1,7 +1,7 @@
 import { gmailStopFields } from '../help-intake-contract.mjs';
 import { isStorageFull, STORAGE_FULL, storageLine } from "../worker/src/lib/storage.js";
 import { LocalCheckTimeout } from "./local-check.mjs";
-import { brainNotReadyMessage, CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine, SMALL_SET_ASIDE_LIMIT } from "../worker/src/lib/owner-source-status.js";
+import { olderMailLine, attachmentCount, brainNotReadyMessage, CLOUD_OWNED_REFRESH_REASON, driveBacklogMessage, driveFirstLoadContinuing, inventoryOwnerSourceStatus, localReadFailureMessage, bankAttentionMessage, ownerSourceStatus, ownerStatusLine, SMALL_SET_ASIDE_LIMIT } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
 import { sourceProgress, sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.mjs';
@@ -23,7 +23,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { LOCAL_FILE_LOCKED, replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { dailyRefreshIdentity, dailyRefreshPrincipal, registeredDailyPlan } from "./daily-refresh-plan.mjs";
-import { dailyActiveStore, dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
+import { dailyActiveStore, dailySourceProgressStore, appendDailySourceFailure, DAILY_CATCHUP_REASONS, DAILY_FOLDER_STOPS, dailyCatchupAttemptStore, dailyEntryIdentity, dailyHelpProbeStore, dailyRefreshTurnStore, dailySourceAttention, driveStopFields, observeDailyRun } from "./daily-refresh-observation.mjs";
 import { runDailyHelpIntake } from "./daily-help-intake.mjs";
 import { dailySlotCovered, decideDailyCatchup } from "./daily-catchup.mjs";
 import { acquireBrainLifecycleLock } from "./brain-lifecycle-lock.mjs";
@@ -136,6 +136,7 @@ function closedDailySourceCause(cause) {
   if (!SUPPORT_ERROR_CODES.includes(cause?.issue_code)) return null;
   const status = cause.http_status;
   return { issue_code: cause.issue_code, ...gmailStopFields(cause.gmail_stop),
+    ...(Object.hasOwn(DAILY_FOLDER_STOPS, cause.stage) ? { stage: cause.stage } : {}),
     ...(Number.isInteger(status) && status >= 400 && status <= 599 ? { http_status: status } : {}) };
 }
 
@@ -394,6 +395,19 @@ export async function runDailyRefresh({
     return receipt;
   }
 
+  // Turns, progress and the failure log are this computer's own notes. When one
+  // cannot be written (for example during a virus scan), only the note is lost: the
+  // other sources still get their turn. A lost lease still ends the run here.
+  const keepNote = async write => {
+    lock.assertOwned();
+    try { await write(); } catch (error) {
+      // An attended run must surface a failed atomic reservation. For the
+      // scheduled job only, keep going after an advisory note fails.
+      if (!scheduledInvocation || ["brain_lifecycle_lost", "ENOSPC", "EDQUOT", "storage_full"].includes(error?.code)) throw error;
+    }
+    lock.assertOwned();
+  };
+  const noteFailure = record => keepNote(() => writeFailureLog(record));
   const sourceResults = [];
   let savedWork = false;
   let attentionEntries = [...scheduleAttention];
@@ -485,7 +499,7 @@ export async function runDailyRefresh({
       }
     }
     beginObservation();
-    if (attempt) await scheduledCatchup.attemptStore.write(attempt);
+    if (attempt) await keepNote(() => scheduledCatchup.attemptStore.write(attempt));
     if (checkBanks) {
       lock.assertOwned();
       let bankResult;
@@ -572,6 +586,15 @@ export async function runDailyRefresh({
     const progressLedger = { schema_version: 1, identity: plan.identity.id,
       sources: savedProgress?.identity === plan.identity.id ? Object.fromEntries(eligible.map(turnKey)
         .filter(key => savedProgress.sources?.[key]).map(key => [key,savedProgress.sources[key]])) : {} };
+    // Local calendar days belong to the daily runner. Cloud jobs retain
+    // their own cadence and the shared receipt stays unchanged.
+    const dayFormat = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: plan.timezone, calendar: "iso8601", numberingSystem: "latn",
+      year: "numeric", month: "2-digit", day: "2-digit",
+    });
+    const stalledDays = progressLedger.stalled_days = Object.fromEntries(
+      Object.keys(progressLedger.sources).filter(key => savedProgress.stalled_days?.[key])
+        .map(key => [key, savedProgress.stalled_days[key]]));
     // Only reserve turns that can run in this slot, in saved rotation order.
     const turnsByProvider = ["gmail", "google_drive"].map(key => runnable.findIndex(source =>
       source.run_key === key && sourceRetryPermitted(progressLedger.sources[turnKey(source)], deadlineAt - 1)));
@@ -601,13 +624,11 @@ export async function runDailyRefresh({
       const beforeBySource = sourceFreshness(baseline, source);
       // Reserve the next turn before provider work, so process loss during a
       // long continuation cannot monopolize the next invocation. A failed
-      // atomic write stops here, retaining the previous queue and checkpoints.
+      // atomic write retains the previous queue and checkpoints.
       if (turns) {
         const key = turnKey(source);
         turns = { ...turns, updated_at: sourceStartedAt, order: [...turns.order.filter(entry => entry !== key), key] };
-        lock.assertOwned();
-        await turnStore.write(turns, { assertOwned: lock.assertOwned });
-        lock.assertOwned();
+        await keepNote(() => turnStore.write(turns, { assertOwned: lock.assertOwned }));
       }
       const progressKey = turnKey(source);
       const priorProgress = progressLedger.sources[progressKey];
@@ -638,14 +659,26 @@ export async function runDailyRefresh({
           : (!gmailBudget && (selected?.gmail_unreadable_count || receipt.gmail_unreadable_count || runResult?.gmail_review_count) > 0) ||
             (selected?.key === 'chosen_folders' && selected.chosen_holds > 0) ||
             ["local_read_failed", "drive_backlog", "drive_file_errors"].includes(receipt.reason_code) ? "unreadable" : null;
-        const progress = sourceProgress(priorProgress, { ...checkpointAfter,
+        const day = dayFormat.format(new Date(sourceStartedAt));
+        const repeatedDay = day <= stalledDays[progressKey];
+        let progress = sourceProgress(priorProgress, { ...checkpointAfter,
           ...(gmailBudget ? { work_advanced: gmailProgressSeen } : {}),
           advanced:receipt.budget_continuation != null || (beforeCheckpoint?.checkpoint_revision != null &&
             checkpointAfter?.checkpoint_revision != null && beforeCheckpoint.checkpoint_revision !== checkpointAfter.checkpoint_revision),
           provider_check_complete:receipt.check_verified === true, unfinished:receipt.more_history === true,
           hold, retry_at:runResult?.retry_at }, Date.parse(receipt.completed_at));
+        if (progress.no_progress_count === 0) {
+          delete stalledDays[progressKey];
+        } else if (repeatedDay) {
+          // The provider still gets its turn. Do not add another missed day
+          // or restart an expired six-hour pause on this day's later attempts.
+          progress = Object.freeze({ ...progress, no_progress_count: priorProgress.no_progress_count,
+            next_retry_at: null, reason_code: progress.checkpoint_revision ? "retry" : "checkpoint_unavailable" });
+        } else {
+          stalledDays[progressKey] = day;
+        }
         progressLedger.sources[progressKey] = progress;
-        lock.assertOwned(); await progressStore.write(progressLedger, { assertOwned:lock.assertOwned }); lock.assertOwned();
+        await keepNote(() => progressStore.write(progressLedger, { assertOwned:lock.assertOwned }));
         const stalled = progress.next_retry_at !== null && ["stalled","checkpoint_unavailable"].includes(progress.reason_code);
         const deferStall = stalled && (!scheduledInvocation || receipt.status !== "failed");
         const observedGmail = gmailBudget && (progress.reason_code === "progress" || deferStall) &&
@@ -660,6 +693,8 @@ export async function runDailyRefresh({
       };
       let outcome = "complete";
       let reason = null;
+      // One per source and invocation, shared only across its leased windows.
+      const driveTurn = source.run_key === "google_drive" ? { failed: new Set(), streak: 0, read: 0 } : undefined;
       try {
         const isGmail = source.key === "gmail";
         const isDrive = !isGmail && source.run_key === "google_drive";
@@ -673,15 +708,28 @@ export async function runDailyRefresh({
         let budgetContinuation;
         let driveTimeout = false;
         let brainNotReady = false;
-        let driveRead = 0, driveCaughtUp = false, driveFileErrors = false, driveBacklog;
+        let driveRead = 0, driveCaughtUp = false, driveFileErrors = false, driveWindowStopped = false, driveBacklog;
         const gmailReadAttempts = isGmail ? new Set() : undefined;
         const gmailAttachmentTurn = isGmail ? {} : undefined;
         let windowCheckpoint = checkpointBefore, idle = 0;
         do {
           const dailyRecent = windows === 0 && (isGmail || isDrive);
           if (isGmail) gmailAttachmentTurn.last = windows === 31;
-          runResult = await runSource(source, { assertOwned: lock.assertOwned, deadlineAt: sourceDeadlineAt,
-            dailyRecent, gmailReadAttempts, gmailAttachmentTurn });
+          try {
+            runResult = await runSource(source, { assertOwned: lock.assertOwned, deadlineAt: sourceDeadlineAt,
+              canRetry: entry => sourceRetryPermitted(progressLedger.sources[turnKey(entry)], Date.parse(timestamp(now))),
+              dailyRecent, driveTurn, gmailReadAttempts, gmailAttachmentTurn });
+          } catch (error) {
+            // The windows before this one are saved and measured. Only a stop
+            // without a name of its own ends the day here with their counts. A
+            // first window that cannot start is still a failed update.
+            const stop = error.entry_failures?.find(entry => entry.key === source.run_key)?.cause;
+            if (!isDrive || !driveBacklog || runResult?.more_history !== true || error.failedSource ||
+                stop?.issue_code !== "INGEST_FAILED" || stop.stage || [401, 403, 410, 429].includes(stop.http_status)) throw error;
+            lock.assertOwned();
+            driveWindowStopped = true;
+            break;
+          }
           if (runResult?.refresh_owner_deferred === true) break;
           windows++;
           const selected = runResult?.entries?.find(entry => entry.key === source.run_key || entry.manifestKey === source.key);
@@ -753,7 +801,9 @@ export async function runDailyRefresh({
               : "This source needs its compatible saved-checkpoint bridge before laptop refresh can continue." });
           sourceResults.push(receipt); await recordSourceReceipt(receipt); continue;
         }
-        const gmailOmissions = { ...gmailSetAside, ...(gmailUnreadable > 0 ? { gmail_unreadable_count: gmailUnreadable } : {}) };
+        const remaining = isGmail && runResult?.entries?.find(entry =>
+          entry.key === source.run_key || entry.manifestKey === source.key)?.gmail_older_waiting;
+        const gmailOmissions = { ...gmailSetAside, ...(remaining ? {gmail_older_waiting:remaining} : {}), ...(gmailUnreadable > 0 ? { gmail_unreadable_count: gmailUnreadable } : {}) };
         const needsGmailReview = isGmail && runResult?.gmail_review_count > 0;
         const gmailReview = needsGmailReview ? { gmail_review_count: runResult.gmail_review_count } : {};
         if (budgetContinuation && !runResult.failed && !runResult.unavailable && !runResult.review_required &&
@@ -770,8 +820,9 @@ export async function runDailyRefresh({
         }
         // The last retry window must not erase confirmed work from this
         // invocation. A quiet terminal page also proves the feed was read.
+        const streak = driveBacklog?.failure_streak;
         const quietDrive = driveCaughtUp && !driveFileErrors && !runResult?.more_history;
-        const backlog = driveBacklog && (driveRead > 0 || quietDrive) &&
+        const backlog = driveBacklog && (driveRead > 0 || quietDrive || streak) &&
           !runResult.failed && !runResult.unavailable && !runResult.review_required;
         // A queue still making progress without any retry errors keeps its
         // ordinary continuation status. Both outcomes show the remaining count.
@@ -782,18 +833,24 @@ export async function runDailyRefresh({
             ["approved_root", "recovery_blocked"].includes(entry.cause?.stage))?.cause;
           const completedAt = timestamp(now);
           const storage = isDrive && storageLine(runResult.entries?.find(entry => entry.key === source.run_key)?.storage_wait);
-          const { waiting = 0, held = 0, reviews = 0 } = backlog && !storage ? driveBacklog : {};
+          const { waiting = 0, held = 0, reviews = 0, tried_last: last } = backlog && !storage ? driveBacklog : {};
           const open = waiting + held > 0, more = open && (driveBacklog.more === true || !driveCaughtUp);
-          const continuationReason = brainNotReady ? brainNotReadyMessage(isDrive ? "Google Drive" : "Gmail") : open ? driveBacklogMessage(driveRead, waiting, driveFileErrors, undefined, { more, reviews, held }) : storage || (driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
+          const writeRetry = driveFileErrors && driveTurn?.onlyWriteFailures === true && driveRead > 0 &&
+            waiting > 0 && !held && !reviews && !streak;
+          const continuationReason = brainNotReady ? brainNotReadyMessage(isDrive ? "Google Drive" : "Gmail") : open ? driveBacklogMessage(driveRead, waiting, driveFileErrors && !writeRetry, undefined, { more, reviews, held, streak, last }) : storage || (driveTimeout ? "Still loading. Progress was saved. The next scheduled update will continue." :
             cause ? dailySourceAttention({ source: source.source_names?.[0] || source.key, issue_code: cause.issue_code, cause }) : gmailCause ? "Gmail could not check saved messages. Ask your installer to check it." :
             isGmail && runResult.gmail_quota_paused ? GMAIL_QUOTA_PAUSE :
+            remaining && gmailBudgetOnly && !needsGmailReview ? olderMailLine(remaining) :
             isGmail && runResult.gmail_window_stalled ? "Gmail could not finish this window and will retry from its saved checkpoint." :
             isGmail && !(gmailBudgetOnly && gmailProgressSeen) ? "Gmail has more mail to check. The next scheduled run will retry." :
             isDrive ? "Drive is still loading. The next scheduled update will continue from the saved checkpoint." :
             "Bounded Gmail progress was saved; the next scheduled daily run resumes its checkpoint.");
           const receipt = Object.freeze({ schema_version: 1, kind: "daily_refresh_source",
             identity: plan.identity.id, source: source.source_names?.[0] || source.key,
-            status: partialDrive ? "partial" : "deferred", started_at: sourceStartedAt, completed_at: completedAt,
+            status: streak && !driveRead ? "failed" : partialDrive ? "partial" : "deferred", started_at: sourceStartedAt, completed_at: completedAt,
+            ...(streak ? { drive_failure_streak: streak } : {}),
+            ...(writeRetry ? { drive_save_retry: true } : {}),
+            ...(last ? { drive_tried_last: true } : {}),
             ...(open ? { drive_files_read: driveRead, drive_waiting: waiting,
               ...(held ? { drive_held: held } : {}), ...(more ? { drive_more: true } : {}),
               ...(reviews ? { drive_removal_reviews: reviews } : {}) } : {}),
@@ -803,6 +860,7 @@ export async function runDailyRefresh({
               driveTimeout ? "brain_request_timeout" : isDrive ? "drive_continuation_budget" : "gmail_continuation_budget",
             ...(partialDrive ? { check_verified: false } : isDrive ? { check_verified: false, drive_stop_reason: cause?.stage ??
               (driveTimeout ? "brain_request_timeout" : Date.parse(completedAt) >= sourceDeadlineAt ? "budget" : "checkpoint_unchanged") } : {}),
+            ...(driveWindowStopped ? { drive_stop_reason: "window_stopped" } : {}),
             retry_policy: "next_scheduled_daily_run",
             ...(cause && (!partialDrive || driveFileErrors) ? { cause, issue_code: cause.issue_code } : {}),
             reason: needsGmailReview ? `${continuationReason} ${GMAIL_REVIEW_ACTION}` : continuationReason });
@@ -1023,12 +1081,20 @@ export async function runDailyRefresh({
             driveCheckedAt = attention.map(value=>value.checked_at).sort().at(-1);
           }
         }
+        // A missing final observation cannot erase confirmed file readbacks,
+        // and readbacks alone never certify a provider check.
+        const unconfirmedDrive = driveTurn?.read > 0 && outcome === "failed" && !failedRun && !loaderRefused &&
+          executionComplete && !freshnessUnknown && !withholdingEvidenceInvalid && !checkVerified;
         const receipt = Object.freeze({
           schema_version: 1,
           kind: "daily_refresh_source",
           identity: plan.identity.id,
           source: source.source_names?.[0] || source.key,
-          status: outcome,
+          status: unconfirmedDrive ? "partial" : outcome,
+          ...(driveTurn?.unreadHeld && executionComplete && !failedRun && !loaderRefused && !freshnessUnknown &&
+            !withholdingEvidenceInvalid ? {drive_held:driveTurn.unreadHeld, drive_waiting:0, drive_files_read:driveTurn.read,
+              ...(!checkVerified ? {reason_code:"drive_check_unverified"} : {})} : {}),
+          ...(unconfirmedDrive ? { drive_files_read: driveTurn.read, reason_code: "drive_check_unverified" } : {}),
           started_at: sourceStartedAt,
           completed_at: timestamp(now),
           last_successful_run_at_before: before,
@@ -1078,17 +1144,19 @@ export async function runDailyRefresh({
         const safeSource = safeDiagnosticText(sourceName, 128);
         if (isStorageFull(error)) {
           try {
-            await writeFailureLog({ observed_at: timestamp(now), source: safeSource,
+            await noteFailure({ observed_at: timestamp(now), source: safeSource,
               issue_code: "INDEX_WRITE_FAILED", detail: "Brain storage is full." });
           } catch { /* A full disk may also prevent writing the local journal. */ }
           throw error;
         }
         const entryCause = failures[0]?.cause;
         const driveStop = source.run_key === "google_drive" ? driveStopFields(entryCause?.stage) : {};
-        const cause = (error.driveCause?.stage === "approved_root" ? error.driveCause : null) || closedDailySourceCause(entryCause ?? (source.key === "gmail" ? error.sourceCause : null));
+        const cause = (error.driveCause?.stage === "approved_root" ? error.driveCause : null) || closedDailySourceCause(entryCause ?? (source.key === "gmail" ? error.sourceCause : error.folderCause));
         const httpStatus = cause?.http_status;
         const issueCode = cause?.issue_code || dailyIssueCode(error);
         const repairAction = googleRefreshRecovery(source.key === "google_drive" ? "drive" : source.key, "broken", issueCode);
+        const savedDrive = driveTurn?.read > 0 && ["AUTH_EXPIRED", "AUTH_DENIED", "AUTH_REQUIRED", "REMOTE_PERMISSION_DENIED",
+          "RATE_LIMITED", "REMOTE_UNAVAILABLE"].includes(issueCode);
         const removalReview = issueCode === "SAFETY_REVIEW_REQUIRED"
           ? safeRemovalReview(error, safeSource, { manifestPath: plan.manifest_path, platform }) : null;
         const attention = dailySourceAttention({ source: safeSource, issue_code: issueCode,
@@ -1102,7 +1170,9 @@ export async function runDailyRefresh({
           kind: "daily_refresh_source",
           identity: plan.identity.id,
           source: sourceName,
-          status: removalReview && !error.other_source_failures ? "waiting_for_owner" : "failed",
+          status: removalReview && !error.other_source_failures ? "waiting_for_owner" : savedDrive ? "partial" : "failed",
+          ...(savedDrive ? { check_verified: false, drive_files_read: driveTurn.read, drive_waiting: driveTurn.queue?.waiting,
+            ...(driveTurn.queue?.last ? { drive_tried_last: true } : {}) } : {}),
           started_at: sourceStartedAt,
           completed_at: timestamp(now),
           freshness_advanced: false,
@@ -1119,7 +1189,7 @@ export async function runDailyRefresh({
           ...(error.auto_applied_removals?.length ? { auto_applied_removals: error.auto_applied_removals } : {}),
         });
         sourceResults.push(receipt);
-        await writeFailureLog({
+        await noteFailure({
           observed_at: validTimestamp(failures[0]?.observed_at) || receipt.completed_at,
           ...(source.key === "gmail" ? gmailStopFields(cause?.gmail_stop) : {}),
           source: safeSource,
@@ -1134,8 +1204,9 @@ export async function runDailyRefresh({
           const fields = closedDailySourceCause(failure.cause);
           if (!fields || !source.source_names?.includes(failure.source)) continue;
           const issue = { ...fields, source: safeDiagnosticText(failure.source, 128) };
-          await writeFailureLog({ ...issue, observed_at: validTimestamp(failure.observed_at) || receipt.completed_at,
-            detail: dailySourceAttention(issue).slice(0, 200) });
+          const attention = dailySourceAttention({ ...issue, cause: fields });
+          await noteFailure({ ...issue, observed_at: validTimestamp(failure.observed_at) || receipt.completed_at,
+            detail: attention.slice(0, 200), attention });
         }
         await recordSourceReceipt(receipt);
       }
@@ -1165,7 +1236,7 @@ export async function runDailyRefresh({
           }${sourceInventoryAction(entry.freshness_diagnostic)}` : undefined;
       const attention = dailySourceAttention({ ...issue, cause: entry.cause, attention: fixedReason ? ownerReason : ownerAttention });
       attentionEntries.push(attention);
-      await writeFailureLog({ ...issue, observed_at: entry.completed_at,
+      await noteFailure({ ...issue, observed_at: entry.completed_at,
         ...driveStopFields(entry.drive_stop_reason),
         ...gmailStopFields(entry.gmail_stop ?? entry.cause?.gmail_stop),
         ...(entry.http_status ? { http_status: entry.http_status } : {}),
@@ -1211,8 +1282,7 @@ export async function runDailyRefresh({
     });
     await writeReceipt(result);
     if (attempt) {
-      lock.assertOwned();
-      await scheduledCatchup.attemptStore.write({ ...attempt, outcome: status === "complete" ? "complete" : "incomplete" });
+      await keepNote(() => scheduledCatchup.attemptStore.write({ ...attempt, outcome: status === "complete" ? "complete" : "incomplete" }));
     }
     return result;
   } finally {
@@ -1222,6 +1292,8 @@ export async function runDailyRefresh({
 
 function freshnessMap(inventory) {
   return Object.fromEntries((inventory?.sources || []).map((row) => [row.name, {
+    // The state of this source as every other place says it. The report below prints the same line.
+    ...(row?.freshness?.load_state ? { row } : {}),
     kind: row.kind,
     documents: row.storage?.physical_documents,
     documents_with_searchable_text: row.storage?.readable_documents,
@@ -1416,7 +1488,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
           scheduleAttention.push("daily schedule needs refresh (Node changed)");
         }
       }
-      return Boolean(definition.logon_trigger);
+      return Boolean(definition.logon_trigger || definition.native_contract?.catch_up);
     };
     if (expectedDefinitionHash) plan = registeredDailyPlan(plan);
     const supportsCatchup = await validateDefinition(plan);
@@ -1456,7 +1528,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       const loaded = await brain.cmdLoad(path, {
         flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, deferGmailRemovals: true,
         ...(source.run_key === "upload" && !options.silent ? { dailyOwnerSummary: true } : {}),
-        dailyNow: options.now, ingestDeadlineAt: lease.deadlineAt, dailyRecent: lease.dailyRecent, gmailReadAttempts: lease.gmailReadAttempts, gmailAttachmentTurn: lease.gmailAttachmentTurn, gmailQuota, assertOwned: lease.assertOwned,
+        dailyNow: options.now, ingestDeadlineAt: lease.deadlineAt, dailyRecent: lease.dailyRecent, driveTurn: lease.driveTurn, gmailReadAttempts: lease.gmailReadAttempts, gmailAttachmentTurn: lease.gmailAttachmentTurn, gmailQuota, assertOwned: lease.assertOwned,
         ...(source.run_key === 'chosen_folders' && options.chosenFolderPreviews
           ? { chosenFolderPreviews: options.chosenFolderPreviews } : {}),
         ...(quickBooksCaptureResults ? { quickBooksCaptureResults, quickBooksCaptureManifest: JSON.stringify(m) } : {}),
@@ -1480,9 +1552,12 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
         ...options.driveRefresh,now:refreshNow}) ?? createConfiguredDriveHistoryBridge({manifest:m,client:refreshClient,state,
         ...options.driveRefresh,now:refreshNow}),
       now: refreshNow });
-    const runSource = (source, lease) => m.operations?.cloud_google_enabled === true ||
+    let runSource = (source, lease) => m.operations?.cloud_google_enabled === true ||
       (source.run_key === 'calendar' && m.operations?.cloud_google_sources?.calendar)
       ? managedRunSource(source, lease) : legacyRunSource(source, lease);
+    if (expectedDefinitionHash && options.mailRefresh && (options.platform ?? process.platform) === "win32")
+      runSource = (await import("./mail-refresh.mjs")).checkMailDuringDaily(runSource, m, path, plan,
+        { brain, gmailQuota, now: refreshNow, settings: options.mailRefresh });
     const active = dailyActiveStore(plan.identity, options, getPreparedDirectory);
     const observeSource = async (source, run, assertOwned) => {
       const mark = name => {
@@ -1588,7 +1663,10 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
     // puts the small task in place, repairs it, or takes it away.
     if (options.mailRefresh && expectedDefinitionHash) try {
       const { ensureMailRefreshSchedule } = await import("./mail-refresh.mjs");
-      ensureMailRefreshSchedule(path, plan, options.mailRefresh === true ? {} : options.mailRefresh);
+      ensureMailRefreshSchedule(path, plan, {
+        platform: options.platform,
+        ...(options.mailRefresh === true ? {} : options.mailRefresh),
+      });
     } catch { /* The mail task is an extra. It never changes what the daily did or reports. */ }
     if (!options.silent) {
       const log = options.log || console.log;
@@ -1640,6 +1718,8 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
         const kind = displayInventory[source.source]?.kind || (entry?.run_key === "google_drive" ? "drive" : entry?.key) || source.source;
         const saved = displayInventory[source.source] || {};
         const displayNow = (options.now ? options.now() : new Date()).getTime();
+        const nextByItself = entry?.owner === "worker-cron" || (entry?.owner === "daily-task" && dailyScheduled);
+        if (saved.row) return inventoryOwnerSourceStatus(saved.row, { now: displayNow, scheduled: nextByItself, run: source });
         const checkedAt = Date.parse(saved.latest_run?.finished_at);
         const priorCheck = Date.parse(displayBaseline?.[source.source]?.latest_run?.finished_at);
         // A newly checked Drive feed can have only typed file holds while the
@@ -1667,9 +1747,10 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
           state: source.check_verified ? "ok" : saved.state,
           coverage: saved.coverage,
           last_good_run_at: saved.last_successful_run_at,
+          ...(kind === "gmail" ? { unread_attachments: attachmentCount(null, source.unread_inputs ?? saved.latest_run?.unread_inputs, source.gmail_set_aside_reasons) } : {}),
           ...(source.check_verified && onlyPartlyRead(kind, saved.latest_run)
             ? { only_partly_read: true, unread_inputs: saved.latest_run.unread_inputs } : {}),
-        }, { now: displayNow, scheduled: entry?.owner === "worker-cron" || (entry?.owner === "daily-task" && dailyScheduled) });
+        }, { now: displayNow, scheduled: nextByItself });
         // The line above knows nothing of these files. It must not call Drive OK while the status page asks for a review.
         return manyHolds && told.tier === "ok" ? manyHolds : told;
       });

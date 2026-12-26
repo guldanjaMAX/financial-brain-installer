@@ -7380,9 +7380,13 @@ export function createCloudflareRecoveryFieldGateAdapters(configInput, dependenc
   }
 
   async function coverageCounts(binding, tables) {
-    const rows = await d1Rows(binding, tables.map((table) =>
-      `SELECT '${table}' AS table_name,COUNT(*) AS row_count FROM ${quoteIdentifier(table)}`,
-    ).join(" UNION ALL "));
+    const rows = [];
+    // D1 refuses more than five SELECTs in one compound statement.
+    for (let at = 0; at < tables.length; at += 5) {
+      rows.push(...await d1Rows(binding, tables.slice(at, at + 5).map((table) =>
+        `SELECT '${table}' AS table_name,COUNT(*) AS row_count FROM ${quoteIdentifier(table)}`,
+      ).join(" UNION ALL ")));
+    }
     if (rows.length !== tables.length || rows.some((row, index) =>
       row.table_name !== tables[index] || !Number.isSafeInteger(Number(row.row_count)) || Number(row.row_count) < 0)) {
       refuse("RECOVERY_MULTIPART_COVERAGE_INVALID");

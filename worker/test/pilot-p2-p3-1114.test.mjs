@@ -253,8 +253,11 @@ test('P3 pilot raw SQL succeeds with period metadata and no clean-view window',a
 
 test('P3 failed lifecycle lookup says amount unknown and gives the precise raw-window recovery',async t=>{
   const f=lifecycle(t),sql="SELECT * FROM fin_transactions WHERE posted_on BETWEEN '2026-10-01' AND '2026-10-31' AND (removed_at IS NOT NULL OR superseded_by_id IS NOT NULL)";
+  const matching=await queryMoney(f.env,{sql,...PERIOD,...WINDOW},{now:()=>NOW});
+  assert.equal(matching.row_count,2,'matching date pairs agree on both lifecycle postings');
+  const mixed=sql.replace('SELECT * FROM fin_transactions','SELECT fin_transactions.* FROM fin_transactions, txn').replace('WHERE posted_on','WHERE fin_transactions.posted_on');
   const reached=f.calls.length;
-  const response=await handleMoneyQuery(f.env,new Request('https://fixture.invalid/query',{method:'POST',body:JSON.stringify({sql,...PERIOD,...WINDOW})}));
+  const response=await handleMoneyQuery(f.env,new Request('https://fixture.invalid/query',{method:'POST',body:JSON.stringify({sql:mixed,...PERIOD,...WINDOW})}));
   const result=await response.json();
   assert.ok(f.calls.length>reached,'the failing query reached SQL validation');
   assert.equal(result.code,'MONEY_QUERY_INVALID'); assert.equal(result.reason,'window_raw_mix');

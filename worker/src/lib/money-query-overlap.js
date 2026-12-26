@@ -1,4 +1,5 @@
 import { normalizeLedgerText as norm, reversalForm } from './money-analysis.js';
+import { shiftDay } from './money-query-budget.js';
 
 const day=r=>Date.parse(r.posted_on+'T00:00:00Z')/86400000;
 const key=(...values)=>JSON.stringify(values);
@@ -23,20 +24,52 @@ function monthlyCadence(rows) {
 // monthly beat. The feed's categories are never owner-confirmed, so the rule
 // above cannot see them. A copy follows its original by days and breaks the
 // beat; three postings with their own bank ids are needed to show one.
-const beats=[[1,1],[5,9],[12,19],[26,36]];
+// The 15th and the 28th lie 11 to 20 days apart once weekends move them.
+const beats=[[1,1],[5,9],[11,20],[26,36]],longestBeat=36;
+const seriesKey=r=>r.provenance==='feed' && r.external_id && norm(r.payee) ? key(r.tenant_id,account(r),r.currency,r.direction,r.amount_minor,norm(r.payee)) : null;
 function steadyPairs(history) {
   const series=new Map(),steady=new Set();
-  for(const r of history)if(r.provenance==='feed' && r.external_id && norm(r.payee)) {
-    const k=key(r.tenant_id,account(r),r.currency,r.direction,r.amount_minor,norm(r.payee)),list=series.get(k)||[];
-    list.push(r);series.set(k,list);
-  }
+  for(const r of history){const k=seriesKey(r);if(k){const list=series.get(k)||[];list.push(r);series.set(k,list);}}
   for(const list of series.values()) {
+    // Dates can move when a bank restates a payment. The optional history
+    // scan must not turn one bank id into two independent observations.
+    if (new Set(list.map(row => row.external_id)).size !== list.length) continue;
     list.sort((a,b)=>day(a)-day(b) || a.id-b.id);
-    const found=list.slice(1).map((r,i)=>beats.findIndex(([least,most])=>day(r)-day(list[i])>=least && day(r)-day(list[i])<=most));
-    found.forEach((beat,i)=>{if(beat>=0 && (found[i-1]===beat || found[i+1]===beat))steady.add(key(list[i].id,list[i+1].id));});
+    // A copy may stand between two payments of the beat, so the third posting
+    // is looked for by its day and need not be the next one in the list.
+    const on=new Set(list.map(day)),third=(from,step,[least,most])=>{for(let n=least;n<=most;n++)if(on.has(from+step*n))return true;return false;};
+    for(let i=1;i<list.length;i++) {
+      const a=list[i-1],b=list[i],gap=day(b)-day(a),beat=beats.find(([least,most])=>gap>=least && gap<=most);
+      if(beat && (third(day(a),-1,beat) || third(day(b),1,beat)))steady.add(key(a.id,b.id));
+    }
   }
   return steady;
 }
+
+// One month read by itself holds one or two payments of a monthly bill, too few
+// to show its beat. Look up the same payment around the days that were read.
+// These rows are evidence for this rule only: no figure, date or count uses them.
+export async function readRepeatEvidence(rows, window, scopeSql, read) {
+  const wanted=new Map();
+  for(const group of moneyOverlapGroups(rows))for(const r of group) {
+    const k=seriesKey(r);
+    if(k && group.some(o=>seriesKey(o)===k && Math.abs(day(o)-day(r))>3))wanted.set(key(r.tenant_id,r.account_slug,r.direction,r.currency,r.amount_minor),r);
+  }
+  if(!wanted.size)return [];
+  const found=await read(`SELECT t.id,t.tenant_id,t.account_slug,t.posted_on,t.direction,t.currency,t.amount_minor,t.payee,t.provenance,t.external_id
+    FROM main.fin_transactions t WHERE t.tenant_id IN (SELECT json_extract(value,'$[0]') FROM json_each(?1))
+      AND t.posted_on BETWEEN ?2 AND ?3 AND t.posted_on NOT BETWEEN ?4 AND ?5 AND t.pending=0 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+      AND t.provenance='feed' AND t.external_id IS NOT NULL AND ${scopeSql}
+      AND (t.tenant_id,t.account_slug,t.direction,t.currency,t.amount_minor) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),
+        json_extract(value,'$[2]'),json_extract(value,'$[3]'),json_extract(value,'$[4]') FROM json_each(?1)) LIMIT 5001`,
+    ['['+[...wanted.keys()].join(',')+']',shiftDay(window.scanFrom,-longestBeat),shiftDay(window.scanThrough,longestBeat),window.scanFrom,window.scanThrough]);
+  // An omitted observation might reuse a bank id. Only a complete read can clear the warning.
+  if(found.length>5000)return [];
+  const known=new Map([...wanted.values()].map(r=>[key(r.tenant_id,r.account_slug),r.account_identity]));
+  return found.map(r=>({...r,account_identity:known.get(key(r.tenant_id,r.account_slug))}));
+}
+// What was read, with the evidence above: every row that can show a beat.
+export const repeatHistory=snapshot=>[...(snapshot?.historyRows||snapshot?.rows||[]),...(snapshot?.seriesRows||[])];
 
 // Distinct lines of one file or different purchases on one feed are separate.
 // A second bank id and date alone do not settle a possible copy: require

@@ -15,7 +15,7 @@ test('the installed command surface emits exactly one JSON value without exposin
   const path = join(root, 'manifest.json'), config = join(root, 'fixture.json');
   writeFileSync(path, JSON.stringify({ corpora: {} }), { mode: 0o600 });
   writeFileSync(config, JSON.stringify({ home }), { mode: 0o600 });
-  const child = spawnSync(process.execPath, ['--import', fileURLToPath(new URL('./fixtures/chosen-folders-cli-preload.mjs', import.meta.url)),
+  const child = spawnSync(process.execPath, ['--import', new URL('./fixtures/chosen-folders-cli-preload.mjs', import.meta.url).href,
     fileURLToPath(new URL('../brain.mjs', import.meta.url)), 'chosen-folders', 'preview', path, '--input', '-', '--json'], {
     env: cliTestEnvironment(home, { CHOSEN_CLI_FIXTURE: config }), encoding: 'utf8', timeout: 15000,
     input: JSON.stringify({ contract: 'chosen-folders-v1', mode: 'pick', operation: 'replace', paths: [chosen] }),

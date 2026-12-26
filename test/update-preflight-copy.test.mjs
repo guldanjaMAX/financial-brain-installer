@@ -11,7 +11,7 @@ test("the real CLI preflight crash gives an actionable sentence without blaming 
   const home = mkdtempSync(join(tmpdir(), "update-preflight-copy-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const result = spawnSync(process.execPath, [
-    "--import", fileURLToPath(new URL("./fixtures/unexpected-crash.mjs", import.meta.url)),
+    "--import", new URL("./fixtures/unexpected-crash.mjs", import.meta.url).href,
     fileURLToPath(new URL("../brain.mjs", import.meta.url)), "update", "--help",
   ], { encoding: "utf8", env: cliTestEnvironment(home, { BRAIN_TEST_UNEXPECTED_ERROR: "UPDATE_PREFLIGHT_DECISION_REACHED" }) });
   const output = result.stdout + result.stderr;

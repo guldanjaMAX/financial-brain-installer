@@ -78,9 +78,17 @@ export function documentIdentityDecision(rows, question) {
       const duplicate = selected.some(other => other !== match && [...other.names].some(value => key(value) === key(name)));
       return duplicate ? `${name} (${match.rows[0].entity_slug})` : name;
     })};
+  // Ordinary mail and files carry no client label. That is not another
+  // subject: a newer message naming the same person must stay beside the
+  // labelled record, or an old address is stated with nothing against it. It
+  // counts by the stored name or by the words the question used for it.
+  const names = [...selected.flatMap(match => [...match.names].map(key)),
+    ...mentions.map(mention => questionKey.slice(mention.start,mention.end))];
+  const unlabeledMention = row => !label(row.client) &&
+    [row.title,row.snippet].some(text => names.some(name => contains(key(text),name)));
   return {state:'resolved',kind:'subject',
     subject:selected.map(match => [...match.names].sort((a,b) => b.length-a.length)[0]).join(' and '),
-    examined_count:rows.length,rows:rows.filter(row => selected.some(match => match.rows.includes(row)))};
+    examined_count:rows.length,rows:rows.filter(row => selected.some(match => match.rows.includes(row)) || unlabeledMention(row))};
 }
 
 export function accountIdentityDecision(accounts, intent) {

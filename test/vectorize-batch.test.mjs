@@ -206,7 +206,9 @@ test("the first pass asks every property before a transient create retry", async
   const c = fixture(t);
   c.transient = true;
   await c.run();
-  assert.deepEqual(c.calls, ["list", ...names, "wait", "source", "wait", "list"]);
+  // A lost reply can hide a committed create. Recheck before retrying only the missing filter.
+  assert.deepEqual(c.calls, ["list", ...names, "wait", "list", "source", "wait", "list"]);
+  assert.equal(c.events.at(-1)?.[1], names.length);
 });
 
 test("the shared deadline bounds a hanging read and stops its progress timer", async t => {

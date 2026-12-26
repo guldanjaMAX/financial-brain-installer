@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { ask, brain, calmWords, computer, health, phone, ZONE_HEADER } from './owner-status-fixture.mjs';
 import { conversationInstructions } from '../src/lib/conversation-memory-contract.js';
 import { OWNER_STATUS_SHORT, ownerStatusInstruction } from '../src/lib/owner-status-question.js';
+import { freshnessReport } from '../src/lib/store-d1.js';
+import { ownerApp } from './helpers/owner-app.mjs';
 import { CONNECTOR_READ_SCOPE } from '../src/lib/connector-read-boundary.js';
 
 const START = 'As of Tuesday, December 22 at 12:05 PM (Mountain Standard Time):\nOne thing needs you: sign in to Saguaro Credit Union again.';
@@ -80,7 +82,7 @@ test('a connection without money access gets no bank detail, and says so', async
     q => health(f, { question: q }, { profile: 'technician' }).then(reply => reply.answer)]) {
     const text = await read('is everything loaded');
     assert.match(text, /Bank details are not shown on this connection\./);
-    assert.match(text, /Gmail: last good load today at 9:38 AM\./);
+    assert.match(text, /Gmail is up to date\. Last good load today at 9:38 AM\./);
     assert.doesNotMatch(text, BANK_WORDS);
     for (const q of ['when did my bank last update', 'when did saguaro last update', 'when did my chase account last update', 'which bank accounts have empty months']) assert.doesNotMatch(await read(q), BANK_WORDS, q);
   }
@@ -181,4 +183,74 @@ test('the saved source check on a phone includes the five parts without a score'
   for (const heading of ['Coverage:', 'Missing or counted twice:', 'Estimates:', 'How to check:'])
     assert.ok(reply.includes(heading),heading);
   assert.doesNotMatch(reply,/confidence/i);
+});
+
+test('the unread answer uses the same saved mail reasons and counts as the status answer', async t => {
+  const morning = Date.parse('2026-12-24T14:05:00Z');
+  const f = await ownerApp(t, { now: morning + 60 * 60_000 });
+  f.source('gmail', 'gmail', { last_ingest_at: null, last_complete_sweep_at: null });
+  const load = async (at, gmail_set_aside) => {
+    const response = await f.post('/api/admin/brain/source-receipt', {
+      source: 'gmail', kind: 'gmail', lane: 'incremental', run_id: 'mail-' + at, status: 'ready',
+      started_at: new Date(at - 60_000).toISOString(), completed_at: new Date(at).toISOString(),
+      walk_complete: true, provider_check_complete: true, files_seen: 1, docs_added: 1,
+      docs_updated: 0, docs_unchanged: 0, docs_refused: 0, docs_failed: 0, gmail_set_aside,
+    }, { 'X-Admin-Key': f.env.ADMIN_KEY });
+    assert.equal(response.status, 200);
+  };
+  const reasons = { message_private: 1, message_empty: 2, message_interrupted: 1, message_unconfirmed: 1,
+    message_read_failed: 1, message_quality: 1 };
+  await load(morning, reasons);
+  const status = await f.tool('ask', { question: 'is my email up to date' });
+  assert.match(status, /7 emails could not be read/);
+  const unread = await f.tool('ask', { question: 'which email attachments could you not read' });
+  for (const sentence of ['1 email set aside (held back for safety).', '2 emails set aside (no text in the email).',
+    '1 email set aside (the check stopped early).', '1 email set aside (the saved copy could not be checked).',
+    '1 email set aside (the email could not be fetched).', '1 email set aside (too little clear text).']) {
+    assert.ok(status.includes(sentence), sentence);
+    assert.ok(unread.includes(sentence), sentence);
+  }
+  assert.doesNotMatch(unread, /too big|damaged|not handed over|message_|confidence/i);
+  await load(morning + 60_000, { message_oversize: 1, message_empty: 2 });
+  const mixed = await f.tool('ask', { question: 'which email attachments could you not read' });
+  assert.match(mixed, /1 email could not be loaded: too big\./);
+  assert.match(mixed, /2 emails set aside \(no text in the email\)\./);
+  assert.doesNotMatch(mixed, /3 emails could not be loaded|damaged|not handed over/);
+});
+
+for (const [unreadable, reasons, line] of [
+  [613, { message_quality: 290 }, '290 emails set aside (too little clear text).'],
+  [613, {}, 'The reasons were not recorded.'],
+  [1, { attachment_unreadable: 1 }, '1 email set aside (an attachment could not be read).'],
+  [1, { message_empty: 2 }, '2 emails set aside (no text in the email).'],
+]) test('mail counts can overlap, unread=' + unreadable + ' reasons=' + JSON.stringify(reasons), async t => {
+  const at = Date.parse('2026-12-24T14:05:00Z'), now = at + 60 * 60_000;
+  const f = await ownerApp(t, { now });
+  f.source('gmail', 'gmail', { last_ingest_at: null, last_complete_sweep_at: null });
+  const response = await f.post('/api/admin/brain/source-receipt', {
+    source: 'gmail', kind: 'gmail', lane: 'incremental', run_id: 'mail-' + at, status: 'ready',
+    started_at: new Date(at - 60_000).toISOString(), completed_at: new Date(at).toISOString(),
+    walk_complete: true, provider_check_complete: true, files_seen: 291, docs_added: 1,
+    docs_updated: 0, docs_unchanged: 0, docs_refused: 0, docs_failed: 0, gmail_set_aside: reasons,
+    detail: 'gmail incremental sync completed; skipped=0; unreadable=' + unreadable + '; withheld_for_secrets=0',
+  }, { 'X-Admin-Key': f.env.ADMIN_KEY });
+  assert.equal(response.status, 200);
+  const row = (await freshnessReport(f.env, { now })).sources.find(s => s.name === 'gmail');
+  const known = Object.values(reasons)[0] ?? 0;
+  assert.equal(row.gmail_set_aside_count ?? 0, known);
+  assert.equal(row.gmail_unreadable_count, unreadable);
+  const status = await f.tool('ask', { question: 'is my email up to date' });
+  const unread = await f.tool('ask', { question: 'which email attachments could you not read' });
+  const overlap = known && known !== unreadable;
+  const total = Math.max(known, unreadable);
+  assert.ok(status.includes((overlap ? 'at least ' : '') + total + (total === 1 ? ' email' : ' emails') + ' could not be read'));
+  for (const answer of [status, unread]) {
+    assert.ok(answer.includes(line));
+    if (overlap) {
+      assert.ok(answer.includes('The last check counted ' + unreadable + (unreadable === 1 ? ' email' : ' emails') + ' it could not read.'));
+      assert.match(answer, /may include the same emails/);
+    }
+    assert.doesNotMatch(answer, /\b(?:903|3) emails could not be read|Everything here is up to date|confidence/i);
+  }
+  if (reasons.attachment_unreadable) assert.doesNotMatch(unread, /No email attachment is marked as unread/);
 });

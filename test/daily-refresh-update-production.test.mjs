@@ -2104,6 +2104,29 @@ function bridgeTransaction(harness, manifestPath) {
   });
 }
 
+test("the paused old bridge keeps the owner's words for a change that is not confirmed", async () => {
+  for (const [supportCode, platform, words] of [
+    ["MIGRATION_STILL_APPLYING", "darwin", /^Your update is not confirmed yet\..*Please do not start it again\./u],
+    ["MIGRATION_STILL_APPLYING", "win32", /^Your update is not confirmed yet\. Please do not start it again\. Say "Help with my Brain"\.$/u],
+    ["NETWORK_UNREACHABLE", "win32", /^This computer could not reach your Brain\./u],
+  ]) await withFixture(async ({ manifestPath }) => {
+    const harness = productionHarness(manifestPath);
+    attachBridge(harness, manifestPath, { tasks: [{}] });
+    let reached = 0;
+    harness.options.upgradeOptions.cmdMigrate = async () => {
+      reached++;
+      throw Object.assign(new Error("fixture migration failure"), { supportCode });
+    };
+    await assert.rejects(() => cmdUpdate(manifestPath, { ...harness.options, platform }), (error) => {
+      assert.match(error.message, /daily imports stay paused until the update is retried and completes/i);
+      assert.equal(error.supportCode, supportCode);
+      assert.match(error.ownerMessage, words);
+      return true;
+    });
+    assert.equal(reached, 1);
+  });
+});
+
 // RR-03 reviewer probe: exercise cmdUpdate/cmdUpgrade, not a stand-in catch.
 for (const failure of ["convergence", "health:active-final", "health:paused", "deploy:paused", "migration"]) {
   test(`Windows post-boundary ${failure} failure keeps the old bridge paused`, async () => {
@@ -2474,7 +2497,7 @@ test("S2 failed advisory acceptance cannot claim normal operation or no loss", a
     assert.equal(failure, undefined, "answer-check failure is advisory after verified local completion");
     assert.equal(h.completions.at(-1).status, "attention");
     assert.equal(h.completions.at(-1).updateComplete, true);
-    assert.match(h.completions.at(-1).message, /Some checks did not finish/u);
+    assert.match(h.completions.at(-1).message, /Your update is in\. The remaining checks will run again after the next daily refresh/u);
     assert.equal(readDailyRefreshUpdateTransaction(h.plan.identity, { home: dirname(manifestPath) }), null,
       "daily recovery fence clears only after exact readback");
     assert.ok(h.bookmarkWriter.receipts.some(row => row.acceptance_failures?.some(check =>

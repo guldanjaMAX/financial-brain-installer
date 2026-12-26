@@ -364,8 +364,10 @@ test('year-end MCP retains the certified receipt row and annual spending evidenc
   assert.ok(spending.certificate);
   assert.deepEqual(spending.certificate, directSpending.certificate);
   assert.equal(spending.confidence.percent, directSpending.confidence.percent);
-  assert.deepEqual(spending.confidence.reasons, directSpending.confidence.reasons);
-  assert.deepEqual(spending.confidence.missing, directSpending.confidence.missing);
+  // The same reasons and checks with every account, amount and date, each said once.
+  const said = [...spending.confidence.reasons, ...spending.confidence.missing].join('\n'), before = [...directSpending.confidence.reasons, ...directSpending.confidence.missing];
+  for (const line of before) for (const figure of line.match(/[$€£]?\d[\d,]*\.\d{2}|\d{4}-\d{2}-\d{2}|\b\d{4}\b/g) ?? []) assert.ok(said.includes(figure), `${figure} of ${line}`);
+  assert.ok(said.length < before.join('\n').length);
   assert.equal(spending.evidence.detail_compacted, true);
   assert.match(spending.evidence.requery, /certificate unchanged as supports/);
   assert.ok(spending.confidence.gaps.some(gap => gap.code === 'prior_estimate' &&
@@ -434,7 +436,8 @@ test('year coverage names empty months and expected accounts through the money a
   assert.equal(full.coverage_verified, true);
   assert.deepEqual(thin.holes, ['March', 'August']);
   assert.deepEqual(thin.months.map(month => month.row_count), [1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1]);
-  assert.equal(thin.last_sync, lastSync);
+  assert.equal(thin.last_sync, '2025-12-31T14:30:00-08:00');
+  assert.equal(Date.parse(thin.last_sync), Date.parse(lastSync), 'the same moment on the owner\'s own clock');
   assert.equal(thin.coverage_verified, false, 'a successful sync cannot certify the year');
   assert.equal(thin.covered_to, null);
   assert.equal(empty.expected_without_rows, true);

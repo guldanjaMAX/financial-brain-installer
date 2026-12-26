@@ -11,12 +11,13 @@ import { scopeIsUnrestricted } from './grants.js';
 import { NEWEST_MAIL_WINDOW } from './mail-question.js';
 import { currentMemorySql } from './memory-supersession.js';
 import { activeChunkSql } from './retained-ingest.js';
-import { MAIL_CHANNEL, documentAccessSql, narrowingFilterSql, retrievalCandidateProjection, scopeSql } from './store-d1.js';
+import { SOURCE_ARRIVAL_COLUMNS, goodLoadSql, mailLoad, sourceArrivals } from './source-arrivals.js';
+import { MAIL_CHANNEL, documentAccessSql, mailArrivalSql, narrowingFilterSql, retrievalCandidateProjection, scopeSql } from './store-d1.js';
 
 export const MAIL_KINDS = Object.freeze(['gmail', 'imap', 'microsoft']);
 // Only the mailbox itself can say when a message came in. The date a sender
 // wrote into a message, or the day a file was saved, cannot.
-export const MAIL_CLOCKS = Object.freeze(['gmail_internal', 'imap_internaldate', 'provider']);
+export const MAIL_CLOCKS = Object.freeze(['gmail_internal', 'imap_internaldate', 'provider', 'microsoft:provider_timestamp']);
 // Counting one period stops here, and the answer then says "at least". The
 // newest mail needs far fewer rows, however large the mailbox is.
 const MAIL_COUNT_LIMIT = 50_000;
@@ -76,7 +77,7 @@ export function receivedMailSql(kind, inbox = false) {
 const NAME_MARKS = [...'"<>@.,-_()+\'’&:;/|'];
 const opening = `CASE WHEN instr(named.text,'['||d.title||']'||char(10,10))=1
   THEN substr(named.text,length(d.title)+5,4096) ELSE substr(named.text,1,4096) END`;
-const fromLine = NAME_MARKS.reduce((sql, mark) => `replace(${sql},${quoted([mark])},' ')`, `(
+const rawFrom = `(
   SELECT lower(substr(line,1,instr(line||char(10),char(10))-1)) FROM (
     SELECT substr(headers,at+6,512) AS line FROM (
       SELECT headers,instr(char(10)||headers,char(10)||'From: ') AS at FROM (
@@ -84,7 +85,21 @@ const fromLine = NAME_MARKS.reduce((sql, mark) => `replace(${sql},${quoted([mark
           SELECT CASE WHEN note BETWEEN 1 AND 200 AND head NOT LIKE 'Outlook folder: %' AND head NOT LIKE 'Subject: %'
             THEN substr(head,note+2) ELSE head END AS head FROM (
             SELECT head, CASE WHEN src.kind='microsoft' THEN instr(head,char(10,10)||'Outlook folder: ') ELSE 0 END AS note FROM (
-              SELECT replace(${opening},char(13),'') AS head))))) WHERE at>0))`);
+              SELECT replace(${opening},char(13),'') AS head))))) WHERE at>0))`;
+const fromLine = NAME_MARKS.reduce((sql, mark) => `replace(${sql},${quoted([mark])},' ')`, rawFrom);
+// A punctuation change can name a different mailbox. Match the address
+// itself, never a display name or a bag of words, on both reads.
+const exactAddress = sender => /^[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}$/.test(sender) ? sender.toLowerCase() : null;
+export function matchesMailSender(status, from) {
+  if (!status.sender?.length) return true;
+  const address = exactAddress(status.ask?.sender);
+  if (address) {
+    const line = (from || '').replace(/^ +| +$/g, '').toLowerCase();
+    return line === address || line.endsWith('<' + address + '>');
+  }
+  const words = nameWords(from);
+  return status.sender.every(word => words.includes(word));
+}
 /** The words of a name, split the same way in the question and in the header. */
 export const nameWords = text => String(text || '').toLowerCase().split(/[^\p{L}\p{M}\d]+/u).filter(Boolean);
 // SQLite lowers plain letters only: "Élodie" keeps its capital.
@@ -115,8 +130,16 @@ export async function storedMail(env, { filters, access, scope, request }) {
   const grant = clause(documentAccessSql(access, 'd', 'd', params.length + 1));
   const kindList = quoted(kinds);
   // A person is found through the word index, everything else by date.
-  const person = words.length && `AND chunks_fts MATCH ${bind(words.map(word => `"${word}"`).join(' AND '))}${words.map(word =>
-    ` AND (${spellings(word).map(name => `instr(' '||${fromLine}||' ',${bind(' ' + name + ' ')})>0`).join(' OR ')})`).join('')}`;
+  const address = exactAddress(request.sender);
+  const match = words.length && `AND chunks_fts MATCH ${bind(words.map(word => `"${word}"`).join(' AND '))}`;
+  const person = address ? `${match} AND (trim(${rawFrom})=${bind(address)}
+    OR substr(trim(${rawFrom}),-${address.length + 2})=${bind('<' + address + '>')})`
+    : words.length && match + words.map(word =>
+      ` AND (${spellings(word).map(name => `instr(' '||${fromLine}||' ',${bind(' ' + name + ' ')})>0`).join(' OR ')})`).join('');
+  // Mail from one person or from one day cannot say how far the mailbox itself
+  // is loaded. The newest saved items can, whoever they are from. Those may all
+  // be files, so the mail that the answer shows counts too.
+  const narrowed = Boolean(words.length || range);
   // A reader of single shared documents sees only those, never which mailboxes
   // exist or when they were loaded.
   const shared = access?.kind === 'grant';
@@ -128,7 +151,7 @@ export async function storedMail(env, { filters, access, scope, request }) {
       SELECT d.doc_uid, d.source, ${messageId} AS message_id, coalesce(json_extract(d.meta,'$.part'),1) AS part,
         CASE WHEN d.date_reliable=1 AND d.date_source IN (${quoted(MAIL_CLOCKS)})
           AND typeof(d.document_date)='integer' AND d.document_date BETWEEN 1 AND 8640000000000000
-          THEN d.document_date END AS receipt,
+          THEN ${mailArrivalSql} END AS receipt,
         coalesce(${byKind('src.kind', inInbox)},0) AS inbox,
         coalesce(json_extract(d.meta,'$.gmail_attachment_body_pending'),0)=1 AS unsaved,
         CASE src.kind WHEN 'gmail' THEN json_type(d.meta,'$.labels') IS NULL WHEN 'microsoft' THEN ${outlookFolder}='' ELSE 0 END AS unfiled,
@@ -147,6 +170,9 @@ export async function storedMail(env, { filters, access, scope, request }) {
       : listed(pointer, 'documents d', '', limit)}
     ), mail AS MATERIALIZED (${messages('found')}${words.length ? ' AND ready' : ''}${range ? ' AND receipt IS NOT NULL' : ''}
     )${words.length ? `, latest AS MATERIALIZED (${listed(pointer, 'documents d', '', NEWEST_LOOKBACK)}
+    )` : ''}${narrowed && !shared ? `, recent AS MATERIALIZED (SELECT d.source, CASE WHEN d.deleted_at IS NULL AND d.date_reliable=1
+        AND d.date_source IN (${quoted(MAIL_CLOCKS)}) THEN ${mailArrivalSql} END AS receipt
+      FROM documents d WHERE d.document_date<=${Date.now()} ORDER BY d.document_date DESC LIMIT ${NEWEST_LOOKBACK}
     )` : ''}, unread AS MATERIALIZED (SELECT receipt, unsaved FROM (${messages(words.length ? 'latest' : 'found')}) WHERE NOT ready
     ), picked AS (
       SELECT doc_uid, receipt, inbox, unfiled, row_number() OVER (ORDER BY receipt DESC, doc_uid) AS arrival FROM mail WHERE ready
@@ -160,16 +186,18 @@ export async function storedMail(env, { filters, access, scope, request }) {
           SELECT 1 FROM documents d CROSS JOIN sources src ON src.name=d.source AND src.kind IN (${kindList})
           WHERE d.document_date IS NULL AND d.deleted_at IS NULL AND ${mail}${visible(pointer)})` : ''} AS undated,
         ${shared ? 'NULL' : `(SELECT json_group_array(json_object('name',box.source,'kind',box.kind,'ingest',box.last_ingest_at,'cursor',box.cursor_updated_at,
-          'run',(SELECT run.finished_at FROM sync_runs run WHERE run.source=box.source AND run.finished_at IS NOT NULL
-            AND run.walk_complete=1 AND run.error IS NULL AND run.refusal_reason IS NULL
-            AND coalesce(run.docs_refused,0)=0 AND coalesce(run.docs_failed,0)=0 ORDER BY run.finished_at DESC LIMIT 1),
+          'run',json((SELECT json_array(run.finished_at,run.walk_complete) FROM sync_runs run WHERE run.source=box.source
+            AND ${goodLoadSql('run', "round(unixepoch(box.last_ingest_at,'subsec')*1000)", 'box.kind')} ORDER BY run.finished_at DESC LIMIT 1)),
+          'cloud',(SELECT refresh.last_success_at FROM refresh_sources refresh WHERE refresh.source=box.source),
+          'waits',box.stale_reason IS 'GOOGLE_CONTENT_PENDING','reason',box.stale_reason,'every',box.expected_refresh_seconds,'saved',box.last_saved_at,'moved',box.last_moved_at,
+          'oldest',(SELECT min(run.started_at) FROM sync_runs run WHERE run.source=box.source AND run.finished_at IS NULL),
           'open',(SELECT CASE WHEN run.finished_at IS NULL THEN run.started_at END FROM sync_runs run WHERE run.source=box.source
             ORDER BY run.started_at DESC LIMIT 1),
-          'newest',(SELECT max(receipt) FROM found WHERE found.source=box.source),
+          'newest',(SELECT max(receipt) FROM (SELECT source,receipt FROM found${narrowed ? ' UNION ALL SELECT source,receipt FROM recent' : ''}) seen WHERE seen.source=box.source),
           'filling',EXISTS (SELECT 1 FROM refresh_history_loads load WHERE load.source=box.source AND load.baseline_done=0)
             OR coalesce((SELECT instr(event.detail,'; more_history=1') FROM source_events event
               WHERE event.source_name=box.source AND event.event='ingest' ORDER BY event.at DESC LIMIT 1),0)>0))
-          FROM (SELECT *, name AS source FROM sources) box WHERE box.kind IN (${kindList})${boxFilter}${boxZone})`} AS mailboxes
+          FROM (SELECT s.*, s.name AS source,${SOURCE_ARRIVAL_COLUMNS} FROM sources s) box WHERE box.kind IN (${kindList})${boxFilter}${boxZone})`} AS mailboxes
     )
     SELECT facts.*, picked.receipt, picked.inbox, picked.unfiled,
       (SELECT count(*) FROM unread WHERE unread.receipt>picked.receipt) AS unread_after, ${retrievalCandidateProjection(true, true, { uri:'d.uri' })}
@@ -207,15 +235,16 @@ export async function storedMail(env, { filters, access, scope, request }) {
       total:facts.total, capped:facts.found_rows >= limit,
       waiting:JSON.parse(facts.waiting).map(([time, unsaved]) => ({ time, unsaved:Boolean(unsaved) })), waitingTotal:facts.waiting_total,
       waitingAfter:Object.fromEntries(rows.map(row => [row.receipt, row.unread_after])),
-      mailboxes:facts.mailboxes && JSON.parse(facts.mailboxes).map(({ name, kind, ingest, cursor, run, open, newest:last, filling }) => {
-        // A later partial save cannot move a completed mailbox read forward.
-        // Legacy sources may have only the source receipt.
+      mailboxes:facts.mailboxes && JSON.parse(facts.mailboxes).map(({ name, kind, ingest, cursor, run, cloud, waits, reason, every, saved, moved, oldest, open, newest:last, filling }) => {
         const now = Date.now();
-        const valid = value => Number.isFinite(value) && value > 0 && value <= now ? value : 0;
-        const loaded = valid(Number(run)) || Math.max(valid(Date.parse(ingest)), valid(Date.parse(cursor))) || null;
+        const { at:loaded, whole } = mailLoad({ run:run?.[0], whole:run?.[1], cloud, ingest, cursor }, now);
+        // The search reply calls this mailbox stopped. Then nothing is being loaded here either.
+        const { quiet } = sourceArrivals({ kind, last_ingest_at:loaded, last_saved_at:saved, last_moved_at:moved, expected_refresh_seconds:every,
+          stale_reason:reason, indexing_started_at:oldest }, now);
         // A load that is still running, or broke off, already saved mail from
-        // after the last finished one.
-        return { name, kind, loaded, ahead:loaded !== null && last > loaded, filling:Boolean(filling) || Date.now() - (open || 0) < OPEN_LOAD_MS };
+        // after the last good one. A good load can also have older mail left.
+        return { name, kind, loaded, whole, ahead:loaded !== null && last > loaded,
+          filling:!quiet && (Boolean(filling || waits) || !whole || now - (open || 0) < OPEN_LOAD_MS) };
       }),
     },
   };

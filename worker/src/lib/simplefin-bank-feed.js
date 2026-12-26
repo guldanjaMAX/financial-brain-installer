@@ -7,10 +7,11 @@ import { accountKindReviewSql, applyAccountKindReview } from "./fin-account-kind
 import { balanceRoleFor, prepareBankExportImport } from "./fin-import.js";
 import { canonicalFinancialJson } from "./financial-snapshot-contract.js";
 import { FINANCIAL_CURRENCY_EXPONENTS } from "./financial-money.js";
+import { ownerMoneyDay } from "./money-format.js";
 import { SIMPLEFIN_EXACT_MINOR_MARK } from "./simplefin-minor-unit-evidence.js";
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from "./bank-feed-profiles.js";
 import { bankConnectionRef } from "./bank-connection-ref.js";
-import { banksNotReached } from "./bank-link-answers.js";
+import { BANK_SIGN_IN_ISSUE, UNSHOWN_ISSUE, bankLinkAnswers, banksNotReached } from "./bank-link-answers.js";
 import { simpleFinCoverageStatements, simpleFinCoverageSummaryStatement } from "./simplefin-ledger.js";
 import { simpleFinInventoryGuard, simpleFinTransactionInventory, simpleFinRestoreStatements, simpleFinReconciliationPlan, simpleFinPromotionIntent } from "./simplefin-reconciliation.js";
 import {
@@ -314,7 +315,7 @@ function isRangeAdvisory(entry) {
 const SAFE_ISSUES = new Set([RANGE_ADVISORY, 'The response was capped.',
   'Requested date range exceeds recommended range of 45 days. The response was capped.',
   'The institution is refreshing. Try again later.', 'Reconnect the credit institution to resume updates.',
-  'Access denied', 'Too many requests', UNREADABLE_ISSUE]);
+  'Access denied', 'Too many requests', BANK_SIGN_IN_ISSUE, UNSHOWN_ISSUE, UNREADABLE_ISSUE]);
 
 function safeIssueText(entry, secretFragments) {
   let safe = typeof entry === "string" ? entry
@@ -323,9 +324,13 @@ function safeIssueText(entry, secretFragments) {
       : typeof entry?.text === "string" ? entry.text : UNREADABLE_ISSUE;
   // Provider messages can contain private data even without URL or token syntax.
   // Classify the raw entry separately, then keep only reviewed fixed guidance.
-  if (!SAFE_ISSUES.has(safe.trim())) {
+  if (!SAFE_ISSUES.has(safe.trim()) || safe === UNREADABLE_ISSUE) {
     // A saved advisory may already have had access fragments removed.
-    return safe.includes('[access reference removed]') ? '[access reference removed]' : UNREADABLE_ISSUE;
+    if (safe.includes('[access reference removed]')) return '[access reference removed]';
+    // The protocol's code for a bank login that no longer works says what the hidden words said.
+    if (entry?.code === 'con.auth') return BANK_SIGN_IN_ISSUE;
+    // An older pull saved objects as text: there is no message to look up.
+    return !safe.trim() || safe === UNREADABLE_ISSUE || safe.includes('[object Object]') ? UNREADABLE_ISSUE : UNSHOWN_ISSUE;
   }
   for (const fragment of secretFragments) {
     safe = safe.replaceAll(fragment, "[access reference removed]");
@@ -377,8 +382,10 @@ function validatePayload(payload, { accessUrl = null, omitRangeAdvisory = false 
     transactions += (account.transactions || []).length;
     if (transactions > 10_000) throw new SimpleFinError("simplefin_response_too_large", 502);
   }
-  // Both the current list and the deprecated list can carry blocking issues.
-  const providerIssues = boundedProviderIssues([payload.errlist ?? [], payload.errors ?? []],
+  // Both the current list and the deprecated list can carry blocking issues. The same words in both are one issue.
+  const errlist = payload.errlist ?? [], errors = payload.errors ?? [];
+  const told = new Set(Array.isArray(errlist) ? errlist.map(entry => entry?.msg).filter(msg => typeof msg === "string") : []);
+  const providerIssues = boundedProviderIssues([errlist, Array.isArray(errors) ? errors.filter(entry => !told.has(entry)) : errors],
     entry => omitRangeAdvisory && isRangeAdvisory(entry), accessReferenceFragments(accessUrl));
   return {
     accounts: payload.accounts,
@@ -441,11 +448,17 @@ async function batchInChunks(env, tenantId, window, statements, staging = false,
   }
 }
 
-async function beginWindowRevision(env, tenantId, itemRef, window, stamp, reservation) {
+// A window that holds only the missed days of some accounts says so in its revision. It never
+// counts as a read of the whole link, and the other accounts are not asked for it.
+const MISSED_MARK = ":missed";
+const missedWindowSql = `substr(staging_revision,-${MISSED_MARK.length})='${MISSED_MARK}'`;
+
+async function beginWindowRevision(env, tenantId, itemRef, window, stamp, reservation, part = null) {
   // The atomic budget reservation supplies a connection-wide observation order,
   // including same-clock and cross-midnight pulls. '~' sorts after older UUID
   // receipts. Random IDs and response arrival times never decide precedence.
-  const revision = `${POSTED_HISTORY_REVISION}~${reservation.request_day}:${String(reservation.requests_today).padStart(2, "0")}:${crypto.randomUUID()}`;
+  const revision = `${POSTED_HISTORY_REVISION}~${reservation.request_day}:${String(reservation.requests_today).padStart(2, "0")}:${
+    part === null ? crypto.randomUUID() : `~${String(part).padStart(3, "0")}:${crypto.randomUUID()}${MISSED_MARK}`}`;
   // Establish custody before dispatch: a late older provider response cannot
   // replace newer staged history that is still awaiting owner assignment.
   const [claimed] = await env.DB.batch([env.DB.prepare(
@@ -690,7 +703,7 @@ async function identifySimpleFinTransactions(current, inventory, window) {
 // A changed reference can be a replay even when it would exactly close a
 // difference. Keep the observation outside the book until both references
 // are present together. Never use a balance to decide identity.
-async function checkReferences(env, inventory, account, window, listed, stamp, late = false, heldByFile = () => false) {
+async function checkReferences(env, inventory, account, window, listed, stamp, { late = false, missed = false, heldByFile = () => false } = {}) {
   const { tenantId, accountSlug, sourceFeed } = inventory;
   const known = new Set(inventory.rows.map(r => r.txn_uid));
   const fresh = listed.filter(t => !known.has(t.uid) && !t.unparsedReason && t.amountMinor);
@@ -746,6 +759,8 @@ async function checkReferences(env, inventory, account, window, listed, stamp, l
       if (!same(r) || (proposal && r === prior)) return false;
       if (open.has(ref)) return true;
       if (r.posted_on < window.window_start || r.posted_on > window.window_end) return late && near(r);
+      // Few days of a hole were saved before. A payment that comes back every week or month is not one of them.
+      if (missed) return near(r);
       return !late || r.posted_on >= oldest || r.posted_on > addDays(t.postedOn,-7);
     });
     const replay = conflict || peers.some(r => same(r) && near(r));
@@ -903,7 +918,7 @@ async function promoteWindow(env, tenantId, window, stamp, passOver = false) {
       from: window.window_start, to: window.window_end, ids: JSON.stringify(mapped.map(row => row.externalId)) });
     await identifySimpleFinTransactions(mapped, inventory, window);
     const intent = await simpleFinPromotionIntent(env,{inventory,current:mapped,accountRef:account.account_ref,window,stamp});
-    const review = await checkReferences(env,inventory,account,window,mapped,stamp);
+    const review = await checkReferences(env,inventory,account,window,mapped,stamp,{ missed: window.revision.endsWith(MISSED_MARK) });
     await revisionBatch(env,tenantId,window,[...intent.statements,...review.before]);
     const before = intent.before;
     const complete = account.transactions_present === 1 && window.errlist_json === '[]' &&
@@ -1145,7 +1160,7 @@ async function requestWindow(env, tenantId, connection, stamp, currentFirst=fals
   // it cannot be silently ignored as the rolling current window moves on.
   const retry = await env.DB.prepare(
     `WITH oldest AS (SELECT window_start,window_end FROM simplefin_sync_windows w
-      WHERE tenant_id=? AND item_ref=? AND
+      WHERE tenant_id=? AND item_ref=? AND NOT (${missedWindowSql}) AND
         (state<>'promoted' OR revision<>staging_revision OR errlist_json<>'[]' OR substr(revision,1,?)<>?
           OR NOT (${accountListingsCompleteSql()}))
       ORDER BY window_start,window_end LIMIT 1)
@@ -1175,7 +1190,7 @@ async function requestWindow(env, tenantId, connection, stamp, currentFirst=fals
   // outstanding day from durable, verified intervals and fetch bounded chunks.
   const history = rowsOf(await env.DB.prepare(
     `SELECT window_start,window_end FROM simplefin_sync_windows w
-      WHERE tenant_id=? AND item_ref=? AND state='promoted' AND revision=staging_revision
+      WHERE tenant_id=? AND item_ref=? AND state='promoted' AND revision=staging_revision AND NOT (${missedWindowSql})
         AND errlist_json='[]' AND substr(revision,1,?)=? AND ${accountListingsCompleteSql()} ORDER BY window_start,window_end`,
   ).bind(tenantId, connection.item_ref, POSTED_HISTORY_REVISION.length, POSTED_HISTORY_REVISION).all());
   let next = connection.backfill_start;
@@ -1320,6 +1335,7 @@ async function pullWindow(env, connection, item, {
   fetchImpl,
   stamp,
   currentFirst=false,
+  daily=false,
   scheduled=false,
   room=Infinity,
   historyFirst=false,
@@ -1399,13 +1415,17 @@ async function pullWindow(env, connection, item, {
   const partial = blockingIssueCount > 0;
   const others = partial && otherBanksAnswered(payload);
   // Which bank did not answer is kept with the warning, so that the others are not called late with it.
-  const silent = others ? banksNotReached(payload, { advisory: isRangeAdvisory,
+  const silent = partial ? banksNotReached(payload, { advisory: isRangeAdvisory,
     answered: account => Array.isArray(account.transactions) && !account[INCOMPLETE_PARTS] }) : null;
+  // A sign-in that no bank could be named for is kept too, when no saved sentence says it: only the fact, never the provider's words.
+  const signIn = partial && !silent && (payload.errlist ?? []).some(entry => entry?.code === 'con.auth') &&
+    !providerIssues.some(issue => issue.text === BANK_SIGN_IN_ISSUE);
   await env.DB.batch([
     env.DB.prepare(
       `UPDATE simplefin_connections SET last_errlist_json=?,last_pull_partial=?,updated_at=?
         WHERE tenant_id=? AND item_ref=?`,
-    ).bind(JSON.stringify(silent ? providerIssues.map((issue, n) => n ? issue : { ...issue, banks: silent }) : providerIssues),
+    ).bind(JSON.stringify(silent ? providerIssues.map((issue, n) => n ? issue : { ...issue, banks: silent })
+      : signIn ? providerIssues.map((issue, n) => n ? issue : { ...issue, sign_in: true }) : providerIssues),
       partial ? 1 : 0, stamp, tenantId, item.item_ref),
     env.DB.prepare(
       // Attempts have their own health receipt. The money tools use this
@@ -1440,6 +1460,11 @@ async function pullWindow(env, connection, item, {
       bankFailureEvent(env,tenantId,stamp,PROVIDER,providerHelpCode(PROVIDER,issue?.code) ?? 'BANK_SYNC_PARTIAL',httpStatus),
     ]);
   }
+  // An account that is back gets its missed days before its balance is compared.
+  if ((currentFirst || daily) && connection.last_synced_at && window.end === dayOf(stamp)) {
+    try { await addMissedDays(env, { tenantId, itemRef: item.item_ref, partial, stamp, fetchImpl }); }
+    catch { /* The usual read has done its work. The next day asks again. */ }
+  }
   // Reuse this response: no extra SimpleFIN request or daily-budget bypass.
   // Historical slices alone cannot certify the current ledger cut.
   if (window.end >= dayOf(stamp)) {
@@ -1450,6 +1475,79 @@ async function pullWindow(env, connection, item, {
       })) }); } catch { /* Optional diagnostic failure must not stop ingestion. Reads disclose missing proof. */ }
   }
   return { ...window, ...staged, errlist: providerIssues.map(issue => issue.text), partial, others, verified: Boolean(verified) };
+}
+
+/* ------------------------------------------------------ days an account missed */
+
+/** A link can answer without one of its accounts, for days or for good. The other accounts cover
+ * those dates, so the link's own progress cannot show the hole. Only an account that answered today
+ * can fill it: one that left the link changes nothing, and the usual read of the others stays as short
+ * as ever. A read on the last day of a window does not prove the rest of that day. While another bank
+ * still waits for its owner no window is complete: then an answer that lists the account is enough. */
+async function missedDays(env, tenantId, itemRef, partial, stamp) {
+  return rowsOf(await env.DB.prepare(`WITH answers AS (
+      SELECT r.account_ref,a.connection_id,a.source_account_id,r.window_start,r.window_end,
+        CASE WHEN r.window_end>=substr(w.fetched_at,1,10) THEN date(w.fetched_at,'-1 day') ELSE r.window_end END AS through
+      FROM simplefin_account_windows r
+      JOIN simplefin_sync_windows w USING (tenant_id,item_ref,window_start,window_end,revision)
+      JOIN simplefin_account_assignments a USING (tenant_id,item_ref,account_ref)
+      WHERE r.tenant_id=?1 AND r.item_ref=?2 AND w.revision=w.staging_revision AND substr(w.revision,1,?3)=?4
+        AND (?5=1 OR (r.complete=1 AND w.state='promoted' AND w.errlist_json='[]'))
+        AND r.window_end>=substr(a.first_seen_at,1,10)
+    ), holes AS (
+      SELECT *,MAX(through) OVER (PARTITION BY account_ref ORDER BY window_start,window_end
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior FROM answers)
+    SELECT account_ref,connection_id,source_account_id,date(prior,'+1 day') AS start,date(window_start,'-1 day') AS end
+    FROM holes WHERE window_start>date(prior,'+1 day')
+      AND account_ref IN (SELECT account_ref FROM answers WHERE window_end>=?6) ORDER BY start,account_ref`)
+    .bind(tenantId, itemRef, POSTED_HISTORY_REVISION.length, POSTED_HISTORY_REVISION, partial ? 1 : 0, dayOf(stamp)).all());
+}
+
+async function addMissedDays(env, { tenantId, itemRef, partial, stamp, fetchImpl }) {
+  // A window that an earlier run could not finish is asked again below, if its days are still missed.
+  await env.DB.prepare(`DELETE FROM simplefin_sync_windows WHERE tenant_id=? AND item_ref=?
+    AND ${missedWindowSql} AND (state<>'promoted' OR revision<>staging_revision)`).bind(tenantId, itemRef).run();
+  const read = new Set(rowsOf(await env.DB.prepare(`SELECT window_start || window_end AS days FROM simplefin_sync_windows
+    WHERE tenant_id=? AND item_ref=? AND NOT (${missedWindowSql})`).bind(tenantId, itemRef).all()).map(row => row.days));
+  const asked = new Set(), name = hole => JSON.stringify([hole.account_ref, hole.start]);
+  for (let request = 0; request < DEFAULT_REQUESTS_PER_RUN; request++) {
+    const open = (await missedDays(env, tenantId, itemRef, partial, stamp)).filter(hole => !asked.has(name(hole)));
+    if (!open.length) return;
+    const last = addDays(open[0].start, WINDOW_DAYS - 2);
+    // One request, but each account gets its own missed days only. Older days may be from before it
+    // was added to the link, when the same bank had another account number here.
+    const windows = new Map();
+    for (const hole of open.filter(hole => hole.start <= last)) {
+      asked.add(name(hole));
+      const end = [hole.end, last].sort()[0];
+      let start = hole.start;
+      // The receipt of a read of the whole link stays as it is.
+      while (read.has(start + end)) start = addDays(start, -1);
+      const window = windows.get(start + end) ?? { start, end, backfill: false, holes: [] };
+      window.holes.push(hole);
+      windows.set(start + end, window);
+    }
+    const list = [...windows.values()];
+    const range = { start: list.map(window => window.start).sort()[0], end: list.map(window => window.end).sort().at(-1) };
+    const reservation = await reserveRequest(env, tenantId, itemRef, stamp);
+    const { payload, errlist } = await readOlderDays(env, tenantId, itemRef, range, fetchImpl);
+    if (errlist.length && !otherBanksAnswered(payload)) return;
+    const waiting = new Set((payload.errlist ?? []).flatMap(entry => [entry?.conn_id, entry?.account_id]).filter(Boolean));
+    for (const [part, window] of list.entries()) {
+      const accounts = payload.accounts.filter(account => Array.isArray(account.transactions) &&
+        !waiting.has(account.conn_id) && !waiting.has(account.id) && window.holes.some(hole =>
+          hole.source_account_id === account.id && (hole.connection_id ?? '') === (account.conn_id ?? '')))
+        .map(account => ({ ...account, transactions: account.transactions.filter(row => {
+          const day = epochDay(row?.posted);
+          return !day || (day >= window.start && day <= window.end);
+        }) }));
+      if (!accounts.length) continue;
+      const revision = await beginWindowRevision(env, tenantId, itemRef, window, stamp, reservation, part);
+      await stageResponse(env, { tenantId, itemRef, windowStart: window.start, windowEnd: window.end,
+        payload: { accounts, connections: payload.connections }, accessUrl: null, stamp, revision });
+      await promoteSimpleFinWindows(env, { itemRef, now: stamp });
+    }
+  }
 }
 
 /* ------------------------------------------------------ payments listed late */
@@ -1569,7 +1667,8 @@ async function readOlderDays(env, tenantId, itemRef, { start, end }, fetchImpl) 
     return JSON.parse(await boundedText(response, MAX_BODY_BYTES));
   })();
   try {
-    return validatePayload(await Promise.race([reply, tooLong]), { accessUrl, omitRangeAdvisory: true });
+    const payload = await Promise.race([reply, tooLong]);
+    return { ...validatePayload(payload, { accessUrl, omitRangeAdvisory: true }), payload };
   } finally { clearTimeout(timer); }
 }
 
@@ -1618,7 +1717,7 @@ async function missingPayments(env, account, difference, range, staged, stamp) {
   // The two sides may date one payment up to three days apart, as the reader of linked accounts allows.
   const inFile = txn => linked.some(row => signedMinor(row) === txn.rawAmountMinor && row.posted_on >= addDays(txn.postedOn, -3) && row.posted_on <= addDays(txn.postedOn, 3));
   const review = await checkReferences(env, inventory, difference.check,
-    { window_start: range.start, window_end: range.end }, listed, stamp, true, txn => !doubtful(txn) && inFile(txn));
+    { window_start: range.start, window_end: range.end }, listed, stamp, { late: true, heldByFile: txn => !doubtful(txn) && inFile(txn) });
   if (review.before.length) await env.DB.batch([simpleFinInventoryGuard(env, inventory), ...review.before]);
   difference.release = review.after;
   const certain = fresh.filter(txn => !review.held.has(txn) && !doubtful(txn)), sure = certain.filter(txn => !inFile(txn)), total = rows => rows.reduce((sum, txn) => sum + txn.rawAmountMinor, 0);
@@ -1849,7 +1948,7 @@ async function runUsualReads(env, {
         // A longer window needs two requests. It waits for the next run when this one has no room for both.
         const room = Math.min(request ? limit - request : Infinity, retry ? DEFAULT_REQUESTS_PER_RUN - spent() : Infinity);
         if (room <= 0) break;
-        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, scheduled, room, historyFirst });
+        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, daily, scheduled, room, historyFirst });
         if (!pulled) break;
         request += windowParts(pulled).length;
         pulls.push(pulled);
@@ -1910,8 +2009,10 @@ const savedDaySql = pick => `(SELECT ${pick}(t.posted_on) FROM fin_transactions 
                 WHERE l.tenant_id=f.tenant_id AND l.live_account_slug=f.account_slug AND l.unlinked_at IS NULL))
               AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0)`;
 
-export async function simpleFinOwnerAccountStatus(env) {
+export async function simpleFinOwnerAccountStatus(env, { now = Date.now() } = {}) {
   const { tenantId } = tenantReference(env);
+  // A payment is saved under its UTC day. In an American evening that can be a day ahead.
+  const today = ownerMoneyDay(now, env.BRAIN_TIMEZONE)?.day;
   const accounts = rowsOf(await env.DB.prepare(
     `SELECT a.account_ref,a.item_ref,a.account_label,a.institution_label,a.currency,a.entity_slug,
             e.display_label,e.legal_name,f.account_slug,f.account_kind,f.balance_role,
@@ -1939,7 +2040,7 @@ export async function simpleFinOwnerAccountStatus(env) {
     coverage: { status:row.coverage_status || null,
       from:row.coverage_status === "complete" ? row.covered_from || null : null,
       to:row.coverage_status === "complete" ? row.covered_to || null : null,
-      covered_from:row.first_saved || null,covered_to:row.last_saved || null },
+      covered_from:row.first_saved || null,covered_to:today && row.last_saved > today ? today : row.last_saved || null },
     assignment: row.entity_slug && row.legal_name ? {
       state: "assigned",
       entity_slug: row.entity_slug,
@@ -2011,20 +2112,55 @@ export async function simpleFinFeedStatus(env, {now=null}={}) {
             b.state AS history_state,b.pages_done,b.transactions_seen,b.unread_lines,
             c.backfill_next,c.backfill_end,c.next_pull_at,c.request_day,c.requests_today,
             c.last_errlist_json,c.last_pull_partial,
+            (SELECT json_group_array(DISTINCT a.institution_label) FROM simplefin_account_assignments a
+              WHERE a.tenant_id=i.tenant_id AND a.item_ref=i.item_ref AND a.connection_id IN (
+                SELECT json_extract(b.value,'$.id') FROM json_each(CASE WHEN json_valid(c.last_errlist_json)
+                  THEN json_extract(c.last_errlist_json,'$[0].banks') END) b WHERE json_extract(b.value,'$.sign_in')))
+              AS banks_to_sign_in,
+            -- History and today can share a timestamp. Only the current
+            -- revision proves that another saved account actually answered.
+            CASE WHEN c.last_pull_partial=1 THEN EXISTS (
+              SELECT 1 FROM simplefin_account_assignments a
+              WHERE a.tenant_id=i.tenant_id AND a.item_ref=i.item_ref AND NOT EXISTS (
+                SELECT 1 FROM json_each(CASE WHEN json_valid(c.last_errlist_json)
+                  THEN json_extract(c.last_errlist_json,'$[0].banks') END) b
+                WHERE json_extract(b.value,'$.id')=a.connection_id)
+              AND NOT EXISTS (SELECT 1 FROM simplefin_stage_accounts s
+                WHERE s.tenant_id=a.tenant_id AND s.item_ref=a.item_ref AND s.provider_account_id=a.provider_account_id
+                  AND s.transactions_present=1 AND s.revision=(SELECT w.revision FROM simplefin_sync_windows w
+                    WHERE w.tenant_id=i.tenant_id AND w.item_ref=i.item_ref AND w.revision=w.staging_revision
+                      AND w.window_end>=substr(w.fetched_at,1,10) ORDER BY w.fetched_at DESC,w.revision DESC LIMIT 1))
+            ) END AS other_missing,
             (SELECT COUNT(*) FROM simplefin_account_assignments a
                LEFT JOIN fin_entities e ON e.tenant_id=a.tenant_id AND e.entity_slug=a.entity_slug
                 AND e.superseded_by_id IS NULL AND e.status='active' AND e.relationship='owned'
               WHERE a.tenant_id=i.tenant_id AND a.item_ref=i.item_ref AND e.entity_slug IS NULL)
-              AS accounts_needing_owner
+              AS accounts_needing_owner,
+            (SELECT COUNT(*) FROM fin_accounts a WHERE a.tenant_id=i.tenant_id
+              AND a.source_feed='bank-feed:'||i.item_ref AND a.superseded_by_id IS NULL) AS linked
        FROM bank_feed_items i
        JOIN simplefin_connections c ON c.tenant_id=i.tenant_id AND c.item_ref=i.item_ref
        LEFT JOIN bank_feed_backfill b ON b.tenant_id=i.tenant_id AND b.item_ref=i.item_ref
       WHERE i.tenant_id=? AND i.removed_at IS NULL ORDER BY i.connected_at`,
   ).bind(tenantId).all());
+  // Words only: which bank behind a shared link was silent. Without it the row says that a part came in.
+  let answers = [];
+  if (rows.some(row => row.last_pull_partial === 1)) {
+    try { answers = [...(await bankLinkAnswers(async (sql, binds) => rowsOf(await env.DB.prepare(sql).bind(...binds).all()), tenantId)).values()]; } catch { answers = []; }
+  }
+  const silentBanks = itemRef => [...new Map(answers.filter(answer => answer.item_ref === itemRef && !answer.answered_at && answer.bank)
+    .map(answer => [answer.bank, { bank: String(answer.bank).slice(0, 80), sign_in: Boolean(answer.sign_in) }])).values()];
   const connections = rows.map((row) => {
+    const silent = silentBanks(row.item_ref);
+    // A link with one bank has no other bank that could have answered.
+    const heard = answers.filter(answer => answer.item_ref === row.item_ref);
+    // Nor may the others be called reached while an account was left out of the answer.
+    const allSilent = silent.length > 0 && (row.other_missing === 1 || !heard.some(answer => answer.answered_at) || heard.length < row.linked);
     const again = health.get(row.item_ref)?.try_again;
-    let issues;
+    let issues, signIn = false;
     try {
+      signIn = row.last_pull_partial === 1 && JSON.parse(row.last_errlist_json || "[]").some(entry => entry?.sign_in === true ||
+        entry?.banks?.some(bank => bank?.sign_in === true) || [BANK_SIGN_IN_ISSUE, 'Reconnect the credit institution to resume updates.'].includes(entry?.text));
       // A legacy string has lost its provider code and redaction provenance.
       // Only the exact advisory on a non-partial legacy pull is recognizable.
       issues = boundedProviderIssues([JSON.parse(row.last_errlist_json || "[]")], entry =>
@@ -2033,6 +2169,10 @@ export async function simpleFinFeedStatus(env, {now=null}={}) {
     } catch {
       issues = [{ kind: "blocking", text: "SimpleFIN status could not be read safely." }];
     }
+    // The bank's name is its saved label, never SimpleFIN's message.
+    const signInAt = JSON.parse(row.banks_to_sign_in || "[]").filter(Boolean);
+    if (signInAt.length) issues = issues.map(issue => issue.text === BANK_SIGN_IN_ISSUE
+      ? { ...issue, text: `Sign in again at SimpleFIN for: ${signInAt.join(", ")}.` } : issue);
     return {
       item_ref: row.item_ref,
       institution_label: row.institution_label || "SimpleFIN Bridge",
@@ -2046,6 +2186,9 @@ export async function simpleFinFeedStatus(env, {now=null}={}) {
       next_pull_at: row.next_pull_at,
       provider_errors: issues.map(issue => issue.text),
       provider_issues: issues,
+      ...(silent.length ? { silent_banks: silent } : {}),
+      ...(allSilent ? { all_silent: true } : {}),
+      ...(signIn && !silent.some(bank => bank.sign_in) ? { sign_in_asked: true } : {}),
       accounts_needing_owner: Number(row.accounts_needing_owner || 0),
       request_budget: { day: row.request_day || null, used: Number(row.requests_today || 0), limit: DAILY_REQUEST_LIMIT },
       history: {

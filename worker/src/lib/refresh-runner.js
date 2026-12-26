@@ -79,7 +79,7 @@ export function createRefreshBudget({limits={},now=()=>performance.now(),transpo
         return timed(async signal=>{
           const response=await transport(parsed.href,{...options,redirect:'manual',signal});
           if(response.redirected || response.status>=300 && response.status<400) {void response.body?.cancel().catch(()=>{});throw stop('redirect');}
-          if(response.status===429) providerHold={hold:'provider_cooldown',retryAfter:response.headers.get('Retry-After')};
+          if(response.status===429 || response.status>=500 && response.headers.has('Retry-After')) providerHold={hold:'provider_cooldown',retryAfter:response.headers.get('Retry-After')};
           else if(response.status===401 || response.status===403 && !scopedPermission) providerHold={hold:'authorization'};
           const reader=response.body?.getReader();const chunks=[];let length=0;
           try {if(reader) for(;;) {
@@ -145,13 +145,14 @@ export async function runRefreshSource(env,source,actor,adapter,options={}) {
       if(!unit || typeof unit.complete!=='boolean' || (!unit.item && unit.complete!==true && !unit.guards?.length && unit.checkpoint!==true)) throw stop('adapter');
       if(unit.item) sourceBudget.admit({...unit.item,statements:[...unit.item.statements,...(unit.guards??[])]});
       committing=true;
-      const outcome=await completeUnit(scoped,owned,{cursor,...unit});
+      const coverage={};
+      const outcome=await completeUnit(scoped,owned,{cursor,...unit},coverage);
       committing=false;
       if(outcome==='committed') result.committed++;
       if(outcome==='replayed' || outcome==='superseded') result.replayed++;
       cursor=unit.nextCursor;
       if(unit.loadedAt)checked=true;
-      if(unit.complete){result.code='complete';checked=true;break;}
+      if(unit.complete){result.code=coverage.waiting?'partial':'complete';checked=true;break;}
     }
     return result;
   } catch(error) {

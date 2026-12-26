@@ -24,7 +24,11 @@ function loadTables(db, tables) {
   for (const table of TABLES) {
     // Give replay queries the current schema without copying any provider rows
     // or constraints. Only the export's reviewed fields can be populated.
-    if (table.columns) db.exec(`CREATE TEMP TABLE ${table.name} AS SELECT * FROM main.${table.name} WHERE 0`);
+    // The product names main tables, so a temporary copy would stay unread.
+    if (table.columns) {
+      const fields = db.prepare(`PRAGMA table_info(${table.name})`).all().map(c => `"${c.name}" ${c.type}`);
+      db.exec(`DROP TABLE ${table.name}; CREATE TABLE ${table.name} (${fields.join(',')})`);
+    }
     const columns = new Set(table.columns ?? db.prepare(`PRAGMA table_info(${table.name})`).all().map(c => c.name));
     for (const row of tables[table.name]) {
       const names = Object.keys(row);

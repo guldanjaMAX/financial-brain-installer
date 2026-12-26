@@ -472,9 +472,9 @@ test('Banks offers one re-link action for unreadable custody and sign-in for rea
       connections:[{item_ref:'fixture',institution_label:'Fixture bank',status:'reauth_required',
         health:{state:unreadable?'needs_reconnect':'login_required',needs_reconnect:unreadable,needs_sign_in:!unreadable}}]}}));
     assert.match(rendered,/Fixture bank/);
-    assert.equal(rendered.includes('"Re-link bank"'),unreadable);
+    assert.equal(rendered.includes('"Link again"'),unreadable);
     assert.equal(rendered.includes('mode=replace'),unreadable);
-    assert.equal(rendered.includes('"Sign in again"'),!unreadable);
+    assert.equal(rendered.includes('mode=reauthorise') && rendered.includes('"Sign in again"'),!unreadable);
     assert.equal(rendered.includes('mode=reauthorise'),!unreadable);
     assert.equal(rendered.includes('"label":"Disconnect"'),false);
   }
@@ -1986,4 +1986,79 @@ test('confidence snapshot stays fast with a large ledger, published replace deci
       JSON.parse(r.value).replacement_review_values.some(value=>value.phase==='incoming')));
     assert.ok(ms<1000,`snapshot took ${Math.round(ms)} ms with 5000 transactions and 2000 published replace decisions`);
   } finally { f.close(); }
+});
+
+test('a deployed Worker names its version as an object; the bank linked again keeps its account and balance on the list',async()=>{
+  const f=await seeded();
+  try {
+    f.env.INGEST_VERSION={id:crypto.randomUUID(),tag:'',timestamp:'2026-11-13T00:00:00.000Z'};
+    assert.equal((await jsonRoute(f,'preview',{item_ref:'old'})).eligible,true);
+    const op=await start(f);await jsonRoute(f,'stage',{operation_ref:op});
+    const oldId=f.first("SELECT id FROM fin_transactions WHERE external_id='overlap'").id;
+    await activate(f,op,[{event_index:0,action:'duplicate',old_row_id:oldId,evidence:'Statement occurrence confirmed.'}]);
+    const other='acct_'+'0'.repeat(32);
+    f.raw(`INSERT INTO plaid_account_entity_assignments (tenant_id,item_ref,provider_account_id,account_ref,entity_slug,discovered_at,last_seen_at,assigned_at,updated_at)
+      VALUES ('primary','healthy','other',?,'owned',?,?,?,?)`,other,NOW,NOW,NOW,NOW);
+    const accounts=(await (await route(f,'/api/bank-feed/accounts')).json()).accounts.filter(a=>a.account_ref!==other);
+    assert.equal(accounts.length,1);
+    assert.match(accounts[0].masked_identifier,/Fixture checking ending 1234/,'the kept account carries its own name');
+    assert.equal(accounts[0].coverage.covered_to,'2026-10-27','and its dates');
+    // A saved owner still needs the reviewed move once the account has history.
+    seedOwnedEntity(f,'second','Second business');
+    const moved=await route(f,'/api/bank-feed/accounts/assign',{request_id:crypto.randomUUID(),account_ref:accounts[0].account_ref,entity_slug:'second'});
+    assert.equal((await moved.json()).code,'bank_account_reassignment_requires_review');
+  } finally {f.close();}
+});
+
+// A bank that was linked again. says = what the bank answers about this connection.
+async function linkedAgain(){
+  const f=await seeded(),op=await start(f);await jsonRoute(f,'stage',{operation_ref:op});
+  const oldId=f.first("SELECT id FROM fin_transactions WHERE external_id='overlap'").id;
+  await activate(f,op,[{event_index:0,action:'duplicate',old_row_id:oldId,evidence:'Statement occurrence confirmed.'}]);
+  const {syncPlaidItem}=await import('../src/lib/plaid-bank-feed.js'),{bankWords}=await import('../src/lib/bank-words.js');
+  const fetch=f.fetchImpl,bank={f,says:null,change:{},saved:sum(f)};
+  f.fetchImpl=async(url,init)=>{
+    const response=await fetch(url,init);
+    if(new URL(url).pathname!=='/item/get') return response;
+    const body=await response.json();
+    return Response.json({...body,item:{...body.item,error:bank.says && {error_type:'ITEM_ERROR',error_code:bank.says},...bank.change}});
+  };
+  // The clock moves on by a minute with every step.
+  let now=Date.parse(NOW);const next=()=>new Date(now+=60000).toISOString();
+  const page=async(path,body)=>{const url=new URL('https://brain.invalid'+path);return handleBankFeed(f.env,new Request(url,{method:body?'POST':'GET',
+    headers:{...await f.ownerHeaders(),...(body ? {'content-type':'application/json',origin:url.origin} : {})},...(body ? {body:JSON.stringify(body)} : {})}),url,url.pathname,{bankFeedFetchImpl:f.fetchImpl,bankFeedNow:next()})};
+  bank.row=async()=>bankWords((await (await page('/api/bank-feed/status')).json()).connections.find(b=>b.item_ref==='new'),{now});
+  bank.check=async()=>{await syncPlaidItem(f.env,'new',{fetchImpl:f.fetchImpl,now:next()});return bank.row();};
+  bank.signIn=()=>page('/api/bank-feed/link-token',{mode:'reauthorise',request_id:crypto.randomUUID(),item_ref:'new'});
+  bank.signedIn=async opened=>page('/api/bank-feed/exchange',{session_ref:(await opened.json()).session_ref});
+  return bank;
+}
+test('a bank that was linked again asks for a new sign-in when the bank wants one, and never says there is nothing to do',async()=>{
+  const bank=await linkedAgain();
+  try {
+    bank.says='ITEM_LOGIN_REQUIRED';
+    const asks=await bank.check();
+    assert.equal(asks.state,'sign_in');assert.equal(asks.button.label,'Sign in again');assert.doesNotMatch(asks.line2,/Nothing for you to do/);
+    // Another bank behind the same connection is still refused as before.
+    bank.says=null;bank.change={institution_id:'someone-else'};
+    assert.notEqual((await bank.check()).state,'sign_in');
+    assert.equal(sum(bank.f),bank.saved,'saved history is untouched');
+  } finally {bank.f.close();}
+});
+test('a bank that was linked again is read again after its new sign-in',async()=>{
+  const bank=await linkedAgain();
+  try {
+    bank.says='ITEM_LOGIN_REQUIRED';
+    assert.equal((await bank.check()).state,'sign_in');
+    // The bank may still not be ready. That is a plain answer, and the way stays open.
+    const early=await (await bank.signedIn(await bank.signIn())).json();
+    assert.equal(early.code,'PLAID_UPDATE_HEALTH_NOT_CONFIRMED');
+    assert.equal((await bank.row()).button.label,'Sign in again');
+    bank.says=null;
+    const done=await (await bank.signedIn(await bank.signIn())).json();
+    assert.equal(done.health_verified,true);
+    assert.equal(bank.f.first("SELECT state FROM plaid_reconciliation WHERE item_ref='new'").state,'pending','read again at once, not a day later');
+    assert.notEqual((await bank.check()).state,'sign_in');
+    assert.equal(sum(bank.f),bank.saved,'nothing twice, nothing lost');
+  } finally {bank.f.close();}
 });

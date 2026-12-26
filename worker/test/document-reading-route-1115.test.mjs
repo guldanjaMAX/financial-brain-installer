@@ -77,9 +77,21 @@ test('a named invoice amount leads during a model outage while related figures s
       doc('target', 'Invoice', '# Invoice\nfixture-olive-19\nInvoice amount: USD 814.63. Synthetic record only.'),
       doc('other', 'Invoice archive', 'Invoice amount: USD 12.55. An unrelated invoice is on file.'),
     ]);
-    const response = await f.post('/api/rag/think', { q: 'What is the invoice amount in fixture-olive-19?' }, await f.ownerHeaders());
+    const ask = headers => f.post('/api/rag/think', { q: 'What is the invoice amount in fixture-olive-19?' }, headers);
+    // `brain verify` judges this contract through the setup key. A signed-in
+    // owner reads the same answer without the internal confidence score.
+    const sameForOwner = async body => {
+      const signedIn = await ask(await f.ownerHeaders());
+      assert.equal(signedIn.status, 200);
+      const owner = await signedIn.json();
+      assert.equal(owner.answer, body.answer);
+      assert.deepEqual(owner.citations, body.citations);
+      assert.equal(Object.hasOwn(owner, 'confidence') || Object.hasOwn(owner, 'confidence_text'), false);
+    };
+    const response = await ask({ 'X-Admin-Key': f.env.ADMIN_KEY });
     assert.equal(response.status, 200);
     const body = await response.json();
+    await sameForOwner(body);
     const lead = answerLead(body);
     const target = body.citations.find(c => c.ref === 'target');
     assert.ok(target);
@@ -98,8 +110,9 @@ test('a named invoice amount leads during a model outage while related figures s
     ]) assert.notEqual(answerResponseContractDiagnostic({ ...body, answer: forged }), null);
 
     await ingest([doc('copy', 'Second invoice', 'fixture-olive-19\nInvoice amount: USD 999.00.')]);
-    const ambiguous = await f.post('/api/rag/think', { q: 'What is the invoice amount in fixture-olive-19?' }, await f.ownerHeaders());
+    const ambiguous = await ask({ 'X-Admin-Key': f.env.ADMIN_KEY });
     const ambiguousBody = await ambiguous.json();
+    await sameForOwner(ambiguousBody);
     assert.match(answerLead(ambiguousBody), /could not match one amount/);
     assert.doesNotMatch(answerLead(ambiguousBody), /USD/);
     assert.match(ambiguousBody.answer, /What it read:\n[\s\S]*USD 999\.00/);

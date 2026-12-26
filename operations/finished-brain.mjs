@@ -8,18 +8,27 @@ import {observeUpdateFinishCheck} from './update-finish-checks.mjs';
 
 const labels = Object.freeze({
   gmail: 'Gmail', drive: 'Google Drive', google_drive: 'Google Drive', calendar: 'Calendar',
-  upload: 'Your folder', folder: 'Your folder', imap: 'Email', outlook: 'Outlook',
+  upload: 'your folder', folder: 'your folder', imap: 'Email', outlook: 'Outlook',
   zoom: 'Zoom', quickbooks: 'QuickBooks', quickbooks_desktop: 'QuickBooks Desktop',
-  imessage: 'Messages', whatsapp: 'WhatsApp', bank_activity: 'Your bank', bank_feed: 'Your bank',
-  local_folder: 'Your folder', chosen_folders: 'Your chosen folders', microsoft: 'Outlook', 'iphone-backup': 'Messages',
+  imessage: 'Messages', whatsapp: 'WhatsApp', bank_activity: 'your bank', bank_feed: 'your bank',
+  local_folder: 'your folder', chosen_folders: 'your chosen folders', microsoft: 'Outlook', 'iphone-backup': 'Messages',
 });
-const label = kind => Object.hasOwn(labels, kind) ? labels[kind] : 'A connected source';
+const label = kind => Object.hasOwn(labels, kind) ? labels[kind] : 'a connected source';
 const timestamp = value => typeof value === 'string' &&
-  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value) && Number.isFinite(Date.parse(value));
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value) && Number.isFinite(Date.parse(value)) &&
+  new Date(value).toISOString() === value.replace(/(T\d\d:\d\d:\d\d)Z$/u, '$1.000Z');
 // A source whose own full check finished and found nothing counts as loaded.
-const loaded = row => [row.receipt?.first_stored_ingest_at, row.receipt?.last_stored_ingest_at,
-  row.receipt?.last_successful_run_at].some(timestamp) ||
-  timestamp(providerNoChangeCheckAt(row.kind, row.receipt?.latest_run));
+function loaded(row, asOf) {
+  const receipt = row.receipt;
+  if (!receipt) return false;
+  // Age alone does not undo first load. Proof from a previous registration
+  // or after the observation cannot establish it for this source.
+  const inScope = value => timestamp(value) &&
+    (receipt.registered_at == null || timestamp(receipt.registered_at) && Date.parse(value) >= Date.parse(receipt.registered_at)) &&
+    (asOf == null || timestamp(asOf) && Date.parse(value) <= Date.parse(asOf));
+  return [receipt.first_stored_ingest_at, receipt.last_stored_ingest_at, receipt.last_successful_run_at].some(inScope) ||
+    inScope(providerNoChangeCheckAt(row.kind, receipt.latest_run)) && inScope(receipt.latest_run.started_at);
+}
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function readableConfiguration(manifest) {
@@ -53,12 +62,23 @@ function expectedSources(manifest, planned = []) {
   });
 }
 
+// Absence is an observation only when both readers agree on the identity
+// and the manifest explicitly rules out a scheduled load.
+export function verifiedDailyOff(manifest, plan, schedule) {
+  return manifest?.operations?.daily_refresh?.enabled === false &&
+    plan?.enabled === false && plan.ready === true && Array.isArray(plan.sources) &&
+    !plan.sources.some(source => source.enabled && source.class === 'machine-pull') &&
+    schedule?.installed === false && schedule.enabled === false && schedule.verified === true &&
+    !schedule.error && !schedule.failed && Boolean(plan.identity?.id) &&
+    plan.identity.id === schedule.identity?.id;
+}
+
 /** Evaluate only observed facts. Output uses a closed code/message vocabulary
  * and source ordinals, never source names, paths, URLs, errors or confidence.
  * First-load proof survives a later failed refresh; connection/registration or
  * a started run alone does not prove that any records ever loaded.
  */
-export function evaluateFinishedBrain(manifest, evidence = {}) {
+export function evaluateFinishedBrain(manifest, evidence = {}, { verifiedOffBeforeUpdate = false } = {}) {
   if (!readableConfiguration(manifest)) return { contract_version: 1, finished: false, missing: [
     { code: 'manifest_unavailable', message: "This Brain's saved setup could not be read." },
   ] };
@@ -69,7 +89,11 @@ export function evaluateFinishedBrain(manifest, evidence = {}) {
   else {
     const { plan, schedule } = daily;
     const readiness = dailyTaskReadiness(plan, schedule);
-    if (schedule.installed !== true) add('daily_missing', 'Daily refresh is not set up on this computer.');
+    if (schedule.installed !== true) {
+      if (!verifiedOffBeforeUpdate || !verifiedDailyOff(manifest, plan, schedule)) {
+        add('daily_missing', 'Daily refresh is not set up on this computer.');
+      }
+    }
     else if (schedule.enabled !== true || plan.enabled !== true) add('daily_off', 'Daily refresh is off.');
     else if (readiness || plan.ready !== true || schedule.plan_matches_registered_definition !== true ||
         schedule.registered_runner_usable !== true || schedule.registered_node_usable !== true) {
@@ -87,7 +111,7 @@ export function evaluateFinishedBrain(manifest, evidence = {}) {
     const rows = [...connected, ...expected.filter(wanted => !connected.some(row => row.name === wanted.name &&
       (row.kind === wanted.kind || wanted.kind === 'quickbooks' && row.kind === 'qbo')))];
     rows.forEach((row, index) => {
-      if (!loaded(row)) add('source_not_loaded', `${label(row.kind)} has not loaded any records yet.`, { source_index: index + 1 });
+      if (!loaded(row, inventory.as_of)) add('source_not_loaded', `We could not tell if ${label(row.kind)} has loaded yet.`, { source_index: index + 1 });
     });
     // Older replies without registration evidence cannot certify an empty list.
     if (inventory.sources.some(row => row.registered !== true && row.registered !== false)) {
@@ -99,7 +123,18 @@ export function evaluateFinishedBrain(manifest, evidence = {}) {
   if (!optedOut) {
     if (!Array.isArray(evidence.bank)) add('bank_unchecked', 'Your bank connection could not be checked.');
     else if (!evidence.bank.some(row => row?.state === 'connected' && row.ok === true)) {
-      add('bank_choice_needed', 'Connect your bank, or choose that you do not want a bank connection.');
+      // A failed sync leaves a saved bank in the error state, even when
+      // access still opens. A failed access check also cannot prove absence.
+      const saved = evidence.bank.filter(row => row?.state !== 'removed');
+      if (saved.some(row => !row?.mismatch && ['connected', 'error'].includes(row?.state))) {
+        add('bank_check_failed', 'Your bank is connected. Its last check did not finish. Open Connections in your Brain.');
+      } else if (saved.some(row => ['reauth_required', 'login_required', 'permission_revoked'].includes(row?.state))) {
+        add('bank_attention', 'Your bank needs your help. Open Connections in your Brain.');
+      } else if (saved.length || evidence.bank.some(row => row?.mismatch)) {
+        add('bank_unchecked', 'Your bank connection could not be checked.');
+      } else {
+        add('bank_choice_needed', 'Connect your bank, or choose that you do not want a bank connection.');
+      }
     }
   }
   if (evidence.claude?.reachable !== true) add('claude_unreachable', 'Claude is not connected to this Brain yet, or its connection could not be checked.');
@@ -116,7 +151,9 @@ export async function checkFinishedBrain({ manifest, readers = {}, finishOptions
       ...finishOptions, ...(finishOptions.retryHandled?.includes(key) ? {retryTransient: false} : {}),
     })));
     const evidence = Object.fromEntries(keys.map((key, index) => [key, observed[index].value]));
-    const result = evaluateFinishedBrain(manifest, evidence);
+    const result = evaluateFinishedBrain(manifest, evidence, {
+      verifiedOffBeforeUpdate: finishOptions.verifiedOffBeforeUpdate === true && observed[0].state === 'passed',
+    });
     const confirmed = key => observed[keys.indexOf(key)].state === 'passed';
     const contradiction = result.missing.some(row =>
       row.code === 'claude_unreachable' && confirmed('claude') && evidence.claude?.reachable === false ||

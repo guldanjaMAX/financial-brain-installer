@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { buildProviderSchedulerPlan, runProviderScheduledIngest } from '../operations/provider-scheduler.mjs';
 import * as brain from '../brain.mjs';
 import * as qb from '../operations/quickbooks-schedule.mjs';
+import { isolatedLifecycleOptions } from './fixtures/isolated-update-schedulers.mjs';
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'qb-schedule-')));
 const path = join(root, 'brain.manifest.json');
 const fixture = () => ({ client: { slug: 'fixture', timezone: 'America/Phoenix' },
@@ -225,7 +226,8 @@ test('an explicit schedule-off preference still rebinds daily approval after Onl
     else m.operations.quickbooks_schedule.enabled = preference;
     writeFileSync(manifest, JSON.stringify(m));
     let connects = 0; let disconnects = 0; let rebounds = 0; let legacyRemovals = 0;
-    const options = { quiet: true, environment: {},
+    // The daily change takes the real Brain lock. Keep it in the fixture, not in this machine's shared folder.
+    const options = { quiet: true, environment: {}, lifecycleLockOptions: isolatedLifecycleOptions(root),
       withSourceIngestLock: async (_input, run) => run({ assertOwned() {} }),
       oauth: { PROVIDER_DEFAULT_PORT: 3210, providerOAuthConfig: () => ({ label: 'QuickBooks', clientSecretRequired: false }),
         quickBooksSandboxRedirectUri: () => 'http://localhost:3210/callback',

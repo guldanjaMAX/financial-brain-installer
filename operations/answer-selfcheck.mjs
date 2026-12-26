@@ -61,15 +61,19 @@ export function answerSelfcheckLines(receipt, { details = false, noteSaved } = {
   const nextFor = reason => reason === 'balance_observation_missing'
     ? ' Confirm or add the missing dated balance observation in the bank records.'
     : reason === 'authentication' ? ' Restore the saved Brain access key, then run doctor.'
+    : reason === 'own_transfer_unproved' ? ' You do not have to do anything. To look at it, ask your Brain "Which deposits may be my own transfers?"'
     : ['query_limit','oracle_limit'].includes(reason) ? ' Ask the installer to review the reading limit for this check.'
     : ' Run doctor after the next daily refresh; a pending automatic repair retries this check itself.';
   const next = state === 'passed' || state === 'mismatch' ? '' : nextFor(
-    ['balance_observation_missing','authentication','query_limit','oracle_limit'].find(reason=>reasons.has(reason)));
+    ['balance_observation_missing','authentication','query_limit','oracle_limit'].find(reason=>reasons.has(reason)) ??
+      (reasons.size === 1 && reasons.has('own_transfer_unproved') ? 'own_transfer_unproved' : undefined));
   if (details && valid) return [
     ...receipt.money.map(row => {
       const { question, pass, difference, coverage } = row;
       const reason = Object.hasOwn(ANSWER_SELFCHECK_REASONS, row.reason) ? row.reason : 'receipt_invalid';
-      return `Money answer ${question}: ${pass ? 'pass' : 'fail'} [difference=${difference}; coverage=${coverage}]` +
+      // An unproved move is not a wrong figure, so the line does not call it one.
+      const open = !mismatch(row) && ['own_transfer_unproved', 'movement_unsettled'].includes(reason);
+      return `Money answer ${question}: ${pass ? 'pass' : open ? 'not settled' : 'fail'} [difference=${difference}; coverage=${coverage}]` +
         (!pass && !mismatch(row) ? ` ${ANSWER_SELFCHECK_REASONS[reason]}${nextFor(reason)}` : '');
     }),
     `Document citation check: ${receipt.document ? 'pass' : 'fail'}` + (!receipt.document ? ` ${ANSWER_SELFCHECK_REASONS.citation_unavailable}${nextFor('citation_unavailable')}` : ''),
@@ -206,6 +210,8 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
     reason_code: collectionErrors.get(row.question) ?? (diagnosticReasons.has(row.reason_code) ? row.reason_code : mismatch(row) ? 'SAFETY_REVIEW_REQUIRED' : row.pass ? 'CHECK_OK'
       : ['incomplete', 'no_records'].includes(row.coverage) ? 'COVERAGE_INCOMPLETE' : 'UPDATE_SELFCHECK_NOT_CHECKED'),
     difference: row.difference, coverage: row.coverage,
+    // The finer reason, from a closed list. The help note prints it in fixed words.
+    ...(!row.pass && !mismatch(row) && ['own_transfer_unproved', 'movement_unsettled'].includes(row.reason) ? { reason: row.reason } : {}),
   })) : [{ question: null, status: 'not-checked', reason_code: collectionError ?? (receipt ? 'RECEIPT_INVALID' : 'TRANSPORT_FAILED'),
     difference: 'unknown', coverage: 'incomplete' }];
   const figureMismatchOnly = state === 'mismatch' && validReceipt(receipt) && receipt.document &&

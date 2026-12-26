@@ -1,3 +1,4 @@
+import {readStoragePace, sampleStorage} from "./lib/storage-pace.js";
 import {storageLine, storagePercent, isWorkerStorageFull, STORAGE_FULL} from "./lib/storage.js";
 import {cleanupDuplicates} from './lib/dedupe-cleanup.js';
 // Local activity is a courtesy signal. The lifecycle lock, upgrade stamp
@@ -16,7 +17,7 @@ import { admitD1, resilientEnv } from "./lib/d1-turns.js";
 import { ANSWER_TIME_GAP, BUSY_BRAIN_LINE, RECORDS_IN_TIME_LINE, couldNotLook, earlySpendRead, hasAnswerBudget, modelCallTimes, pageReads, readDuringWriting, readMeanwhile, sideRead,
   startDocumentClock, stopWriting, timeForAnotherDraft, waitForAdmission, wholeRoute, withAnswerBudget, writingStopped } from "./lib/answer-budget.js";
 import { withBindings } from "./lib/worker-env.js";
-import { sourceStatusSummary, stoppedSourceLines } from "./lib/owner-source-status.js";
+import { lateSourceLines, sourceStatusSummary } from "./lib/owner-source-status.js";
 import { storeAnswer } from './lib/store-answer.js';
 import { brainUpdateAnswer } from "./lib/brain-update-guidance.js";
 import { ownerStatusAnswer } from "./lib/owner-status-answer.js";
@@ -29,6 +30,7 @@ import { normalizeUnreadSummary, unreadInputsReason } from "./lib/unread-inputs.
 import { OWNER_STATUS_NO_MONEY_HEADER, OWNER_STATUS_ZONE_HEADER, ownerStatusOptions } from "./lib/owner-status-question.js";
 import { readOwnerStatusReport } from "./lib/owner-status-report.js";
 import { forgetUnreadNames, normalizeUnreadNames, unreadNamesStatements } from "./lib/unread-names.js";
+import { KEPT_IDS, forgetKeptCopies, keptCopyMarks, keptCopyStatements, normalizeKeptCopies } from "./lib/kept-copies.js";
 import { profileHas } from "./lib/agent-authority.js";
 import { bankBalanceCheckReason, helpBankTieOutStatus, readBankBalanceChecks } from './lib/bank-balance-tie-out.js';
 import { handleDriveSourceAccount } from './lib/drive-source-account.js';
@@ -53,7 +55,7 @@ import { synthesisIntent, SYNTHESIS_INSTRUCTION, verifySynthesis } from './lib/s
 import { qualifyDatedStatus, datedStatusPrompt, datedStatusInstruction, datedStatusConflicts } from './lib/dated-status-answer.js';
 import { readIngestRemovalRequest, previewIngestRemovals, applyIngestRemovals, ingestRemovalFailure } from "./lib/ingest-removal-plan.js";
 import { createQueryTiming, queryTimingResponse, measureQueryStage, startQueryStage } from "./lib/query-timing.js";
-import { answerCheckModels, publicHealthFlags, recordAnswerCheck } from "./lib/public-health-flags.js";
+import { answerCheckModels, publicHealthFlags, publicBankOverlay, recordAnswerCheck } from "./lib/public-health-flags.js";
 /**
  * brain worker — the client-installable retrieval brain.
  *
@@ -128,6 +130,7 @@ import {
 import { handleOcr, OCR_PATH } from "./lib/ocr.js";
 import {
   hasSensitiveTransportIdentity,
+  isMailEnvelope,
   scanEnvelope as scanEnvelopeSecrets,
   sanitizeEnvelope as sanitizeIngestEnvelope,
 } from "./lib/secret-scan.js";
@@ -144,7 +147,7 @@ import {
 } from "./lib/query-intent.js";
 import { googleContentNotice } from "./lib/google-content-debt.js";
 import { mailAnswer, mailFrom, mailGaps, mailNotReady, mailWords, ownerClock } from "./lib/mail-answer.js";
-import { MAIL_CLOCKS, nameWords } from "./lib/mail-listing.js";
+import { MAIL_CLOCKS, matchesMailSender } from "./lib/mail-listing.js";
 import { isMoment } from "./lib/owner-times.js";
 import { mailQuestion } from "./lib/mail-question.js";
 import { microsoftStatusNotice } from "./lib/microsoft-retained-status.js";
@@ -178,9 +181,9 @@ import {
   normalizeIngestEnvelopeProvenance, restampFirstPartySourceProvenance,
 } from "./lib/provenance-receipt.js";
 import {
-  ANSWER_WITHHELD, COVERAGE_INCOMPLETE, SEARCH_UNAVAILABLE, answerWithheldNotice,
+  ANSWER_WITHHELD, COVERAGE_INCOMPLETE, PARTIAL_SEARCH_LINE, SEARCH_UNAVAILABLE, answerWithheldNotice,
   coverageIncompleteNotice, emptyRetrievalDisclosure, meaningSearchLine, projectionCatchupGap,
-  projectionPending, refusalNextAction,
+  projectionPending, refusalNextAction, searchPartFailed,
 } from "./lib/retrieval-status.js";
 import {
   ANSWER_ERROR_MESSAGES,
@@ -251,7 +254,8 @@ import { handleSavedReports } from './lib/saved-reports.js';
 import { HELP_NOTE_ROUTE, handleHelpNote } from './lib/help-note.js';
 import { entityFactAnswer } from "./lib/entity-fact-answer.js";
 import { documentIdentityDecision, identityClarificationAnswer } from './lib/answer-identity.js';
-import { PERSON_CALL_INSTRUCTION, leadWithPersonCalls, personCallChars, personCallDepth, personCallOrder } from './lib/person-calls.js';
+import { PERSON_CALL_INSTRUCTION, leadWithPersonCalls, personCallChars, personCallDepth, personCallEnds, personCallOrder } from './lib/person-calls.js';
+import { textDisplayRows } from './lib/text-conversations.js';
 import { WHOSE_FILE_INSTRUCTION, whoseFileRule } from './lib/file-owner.js';
 
 const ANTHROPIC_ANSWER_MAX_TOKENS = 4000;
@@ -1008,6 +1012,14 @@ function questionRetrievalWindowGap(window, resultCount, dropped) {
   };
 }
 
+// Above the records, and only above records: a reading without any already says
+// it first. The install check compares its own fixed answer as a whole.
+function leadWithPartialSearch(reading, degradedReason, question) {
+  if (reading.usedDocs.length && searchPartFailed(degradedReason) && question !== INSTALL_SMOKE_QUESTION) {
+    reading.answer = `${PARTIAL_SEARCH_LINE}\n\n${reading.answer}`;
+  }
+}
+
 /* -------------------------------------------------------------- routes */
 
 async function handleUnified(
@@ -1046,7 +1058,9 @@ async function handleUnified(
   }));
   // On D1 read mail and timed pages before a slow coverage check can block them.
   let coverage = retrieval.newestGmail || hasAnswerBudget(env) ? null : await readCoverage();
-  const screen = async ({ matches, degraded, retrievalCoverage, newestGmail }) => {
+  const screen = async ({ matches, degraded, retrievalCoverage, newestGmail, personCalls }) => {
+    // Screen the saved session before reading its writer. A ranked excerpt can omit the header.
+    const conversations = personCalls?.request.review ? new Map() : null;
     const doRerank = !newestGmail && rerankRequested && degraded !== "fts" && !retrievalCoverage;
     const windowed = applyQuestionRetrievalWindow(Array.isArray(matches) ? matches : [], timeWindow, env.BRAIN_TIMEZONE);
     const rows = windowed.rows.slice(0, doRerank ? Math.max(30, limit) : limit);
@@ -1055,8 +1069,9 @@ async function handleUnified(
     const {candidatePolicy:permitted} = await screenDocumentCandidates(env, rows, {
       newestGmail, deadline, mailReceipt, access, scope: grantScope, filters,
       screening: { question:q, owner:env.BRAIN_OWNER, now:Date.now(), timeZone:env.BRAIN_TIMEZONE },
-      keepRankedExcerpts: true, everyPage: true });
-    return { doRerank, windowed, rows, permitted };
+      keepRankedExcerpts: true, everyPage: true,
+      onScreened: conversations && (row => conversations.set(row.doc_uid, row)) });
+    return { doRerank, windowed, rows, permitted, conversations };
   };
   let page = await screen(retrieval);
   if (retrieval.degradedReason === "vector-query-failed" && page.permitted.rows.length === 0) {
@@ -1077,7 +1092,8 @@ async function handleUnified(
 
   const { doRerank, windowed, rows, permitted } = page;
   const ranked = doRerank && permitted.rows.length > 1 ? await rerank(env, q, permitted.rows, limit, timing) : permitted.rows;
-  const results = ranked.slice(0, limit);
+  const selected = ranked.slice(0, limit);
+  const results = textDisplayRows(retrieval.personCalls, selected);
   // Only the owner can read these statements. Check the final ids alongside
   // coverage, so two slow reads do not cost the owner two waits.
   const [checked, corrections] = await Promise.all([
@@ -1156,10 +1172,12 @@ async function handleUnified(
   const prepared = finalizeDocumentAnswer({question:q,docs,...timeWindow?.reportDays,mail:receipt ? mailReading(env, receipt, docs, results) : null,
     gaps:truth.gaps || [],coverage,degraded,retrievedCount:rows.length + permitted.waiting,screenedCount:setAside,
     searchComplete:!degraded && !truth.status});
-  leadWithPersonCalls(prepared, retrieval.personCalls, results);
+  leadWithPersonCalls(prepared, retrieval.personCalls, page.conversations
+    ? selected.map(row => page.conversations.get(row.doc_uid) || row) : results);
 
   // In front, where the finalizer itself puts a notice.
   if (busy) prepared.answer = `${BUSY_BRAIN_LINE} ${prepared.answer}`;
+  leadWithPartialSearch(prepared, degradedReason, q);
   return jsonResponse({
     mode: "unified", entity_scope: entityScope, ...(timeWindow ? { time_window: timeWindow.public } : {}),
     ...corrections,
@@ -1198,9 +1216,11 @@ async function coverageForRead(env, { access, scope, requestedSource = null }) {
 }
 
 // Only the owner with nothing narrowed hears about a whole source, as for the source lines below.
+// A source whose records do come in is never among the stopped ones: its open full check has its own line.
 const stoppedSources = (env, coverage, { access, scope, scopePrincipalKind }) => {
-  const lines = access || scopePrincipalKind !== 'owner' || !scopeIsUnrestricted(scope) || env[CONNECTOR_READ_SCOPE] ? [] : stoppedSourceLines(coverage, { timeZone: env.BRAIN_TIMEZONE });
-  return lines.length ? { stopped_sources: lines } : {};
+  if (access || scopePrincipalKind !== 'owner' || !scopeIsUnrestricted(scope) || env[CONNECTOR_READ_SCOPE]) return {};
+  const { stopped, open } = lateSourceLines(coverage, { timeZone: env.BRAIN_TIMEZONE });
+  return { ...(stopped.length ? { stopped_sources: stopped } : {}), ...(open.length ? { still_loading: open } : {}) };
 };
 
 async function answerSourceStatuses(env, coverage, requestedSource, results) {
@@ -1635,9 +1655,7 @@ async function screenDocumentCandidates(env, documentCandidates, { newestGmail, 
     if (newestGmail) {
       const readable = policy.rows.filter(row => {
         if (!row.snippet?.trim()) { policy.unfinished.add(row.doc_uid); return false; }
-        if (!newestGmail.sender?.length) return true;
-        const words = nameWords(mailFrom(row));
-        return newestGmail.sender.every(word => words.includes(word));
+        return matchesMailSender(newestGmail, mailFrom(row));
       });
       policy.incomplete += policy.rows.length - readable.length;
       policy.rows = readable;
@@ -1719,7 +1737,8 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   const windowed = applyQuestionRetrievalWindow(candidatePolicy.rows, timeWindow, env.BRAIN_TIMEZONE);
   const identity = newestGmail ? null : documentIdentityDecision(windowed.rows, q);
   if (identity?.state === 'ambiguous') return finalizedThink(identityClarificationAnswer(identity));
-  const results = identity?.rows || windowed.rows;
+  const selected = identity?.rows || windowed.rows;
+  const results = textDisplayRows(personCalls, selected);
   onSafeReading(results, setAside, newestGmail, timeWindow);
   const meaningSearchStatus = meaningSearch
     ? { ...meaningSearch, line: meaningSearchLine(meaningSearch) }
@@ -1884,7 +1903,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   // bounded reading, including any separately retained retrieval excerpts.
   const promptWindows = new Map();
   const promptText = (d) => {
-    if (!promptWindows.has(d)) promptWindows.set(d, documentPromptWindow(d, q, personCallChars(personCalls, d)));
+    if (!promptWindows.has(d)) promptWindows.set(d, documentPromptWindow(d, q, personCallChars(personCalls, d), personCallEnds(personCalls, d)));
     const window = promptWindows.get(d);
     return window ? [microsoftStatusNotice(d.microsoft_provider_status),
       `(This is a window of a longer record; the rest of the record is not shown.)\n${window.text}`].filter(Boolean).join("\n") : d.snippet;
@@ -2702,10 +2721,11 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     retrievedCount:documentCandidates.length + candidatePolicy.waiting, screenedCount:setAside,
     searchComplete:!searchDisclosure.unavailable && !searchDisclosure.incomplete && !screeningIncomplete });
   evidenceGate = gmailReceiptGate(newestGmail, finalized.usedDocs) || evidenceGate;
-  leadWithPersonCalls(finalized, personCalls, results);
+  leadWithPersonCalls(finalized, personCalls, selected);
   if (documentAnswerNotes.length && finalized.answer_contract.written === true) {
     finalized.answer = finalized.answer.replace('\n\nCoverage:', `\n\n${documentAnswerNotes.join('\n\n')}\n\nCoverage:`);
   }
+  leadWithPartialSearch(finalized, degradedReason, q);
   if (writingStopped(env) && finalized.usedDocs.length) finalized.answer = `${RECORDS_IN_TIME_LINE}\n\n${finalized.answer}`;
   return finalizedThink({ mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
     ...(identity ? {identity_resolution:{...identity,rows:undefined}} : {}),
@@ -2851,7 +2871,7 @@ async function handleIngest(env, request, scope = { all: true }, {
   // THE GATE. Nothing carrying a live provider credential enters the index,
   // whichever door it arrives through. Named, never quoted: the refusal must
   // be actionable without becoming its own leak.
-  if (env.CREDENTIAL_SCANNER !== "off") {
+  if (env.CREDENTIAL_SCANNER !== "off" || isMailEnvelope(envelope)) {
     const secrets = scanEnvelopeSecrets(envelope);
     if (secrets.shouldRefuse) {
       return jsonResponse(
@@ -3145,7 +3165,7 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
       continue;
     }
 
-    if (scannerOn) {
+    if (scannerOn || isMailEnvelope(envelope)) {
       const secrets = scanEnvelopeSecrets(envelope);
       if (secrets.shouldRefuse) {
         tally.refused++;
@@ -3507,6 +3527,10 @@ async function handleSourceReceipt(env, request) {
   if (Object.hasOwn(body || {}, "unread_names") && (!unreadNames || !runId || !["upload", "drive", "gmail", "imap"].includes(requestedKind))) {
     return jsonResponse({ error: "unread_names takes a list of at most 10 names" }, 400);
   }
+  const keptPages = Object.hasOwn(body || {}, "kept_copies") ? normalizeKeptCopies(body.kept_copies) : null;
+  if (Object.hasOwn(body || {}, "kept_copies") && (!keptPages || !runId || requestedKind !== "drive")) {
+    return jsonResponse({ error: `kept_copies takes pages of Drive file ids, at most ${KEPT_IDS} together` }, 400);
+  }
   let failureEvidence;
   const gmailSetAside = normalizeGmailSetAside(body?.gmail_set_aside);
   if (Object.hasOwn(body, "gmail_set_aside") &&
@@ -3615,10 +3639,13 @@ async function handleSourceReceipt(env, request) {
       await env.DB.prepare("SELECT 1 FROM folder_photo_originals WHERE doc_uid>=? AND doc_uid<? LIMIT 1")
         .bind(source+":",source+";").first().catch(() => null);
     return jsonResponse({ source, kind, status, run_id: runId, lane, started_at: startedAt,
+      ...(kind === "upload" ? { local_omission_overflow: true } : {}),
       ...(storageLine(percent) ? {storage_percent:percent} : {}),
       ...(checkPhotos ? {photo_copy_check:true} : {}),
       ...(driveScopeReadback ? {drive_scope:driveScopeReadback} : {}),
       ...(unreadInputs ? { unread_inputs: unreadInputs } : {}),
+      // The computer answers with the pages of kept files that differ.
+      ...(kind === "drive" ? { kept_copies: await keptCopyMarks(env.DB, source) } : {}),
       ...(kind === "dropbox" ? { dropbox_coverage_version: DROPBOX_COVERAGE_VERSION, dropbox_checkpoint_pending: true } : {}) });
   }
 
@@ -3794,6 +3821,7 @@ async function handleSourceReceipt(env, request) {
     if (gmailSetAside) statements.push(recordGmailSetAsideEvent(env.DB, source, runId, completedAt, gmailSetAside));
   }
   if (unreadNames) statements.push(...unreadNamesStatements(env.DB, source, completedAt, unreadNames));
+  if (keptPages) statements.push(...keptCopyStatements(env.DB, source, keptPages));
 
   if (runId) {
     const signInAttempt = signInAttemptStatement(sql => env.DB.prepare(sql), {
@@ -4299,6 +4327,7 @@ async function finalizeForgottenSource(env, source, documents) {
   const at = new Date().toISOString();
   const operationId = crypto.randomUUID();
   await forgetUnreadNames(env.DB, source);
+  await forgetKeptCopies(env.DB, source);
   const receipts = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO source_events (source_name,event,at,documents,detail)
@@ -4563,8 +4592,7 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
           sources_worst_reason: sourceCountsAvailable ? sourceCounts.sources_worst_reason : 'unknown',
         } : {}),
         ...(providerSignIns === null ? {} : { provider_sign_ins: providerSignIns }),
-        ...(activeD1 && await bankBalanceCheckReason(env) === 'tie_out_gap'
-          ? {bank:'needs_attention',bank_reason:'tie_out_gap',bank_tie_out_reason:'tie_out_gap'} : {}),
+        ...publicBankOverlay(flags, activeD1 && await bankBalanceCheckReason(env) === 'tie_out_gap'),
         ts: new Date().toISOString(),
       });
     }
@@ -4928,9 +4956,13 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
           internal.searchParams.set("q", newest.title.slice(0, 300));
           internal.searchParams.set("source", newest.source);
           internal.searchParams.set("read_plan", "bounded_keyword");
-          const { matches } = await unifiedRetrieve(env, internal, { limit: 12, requireKeywordRead: true });
-          return matches.slice(0, 12).some((result, index) => result.source === newest.source &&
-            result.doc_uid === newest.doc_uid && Boolean(citationForDocument(citationCandidateForResult(result, index)).ref));
+          // A first load reads mail from new to old, so the newest document can also have an old row.
+          for (const requireKeywordRead of ['newest', 'oldest']) {
+            const { matches } = await unifiedRetrieve(env, internal, { limit: 12, requireKeywordRead });
+            if (matches.slice(0, 12).some((result, index) => result.source === newest.source &&
+              result.doc_uid === newest.doc_uid && Boolean(citationForDocument(citationCandidateForResult(result, index)).ref))) return true;
+          }
+          return false;
         },
       });
       return privateNoStore(jsonResponse(receipt));
@@ -5432,8 +5464,19 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
         if (backendOf(env) !== D1) return jsonResponse({ error: "freshness applies to the d1 backend only" }, 400);
         const params = new URL(request.url).searchParams;
         const sealedHelp = params.get("sealed_help") === "1";
-        if (sealedHelp && (!ownerKeyAuthorized || !scopeIsUnrestricted(scope))) {
+        const bankHelp = params.get("bank_help") === "1";
+        if ((sealedHelp || bankHelp) && (!ownerKeyAuthorized || !scopeIsUnrestricted(scope))) {
           return privateNoStore(jsonResponse({ error: "owner authorization required" }, 403));
+        }
+        if (bankHelp) {
+          // Keep this opt-in read separate from ordinary and sealed checkups.
+          try {
+            const { readBankCheck } = await import("./lib/help-bank-check.js");
+            const bank_check = await readBankCheck(env, Date.now());
+            return privateNoStore(jsonResponse({ bank_check }));
+          } catch {
+            return privateNoStore(jsonResponse({ bank_check: { unavailable: true } }));
+          }
         }
         // Ordinary status reads must not walk every document and chunk.
         // Reserve the exact text census for an explicit owner diagnostic.
@@ -5487,6 +5530,9 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
         const cloudConnections = bank.cloudConnections ?? [];
         if (outlook) cloudConnections.push(outlook);
         // Dollar amounts are owner data, never public health or support diagnostics.
+        // The separate bank check (bank_help=1) keeps to that: it returns one of four
+        // size bands and a direction, never a figure, and only to the owner's own
+        // help preview, which is sent only after the owner reads it and says yes.
         if (ownerKeyAuthorized && !sealedHelp)
           report.bank_balance_check_lines = (await readBankBalanceChecks(env)).checkup_lines || [];
         report.help_diagnostics = { microsoft_calendar: microsoftCalendar, bank_connection: bank.state, bank_connections: bank.connections,
@@ -5499,6 +5545,7 @@ export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRe
           const count = copies?.results?.[0]?.n;
           if (Number.isSafeInteger(count)) report.photo_copy_pieces = count;
           report.storage = storageLine(storagePercent(copies?.meta));
+          report.storage_pace = await readStoragePace(env);
         }
         if (!sealedHelp) return privateNoStore(jsonResponse(report));
         const { readHelpSyncLog } = await import("./lib/help-sync-log.js");
@@ -5816,9 +5863,11 @@ return {
       await reclaimPhotoCopies(env, event?.scheduledTime, busy).catch(() => console.warn("Photo cleanup deferred"));
     }
     if (!await admitD1(env, 'background')) return;
+    const storageSample = sampleStorage(env, event?.scheduledTime);
     // Promise.all, not three arguments: waitUntil takes ONE promise and would
     // silently drop the rest, leaving both maintenance passes floating.
     ctx.waitUntil(Promise.all([
+      storageSample,
       ...((env.CLOUD_GOOGLE_ENABLED === "1" || env.CLOUD_MICROSOFT_ENABLED === "1" || env.BANK_FEED_PROVIDER === "plaid" && bankFeedEnabled(env)) ? [runCloudRefresh(env, { adapters: sourceRefreshAdapters, transport: calendarRefresh.transport ?? driveRefresh.transport }).catch(() => {
         console.warn("cloud refresh: unavailable");
       })] : []),

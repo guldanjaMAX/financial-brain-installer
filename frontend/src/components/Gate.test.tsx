@@ -620,8 +620,8 @@ describe("passkey ceremony context", () => {
         onDisconnect={() => undefined}
       />,
     );
-    expect(waiting).toContain("2 accounts need an owner.");
-    expect(waiting).toContain("Choose owners");
+    expect(waiting).toContain("2 accounts need an owner: a person or a business.");
+    expect(waiting).toContain(">Choose owner</a>");
     expect(waiting).toContain("Connect a bank");
     expect(DISCONNECT_BANK_QUESTION).toBe("Disconnect this bank? New transactions stop. Your saved history stays.");
     expect(waiting).not.toContain("page..");

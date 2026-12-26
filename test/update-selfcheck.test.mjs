@@ -542,3 +542,19 @@ test("the 0.4.31 owner notes describe the update self-check report and its codes
   assert.match(bullet, /bank connections/);
   assert.match(bullet, /`UPDATE_SELFCHECK_/);
 });
+
+test('a completed update names the saved retry only after scheduling it', async () => {
+  const { persistUpdateFinishResult } = await import('../operations/update-finish-checks.mjs');
+  let attempts = 0;
+  for (const canSave of [true, false]) {
+    const result = await persistUpdateFinishResult({ state: 'not_finished',
+      openRecheck: () => ({ reconcile() {}, connectionsComplete() {}, save() {
+        attempts++;
+        if (!canSave) throw new Error('fixture save failed');
+      } }) });
+    assert.equal(result.recheckScheduled, canSave);
+    if (canSave) assert.equal(result.note, 'Your update is in. The remaining checks will run again after the next daily refresh.');
+    else assert.equal(result.note, 'Your update is in. The automatic recheck could not be saved.');
+  }
+  assert.equal(attempts, 2);
+});

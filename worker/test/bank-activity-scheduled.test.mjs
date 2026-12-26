@@ -353,7 +353,13 @@ test("one requested bank activity row is backed by a unique current posting in t
     assert.doesNotMatch(answer.answer, /USD 12\.50/);
     assert.doesNotMatch(answer.answer, /email|drive|calendar|reconnect|failed/i);
     assert.equal(answer.source_coverage_note, undefined);
-    assert.equal(answer.confidence.percent, 0, 'a row lookup does not assess coverage or completeness');
+    // The internal score stays with the key reader. The owner reads its gaps in words.
+    assert.equal(Object.hasOwn(answer, 'confidence') || Object.hasOwn(answer, 'confidence_text'), false);
+    const inside = await (await fixture.post('/api/rag/think', { q }, { 'X-Admin-Key': fixture.env.ADMIN_KEY })).json();
+    assert.equal(inside.answer, answer.answer);
+    assert.equal(inside.confidence.percent, 0, 'a row lookup does not assess coverage or completeness');
+    assert.ok(inside.confidence.missing.length > 0);
+    for (const gap of inside.confidence.missing) assert.ok(answer.answer.includes(gap), 'the owner reads: ' + gap);
 
     fixture.env.BANK_FEED_ENV = 'production';
     assert.deepEqual((await read()).citations, []);

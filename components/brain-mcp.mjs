@@ -36,7 +36,7 @@ import { figureCheckReason } from "../worker/src/lib/document-answer-provenance.
 import { savedCallsFor, savedCallSettlesDay } from '../worker/src/lib/saved-call-note.js';
 import { whoseFileRule } from '../worker/src/lib/file-owner.js';
 import { withRecordRules } from '../worker/src/lib/record-tool-rules.js';
-import { boundMoneyMcpReply, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, MONEY_TOTAL_RULE, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION, MONEY_MCP_PAGE_HEADER } from "../worker/src/lib/money-query-contract.js";
+import { boundMoneyMcpReply, MONEY_DAY_ARGUMENTS, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, MONEY_TOTAL_RULE, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, overviewConfidenceText, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION, MONEY_MCP_PAGE_HEADER } from "../worker/src/lib/money-query-contract.js";
 import { unavailableMoneySummary } from '../worker/src/lib/money-query-summary.js';
 import { documentConfidence, unansweredDocumentConfidence, ownerConfidence, documentResponseConfidence, ownerConfidenceLine } from "../worker/src/lib/confidence.js";
 import { ownerSourceStatus, ownerStatusSummary } from "../worker/src/lib/owner-source-status.js";
@@ -930,8 +930,20 @@ async function runTool(name, args = {}, queryTiming = null) {
         "\nWhen transport_code is MCP_ACCESS_REJECTED or MCP_CREDENTIAL_UNAVAILABLE, tell the owner how to reconnect using the error guidance, skip retries, and complete the answer from available evidence.";
     }
     case "brain_money_overview":
-      try { return withMoneyConfidence(await call("/api/admin/brain/money-overview", { method: "POST", body: {} })); }
-      catch (error) {
+      try {
+        const read = body => call("/api/admin/brain/money-overview", { method: "POST", body });
+        const days = Object.fromEntries(Object.keys(MONEY_DAY_ARGUMENTS).filter(key => args[key] !== undefined).map(key => [key, args[key]]));
+        // A Brain that was not updated yet refuses dates. Its fixed overview names its own days.
+        const reply = await read(days).catch(error => {
+          if (Object.keys(days).length && safeMcpErrorCode(error) === "MCP_HTTP_ERROR") return read({});
+          throw error;
+        });
+        const checked = withMoneyConfidence(reply);
+        // The Brain writes one line here when the reasons stand beside it. They are not written out a second time.
+        if (checked.confidence === reply?.confidence && reply.confidence_text === overviewConfidenceText(reply.confidence))
+          checked.confidence_text = reply.confidence_text;
+        return checked;
+      } catch (error) {
         const code = safeMcpErrorCode(error);
         const partial = unavailableMoneyOverview();
         if (!OVERVIEW_TRANSPORT_CODES.has(code)) return partial;
@@ -1176,13 +1188,9 @@ async function runTool(name, args = {}, queryTiming = null) {
         out.note =
           "This answer is PARTIAL. Every sentence in it passed the evidence gate; the part the documents do not cover is named at the end. Relay both.";
       }
-      const scanned = scannedEvidenceNotice(d);
-      if (scanned) {
-        out.note = [
-          `${scanned} When you relay this answer, say which cited source is a scanned copy (its citation carries scanned: true).`,
-          out.note,
-        ].filter(Boolean).join(" ");
-      }
+      const scan = scannedEvidenceNotice(d);
+      const scanned = scan && `${scan} When you relay this answer, say which cited source is a scanned copy (its citation carries scanned: true).`;
+      if (scanned) out.note = [scanned, out.note].filter(Boolean).join(" ");
       if (out.ledger) out.note = "This reply contains a money figure from the Brain's older question engine. Read brain_money_guide, recompute with brain_money_query, and answer in five parts.";
       if (excerptsOnly) {
         const coverageNote = documentExcerptCoverageNote(d);
@@ -1643,6 +1651,7 @@ function readingCitation(citation, maxBytes = 2000) {
       out.title = readingPrefix(citation.title, Math.min(250, Math.floor(maxBytes / 12))); out.title_shortened = true;
     } else out.metadata_omitted = true;
   }
+  if (citation.scanned === true) out.scanned = true;
   return out;
 }
 
@@ -1706,7 +1715,9 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
   const notShown = omitted + allCitations.filter(c => !mentioned.has(c.n)).length +
     citations.filter(c => c.title_shortened || c.metadata_omitted).length;
   const note = `Some sources and details are not shown. ${notShown} more sources/sections not shown. Further qualifications may change applicability; completeness remains unverified. Continue the same finalized reading with brain_fetch using the returned continuation (available only in this connection).`;
-  const reply = { ...ownerCorrectionFields(value), answer: kept.join('\n\n') + '\n\n' + note, saved_calls: value.saved_calls, whose_file_rule: value.whose_file_rule, citations,
+  // The full reply says this in its note, which a shortened one does not carry.
+  const scanned = scannedEvidenceNotice(value);
+  const reply = { ...ownerCorrectionFields(value), answer: kept.join('\n\n') + '\n\n' + (scanned ? scanned + '\n\n' : '') + note, saved_calls: value.saved_calls, whose_file_rule: value.whose_file_rule, citations,
     // The base supplied usable evidence even when it could not supply an answer.
     // Keep that evidence beside this bounded five-part reading as well.
     results: (value.results || []).slice(0, 1).map(row => ({ ...readingCitation(row),
@@ -1724,7 +1735,7 @@ function boundFinalizedReading(value, measure, max, scale = 1) {
     // Always make progress and stop before the section limits reach a fixed point.
     if (scale > 1 / 256) return boundFinalizedReading(value, measure, max, scale / 2);
     reply.results = [];
-    reply.citations = citations.map(({n}) => ({n, metadata_omitted:true}));
+    reply.citations = citations.map(({n, scanned}) => ({n, ...(scanned ? { scanned } : {}), metadata_omitted:true}));
     reply.answer += '\nSource details continue in the saved pages.';
   }
   const text = value.answer;
@@ -1790,6 +1801,8 @@ function boundSearchReply(value, measure, max, omitAnswer = false) {
       // The local tool exposes the Worker's record key as ref.
       return {
         n, date, title, source, source_kind, ref, ref_key, source_id, ts, local_time, whose_file, date_reliable, uri,
+        // Its figures may be misread: say so on the row itself.
+        scanned: result.scanned === true ? true : undefined,
         // An owner note has no other date: without its saved day two notes about one fact look equal.
         record_observation: ownerNoteSavedLabel(result) ? result.record_observation : undefined,
         snippet: shorten ? readingExcerpt(snippet, 1500, false) : snippet,

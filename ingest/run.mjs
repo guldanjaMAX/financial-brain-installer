@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep, basename, dirname } from "node:path";
 import { createHash } from "node:crypto";
+import { oldWordName, canReadOldWord, readOldWord, OLD_WORD_BYTES, OLD_WORD_UNSUPPORTED } from "./old-word.mjs";
 import { extract, canExtract, extensionOf, isBinaryFormat } from "./extract.mjs";
 import {
   MAX_DOC_CHARS, batches, envelopeBytes, estimatedStatements, splitOversized,
@@ -174,6 +175,7 @@ const BUFFERED_ARCHIVE_EXTENSIONS = new Set([".zip"]);
 
 export function fileSizeLimitFor(name, maxBytes, archiveBytes) {
   const ext = extensionOf(name);
+  if (ext === ".doc") return Math.min(maxBytes ?? OLD_WORD_BYTES, OLD_WORD_BYTES);
   if (ext === ".mbox") return Number.MAX_SAFE_INTEGER;
   if (BUFFERED_ARCHIVE_EXTENSIONS.has(ext) || isFacebookMessengerExportFilename(name)) return archiveBytes;
   if (ext === ".pdf" || photoMime(ext)) return Math.min(maxBytes ?? FOLDER_SCAN_MAX_BYTES, FOLDER_SCAN_MAX_BYTES);
@@ -770,7 +772,7 @@ export function walk(root, {
       }
       // Unknown extensions need no data-fork open, including online-only
       // originals. The chosen-file count uses the same admission decision.
-      if (chosenRootBinding && !directory && !canExtract(e.name) && !['.mbox', '.zip'].includes(extensionOf(e.name))) {
+      if (chosenRootBinding && !directory && !(oldWordName(e.name) && canReadOldWord()) && !canExtract(e.name) && !['.mbox', '.zip'].includes(extensionOf(e.name))) {
         skipped.push({ path: rel, reason: 'this file type is not supported',
           reason_code: 'unsupported_format', scope: 'file', original_state: 'unsupported' });
         continue;
@@ -1909,9 +1911,13 @@ export function removedSinceLastRun(knownKeys, present) {
 /**
  * Read one file and turn it into an ingest envelope, or into a reasoned skip.
  */
-export async function prepare(file, { sourceName, ocr = null, photos = true, holdPhoto = false, readReportCompany = false, acceptedPhotoHash }) {
+export async function prepare(file, { sourceName, ocr = null, photos = true, holdPhoto = false, readReportCompany = false, acceptedPhotoHash, oldWord, onTable, acceptedPdfHash, pictureReview }) {
   if (!photos && isImageFile(file.name)) return { skip: { path: file.rel, code: "photos_off", reason: PHOTOS_OFF_LINE, coverage_gap: false } };
   const ext = extensionOf(file.name);
+
+  const word = ext === ".doc";
+  if (word && !canReadOldWord(oldWord))
+    return {skip:{path:file.rel, code:"unsupported_format", reason:OLD_WORD_UNSUPPORTED}};
 
   // Local mbox archives are admitted independently of their total size. The
   // stream reader hashes every byte for resume integrity while the parser keeps
@@ -1939,6 +1945,10 @@ export async function prepare(file, { sourceName, ocr = null, photos = true, hol
   }
   let hash = sha(buf);
   let actualBytes = buf.length;
+  // A stored scan is identified by the byte hash, never by a filename or
+  // timestamp alone. Changed bytes always take the ordinary extraction path.
+  const samePdf = ext === ".pdf" && acceptedPdfHash === hash;
+  if (samePdf && !pictureReview) return { hash, unchangedPdf: true };
   if (acceptedPhotoHash === hash && photoMime(ext)) return { hash, unchangedPhoto: true };
   if (holdPhoto && photoMime(ext)) return { photoHeld:true };
 
@@ -1978,7 +1988,7 @@ export async function prepare(file, { sourceName, ocr = null, photos = true, hol
     return prepareLinkedInExport(file, buf, hash, { sourceName });
   }
 
-  if (!canExtract(file.name)) {
+  if (!word && !canExtract(file.name)) {
     return { hash, skip: { path: file.rel, code: "unsupported_format", reason: `no extractor for "${extensionOf(file.name) || "(no extension)"}" files` } };
   }
   // Checked on raw bytes, before any decode: decoding binary as UTF-8 yields
@@ -1988,14 +1998,15 @@ export async function prepare(file, { sourceName, ocr = null, photos = true, hol
   // family, .xls). Their extractors take bytes by design, and applying this
   // guard to them rejects every PDF and Word document in a corpus with a reason
   // that is technically true and completely unhelpful.
-  if (!isBinaryFormat(file.name) && isLikelyBinary(buf)) {
+  if (!word && !isBinaryFormat(file.name) && isLikelyBinary(buf)) {
     return { hash, skip: { path: file.rel, reason: "the file is binary, not text" } };
   }
 
   // The reread callback exists for cloud-synced folders: see the PDF extractor
   // for why an empty first pass is not proof of an empty document.
   const localSourceLocator = file.rel.split(sep).join("/");
-  const got = await extract(buf, file.name, {
+  const got = word ? readOldWord(buf, oldWord) : await extract(buf, file.name, {
+    onTable,
     reread: () => {
       try {
         return readApprovedLocalFile(file, { maxBytes: sizeLimit });
@@ -2013,6 +2024,7 @@ export async function prepare(file, { sourceName, ocr = null, photos = true, hol
     // Null on a dry run and whenever OCR is off, so the cheapest command stays
     // the cheapest command and nothing bills the owner without being asked.
     ocr,
+    ...(samePdf || !acceptedPdfHash ? { pictureReview } : {}),
     ...(readReportCompany ? { readReportCompany } : {}),
     ...(ocr ? {
       ocrDocument: { source: sourceName, sourceItemId: localSourceLocator },

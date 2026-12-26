@@ -4,6 +4,7 @@ import { documentRecordReference, documentRecordReferences, markerSafe } from '.
 import { DOCUMENT_SET_ASIDE_EMPTY } from '../../src/lib/think-candidate-policy.js';
 import { withoutSavedCallNote } from '../../src/lib/saved-call-note.js';
 import { withoutFileOwnerNote } from '../../src/lib/file-owner.js';
+import { withoutPartialSearchLine } from '../../src/lib/retrieval-status.js';
 const flat = value => String(value).replace(/\s+/g, ' ').trim();
 const clause = value => flat(String(value).replace(/\[\d+\]/g,'')).replace(/[.\s]+$/,'');
 const recordDate = row => {
@@ -140,6 +141,8 @@ function assertContract(body, suffix) {
 // exact, an admitted answer must equal the expected answer byte for byte and
 // an attributed answer may contain nothing but its validated source quotes.
 export function assertDocumentAnswer(body, { expected, provisional = false, empty = false, exact = false } = {}) {
+  // A search that lost a part says so in one fixed line, only beside its reason.
+  body = withoutPartialSearchLine(body);
   // Two checked lines about the records themselves stand above the reading and
   // cite nothing. The update check takes them off with the same strict rules.
   body = withoutSavedCallNote(body);

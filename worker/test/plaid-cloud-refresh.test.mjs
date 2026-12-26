@@ -173,3 +173,31 @@ test('settled replacement uses its existing publication fence for handoff; activ
   assert.equal(f.first('SELECT publishing FROM plaid_item_replacements').publishing,0);
   assert.equal(f.first('SELECT cursor FROM bank_feed_items WHERE item_ref=?',item.ref).cursor,'origin');
 });
+
+for (const prefix of [false,true]) {
+  test(`next-day Plaid retry uses the first retained read ${prefix ? 'with a saved page' : 'without saved pages'}`, async t => {
+    const f=await fixture(t), item=await seed(f,'retry-item');
+    const retry=new Date(NOW+86400000).toISOString();
+    let calls=0;
+    const failed=await syncPlaidItem(f.env,item.ref,{actor:'cloud',now:stamp,fetchImpl:async (url,init)=>{
+      calls++;
+      if (!prefix || calls===3) return new Response('{');
+      const reply=await f.provider(url,init);
+      return calls===2 ? Response.json({...await reply.json(),has_more:true}) : reply;
+    }});
+    assert.equal(calls,prefix ? 3 : 1);
+    assert.equal(failed.code,'invalid_json');
+    assert.equal(f.first('SELECT next_page_index FROM plaid_sync_windows').next_page_index,Number(prefix));
+    assert.equal(f.first('SELECT cursor FROM bank_feed_items').cursor,'origin');
+
+    const result=await syncPlaidItem(f.env,item.ref,{actor:'cloud',now:retry,fetchImpl:f.provider});
+    assert.equal(f.calls.at(-1).cursor,prefix ? item.next : 'origin');
+    assert.equal(result.ok,!prefix);
+    assert.equal(result.refresh_pending,prefix);
+    assert.equal(f.first('SELECT COUNT(*) n FROM fin_transactions').n,1);
+    assert.equal(f.first('SELECT last_cloud_success_at FROM bank_feed_health').last_cloud_success_at,prefix ? null : retry);
+    const observed=prefix ? stamp : retry;
+    assert.equal(f.first('SELECT covered_to FROM fin_account_coverage').covered_to,observed.slice(0,10));
+    assert.equal(f.first('SELECT last_synced_at FROM bank_feed_items').last_synced_at,observed);
+  });
+}

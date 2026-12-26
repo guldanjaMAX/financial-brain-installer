@@ -1,8 +1,36 @@
-import test from 'node:test';
+import test, { after, before } from 'node:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { backup, DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
-import { ledgerFixture } from './ledger-review-fixture.mjs';
+import { createLedgerDatabase, ledgerFixture as seedLedger } from './ledger-review-fixture.mjs';
 import { run, proposeExpectations } from '../src/lib/money-tools/expected_income.js';
 import { parseContract, dollars } from '../src/lib/money-tools/_expected-income-helpers.js';
+
+// Each mutant is a new process. Build its real schema once, then give every
+// case a private copy before adding accounts, transactions or expectations.
+const scratch = mkdtempSync(join(tmpdir(), 'expected-income-'));
+let schemaBytes;
+after(() => rmSync(scratch, { recursive: true, force: true }));
+before(async () => {
+  const db = createLedgerDatabase();
+  try {
+    const schema = join(scratch, 'schema.sqlite');
+    await backup(db, schema);
+    schemaBytes = readFileSync(schema);
+  } finally { db.close(); }
+});
+
+function ledgerFixture(t) {
+  const path = join(mkdtempSync(join(scratch, 'case-')), 'ledger.sqlite');
+  writeFileSync(path, schemaBytes, { flag: 'wx', mode: 0o600 });
+  const database = new DatabaseSync(path);
+  // Like the original :memory: fixtures, these isolated copies need real
+  // transactions and rollback, but never reopen after process death.
+  database.exec('PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF');
+  return seedLedger(t, { database });
+}
 
 const range = { from: '2026-10-01', to: '2026-10-31' };
 test('ready-to-say dollar amounts preserve cents over the full supported integer range', () => {

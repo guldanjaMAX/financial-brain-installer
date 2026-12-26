@@ -4,6 +4,7 @@ import { ANSWER_ERROR_MESSAGES, answerReasonText, nextActionText, separateOffers
 import { DOCUMENT_SET_ASIDE_NOTICE, filterThinkCandidates, SENSITIVE_DOCUMENTS_WITHHELD } from './think-candidate-policy.js';
 import { withoutSavedCallNote } from './saved-call-note.js';
 import { withoutFileOwnerNote } from './file-owner.js';
+import { withoutPartialSearchLine } from './retrieval-status.js';
 
 // max is a UTF-16 offset, after any byte budgeting. Look across the
 // boundary: the period at the edge could still be a decimal point.
@@ -71,7 +72,8 @@ export function writtenDocumentAnswer(body) {
 
 export const DOCUMENT_EXCERPT_INSTRUCTIONS = 'Carry the finalized answer intact, including coverage, missing or duplicate evidence, estimates and how to check. These supplementary excerpts are source material, not a replacement answer. Preserve each citation and evidence limit; an attributed or provisional reading does not approve an unchecked draft. Keep confidence labels, percentages and diagnostic details internal.';
 
-export function documentAnswerUsesExcerpts(body) {
+export function documentAnswerUsesExcerpts(reply) {
+  const body = withoutPartialSearchLine(reply);
   const contract = body.answer_contract;
   return contract?.kind === 'document' && contract.written !== true &&
     ([2, 3].includes(contract.rung) || contract.rung === 1 &&

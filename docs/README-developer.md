@@ -10,7 +10,8 @@ does not establish completion. No database migration is needed (schema 88).
 The single JSON object has `contract_version: 1`, boolean `finished`, and
 `missing`, an ordered array of `{code, message, source_index?}`. Exit 0 means
 finished; exit 1 means incomplete, including unavailable evidence. Bad syntax
-uses the ordinary CLI error path. Without `--json`, the command prints
+uses the ordinary CLI error path. Without `--json`, the command shows
+a progress line before reading the saved setup, then prints
 `Brain finished: yes.` or `Brain finished: no.` and the same owner messages.
 It never returns confidence, raw errors, source names, paths, keys or URLs.
 
@@ -20,8 +21,15 @@ registered source and each enabled manifest source must have a saved-document
 or successful-load receipt, or a finished full check of its own that found
 nothing to load, such as an empty calendar. A started run, registration, or
 empty success label alone is insufficient. A later failed refresh does not erase first-load proof.
-Full, bounded, stable source inventory is used rather than a first page or a
-freshness projection that omits first-load evidence.
+The shared check reads all daily receipt pages. It requires a complete
+registry and checks the load date against registration and observation time.
+The compact read has successful run and completed empty walk evidence. It
+does not supply stored-document dates. Without proof, a source stays unproven
+even if it may have stored records. The separate current status check still
+reports stale or failed refreshes. Listing and recovery keep the complete
+document inventory for exact counts, readability, provenance and recovery.
+Only receipt reads ignore document and outbox changes. Changes to sources,
+events, runs or current custom data still invalidate a read.
 
 A bank must have verified connected access, or `corpora.bank_feed.not_wanted`
 must be exactly `true` while `enabled` is not `true`. Setup may save that flag
@@ -34,8 +42,10 @@ Cloudflare login or account discovery.
 
 The closed gap codes are `manifest_unavailable`, `daily_unchecked`,
 `daily_missing`, `daily_off`, `daily_mismatch`, `sources_unchecked`,
-`source_not_loaded`, `bank_unchecked`, `bank_choice_needed`, and
-`claude_unreachable`. `source_index` is one-based in the registered inventory
+`source_not_loaded`, `bank_unchecked`, `bank_choice_needed`, `bank_check_failed`,
+`bank_attention`, and `claude_unreachable`. A saved bank with a failed check
+or a sign-in problem is still a saved bank. Only an empty list or removed
+banks alone prompt the owner to choose a connection. `source_index` is one-based in the registered inventory
 order followed by configured sources absent from that inventory. Each source
 gets its own entry; messages use only fixed provider labels. Unknown reads
 remain gaps. All four readers run independently so one failure cannot hide
@@ -91,7 +101,7 @@ store. Pinned Wrangler 4.131.1 cannot request Vectorize permission for that
 profile, so the read-only preflight routes that exact refusal to an explicit,
 account-scoped recovery API-token choice before any mutation.
 
-**Package identity: brain-installer 0.4.82, schema 106.** Publication, supported
+**Package identity: brain-installer 0.4.84, schema 106.** Publication, supported
 platforms and field acceptance are established by the reviewed evidence for
 the exact package bytes, not by this README or its version number. Before an
 install or update, match the package to the current approved guide and release
@@ -105,7 +115,7 @@ until reviewed evidence closes it; a deferred capability remains unproven.
 Earlier candidate identities and their planning records remain historical and
 must not be reused as proof for changed bytes.
 
-The 41-row release audit has 37 unresolved incidents, zero 0.4.82 deferrals, and four
+The 41-row release audit has 37 unresolved incidents, zero 0.4.84 deferrals, and four
 rows closed on reviewed evidence.
 
 Engineering changes follow [the code, test, documentation, and tracking
@@ -2164,6 +2174,13 @@ run with a held source reports partial coverage. Selected sources still need
 their existing readiness and freshness proof; this selection does not change
 quiet-day verification.
 
+On Windows a settings file with another identifier gives the daily task another
+name, so an older task can stay on beside the current one. Status names it in
+`schedule.second_dailies` only when the settings file in its action can be read
+and its Worker, account and domain all equal this Brain's. `brain daily
+second-off <manifest>` shows the change; `--approve <approval>` disables that
+one older task after the owner's yes. `second-on` reverses it. Neither deletes.
+
 Review `brain daily status <manifest> --json` after editing the manifest, then
 use `brain daily on <manifest>` to reconcile the approved schedule. Both the
 selection and hold reason participate in the source-plan hash and native
@@ -2287,7 +2304,7 @@ environment, then the platform home. An isolated run never consults the OS
 account record instead. LOCALAPPDATA and selected-root overrides cannot move
 this slot within the same home. Shared and fallback leases, including explicit
 root overrides, retain this slot for their full lifetime. A second writer from
-the same account stops with `UPDATE_BRAIN_BUSY` and its help link.
+the same account stops with one short sentence and the code `UPDATE_BRAIN_BUSY`.
 After the account slot, acquisition retains the exact legacy ProgramData slot
 (identity, basename, owner.json and schema 2) that released CLIs honor, then any
 distinct selected root. An override cannot bypass this legacy boundary. Every
@@ -2332,7 +2349,7 @@ saved authorization even when the updated manifest fingerprint changed, and
 cannot restore or clear recovery until fresh active, query-ready, queue-zero
 proof and exact scheduler reconciliation succeed.
 Before any importer is disabled, update also registers an independent owned
-recovery job at the daily cadence (and owner logon on Windows). Its executable
+recovery job at load and daily on macOS, or every ten minutes and after logon or resume on Windows. Its executable
 closure is saved outside the directories a package swap can move. The existing
 daily-update transaction remains the sole pending-work record. The recovery job
 and the ordinary daily entry reclaim only a dead updater's canonical lease,
@@ -2341,6 +2358,18 @@ An interrupted package extraction with explicit pre-dispatch proof instead
 restores the exact old runtime and captured schedules. An unavailable service
 keeps the recovery authorization and schedules another automatic attempt;
 neither recovery path enables imports over an unproved remote generation.
+An update stopped by a temporary busy response starts this job at once. The job then
+runs the same verified update again after 2, 5 and 10 minutes, gives the lease
+back while it waits, and stops when another version was installed meanwhile. The
+daily entry tries once and leaves further tries to this job. A Mac helper that
+finds the updater still active waits ten minutes outside the lease. A Windows
+helper yields to the next trigger. A finished helper retires its own task.
+A round that failed never ends the job. It rests 20 minutes first, then twice as
+long each time, up to an hour while the Brain was only out of reach and up to
+three hours when the update was refused. The Mac job keeps the 20 minutes, because
+it starts only at load and once a day. A person who starts the update again ends
+the rest, and a helper that is gone is registered again. The owner reads that the
+computer may retry only when the job reads back enabled and, on a Mac, loaded.
 `daily on` and `daily off` save owner intent in `operations.daily_refresh`
 while holding the same lifecycle lease.
 
@@ -4893,7 +4922,10 @@ its existing owner-approved profile gate. Other local profiles, including an
 unprofiled connection, neither advertise nor execute any money tool. The
 installer verifies the complete owner-assistant tool inventory before accepting its
 runtime descriptor.
-`POST /api/admin/brain/money-overview` takes `{}` under the same authentication.
+`POST /api/admin/brain/money-overview` takes `{}` or the days to show, under the same authentication.
+The days are `from` with `through` (or `to`), or `period_from` with `period_to`, as in the money query.
+It lists the newest twelve months of a longer period and `not_shown` names the rest. `year_coverage` and
+`tax_payments` take such a pair inside one calendar year and say when the list holds more than was asked for.
 Its response leads with the calendar and twelve monthly totals including the current month
 through today in `BRAIN_TIMEZONE`. It includes all current accounts with last
 four, kind and verified connection status. Wide responses set
@@ -5077,6 +5109,8 @@ Clean money membership is classified once by `classifyMoneyMovement` in
 `worker/src/lib/ledger-analysis.js`. `moneyMovementReading` uses `clean:true` only for this view; legacy readings
 without that option retain their original behavior. Clean uncertainty stays counted
 unless supported codes or reciprocal evidence establish a separate bucket. `txn.movement_classification` exposes the six-way decision;
+a proved or likely move between two entities of the owner on one side reads `own_transfer_between_entities` there (money_kind stays `own_transfer`,
+income and spending stay zero), and an answer about one of the two entities says the move and its dollars;
 `txn.estimated=1` requires an estimate and disclosure of the uncertain rows and
 their directional totals. `estimate_reason` names the unresolved reading. Reasons ending in `_counted`
 retain their income/expense dollars: unresolved payment parties, payment wording

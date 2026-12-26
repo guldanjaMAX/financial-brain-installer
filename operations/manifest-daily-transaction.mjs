@@ -81,7 +81,7 @@ function approvedTask(state, plan, scheduler) {
   return sameTask(state, buildDailyRefreshDefinition(plan, { ...scheduler,
     nodePath: nodePathFromDefinition(state.definition, scheduler.platform),
     includeOwnerLogon: Boolean(native?.logon_trigger),
-    ...(scheduler.platform === 'win32' ? registeredWindowsForm(state.definition) : {}) }));
+    ...(scheduler.platform === 'win32' ? registeredWindowsForm(state.definition) : { macCatchUp: native?.catch_up === true }) }));
 }
 
 function exactReadback(status, enabled) {

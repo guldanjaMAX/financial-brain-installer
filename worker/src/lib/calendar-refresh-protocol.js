@@ -46,6 +46,13 @@ export function calendarEventOptions(scope) {
 
 export function calendarTransition(proposal, raw, scope) {
   const cursor = parseCursor(raw);
+  if (proposal?.retryId !== undefined) {
+    if (proposal.from !== raw || proposal.calendar !== scope.id ||
+        Object.keys(proposal).sort().join(',') !== 'calendar,event,from,retryId' ||
+        !match(proposal.retryId,eventId) || proposal.event !== null &&
+        (proposal.event?.id !== proposal.retryId || !['cancelled','confirmed','tentative',undefined].includes(proposal.event.status))) throw calendarFailure();
+    return {nextCursor:JSON.stringify({...cursor,seq:cursor.seq+1}), complete:false, sequence:cursor.seq+1};
+  }
   if (!proposal || proposal.from !== raw || proposal.calendar !== scope.id ||
       Object.keys(proposal).sort().join(',') !== 'calendar,event,expired,from,page,sync' ||
       typeof proposal.expired !== 'boolean' || !validToken(proposal.page) || !validToken(proposal.sync)) throw calendarFailure();
@@ -62,8 +69,28 @@ export function calendarTransition(proposal, raw, scope) {
   return { nextCursor: JSON.stringify(next), complete: next.page === null, sequence: next.seq };
 }
 
-export async function readCalendarProposal({ cursor: raw, scope, budget, accessToken }) {
+export async function readCalendarProposal({ cursor: raw, scope, budget, accessToken, retryId }) {
   const cursor = parseCursor(raw);
+  if (retryId !== undefined) {
+    if (!match(retryId,eventId)) throw calendarFailure();
+    const retry = {from:raw,calendar:scope.id,retryId,event:null};
+    let response;
+    try {
+      response = await budget.request(API_BASE + '/calendars/' + encodeURIComponent(scope.id) + '/events/' + retryId,
+        {headers:{Authorization:'Bearer '+accessToken}}, {metadata:true});
+    } catch (error) {
+      if (error.code === 'timeout' && !budget.providerHold) return retry;
+      throw error;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (!budget.providerHold && !response.headers.has('Retry-After') &&
+          [400,404,408,410,422,500,502,504].includes(response.status)) return retry;
+      throw Object.assign(calendarFailure(), {rejectedToken:response.status===401,retryAfter:response.headers.get('Retry-After')});
+    }
+    const event=await response.json().catch(()=>null);
+    return event?.id===retryId ? {...retry,event} : retry;
+  }
   const { config } = calendarEventOptions(scope);
   budget.page();
   const params = buildListParams({ syncToken: cursor.sync, pageToken: cursor.page, config });

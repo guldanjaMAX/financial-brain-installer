@@ -30,9 +30,15 @@ function smoke(executable, home) {
   let identity;
   try { identity = JSON.parse(result.stdout); } catch { fail(); }
   if (result.status !== 0 || !/^\d+\.\d+\.\d+$/u.test(identity?.version) ||
-      Number(identity.version.split('.')[0]) < 22 || identity.arch !== process.arch || identity.platform !== process.platform) fail();
+      Number(identity.version.split('.')[0]) < 22 || identity.platform !== process.platform) fail();
   return identity;
 }
+
+// The processor type is recorded, never compared. Node for the Mac is one file for Intel and Apple processors,
+// so the same saved program reports the other type after the owner moves to a new Mac. Its bytes are checked by
+// hash, and running it above proves that this Mac can start it.
+export const sameMessagesNode = (saved, running) =>
+  running.version === saved?.version && running.platform === saved?.platform;
 
 function verify(executable, home) {
   const root = dirname(executable), receipt = join(root, 'identity.json');
@@ -43,7 +49,7 @@ function verify(executable, home) {
   }
   const identity = JSON.parse(readStableRegularFile(receipt, { root, maxBytes: 4096 }).toString('utf8'));
   if (identity.version !== 1 || sha(readStableRegularFile(executable, { root, maxBytes: MAX_NODE_BYTES })) !== identity.sha256 ||
-      JSON.stringify(smoke(executable, home)) !== JSON.stringify(identity.node)) fail();
+      !sameMessagesNode(identity.node, smoke(executable, home))) fail();
 }
 
 export function ensureImessageRuntime(plan, options = {}) {

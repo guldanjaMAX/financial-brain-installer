@@ -3,7 +3,7 @@ import { coverageInPeriod, unreadableInPeriod } from './clean-money-period.js';
 import { shiftDay } from './money-query-budget.js';
 import { applyAccountKindReview } from './fin-account-kinds.js';
 import { moneyAccountStart } from './money-confidence.js';
-import { moneyOverlapGroups } from './money-query-overlap.js';
+import { moneyOverlapGroups, repeatHistory } from './money-query-overlap.js';
 import { historyHoles, requiredMoneyCoverage } from './money-history.js';
 
 // Confidence describes evidence, not model certainty. A closed account/date
@@ -15,7 +15,7 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
   const amounts=rows=>[...new Set(rows.map(r=>r.currency))].sort().map(currency=>({currency,
     inflow_minor:sum(rows.filter(r=>r.currency===currency && r.direction==='inflow')),
     outflow_minor:sum(rows.filter(r=>r.currency===currency && r.direction==='outflow'))}));
-  const accounts=rows=>rows.map(c=>({account:c.account,account_slug:c.account_slug,from:c.covered_from,to:c.covered_to}));
+  const accounts=rows=>rows.map(c=>({account:c.account,account_slug:c.account_slug,from:c.covered_from,to:asOf && c.covered_to>asOf ? asOf : c.covered_to}));
   const selected=r=>(!accountSlugs || accountSlugs.includes(r.account_slug)) && (!selection || ['account_slug','account_identity','account','tenant_id','side','currency','entity'].every(k=>!selection[k] || r[k]===selection[k]));
   const byId=new Map(decisions.map(d=>[d.id,d]));
   const selectedRow=r=>selected(r) && (!selection?.direction || selection.direction===r.direction) &&
@@ -168,10 +168,11 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
     for(const reason of [...new Set(unproved.map(r=>byId.get(r.id).kind_unproved))].sort()) {
       const group=unproved.filter(r=>byId.get(r.id).kind_unproved===reason);
       if(!immaterialRisk)score=Math.min(score,89);
-      const disputed=amounts(group).map(a=>{
+      const dollars=list=>amounts(list).map(a=>{
         const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:a.currency}).format(moneyMinorNumber(n,a.currency));
         return [a.inflow_minor?money(a.inflow_minor)+' received':null,a.outflow_minor?money(a.outflow_minor)+' paid':null].filter(Boolean).join(' and ');
       }).join('; ');
+      const disputed=dollars(group);
       const why={
         unmatched_leg_candidate:'an unmatched movement candidate',possible_currency_conversion:'a possible currency conversion',
         names_another_account:'a description naming another account',counterparty_is_owned_entity:'a counterparty matching a recorded owned entity',
@@ -186,6 +187,23 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
       }[reason];
       gap(reason,0,`${disputed} rests on ${why}. These estimated dollars keep their current treatment in the figure. Confirm these rows.`,
         proofMissing[reason],{amounts:amounts(group),accounts:accounts(coverage.filter(c=>group.some(r=>r.tenant_id===c.tenant_id && r.account_slug===c.account_slug)))});
+      // One doubt can hold a payment that is counted and one that is not, and a counted one can look like a loan, card or
+      // own-account payment. An answer that has to guess calls a loan payment income, or says it was left out of the
+      // spending that holds it. Say where these dollars are, as txn counts them.
+      const placed=group.flatMap(r=>{
+        const d=byId.get(r.id),ordinary=d.money_kind==='ordinary',cash=!['card','loan','line_of_credit'].includes(r.account_kind);
+        const [place,minor]=ordinary && r.direction==='outflow'?['Counted in spending',r.amount_minor]:ordinary && cash?['Counted in income',r.amount_minor]
+          :d.income_adjust_minor<0?['Taken off income',-d.income_adjust_minor]:d.interest_expense_minor?['Counted in spending',d.interest_expense_minor]:[null,0];
+        return [{...r,place,amount_minor:minor},{...r,place:'Not in income or spending',amount_minor:r.amount_minor-minor}].filter(part=>part.amount_minor>0);
+      });
+      if(placed.some(r=>!r.place.startsWith('Counted')) || group.some(r=>/^possible_/.test(byId.get(r.id).estimate_reason||'')))
+        gap('estimated_dollars_placed',0,['Counted in income','Taken off income','Counted in spending','Not in income or spending']
+          .map(place=>[place,placed.filter(r=>r.place===place)]).filter(([,rows])=>rows.length).map(([place,rows])=>{
+            const amount=dollars(rows);
+            if(place==='Not in income or spending')return `I left ${amount} out of both income and spending.`;
+            if(place==='Taken off income')return `I subtracted ${amount} from income.`;
+            return `I counted ${amount} as ${place==='Counted in income'?'income':'spending'}.`;
+          }).join(' '),proofMissing[reason]);
     }
     const wordingOnly=certificateRows.filter(r=>{const d=byId.get(r.id);return d?.money_type_wording_only || d?.kind_unproved &&
       (d.money_kind==='ordinary'&&r.direction==='inflow'&&!['card','loan','line_of_credit'].includes(r.account_kind) || d.money_kind==='refund'&&d.sales_adjust_minor>0);});
@@ -253,8 +271,10 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
       'The lender statement separating principal, interest and escrow for these payments.',{accounts:accounts(loanPayments),amounts:amounts(loanPayments),rows:loanPayments.map(r=>({account:r.account,posted_on:r.posted_on,amount_minor:r.amount_minor,currency:r.currency}))});
     if(bounded) {
       const outside=r=>r.posted_on<selection.from || r.posted_on>selection.to;
+      // Most rows have no interest link. Do not scan the book for each absent id.
+      const payments=new Map(snapshot.rows.map(r=>[r.id,r]));
       const boundary=snapshot.rows.filter(r=>{
-        const d=byId.get(r.id),payment=snapshot.rows.find(p=>p.id===d?.interest_bound_payment_id);
+        const payment=payments.get(byId.get(r.id)?.interest_bound_payment_id);
         return payment && (selected(r)&&!outside(r) || selected(payment)&&!outside(payment)) &&
           outside(r)!==outside(payment);
       });
@@ -286,7 +306,7 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
     // their cost follows the dollar share, not a flat deduction. Equal postings
     // repeated inside one account stay overlap candidates at a flat review cost.
     const selectedIds=new Set(rows.map(r=>r.id));
-    const overlaps=moneyOverlapGroups(snapshot.historyRows||snapshot.rows,selectedIds);
+    const overlaps=moneyOverlapGroups(snapshot.historyRows||snapshot.rows,selectedIds,repeatHistory(snapshot));
     const copyRows=[...new Map(overlaps.filter(g=>new Set(g.map(r=>r.account_slug)).size>1).flat().filter(r=>selectedIds.has(r.id))
       .concat(rows.filter(r=>byId.get(r.id)?.duplicate_minor || /duplicate_(?:feed|import)_counted/.test(byId.get(r.id)?.estimate_reason||''))).map(r=>[r.id,r])).values()];
     const copyIds=new Set(copyRows.map(r=>r.id)),repeatRows=overlaps.flat().filter(r=>selectedIds.has(r.id) && !copyIds.has(r.id));

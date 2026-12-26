@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, apiGet, type BankAccount, type BankStatus, type Connection, type FinDocumentsResponse, type FinSnapshot, type SystemStatus, type SourceRow } from "./api";
-import { bankRowOutcome } from "./bank-outcome";
+import { bankNeedLine, banksExplained, banksStillChecked, wordsForBank } from "./bank-outcome";
 
 export const NEW_OWNER_VIEWS = ["connections", "settings", "businesses", "signin", "people", "owner-help", "more"] as const;
 export type NewOwnerView = typeof NEW_OWNER_VIEWS[number];
@@ -49,18 +49,26 @@ export function unassignedCount(list?: AccountList | null) {
 
 export function overview(banks: BankStatus | undefined, system: SystemStatus | undefined, connections: Connection[] | undefined, unassigned: number | null) {
   const sources = system?.sources;
-  const needs = sources?.some(s => (s.owner_status?.tier === "needs_you" && !s.owner_status.delayed) || repairLink(s));
   const items = banks?.connections;
-  if (needs || items?.some(b => b.action || b.accounts_needing_owner || b.health?.needs_sign_in || b.health?.needs_reconnect) ||
-      (unassigned ?? 0) > 0) return "A connection needs your attention.";
+  const rows = items?.map(bank => ({ bank, words: wordsForBank(bank, banks!) })) || [];
+  // The shared bank source turns to "needs you" with any failed read. The rows say the same, bank by bank, so it does not count twice.
+  const explained = banksExplained(rows.map(({ words }) => words));
+  const waiting = sources?.filter(s => (s.owner_status?.tier === "needs_you" && !s.owner_status.delayed) || repairLink(s)) || [];
+  const needs = waiting.filter(s => !explained || s.kind !== "bank_activity").length;
+  // One bank must not colour the whole page, so Home names it.
+  const need = bankNeedLine(rows, needs);
+  if (need) return need;
+  if (needs || (unassigned ?? 0) > 0) return "A connection needs your attention.";
   if (!banks || !sources || !items || !connections || system?.unavailable?.includes("freshness")) return "Connection status is still unconfirmed.";
   if (unassigned === null) return "Account assignments could not be confirmed.";
-  if (banks.writes_paused || system?.drain_mode === "paused-for-upgrade" ||
-      items.some(b => b.status !== "removed" && bankRowOutcome(b, Date.now(), banks.needs_attention?.some(n => n.item_ref === b.item_ref)) !== "CURRENT") ||
-      sources.some(s => s.coverage?.waiting_on_owner_machine)) return "Some connection checks are still open.";
-  if (system?.source_status_summary && sources.length) return system.source_status_summary;
-  if (sources.some(s => s.owner_status?.tier !== "ok" && s.state !== "manual")) return "Some connection checks are still open.";
-  return "Nothing needs you right now.";
+  if (banks.writes_paused || system?.drain_mode === "paused-for-upgrade") return "An update of your Brain is not finished yet.";
+  if (sources.some(s => s.coverage?.waiting_on_owner_machine)) return "Some connection checks are still open.";
+  const open = banksStillChecked(rows.map(({ words }) => words));
+  // That count would call the bank "waiting for you". A daily update that did not run comes before it and stays.
+  const summary = waiting.length ? system?.source_status_summary?.split("In your Brain, ")[0].trim() || "Nothing needs you right now." : system?.source_status_summary;
+  if (system?.source_status_summary && sources.length) return [summary, open].filter(Boolean).join(" ");
+  if (sources.some(s => s.owner_status?.tier !== "ok" && s.state !== "manual" && !(explained && s.kind === "bank_activity"))) return "Some connection checks are still open.";
+  return ["Nothing needs you right now.", open].filter(Boolean).join(" ");
 }
 
 type Read<T> = { data?: T; pending: boolean };

@@ -6,7 +6,9 @@ import * as bankProvider from "../operations/bank-provider-command.mjs";
 import { forgetFamilies } from "../worker/src/lib/store-d1.js";
 import { classifiedMoneyCtes, CLEAN_MONEY_SNAPSHOT_SQL } from "../worker/src/lib/clean-money.js";
 import { queryMoney } from "../worker/src/lib/money-query.js";
+import { connectorScopedEnvironment } from "../worker/src/lib/connector-read-boundary.js";
 import { createProductFixture, seedOwnedEntity } from "../worker/test/product-contract-fixture.mjs";
+import { assertD1CompoundLimit, compoundTerms } from "./helpers/d1-compound-limit.mjs";
 
 import {
   splitStatements,
@@ -275,27 +277,6 @@ UPDATE bank_provider_runtime_state
    AND NOT EXISTS (SELECT 1 FROM bank_ledger)
 RETURNING deployed_provider,transition_target,transition_ref`;
 
-// Each parenthesis starts a separate SQL scope. Ignore comments and quoted
-// values so a data string cannot hide an operator or invent another term.
-function compoundTerms(sql) {
-  const tokens = sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[();]|\b(?:UNION|INTERSECT|EXCEPT)\b/giu) || [];
-  const scopes = [1];
-  let maximum = 1;
-  for (const token of tokens) {
-    if (token === "(") scopes.push(1);
-    else if (token === ")") scopes.pop();
-    else if (token === ";") scopes[scopes.length - 1] = 1;
-    else if (/^(?:UNION|INTERSECT|EXCEPT)$/iu.test(token)) {
-      maximum = Math.max(maximum, ++scopes[scopes.length - 1]);
-    }
-  }
-  return maximum;
-}
-
-function assertD1CompoundLimit(sql) {
-  assert.ok(compoundTerms(sql) <= 5, "D1 permits at most five compound SELECT terms");
-}
-
 function database() {
   const db = new DatabaseSync(":memory:");
   for (const table of TABLES) {
@@ -474,8 +455,10 @@ function packageSources() {
 test("package source compound-operator joins have a bounded execution probe", async () => {
   const builders = packageSources().filter(([, source]) =>
     /\.join\(\s*["'`][^"'`]*\b(?:UNION|INTERSECT|EXCEPT)\b/iu.test(source)).map(([path]) => path);
-  assert.deepEqual(builders, ["worker/src/lib/clean-money.js", "worker/src/lib/store-d1.js"],
-    "a new compound join requires a real-path maximum-size probe");
+  // The recovery adapter's own suite checks every statement it sends to D1. The others are probed here.
+  assert.deepEqual(builders.sort(), ["operations/cloudflare-recovery-adapter.mjs", "worker/src/lib/clean-money.js",
+    "worker/src/lib/connector-read-boundary.js", "worker/src/lib/money-query.js", "worker/src/lib/store-d1.js"],
+  "a new compound join requires a real-path maximum-size probe");
   const queries = [];
   const env = { DB: { prepare(sql) {
     queries.push(sql);
@@ -526,5 +509,20 @@ test('the complete money snapshot inventory executes within the compound bound',
       {now:() => Date.parse(STARTED_AT)});
     assert.ok(f.seen.sql.some(sql => sql.includes('snapshot_kind')),'complete snapshot execution reached');
     assert.equal(result.rows[0].total,123,'nonempty source amount survives the complete snapshot exactly');
+
+    // A database without batches gets the snapshot and its evidence in one joined statement.
+    const joined = f.seen.sql.length;
+    const single = await queryMoney({ ...f.env, DB: { prepare: f.env.DB.prepare } }, {sql:'SELECT SUM(expense_minor) AS total FROM txn'},
+      {now:() => Date.parse(STARTED_AT)});
+    assert.ok(f.seen.sql.slice(joined).some(sql => sql.includes('snapshot_kind') && compoundTerms(sql) > 1), 'the joined statement was reached');
+    assert.equal(single.rows[0].total,123);
+
+    // A limited connection also asks which banks sent the rows in five ledger tables.
+    const scoped = f.seen.sql.length;
+    const limited = await connectorScopedEnvironment(f.env, { dataBoundary: { sources:['bank-feed:one',null], categories:['meals',null],
+      accounts:[{tenant_id:'primary',account_slug:'synthetic-account'}] } });
+    assert.deepEqual((await limited.env.DB.prepare('SELECT item_ref FROM bank_feed_items').all()).results, []);
+    assert.deepEqual(f.seen.sql.slice(scoped).filter(sql => sql.includes('mq_cb_prior')).map(compoundTerms), [5],
+      'all five ledger tables fit in one statement, and a sixth would not');
   } finally { f.close(); }
 });

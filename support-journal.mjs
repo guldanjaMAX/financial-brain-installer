@@ -60,6 +60,7 @@ export const SUPPORT_SOURCES = Object.freeze([
   "dropbox",
   "gmail",
   "hubspot",
+  "imap",
   "imessage",
   "installer",
   "iphone-backup",
@@ -770,6 +771,24 @@ export function recordSupportEvent(input, options = {}) {
     // Retention is housekeeping and must never hide either one.
   }
   return event;
+}
+
+/** The technical lines of a stop whose screen shows only a short sentence. One
+ * private local file per command and code, newest stop wins. It is no journal
+ * event: previews, exports and help notes never read it, and clearing the
+ * journal removes it with the rest of this folder. */
+export function saveTechnicalStop({ command, code, text }, options = {}) {
+  if (!COMMANDS.has(command) || !ERROR_CODES.has(code)) return null;
+  const expectedUid = ownershipUid(options);
+  const label = "technical stop file";
+  const path = join(prepareSupportRoot(options, expectedUid).supportRoot, `stop-${command}-${code}.txt`);
+  const existing = lstatIfPresent(path);
+  if (existing) {
+    verifyFile(path, label, { stat: existing, expectedUid });
+    unlinkSync(path);
+  }
+  exclusivePrivateWrite(path, `${nowDate(options).toISOString()} ${command} ${code}\n${text.slice(0, 32_768)}\n`, label, expectedUid);
+  return path;
 }
 
 /** Retire only the failure IDs captured before this completed update. Keep

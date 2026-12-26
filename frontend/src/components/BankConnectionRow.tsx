@@ -1,33 +1,30 @@
 import type { BankAccount, BankConnection, BankStatus } from "../lib/api";
-import { BANK_CATCHING_UP, BANK_OVERDUE_SECONDS, bankCatchingUp, bankRevocationPending, bankSyncReceipt } from "../lib/bank-outcome";
+import { bankRevocationPending, bankSyncReceipt, bankTime, wordsForBank, type BankButton, type BankWords } from "../lib/bank-outcome";
 import type { OutcomeKey } from "../lib/outcome";
-import { Chip, Confirm, Row, agoISO } from "./ui";
+import { Confirm, Row } from "./ui";
 
 export const DISCONNECT_BANK_QUESTION = "Disconnect this bank? New transactions stop. Your saved history stays.";
 export const BANK_BUTTON = "inline-flex min-h-11 max-w-full items-center justify-center gap-2 rounded-[10px] border border-line-strong bg-card px-4 py-2 text-center text-[14px] font-semibold leading-snug text-accent hover:bg-accent-soft disabled:opacity-50";
 export type BankInventory = { state: "loading" | "ready" | "unavailable"; accounts: BankAccount[] };
 
-export function bankAction(bank: BankConnection, provider: BankStatus["provider"]) {
-  if (bank.action !== undefined) return bank.action;
-  // Older Worker responses omit action eligibility.
-  if (bank.status === "removed" || bankRevocationPending(bank)) return null;
-  if (bank.replacement_ref || bank.health?.needs_reconnect) return provider === "simplefin" ? null : "replace";
-  if (bank.health?.needs_sign_in || ["reauth_required", "permission_revoked"].includes(bank.status)) return "reauthorise";
-  return bank.accounts_needing_owner ? "assign" : null;
+const TONE = { good: "bg-good-bg text-good", calm: "bg-accent-soft text-accent", act: "bg-act-bg text-act" };
+
+export function BankBadge({ words }: { words: BankWords }) {
+  return <span data-bank-state={words.state} className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${TONE[words.tone]}`}>
+    <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{words.badge}
+  </span>;
+}
+
+/** The one button of a bank. A row whose step is plain gets a link with the same words. */
+export function BankStep({ button, onCheck, busy = false, className = BANK_BUTTON }: { button: BankButton | null; onCheck?: () => void; busy?: boolean; className?: string }) {
+  if (!button) return null;
+  if (button.href) return <a className={className} href={button.href}>{button.label}</a>;
+  return onCheck ? <button className={className} type="button" disabled={busy} onClick={onCheck}>{button.label}</button> : null;
 }
 
 export function CompleteSync({ bank, now, zone }: { bank: BankConnection; now: number; zone?: string }) {
   const stamp = bankSyncReceipt(bank, now);
-  if (!stamp) return <p className="mt-1 text-[13px] text-ink-soft">No complete sync recorded yet.</p>;
-  const options = {
-    month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
-    ...(new Date(stamp).getUTCFullYear() !== new Date(now).getUTCFullYear() ? { year: "numeric" } : {}),
-  } as const;
-  let format;
-  try { format = new Intl.DateTimeFormat("en-US", { ...options, timeZone: zone || "UTC" }); }
-  catch { format = new Intl.DateTimeFormat("en-US", { ...options, timeZone: "UTC" }); }
-  const label = format.format(new Date(stamp)).replace(", at ", ", ").replace(" at ", ", ");
-  return <p className="mt-1 text-[13px] text-ink-soft">Last complete sync · <time dateTime={stamp}>{label}</time></p>;
+  return <p className="mt-1 text-[13px] text-ink-soft">{stamp ? <>Last full check <time dateTime={stamp}>{bankTime(stamp, now, zone)}</time>.</> : "No full check yet."}</p>;
 }
 
 function dayLabel(day: string | null | undefined) {
@@ -49,51 +46,28 @@ export function BankAccountDetails({ inventory }: { inventory: BankInventory }) 
     return (
       <li key={account.account_ref}>
         <p><strong className="text-ink">{account.masked_identifier}</strong>{account.assignment?.entity_label ? ` · ${account.assignment.entity_label}` : ""}</p>
-        <p>{from && to ? `Saved records ${from} – ${to}.` : to ? `Saved records through ${to}.` : "Saved record dates are unknown."}</p>
-        {incomplete && <p>History may be incomplete.</p>}
+        <p>{from && to ? `Saved records ${from} to ${to}.` : to ? `Saved records through ${to}.` : "Saved record dates are unknown."}</p>
+        {incomplete && <p>Some older records may be missing.</p>}
       </li>
     );
   })}</ul>;
 }
 
-export function BankConnectionRow({ bank, outcome, status, inventory, attention, busy, rehearsal, now, onCheck, onDisconnect, message }: {
+export function BankConnectionRow({ bank, words, outcome, status, inventory, attention, busy, rehearsal, onCheck, onDisconnect, message }: {
   bank: BankConnection;
+  words: BankWords;
   outcome: OutcomeKey;
   status: BankStatus;
   inventory: BankInventory;
   attention: boolean;
   busy: boolean;
   rehearsal: boolean;
-  now: number;
   onCheck: () => void;
   onDisconnect: (itemRef: string) => void;
   message?: string;
 }) {
-  const needsSignin = bank.health?.needs_sign_in || ["reauth_required", "permission_revoked"].includes(bank.status);
-  const needsReplacement = bank.health?.needs_reconnect || bank.replacement_ref || bank.replacement_state === "history_review";
-  const revoking = bankRevocationPending(bank);
-  const ownerCount = bank.accounts_needing_owner || 0;
-  const ownerLine = `${ownerCount} ${ownerCount === 1 ? "account needs" : "accounts need"} an owner.`;
-  const accountCount = inventory.accounts.length;
-  const lastSyncOrStart = Date.parse(bank.health?.last_successful_sync_at || bank.connected_at || "");
-  const syncOverdue = bank.health?.overdue && now - lastSyncOrStart > BANK_OVERDUE_SECONDS * 1000;
-  const reviewingReplacement = bank.replacement_state === "history_review" || bank.replacement_state === "active";
-  const [label, line] = revoking ? ["Disconnect pending", "Waiting for the provider to confirm disconnection. Your saved history stays."]
-    : bank.status === "removed" && bank.replacement_state === "active" ? ["Replaced", "Your saved records are still available. Review the old bank permission in the replacement details."]
-    : bank.status === "removed" ? ["Disconnected", "Your saved records are still available."]
-    : reviewingReplacement ? ["Review replacement", "Review account coverage and permissions for the replacement connection."]
-    : needsReplacement ? ["Bank needs re-link", "Re-link this bank to keep your records updated."]
-    : needsSignin ? ["Sign-in expired", "Sign in again so this bank can keep sending records."]
-    : outcome === "NEEDS" ? ["Owner needed", ownerLine]
-    : bankCatchingUp(bank, outcome) ? ["Catching up", BANK_CATCHING_UP]
-    : outcome === "WORKING" ? ["Importing transactions", "Loading your transactions. Answers about money won't include this bank until loading finishes."]
-    : outcome === "CURRENT" ? ["Up to date", `Connected${accountCount ? ` · ${accountCount} ${accountCount === 1 ? "account" : "accounts"}` : ""}`]
-    : syncOverdue ? ["Sync behind", "No successful bank sync for more than 48 hours."]
-    : ["Sync behind", "Your Brain is waiting for a complete sync. Your saved records are still available."];
   const writesAvailable = (status.setup_available ?? status.configured) && !status.writes_paused && !rehearsal;
-  const action = writesAvailable ? bankAction(bank, status.provider) : null;
-  const href = `/app/connect/bank?mode=${action}&item_ref=${encodeURIComponent(bank.item_ref)}`;
-  const canDisconnect = writesAvailable && !attention && outcome === "CURRENT" && !revoking;
+  const canDisconnect = writesAvailable && !attention && outcome === "CURRENT" && !bankRevocationPending(bank);
 
   return (
     <li className="border-b border-line px-4 py-4 last:border-b-0 sm:px-5 sm:py-5">
@@ -104,30 +78,25 @@ export function BankConnectionRow({ bank, outcome, status, inventory, attention,
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="wrap-break-word text-[16px] font-semibold">{bank.institution_label || "Bank connection"}</h3>
-            <span data-bank-state={bankPresentation(bank, outcome).label} className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${outcome === "CURRENT" ? "bg-good-bg text-good" : outcome === "WORKING" ? "bg-accent-soft text-accent" : "bg-act-bg text-act"}`}>
-              <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{label}
-            </span>
+            <BankBadge words={words} />
           </div>
-          <p className="mt-1 text-[14px] leading-relaxed text-ink-soft">{line}</p>
-          {ownerCount > 0 && line !== ownerLine && <p className="text-[14px] text-ink-soft">{ownerLine}</p>}
-          <CompleteSync bank={bank} now={now} zone={status.time_zone} />
-          {bank.status !== "removed" && bank.health?.cloud_sync_line && <p className="mt-1 text-[13px] text-ink-soft">{bank.health.cloud_sync_line}</p>}
-          {bank.status !== "removed" && bank.refresh_status_line && <p className="mt-1 text-[13px] text-ink-soft">{bank.refresh_status_line} <a className="text-accent underline" href="/app/connect/bank">Refresh settings</a></p>}
+          <p className="mt-1 text-pretty text-[14px] leading-relaxed text-ink-soft">{words.line1}</p>
+          <p className="text-pretty text-[14px] leading-relaxed text-ink-soft">{words.line2}</p>
+          {words.note && <p className="text-[14px] leading-relaxed text-ink-soft">{words.note.text} <BankStep button={words.note.button} className="text-accent underline" /></p>}
           {message && <p role="status" className="mt-2 text-[14px] text-act">{message}</p>}
         </div>
         <div className="col-start-2 empty:hidden sm:col-start-3 sm:self-center">
-          {action === "replace" ? <a className={BANK_BUTTON} href={href + (bank.replacement_ref ? `&operation_ref=${encodeURIComponent(bank.replacement_ref)}` : "")}>{reviewingReplacement ? "Review replacement" : bank.replacement_ref ? "Continue re-link" : "Re-link bank"}</a>
-            : action === "reauthorise" ? <a className={BANK_BUTTON} href={href}>Sign in again</a>
-            : action === "assign" ? <a className={BANK_BUTTON} href="/app/connect/bank#accounts">Choose owners</a>
-            : (needsReplacement || needsSignin) && bank.status !== "removed" && !rehearsal && writesAvailable ? <a className={BANK_BUTTON} href="/app?view=help">Get help</a>
-            : (revoking || (!needsSignin && !needsReplacement && outcome !== "CURRENT" && bank.status !== "removed")) ? <button className={BANK_BUTTON} type="button" disabled={busy} onClick={onCheck}>Check status</button>
-            : null}
+          <BankStep button={words.button} busy={busy} onCheck={onCheck} />
         </div>
       </div>
       <details className="ml-11 text-[13px] text-ink-soft sm:ml-[3.25rem]">
         <summary className="min-h-11 cursor-pointer content-center font-semibold text-accent">Account details</summary>
         <div className="space-y-3 rounded-[10px] bg-paper px-3.5 py-3.5 leading-relaxed wrap-break-word">
           <BankAccountDetails inventory={inventory} />
+          {(words.details.length > 0 || words.help) && <div className="space-y-1">
+            {words.details.map(line => <p key={line}>{line}</p>)}
+            {words.help && <p><BankStep button={words.help} className="font-semibold text-accent underline" /></p>}
+          </div>}
           {canDisconnect && <Confirm label="Disconnect" question={DISCONNECT_BANK_QUESTION} disabled={busy} onConfirm={() => onDisconnect(bank.item_ref)} />}
         </div>
       </details>
@@ -135,33 +104,10 @@ export function BankConnectionRow({ bank, outcome, status, inventory, attention,
   );
 }
 
-// Use structured health only. The joined status line can include the full balance diagnostic.
-export function bankPresentation(bank: BankConnection, outcome: OutcomeKey) {
-  const health = bank.health;
-  if (["pending", "retryable"].includes(bank.revocation?.state || "")) return { label: "Disconnect pending", line: "New reads are stopped. Your saved history stays.", urgent: true };
-  if (bank.status === "removed") return { label: "Disconnected", line: "New transactions stop. Your saved history stays.", urgent: false };
-  if (health?.needs_reconnect || bank.replacement_ref || bank.replacement_state === "history_review")
-    return { label: "Bank needs re-link", line: "Review the bank connection to resume updates.", urgent: true };
-  if (health?.needs_sign_in || ["reauth_required", "permission_revoked"].includes(bank.status))
-    return { label: "Needs sign-in again", line: "Sign in again so this bank can keep sending records.", urgent: true };
-  if (bank.status !== "connected" ||
-      (health?.last_error_code && health.last_error_code !== "BANK_SYNC_PARTIAL"))
-    return { label: "Failed", line: "This bank is not connecting right now. Saved records are still available.", urgent: true };
-  if (health?.overdue || health?.pending_overdue)
-    return { label: "Stale", line: "Some bank records are older. Newer records are not yet confirmed.", urgent: true };
-  if (outcome === "NEEDS") return { label: "Choose account owners", line: "Some accounts still need an owner before they can update.", urgent: true };
-  if (bankCatchingUp(bank, outcome)) return { label: "Catching up", line: BANK_CATCHING_UP, urgent: false };
-  const lastCheck = health?.last_successful_sync_at;
-  if (outcome === "CURRENT" && lastCheck && Number.isFinite(Date.parse(lastCheck)))
-    return { label: "Connected", line: "The last check finished.", urgent: false };
-  if (outcome === "WORKING" || (outcome === "CURRENT" && !lastCheck))
-    return { label: "Syncing", line: "The first complete check is still pending. You can keep using saved records.", urgent: false };
-  return { label: "Failed", line: "This bank is not connecting right now. Saved records are still available.", urgent: true };
-}
-
-export function EverydayBankConnectionRow({ bank, outcome, attention, busy, rehearsal, everyday = false, summary = false, onDisconnect }: {
+/** The same words on the classic Home and Access pages. `everyday` keeps the actions behind Edit. */
+export function EverydayBankConnectionRow({ bank, status, attention, busy, rehearsal, everyday = false, summary = false, onDisconnect }: {
   bank: BankConnection;
-  outcome: OutcomeKey;
+  status: BankStatus;
   attention: boolean;
   busy: boolean;
   rehearsal: boolean;
@@ -169,38 +115,15 @@ export function EverydayBankConnectionRow({ bank, outcome, attention, busy, rehe
   summary?: boolean;
   onDisconnect: (itemRef: string) => void;
 }) {
-  const needsSignin = bank.health?.needs_sign_in || ['reauth_required', 'permission_revoked'].includes(bank.status);
-  const needsReplacement = bank.health?.needs_reconnect || bank.replacement_ref;
-  const ownerCount = bank.accounts_needing_owner || 0;
-  const ownerLine = `${ownerCount} ${ownerCount === 1 ? "account needs" : "accounts need"} an owner.`;
-  const status = bankPresentation(bank, outcome);
-  const catchingUp = bankCatchingUp(bank, outcome);
-  const line = outcome === "WORKING" && !catchingUp
-    ? "Loading your transactions. Answers about money won't include this bank until loading finishes."
-    : outcome === "NEEDS"
-    ? ownerLine
-    : outcome === "CURRENT"
-    ? (bank.last_synced_at ? `Last checked ${agoISO(bank.last_synced_at)}` : "Bank connection is up to date.")
-    : status.line;
-  const checked = bank.health?.last_successful_sync_at;
-
-  const actions = everyday && ["Disconnected", "Disconnect pending"].includes(status.label) ? null : <>
-    {needsReplacement && !rehearsal ? (
-      <a className={`${BANK_BUTTON} border-accent bg-accent text-white`} href={`/app/connect/bank?mode=replace&item_ref=${encodeURIComponent(bank.item_ref)}${bank.replacement_ref ? "&operation_ref=" + encodeURIComponent(bank.replacement_ref) : ""}`}>
-        {bank.replacement_ref ? "Continue recovery" : "Re-link bank"}
-      </a>
-    ) : bank.status !== "removed" && needsSignin ? (
-      rehearsal ? (!everyday && <span aria-disabled="true">Repair unavailable in rehearsal</span>) : (
-        <a className={`${BANK_BUTTON} border-accent bg-accent text-white`} href={`/app/connect/bank?mode=reauthorise&item_ref=${encodeURIComponent(bank.item_ref)}`}>
-          {everyday ? "Sign in again" : "Repair connection"}
-        </a>
-      )
-    ) : ownerCount > 0 && !rehearsal && !everyday ? (
-      <a className={`${BANK_BUTTON} border-accent bg-accent text-white`} href="/app/connect/bank#accounts">Choose owners</a>
-    ) : null}
+  const words = wordsForBank(bank, status, { canChange: !rehearsal });
+  const gone = ["removed", "replaced", "removing", "not_removed"].includes(words.state);
+  const button = words.button?.href ? words.button : null;
+  const actions = everyday && gone ? null : <>
+    {rehearsal && words.needs && !everyday ? <span aria-disabled="true">Bank steps are unavailable in rehearsal</span>
+      : <BankStep button={button} className={`${BANK_BUTTON} border-accent bg-accent text-white`} />}
     {!bank.replacement_ref && !bank.health?.needs_reconnect && !attention && !(everyday && rehearsal) &&
       <Confirm label="Disconnect" question={DISCONNECT_BANK_QUESTION} disabled={busy} onConfirm={() => onDisconnect(bank.item_ref)} />}
-    {everyday && attention && !catchingUp && bank.status !== "removed" && <p className="text-sm text-ink-soft">Disconnect is unavailable while this bank needs attention.</p>}
+    {everyday && attention && words.needs && <p className="text-sm text-ink-soft">Disconnect is unavailable while this bank needs attention.</p>}
   </>;
 
   return (
@@ -208,20 +131,11 @@ export function EverydayBankConnectionRow({ bank, outcome, attention, busy, rehe
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2 text-[16px] font-medium">
           <span className="min-w-0 break-words">{bank.institution_label || "a bank"}</span>
-          {everyday ? <span data-bank-state={status.label} className={`rounded-full border px-2 py-0.5 text-sm ${status.urgent ? "border-act-line bg-act-bg text-act" : "border-line bg-accent-soft text-accent"}`}>{status.label}</span> : <Chip state={outcome} />}
+          <BankBadge words={words} />
         </div>
-        <p className="mt-1 break-words text-[14px] leading-relaxed text-ink-soft">{everyday ? status.line : line}</p>
-        {everyday && checked && Number.isFinite(Date.parse(checked)) && <p className="text-sm text-ink-soft">Last complete check {new Date(checked).toLocaleString()}</p>}
-        {bank.status !== "removed" && bank.health?.cloud_sync_line && <p className="mt-1 text-[13px] text-ink-soft">{bank.health.cloud_sync_line}</p>}
-        {!summary && bank.status !== "removed" && bank.refresh_status_line && <p className="mt-1 text-[13px] text-ink-soft">{bank.refresh_status_line} <a className="text-accent underline" href="/app/connect/bank">Refresh settings</a></p>}
-        {everyday && bank.history?.partial && <p className="text-sm text-ink-soft">Older records are still being checked.</p>}
-        {/* A failure can take chip priority without resolving the owner's other task. */}
-        {ownerCount > 0 && outcome !== "NEEDS" && (
-          <p className="mt-1 break-words text-[14px] leading-relaxed text-ink-soft">{ownerLine}</p>
-        )}
-        {!everyday && rehearsal && ownerCount > 0 && (
-          <p className="mt-1 text-[14px] text-ink-soft">Choose owners on your Brain's Connect a bank page.</p>
-        )}
+        <p className="mt-1 break-words text-pretty text-[14px] leading-relaxed text-ink-soft">{words.line1}</p>
+        <p className="break-words text-pretty text-[14px] leading-relaxed text-ink-soft">{words.line2}</p>
+        {words.note && <p className="break-words text-[14px] leading-relaxed text-ink-soft">{words.note.text}</p>}
       </div>
       {!summary && !(everyday && !actions) && (everyday ? <details className="w-full sm:w-auto">
         <summary className="min-h-11 cursor-pointer content-center font-semibold text-accent">Edit</summary>

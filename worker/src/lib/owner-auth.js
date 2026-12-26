@@ -1,3 +1,4 @@
+import { readStoragePace, storagePaceLine } from './storage-pace.js';
 import { passkeyFailure } from './crypto-boundary.js';
 import { handlePasskeyRecovery } from './passkey-recovery.js';
 /**
@@ -26,7 +27,7 @@ import { diagnose, freshnessReport, vectorReadiness } from "./store-d1.js";
 import { jsonResponse, validateAdminKey } from "./core.js";
 import { verifyRegistration, verifyAssertion, b64uDecode } from "./webauthn.js";
 import {
-  mintSessionCookie, readSessionCookie, clearSessionCookie, credentialMatchesSessionRef,
+  mintSessionCookie, readSessionCookie, clearSessionCookie, bankReturnCookie, credentialMatchesSessionRef,
 } from "./sessions.js";
 import {
   issueChallenge, peekChallenge, consumeChallenge,
@@ -825,6 +826,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     // whose admin routes they deliberately cannot reach. See system-status.js
     // for what is withheld and why.
     return jsonResponse(await ownerSystemStatus(env, {
+      storage: async (e, now) => storagePaceLine(await readStoragePace(e, now)),
       health: (e) => {
         const paused = e.VECTOR_DRAIN_MODE === "paused-for-upgrade";
         return {
@@ -1137,13 +1139,15 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     // Signing out EVERYONE is the owner's lever. A scoped person signing out
     // their own device uses /signout, which needs no privilege at all.
     await bumpSessionGeneration(env);
-    return withCookie(jsonResponse({ signed_out_everywhere: true }), clearSessionCookie());
+    return signOut(true);
   }
   return jsonResponse({ error: "not found" }, 404);
 }
 
-function signOut() {
-  return withCookie(jsonResponse({ signed_out: true }), clearSessionCookie());
+function signOut(everywhere = false) {
+  const response = withCookie(jsonResponse(everywhere ? { signed_out_everywhere: true } : { signed_out: true }), clearSessionCookie());
+  response.headers.append("Set-Cookie", bankReturnCookie());
+  return response;
 }
 
 function withCookie(response, cookie, installerAttempt = null) {

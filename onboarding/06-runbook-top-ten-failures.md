@@ -707,13 +707,18 @@ fail  upgrade failed: <reason>
         D1 recovery bookmark: <bookmark>
 ```
 
+The screen shows a short explanation and `Code for support: <code>`.
+The full installer detail, with the restore point, is in
+`.brain/support/stop-update-<code>.txt` in the owner's user folder.
+
 **Why:** anything can fail mid-update. What matters is what the system did about it. A snapshot was taken **before** anything was touched, the failure was recorded, and **the recorded version was not advanced**, so your install correctly still reports the version it is actually running rather than the one it tried to become.
 
 If the issue code is `MIGRATION_STILL_APPLYING`, the database change is
-unconfirmed. An absent column proves neither delivery nor ongoing work: the
-process may have stopped after saving intent but before sending the change.
-Ask the installer to review the saved migration intent and exact column
-definition before retrying. Do not remove intent or resend an ALTER without
+unconfirmed. The process may have stopped after saving intent but before
+sending the change. An absent column proves neither delivery nor ongoing work.
+Run the update again. It checks the column first. If it stops here again,
+ask the installer to review the saved migration intent and exact column
+definition. Do not remove intent or resend an ALTER without
 proof of non-delivery. ADD COLUMN statements use a five-minute first request window followed by
 column checks every 30 seconds for up to 15 minutes. The runner verifies the
 column's type, nullability, default, and declared CHECK constraint before
@@ -1019,6 +1024,10 @@ Normal Google Calendar refresh keeps cancelled meetings and marks them cancelled
 It does not remove their stored text or ask for removal approval. The marker is
 shown in search, document readings and answers so an old invite is not presented
 as an upcoming meeting.
+
+`INGEST_BUSY_RETRY` in the private journal means another load held the lock.
+Let it finish. The next update will try again. Check the source kind in the
+journal. A lost lock or a failed read still needs its own review.
 
 `INGEST_FAILED` during cancellation marking means the Brain could not confirm
 that marker. Stored records and the sync position are kept. Retry the same

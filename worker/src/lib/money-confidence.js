@@ -1,7 +1,7 @@
 import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { bankCoverageGaps } from './bank-coverage-intervals.js';
 import { moneyMinorText, shownDigits } from './money-format.js';
-import { moneyOverlapGroups } from './money-query-overlap.js';
+import { moneyOverlapGroups, repeatHistory } from './money-query-overlap.js';
 import { openingRowSql, historyCoverageStartSql, historyHoles, requiredMoneyCoverage } from './money-history.js';
 import { pendingInScope } from './money-pending.js';
 import { assignedMoneyFeedSql, assignedMoneyFeedSyncSql, DISCOVERED_PROVIDER_CONFLICT_SQL,
@@ -544,7 +544,7 @@ export function moneySqlConfidence(confidence, {checked, scope, snapshot, decisi
     confidence=limitMoneyConfidence(confidence,
       'This account selection contains a receiving payment leg whose paid contribution is counted on another account; the scoped payment sum may omit it.',
       'Reconcile the receiving account with its paying counterpart before attributing repayments to one card or loan.',89);
-  const overlaps=moneyOverlapGroups(rows,null,snapshot.rows);
+  const overlaps=moneyOverlapGroups(rows,null,repeatHistory(snapshot));
   if (!immaterialRisk && (overlaps.length || rows.some(r=>membership.get(r.id)?.estimated || membership.get(r.id)?.classification==='unknown')))
     confidence=limitMoneyConfidence(confidence,
       overlaps.length ? 'Possible duplicate or overlapping imports remain unresolved; the figure retains every counted posting.' : 'Some counted or excluded postings have unproved money membership.',

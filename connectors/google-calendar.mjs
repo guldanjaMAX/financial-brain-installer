@@ -87,6 +87,7 @@
  * records. It is supported, it is fingerprinted, and it will force a resync.
  */
 
+import { nextItemRetry } from "../worker/src/lib/item-retry.js";
 import { isDeepStrictEqual } from "node:util";
 import { fetchBrainWithAdminKey } from "../components/brain-http.mjs";
 import { API_BASE, TOKEN_URL, CalendarApiError, RFC3339, normalizeConfig, paramFingerprint, buildListParams, buildEnvelope, changedDates } from "../worker/src/lib/google-calendar-event.js";
@@ -240,8 +241,8 @@ function firstErrorReason(body) {
 
 function calendarRemaining({ deadlineAt = Infinity, now = Date.now } = {}) {
   const remaining = deadlineAt - now();
-  if (remaining <= 0) throw new CalendarApiError("Calendar daily deadline reached; resume saved delivery on the next run");
-  return Math.max(1, Math.min(30_000, remaining));
+  if (remaining <= 0) throw new CalendarApiError("Calendar daily deadline reached; resume saved delivery on the next run", { reason: "requestDeadline" });
+  return Math.max(1, Math.floor(Math.min(30_000, remaining)));
 }
 
 async function calendarBackoff(ctx, ms) {
@@ -262,6 +263,7 @@ async function calendarGet(path, params, ctx) {
         signal: AbortSignal.timeout(calendarRemaining(ctx)),
       });
     } catch (e) {
+      if (e.reason === "requestDeadline" || ["TimeoutError", "AbortError"].includes(e.name) && ctx.now() >= ctx.deadlineAt) throw e;
       if (attempt >= ctx.maxRetries) throw new CalendarApiError(`network error after ${attempt + 1} attempts: ${e.message}`);
       await calendarBackoff(ctx, backoffMs(attempt));
       continue;
@@ -362,8 +364,8 @@ const notReadable = (e) => e instanceof SyncTokenExpired || e.status === 404 ||
  *
  * A full read already holds every stub. A read of changes holds only the new
  * ones, so each series it touches is read again: its dates in one request, and
- * the series itself when it did not change. Any failure fails the calendar, the
- * position is kept, and the next run tries again. Null means too many series
+ * the series itself when it did not change. Provider holds keep the calendar's
+ * position. A single unreadable series waits by ID. Null means too many series
  * changed at once: one full read is then cheaper, and can never run out of time
  * on the same list every day.
  */
@@ -385,11 +387,13 @@ async function seriesChanges(events, { calendar, config, full, ctx }) {
     const touched = new Set([...bySeries.keys(), ...listed.keys()]);
     if (touched.size > MAX_REREAD_SERIES) return null;
     for (const id of touched) {
+      if (ctx.blocked(id)) continue;
       const path = `/calendars/${encodeURIComponent(calendar.id)}/events/${encodeURIComponent(id)}`;
       bySeries.delete(id);
       try {
-        const series = listed.get(id) ?? await calendarGet(path, new URLSearchParams(), ctx);
-        if (series.status === "cancelled" || !Array.isArray(series.recurrence)) continue;
+        const series = listed.get(id) ?? await calendarGet(path, new URLSearchParams(), {...ctx,maxRetries:0});
+        if (series?.status === "cancelled" || !Array.isArray(series?.recurrence)) continue;
+        if (series.id !== id) throw new CalendarApiError("Unexpected calendar series");
         const dates = [];
         let pageToken = null;
         do {
@@ -397,7 +401,7 @@ async function seriesChanges(events, { calendar, config, full, ctx }) {
             timeMax: new Date(ctx.now() + YEARS_AHEAD_MS).toISOString(),
             fields: "items(id,status,start,originalStartTime,updated),nextPageToken" });
           if (pageToken) params.set("pageToken", pageToken);
-          const body = await calendarGet(`${path}/instances`, params, ctx);
+          const body = await calendarGet(`${path}/instances`, params, {...ctx,maxRetries:0});
           if (!Array.isArray(body?.items)) throw new CalendarApiError("calendar API returned an invalid page of dates");
           dates.push(...body.items);
           pageToken = body.nextPageToken || null;
@@ -405,7 +409,8 @@ async function seriesChanges(events, { calendar, config, full, ctx }) {
         bySeries.set(id, dates);
         if (!listed.has(id)) reread.push(series);
       } catch (error) {
-        if (!notReadable(error)) throw error;
+        if (ctx.itemError(error)) ctx.defer(id, "series_unreadable");
+        else if (!notReadable(error)) throw error;
       }
     }
   }
@@ -443,7 +448,16 @@ export async function syncCalendar({
   const cfg = config.calendars ? config : normalizeConfig(config);
   const prev = { ...emptyState(), ...(state || {}) };
   const fingerprint = paramFingerprint(cfg, calendar);
-  const ctx = { getAccessToken, fetchImpl, sleep, now, deadlineAt, maxRetries: cfg.maxRetries };
+  const retries = new Map((prev.event_retries ?? []).map(r => [r.id,r]));
+  const validId = id => typeof id === "string" && id.length && id !== "." && id !== "..";
+  const blocked = id => retries.has(id) && retries.get(id).retry_at > now();
+  const defer = (id,reason) => {
+    if (!validId(id)) throw new CalendarApiError("Missing calendar retry identity");
+    retries.set(id,{id,...nextItemRetry(retries.get(id),reason,now())});
+  };
+  const itemError = error => error instanceof CalendarApiError && !error.needsReconsent &&
+    [0,400,408,422,500].includes(error.status ?? 0) && now() < deadlineAt;
+  const ctx = { getAccessToken, fetchImpl, sleep, now, deadlineAt, maxRetries: cfg.maxRetries, blocked, defer, itemError };
 
   const result = {
     calendar_key: calendar.key,
@@ -496,6 +510,25 @@ export async function syncCalendar({
       tokenInvalidated = true;
       listing = await listEvents({ calendar, syncToken: null, config: cfg, ctx, sampleLimit });
     }
+    // Read a small batch of due IDs under the same calendar and query
+    // fingerprint. A listing change supersedes the separate point lookup.
+    if (!sampleLimit && syncToken && prev.param_fingerprint === fingerprint && retries.size) {
+      const listed = new Set(listing.events.map(event=>event?.id));
+      const due = [...retries.values()].filter(r=>!blocked(r.id) && !listed.has(r.id))
+        .sort((a,b)=>a.retry_at-b.retry_at).slice(0,4);
+      for (const {id} of due) {
+        if (!validId(id)) throw new CalendarApiError("Invalid calendar retry identity");
+        const path = `/calendars/${encodeURIComponent(calendar.id)}/events/${encodeURIComponent(id)}`;
+        try {
+          const event = await calendarGet(path, new URLSearchParams(), {...ctx,maxRetries:0});
+          if (event?.id !== id) throw new CalendarApiError("Unexpected calendar event");
+          listing.events.push(event);
+        } catch (error) {
+          if (!itemError(error) && error.status !== 404 && !(error instanceof SyncTokenExpired)) throw error;
+          defer(id,"event_unreadable");
+        }
+      }
+    }
     if (!sampleLimit && !cfg.singleEvents) {
       series = await seriesChanges(listing.events, { calendar, config: cfg, full: !syncToken, ctx });
       if (!series) {
@@ -507,6 +540,13 @@ export async function syncCalendar({
       }
     }
   } catch (e) {
+    // Keep the prior cursor. A daily admission stop is not a failed Google read.
+    if (e.reason === "requestDeadline" || (now() >= deadlineAt &&
+        [e, e.cause].some(error => ["TimeoutError", "AbortError"].includes(error?.name)))) {
+      result.paused = true;
+      if (tokenInvalidated) result.state.sync_token = null;
+      return result;
+    }
     // Never save provider prose or the calendar identity in a failure reason.
     const status = e instanceof SyncTokenExpired ? 410 : Number.isInteger(e?.status) &&
       e.status >= 400 && e.status <= 599 ? e.status : null;
@@ -544,7 +584,14 @@ export async function syncCalendar({
   // never overwrite or cancel a newer revision from another page.
   const revisions = new Map();
   for (const event of [...listing.events, ...series.reread]) {
-    const out = buildEnvelope(event, { calendar, config: cfg, changed: series.changed.get(event?.id) });
+    if (blocked(event?.id)) continue;
+    let out;
+    try { out = buildEnvelope(event, { calendar, config: cfg, changed: series.changed.get(event?.id) }); }
+    catch (error) {
+      if (sampleLimit || !(error instanceof TypeError) || !validId(event?.id)) throw error;
+      defer(event.id,"event_unreadable");
+      continue;
+    }
     const key = out.source_id ?? Symbol();
     const updated = typeof event?.updated === "string" ? RFC3339.exec(event.updated) : null;
     const zone = updated?.[6];
@@ -563,8 +610,11 @@ export async function syncCalendar({
       group.conflict = true;
     }
   }
-  if ([...revisions.values()].some(({ newest, conflict, undated }) =>
-    conflict || undated.some((out) => !isDeepStrictEqual(out, newest)))) {
+  const ambiguous = ({ newest, conflict, undated }) =>
+    conflict || undated.some(other => !isDeepStrictEqual(other, newest));
+  // When the entire page walk is ambiguous there is no safe peer to
+  // advance for. Keep the old token and let the provider replay the walk.
+  if (revisions.size && [...revisions.values()].every(ambiguous)) {
     const message = "Google returned conflicting event revisions without a provable order; retry the calendar sync.";
     result.error = { message, name: "CalendarApiError", status: null, needsReconsent: false };
     result.state.last_error = message;
@@ -572,7 +622,15 @@ export async function syncCalendar({
     if (tokenInvalidated) result.state.sync_token = null;
     return result;
   }
-  for (const { newest: out } of revisions.values()) {
+  for (const revision of revisions.values()) {
+    const out = revision.newest;
+    if (blocked(out.event_id)) continue;
+    if (ambiguous(revision)) {
+      defer(out.event_id,"revision_conflict");
+      continue;
+    }
+    if (out.kind !== "skip") retries.delete(out.event_id);
+    else if (retries.has(out.event_id)) defer(out.event_id,"event_unreadable");
     if (out.kind === "upsert") result.documents.push(out.envelope);
     else if (out.kind === "delete") result.deletions.push({ source_id: out.source_id, event_id: out.event_id,
       reason: out.reason, removal_cause: out.removal_cause });
@@ -586,12 +644,17 @@ export async function syncCalendar({
     result.warning = "Setup loaded only a small Calendar sample; historical coverage is incomplete.";
     return result;
   }
-  result.authoritative_snapshot = Boolean(listing.nextSyncToken);
+  result.authoritative_snapshot = Boolean(listing.nextSyncToken) && !retries.size;
+  if (retries.size) {
+    result.retry_count = retries.size;
+    result.terminal_token_received = Boolean(listing.nextSyncToken);
+  }
   result.state = {
     // Only advance on a token we actually earned. Google omits nextSyncToken on
     // any page that is not the last one.
     sync_token: listing.nextSyncToken || (tokenInvalidated ? null : prev.sync_token) || null,
     param_fingerprint: fingerprint,
+    ...(retries.size ? {event_retries:[...retries.values()]} : {}),
     last_synced_at: new Date(now()).toISOString(),
     last_error: null,
     consecutive_failures: 0,
@@ -669,7 +732,7 @@ export async function syncAll({ config = {}, state = {}, getAccessToken, fetchIm
     state: nextState,
     summary: {
       calendars_ok: results.filter((r) => r.ok).length,
-      calendars_failed: results.filter((r) => !r.ok).length,
+      calendars_failed: results.filter((r) => !r.ok && !r.paused).length,
       documents: documents.length,
       deletions: deletions.length,
       skipped: results.reduce((n, r) => n + r.skipped.length, 0),
@@ -706,9 +769,16 @@ export async function ingestEnvelopes({
   for (const envelope of envelopes) {
     const source_id = envelope.source_id;
     let failure;
+    const remaining = () => {
+      // A deadline must never clear an actual rejection in this window.
+      if (now() >= deadlineAt && (failure || out.errors.length || out.refused.length)) {
+        throw new CalendarApiError("Calendar delivery incomplete before the daily deadline");
+      }
+      return calendarRemaining({ deadlineAt, now });
+    };
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       assertOwned?.();
-      const timeout = calendarRemaining({ deadlineAt, now });
+      const timeout = remaining();
       try {
         const res = await fetchBrainWithAdminKey(fetchImpl, url, {
           method: "POST",
@@ -729,9 +799,10 @@ export async function ingestEnvelopes({
           : { source_id, code: "INGEST_FAILED", status: res.status };
       } catch (error) {
         if (error?.code === "source_ingest_lock_lost") throw error;
+        if (["TimeoutError", "AbortError"].includes(error.name)) remaining();
         failure = { source_id, code: "INGEST_FAILED" };
       }
-      if (attempt < maxAttempts) await calendarBackoff({ deadlineAt, now, sleep }, 250 * attempt);
+      if (attempt < maxAttempts) await sleep(Math.min(250 * attempt, remaining()));
     }
     if (failure) {
       const failures = failure.code === "INPUT_REFUSED" ? out.refused : out.errors;

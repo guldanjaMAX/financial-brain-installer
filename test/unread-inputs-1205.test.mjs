@@ -14,7 +14,8 @@ const NOW = Date.parse('2026-12-05T12:00:00.000Z');
 globalThis.fetch = () => assert.fail('unmocked network');
 
 for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken', 'too many', 'all refused',
-  'feed', 'feed removed', 'feed broken', 'feed retained', 'many unsupported', 'feed legacy broken']) {
+  'feed', 'feed removed', 'feed broken', 'feed retained', 'many unsupported', 'feed legacy broken',
+  'at limit', 'many legacy', 'many broken', 'many retained']) {
   test('folder daily with measured omissions, ' + scenario, async t => {
     t.mock.timers.enable({apis:['Date'], now:NOW});
     const lines=[];
@@ -37,7 +38,8 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
     if (scenario !== 'all refused') file('good.txt');
     const legacy = scenario === 'feed legacy broken';
     const priorCheck = new Date(NOW - 86400000).toISOString();
-    const count = scenario === 'too many' || scenario === 'many unsupported' ? 26 : scenario === 'feed broken' || legacy ? 0 : 22;
+    const count = scenario === 'too many' || scenario === 'many unsupported' ? 26 : scenario.startsWith('many ') ? 57 :
+      scenario === 'at limit' ? 25 : scenario === 'feed broken' || legacy ? 0 : 22;
     for (let i=0; i<count; i++) file('private-' + i + '.opaque');
     const broken = scenario.endsWith('broken');
     if (broken) file('broken.pdf');
@@ -59,8 +61,11 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
           method:'POST',headers:{'Content-Type':'application/json','X-Admin-Key':env.ADMIN_KEY},body:JSON.stringify(body)
         }),env,{waitUntil(){}});
         assert.equal(response.status,200);
+        const accepted = await response.json();
+        if (scenario === 'many legacy') delete accepted.local_omission_overflow;
+        return accepted;
       },
-      listStoredSourceFamilies:async()=>scenario.endsWith('retained')?new Set(['fixture:private-0.opaque']):store.uids(),
+      listStoredSourceFamilies:async()=>scenario.endsWith('retained')?new Set([scenario==='many retained'?'fixture:private-56.opaque':'fixture:private-0.opaque']):store.uids(),
       removalPlanRequest:store.request, removalPlanRuntime:()=> 'fixture-runtime',
       reportBacklog:async()=>{}, sendBatches:async({groups,onResult})=>{
         for(const item of groups.flat()) onResult(item,{status:'created'});
@@ -81,7 +86,7 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
         if (scenario==='wrong run') row.receipt.latest_run.run_id='other';
         return {fixture:{...row.receipt,kind:row.kind,state:row.freshness.state}};
       }});
-    for (let day=0;day<(['named','feed','feed removed'].includes(scenario)?2:1);day++) {
+    for (let day=0;day<(['named','feed','feed removed','many unsupported'].includes(scenario)?2:1);day++) {
       if (day && scenario==='feed removed') files.length=1;
       const result=await run(), source=result.sources[0], receipt=posted.at(-1);
       if (day && scenario==='feed removed') {
@@ -109,7 +114,13 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
         assert.ok(result.schedule_attention.some(line=>line.includes('could not be read')));
         return;
       }
-      if (!['named','feed','feed removed','many unsupported'].includes(scenario)) {
+      if (scenario === 'many legacy') {
+        assert.equal(receipt.provider_check_complete,undefined);
+        assert.equal(receipt.refusal_reason,undefined);
+        assert.equal(receipt.unread_inputs.reasons.unsupported,count);
+        assert.notEqual(source.check_verified,true);
+      }
+      if (!['named','feed','feed removed','many unsupported','at limit'].includes(scenario)) {
         if (broken) {
           assert.equal(receipt.status,'error');
           assert.equal(receipt.docs_added,1);
@@ -140,11 +151,15 @@ for (const scenario of ['named', 'lost proof', 'wrong run', 'retained', 'broken'
       for (const change of [{docs_failed:1},{docs_refused:21},{provider_check_complete:false},{walk_complete:false}])
         assert.equal(dailySlotCovered('fixture',{...saved,latest_run:{...saved.latest_run,...change}}, Date.now()-1, Date.now()),false);
       assert.equal(dailyFreshnessRows(plan,{sources:rows,as_of:new Date().toISOString()})[0].current_state,'checked');
-      assert.equal(Object.keys(state.last_check_omissions).length,count);
+      const named = Math.min(25,count);
+      assert.equal(Object.keys(state.last_check_omissions).length,named);
+      assert.equal(state.last_check_omissions_more ?? 0,count-named);
+      assert.equal(Object.keys(state.unread_inputs.items).length,count);
       assert.equal(lines.filter(line=>line.includes(count+' files set aside')).length,day ? 0 : 1);
+      if (count > named) assert.equal(lines.filter(line=>line.includes('1 more file.')).length,day ? 0 : 1);
       for (let i=0;i<count;i++) {
-        assert.equal(state.last_check_omissions['private-'+i+'.opaque'],'local_file_unsupported');
-        assert.equal(lines.filter(line=>line.includes('private-'+i+'.opaque')).length,day ? 0 : 1);
+        assert.equal(state.last_check_omissions['private-'+i+'.opaque'],i<named ? 'local_file_unsupported' : undefined);
+        assert.equal(lines.filter(line=>line.includes('private-'+i+'.opaque')).length,day || i>=named ? 0 : 1);
       }
       lines.length=0;
       t.mock.timers.tick(86400000);

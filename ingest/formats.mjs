@@ -243,7 +243,7 @@ export async function pdfPassIsolated(buf, {
  * Returns null when OCR had nothing to work with, so the caller falls back to
  * the original refusal rather than to a new one that overstates what was tried.
  */
-async function ocrPdf(ocr, r, scanned, ocrDocument) {
+async function ocrPdf(ocr, r, scanned, ocrDocument, pictureReview) {
   const { assembleOcr } = await import("./ocr.mjs");
   const images = Array.isArray(r.pageImages) ? r.pageImages : [];
   const usable = images.filter((image) => image && !image.typed_only && !image.error);
@@ -267,7 +267,8 @@ async function ocrPdf(ocr, r, scanned, ocrDocument) {
     }
     let got;
     try {
-      got = await ocr(image, { page: image.page, totalPages: r.totalPages, ...ocrDocument });
+      const context = { page: image.page, totalPages: r.totalPages, ...ocrDocument };
+      got = pictureReview ? await pictureReview.page(ocr, image, context) : await ocr(image, context);
     } catch (e) {
       if (e?.fatal === true) throw e;
       got = { error: String(e?.message || e).slice(0, 160) };
@@ -372,7 +373,7 @@ async function nameScannedPages(r, refusal) {
  */
 export async function extractPdf(
   buf,
-  { reread, onRereadAccepted, ocr, ocrDocument, pageLabels = false } = {},
+  { reread, onRereadAccepted, ocr, ocrDocument, pictureReview, pageLabels = false } = {},
   { pdfPassImpl = pdfPassIsolated } = {},
 ) {
   // Rendering is requested up front only when there is somewhere to send the
@@ -437,7 +438,10 @@ export async function extractPdf(
     const scanned = readScans ? `${scannedPageNames(r)}.`
       : `no text layer: this is a scanned PDF (${r.totalPages} page${r.totalPages === 1 ? "" : "s"} of images).`;
     if (typeof ocr === "function") {
-      const got = await ocrPdf(ocr, readScans ? { ...r, pageImages: mixedPages(r) } : r, scanned, ocrDocument);
+      if (!readScans && pictureReview && !await pictureReview.admit(r))
+        return { text: null, code: "picture_unchanged" };
+      const got = await ocrPdf(ocr, readScans ? { ...r, pageImages: mixedPages(r) } : r, scanned, ocrDocument,
+        readScans ? null : pictureReview);
       if (readScans && !got.text && !got.retryable) {
         // Scanned sides that turned out to be empty paper are not missing.
         r = { ...r, scans: got.scans || r.scans };
@@ -590,10 +594,10 @@ register(".pptx", async (buf) => {
  */
 
 for (const ext of [".xlsx", ".xlsm"]) {
-  register(ext, (buf, { name, readReportCompany, attachmentLocations = false, preserveNumericValues = false } = {}) =>
-    sheetsToText(buf, name, { zipped: true, readReportCompany, attachmentLocations, preserveNumericValues }), "spreadsheet", { binary: true });
+  register(ext, (buf, { name, readReportCompany, attachmentLocations = false, preserveNumericValues = false, onTable } = {}) =>
+    sheetsToText(buf, name, { zipped: true, readReportCompany, attachmentLocations, preserveNumericValues, onTable }), "spreadsheet", { binary: true });
 }
-register(".xls", (buf, { name } = {}) => sheetsToText(buf, name), "spreadsheet", { binary: true });
+register(".xls", (buf, { name, onTable } = {}) => sheetsToText(buf, name, { onTable }), "spreadsheet", { binary: true });
 
 /* -------------------------------------------------------------------- email */
 

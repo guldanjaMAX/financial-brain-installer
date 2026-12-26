@@ -40,8 +40,8 @@ export function configuredCalendarLaptopBridge({ client, manifest, access = {} }
 
     const adapter = { binding: state.binding, cursorFormat: CALENDAR_REFRESH_FORMAT,
       bridgeVersion: CALENDAR_REFRESH_FORMAT, origins: CALENDAR_ORIGINS,
-      async next({ cursor, budget }) {
-        const proposal = await readCalendarProposal({ cursor, scope, budget, accessToken: await readAccessToken(budget) });
+      async next({ cursor, budget, context }) {
+        const proposal = await readCalendarProposal({ cursor, scope, budget, retryId:context?.retryId, accessToken: await readAccessToken(budget) });
         return { proposal, ...calendarTransition(proposal, cursor, scope) };
       },
     };

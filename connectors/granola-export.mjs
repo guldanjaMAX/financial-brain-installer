@@ -1,4 +1,6 @@
 /** Supervised file import. The caller supplies authorized local request custody. */
+import { createHash } from "node:crypto";
+import { nextItemRetry } from "../worker/src/lib/item-retry.js";
 import { constants } from "node:fs";
 import { execFile } from "node:child_process";
 import { open, lstat, realpath } from "node:fs/promises";
@@ -69,7 +71,7 @@ async function readExport(path, custody) {
   }
 }
 
-export async function planGranolaExport({ config: supplied, files } = {}) {
+export async function planGranolaExport({ config: supplied, files, now = Date.now, retries = [] } = {}) {
   const config = validateGranolaConfig(supplied);
   if (!Array.isArray(files) || !files.length || files.length > 100) {
     fail("GRANOLA_CONFIG_INVALID", "selection", "An explicit file selection of 1-100 meeting exports is required.");
@@ -94,19 +96,36 @@ export async function planGranolaExport({ config: supplied, files } = {}) {
     fail("GRANOLA_FILE_UNSAFE", "file", "The declared export root must remain the same owner-only regular directory without links.");
   }
   try {
-    const byId = new Map();
+    const byId = new Map(), waiting = [];
+    let firstError;
     let totalBytes = 0, duplicateExports = 0;
     for (const file of files) {
       const bytes = await readExport(file, custody);
       totalBytes += bytes.length;
       if (totalBytes > 8 * 1024 * 1024) fail("GRANOLA_EXPORT_TOO_LARGE", "file", "Selected export bytes exceed the bounded import limit.");
-      let record;
-      try { record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
-      catch { fail("GRANOLA_EXPORT_INVALID", "schema", "Meeting export is not valid UTF-8 JSON."); }
-      const doc = normalizeGranolaRecord(record, { source: config.source, ownerEmail: config.owner_email });
-      if (!textQuality(doc.content).ok) fail("GRANOLA_TEXT_QUALITY_REFUSED", "content", "Meeting text failed the common quality check.");
-      if (scanEnvelope(doc).shouldRefuse) fail("GRANOLA_CONTENT_REFUSED", "content", "Meeting export failed the common credential scan.");
-      if (envelopeBytes(doc) > 800_000) fail("GRANOLA_EXPORT_TOO_LARGE", "content", "Meeting metadata exceeds the bounded envelope limit.");
+      const key = createHash("sha256").update(JSON.stringify([config.source,config.owner_email,file])).update(bytes).digest("hex");
+      const prior = retries?.find(r => r.key === key);
+      let doc;
+      try {
+        let record;
+        try { record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+        catch { fail("GRANOLA_EXPORT_INVALID", "schema", "Meeting export is not valid UTF-8 JSON."); }
+        doc = normalizeGranolaRecord(record, { source: config.source, ownerEmail: config.owner_email });
+        if (!textQuality(doc.content).ok) fail("GRANOLA_TEXT_QUALITY_REFUSED", "content", "Meeting text failed the common quality check.");
+        if (scanEnvelope(doc).shouldRefuse) fail("GRANOLA_CONTENT_REFUSED", "content", "Meeting export failed the common credential scan.");
+        if (envelopeBytes(doc) > 800_000) fail("GRANOLA_EXPORT_TOO_LARGE", "content", "Meeting metadata exceeds the bounded envelope limit.");
+      } catch (error) {
+        // Never relax root custody, owner binding, selection size, conflicting
+        // versions or the content gate. Only an independently unusable export
+        // may be omitted from the delivery plan.
+        if (files.length === 1 || !["GRANOLA_EXPORT_INVALID","GRANOLA_SOURCE_TEXT_REQUIRED",
+            "GRANOLA_TEXT_QUALITY_REFUSED","GRANOLA_CONTENT_REFUSED"].includes(error.code)) throw error;
+        firstError ??= error;
+        waiting.push(prior?.retry_at > now() && prior.reason === error.code
+          ? {key, reason:error.code, attempts:prior.attempts, retry_at:prior.retry_at}
+          : {key,...nextItemRetry(prior,error.code,now())});
+        continue;
+      }
       const previous = byId.get(doc.source_id);
       if (previous) {
         if (JSON.stringify(previous) !== JSON.stringify(doc)) {
@@ -115,7 +134,8 @@ export async function planGranolaExport({ config: supplied, files } = {}) {
         duplicateExports++;
       } else byId.set(doc.source_id, doc);
     }
-    return { source: config.source, kind: "granola", documents: [...byId.values()], files_seen: files.length, duplicate_exports: duplicateExports };
+    if (!byId.size && firstError) throw firstError;
+    return { source: config.source, kind: "granola", ...(waiting.length ? {retries:waiting} : {}), documents: [...byId.values()], files_seen: files.length, duplicate_exports: duplicateExports };
   } finally { await custody.handle?.close(); }
 }
 
@@ -167,6 +187,7 @@ export async function importGranolaExport(input, { request } = {}) {
       counts[result.status]++;
     }
   }
-  return { complete: true, files_seen: plan.files_seen, records: plan.documents.length,
+  return { complete: !plan.retries, ...(plan.retries ? {retries:plan.retries,
+    notice:`${plan.retries.length} meeting export${plan.retries.length===1?"":"s"} could not be read yet. Include ${plan.retries.length===1?"it":"them"} in the next import.`} : {}), files_seen: plan.files_seen, records: plan.documents.length,
     duplicate_exports: plan.duplicate_exports, ...counts, semantic_index: "not_verified" };
 }

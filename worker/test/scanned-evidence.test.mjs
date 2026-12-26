@@ -33,9 +33,19 @@ import { assertDocumentAnswer } from './helpers/document-answer-contract.mjs';
  * could not be read reliably" disclosure rather than a plain refusal.
  *
  * The native, partial and unknown responses and both model prompts are pinned
- * by SHA-256. 0.4.28 candidates 5/6 changed the attributed-record contract;
- * these copy pins now describe reviewed build 62a55b76. The source-span,
- * amount, authority and no-refusal assertions still run before those pins.
+ * by SHA-256. The source-span, amount, authority and no-refusal assertions
+ * still run before those pins. They were last taken again on 2026-12-24, after
+ * comparing every reply with the one of 0.4.36 sentence by sentence:
+ *   - a page can be read again from the store, so its read receipt is complete;
+ *   - a scan with an unreadable mark now says which page is partly missing;
+ *   - the reply names the subject it was read for and says that other records
+ *     for it, or a newer version of the cited one, may be missing;
+ *   - "only one source" and an unfinished Drive history are said in plain
+ *     words, no longer as a command to type;
+ *   - both prompts ask for the source's exact words, dates and figures and for
+ *     one supporting sentence per claim;
+ *   - reasons already named as missing are not repeated under the answer.
+ * No scan flag, notice or label was lost in any of them.
  * Legacy test names mentioning refusal refer to a rejected draft, while the
  * owner still receives the reading required by assertDocumentAnswer().
  * Every name here is synthetic.
@@ -101,6 +111,21 @@ function frozenTaxCopy(text, serialized = false) {
     text = text.replaceAll(encode(current), encode(frozen));
   }
   return text;
+}
+
+// The line about the source follows the one rule for source states (worker/src/lib/source-state.js). Nothing loads this
+// Drive by itself, so its line says that. With the earlier line back in its place, every other byte is still main's.
+const SOURCE_LINE = 'Google Drive does not load by itself. Nothing that came in after Mon, Aug 31, 2026, 12:00 AM UTC is here.';
+const EARLIER_SOURCE_LINE = 'Google Drive: The last update did not finish. Your saved records are still available.';
+function earlierSourceLine(text) {
+  assert.equal(text.split(SOURCE_LINE).length, 2, 'the answer says the state of its source, once');
+  // This fixture is an unscheduled copy. Check the whole new status
+  // before translating only this object for the independent frozen bytes.
+  const saved = JSON.stringify({tier:null, label:'Saved copy', sentence:SOURCE_LINE});
+  const prior = JSON.stringify({tier:'needs_you', label:'Needs you',
+    sentence:EARLIER_SOURCE_LINE + ' Say "Help with my Brain" in Claude.'});
+  assert.equal(text.split(saved).length, 2, 'one saved copy without a spurious action');
+  return text.replace(saved, prior);
 }
 
 function assertTaxResponseDigest(text, expected, message, documentAnswer = false) {
@@ -310,9 +335,19 @@ function brainEnv({
     DB: {
       exec: async () => {},
       prepare(sql) {
+        let bound = [];
         return {
-          bind() { return this; },
+          bind(...values) { bound = values; return this; },
           all: async () => {
+            // A search result counts only when its stored text can be read
+            // again, so the store has to hold the page as well.
+            if (/WITH authorized AS MATERIALIZED/.test(sql)) {
+              return { results: rows.filter((row) => row.doc_uid === bound[0]).map((row) => ({
+                doc_uid: row.doc_uid, chunk_ix: 0, content_hash: `h-${row.doc_uid}`, total_chunks: 1,
+                bytes_through: Buffer.byteLength(row.text) + 2, calendar_status: null, calendar_date_source: null,
+                text: row.text,
+              })) };
+            }
             // The document-level tax inventory probe failing leaves its
             // coverage unverified, as a D1 outage does.
             if (inventoryFails && /unchunked-tax-document-candidates/.test(sql)) {
@@ -553,10 +588,10 @@ test("the native twin of that document answers exactly as main did", async () =>
   assertNoScannedTrace(text);
   assert.equal(prompts.some((prompt) => /SCANNED|OCR/.test(prompt.text)), false,
     "a native-only prompt says nothing about scans");
-  assert.equal(digest(text), "df656cc159084f266957075198da8d9131679ea95a0927459ccabf2c0ebab92c", "native /think response bytes");
+  assert.equal(digest(earlierSourceLine(text)), "33cba0a304cb0ef71be20d246b848d48b7250eb7788127a292bba1c079d826d4", "native /think response bytes");
   assert.deepEqual(promptDigests(prompts), {
-    answer: "6588f5845976ec0d03acafbf8b0a0b7453575644a202d8b42a6bc53b49b698c9",
-    verifier: "cddeccdf8e06e204f543f8002e600657f3515135125d40f029522a3ac97c12c1",
+    answer: "638aea4cada2e0c0ea5a27335c7789d3079211ee4499cbab84dc37707a58cd3c",
+    verifier: "4e283313ee0645cabc076adfa960b4e44dd62a9bb32b7a726b18ec5eef509df5",
   }, "both model prompts are byte-identical to main");
 });
 
@@ -573,10 +608,10 @@ test("a partial OCR read keeps the merged refusal contract, byte for byte", asyn
   const answerPrompt = prompts.find((prompt) => prompt.pass === "answer")?.text || "";
   assert.ok(answerPrompt.includes(PARTIAL_PROMPT_LABEL), "the partial label is unchanged");
   assert.equal(answerPrompt.includes(SCANNED_PROMPT_LABEL), false);
-  assert.equal(digest(text), "03a84da1aa1b8c13f8b79a6858105385d2c950faeb6473767db92feef9201d9b", "partial /think response bytes");
+  assert.equal(digest(earlierSourceLine(text)), "e4e48b540b8411c37a83b04fc66f9cb0034da88cc020aa5d7cb2019727dc2d40", "partial /think response bytes");
   assert.deepEqual(promptDigests(prompts), {
-    answer: "7588127b7d9657bb81326aa4693e76f4722805b633bcab497f30a328cde72ab8",
-    verifier: "30c4523d950fdf6818c641090991a36e8c7c095ad96c9fad9aba85365bb4e905",
+    answer: "41f95c9753805cd7e0c9bc3050157cb922094dbe0072a1854b99bddd5074910c",
+    verifier: "8f84609b213a11d402b7b88d921bf223588e1631f31fb170bd9b3ff2a72ce9a9",
   }, "both model prompts are byte-identical to main");
 });
 
@@ -588,10 +623,10 @@ test("an unknown text source keeps the merged refusal contract, byte for byte", 
   assertDocumentAnswer(body, {provisional:true, empty:!body.results?.length});
   assert.ok(body.confidence.basis.some(reason => /check|incomplete|read/i.test(reason)));
   assertNoScannedTrace(text);
-  assert.equal(digest(text), "df64a2ec071229a016d0057c08f8b7ad8612a5272394fa0700cedbacf15878d9", "unknown /think response bytes");
+  assert.equal(digest(earlierSourceLine(text)), "d2019ca4d9ddde63cf873c04a72421aaeddeb688144a315709ca993ca992c1fa", "unknown /think response bytes");
   assert.deepEqual(promptDigests(prompts), {
-    answer: "d6e516e072c0457b18a01e7d5349512d200fcff38d2800160e89164c86ec1d9d",
-    verifier: "a6437ae9f2bc32ebcec9233f565a4c44852253553b2b4574438ea9c8135f1224",
+    answer: "ee223c8e7640b85a822ffc3a897430d44e06c0f754ead7533d2584e8f3c99d5f",
+    verifier: "d1f5c1fd2781c41ab291062d837cd77cbdd8ac4ebe4949b5fc2096c30605beff",
   }, "both model prompts are byte-identical to main");
 });
 
@@ -654,10 +689,10 @@ test("a partial OCR read of the exact filing keeps the merged unreadable refusal
   assert.equal(body.gaps.some((gap) => gap.type === "tax_evidence_unreadable"), true);
   assert.match(body.confidence_text, /read|reliable/);
   assertNoScannedTrace(text);
-  assertTaxResponseDigest(text, "652530f1f0f335c5d9ce21d2f0286a6956f6f53381780c5724f3e69bab31bb1c", "partial tax /think response bytes");
+  assertTaxResponseDigest(text, "b4cbcb56b973a28aa6848b6c3ce71b606fd52c0fe077a203ae93b1e4f95cdc3d", "partial tax /think response bytes");
   assertTaxPromptDigests(prompts, {
-    answer: "756dbc484b8fb1f0a215faeb4780c35786437b943c0e75b735a66f8acf7fc4f1",
-    verifier: "7d75ca0fcdf0da27ff0714e2f55386ecf8d394f2f61620cb15ceaaa46f7c0d39",
+    answer: "ac62577166620d8375fd36a0aedfb79ea956a64124a322b090429dff74c3b838",
+    verifier: "02f1ff66d569b590bb993dcb8bc381457077212b6581cda149f71771eb5969cd",
   });
 });
 
@@ -668,10 +703,10 @@ test("an unknown text source for the exact filing keeps the merged unreadable re
   assert.equal(body.evidence_gate?.reason, TAX_UNREADABLE_REASON);
   assert.equal(body.gaps.some((gap) => gap.type === "tax_evidence_unreadable"), true);
   assertNoScannedTrace(text);
-  assertTaxResponseDigest(text, "76429821fd8a96145ec03d7aeb3f71faa80ffabbbb0f78c36678a15b1a82ca91", "unknown tax /think response bytes");
+  assertTaxResponseDigest(text, "85f153e960ee46d23f293e5e0b0ab62afeb82a48dd88f5bafbf27f653f841cd5", "unknown tax /think response bytes");
   assertTaxPromptDigests(prompts, {
-    answer: "d01117aa25aa2249fefe37a8d9e0c45f9dc65755a07c0e3b3f9f1dbca52c6cdb",
-    verifier: "cf16528b762e7ab2322ad00f6cedfe3a7abddcdfefae9208dd35b0d570d40e3a",
+    answer: "de48242aa6ac555ecd5f554a0bc9c3c95fca762f1fc35e9642c23ca94fb2a457",
+    verifier: "814987649ba12fb90ed90d7ff36a534878e0ed9bb621daa67bcdb2635e6add4b",
   });
 });
 
@@ -680,10 +715,10 @@ test("the native filing keeps its answer and evidence with the reviewed bank gui
   const { text, body } = await think({ rows: [taxReturnRow("native")], answer: A_TAX, prompts }, Q_TAX);
   assertDocumentAnswer(body, {expected: A_TAX});
   assertNoScannedTrace(text);
-  assertTaxResponseDigest(text, "71307e6d8bd347b6ad10449f4e877e65f4c647d5bdc4ea6257327bfb3fe65c66", "native tax /think response bytes", true);
+  assertTaxResponseDigest(text, "595736b8c3d4023b970e317c036f8ccfb282573b09636fb79df28054fb2ba280", "native tax /think response bytes", true);
   assertTaxPromptDigests(prompts, {
-    answer: "de3a6c996b808c0df09d07df04d1de2274a7243edc9e0eacf58a216c4e1ff8ae",
-    verifier: "507a8a602ae3149ec567e93f8cb871614f43f9a6620d746709f3d86e8b56540a",
+    answer: "740093ff4f62aec0d2c526cc853c0eb5374f75d69bbba7e38facfc82351f65aa",
+    verifier: "354077d4f34fd9688092a9720f40707a20df54863a97b13e633d2178b0bb40a5",
   });
 });
 
@@ -703,11 +738,11 @@ test("native and partial ranked search responses are unchanged, byte for byte", 
   const native = await unified({ rows: [contractRow("native")] }, Q_SEARCH);
   assertNoScannedTrace(native.text);
   assert.equal(Object.hasOwn(native.body, "gaps"), false, "a healthy native search still has no gaps field");
-  assert.equal(digest(native.text), "2b54a61b7bc310bc0ed59a6ddd61088568ba0c796d67b73626ab472d163e0ef0", "native /unified response bytes");
+  assert.equal(digest(native.text), "d88529b6176a96c24f64dcf3b4e4b695e4fc690f9133e19dc21e956076bbd8ac", "native /unified response bytes");
 
   const partial = await unified({ rows: [contractRow("ocr_partial")] }, Q_SEARCH);
   assertNoScannedTrace(partial.text);
-  assert.equal(digest(partial.text), "6aa21f82790670cdf999a4da1c85409d092b90bb8c410212ffb46004d2888270", "partial /unified response bytes");
+  assert.equal(digest(partial.text), "96c223cf7e85731f49c8322ba49b6e436c9bdb4fe59ce373d43abb1e1dbb49ae", "partial /unified response bytes");
 });
 
 /* ------------------------------------------ every surface that shows it */
@@ -723,6 +758,15 @@ async function mcpCall(tool, args, deps) {
 
 // Preserve the frozen pre-offer hashes for every original byte. Only the
 // new final invitation and the CLI's outer blank lines are projected here.
+// The fixture has no openable link. Verify the entire added suffix before
+// comparing every previous byte, including the citation and final check.
+function beforeMissingLink(text) {
+  const suffix = ' · no link';
+  assert.ok(text.endsWith(suffix), 'the one citation says it has no link');
+  assert.equal(text.split(suffix).length, 2);
+  return text.slice(0, -suffix.length);
+}
+
 function beforeFinalInvitation(text, cli = false) {
   const suffix = "\nWant to check the original record?";
   assert.ok(text.includes("How to check:"), 'the owner answer retains a concrete check');
@@ -747,7 +791,7 @@ function nativeSnapshotText(text, body, cli = false) {
     assert.ok(text.includes(marker), 'the original citation block was reached');
     restored = text.replace(marker, cli ? `\n  ${frozen}\n\n  Sources` : `\n\n${frozen}\n\nSources:`);
   }
-  return beforeFinalInvitation(restored, cli);
+  return beforeFinalInvitation(cli ? restored : beforeMissingLink(restored), cli);
 }
 
 async function askCli(body) {
@@ -777,7 +821,7 @@ async function askCli(body) {
 }
 
 /** Serve one canned /think body to the real local MCP server, then read its reply. */
-async function localMcpThink(body) {
+async function localMcpThink(body, params = { name: "brain_think", arguments: { q: Q_GENERAL } }) {
   const server = createServer((request, response) => {
     request.resume();
     request.on("end", () => {
@@ -804,7 +848,7 @@ async function localMcpThink(body) {
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stdin.end(`${JSON.stringify({
       jsonrpc: "2.0", id: 1, method: "tools/call",
-      params: { name: "brain_think", arguments: { q: Q_GENERAL } },
+      params,
     })}\n`);
     const code = await new Promise((resolve) => child.on("close", resolve));
     assert.equal(code, 0, "the local MCP server exited non-zero");
@@ -841,7 +885,7 @@ test("the remote MCP native answer keeps its original facts and final invitation
   const text = result.content[0].text;
   assert.equal(text.includes("(scanned)"), false);
   assert.equal(text.includes(ANSWER_NOTICE), false);
-  const snapshot = candidate => assert.equal(digest(nativeSnapshotText(candidate, body)), "88d75cd273cb701b8f9fa3f9ca0efc9f77eb56b6662b71fa172e221281df41f8", "native MCP ask text");
+  const snapshot = candidate => assert.equal(digest(nativeSnapshotText(candidate, body)), "a2feaf55b00f56fbad167625ccfad05226053ea0ff40b1d7958eb7759004aa25", "native MCP ask text");
   snapshot(text);
   assert.ok(text.includes('[1]'), 'the populated citation decision was reached');
   assert.throws(() => snapshot(text.replace('[1]', '[9]')), assert.AssertionError,
@@ -862,7 +906,7 @@ test("brain ask native output keeps its original facts and final invitation", as
   const printed = await askCli(body);
   assert.equal(printed.includes("(scanned)"), false);
   assert.equal(printed.includes(ANSWER_NOTICE), false);
-  const snapshot = candidate => assert.equal(digest(nativeSnapshotText(candidate, body, true)), "7494a92e7b6d5528eb3801495df38bf3f846a94ec1067c31417af87dcaf56c01", "native brain ask output");
+  const snapshot = candidate => assert.equal(digest(nativeSnapshotText(candidate, body, true)), "31f87bfe89a0a50981dcb6106e96c4deac0db5712aac4be3e2689eaa4a06d603", "native brain ask output");
   snapshot(printed);
   assert.ok(printed.includes('[1]'), 'the populated citation decision was reached');
   assert.throws(() => snapshot(printed.replace('[1]', '[9]')), assert.AssertionError,
@@ -881,11 +925,66 @@ test("the local MCP server carries the flag and the gap, and tells the assistant
   assert.equal(out.answer, body.answer);
   assert.equal(out.citations[0].scanned, true);
   assert.deepEqual(out.gaps.find((gap) => gap.type === "scanned_evidence")?.detail, ANSWER_NOTICE);
-  assert.ok(String(out.note).startsWith(ANSWER_NOTICE), String(out.note));
-  assert.match(String(out.note), /scanned copy/);
+  assert.ok(String(out.note).includes(ANSWER_NOTICE), String(out.note));
+  assert.match(String(out.note), /say which cited source is a scanned copy/);
 
+  // Every finished reading now carries the general relay rules in its note.
   const native = await localMcpThink((await nativeGeneral()).body);
-  assert.equal(native.note, undefined, "a clean native answer still carries no note");
+  assert.match(String(native.note), /^Carry the finalized answer intact/);
+  assert.doesNotMatch(String(native.note), /scan|OCR/i, "a clean native answer says nothing about scans");
+});
+
+/** The same reading with more quoted lines and more sources than one reply can hold. */
+function longReading(body, bytes, lines = 20) {
+  const line = 'The unit was inspected and the report was filed with this contract [2].';
+  const [first, ...rest] = body.answer.split("\n\nCoverage:");
+  const others = Array.from({ length: 11 }, (_, index) => ({ n: index + 2, title: `Inspection report ${index + 2} ${"unit ".repeat(20)}`,
+    source: "drive", ref: `inspection-${index + 2}`, ts: "2026-08-04T00:00:00.000Z", date_reliable: true, text_source: "native", text_reliable: true }));
+  return { ...body, answer: [[first, ...Array(Math.ceil(bytes / line.length)).fill(line)].join("\n"), ...rest].join("\n\nCoverage:"),
+    citations: [...body.citations, ...others], results: [...body.results, ...others.map((row) => ({ ...row, snippet: line.repeat(lines) }))] };
+}
+
+test("a reply too long for the phone still says that a figure was read off a scan", async () => {
+  const { body } = await scannedGeneral();
+  const native = (await nativeGeneral()).body;
+  const shapes = new Set();
+  for (const bytes of [0, 1000, 2500, 4000, 6000, 9000, 20000, 60000]) {
+    const result = await mcpCall("ask", { question: Q_GENERAL }, { think: async () => longReading(body, bytes) });
+    const said = result.content[0].text, structured = result.structuredContent;
+    shapes.add(structured.answer_contract.bounded_reading ? "cut" : !structured.snippets_omitted ? "full"
+      : structured.citations[0].title === undefined ? "answer kept" : "rows dropped");
+    assert.ok(said.includes(ANSWER_NOTICE), `${bytes} bytes: ${said.slice(-600)}`);
+    assert.match(said, /\[1\] Harbor Storage service contract \(scanned\)/, `${bytes} bytes: the source line keeps its mark`);
+    const clean = await mcpCall("ask", { question: Q_GENERAL }, { think: async () => longReading(native, bytes) });
+    assert.doesNotMatch(clean.content[0].text, /\(scanned\)|OCR/, "a native reading of the same length gains no warning");
+  }
+  assert.ok(shapes.has("answer kept") && shapes.has("cut"), `both shortened forms were reached: ${[...shapes].join(", ")}`);
+
+  const searched = await mcpCall("search", { query: Q_SEARCH }, { search: async () => longReading(body, 60000) });
+  const found = JSON.parse(searched.content[0].text);
+  assert.equal(found.answer_contract.bounded_reading, true, "the long search reply was shortened");
+  assert.ok(found.answer.includes(ANSWER_NOTICE));
+  assert.equal(found.results.find((row) => /storage-contract-ocr/.test(row.id)).scanned, true);
+});
+
+test("a reply too long for the local tool still says that a figure was read off a scan", async () => {
+  const out = await localMcpThink(longReading((await scannedGeneral()).body, 120000));
+  assert.equal(out.answer_contract.bounded_reading, true, "the long reading was shortened");
+  assert.ok(out.answer.includes(ANSWER_NOTICE), out.answer.slice(-600));
+  assert.equal(out.citations.find((citation) => citation.n === 1).scanned, true);
+  assert.equal(out.citations.some((citation) => citation.n !== 1 && citation.scanned), false);
+
+  const search = { name: "brain_search", arguments: { query: Q_SEARCH } };
+  const { body } = await scannedGeneral();
+  const shapes = new Set();
+  for (const lines of [2, 4, 6, 8, 10, 12, 20]) {
+    const listed = await localMcpThink(longReading(body, 0, lines), search);
+    shapes.add(listed.answer_contract.bounded_reading ? "cut"
+      : listed.reply_shortened?.includes("results") ? "main fields" : "full");
+    assert.deepEqual(listed.results.filter((row) => row.scanned).map((row) => row.ref), ["storage-contract-ocr"],
+      `${lines} lines: the scanned row, and only that one, says so`);
+  }
+  assert.ok(shapes.has("main fields"), `rows cut to their main fields were reached: ${[...shapes].join(", ")}`);
 });
 
 test("the verification report marks the scanned citation and states the notice", async () => {
@@ -938,40 +1037,40 @@ const PAGE_UNREADABLE = { error: "the model returned nothing for this page" };
 // reach the same evidence decision under the merged refusal contract.
 const PINNED = Object.freeze({
   markedStatus: {
-    response: "2b142d5bb4964079404d75c22662e434458277281f1b76c66a5c9e7292ec4ce9",
+    response: "064ff6f931c7e995b601702985846791aad41a1739ad302b54d81c2744f93597",
     prompts: {
-      answer: "c6fc7e2e79a4d8509e6faabea4fc535a140af478fa7aabc151d1b6fa0ea8d1d4",
-      verifier: "631a48944a40c808369ca433b96a186f4724b8f38bd80f46f0b477d324b0412d",
+      answer: "fdbd37d278269b89d9720df3cb19f5fc5816c90ffbf889107a9696b01645a2b2",
+      verifier: "c64d846f746100c3e286eee97ea4d8ddddf5f40e97d2fdc53d9af32155f7526e",
     },
   },
   unreadablePageStatus: {
-    response: "5ecb8a8a6d7bae123ca4455d5786ebc4e3f7bfbd126152147fb3d96057ae311c",
+    response: "e56bd6d22a62d7f144ae86c375fe6f2e26c73c63ad61accdb60230d5cf8758f2",
     prompts: {
-      answer: "8cbe633bcde222bc392569f3a89949f3e56dfc2ecd260e507d30506521493d7d",
-      verifier: "03f461e94c229661becb9eeb8fc5510849ea030f15cf1f0fcc67e8f3333afb47",
+      answer: "3fb12b3fa204dc5e639a875ffdfd304174f1f598463b94ece0856ff1e70c10f1",
+      verifier: "c2d3f79860e62efa9645d6549eec15b23263155742cf072124806c5b39bf0f1f",
     },
   },
   receiptlessStatus: {
-    response: "604fd6e1bb06cc46d520c220c04772a5b0550718a7974c2d5d84951e72c0128a",
+    response: "70a27dd7ce1f01d5be60c7646513229ffd264e665d9fbfa0dcc539fde3c00d85",
     prompts: {
-      answer: "7588127b7d9657bb81326aa4693e76f4722805b633bcab497f30a328cde72ab8",
-      verifier: "30c4523d950fdf6818c641090991a36e8c7c095ad96c9fad9aba85365bb4e905",
+      answer: "41f95c9753805cd7e0c9bc3050157cb922094dbe0072a1854b99bddd5074910c",
+      verifier: "8f84609b213a11d402b7b88d921bf223588e1631f31fb170bd9b3ff2a72ce9a9",
     },
   },
   markedTax: {
-    response: "16ae56a416e1c65bcafa0a8b5dff9e2920932b35ae059c6e0b008dae62d22dcf",
+    response: "2e17e15f3e2a338ef231337645d27b2949302a6aebf8de99f0074a822126d0c8",
     prompts: {
-      answer: "b93923d2de678cb316b4e719d907392396f3849eac45d1718656d35653eef020",
-      verifier: "4e9230a6238f2df060796817cab05d66f9eacbd6d8adf0fc24758770c13c777e",
+      answer: "275db8530b783d88ac1db2a57cdb0eda3e1df2efdd1c0299390cc608e25ac800",
+      verifier: "3ae382d0a95b3bb50948b8dd7512a8ca8f9cd9c941b2448fca4ca139e8043b99",
     },
   },
-  markedUnified: "7f5294d3070b689c476d54c9f3a600fb947371871efebd56287b63b807d79ac1",
-  markedGeneral: "8209b35b33b78e8f08ddcd90a9b083120b5ac1d821a5f6df5963215037ce5e6c",
-  markedGeneralMcpAsk: "d74342d52d33c9bb097f69a1eaf87247181ae628a2d7df9f4d5dc19e4003afbf",
-  markedGeneralCli: "6efe57421dafdba2e0bfbb4cfee19ae7fdc7f6647fdaffb6b4b1aa16374066d1",
-  scannedTaxModelRefusal: "16fb4ceadb752dd8bf5797a3203e0aaab23792f9744fd519e0264e242fa02fab",
-  markedTaxGateRefusal: "9e85b5ee396e6e630c71f817653396b3bf0dcd8be1151038757fbb00c2882c28",
-  scannedTaxGateRefusal: "6183dbe16cb3a919b66e69f70879a2e2efd1c0d395b748353b58f536db2b39aa",
+  markedUnified: "eb9cc94c0d0abe2e74e585803e2ac37a40976485aa83bbfcf6f8e093c1a38d00",
+  markedGeneral: "9bcb72d8bd1ffccfa9eeec849eeb7788dd21075abbee251bf995cbc71c14d83a",
+  markedGeneralMcpAsk: "b94714126f9ac79999f1e09c612816d26227803021a09407db0521f0bb627257",
+  markedGeneralCli: "a932754bd0e65439975bc81c943283f2c1b82adf0e0528a167bcbc8ea6a9bf68",
+  scannedTaxModelRefusal: "4b797947929739b9dafeb5fd2a31ba33c1de2c5120e99ed9cfcc79c5db42d410",
+  markedTaxGateRefusal: "ef69ae788b110128d0c750a7bfe09d951db995ff7535be792c69c3fbc4205b7c",
+  scannedTaxGateRefusal: "f0fe6e059b7a0f97a413436e4e46776592441a959144cced84f126b6bada891e",
 });
 
 /** The fields that carry a refusal's disclosure, in response order. */
@@ -1117,7 +1216,7 @@ async function assertMergedRefusal(row, pinned, what) {
   const answerPrompt = prompts.find((prompt) => prompt.pass === "answer")?.text || "";
   assert.ok(answerPrompt.includes(PARTIAL_PROMPT_LABEL), "the model gets main's OCR warning");
   assert.equal(answerPrompt.includes(SCANNED_PROMPT_LABEL), false);
-  assert.equal(digest(text), pinned.response, `${what} /think response bytes`);
+  assert.equal(digest(earlierSourceLine(text)), pinned.response, `${what} /think response bytes`);
   assert.deepEqual(promptDigests(prompts), pinned.prompts, "both model prompts are byte-identical to main");
 }
 
@@ -1167,7 +1266,7 @@ test("a scanned filing whose cited chunk carries an unreadable mark keeps the me
   const modelRefusal = await think({ rows: [row], answer: REFUSAL }, Q_TAX);
   // 0.4.28 a rejected model draft still yields a source-bound owner reading before the disclosure pin.
   assertDocumentAnswer(modelRefusal.body, {provisional:true, empty:!modelRefusal.body.results?.length});
-  assertTaxResponseDigest(disclosureOf(modelRefusal.body), "6f6144d0b3711d988122ff65b28506f2b021831ecae9c15aba7c0832fd666917",
+  assertTaxResponseDigest(disclosureOf(modelRefusal.body), "335ae03a275c323f595ad2bc4ec480749f783d5e8906317b385933eaf742154c",
     "the model-refusal disclosure retains the reviewed wording");
 });
 
@@ -1266,7 +1365,7 @@ test("an answer citing a scan that is not proof keeps main's OCR label on every 
   assert.equal(mcp.includes("(scanned)"), false);
   assert.equal(mcp.includes(ANSWER_NOTICE), false);
   assert.match(mcp, /OCR text, verify key details/);
-  assert.equal(digest(beforeFinalInvitation(mcp)), PINNED.markedGeneralMcpAsk, "original remote MCP facts match the frozen bytes");
+  assert.equal(digest(beforeFinalInvitation(beforeMissingLink(mcp))), PINNED.markedGeneralMcpAsk, "original remote MCP facts match the frozen bytes");
 
   const printed = await askCli(body);
   assert.equal(printed.includes("(scanned)"), false);
@@ -1283,7 +1382,8 @@ test("an answer citing a scan that is not proof keeps main's OCR label on every 
   assert.equal(appRender.scannedEvidenceNotice(body), null);
 
   const local = await localMcpThink(body);
-  assert.equal(local.note, undefined, "the local MCP server adds no scanned relay note");
+  assert.match(String(local.note), /^Carry the finalized answer intact/);
+  assert.doesNotMatch(String(local.note), /scan|OCR/i, "the local MCP server adds no scanned relay note");
   assert.equal(Object.hasOwn(local.citations[0], "scanned"), false);
 });
 

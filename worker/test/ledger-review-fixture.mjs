@@ -4,14 +4,18 @@ import { randomBytes } from 'node:crypto';
 import { withLedgerAnswer } from '../src/lib/ledger-answer.js';
 
 export const NOW = '2026-10-12T12:00:00.000Z';
-export function fixture(t) {
+export function createLedgerDatabase() {
   const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
   const dir = new URL('../../migrations/d1/', import.meta.url);
   const migrations = readdirSync(dir).filter(f => f.endsWith('.sql')).sort();
   for (const file of migrations) db.exec(readFileSync(new URL(file, dir), 'utf8'));
   db.prepare(`INSERT INTO install_state (id,client_slug,product_version,schema_version,gate_version,installed_at,ring)
     VALUES (1,'fixture','0.0.0-test',?,0,?,'test')`).run(Math.max(...migrations.map(file => Number(file.slice(0, 4)))), NOW);
+  return db;
+}
+
+export function fixture(t, db = createLedgerDatabase()) {
+  t.after(() => db.close());
   const calls = [];
   const execute = (sql, params, mode) => {
     calls.push(sql);
@@ -46,8 +50,8 @@ export function fixture(t) {
   return { env, calls, raw, first, rows, owner, ask, get documentCalls() { return documentCalls; } };
 }
 
-export function ledgerFixture(t, { legacy = false } = {}) {
-  const f = fixture(t); f.owner();
+export function ledgerFixture(t, { legacy = false, database } = {}) {
+  const f = fixture(t, database); f.owner();
   f.raw(`INSERT INTO bank_feed_items (item_ref,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
     VALUES ('fixture-feed',?,?,'production','2026-10-01T00:00:00.000Z',?)`, randomBytes(24).toString('base64'), randomBytes(12).toString('base64'), NOW);
   f.raw(`INSERT INTO bank_feed_backfill (item_ref,requested_days,state,queued_at,finished_at,provider_history_state)

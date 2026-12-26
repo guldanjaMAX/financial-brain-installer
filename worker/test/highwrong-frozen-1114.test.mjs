@@ -2112,8 +2112,8 @@ for(const surface of ['query','overview','MCP query','MCP overview'])test(`CERT 
   const body=await rpc.json();assert.ok(!body.result.isError,'surface returned an answer');result=JSON.parse(body.result.content[0].text);
  }
  assert.ok(result.confidence.percent<90);
- const reasons=surface==='MCP query'?result.confidence.reasons.join(' '):result.confidence_text;
- const missing=surface==='MCP query'?result.confidence.missing.join(' '):result.confidence_text;
+ const reasons=surface.startsWith('MCP')?result.confidence.reasons.join(' '):result.confidence_text;
+ const missing=surface.startsWith('MCP')?result.confidence.missing.join(' '):result.confidence_text;
  assert.match(reasons,/\$600\.00/);assert.match(reasons,/confirm these rows/i);
  assert.match(missing,/owner category confirmation/i);
  assert.ok(surface.includes('overview')?result.accounts.length:result.rows.length,'the actual surface decision was reached');
@@ -2157,8 +2157,10 @@ for(const surface of ['HTTP query','HTTP overview'])test(`CERT SURFACE ${surface
  const response=await handler(f.env,new Request('https://fixture.invalid/money',{method:'POST',body:JSON.stringify(surface==='HTTP query'?{sql:f.sql,...OCT}:{})}));
  assert.equal(response.status,200);const result=await response.json();
  assert.ok(surface==='HTTP query'?result.rows.length:result.accounts.length,'HTTP surface reached the real classification result');
- assert.ok(result.confidence.percent<90);assert.match(result.confidence_text,/\$600\.00/);assert.match(result.confidence_text,/confirm these rows/i);
- assert.match(result.confidence_text,/owner category confirmation/i);
+ // The overview says each reason once, in its lists.
+ const said=surface==='HTTP query'?result.confidence_text:[...result.confidence.reasons,...result.confidence.missing].join(' ');
+ assert.ok(result.confidence.percent<90);assert.match(said,/\$600\.00/);assert.match(said,/confirm these rows/i);
+ assert.match(said,/owner category confirmation/i);
 });
 
 for(const mode of ['manual','live'])test(`CERT HUNT P26b no refund wording/${mode}`,async t=>{

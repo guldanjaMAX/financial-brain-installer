@@ -48,6 +48,13 @@ export function ownerMoneyDay(value, timeZone) {
   const day = localParts(value, timeZone);
   return day ? { day: `${String(day.year).padStart(4, '0')}-${String(day.month).padStart(2, '0')}-${String(day.day).padStart(2, '0')}`, timeZone } : null;
 }
+// A bank check is saved under its UTC day, and in an American evening that is
+// already tomorrow. Show the day the check had on the owner's own clock. Any
+// other saved day belongs to a payment or a statement and never moves.
+export function bankDayForOwner(day, checkedAt, timeZone) {
+  const own = ownerMoneyDay(checkedAt, timeZone)?.day, utc = ownerMoneyDay(checkedAt, 'UTC')?.day;
+  return own && day === utc ? own : day || null;
+}
 // A saved moment on the owner's clock, always with its day: "June 3 at 6:05 AM".
 export function localMomentText(value, { now, timeZone }) {
   const at = calendarDay(value) ? null : localParts(value, timeZone);
@@ -126,4 +133,18 @@ export function moneyText(minor, currency) {
 export function moneyMinorSql(amount, currency) {
   const group = digits => Object.keys(currencyExponents).filter(code => currencyExponents[code] === digits).map(code => `'${code}'`).join(',');
   return `${amount}/(CASE WHEN ${currency} IN (${group(0)}) THEN 1.0 WHEN ${currency} IN (${group(3)}) THEN 1000.0 ELSE 100.0 END)`;
+}
+
+// Display only. Compare the whole number, never a substring of a longer
+// account. Keep explicitly labelled invoice and check numbers as evidence.
+export function bankPayeeText(text, reference = '') {
+  if (typeof text !== 'string') return text;
+  const requested = String(reference ?? '').replace(/\D/g, '');
+  return text.replace(/\d{9,}|\b\d{1,8}(?:[ -]\d{1,8}\b)+/g, (number, at) => {
+    const digits = number.replace(/\D/g, '');
+    if (digits.length < 9 || digits === requested) return number;
+    const prefix = text.slice(Math.max(0, at - 60), at);
+    if (/\b(?:inv(?:oice)?|check|cheque|chk)(?:\s+paid)?(?:\s+(?:no\.?|number|num))?[\s:#.-]*$/i.test(prefix)) return number;
+    return '…' + digits.slice(-4);
+  });
 }

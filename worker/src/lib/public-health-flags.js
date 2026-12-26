@@ -106,6 +106,14 @@ function bankFlag({ results }, keyConfigured, now) {
     bank_links_needing_attention:overflow?null:reasons.length};
 }
 
+// An open balance difference marks the bank for attention. A link that already
+// gave its own reason keeps it; the difference has a field of its own.
+export function publicBankOverlay(flags, gap) {
+  if (!gap) return {};
+  const own = flags?.bank === 'needs_attention' && typeof flags.bank_reason === 'string' ? flags.bank_reason : 'tie_out_gap';
+  return { bank: 'needs_attention', bank_reason: own, bank_tie_out_reason: 'tie_out_gap' };
+}
+
 function answerStatement(db) {
   // Walk the existing integer primary key backwards. The check label has no
   // index, so limit the tail before filtering, including when no check exists.

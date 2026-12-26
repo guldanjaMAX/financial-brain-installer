@@ -161,7 +161,7 @@ try {
   check("a brain that reports itself not ok is never called finished, whatever its drain says",
     notOkActive === null, JSON.stringify(notOkActive));
 
-  let storageSchemaReads = 0, storageSourceReads = 0, storageFlagReads = 0;
+  let storageSchemaReads = 0, storageSourceReads = 0, storageFlagReads = 0, storageCauseReads = 0;
   const storageUnavailableHealth = async () => worker.fetch(
     new Request(`https://${DOMAIN}/health`),
     {
@@ -181,6 +181,12 @@ try {
             const unavailable = async () => { throw new Error("fixture health flag unavailable"); };
             return { bind() { return this; }, all: unavailable, first: unavailable };
           }
+          // So are the last daily run, with whether one is planned, and the open
+          // bank balance difference (0.4.45).
+          if (/^SELECT at AS observed_at,detail,EXISTS\(SELECT 1 FROM sources[^;]+\) AS scheduled\s+FROM source_events|FROM bank_balance_checks/.test(sql)) {
+            storageCauseReads++;
+            return { bind() { return this; }, first: async () => { throw new Error("fixture health cause unavailable"); } };
+          }
           storageSourceReads++;
           return { all: async () => { throw new Error("fixture source registry unavailable"); } };
         },
@@ -199,6 +205,9 @@ try {
   check("the storage-unavailable health arm reads each public flag once and reports both unknown",
     storageFlagReads === 2 && storageBody.bank === "unknown" && storageBody.answers === "unknown",
     JSON.stringify({ storageFlagReads, bank: storageBody.bank, answers: storageBody.answers }));
+  check("the storage-unavailable health arm reads each health cause once and claims no daily result",
+    storageCauseReads === 2 && storageBody.daily_last_result === "unknown" && storageBody.daily_last_run_age_h === null && storageBody.daily_missed === null,
+    JSON.stringify({ storageCauseReads, daily: storageBody.daily_last_result, age: storageBody.daily_last_run_age_h, missed: storageBody.daily_missed }));
 
   const storageAsFinished = await brain.probeExistingWorkerHealth(manifestPath, {
     http: storageUnavailableHealth,

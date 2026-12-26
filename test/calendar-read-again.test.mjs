@@ -18,7 +18,7 @@ const events = Array.from({ length: COUNT }, (_, i) => ({
   end: { dateTime: "2031-04-08T16:00:00-07:00", timeZone: "America/Phoenix" },
 }));
 
-async function setup(t) {
+async function setup(t, list = events) {
   const f = await createProductFixture({ env: { BRAIN_TIMEZONE: "America/Phoenix", INGEST_VERSION: { id: "fixture-runtime" } } });
   const home = mkdtempSync(join(tmpdir(), "calendar-again-"));
   t.after(() => { f.close(); rmSync(home, { recursive: true, force: true }); });
@@ -30,13 +30,14 @@ async function setup(t) {
     const url = new URL(String(input));
     if (url.hostname === "www.googleapis.com") {
       seen.tokens.push(url.searchParams.get("syncToken"));
-      const items = url.searchParams.get("syncToken") ? seen.changes ?? [] : events;
+      const items = url.searchParams.get("syncToken") ? seen.changes ?? [] : list;
       return new Response(JSON.stringify({ items, nextSyncToken: `made-up-${seen.tokens.length}` }), { status: 200 });
     }
     assert.equal(url.hostname, "brain.invalid");
     if (url.pathname === "/api/admin/brain/ingest") seen.sent.push(JSON.parse(init.body).source_id);
     if (url.pathname === "/api/admin/brain/ingest-part-proof") {
       seen.bulk += 1;
+      seen.checked?.();
       if (seen.failBulk) return new Response("{}", { status: 400 });
     }
     return f.worker.fetch(new Request(url, init), f.env, { waitUntil() {} });
@@ -49,6 +50,7 @@ async function setup(t) {
       seen.sent.length = 0; seen.bulk = 0; seen.tokens.length = 0;
       const { sent } = await cmdIngestCalendar({ brain: { domain: "brain.invalid" } }, manifest, flags, {
         sourceIngestLockOptions: { home }, resolveBaseUrl: async () => "https://brain.invalid", resolveAdminKey: () => f.env.ADMIN_KEY,
+        ingestDeadlineAt: seen.deadline,
         getAccessToken: async () => "made-up-access", fetchImpl: transport, postSourceReceipt: async () => {},
         googleCalendar: { syncAll, ingestEnvelopes: args => ingestEnvelopes({ ...args, fetchImpl: transport }) },
       });
@@ -82,6 +84,29 @@ test("an install with the old words reads every event once, sends only the chang
   assert.equal(x.seen.sent.length + x.seen.bulk, 0);
 });
 
+test("a full calendar check too long for one daily delivers new appointments first and resumes", async t => {
+  const list = Array.from({ length: 120 }, (_, i) => ({ ...events[0], id: "saved" + i }));
+  const x = await setup(t, list);
+  await x.run();
+  x.asIfLoadedBefore();
+  list.splice(80, 0, { ...events[0], id: "fresh", updated: "2031-04-02T12:00:00Z" });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  x.seen.checked = () => { now += 1000; };
+  x.seen.deadline = now + 2000;
+  await assert.rejects(x.run(), /deadline/i);
+  assert.deepEqual(x.seen.sent, ["gcal:primary:fresh"]);
+  assert.equal(x.f.first("SELECT count(*) AS n FROM documents WHERE deleted_at IS NULL").n, 121);
+  x.seen.deadline = now + 2000;
+  await x.run();
+  assert.deepEqual(x.seen.sent, []);
+  assert.equal(x.seen.bulk, 2);
+  delete x.seen.deadline;
+  await x.run();
+  assert.ok(x.seen.tokens[0]);
+  assert.equal(x.seen.bulk, 0);
+});
+
 test("an event marked cancelled here but on again at Google is sent, so the mark goes away", async t => {
   const x = await setup(t);
   await x.run();
@@ -107,6 +132,20 @@ test("a check that cannot be made sends everything, and a reset still sends ever
   assert.equal(x.seen.sent.length, COUNT, "--reset asks for every event to be sent");
 });
 
+test("one full window on upgrade checks saved revisions even when all events fit in that window", async t => {
+  const list = events.slice(0, 24);
+  const x = await setup(t, list);
+  assert.equal((await x.run()).created, 24);
+  x.asIfLoadedBefore();
+  list.push(events[24]);
+  const update = await x.run();
+  assert.deepEqual(x.seen.sent, ["gcal:primary:madeup24"]);
+  assert.equal(update.unchanged, 24);
+  assert.equal(x.seen.bulk, 1);
+  await x.run();
+  assert.equal(x.seen.sent.length + x.seen.bulk, 0);
+});
+
 test("a normal day with a few changes makes no extra request", async t => {
   const x = await setup(t);
   await x.run();
@@ -114,4 +153,27 @@ test("a normal day with a few changes makes no extra request", async t => {
   const daily = await x.run();
   assert.equal(daily.updated, 1);
   assert.deepEqual([x.seen.sent.length, x.seen.bulk], [1, 0]);
+});
+
+// The tests above compare this version with itself. This one compares it with the
+// published version: the file holds what 0.4.80 really left behind for 30 made-up
+// events (its state file, and the checksum it stored with each event).
+const published = JSON.parse(readFileSync(new URL("./fixtures/calendar-saved-by-0480.json", import.meta.url), "utf8"));
+
+test("the first load after the update sends only the events whose words changed, not what 0.4.80 already saved", async t => {
+  const x = await setup(t, published.events);
+  assert.equal((await x.run()).created, published.events.length);
+  for (const [uid, revision] of Object.entries(published.stored)) {
+    x.f.raw("UPDATE documents SET meta=json_set(meta,'$.calendar_revision',?) WHERE doc_uid=?", revision, uid);
+  }
+  writeFileSync(x.statePath, JSON.stringify(published.state));
+  const update = await x.run();
+  assert.deepEqual(x.seen.tokens, [null], "the changed words cost one full read");
+  // New words in this version: the owner said no, and the owner has not answered.
+  assert.deepEqual(x.seen.sent.toSorted(), ["gcal:primary:noanswer", "gcal:primary:ownersaidno"], "28 events did not change and are not sent again");
+  assert.equal(update.updated, 2);
+  assert.equal(update.unchanged, published.events.length - 2);
+  await x.run();
+  assert.equal(x.seen.tokens[0]?.startsWith("made-up-"), true, "the next run asks for changes only");
+  assert.equal(x.seen.sent.length + x.seen.bulk, 0);
 });

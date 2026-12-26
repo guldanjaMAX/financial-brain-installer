@@ -1,4 +1,5 @@
 import { CURRENT_VERSION } from './helpers/package-version.mjs';
+import { assertD1CompoundLimit } from "./helpers/d1-compound-limit.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -2465,6 +2466,7 @@ function providerHarness({
     }
     if (args[0] === "d1" && args[1] === "execute" && args.includes("--command")) {
       const sql = args[args.indexOf("--command") + 1];
+      assertD1CompoundLimit(sql);
       let rows;
       if (/protocol_is_null[\s\S]+cursor_is_null[\s\S]+projection_fence_clear/.test(sql)) {
         openingSnapshots.push(Object.freeze({
@@ -3687,7 +3689,9 @@ try {
     (error) => error.code === "RECOVERY_FIELD_GATE_REQUIRES_MACOS_KEYCHAIN",
     "the special field hook remains unreachable on Windows",
   );
-  if (process.platform !== "win32") {
+  // The supervised disposable recovery campaign runs from disposable-recovery-adapter.test.mjs. It is tied to one
+  // reviewed release, so any other release stops it here. The ordinary recovery checks after it must still run then.
+  if (process.platform !== "win32" && process.env.BRAIN_RECOVERY_DISPOSABLE_TEST_ONLY === "1") {
   // A copied flag against the ordinary recovery fixture is refused before any
   // provider command or admin-key read, even when all ordinary approvals exist.
   const testCandidateSha = "c".repeat(40);
@@ -6499,6 +6503,8 @@ try {
   }, beforeBothCheckpointRefusal);
   unlinkSync(interruptionCheckpointPath);
   }
+  console.log("PASS  the disposable recovery campaign accepts this release, resumes, promotes and refuses as reviewed");
+  break recoveryCases;
   }
 
   const drillPlanPath = join(sandbox, ".brain-recovery-drill-plan.json");
@@ -6865,7 +6871,8 @@ try {
     const baseline = readFileSync(new URL("../operations/check-baseline.json", import.meta.url));
     assert.deepEqual(readFileSync(stagedBaselinePath), baseline);
     assert.equal(
-      stagedSnapshot.filePins.find(({ path }) => path === stagedBaselinePath)?.hash,
+      // The sealed copy records each file by its path inside the copy, not by its full path.
+      stagedSnapshot.filePins.find(({ path }) => path === "operations/check-baseline.json")?.hash,
       createHash("sha256").update(baseline).digest("hex"),
     );
     const stagedPolicyUrl = pathToFileURL(join(stagedSnapshot.path, "operations", "check-policy.mjs"));

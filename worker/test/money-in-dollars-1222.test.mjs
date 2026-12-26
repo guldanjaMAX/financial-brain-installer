@@ -227,3 +227,156 @@ test('a mixed-currency disjunction or quoted filter hint cannot label a total as
     assert.deepEqual(shown.rows,['currency not known'],sql);
   }
 });
+
+test('money in and money out never go into one total, and one side keeps its total', async t => {
+  const f = book(t), where = `WHERE ${IN_OCTOBER}`, mixed = /Money in and money out are not told apart here, so nothing is added up\. Add direction to the query\./;
+  const said = async sql => { const result = await queryMoney(f.env, { sql, ...OCTOBER }, { now: () => NOW }); assert.ok(result.rows?.length > 1, sql); return inDollars(result, sql)(result).in_dollars; };
+  for (const sql of [
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction IN ('inflow','outflow')`,
+    `SELECT payee,CASE WHEN direction='inflow' THEN 'in' ELSE 'out' END AS way,amount_minor,currency FROM txn ${where}`,
+    `SELECT CASE WHEN direction='inflow' THEN 'in' ELSE 'out' END AS way,SUM(amount_minor) AS cents,currency FROM txn ${where} GROUP BY way,currency`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} ORDER BY CASE WHEN direction='inflow' THEN 0 ELSE 1 END`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND (direction='outflow' OR payee IS NOT NULL)`,
+    `SELECT payee,amount_minor,currency FROM txn WHERE (direction='inflow' AND ${IN_OCTOBER}) OR posted_on>'2026-10-01'`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND currency IN (SELECT currency FROM txn WHERE direction='outflow')`,
+    `SELECT payee,SUM(amount_minor) AS cents,SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END) AS received,currency FROM txn ${where} GROUP BY payee,currency`,
+  ]) {
+    const { totals, note } = await said(sql);
+    assert.equal(totals, undefined, sql);
+    assert.match(note, mixed, sql);
+  }
+  for (const sql of [
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction='outflow'`,
+    `SELECT t.payee,t.amount_minor,t.currency FROM txn t WHERE t.direction='outflow' AND ${IN_OCTOBER}`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction<>'inflow'`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction IN ('outflow')`,
+    `SELECT payee,amount_minor,currency FROM txn ${where} AND direction='outflow';`,
+    `SELECT payee,amount_minor,currency FROM txn WHERE (direction='outflow' AND ${IN_OCTOBER}) AND (payee IS NOT NULL OR id>0)`,
+    `SELECT CASE WHEN payee='a' OR payee='b' THEN 'x' ELSE payee END AS who,SUM(amount_minor) AS cents,currency FROM txn ${where} AND direction='outflow' GROUP BY who,currency`,
+    `WITH x AS (SELECT * FROM txn ${where} AND direction='outflow') SELECT payee,amount_minor,currency FROM x`,
+    `SELECT way.payee,way.cents,way.currency FROM (SELECT payee,direction AS d,SUM(amount_minor) AS cents,currency FROM txn ${where} GROUP BY payee,d,currency) way WHERE way.d='outflow'`,
+  ]) assert.match((await said(sql)).totals?.[0] ?? '', /^\$12,400\.82 \| \d rows$/, sql);
+  const both = await said(`SELECT payee,SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END) AS received,SUM(CASE WHEN direction='outflow' THEN amount_minor ELSE 0 END) AS paid,currency FROM txn ${where} GROUP BY payee,currency`);
+  assert.match(both.totals[0], /^received \$2,500\.07, paid \$12,400\.82 \| \d rows$/);
+});
+
+test('a literal inside an expression cannot justify mixing receipts with payments', () => {
+  const rows = [{payee:'A',cents:7500},{payee:'B',cents:4200}];
+  for (const expr of [
+    "ABS(CASE WHEN direction='inflow' THEN amount_minor ELSE -amount_minor END)",
+    "ABS(SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE -amount_minor END))",
+    "CASE WHEN direction IN ('inflow','outflow') THEN amount_minor END",
+    "CASE WHEN direction='inflow' THEN amount_minor ELSE ABS(amount_minor) END",
+    "SUM(amount_minor) FILTER (WHERE direction='outflow' OR payee IS NOT NULL)",
+    "SUM(CASE WHEN direction='outflow' OR category='Sales' THEN amount_minor ELSE 0 END)"
+  ]) {
+    const r = ask({rows},'SELECT payee,'+expr+' AS cents FROM txn GROUP BY payee');
+    assert.deepEqual(r.rows,['$75.00 | A','$42.00 | B']);
+    assert.equal(r.totals,undefined,expr);
+    assert.match(r.note,/Money in and money out/);
+  }
+  const net = "SELECT payee,SUM(CASE WHEN direction='inflow' THEN ABS(amount_minor) ELSE -ABS(amount_minor) END) AS cents FROM txn GROUP BY payee";
+  assert.deepEqual(ask({rows:[rows[0],{...rows[1],cents:-4200}]},net).totals,['$33.00 | 2 rows']);
+});
+
+test('a fabricated direction or an unmatched case-sensitive exclusion is not a side', () => {
+  for (const sql of [
+    "SELECT amount_minor FROM txn WHERE direction <> 'INFLOW'",
+    "SELECT amount_minor FROM txn WHERE (SELECT COUNT(*) FROM txn WHERE direction='outflow')",
+    "WITH x AS (SELECT 'outflow' AS direction,amount_minor FROM txn) SELECT amount_minor FROM x WHERE direction='outflow'",
+    "SELECT 'outflow' AS direction,amount_minor FROM txn",
+  ]) {
+    const rows = [7500,4200].map(amount_minor => ({amount_minor,...(sql.startsWith("SELECT '") && {direction:'outflow'})}));
+    const r = ask({rows},sql);
+    assert.equal(r.rows.length,2);
+    assert.equal(r.totals,undefined,sql);
+    assert.match(r.note,/Money in and money out/);
+  }
+});
+
+test('ordinary SQLite spellings of a mandatory spending filter keep the total and its note', () => {
+  const rows = [{amount_minor:3000},{amount_minor:1200}];
+  for (const where of ["direction='outflow';",'t."direction" = \'outflow\'',"[direction]='outflow'","'outflow'=direction",
+    "direction='OUTFLOW' COLLATE NOCASE", "(direction='outflow' AND amount_minor>0) OR (direction='outflow' AND amount_minor=0)",
+    "lower(direction)='outflow'","UPPER(direction)='OUTFLOW'","direction IS 'outflow'","direction NOT IN ('inflow')"]) {
+    const r = ask({rows},'SELECT amount_minor FROM txn t WHERE '+where);
+    assert.deepEqual(r.totals,['$42.00 | 2 rows'],where);
+    assert.doesNotMatch(r.note,/not told apart/);
+  }
+});
+
+test('one-sided conditions and opposite signs still support a total', () => {
+  for (const expr of [
+    "IIF(direction='inflow',amount_minor,-amount_minor)",
+    "CASE WHEN direction='outflow' THEN -amount_minor WHEN direction='inflow' THEN amount_minor END",
+    "CASE WHEN direction='inflow' THEN amount_minor ELSE -1*amount_minor END",
+    "CASE WHEN direction='inflow' THEN amount_minor ELSE amount_minor*(-1) END",
+  ]) assert.deepEqual(ask({rows:[{net:7500},{net:-4200}]},'SELECT '+expr+' AS net FROM txn').totals,['$33.00 | 2 rows'],expr);
+  for (const expr of ["SUM(amount_minor) FILTER (WHERE direction='outflow' AND payee IS NOT NULL)",
+    "SUM(CASE WHEN direction='outflow' AND amount_minor>0 THEN amount_minor ELSE 0 END)"])
+    assert.deepEqual(ask({rows:[{spent:3000},{spent:1200}]},'SELECT '+expr+' AS spent FROM txn GROUP BY payee').totals,['$42.00 | 2 rows'],expr);
+});
+
+test('a genuine direction alias separates the totals and a grouped HAVING selects one side', () => {
+  const rows = [7500,2500,3000,1200].map((amount_minor,i) => ({amount_minor,flow:i<2?'inflow':'outflow'}));
+  const split = ask({rows},'SELECT direction AS flow,amount_minor FROM txn');
+  assert.deepEqual(split.totals,['$100.00 | money in | 2 rows','$42.00 | money out | 2 rows']);
+  const grouped = ask({rows:[{cents:3000},{cents:1200}]},"SELECT SUM(amount_minor) AS cents FROM txn GROUP BY direction,payee HAVING direction='outflow'");
+  assert.deepEqual(grouped.totals,['$42.00 | 2 rows']);
+});
+
+for (const failAs of ['throw', 'result']) {
+  test(`a nested snapshot rejected by SQLite (${failAs}) still gives the exact guarded total`, async t => {
+    const f = book(t), prepare = f.env.DB.prepare.bind(f.env.DB);
+    let refused = 0, staged = 0;
+    f.env.DB.prepare = sql => {
+      if (sql.includes('SELECT mq_snapshot.* FROM mq_read_guard')) {
+        assert.match(sql, /CROSS JOIN mq_pair_guard/);
+        if (sql.includes('mq_row_status AS')) {
+          refused++;
+          const error = 'VIEWs and/or subqueries nested too deep';
+          if (failAs === 'throw') throw new Error(error);
+          return { all: async () => ({ success: false, error }) };
+        }
+        staged++;
+      }
+      return prepare(sql);
+    };
+    const sql = `SELECT SUM(amount_minor) AS cents FROM txn WHERE direction='outflow' AND ${IN_OCTOBER}`;
+    const answer = await queryMoney(f.env, { sql, ...OCTOBER }, { now: () => NOW });
+    assert.equal(refused, 1);
+    assert.equal(staged, 2, 'read and independently check the guarded inputs');
+    assert.deepEqual(answer.rows.map(row => row.cents), [cents(f.sent)]);
+    assert.deepEqual(inDollars(answer, sql)(answer).in_dollars.rows, ['$12,400.82']);
+  });
+}
+
+test('raw bank credits keep the posted dollars without treating a transfer label as proof of a payer', async t => {
+  const f = emptyBook(t);
+  t.mock.method(Date, 'now', () => NOW);
+  f.account('workshop');
+  f.connection('workshop');
+  f.coverage('workshop');
+  f.row('workshop', 6792, { day: '2026-10-13', direction: 'inflow', category: 'TRANSFER_IN_ACCOUNT_TRANSFER', memo: 'ACH credit' });
+  f.row('workshop', 3761, { day: '2026-10-14', direction: 'inflow', category: 'INCOME', memo: 'Invoice payment' });
+  f.row('workshop', 9526, { day: '2026-10-15', category: 'TRANSFER_OUT_ACCOUNT_TRANSFER' });
+  f.run("UPDATE fin_transactions SET source_provider='plaid',source_feed='bank-feed:workshop',external_id=txn_uid,provenance='feed'");
+  const notice = 'A transfer label alone does not show who sent the deposit or whether it was income.';
+  for (const [where, call] of SURFACES) await t.test(where, async () => {
+    const read = async filter => (await call(f.env, 'brain_money_query', { ...OCTOBER,
+      sql: `SELECT * FROM fin_transactions WHERE ${IN_OCTOBER} AND ${filter} ORDER BY posted_on` })).payload;
+    const credits = await read("direction='inflow'");
+    assert.deepEqual(credits.rows.map(r => r.amount_minor), [6792, 3761], where);
+    assert.match(credits.in_dollars.rows[0], /\$67\.92/);
+    assert.ok(credits.in_dollars.note.includes(notice), where);
+    assert.doesNotMatch(credits.in_dollars.note, /confidence|\d+%/i);
+    assert.ok(credits.confidence.percent < 90);
+    const rest = await read("posted_on>'2026-10-13'");
+    assert.deepEqual(rest.rows.map(r => r.amount_minor), [3761, 9526], where);
+    assert.ok(!rest.in_dollars.note.includes(notice));
+    const { payload: classified } = await call(f.env, 'brain_money_query', { ...OCTOBER,
+      sql: `SELECT direction, category, amount_minor, currency FROM txn WHERE ${IN_OCTOBER} AND direction='inflow' ORDER BY posted_on` });
+    assert.deepEqual(classified.rows.map(r => r.amount_minor), [6792, 3761]);
+    assert.ok(!classified.in_dollars.note.includes(notice));
+  });
+});

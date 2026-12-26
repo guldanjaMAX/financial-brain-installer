@@ -363,8 +363,10 @@ test('health and help expose only attachment counts and closed reasons even for 
     checkup:{sources:[{name:'gmail',kind:'gmail',state:'ok'}]}});
   const note = buildHelpEvidence(checkup,NOW);
   assert.match(note,/attachments.*read 1.*waiting 1.*cannot be read 2.*unsupported 1.*type_mismatch 1/i);
-  assert.ok(health.includes('Gmail attachments: 1 read, 1 waiting. ' +
-    'Not read: 2 (1 of a type your Brain does not read; 1 could not be opened).'), health);
+  // The page has the number of attachments that could not be read. A second one here, by email or with pictures in the text, would not match it.
+  assert.ok(health.includes('Gmail attachments: 1 read, 1 waiting.'), health);
+  assert.ok(health.includes('Some email attachments could not be read. Ask your Brain: "Which attachments could you not read?"'), health);
+  assert.doesNotMatch(health,/not read: |emails? with/i);
   for (const text of [health,note]) assert.doesNotMatch(text,/private\.zip|delayed|private\.pdf|#mime/);
   assert.doesNotMatch(health,/failed|needs you|type_mismatch/i);
   assert.ok(validHelpEvidence(note));
@@ -416,7 +418,7 @@ test('a mail says the same in every form that Gmail can send', async t => {
     'HTML with a plain footer': multipart('mixed', html('<p>' + plain + '</p>'), textPart('This mail was checked by a synthetic scanner.', 'utf-8')),
     'text around a file': multipart('mixed', textPart(plain, 'utf-8'), filePart('report “Q4”; it is 50% café.pdf'),
       html('<p>One more line about the second orchard.</p>')),
-    // What nobody named is counted as a file that is not read; the mail itself is whole.
+    // A calendar entry and a mail report are parts that hold no file; the mail itself is whole.
     'an invitation': multipart('alternative', textPart(plain, 'utf-8'), html('<p>' + plain + '</p>'),
       {type:'text/calendar', params:'; method=REQUEST', bytes:Buffer.from('BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n')}),
     'a mail that came back': multipart('report', textPart(plain, 'utf-8'), {type:'message/delivery-status', bytes:Buffer.from('Action: failed\r\n')},

@@ -48,5 +48,22 @@ export function loadRouteTapes({ answer = true } = {}) {
       throw Error('ROUTE_DISCLOSURE_CASE_MISMATCH');
     base[change.id] = change.tape;
   }
-  return answer ? ownerAnswerTapes(searchDisclosureTapes(base)) : base;
+  return answer ? { ...ownerAnswerTapes(searchDisclosureTapes(base)), ...moneyRouteTapes(base) } : base;
+}
+
+// The money questions, recorded again with a later Worker over the same invented
+// bank (build-route-fixtures.mjs). A changed query is still a miss, and new bytes
+// need a new pin here.
+const MONEY_ROUTE_SHA256 = 'd2d8d68a0ea1ecf830909672e0d26d6546863261384b0d13af372665fe9f6efd';
+function moneyRouteTapes(base) {
+  const bytes = readFileSync(new URL('../../test/fixtures/fastloop-route/money-route-v1.json', import.meta.url), 'utf8');
+  if (sha256(bytes) !== MONEY_ROUTE_SHA256) throw Error('ROUTE_MONEY_TAPE_INVALID');
+  const { queries, cases } = JSON.parse(bytes);
+  if (Object.entries(queries).some(([digest, sql]) => sha256(sql) !== digest)) throw Error('ROUTE_MONEY_TAPE_INVALID');
+  const whole = value => {
+    if (Array.isArray(value)) return value[0] === 'query' && Object.hasOwn(queries, value[1]) ? ['string', queries[value[1]]] : value.map(whole);
+    return value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, child]) => [key, whole(child)])) : value;
+  };
+  for (const [id, tape] of Object.entries(cases)) if (base[id]?.identity !== tape.identity) throw Error('ROUTE_MONEY_CASE_MISMATCH');
+  return whole(cases);
 }

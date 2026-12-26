@@ -14,7 +14,7 @@ import { ingestionOutcome } from "../ingest/outcome.mjs";
 import { cursorlessSnapshotKind, DROPBOX_COVERAGE_VERSION, parseProviderWithheldReason, providerWithheldReason, sourceReceiptIssueCode } from "../worker/src/lib/source-receipt.js";
 import { providerAuthCode } from '../worker/src/lib/provider-signin.js';
 import { restampFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
-import { credentialRefusalReason } from "../worker/src/lib/secret-scan.js";
+import { credentialRefusalReason, hasSensitiveTransportIdentity, isMailEnvelope, sanitizeEnvelope, scanEnvelope } from "../worker/src/lib/secret-scan.js";
 import { MICROSOFT_ADD_ONLY, MICROSOFT_FILE_SKIP_CODES } from "./microsoft-week1-rules.mjs";
 import { removalCause } from "../operations/removal-causes.mjs";
 
@@ -188,8 +188,29 @@ export async function deliverProviderDocuments(documents, {
   nowMs = Date.now,
 } = {}) {
   if (typeof sendBatch !== "function") throw new TypeError("provider delivery needs sendBatch");
-  const expanded = documents.flatMap((document) => splitOversized(document));
-  const tally = { created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0, withheld: 0, refusal_reasons: {}, sent: expanded.length };
+  const tally = { created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0, withheld: 0, refusal_reasons: {}, sent: 0 };
+  function accountForRefusal(labels) {
+    tally.refused++;
+    const reason = credentialRefusalReason(labels);
+    if (reason) {
+      tally.withheld++;
+      tally.refusal_reasons[reason] = (tally.refusal_reasons[reason] || 0) + 1;
+    }
+  }
+  // Decide on the complete original, before a later part can be refused
+  // after an earlier part was already sent. Count a local hold exactly once.
+  const expanded = documents.flatMap(document => {
+    if (!isMailEnvelope(document)) return splitOversized(document);
+    if (hasSensitiveTransportIdentity(document)) {
+      throw new ProviderDeliveryError("unsafe mail identity", { code: "invalid_provider_identity" });
+    }
+    const safe = sanitizeEnvelope(document);
+    const verdict = scanEnvelope(safe);
+    if (!verdict.shouldRefuse) return splitOversized(safe);
+    accountForRefusal(verdict.labels);
+    return [];
+  });
+  tally.sent = expanded.length;
   for (const group of batches(expanded.map((envelope) => ({ envelope })))) {
     assertOwned?.();
     const sent = await sendBatch({ base, adminKey, docs: group.map((item) => item.envelope),
@@ -202,14 +223,8 @@ export async function deliverProviderDocuments(documents, {
       });
     }
     for (const item of validateResults(body, group.map((entry) => entry.envelope))) {
-      tally[item.status]++;
-      if (item.status === "refused") {
-        const reason = credentialRefusalReason(item.labels);
-        if (reason) {
-          tally.withheld++;
-          tally.refusal_reasons[reason] = (tally.refusal_reasons[reason] || 0) + 1;
-        }
-      }
+      if (item.status === "refused") accountForRefusal(item.labels);
+      else tally[item.status]++;
     }
   }
   return tally;

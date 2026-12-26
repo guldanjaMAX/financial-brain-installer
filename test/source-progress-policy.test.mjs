@@ -22,7 +22,7 @@ function harness() {
 
 test('daily runner detects three unchanged unfinished checkpoints and suppresses only that source', async () => {
   const h = harness();
-  for (let i = 0; i < 3; i++) { await h.run(); h.advance(1000); }
+  for (let i = 0; i < 3; i++) { if (i) h.advance(86400000); await h.run(); }
   assert.equal(h.counts().checks, 3, 'all three actual provider decisions ran');
   assert.equal(h.receipts.filter(r => r.source === 'gmail').at(-1).reason_code, 'source_progress_stalled');
   assert.ok(h.counts().checkpoints >= 6, 'before/after checkpoint decisions were reached');

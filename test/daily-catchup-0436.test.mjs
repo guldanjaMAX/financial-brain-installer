@@ -99,6 +99,7 @@ function fixture(t) {
     platform, home, environment: { SystemRoot: "C:/Windows" },
     spawn(_command, args) {
       assert.equal(args[0], "/Query");
+      if (args.includes(f.definition.retry.name)) return { status: 0, stdout: f.definition.retry.serialized };
       f.calls.inspect++;
       return { status: 0, stdout: f.xml };
     },

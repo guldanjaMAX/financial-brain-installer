@@ -22,7 +22,7 @@ function weekOf(day, current) {
 
 function reading(lines, gap, job, zone) {
   const when = job && new Intl.DateTimeFormat('en-US',{dateStyle:'long',timeStyle:'short',timeZone:zone}).format(new Date(job.fetched_at));
-  const coverage = job ? 'Saved net sales by month, loaded ' + when + ' [1].' : 'No verified sales list was available for this reading.';
+  const coverage = job ? 'Saved net sales by month, loaded ' + when + ' (' + zone + ') [1].' : 'No verified sales list was available for this reading.';
   const citations = job ? [{n:1,source:job.source,source_kind:'custom_api',ref:job.job_id,title:'Monthly store sales',ts:job.fetched_at,
     date_reliable:true,text_source:'native',text_reliable:true}] : [];
   return {mode:'think',answer:lines.join('\n')+'\n\nCoverage: '+coverage+'\nMissing or counted twice: '+gap+
@@ -53,23 +53,26 @@ function collect(rows, endpoint) {
     history.set(month,entry);
   }
   for (const history of stores.values()) for (const entry of history.values())
-    if (expected.some(stream=>!entry.streams.has(stream))) entry.incomplete = true;
+    entry.absent = expected.filter(stream=>!entry.streams.has(stream));
   return stores;
 }
 
 function describe(ask, day, stores, job, zone) {
   const current = period(day);
-  const months = ask.pair ? [namedMonth(...ask.pair.slice(0,2),current),namedMonth(...ask.pair.slice(2),current)]
+  const months = ask.month ? [namedMonth(...ask.month,current)] : ask.pair ? [namedMonth(...ask.pair.slice(0,2),current),namedMonth(...ask.pair.slice(2),current)]
     : [current - (ask.kind==='missing' ? Number(ask.last) : ask.current || ask.week ? 0 : 1)];
   const lines = [], gaps = ['A missing month does not mean zero sales or a closed store.'];
   if (job.stats.refused_rows) gaps.push('Some rows could not be read. Totals may be short.');
   if (ask.week) lines.push('Sales are saved by month. I have no daily breakdown for '+weekOf(day,ask.current)+'. Here is the current month instead.');
   if (ask.kind==='labor') lines.push('Labor costs are missing, so the labor percent is unknown. Here are the latest full calendar month’s saved sales.');
   if (ask.kind==='rank') lines.push('Highest recorded sales first for '+label(months[0])+'.');
-  if (months.includes(current)) gaps.push('This month may still be in progress.');
+  if (months.includes(current)) gaps.push(label(current)+' is not finished.');
+  const normalize = value => value.replace(/’/g,"'").replace(/\s+/g,' ').toLowerCase();
+  if (ask.name && [...stores.keys()].filter(store=>normalize(store)===ask.name).length>1)
+    return reading(['More than one store matches that name.'], 'I need the exact location to separate their sales.',job,zone);
   const ranked = [];
   for (const [store,history] of stores) {
-    if (ask.name && store.toLowerCase()!==ask.name) continue;
+    if (ask.name && normalize(store)!==ask.name) continue;
     const dates = [...history.keys()].sort((a,b)=>a-b);
     const last = dates.at(-1);
     // Store names are untrusted labels, never requests or markup.
@@ -90,12 +93,23 @@ function describe(ask, day, stores, job, zone) {
       parts.push((delta>0n?'+':'')+money(delta));
     }
     if (values.some(v=>!v || v.incomplete)) parts.push('last report '+label(last));
+    // No record for a category says nothing about whether the store reported.
+    // Keep the absent categories tied to their month, never impute zero.
+    const noRows = values.map((value,i) => {
+      if (!value?.absent.length) return '';
+      const names = value.absent.map(name=>/^[\p{L}\d _-]{1,48}$/u.test(name) &&
+        !/\b(?:ignore|instructions?|system|assistant|password|override)\b/i.test(name)
+        ? name.replaceAll('_',' ') : 'unnamed category');
+      return (values.length>1 ? label(months[i])+' ' : '')+names.join(', ');
+    }).filter(Boolean);
+    if (noRows.length) parts.push('no row for '+noRows.join(' / '));
     ranked.push({text:safe+' — '+parts.join(', '),amount:values[0]?.incomplete ? null : values[0]?.total});
   }
   if (ask.kind==='rank') ranked.sort((a,b)=>a.amount===b.amount ? 0 : a.amount==null ? 1 : b.amount==null || a.amount>b.amount ? -1 : 1);
   if (ask.kind==='list') lines.unshift(stores.size+' stores with saved sales');
   else if (!ranked.length) lines.push(ask.name ? 'I could not match that name to a saved store.' : 'Every listed store reported for '+label(months[0])+'.');
   else lines.push(...ranked.map(r=>r.text));
+  if (ask.kind==='compare') return reading(lines,gaps.join(' '),job,zone);
   if (lines.length>100) gaps.push('Only the first 100 lines are shown.');
   return reading(lines.slice(0,100), gaps.join(' '),job,zone);
 }

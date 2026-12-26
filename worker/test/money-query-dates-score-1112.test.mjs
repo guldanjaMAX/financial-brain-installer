@@ -86,8 +86,12 @@ for(const mode of ['manual','live']) {
       const r=await b.q("SELECT SUM(expense_minor) AS n FROM txn WHERE posted_on BETWEEN '2026-09-01' AND '2026-09-30'",{from:'2026-10-01',[end]:'2026-10-31',...OCT});
       assert.equal(r.rows[0].n,61000);belowHigh(r,/requested window|declared period/);
     }
-    const declared=await b.q('SELECT SUM(expense_minor) AS n FROM txn',{from:'2026-10-01',through:'2026-10-31',period_from:'2026-09-01',period_to:'2026-09-30'});
-    assert.equal(declared.rows[0].n,61000,'a period-only selection remains September when the scan window says October');
+    const september={period_from:'2026-09-01',period_to:'2026-09-30'};
+    const conflict=await b.q('SELECT SUM(expense_minor) AS n FROM txn',{from:'2026-10-01',through:'2026-10-31',...september});
+    assert.equal(conflict.reason,'date_conflict');
+    assert.equal(conflict.rows,null);
+    const declared=await b.q('SELECT SUM(expense_minor) AS n FROM txn',september);
+    assert.equal(declared.rows[0].n,61000,'a period-only selection remains September');
     const defaultPeriod=await b.q('SELECT SUM(expense_minor) AS n FROM txn');
     assert.equal(defaultPeriod.rows[0].n,24000,'period arguments still supply the default public selection');
   });

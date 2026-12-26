@@ -388,6 +388,7 @@ test("a slow ADD COLUMN deadline has a stable support code and bounded polls", a
   assert.match(error?.message || "", /unconfirmed database change|database change is unconfirmed/i);
   assert.match(error?.message || "", /chunks\.bound_document_revision_id/);
   assert.match(error?.message || "", /does not prove whether the change was delivered or is running/);
+  assert.match(error?.message || "", /Run the update again.*If it stops here again/i);
   assert.match(error?.message || "", /installer must review/i);
   assert.match(error?.message || "", /will not resend.*without proof/);
   assert.doesNotMatch(error?.message || "", /timed out|VPN|proxy|connection|network/i);
@@ -456,6 +457,8 @@ test("slow migration support guidance matches the bounded retry contract", () =>
   assert.match(recovery.title, /database change is unconfirmed/i);
   assert.ok(recovery.next_steps.some((step) => /installer.*review.*intent/i.test(step)));
   for (const platform of ["darwin", "win32"]) {
+    assert.equal(renderCliCommands(recovery.next_steps[0], { platform }),
+      renderCliCommands("Run brain update once more. It checks the change first.", { platform }));
     assert.ok(recovery.next_steps.some((step) => renderCliCommands(step, { platform }).includes(
       renderCliCommands("brain update once more", { platform }),
     )));
@@ -729,7 +732,7 @@ test("update preserves slow-migration wording and typed support code", async () 
   assert.equal(error?.supportCode, "MIGRATION_STILL_APPLYING");
   for (const platform of ["darwin", "win32"]) {
     assert.ok(renderCliCommands(error?.message || "", { platform }).startsWith(
-      renderCliCommands("The database change is unconfirmed. Ask your installer to review the saved migration intent and exact database state before retrying.", { platform }),
+      renderCliCommands("The database change is unconfirmed. Run brain update again. It checks the change first. If it stops here again, ask your installer to review the saved migration intent and exact database state.", { platform }),
     ));
   }
   assert.match(error?.message || "", /For your installer:/);
@@ -755,7 +758,7 @@ test("update says documents remain paused only after the pause was installed", a
   assert.equal(error?.supportCode, "MIGRATION_STILL_APPLYING");
   for (const platform of ["darwin", "win32"]) {
     assert.ok(renderCliCommands(error?.message || "", { platform }).startsWith(
-      renderCliCommands("The database change is unconfirmed. Your Brain may still be paused and unable to take new documents. Ask your installer to review the saved migration intent and exact database state before retrying.", { platform }),
+      renderCliCommands("The database change is unconfirmed. Your Brain may still be paused and unable to take new documents. Run brain update again. It checks the change first. If it stops here again, ask your installer to review the saved migration intent and exact database state.", { platform }),
     ));
   }
 });

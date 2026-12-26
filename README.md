@@ -13,7 +13,7 @@ whichever supported clients are present without placing a key in their config.
 
 ## Install it
 
-This package identifies itself as brain-installer 0.4.82. Its version alone does
+This package identifies itself as brain-installer 0.4.84. Its version alone does
 not establish whether it is approved for installation. Before installing or
 updating, use the current guided page at https://financialbrain.ai/install and
 match the exact approved package version, byte count and SHA-256. If the page
@@ -1414,6 +1414,10 @@ has no place for document text, filenames, paths, account IDs, URLs, questions,
 answers, logs, stack traces, or credentials. The installer keeps these notes on
 this machine. An export written to a synced destination may be uploaded by that
 sync service.
+
+When you see a short explanation and a support code, look for the details in
+`.brain/support/stop-<command>-<code>.txt` in your user folder. Notes, previews
+and exports leave this file out. Clearing the notes removes it.
 
 Each typed code also has a calm recovery guide. It explains what happened, what
 stayed protected, whether retrying is safe, and the next useful step:

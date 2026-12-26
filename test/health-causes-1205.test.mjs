@@ -10,6 +10,8 @@ import { BANK_ACCESS_WRAPPING_KEY_SECRET } from '../worker/src/lib/bank-feed.js'
 import { runDailyRefresh, runDailyRefreshCli } from '../operations/daily-refresh-run.mjs';
 import { reportDailyHealth } from '../operations/health-causes.mjs';
 import { coverageGapReport } from '../worker/src/lib/store-d1.js';
+import { freshnessVerdicts } from '../acceptance.mjs';
+import { ownerStatusSummary } from '../worker/src/lib/owner-source-status.js';
 
 const NOW = Date.parse('2026-12-05T12:00:00.000Z');
 const STAMP = new Date(NOW).toISOString();
@@ -59,6 +61,86 @@ test('source causes exclude only explicitly declared routine/manual writers', as
   assert.equal(JSON.stringify(body).includes('managed-fixture'), false);
   const coverage=await coverageGapReport(f.env,{now:NOW});
   assert.ok(coverage.gaps.some(gap=>gap.source === 'routine-fixture'), 'public exclusions never erase answer coverage gaps');
+});
+
+// One rule for the public count, the checkup and the owner's page: only a source
+// with a schedule can be late. One without never loads by itself.
+const LONG_AGO = '2026-08-05T12:00:00.000Z', STOPPED = '2026-12-01T12:00:00.000Z';
+const hoursAgo = hours => NOW - hours * 3600000;
+function source(f, name, { kind = 'drive', every = 86400, last = STAMP, status = 'ready', reason = null, retired = false, ran = null, open = false } = {}) {
+  f.raw(`INSERT INTO sources(name,kind,status,created_at,last_ingest_at,last_complete_sweep_at,expected_refresh_seconds,stale_reason)
+    VALUES (?,?,?,?,?,?,?,?)`, name,kind,status,LONG_AGO,last,last,every,reason);
+  if (retired) f.raw("INSERT INTO source_events(source_name,event,at,detail) VALUES (?,'retired',?,'fixture')",name,LONG_AGO);
+  if (ran !== null) f.raw('INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at) VALUES (?,?,?,?,?)',
+    'run-'+name,name,'incremental',hoursAgo(ran),open ? null : hoursAgo(ran)+60000);
+}
+/** What each of the three says about the same made-up Brain. */
+async function threeViews(f) {
+  const report=await (await f.worker.fetch(new Request('https://brain.invalid/api/admin/brain/freshness?status_only=1',
+    {headers:{'X-Admin-Key':f.env.ADMIN_KEY}}),f.env,{})).json();
+  const verdicts=freshnessVerdicts({ok:true,payload:report});
+  return {body:await health(f),verdicts,summary:ownerStatusSummary(report.sources.map(row=>row.owner_status)),
+    page:report.sources.filter(row=>row.owner_status.tier === 'needs_you' && !row.owner_status.delayed).map(row=>row.name),
+    sentences:report.sources.map(row=>row.owner_status.sentence),
+    checkup:verdicts.filter(row=>row.name.startsWith('freshness: ') && row.status === 'fail').map(row=>row.name.slice(11))};
+}
+
+test('twelve saved copies need nobody, and health and the checkup count the same sources', async t => {
+  const f = await fixture(t);
+  for (let i=0;i<12;i++) source(f,`saved-${i}`,{kind:['upload','whatsapp','drive','notion','gmail','calendar'][i%6],every:null,last:i%2?LONG_AGO:STAMP});
+  source(f,'on-time',{kind:'gmail'});
+  source(f,'failed',{kind:'dropbox',status:'error',reason:'INGEST_FAILED',last:LONG_AGO});
+  source(f,'held',{kind:'slack',status:'error',reason:'SAFETY_REVIEW_REQUIRED'});
+  source(f,'never-ran',{kind:'notion',last:null});
+  source(f,'stopped',{kind:'calendar',last:STOPPED});
+  const {body,checkup,page,summary,sentences}=await threeViews(f);
+  assert.deepEqual(checkup,['failed','held','never-ran','stopped']);
+  assert.equal(body.sources_needs_you,4,'the same four, not sixteen');
+  assert.deepEqual([body.sources_total,body.sources_unscheduled],[17,12],'the saved copies are still told');
+  assert.equal(body.sources_worst_reason,'review_required');
+  assert.deepEqual(page.filter(name=>name.startsWith('saved-')),[],'the owner page asks nothing for a saved copy');
+  assert.doesNotMatch(summary,/1[0-9] are waiting for you/);
+  assert.ok(sentences.some(text=>/^Google Drive \(saved 8\) does not load by itself\. Nothing that came in after .+ is here\./.test(text)),sentences.join('\n'));
+  assert.doesNotMatch(sentences.filter(text=>/saved \d/.test(text)).join('\n'),/did not finish|may be missing|Help with my Brain/);
+});
+
+for (const [what,options,health_,checkup_=health_] of [
+  ['a saved copy from long ago',{every:null,last:LONG_AGO},0],
+  ['a saved copy that never loaded',{every:null,last:null,status:'pending'},0],
+  ['a saved copy that loads right now',{every:null,last:LONG_AGO,status:'indexing',ran:1,open:true},0],
+  ['a saved copy whose last load stopped half way',{every:null,last:LONG_AGO,reason:'DRIVE_CHECKPOINT_PENDING',ran:80},0],
+  ['a saved copy whose last load failed',{every:null,last:LONG_AGO,status:'error',reason:'INGEST_FAILED'},1],
+  ['a retired source with an old sign-in problem',{every:null,last:LONG_AGO,status:'error',reason:'AUTH_EXPIRED',retired:true},0],
+  ['a daily source on time',{},0],
+  ['a daily source with a date in the future',{last:'2026-12-09T12:00:00.000Z'},0],
+  ['a daily source that stopped',{last:STOPPED},1],
+  ['a daily source that never ran',{last:null,status:'pending'},1],
+  ['a daily source that is late and loads right now',{last:STOPPED,status:'indexing',ran:1,open:true},0],
+  ['a first load that runs right now',{last:null,status:'indexing',ran:1,open:true},0],
+  ['a daily source with an ended sign-in',{status:'error',reason:'AUTH_EXPIRED'},1],
+  // It saved its place this morning and goes on tomorrow. The checkup stays strict: that is not current.
+  ['a daily source that loads in steps',{last:STOPPED,reason:'DRIVE_CHECKPOINT_PENDING',ran:5},0,1],
+  ['a daily source that stopped between two steps',{last:LONG_AGO,reason:'DRIVE_CHECKPOINT_PENDING',ran:240},1],
+]) test(`${what} counts ${health_ ? 'once' : 'for nobody'}`, async t => {
+  const f=await fixture(t); source(f,'one-source',options);
+  const {body,checkup}=await threeViews(f);
+  assert.equal(body.sources_needs_you,health_);
+  assert.equal(checkup.length,checkup_);
+});
+
+test('an empty Brain counts nobody', async t => {
+  const {body,checkup}=await threeViews(await fixture(t));
+  assert.deepEqual([body.sources_total,body.sources_needs_you,checkup.length],[0,0,0]);
+  assert.equal(body.sources_worst_reason,'none');
+});
+
+test('a saved copy never hides the worse trouble behind it, and is still shown when it is alone', async t => {
+  const f=await fixture(t); source(f,'saved',{every:null,last:LONG_AGO});
+  const alone=await threeViews(f);
+  assert.equal(alone.body.sources_worst_reason,'not_scheduled');
+  assert.equal(alone.verdicts.find(row=>row.name === 'freshness: saved')?.status,'warn','the checkup still names it');
+  source(f,'stopped',{kind:'calendar',last:STOPPED});
+  assert.equal((await health(f)).sources_worst_reason,'overdue');
 });
 
 test('daily receipt reaches owner-only route and survives unrelated log traffic', async t => {

@@ -346,3 +346,60 @@ test("approved Claude replacement backs up both scopes and is idempotent", async
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("Mac update replaces only the app command at this owner's exact server and locator", async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "owner-rebind-")));
+  const original = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => {
+    Object.defineProperty(process, "platform", original);
+    rmSync(home, { recursive: true, force: true });
+  });
+  if (process.platform === "win32") return t.skip("POSIX launcher paths");
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  const environment = { HOME: home, PATH: "" };
+  const baseUrl = "https://fixture.invalid";
+  const manifestPath = join(home, "brain.manifest.json");
+  const config = join(home, ".claude.json");
+  const bin = join(home, ".brain", "bin");
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(new URL("../operations/stable-launcher.mjs", import.meta.url), join(bin, "brain.mjs"));
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const desired = mcpRegistrationDescriptor(manifest, manifestPath, { baseUrl, environment });
+  assert.equal(desired.args[0], join(bin, "brain.mjs"));
+  const app = join(home, "Financial Brain.app/Contents/MacOS/Financial Brain");
+  const registration = { type: "stdio", command: app, args: desired.args, env: desired.env };
+  const verified = [];
+  const reconcile = async entry => {
+    writeFileSync(config, JSON.stringify({ mcpServers: { [desired.name]: entry } }), { mode: 0o600 });
+    const before = verified.length;
+    const result = await refreshOwnerAssistantConnectionsAfterUpdate(manifest, manifestPath, {
+      baseUrl, reportInfo() {}, reportOk() {}, reportWarning() {},
+      agentOptions: { environment, platform: "darwin", targets: ["claude-code-mcp"],
+        updateClaudeConfigInPlace: true, adminKeyPersistencePlan: () => null,
+        readAdminKeyDurably: () => "synthetic-marker",
+        verifyMcpRuntime(next) { verified.push(next.command); return next.command === desired.command; },
+        runCommand: () => assert.fail("the old command must never run") },
+    });
+    assert.deepEqual(verified.slice(before), [desired.command]);
+    return { result, saved: JSON.parse(readFileSync(config, "utf8")).mcpServers[desired.name] };
+  };
+  for (const args of [desired.args, [desired.installerServerPath]]) {
+    const { result, saved } = await reconcile({ ...registration, args });
+    assert.deepEqual(result.wired, ["Claude Code"]);
+    assert(mcpRegistrationIsExact(saved, desired));
+  }
+  for (const change of [
+    { command: app.replace("Financial Brain.app", "Other.app") },
+    { command: app.slice(1) },
+    { command: home + "/../" + app.slice(1) },
+    { args: [join(home, "foreign", "brain-mcp.mjs")] },
+    { env: { ...desired.env, BRAIN_MANIFEST: join(home, "other.json") } },
+    { env: { ...desired.env, BRAIN_URL: "https://other.invalid" } },
+    { env: { ...desired.env, EXTRA: "foreign" } },
+  ]) {
+    const entry = { ...registration, ...change };
+    const { result, saved } = await reconcile(entry);
+    assert.equal(result.claudeOwnerEntryCollision, true);
+    assert.deepEqual(saved, entry);
+  }
+});

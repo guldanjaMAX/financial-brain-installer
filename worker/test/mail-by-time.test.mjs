@@ -9,10 +9,32 @@ import { connectorScopedEnvironment } from '../src/lib/connector-read-boundary.j
 import { storedMail } from '../src/lib/mail-listing.js';
 import { mailQuestion } from '../src/lib/mail-question.js';
 import { NOW, at, mailBrain, today, yesterday } from './helpers/mail-brain.mjs';
+import { unreadInputsReason } from '../src/lib/unread-inputs.js';
 
 const first = reply => reply.answer.split('\n')[0];
 const refs = reply => reply.citations.map(citation => citation.ref);
 const plainWords = reply => assert.doesNotMatch(reply.answer, /\bUTC\b|receipt|projection|corpus|confidence|\d+%/i);
+
+test('laptop Outlook mail uses the saved arrival instant, not midnight UTC of the local day', async t => {
+  const brain = mailBrain(t, { sources:{ outlook:today('13:40') } });
+  for (const [id, day, stamp] of [['a', '21', today('08:00')], ['b', '21', today('09:33')], ['c', '20', yesterday('23:59')]]) {
+    brain.save(id, '2026-12-' + day + 'T00:00:00Z', { source:'outlook', dateSource:'microsoft:provider_timestamp',
+      meta:{ folder_id:'inbox', original_received_at:new Date(stamp).toISOString() } });
+  }
+  const reply = await brain.search('What emails did I get today?');
+  assert.match(reply.answer, /9:33 AM/);
+  assert.match(reply.answer, /8:00 AM/);
+  assert.doesNotMatch(reply.answer, /Subject c/);
+  assert.match(first(await brain.search('What is my newest email?')), /9:33 AM/);
+});
+
+test('the newest dated Outlook item in email status uses the arrival time', async t => {
+  const brain = mailBrain(t, { sources:{ outlook:today('13:40') } });
+  brain.save('a', '2026-12-21T00:00:00Z', { source:'outlook', dateSource:'microsoft:provider_timestamp',
+    meta:{ folder_id:'inbox', original_received_at:new Date(today('09:33')).toISOString() } });
+  const reply = await brain.think('Is my email up to date?');
+  assert.match(reply.answer, /Newest dated item today at 9:33 AM/);
+});
 
 test('a slow side check never pushes the newest mail out of the answer', async t => {
   // The source check of a big Brain runs far longer than its time limit, and
@@ -448,4 +470,160 @@ test('the time list never walks the whole mailbox', async t => {
     assert.ok(plan.some(step => /\bd USING INDEX idx_documents_date\b/.test(step)), plan.join('\n'));
     assert.ok(!plan.some(step => /SCAN (?:d|c)\b(?! USING INDEX idx_documents_date)/.test(step)), plan.join('\n'));
   }
+});
+
+test('a matched re-read count stays in answers about older mail without hiding newer evidence',async t=>{
+  const brain=mailBrain(t);
+  brain.save('prior',yesterday('11:45'));
+  brain.save('fresh',today('13:15'));
+  brain.db.prepare(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,metrics_version,docs_added,docs_failed,docs_refused)
+    VALUES ('checking','gmail','incremental',?,?,0,1,1,0,0)`).run(NOW-90_000,NOW-60_000);
+  const event=brain.db.prepare("INSERT INTO source_events(source_name,event,at,detail) VALUES ('gmail','ingest',?,?)");
+  const detail='gmail incremental catching up; older_waiting=3; newest_mail=1; unreadable=0; more_history=1; withheld_for_secrets=0 run_id=';
+  event.run(new Date(NOW-60_000).toISOString(),detail+'checking');
+  const reply=await brain.think('what mail did I get yesterday');
+  assert.deepEqual(refs(reply),['prior']);
+  assert.match(reply.answer,/some older mail is still waiting/i);
+  assert.doesNotMatch(reply.answer,/confidence|\d+%/i);
+  assert.deepEqual(refs(await brain.think('what is my newest email')),['fresh']);
+  event.run(new Date(NOW-30_000).toISOString(),detail+'different');
+  assert.doesNotMatch((await brain.think('what mail did I get yesterday')).answer,/some older mail is still waiting/i);
+});
+
+/** One clean load on December 1, then one load a day. */
+function dailyLoads(t, last, { walk = 1, refusal = null, error = null } = {}) {
+  const mailbox = mailBrain(t, { sources:{ gmail:last } });
+  const run = mailbox.db.prepare(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,metrics_version,docs_added,refusal_reason,error)
+    VALUES (?,'gmail','incremental',?,?,?,1,12,?,?)`);
+  const first = Date.parse(at('01', '09:00'));
+  run.run('clean', first - 60_000, first, 1, null, null);
+  for (let ago = 19; ago >= 0; ago--) run.run('run-' + ago, NOW - ago * 86_400_000 - 14 * 60_000, NOW - ago * 86_400_000 - 13 * 60_000, walk, refusal, error);
+  mailbox.save('kickoff', '2026-11-28T09:00:00-07:00', { from:'Owen Park <owen@example.invalid>', subject:'Kickoff' });
+  mailbox.save('roof', today('12:50'), { subject:'Roof' });
+  return mailbox;
+}
+const NARROW = ['What is the latest email from Owen Park?', 'Did I get any email from Owen Park today?', 'What emails did I get on November 28?', 'What is my newest email?'];
+
+test('a mailbox with a locked attachment was last loaded today, not on its last day without one', async t => {
+  const refusal = unreadInputsReason({ version:1, count:3, reasons:{ attachment:3 }, retrying:0, review:3 });
+  const mailbox = dailyLoads(t, today('13:40'), { refusal });
+  for (const q of NARROW) {
+    const { answer } = await mailbox.think(q);
+    assert.match(answer, /^Mail was last loaded today, Monday, December 21, at 1:40 PM\. Anything that came in after that is not here yet\.$/m, q);
+    assert.doesNotMatch(answer, /December 1\b/, q);
+  }
+});
+
+test('a question about one person or one day still knows that newer mail is here', async t => {
+  for (const [last, load, words] of [
+    // A load that saved all it asked for is a load. That older mail is left stands behind it.
+    [today('13:40'), { walk:0 }, /^Mail was last loaded today, Monday, December 21, at 1:40 PM\. Anything that came in after that is not here yet\.\nMore mail is still being loaded, so some of it is not here yet\.$/m],
+    [at('01', '09:00'), { error:'INGEST_FAILED' }, /^Mail was last fully loaded on Tuesday, December 1, at 9:00 AM\. Some newer mail is here too, but maybe not all of it\.$/m]]) {
+    const mailbox = dailyLoads(t, last, load);
+    for (const q of NARROW) assert.match((await mailbox.think(q)).answer, words, q);
+    t.mock.timers.reset();
+  }
+});
+
+test('mail that really stopped is not called newer because of a later event or file', async t => {
+  const mailbox = mailBrain(t, { sources:{ gmail:at('01', '09:00'), calendar:today('13:40') } });
+  mailbox.save('kickoff', '2026-11-28T09:00:00-07:00', { from:'Owen Park <owen@example.invalid>', subject:'Kickoff' });
+  mailbox.save('later', today('12:50'), { source:'calendar', subject:'Site visit' });
+  for (const q of NARROW) assert.match((await mailbox.think(q)).answer,
+    /^Mail was last loaded on Tuesday, December 1, at 9:00 AM\. Anything that came in after that is not here yet\.$/m, q);
+});
+
+test('thousands of newer files do not hide that newer mail is here', async t => {
+  const mailbox = dailyLoads(t, at('01', '09:00'), { error:'INGEST_FAILED' });
+  mailbox.save('visit', at('19', '09:00'), { from:'Owen Park <owen@example.invalid>', subject:'Site visit' });
+  mailbox.db.exec("UPDATE documents SET deleted_at='2026-12-21' WHERE source_id='roof'");
+  mailbox.db.exec('BEGIN');
+  for (let i = 0; i < 2_100; i++) mailbox.save('file-' + i, new Date(NOW - 3_600_000 - i * 1000).toISOString(), { source:'drive', text:false });
+  mailbox.db.exec('COMMIT');
+  for (const q of ['What is the latest email from Owen Park?', 'What emails did I get on December 19?', 'What is my newest email?']) {
+    const { answer } = await mailbox.think(q);
+    assert.match(answer, /Site visit/, q);
+    assert.match(answer, /^Mail was last fully loaded on Tuesday, December 1, at 9:00 AM\. Some newer mail is here too, but maybe not all of it\.$/m, q);
+  }
+});
+
+test('dated sender searches use the exact mailbox before ranking or sorting a page', async t => {
+  const brain = mailBrain(t);
+  const address = 'lark.day@example.invalid';
+  const label = 'Lark Day ' + address;
+  brain.save('old', yesterday('11:05'), { from:'Lark Day <' + address + '>', subject:label });
+  brain.save('actual', today('08:41'), { from:'Studio <LARK.DAY@example.invalid>', subject:'Wind gauge' });
+  brain.save('lookalike', today('09:05'), { from:'Lark Day <lark-day@example.invalid>' });
+  brain.save('display', today('09:06'), { from:'"' + address + '" <elsewhere@example.invalid>' });
+  brain.save('sent', today('09:10'), { from:address, labels:['SENT'] });
+  for (let i = 0; i < 55; i++) brain.save('noise' + i, today('10:00'), { subject:label, body:'Forwarded\nFrom: ' + address });
+
+  const reply = await brain.desktop('brain_search', { q:label, from:yesterday('00:00').slice(0, 10), sort:'newest', limit:1 });
+  assert.ok(brain.calls.sql.length, 'the Worker queried the saved records');
+  assert.equal(reply.results[0]?.id, 'gmail:actual');
+  assert.match(first(reply), /Wind gauge/);
+  assert.ok(brain.calls.listing > 0);
+  assert.equal(brain.calls.vectors, 0);
+  plainWords(reply);
+  const exact = await brain.search('latest mail from ' + address);
+  assert.equal(refs(exact)[0], 'actual');
+  assert.equal(mailQuestion('invoice about ' + address, { from:yesterday('00:00') }), null);
+  assert.equal(mailQuestion(label), null, 'an undated contact search stays a contact search');
+});
+
+for (const [label, q] of [['sender', 'last email from Quartz'], ['topic', 'cedar sketch']]) {
+  test(`a failed Gmail check warns about newer replies beside a saved ${label} result`, async t => {
+    const brain = mailBrain(t, { sources: { gmail: today('11:06'), 'gmail-other': today('13:39') } });
+    brain.save('sketch', today('10:30'), { subject: 'Cedar sketch', body: 'Please review the cedar sketch.' });
+    brain.save('other', today('12:37'), { source: 'gmail-other', subject: 'Glasswork', from: 'Finch <finch@example.invalid>' });
+    const run = brain.db.prepare(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,metrics_version,error)
+      VALUES (?,'gmail','incremental',?,?,?,1,?)`);
+    run.run('broken', NOW - 510_000, NOW - 480_000, 0, 'INGEST_FAILED');
+    const notice = 'Gmail (gmail) does not load by itself. Nothing that came in after Mon, Dec 21, 2026, 11:06 AM is here. The last try, Mon, Dec 21, 2026, 1:44 PM, did not finish, so newer emails may be missing.';
+    const args = { q, sort: 'newest' };
+    const result = await brain.desktop('brain_search', args);
+    assert.ok(result.results.some(row => row.id === 'gmail:sketch'));
+    assert.ok(result.gaps.some(gap => gap.type === 'sync_broken' && gap.source === 'gmail'));
+    assert.match(result.answer, /cedar sketch/i);
+    assert.ok(result.answer.includes(notice), result.answer);
+    assert.ok(result.answer.indexOf(notice) > result.answer.search(/cedar sketch/i));
+    assert.ok(result.answer.includes('Missing or counted twice: ' + notice));
+    assert.equal(result.answer.split(notice).length, 2);
+    assert.ok(result.confidence.missing.includes(notice));
+    assert.ok(result.confidence.percent < 90);
+    plainWords(result);
+    const phone = JSON.parse(await brain.phone('search', { query: q }));
+    assert.ok(phone.results.some(row => row.id === 'gmail:sketch'));
+    assert.ok(phone.answer.includes('Missing or counted twice: ' + notice));
+    assert.ok(phone.confidence.percent < 90);
+    plainWords(phone);
+
+    const other = await brain.desktop('brain_search', { q: 'glasswork', source: 'gmail-other' });
+    assert.ok(other.results.some(row => row.id === 'gmail-other:other'));
+    assert.ok(!other.answer.includes(notice));
+    run.run('done', NOW - 140_000, NOW - 130_000, 1, null);
+    const current = await brain.desktop('brain_search', args);
+    assert.ok(current.results.some(row => row.id === 'gmail:sketch'));
+    assert.ok(!current.answer.includes(notice));
+  });
+}
+
+test('a dated exact sender still leads when a newer mailbox check failed', async t => {
+  const brain = mailBrain(t, { sources: { gmail: today('11:06') } });
+  const address = 'north.wind@example.invalid';
+  brain.save('match', today('08:41'), { from: 'Studio <' + address + '>', subject: 'Weather vane' });
+  brain.save('near', today('09:05'), { from: 'North Wind <north-wind@example.invalid>', subject: 'Other parcel' });
+  brain.db.prepare(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,metrics_version,error)
+    VALUES ('broken','gmail','incremental',?,?,0,1,'INGEST_FAILED')`).run(NOW - 510_000, NOW - 480_000);
+  const result = await brain.desktop('brain_search', {
+    q: 'North Wind ' + address, from: yesterday('00:00').slice(0, 10), sort: 'newest', limit: 1,
+  });
+  assert.ok(brain.calls.listing > 0);
+  assert.equal(result.results[0]?.id, 'gmail:match');
+  assert.match(first(result), /Weather vane/);
+  assert.ok(result.gaps.some(gap => gap.type === 'sync_broken' && gap.source === 'gmail'));
+  assert.ok(result.answer.includes('Missing or counted twice: Gmail does not load by itself. Nothing that came in after Mon, Dec 21, 2026, 11:06 AM is here. The last try, Mon, Dec 21, 2026, 1:44 PM, did not finish, so newer emails may be missing.'));
+  assert.equal(result.answer.match(/did not finish, so newer emails may be missing/g)?.length, 1);
+  assert.ok(result.confidence.percent < 90);
+  plainWords(result);
 });

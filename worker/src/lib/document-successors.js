@@ -10,7 +10,7 @@ export const SUCCESSOR_DISCOVERY_TIMEOUT_MS = 1_000;
 export async function discoverDocumentSuccessors(env, rows, { filters = {}, access = null, scope = null, question = "", assess = row => row, boundThinkText = false, onIncompleteProjection } = {}) {
   const ids = [...new Set(rows.map(r => r.doc_uid).filter(Boolean))].slice(0,50);
   if (!ids.length || !env.DB) return rows;
-  const f = filterSql(filters, 'c', 2);
+  const f = filterSql(filters, 'c', 2, { named: true });
   const s = scopeSql(scope, 'd', f.nextParam);
   const a = documentAccessSql(access, 'c', 'd', s.nextParam);
   const boundary = pointer => `d.deleted_at IS NULL${f.clause}${s.clause}${a.clause}${customApiVisibilitySql('d',pointer)}`;
@@ -135,7 +135,7 @@ export async function discoverDocumentSuccessors(env, rows, { filters = {}, acce
 // title/subject guess. It is disabled once overload recovery is selected.
 export async function discoverCorrectionSearchSeeds(env,query,{filters={},scope=null,access=null,boundThinkText=false,onIncompleteProjection}={}) {
   const terms=keywordSearchTerms(query);if(!terms)return [];
-  const f=filterSql(filters,'c',2),s=scopeSql(scope,'d',f.nextParam),a=documentAccessSql(access,'c','d',s.nextParam);
+  const f=filterSql(filters,'c',2,{ named:true }),s=scopeSql(scope,'d',f.nextParam),a=documentAccessSql(access,'c','d',s.nextParam);
   const boundary=pointer=>`d.deleted_at IS NULL${f.clause}${s.clause}${a.clause}${customApiVisibilitySql('d',pointer)}`;
   try {
     const result=await readWithCustomApiVisibility(env,pointer=>env.DB.prepare(`/* verified-correction-search */

@@ -145,6 +145,8 @@ for (const platform of ["darwin", "win32"]) {
     const definition = buildDailyRefreshDefinition(f.plan, definitionOptions);
     const settings = {
       platform, home: f.home, principal: "fixture-principal", brainModule: {}, buildPlan: async () => f.plan, definitionOptions,
+      // Same private lock folder as the child above. A Mac that plays Windows has no ProgramData.
+      machineLockRoot: join(f.root, "lifecycle-locks"),
       expectedDefinitionHash: definition.definition_hash,
       inspectSchedule() { inspections++; return { installed: false }; },
       appendObservation() {}, silent: true,
@@ -187,7 +189,8 @@ for (const platform of ["darwin", "win32"]) {
     assert.equal(result.status, "complete");
     assert.equal(runs, 1);
     assert.deepEqual(routeEvents, ["release", "proof"]);
-    assert.equal(progressAcls, platform === "win32" ? 1 : 0, "the new progress store reached its platform ACL decision");
+    // One write saves the progress, two name the source being read: before it starts and after it ends.
+    assert.equal(progressAcls, platform === "win32" ? 3 : 0, "every daily record reached its platform ACL decision");
   });
 }
 

@@ -116,7 +116,7 @@ test("Windows public update has one completion and one desktop restart line", ()
   reportWindowsPublicUpdateComplete(CURRENT_VERSION, line => lines.push(line));
   assert.deepEqual(lines, [
     `Done. Your Brain is now on version ${CURRENT_VERSION} and passed its checks.`,
-    "Please close Claude fully and open it again.",
+    "Close Claude and open it again.",
   ]);
 });
 

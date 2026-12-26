@@ -138,7 +138,7 @@ export function sourceCoverageFromEvidence(source, {
       refused,
       failed,
     }),
-    last_progress_at: timestamp(source?.indexing_started_at) || timestamp(source?.last_ingest_at),
+    last_progress_at: timestamp(source?.last_arrival_at) || timestamp(source?.indexing_started_at) || timestamp(source?.last_ingest_at),
     projection_pending: pending,
     waiting_on_owner_machine: OWNER_MACHINE_KINDS.has(kind) &&
       ["manual", "unscheduled", "stale", "broken", "review"].includes(String(source?.state || "")),

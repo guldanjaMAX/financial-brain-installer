@@ -23,6 +23,10 @@ export function finishForwardFixture(t,{acceptanceOptions={},schema=70,setupMade
   writeFileSync(join(root,'.brain-admin-key'),KEY,{mode:0o600});
   const db=new DatabaseSync(join(root,'fixture.sqlite'));
   if(!reopen){
+  // Only the historical fixture is batched. Commit before taking the witness
+  // or starting the update. Every migration and kill point under test still
+  // runs on the real file with SQLite's normal durability settings.
+  db.exec('BEGIN');
   db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT,applied_at TEXT,checksum TEXT)');
   for(const name of readdirSync(new URL('../../migrations/d1/',import.meta.url)).filter(n=>/^\d+.*\.sql$/u.test(n)&&Number.parseInt(n,10)<=(setupMade?72:schema)).sort()){
     const sql=readFileSync(new URL('../../migrations/d1/'+name,import.meta.url),'utf8');
@@ -37,6 +41,7 @@ export function finishForwardFixture(t,{acceptanceOptions={},schema=70,setupMade
   db.prepare("INSERT INTO install_state(id,client_slug,product_version,schema_version,gate_version,installed_at,vector_projection_status) VALUES(1,'fixture','0.4.36',?,4,'2026-11-01T00:00:00Z','verified')").run(setupMade?73:schema);
   db.exec("INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash) VALUES('upload:fixture','upload','fixture','fixture',1793491200000,'fixture')");
   db.exec("INSERT INTO fin_transactions(txn_uid,account_slug,posted_on,amount_minor,direction,provenance,basis_state,recorded_at) VALUES('fixture-txn','fixture-account','2026-11-01',12345,'outflow','owner_stated','confirmed','2026-11-01T00:00:00Z')");
+  db.exec('COMMIT');
   }
   t.after(()=>{db.close();if(!providedRoot)rmSync(root,{recursive:true,force:true});});
   const witness=()=>({

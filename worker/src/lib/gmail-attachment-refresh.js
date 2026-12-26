@@ -1,6 +1,6 @@
 import {prepare,preparedPayloadDigest} from './commit-boundary.js';
 import {prepareD1RefreshDocument,expectedD1ContentHash,chunkText,chunkGeometry} from './store.js';
-import {scanEnvelope,sanitizeEnvelope} from './secret-scan.js';
+import {maskMailEnvelope,scanEnvelope,sanitizeEnvelope} from './secret-scan.js';
 import {restampFirstPartySourceProvenance} from './provenance-receipt.js';
 import {googleContentObligation} from './google-content-debt.js';
 import {gmailDigest,gmailRefreshError} from './gmail-refresh-protocol.js';
@@ -45,14 +45,14 @@ export async function buildGmailAttachmentUnit({env,row,cursor,proposal,next,gua
       outcomes[position.index]={status:result.status,size:0,proofs:[],complete:true};
       return {...next,guards:[...guards,attachmentMetadataStatement(row.source,context.anchor,outcomes,null),...completionStatements(),...receipts(null)]};
     }
-    const incoming=result.envelope,attachment=incoming?.metadata?.attachment;
+    const incoming=maskMailEnvelope(result.envelope),attachment=incoming?.metadata?.attachment;
     if(incoming?.source_type!==row.source||incoming.source_id!==id+'#mime'+descriptor.mimePartPath||
       incoming.metadata?.family_of!==row.source+':'+id||incoming.metadata?.part_of||incoming.source_original_receipt||
       attachment?.parent_message_id!==id||attachment.mime_part_path!==descriptor.mimePartPath||attachment.status!==result.status||
       typeof incoming.content!=='string'||new TextEncoder().encode(JSON.stringify(incoming)).length>ATTACHMENT_STAGED_MAX_BYTES||
       scanEnvelope(incoming).shouldRefuse)throw gmailRefreshError();
     if(['extracted','incomplete'].includes(result.status)&&result.size>EMAIL_ATTACHMENT_LIMITS.fileBytes)throw gmailRefreshError();
-    const safe=restampFirstPartySourceProvenance(sanitizeEnvelope(incoming),{textSource:'native',textReliable:result.status==='extracted'&&incoming.text_reliable===true});
+    const safe=restampFirstPartySourceProvenance(sanitizeEnvelope(incoming),{textSource:'native',textReliable:result.status==='extracted'&&incoming===result.envelope&&incoming.text_reliable===true});
     parts=attachmentParts(safe,chunkGeometry(env));
     if(parts.length!==result.partCount||!parts.length)throw gmailRefreshError();
     envelope=parts[0];
@@ -79,10 +79,10 @@ export async function buildGmailAttachmentUnit({env,row,cursor,proposal,next,gua
 
   function completionStatements() {
     const pending=JSON.parse(next.nextCursor).pending?.attachments;
-    const unfinished=!!pending;
+    const unfinished=!!pending || outcomes.length!==position.total || Array.from(outcomes).some(x=>!x?.complete);
     const missing=outcomes.some(x=>!x||!x.complete||!['extracted','inline_excluded'].includes(x.status));
     const body=context.meta.gmail_attachment_body_pending;
-    const obligation=unfinished?'GMAIL_CLOUD_ATTACHMENTS_PENDING':body?'GMAIL_CLOUD_BODY_PENDING':missing?'GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED':null;
+    const obligation=unfinished?'GMAIL_CLOUD_ATTACHMENTS_PENDING':body?(!completion&&context.withheld?'GMAIL_CLOUD_BODY_RECHECKED':'GMAIL_CLOUD_BODY_PENDING'):missing?'GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED':null;
     return completion?completion({obligation,outcomes,unfinished,body}):[googleContentObligation(row.source,id,obligation)];
   }
 }

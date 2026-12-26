@@ -3,6 +3,7 @@
 // each reply also says its listed amounts as dollars, with what they add up
 // to. The rows and their cents stay exactly as they are.
 import { moneyMinorDigits, moneyText } from './money-format.js';
+import { movementWarning } from './money-query-exclusions.js';
 import { MONEY_TABLE_COLUMNS } from './money-query-columns.js';
 
 const CENTS = /(?:^|_)(?:minor|cents)$/;
@@ -106,40 +107,76 @@ function readSql(sql) {
     let at = 0;
     if (++steps > 5000) return null;
     const group = () => { const end = closing(tokens, at), inner = tokens.slice(at + 1, end); at = end + 1; return inner; };
-    const sum = () => { let unit = product(); while (mark(tokens[at], '+', '-')) { at++; unit = both(unit, product()); } return unit; };
+    // Follow the sign down to each unsigned movement. An outer ABS removes
+    // the sign of a net, unlike ABS on a single branch inside the CASE.
+    const signed = read => {
+      const prior = trace;
+      if (mark(tokens[at++], '-') && !trace.absolute) trace = { ...trace, sign: -trace.sign };
+      const unit = read();
+      const multiplier = trace !== prior && /^#1(?:\.0*)?$/.test(unit);
+      trace = prior;
+      return multiplier ? '#-1' : unit;
+    };
+    const sum = () => { let unit = product(); while (mark(tokens[at], '+', '-')) unit = both(unit, signed(product)); return unit; };
     const product = () => {
-      let unit = part();
+      const prior = trace;
+      trace = { ...trace, signs: new Set() };
+      let unit = part(), sign = 1;
       while (mark(tokens[at], '*', '/')) {
         const divided = tokens[at++].v === '/', by = part(), one = /^#1(?:\.0*)?$/;
+        if (!divided && (unit === '#-1' || by === '#-1')) {
+          sign = -sign;
+          unit = unit === '#-1' ? by : unit;
+          continue;
+        }
         // Dividing by 100 without a point drops the cents, so only 100.0 gives dollars.
         unit = divided ? unit === 'cents' && /^#100\.0*$/.test(by) ? 'dollars' : null : one.test(by) ? unit : one.test(unit) ? by : null;
       }
+      for (const side of trace.signs) prior.signs.add(side * sign);
+      trace = prior;
       return unit;
     };
     const cases = () => {
-      const results = []; let from = null, nested = 0;
+      const start = at, results = [];
+      let from = null, nested = 0, condition, subject, side = 0, otherwise = 0, count = 0;
       for (; at < tokens.length; at++) {
         if (mark(tokens[at], '(')) at = closing(tokens, at);
         else if (word(tokens[at], 'case')) nested++;
         else if (nested) nested -= word(tokens[at], 'end') ? 1 : 0;
         else if (word(tokens[at], 'when', 'then', 'else', 'end')) {
-          if (from !== null) results.push(tokens.slice(from, at));
+          if (from !== null) results.push(amount(tokens.slice(from, at), side ? { ...trace, side } : trace));
+          if (word(tokens[at], 'when')) {
+            subject ??= tokens.slice(start, at);
+            condition = at + 1;
+            count++;
+          } else if (word(tokens[at], 'then')) {
+            const test = tokens.slice(condition, at);
+            const predicate = subject?.length ? [...subject, { kind: 'mark', v: '=' }, ...test] : test;
+            side = required(predicate);
+            otherwise = count === 1 ? -sideOf(predicate) : 0;
+          } else if (word(tokens[at], 'else')) side = otherwise;
+          else { at++; return results.reduce(both, 'nothing'); }
           from = word(tokens[at], 'then', 'else') ? at + 1 : null;
-          if (word(tokens[at], 'end')) { at++; return results; }
         }
       }
-      return [[]];
+      return null;
     };
     const called = name => {
       const items = split(group()).map(item => word(item[0], 'distinct') ? item.slice(1) : item), [first, second] = items;
       trace.functions.add(name);
+      let inner = name === 'abs' ? { ...trace, absolute: true } : trace;
       while (word(tokens[at], 'filter', 'over')) {
         if (word(tokens[at++], 'over')) trace.functions.add('over');
-        if (mark(tokens[at], '(')) group(); else at++;
+        if (!mark(tokens[at], '(')) { at++; continue; }
+        const clause = group(), side = word(clause[0], 'where') && required(clause.slice(1));
+        if (side) inner = { ...inner, side };
       }
-      if (['sum', 'total', 'avg', 'abs', 'nullif', 'lag', 'lead', 'first_value', 'last_value'].includes(name)) return amount(first, trace);
+      if (['sum', 'total', 'avg', 'abs', 'nullif', 'lag', 'lead', 'first_value', 'last_value'].includes(name)) return amount(first, inner);
       if (['min', 'max', 'coalesce', 'ifnull'].includes(name)) return together(items, trace);
-      if (name === 'iif') return together(items.slice(1), trace);
+      if (name === 'iif') {
+        const side = sideOf(first);
+        return side && items.length === 3 ? both(amount(second, { ...trace, side }), amount(items[2], { ...trace, side: -side })) : together(items.slice(1), trace);
+      }
       if (name === 'round') {
         const unit = amount(first, trace);
         return unit === 'dollars' && !(second?.length === 1 && Number(second[0].v) >= 2) ? null : unit;
@@ -158,11 +195,11 @@ function readSql(sql) {
         trace.functions.add('select');
         return together(statement(inner)[0]?.parts ?? [[]], trace);
       }
+      if (mark(token, '-', '+')) return signed(part);
       at++;
-      if (mark(token, '-', '+')) return part();
       if (token?.kind === 'number') return Number(token.v) === 0 ? 'nothing' : '#' + token.v;
       if (word(token, 'null')) return 'nothing';
-      if (word(token, 'case')) return together(cases(), trace);
+      if (word(token, 'case')) return cases();
       if (!named(token)) return null;
       if (mark(tokens[at], '(')) return called(token.v);
       while (mark(tokens[at], '.')) at += 2;
@@ -184,6 +221,7 @@ function readSql(sql) {
     }
     if (!ledger) return parts.length ? 'nothing' : null;
     trace.columns.add(name);
+    if (NO_SIGN.includes(name)) trace.signs.add(trace.side * trace.sign);
     return ledger;
   }
 
@@ -193,12 +231,86 @@ function readSql(sql) {
     return found;
   };
 
+  // True when every row of a statement is on one side: a condition that each row must meet says so, here or in the one list it reads.
+  const oneSided = new Map();
+  const direction = name => {
+    const parts = behind.get(name) || [];
+    return (name === 'direction' || parts.length > 0) && parts.every(p => plain(p) && p.at(-1).v === 'direction') &&
+      (behind.get('direction') || []).every(p => plain(p) && p.at(-1).v === 'direction');
+  };
+  function oneSide(tokens) {
+    let clause = null, cases = 0;
+    const source = [], where = [], groups = [], having = [];
+    for (let at = 0; at < tokens.length; at++) {
+      const token = tokens[at], end = mark(token, '(') ? closing(tokens, at) : at;
+      if (word(token, 'case')) cases++; else if (cases && word(token, 'end')) cases--;
+      if (!clause && end > at && word(tokens[at - 1], 'as')) {
+        const columns = mark(tokens[at - 2], ')') ? tokens.findLastIndex((t, i) => i < at - 2 && mark(t, '(')) : at - 1;
+        oneSided.set(tokens[columns - 1]?.v, oneSide(tokens.slice(at + 1, end)));
+      }
+      if (!cases && word(token, 'select', 'from', 'where', 'group', 'having', 'window', 'order', 'limit', 'union', 'intersect', 'except')) clause = token.v;
+      else if (clause === 'from') source.push(...tokens.slice(at, end + 1));
+      else if (clause === 'group') groups.push(...tokens.slice(at, end + 1));
+      else if (clause === 'having') having.push(...tokens.slice(at, end + 1));
+      else if (clause === 'where') where.push(...tokens.slice(at, end + 1));
+      at = end;
+    }
+    if (having.length && split(groups.slice(1)).some(g => plain(g) && direction(g.at(-1).v)) && required(having)) return true;
+    return required(where) || (mark(source[0], '(') ? oneSide(source.slice(1, closing(source, 0))) : Boolean(oneSided.get(source[0]?.v)));
+  }
+  // Every OR arm needs the same mandatory side. A scalar subquery
+  // can restrict its own rows, never the WHERE that contains it.
+  function required(tokens) {
+    if (!tokens.length || word(tokens[0], 'select', 'with')) return 0;
+    let start = 0, cases = 0, side = 0, common;
+    for (let at = 0; at <= tokens.length; at++) {
+      const t = tokens[at];
+      if (mark(t, '(')) { at = closing(tokens, at); continue; }
+      if (word(t, 'case')) cases++; else if (cases && word(t, 'end')) cases--;
+      if (t && (cases || !word(t, 'or', 'and'))) continue;
+      const term = tokens.slice(start, at);
+      side ||= mark(term[0], '(') && closing(term, 0) === term.length - 1 ? required(term.slice(1,-1)) : sideOf(term);
+      if (!word(t, 'and')) {
+        if (!side || common && common !== side) return 0;
+        common = side;
+        side = 0;
+      }
+      start = at + 1;
+    }
+    return common || 0;
+  }
+  // Only an exact test can prove the ELSE branch too. +1 means in, -1 out.
+  function sideOf(term) {
+    if (word(term[0], 'not')) return -sideOf(term.slice(1));
+    if (mark(term[0], '(') && closing(term, 0) === term.length - 1) return sideOf(term.slice(1, -1));
+    const nocase = word(term.at(-2), 'collate') && word(term.at(-1), 'nocase');
+    if (nocase) term = term.slice(0, -2);
+    if (term[0]?.kind === 'text' && mark(term[1], '=')) term = [...term.slice(2), term[1], term[0]];
+    const wrapped = word(term[0], 'lower', 'upper', 'cast') || mark(term[0], '(');
+    const open = mark(term[0], '(') ? 0 : 1, end = wrapped ? closing(term, open) : mark(term[1], '.') ? 2 : 0;
+    let column = wrapped ? term.slice(open + 1, end) : term.slice(0, end + 1);
+    if (word(term[0], 'cast') && word(column.at(-2), 'as') && word(column.at(-1), 'text')) column = column.slice(0, -2);
+    if (!plain(column) || !direction(column.at(-1).v)) return 0;
+    const rest = term.slice(end + 1);
+    const value = rest.find(t => t.kind === 'text');
+    if (!value || !['inflow', 'outflow'].includes(value.v)) return 0;
+    const raw = sql.slice(value.start + 1, value.end - 1);
+    if (!nocase && raw !== (word(term[0], 'upper') ? value.v.toUpperCase() : value.v)) return 0;
+    const op = rest.map(t => t === value ? '?' : t.kind === 'word' || t.kind === 'mark' ? t.v : '#').join('');
+    const side = value.v === 'inflow' ? 1 : -1;
+    return ['=?', '==?', 'is?', 'in(?)'].includes(op) ? side : ['<>?', '!=?', 'isnot?', 'notin(?)'].includes(op) ? -side : 0;
+  }
+
   let depth = 0;
+  if (mark(tokens.at(-1), ';')) tokens.pop();
   if (tokens.every(token => (depth += mark(token, '(') - mark(token, ')')) <= DEEPEST)) statement(tokens);
+  else unsure = true;
+  const whole = !unsure && oneSide(tokens);
   return {
-    several, joined, directed: tokens.some(({ kind, v }) => kind === 'text' && ['inflow', 'outflow'].includes(v)),
+    several, joined, direction,
+    directed: signs => whole || signs.size === 1 && !signs.has(0),
     column(key) {
-      const name = squeeze(key), trace = { columns: new Set(), functions: new Set(), open: new Set() };
+      const name = squeeze(key), trace = { columns: new Set(), functions: new Set(), open: new Set(), signs: new Set(), side: 0, sign: 1 };
       const unit = unsure ? null : follow(name, trace);
       if (unit === 'cents' || unit === 'dollars') return { unit, ...trace };
       // The guide's names say cents. A count or a number already divided by 100 is none.
@@ -239,6 +351,11 @@ const minor = ({ key, unit }, row, currency) => typeof row[key] !== 'number' ? n
 const DIRECTIONS = new Map([['inflow', 'money in'], ['outflow', 'money out']]);
 // A payee is text from a bank file: one short line, always behind the amount.
 const label = value => value === null || value === undefined ? '' : (DIRECTIONS.get(value) ?? String(value).replace(/\s+/g, ' ').trim()).replace(/^(.{39}).{2,}$/u, '$1…');
+function totalWarning(moves, currency) {
+  if (!moves.length) return null;
+  const sum = kind => moves.reduce((n, move) => n + (move[kind] || 0), 0);
+  return movementWarning({ currency, income: sum('income'), transfer: sum('transfer'), card: sum('card') });
+}
 const piped = parts => parts.filter(Boolean).join(' | ');
 const grouped = (rows, ...names) => {
   const groups = new Map();
@@ -260,6 +377,7 @@ export function inDollars(input, sql) {
   // aggregate. Accept only a direct, mandatory filter on one table.
   const only = new Set();
   const tokens = tokensOf(text);
+  const rawBank = tokens.some((token, i) => named(token) && token.v === 'fin_transactions' && word(tokens[i - 1], 'from', 'join'));
   const where = tokens.findIndex(t => word(t, 'where'));
   const [column, equals, unit, end] = tokens.slice(where + 1);
   if (where > 0 && word(column, 'currency') && mark(equals, '=') &&
@@ -279,30 +397,42 @@ export function inDollars(input, sql) {
     return known.get(row);
   };
   const added = amounts.filter(({ columns, functions }) => columns.size && [...columns].every(name => MOVEMENTS.has(name)) && !NOT_ADDED.some(name => functions.has(name)));
-  const sizes = added.some(({ columns }) => NO_SIGN.some(name => columns.has(name))), split = sizes && 'direction' in input.rows[0];
+  const sizes = added.some(({ columns }) => NO_SIGN.some(name => columns.has(name)));
+  const sideKey = Object.keys(input.rows[0]).find(key => query.direction(key.toLowerCase()) && input.rows.every(row => DIRECTIONS.has(row[key])));
+  const split = sizes && Boolean(sideKey);
   const several = new Set(input.rows.map(row => row.tenant_id)).size > 1;
+  const risks = new WeakMap();
   const total = (rows, side) => {
     const [first] = rows, currency = currencyOf(first);
     const sum = amount => rows.map(row => minor(amount, row, currency)).reduce((so_far, value) => value === null ? so_far : so_far + value, null);
     const said = rows.length > 1 && written(added, sum, currency);
-    return said ? [piped([said, several && label(first.tenant_id), split && label(first.direction), side && label(first.side ?? 'unassigned'), `${rows.length} rows`])] : [];
+    const note = said && totalWarning(rows.flatMap(row => risks.get(row) || []).filter(move => move.currency === currency), currency);
+    return said ? [[piped([said, several && label(first.tenant_id), split && label(first[sideKey]), side && label(first.side ?? 'unassigned'), `${rows.length} rows`]), note].filter(Boolean).join('. ')] : [];
   };
   // One line for each kind of money, then one for each side when business and personal are both in it.
-  const totals = rows => grouped(rows, 'tenant_id', 'currency', 'direction').flatMap(kind => {
+  const totals = rows => grouped(rows, 'tenant_id', 'currency', sideKey ?? 'direction').flatMap(kind => {
     const sides = grouped(kind, 'side');
     return [...total(kind), ...(sides.length > 1 ? sides.flatMap(side => total(side, true)) : [])];
   });
   return reply => {
     if (!reply.rows?.length) return reply;
     const part = reply.truncated || reply.page?.offset > 0 || Boolean(reply.page?.more);
-    const list = reply.rows.length > 1 && added.length > 0, unsure = sizes && !split && !query.directed;
+    const list = reply.rows.length > 1 && added.length > 0, unsure = !split && added.some(({ signs, columns }) => NO_SIGN.some(name => columns.has(name)) && !query.directed(signs));
+    if (reply.possible_moves_minor) reply.rows.forEach((row, i) => risks.set(row, reply.possible_moves_minor[i]));
     const sums = list && !part && !unsure && !query.several && !query.joined ? totals(reply.rows) : [];
-    const note = 'One line for each row, the amount first, already in dollars.' + (input.rows.some(row => !currencyOf(row)) ? ' The currency is not known for all of them. Add currency to the query.'
-      : list && part ? ' This is not the whole list, so nothing is added up. For a total, use SUM in SQL.'
-        : list && query.joined ? ' A joined list can say a row twice, so nothing is added up. For a total, use SUM in SQL.'
+    // A raw read has no transfer pairing. Only describe credits on this page.
+    const transfer = rawBank && reply.rows.some(row => row.direction === 'inflow' &&
+      row.amount_minor > 0 && /^TRANSFER_IN(?:_|$)/i.test(row.category));
+    // A cut list and a single bank row lack the direction too: a rent the owner paid was read as a deposit.
+    const untold = unsure && (list || added.every(({ functions }) => !functions.size)) ? ' Money in and money out are not told apart here. Add direction to the query.' : '';
+    const note = 'One line for each row, the amount first, already in dollars.' + (input.rows.some(row => !currencyOf(row)) ? ' The currency is not known for all of them. Add currency to the query.' + untold
+      : list && part ? ' This is not the whole list, so nothing is added up. For a total, use SUM in SQL.' + untold
+        : list && query.joined ? ' A joined list can say a row twice, so nothing is added up. For a total, use SUM in SQL.' + untold
           : list && unsure ? ' Money in and money out are not told apart here, so nothing is added up. Add direction to the query.'
-            : sums.length ? ' totals adds up only these rows.' : '');
-    return { in_dollars: { rows: reply.rows.map(line), ...(sums.length && { totals: sums }),
+            : sums.length ? ' totals adds up only these rows.' : untold) +
+      (transfer ? ' A transfer label alone does not show who sent the deposit or whether it was income.' : '');
+    return { in_dollars: { rows: reply.rows.map((row, i) =>
+      [line(row), reply.possible_overstatement?.[i]].filter(Boolean).join('. ')), ...(sums.length && { totals: sums }),
       ...Object.fromEntries(['excluded', 'adjacent_january_candidates'].filter(name => reply[name]?.length).map(name => [name, reply[name].map(line)])),
       ...(reply.groups?.length && { groups: reply.groups.map(({ payee, count, currency, subtotal_minor }) => piped([moneyText(Number(subtotal_minor), currency), label(payee), `${count} rows`])) }),
       ...(reply.example && { example: moneyText(reply.example.cents, reply.example.currency) }), note }, ...reply };
@@ -311,12 +441,16 @@ export function inDollars(input, sql) {
 
 /** The month totals of the overview as dollars, and what the listed months add up to. */
 export function monthsInDollars(months) {
-  const rows = months.flatMap(({ month, totals }) => totals.filter(total => total.row_count > 0).map(total => ({ month, ...total })));
+  const rows = months.flatMap(({ month, from, through, totals }) => totals.filter(total => total.row_count > 0)
+    .map(total => ({ month: from ? `${month} (${from} through ${through})` : month, ...total })));
   if (!rows.length) return null;
   const written = list => [['money in', 'money_in'], ['money out', 'money_out'], ['income', 'income'], ['spending', 'expense']]
     .map(([name, field]) => [name, list.map(row => row[field + '_minor'])]).filter(([, values]) => values.every(Number.isSafeInteger))
     .map(([name, values]) => `${name} ${moneyText(values.reduce((sum, value) => sum + value, 0), list[0].currency)}`).join(', ');
-  const currencies = list => grouped(list, 'currency').map(written).join('; '), listed = grouped(rows, 'month');
+  const currencies = list => grouped(list, 'currency').map(group => {
+    const note = totalWarning(group.map(row => row.possible_moves).filter(Boolean), group[0].currency);
+    return [written(group), note].filter(Boolean).join('. ');
+  }).join('; '), listed = grouped(rows, 'month');
   return { months: Object.fromEntries(listed.map(list => [list[0].month, currencies(list)])),
     ...(listed.length > 1 && { total: { [`${listed[0][0].month} through ${listed.at(-1)[0].month}`]: currencies(rows) } }),
     note: 'Already in dollars. The fields named *_minor are whole cents: 123456 is $1,234.56. A month without any rows is not listed.' };

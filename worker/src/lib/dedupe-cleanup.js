@@ -17,10 +17,12 @@ const head=`(SELECT h.doc_uid FROM documents h WHERE likelihood(h.content_hash=d
 
 // Also require contiguous physical ranges, including retained rows. A shorter
 // active revision must never donate its hidden tail to a promoted copy.
-const exact=`${eligible('d')} AND ${eligible('h')} AND ${sameGroup('d','h')}
+// D1 stops at 100 nested conditions, and every AND in one unbracketed row nests
+// one deeper. The brackets keep the guard in collapse() at 79 instead of 117.
+const exact=`(${eligible('d')}) AND (${eligible('h')}) AND ${sameGroup('d','h')}
   AND ${pointer('d')} IS NULL AND ${pointer('h')} IS NULL AND NOT ${hasCopies('d')}
   AND h.doc_uid=${head}
-  AND ${samePhysical('d','h')}`;
+  AND (${samePhysical('d','h')})`;
 
 const cursorSql=`SELECT CAST(detail AS INTEGER) AS position FROM source_events
   WHERE source_name='@dedupe' AND event='dedupe_page' ORDER BY at DESC,id DESC LIMIT 1`;

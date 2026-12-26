@@ -75,6 +75,27 @@ const bodiesOf = row => row && typeof row === 'object' ? Object.entries(row).fil
 const identityField = /\b(?:(?:ssn|social[\s_-]+security(?:[\s_-]+(?:number|no))?|taxpayer[\s_-]+(?:id|identification)(?:[\s_-]+number)?)\s*[:#=]?\s*(?:\d{3}[ -]?\d{2}[ -]?\d{4}|[x*]{3}[ -]?[x*]{2}[ -]?\d{4})|(?:passport|driver['’]?s?[\s_-]+licen[cs]e|national[\s_-]+id)\s*(?:number|no\.?|#)\s*[:#=]?\s*[a-z0-9][a-z0-9 -]{4,}|(?:date[\s_-]+of[\s_-]+birth|dob)\s*[:=]\s*\d{1,4}[-/]\d{1,2}[-/]\d{1,4})\b/i;
 const identityKey = /^(?:ssn|social[\s_-]+security(?:[\s_-]+number)?|passport[\s_-]+(?:number|no)|driver['’]?s?[\s_-]+licen[cs]e[\s_-]+(?:number|no)|national[\s_-]+id|taxpayer[\s_-]+(?:id|identification)[\s_-]+number|date[\s_-]+of[\s_-]+birth|dob)$/i;
 
+// Calendar entries are plans. Mask only the number, keeping names, clocks,
+// punctuation and the alphabetic part of a document number intact.
+const identityNumber = /(?<!\d)\d{3}[ -]\d{2}[ -]\d{4}(?!\d)|\b(?:ssn|social[ _-]+security|taxpayer[ _-]+(?:id|identification)|ein|tin|itin|tax[ _-]+id|passport|driver['’]?s?[ _-]+licen[cs]e|national[ _-]+id|identity[ _-]+card|id|licen[cs]e|date[ _-]+of[ _-]+birth|dob)(?:[ _-]*(?:number|no\.?))?\s*[:#=]?\s*(?:(?:\d{1,4}[-/]){2}\d{1,4}|(?:[x*]{3}[ -]?[x*]{2}[ -]?)?\d{4,}|(?:[a-z]{0,4}[ -]?)?\d[\da-z-]{2,}(?: \d{2,})*)\b/gi;
+const digits = text => String(text).replace(/\d/g, '•');
+export const maskMeetingText = text => String(text ?? '').replace(identityNumber, digits);
+
+export function meetingView(row) {
+  if (!/^calendar:(?:event_start|all_day_start)$/.test(row?.date_source || '') ||
+      row.platform === 'drive' || row.source_kind === 'drive') return row;
+  const copy = (value, key) => {
+    if (value == null) return value;
+    if (Array.isArray(value)) return value.map(item => copy(item, key));
+    if (typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, copy(v, k)]));
+    if (identityKey.test(key)) return digits(value);
+    // Transport identifiers, date fields and revision proofs must round-trip.
+    if (typeof value !== 'string' || /^(?:.*_uid|source_id|id|ref|revision|evidence_revision|ts|occurred_at|date_source|uri)$/.test(key)) return value;
+    return maskMeetingText(value);
+  };
+  return copy(row, '');
+}
+
 function stringsIn(value, seen = new Set()) {
   if (typeof value === 'string') return [value];
   if (!value || typeof value !== 'object' || seen.has(value)) return [];
@@ -87,6 +108,16 @@ function hasIdentityField(value, seen = new Set()) {
   seen.add(value);
   return Object.entries(value).some(([key, item]) =>
     (identityKey.test(key) && item !== null && item !== undefined && item !== '') || hasIdentityField(item, seen));
+}
+
+// The calendar exception covers the plan, not the people on it. The full
+// reading carries attendee labels in the body even when metadata was pruned.
+// Search excerpts can already have masked digits. Preserve their marker shape.
+function sensitiveAttendees(row) {
+  const labels = [row.attendees, row.metadata?.attendees, row.meta?.attendees];
+  const lines = bodiesOf(row).flatMap(text => text.match(/^(?:Attendees|Declined):[^\r\n]*/gim) || []);
+  return hasIdentityField(labels) || [...stringsIn(labels), ...lines].some(value =>
+    identityField.test(normalized(value).replaceAll('•', '0')));
 }
 
 const subjectWords = value => normalized(value).replace(/['’]s\b/g, '')
@@ -208,13 +239,18 @@ export function filterThinkCandidates(candidates, { question = '', taxQuestion =
   for (const row of candidates) {
     // Wrapping includes legacy identifiers too; scanEnvelope normally excludes
     // top-level transport IDs for ingest, where a separate guard owns them.
-    const credential = scanEnvelope({ candidate: row });
-    const capability = hasSensitiveTransportIdentity({ source_id: row });
+    // Intake masks ordinary links with key=, token= or pwd=. A record that is
+    // already saved is not read again, so such a link must not hide it here.
+    const credential = scanEnvelope({ candidate: row }, { mailLinks: false });
+    const capability = hasSensitiveTransportIdentity({ source_id: row }, { mailLinks: false });
+    const meeting = meetingView(row);
+    const sensitiveGuest = meeting !== row && sensitiveAttendees(row);
+    if (meeting !== row && !sensitiveGuest && !credential.shouldFlag && !capability) { rows.push(meeting); continue; }
     const requested = explicitlyRequested(row, question, taxQuestion, options);
     // A label naming a sensitive kind, an identity number anywhere, or a
     // sensitive heading in the body is a sensitive record. A passing mention
     // inside body prose is not: "bring your passport" stays readable.
-    const sensitive = hasIdentityField(row) || taxForm.test(normalized(row.title)) || hasFilingHeader(row.snippet || row.text) ||
+    const sensitive = sensitiveGuest || hasIdentityField(row) || taxForm.test(normalized(row.title)) || hasFilingHeader(row.snippet || row.text) ||
       stringsIn(labelsOf(row)).some(value => {
         const text = normalized(value);
         return recordType.test(text) || identityField.test(text);
@@ -223,7 +259,7 @@ export function filterThinkCandidates(candidates, { question = '', taxQuestion =
       ? 'credential'
       : sensitive && !requested ? 'unsolicited_sensitive_record' : null;
     if (reason) { count++; reasons.add(reason); }
-    else rows.push(row);
+    else rows.push(meeting);
   }
   return { rows, withheld: count ? {
     count, examined_count: candidates.length, reasons: [...reasons].sort(),

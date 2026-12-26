@@ -573,3 +573,23 @@ for(const scenario of ['blocked','indexing'])test(`Gmail keeps later healthy his
  r=await slice(f,p);assert.equal(f.requests.filter(x=>x==='claim').length,2);assert.equal(historyCalls,2);assert.ok(p.calls.some(x=>x.id==='m3'));assert.equal(r.loaded,loaded+1);assert.equal(r.blocked,scenario==='blocked'?1:0);
  assert.equal(f.first('SELECT count(*) n FROM documents').n,loaded+1);assert.equal(f.first('SELECT count(*) n FROM vector_outbox').n,loaded+1);
 });
+
+for (const mixed of [false,true]) test('history screens the proposal on the laptop before transfer, mixed='+mixed,async t=>{
+ const f=await fixture(t);await start(f);
+ const p=provider(f,{count:1}),sent=[];
+ const value='hist'+('r9'.repeat(11)),extra=['sk','proj','Z9'.repeat(20)].join('-');
+ const client={...f.client,coverLaptop(source,state,proposal) {
+  if(proposal.type==='message')sent.push(JSON.stringify(proposal));
+  return f.client.coverLaptop(source,state,proposal);
+ }};
+ const progress=await slice({...f,client},{read:async args=>{
+  const result=await p.read(args);
+  if(result.envelope)result.envelope.content+=' https://example.invalid/order?token='+value+(mixed?' '+extra:'');
+  return result;
+ }});
+ assert.equal(sent.length,1,'a real history message decision was submitted');
+ assert.equal(sent.some(x=>x.includes(value)||x.includes(extra)),false,'message values must stay local');
+ assert.equal(progress.loaded,mixed?0:1);
+ assert.equal(progress.blocked,mixed?1:0);
+ if(!mixed)assert.match(f.first('SELECT text FROM chunks').text,/order\?token=\[REDACTED\]/);
+});

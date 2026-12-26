@@ -20,6 +20,7 @@ import { readStableRegularFile } from "./package-bundle-verifier.mjs";
 import { checkStableRuntimeLauncher } from "./stable-runtime.mjs";
 import { expectedWindowsNodeLauncherBytes } from "./update-preview.mjs";
 import { committedSetup, inspectSetupFirst } from "./setup-first-update.mjs";
+import { windowsBrainCmd } from "./windows-current-launchers.mjs";
 
 const unknown = "unknown";
 const stat = path => lstatSync(path, { throwIfNoEntry: false });
@@ -134,8 +135,13 @@ function npmLauncherMatches(install, options) {
     payloadTarget: basename(install.prefix) + "/node_modules/brain-installer/brain.mjs",
     targetBytes: bytes(cli, 4 * 1024 * 1024),
   });
-  return [["brain", "plain"], ["brain.cmd", "cmd"], ["brain.ps1", "powershell"]]
-    .every(([name, type]) => bytes(join(current, name), 16 * 1024).equals(expected[type]));
+  // An update since this one leaves our own complete brain.cmd there (windows-current-launchers.mjs).
+  const renewed = windowsBrainCmd((samePath(current, install.prefix, "win32") ? "" : "..\\" + basename(install.prefix) + "\\") +
+    "node_modules\\brain-installer\\brain.mjs");
+  return [["brain", "plain"], ["brain.cmd", "cmd"], ["brain.ps1", "powershell"]].every(([name, type]) => {
+    const actual = bytes(join(current, name), 16 * 1024);
+    return actual.equals(expected[type]) || (type === "cmd" && actual.equals(renewed));
+  });
 }
 
 function launcherEvidence(install, settings) {

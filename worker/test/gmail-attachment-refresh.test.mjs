@@ -382,3 +382,98 @@ test('unaccepted attachment tails follow verified MIME children into actual retr
   const [complete]=await attachGoogleContentDebt(f.env,[row]);
   assert.equal(complete.google_content_obligation,undefined,'only complete child readback clears the reading gap');
 });
+
+import {createHash} from 'node:crypto';
+test('scheduled mail keeps new arrivals first and revisits old content holds once, even on quiet history',async t=>{
+  const f=await setup(t,{count:1});
+  const value=createHash('sha256').update('fixture link').digest('base64url');
+  const site='https://mail.invalid/view/42';
+  const link=site+'?token='+value;
+  const marker=['sk','proj','A7'.repeat(20)].join('-');
+  const read=[];
+  let pages=0;
+  for (const id of ['old1','old2','old3']) f.raw(
+    "INSERT INTO refresh_history_items(source,item_id,epoch,state,obligation) VALUES('gmail',?,0,'blocked','GMAIL_CLOUD_CONTENT_PENDING')",id);
+  f.respond(u=>{
+    if(u.pathname.endsWith('/history') && pages++>0)return Response.json({historyId:String(200+pages)});
+    if(!u.pathname.includes('/messages/'))return null;
+    const id=u.pathname.split('/').at(-1);
+    read.push(id);
+    return Response.json({id,historyId:'200',labelIds:['INBOX'],internalDate:String(START),payload:{
+      mimeType:'text/plain',headers:[{name:'Subject',value:'Invoice '+link}],
+      body:{data:Buffer.from(content+' '+link+(id==='old1'?' '+marker:'')).toString('base64url')}}});
+  });
+  for(let n=0;n<3;n++){await f.scheduled();f.advance(900000);}
+  assert.ok(pages>=2);
+  assert.equal(read[0],'m1');
+  assert.deepEqual(read.slice(1).sort(),['old1','old2','old3']);
+  assert.deepEqual(f.docs().map(d=>d.source_id),['m1','old2','old3']);
+  assert.equal(f.first("SELECT count(*) n FROM refresh_history_items WHERE state='blocked'").n,1);
+  const persisted=JSON.stringify([f.rows('SELECT * FROM documents'),f.rows('SELECT * FROM chunks'),f.saved()]);
+  assert.ok(persisted.includes(site) && persisted.includes('1234.56'));
+  assert.ok(!persisted.includes(value) && !persisted.includes(marker));
+});
+
+test('a previous safety placeholder with a saved attachment can recover its body without losing the file',async t=>{
+  const f=await setup(t,{count:1});
+  const value=createHash('sha256').update('fixture second link').digest('base64url');
+  const site='https://mail.invalid/view/43';
+  const parts=[part('report.csv','text/csv',csv,'a2')];
+  attached(f,{parts,body:content+' '+['sk','proj','A7'.repeat(20)].join('-')});
+  await until(f,()=>children(f).length===1);
+  const old=f.first("SELECT title,meta FROM documents WHERE doc_uid='gmail:m1'");
+  assert.match(old.title,/withheld for credential safety/);
+  // Reproduce the earlier reader's durable placeholder and its pending obligation.
+  f.raw("UPDATE refresh_history_items SET obligation='GMAIL_CLOUD_BODY_PENDING' WHERE item_id='m1'");
+  attached(f,{parts,quiet:true,body:content+' '+site+'?token='+value});
+  f.advance(900000);
+  await f.scheduled();
+  assert.ok(f.calls.filter(x=>x.endsWith('/messages/m1')).length>=2);
+  const rows=f.rows("SELECT text FROM chunks WHERE doc_uid='gmail:m1'");
+  assert.ok(JSON.stringify(rows).includes(site));
+  assert.ok(!JSON.stringify(rows).includes(value));
+  assert.equal(children(f).length,1);
+  for(let n=0;n<4 && JSON.parse(f.saved().cursor).pending;n++){ f.advance(900000); await f.scheduled(); }
+  assert.equal(JSON.parse(f.saved().cursor).pending ?? null,null);
+  assert.equal(f.first("SELECT count(*) n FROM refresh_history_items WHERE state='blocked'").n,0);
+});
+
+for(const mode of ['mixed','legacy'])test('laptop refresh screens both sides of a message proposal, '+mode,async t=>{
+ const f=await setup(t,{count:1}),sent=[];
+ const value='test'+'b4'.repeat(11),extra=['sk','proj','D8'.repeat(20)].join('-');
+ const url='https://example.invalid/order?token='+value;
+ attached(f,{body:mode==='legacy'?'Synthetic invoice 38.42.':url+' '+extra,parts:[part('report.csv','text/csv',csv,'a2')]});
+ await cmdCloudRefresh(['return','synthetic-manifest','--source','gmail'],{readManifest:()=>({}),clientFactory:()=>f.client,write(){}});
+ const client={...f.client,coverLaptop(source,owned,proposal){
+  if(proposal.type==='message'){
+   sent.push(JSON.stringify(proposal));
+   // An old laptop passes its unprocessed body to the Worker.
+   if(mode==='legacy')proposal.result.envelope.content+=' '+url;
+  }
+  return f.client.coverLaptop(source,owned,proposal);
+ }};
+ for(let i=0;i<12&&!children(f).length;i++){
+  const state=await f.client.read('gmail');
+  const bridge=await createGmailLaptopBridge({client,state,transport:f.transport,tokenProvider:async()=>'fixture-local-token',now:()=>0});
+  await bridge.run({source:'gmail',state,lease:{assertOwned(){}}});
+  f.advance(5000);
+ }
+ assert.equal(sent.length,1,'the message crossed the real laptop boundary');
+ assert.equal(sent.some(x=>x.includes(value)||x.includes(extra)),false,'a mixed body must stay local');
+ assert.equal(children(f).length,1,'the independently safe attachment survives');
+ const chunks=f.rows('SELECT text FROM chunks WHERE doc_uid=?','gmail:m1').map(x=>x.text).join('\n');
+ assert.ok(chunks);
+ assert.equal(chunks.includes(value)||chunks.includes(extra),false);
+ assert.match(chunks,mode==='legacy'?/order\?token=\[REDACTED\]/:/withheld/);
+});
+
+test('inline attachment names use the same masked representation at both identity checks',async t=>{
+ const f=await setup(t,{count:1}),value='file'+'m7'.repeat(10);
+ attached(f,{parts:[{filename:'https://example.invalid/receipt?token='+value+' invoice.csv',
+  mimeType:'text/csv',body:{data:csv.toString('base64url'),size:csv.length}}]});
+ await until(f,()=>children(f).length===1);
+ assert.ok(f.calls.some(x=>x.endsWith('/messages/m1')),'the real message was processed');
+ assert.equal(JSON.stringify(f.rows('SELECT meta FROM documents')).includes(value),false);
+ assert.equal(JSON.parse(children(f)[0].meta).attachment.status,'extracted');
+ assert.ok(f.calls.filter(x=>x.endsWith('/messages/m1')).length>=2,'the inline name was rechecked');
+});

@@ -33,19 +33,19 @@ it("keeps installer diagnostics in the owner Access workspace", () => {
 });
 
 it.each([
-  ["Connected", { health: { state: "healthy", last_successful_sync_at: "2026-11-27T12:00:00Z" } }],
-  ["Syncing", { health: { state: "waiting" } }],
+  ["Up to date", { health: { state: "healthy", last_successful_sync_at: "2026-11-27T12:00:00Z" } }],
+  ["Loading", { health: { state: "waiting" } }],
   // A healthy flag alone cannot prove a complete bank check.
-  ["Failed", { health: { state: "healthy" } }],
-  ["Needs sign-in again", { status: "reauth_required" }],
-  ["Stale", { health: { state: "healthy", overdue: true } }],
-  ["Failed", { status: "error" }],
-  ["Disconnect pending", { status: "permission_revoked", revocation: { state: "pending" } }],
-  ["Disconnected", { status: "removed" }],
+  ["Loading", { health: { state: "healthy" } }],
+  ["Sign in again", { status: "reauth_required" }],
+  ["Not finished", { health: { state: "healthy", overdue: true } }],
+  ["Trying again", { status: "error" }],
+  ["Removing", { status: "permission_revoked", revocation: { state: "pending" } }],
+  ["Removed", { status: "removed" }],
 ] as const)("renders %s from saved evidence", (label, patch) => {
   const html = renderToStaticMarkup(<BankConnectionsSection everyday readState="ready"
     banks={{ configured: true, connections: [{ ...base, ...patch }] }} busy={false} onDisconnect={() => {}} />);
-  expect(html).toContain('data-bank-state="' + label + '"');
+  expect(html).toMatch(new RegExp('data-bank-state="[a-z_]+"[^>]*>.*?</span>' + label + '</span>'));
 });
 
 it("keeps last saved bank facts visible during an unavailable status read", () => {
@@ -53,6 +53,6 @@ it("keeps last saved bank facts visible during an unavailable status read", () =
     banks={{ configured: true, connections: [base] }} busy={false} onDisconnect={() => {}} />);
   expect(html).toContain("Bank status could not be checked");
   expect(html).toContain("Fixture Bank");
-  expect(html).not.toContain('data-bank-state="Connected"');
+  expect(html).not.toContain('data-bank-state="fine"');
   expect(html).not.toContain(">Edit<");
 });

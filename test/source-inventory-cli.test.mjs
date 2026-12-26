@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync as makeTempDirectory, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
@@ -476,6 +476,33 @@ test("an accepted source write is not reported as failed when bounded inventory 
     assert.match(output, /was not repeated/);
   });
 });
+
+for (const [code, state] of [["source_inventory_changed", "still changing"], ["fixture_other_conflict", "refused"]]) {
+  test(`an accepted source write whose list is ${state} (${code})`, async () => {
+    await withManifest(async (manifest) => {
+      const calls = [], waits = [];
+      const { value, output } = await captureLogs(() => cmdSources(manifest, {
+        flags: { add: "upload", kind: "upload" },
+        resolveAdminKey: () => OWNER_PROOF,
+        sourceInventorySleep: async (milliseconds) => waits.push(milliseconds),
+        fetchImpl: async (url) => {
+          calls.push(new URL(url).pathname.split("/").at(-1));
+          return calls.at(-1) === "source-register"
+            ? Response.json({ source: "upload", kind: "upload", registered: true,
+              registry_event_recorded: true, operation_id: "fixture-registration-operation" })
+            : Response.json({ error: "source inventory changed; restart from the first page", code }, { status: 409 });
+        },
+      }));
+      const changed = code === "source_inventory_changed";
+      assert.deepEqual(calls, ["source-register", ...Array(changed ? 4 : 1).fill("sources")]);
+      assert.deepEqual(waits, changed ? [250, 500, 1000] : []);
+      assert.equal(value.write_accepted, true);
+      assert.equal(value.inventory_pending, changed);
+      assert.equal(value.kind, changed ? "source_inventory_pending" : "source_inventory_verification_failed");
+      assert.match(output, changed ? /still becoming available/ : /its inventory verification failed/);
+    });
+  });
+}
 
 test("an accepted source write reports a distinct non-retryable verification failure", async () => {
   await withManifest(async (manifest) => {
@@ -1013,3 +1040,90 @@ for (const arm of ["control", "first", "continuation", "changed", "tls", "458 pa
     }
   });
 }
+
+for (const version of ["legacy", "current"]) test(`Check my Brain reads load receipts while two million records change (${version})`, async t => {
+  const { cmdDoctor, readOwnerCheckupEvidence } = await import("../brain.mjs");
+  await withManifest(async path => {
+    writeFileSync(path, JSON.stringify({
+      client: { slug: "fixture" }, brain: { domain: "brain.example.invalid", worker_name: "fixture" },
+      infrastructure: { cloudflare: { account_id: "1".repeat(32), storage: "d1",
+        d1_database_id: "2".repeat(32), vectorize_index: "fixture" } },
+      corpora: { google_drive: { enabled: true }, bank_feed: { enabled: true } },
+    }));
+    const row = sourceRow("drive", {
+      storage: { physical_documents: 5000, logical_documents: 1, chunks: 5000 },
+      receipt: { status: "ready", first_ingest_evidence: [], last_successful_run_at: AS_OF },
+      recovery_plan: { candidate_documents: 0, blocking_signals: [] },
+    });
+    const total = 2_000_000;
+    const calls = [], lines = [];
+    let scanned = 0, changes = 0, pages = 0;
+    const request = async (url, init) => {
+      const path = new URL(url).pathname;
+      calls.push(path);
+      if (path === "/api/admin/brain/sources") {
+        pages++;
+        const body = JSON.parse(init.body);
+        if (body.mode === "freshness") {
+          changes++;
+          const { source_id, name, kind, registered, connector, freshness, receipt } = row;
+          return Response.json({ contract_version: 3, kind: "source_freshness", as_of: AS_OF,
+            sources: [{ source_id, name, kind, registered, connector, freshness, receipt }] });
+        }
+        // Model the old bounded reader. A write invalidates the last cursor
+        // just as the scan tries to prove there are no more documents.
+        if (scanned === total) {
+          changes++;
+          return Response.json({ code: "source_inventory_changed" }, { status: 409 });
+        }
+        scanned += body.limit;
+        return Response.json({ contract_version: 3, kind: "source_inventory_scan", as_of: AS_OF,
+          snapshot: "a".repeat(64), scan: { page: pages, scanned: body.limit, limit: body.limit },
+          complete: false, truncated: true, cursor: String(scanned), sources: [row],
+          families: [["drive", "hmac-sha256:" + pages.toString(16).padStart(64, "0")]] });
+      }
+      if (path === "/api/admin/brain/documents") return Response.json({ vector_readiness: { ready: true } });
+      if (path === "/api/admin/brain/freshness") return Response.json({ sources: [
+        { name: "drive", kind: "drive", state: "broken", reason_code: "INGEST_FAILED" },
+      ] });
+      if (path === "/api/admin/brain/answer-selfcheck") {
+        const { question } = JSON.parse(init.body);
+        const good = question => ({ question, pass: true, difference: "none", confidence: "High", coverage: "verified" });
+        return Response.json(version === "legacy"
+          ? { document: true, money: Array.from({ length: 10 }, (_, i) => good(i + 1)) }
+          : { protocol: 2, checked_at: AS_OF, document: question === 1 ? true : null, money: [good(question)] });
+      }
+      assert.equal(path, "/api/bank-feed/status");
+      return Response.json({ update_selfcheck: [
+        { connection_ref: "fixture", state: "connected", opens: true, code: "BANK_ACCESS_READABLE" },
+      ] });
+    };
+    const resolveKey = () => OWNER_PROOF;
+    const pass = () => ({ name: "Node", status: "ok" });
+    const result = await cmdDoctor(path, {
+      doctorRunAll: async ({ onResult }) => { onResult(pass()); return [pass()]; },
+      withAvailableCloudflareToken: run => run(), buildUpgradePauseCheck: pass,
+      buildAnthropicWorkerSecretCheck: pass, buildChecksumDriftCheck: pass,
+      checkBankFeedRedirect: pass, checkPrioritySlice: pass,
+      finishedBrainReaders: { daily: () => ({ plan: { enabled: true, ready: true }, schedule: {
+        installed: true, enabled: true, verified: true, plan_matches_registered_definition: true,
+        registered_node_usable: true, registered_runner_usable: true } }), claude: () => ({ reachable: true }) },
+      finishedBrainSourceOptions: { resolveAdminKey: resolveKey, fetchImpl: request },
+      selfcheckOptions: { resolveKey, request }, answerSelfcheckOptions: { resolveKey, request },
+      readOwnerDaily: () => ({ present: false }), reportChecklist: line => lines.push(line),
+      readOwnerCheckupEvidence: () => readOwnerCheckupEvidence(path, "https://brain.example.invalid", { resolveKey, request }),
+      helpCheckupOptions: { temp: dirname(path), now: () => Date.parse(AS_OF) },
+    });
+    t.diagnostic(JSON.stringify({ version, total, changes, requests: calls.length, pages, scanned }));
+    assert.equal(changes, 1);
+    assert.equal(new Set(calls).size, 5, "bank, source load, current state, search and answers all reached");
+    assert.equal(calls.filter(path => path.endsWith("/answer-selfcheck")).length, version === "current" ? 10 : 1);
+    assert.ok(lines.includes("Answer checks completed."));
+    assert.ok(calls.length < 20);
+    assert.equal(pages, 1);
+    assert.equal(scanned, 0);
+    assert.equal(result.finished, true);
+    assert.match(lines.join("\n"), /Needs you: Google Drive/);
+    assert.doesNotMatch(lines.join("\n"), /confidence|High|\d+%|could not all be checked/);
+  });
+});

@@ -370,6 +370,8 @@ export function calendarQuestion(question, today, owner = '') {
   const clash = CLASH.test(times.text);
   CLASH.lastIndex = 0;
   const line = times.text.replace(CLASH, ' ').replace(/\s+/g, ' ').trim(), words = line.split(' ');
+  // "Who do I call about the lease" asks for the right person, not for a call that is planned.
+  if (!range && /^whom? (?:do|can|could) (?:i|we) (?:call|see|(?:talk|speak) (?:to|with)) (?:about|regarding)\b/.test(line)) return null;
   // "Tomorrow what do I have" is "what do I have tomorrow".
   const dayOnly = DAY_ONLY.test(line) || DAY_ONLY.test(line.replace(/^§ (?!.*§)(.+)$/, '$1 §')) || !range && times.at !== undefined && DAY_ONLY.test(line + ' §');
   // "What is left today", "what meetings are left this week"

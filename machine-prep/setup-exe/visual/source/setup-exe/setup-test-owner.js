@@ -117,10 +117,10 @@
     const cited=(n,id)=>Number.isInteger(n)&&n>0&&evidence.some(r=>r.n===n&&sameSource(r,id))&&
       evidence.every(r=>r.n!==n||sameSource(r,id));
     need(evidence.some(r=>cited(r.n,sourceId)&&lead.includes('['+r.n+']')),'answer-citation');
-    const score=body.confidence?.score ?? body.confidence?.percent;
-    need(typeof score==='number'&&Number.isFinite(score)&&score>=0&&score<=100,'answer-internal-assessment');
-    const missing=body.confidence?.missing;
-    if(score<100)need(Array.isArray(missing)&&missing.length>0&&missing.every(s=>typeof s==='string'&&s.length>0&&text.includes(s)),'answer-missing-evidence');
+    // This probe asks as the signed-in owner, who never receives the internal
+    // score (Worker, 2026-12-07). The gap must therefore stand in the words.
+    need(!Object.hasOwn(body,'confidence')&&!Object.hasOwn(body,'confidence_text'),'answer-internal-assessment');
+    need(!/^(?:none|nothing)\b/i.test(labels[1].exec(lines[indexes[1]])[1]),'answer-missing-evidence');
     const figures=figuresIn(text);
     const records=[{id:sourceId,text:record.text},...(Array.isArray(record.context)?record.context:[])];
     if(record.row!==undefined)need(typeof record.text==='string'&&typeof record.row==='string'&&
@@ -159,7 +159,7 @@
       grounded.some(q=>m.index>=q.from&&m.end<=q.to)),
       'answer-figure-'+(m.section==='sourceCheck'?'source-check':m.section));
     // Return only booleans, never the internal confidence or answer/source contents.
-    return {status:'PASS',fiveParts:true,sources:true,figureChecked:true,missingDisclosed:score===100||missing.length>0};
+    return {status:'PASS',fiveParts:true,sources:true,figureChecked:true,missingDisclosed:true};
   }
   function dailyCheck(value,now) {
     need(value?.installed===true&&value.enabled===true&&value.verified===true&&

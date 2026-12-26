@@ -287,6 +287,34 @@ for (const safe of [false,true]) test('full update '+(safe ? 'reclaims before mi
   assert.equal((await first("SELECT text FROM chunks WHERE doc_uid='drive:photo'")).text,'Synthetic photo text');
 });
 
+test('a waiting OneDrive photo does not replay accepted text on the same delta', async () => {
+  const {syncMicrosoftGraph} = await import('../connectors/microsoft-graph.mjs');
+  const delta='https://graph.microsoft.com/v1.0/drives/d/root/delta?token=';
+  let cursor={drives:{d:delta+'before'},photo_reader_drives:['d']}, downloads=0;
+  async function read(tag, percent=92) {
+    const result=await syncMicrosoftGraph({accessToken:'fixture',driveIds:['d'],includePersonalDrive:false,
+      includeCalendar:false,mailFolderIds:[],cursor,storagePercent:percent,fetchImpl:async input=>{
+        if (new URL(input).hostname==='fixture.sharepoint.com') {
+          downloads++;
+          return new Response(content+' '+tag);
+        }
+        return Response.json({value:[
+          {id:'p',name:'scan.png',file:{mimeType:'image/png'},deleted:percent<92?{}:undefined},
+          {id:'t',name:'bill.txt',file:{mimeType:'text/plain'},eTag:tag,'@microsoft.graph.downloadUrl':'https://fixture.sharepoint.com/bill.txt'}
+        ].filter(item=>!item.deleted),'@odata.deltaLink':delta+'after'});
+      }});
+    cursor=JSON.parse(JSON.stringify(result.proposed_cursor));
+    return result.documents.length;
+  }
+  assert.equal(await read('one'),1);
+  assert.equal(await read('one'),0);
+  assert.equal(await read('two'),1);
+  assert.equal(await read('two',80),0);
+  assert.equal(downloads,2);
+  assert.equal(cursor.drives.d,delta+'after');
+  assert.equal(cursor.delivered_drive_items,undefined);
+});
+
 test('under pressure a changed document still loads and a photo remains on its original delta', async () => {
   const {syncMicrosoftGraph} = await import('../connectors/microsoft-graph.mjs');
   const delta='https://graph.microsoft.com/v1.0/drives/d/root/delta?token=';
@@ -370,7 +398,8 @@ test('a full daily save releases its lock and stops before the next source', asy
   assert.equal(released,true);
 });
 
-test('a mixed folder under pressure saves changed text, holds the photo and reports no cloud delay', async t => {
+for (const empty of [false,true]) test((empty?'a previously empty folder':'a mixed folder')+
+  ' under pressure saves changed text, holds the photo and reports no cloud delay', async t => {
   const {cmdIngestLocal,credentialScannerFingerprint} = await import('../brain.mjs');
   const ingest=await import('../ingest/run.mjs');
   const {ingestPlanStore}=await import('./helpers/ingest-plan-store.mjs');
@@ -384,10 +413,10 @@ test('a mixed folder under pressure saves changed text, holds the photo and repo
   writeFileSync(manifest,'{}');
   writeFileSync(join(path,'note.txt'),content);
   writeFileSync(join(path,'photo.png'),bytes);
-  const state={version:1,done:{'note.txt':'earlier'},skipped:{},credential_scanner_fingerprint:credentialScannerFingerprint()};
+  const state={version:1,done:empty?{}:{'note.txt':'earlier'},skipped:{},credential_scanner_fingerprint:credentialScannerFingerprint()};
   const store=ingestPlanStore();
   t.after(()=>store.db.close());
-  store.put('cabinet:note.txt');
+  if (!empty) store.put('cabinet:note.txt');
   const saved=[],receipts=[];
   const result=await cmdIngestLocal({brain:{domain:'fixture.invalid'}},manifest,{path,source:'cabinet'},{
     withSourceIngestLock:async (_options,run)=>run({assertOwned(){}}),

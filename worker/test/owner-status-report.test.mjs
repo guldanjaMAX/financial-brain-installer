@@ -22,15 +22,16 @@ for (const q of ['do you know of anything missing', 'is anythign stuck', 'is eve
   test(`"${q}" names every source with its own last good load and the one thing to do`, async t => {
     const text = await status(await brain(t), q);
     assert.deepEqual(text.split('\n').slice(0, 3), [NOW_LINE, SIGN_IN,
-      'Not everything is in yet: Google Drive is still loading; 2 bank accounts have months with no rows in 2026; 5 files and 2 email attachments could not be read.']);
+      'Not everything is in yet: Google Drive is loading now; 2 bank accounts have months with no rows in 2026; 5 files and 2 email attachments could not be read.']);
     assert.match(text, /^- Juniper Bank: last good check today at 11:53 AM\./m, "the bank's own check, not the last saved document");
     assert.match(text, /^- Saguaro Credit Union: last good check Friday, December 18 at 8:00 AM \(4 days ago\)\. The bank wants you to sign in again\./m);
-    assert.match(text, /^- Gmail: last good load today at 9:38 AM\./m);
-    assert.match(text, /^- Google Calendar: last good load yesterday at 4:12 PM\./m);
-    assert.match(text, /^- Google Drive: last good load Friday, December 18 at 9:40 AM \(4 days ago\)\. It is still loading/m);
-    assert.match(text, /^- Business data \(orders\): last good load today at 7:20 AM\./m);
-    assert.match(text, /^- iMessage: last good load today at 8:05 AM\./m);
-    assert.match(text, /^- Zoom: last good load today at 7:55 AM\./m);
+    // The state in the words of the table (source-state.js), and behind it the last good load as before.
+    assert.match(text, /^- Gmail is up to date\. Last good load today at 9:38 AM\./m);
+    assert.match(text, /^- Google Calendar is up to date\. Last good load yesterday at 4:12 PM\./m);
+    assert.match(text, /^- Google Drive is loading now\. What came in after Friday, December 18 at 9:40 AM \(4 days ago\) may not be here yet\./m);
+    assert.match(text, /^- Business data \(orders\) is up to date\. Last good load today at 7:20 AM\./m);
+    assert.match(text, /^- Some iMessage conversations are still on the capture Mac and have not been delivered yet\. Last good load today at 8:05 AM\./m);
+    assert.match(text, /^- Zoom is up to date\. Last good load today at 7:55 AM\./m);
     assert.match(text, /5 files could not be fully read: 2 locked with a password, 1 too big and 2 scans \(pictures of text\)/);
     assert.match(text, /"Statement November\.pdf" \(locked with a password, December 20\)/);
     assert.match(text, /Savings ending 5678 \(March to May and July to October\)/, 'an empty stretch is said next to a healthy bank');
@@ -50,6 +51,21 @@ test('a bank question gives each bank its own time and says which months are emp
     assert.doesNotMatch(text, /1:10 AM|Gmail|Google Drive|up to date/, q);
   }
 });
+
+for (const [when, good] of [['since this morning', '2026-12-22T13:00:00.000Z'], ['for four days', '2026-12-18T15:00:00.000Z']])
+  test(`SimpleFIN wants payment ${when}: that is the one thing to do, once for all its banks`, async t => {
+    const f = await emptyBrain(t);
+    f.bank('item-link', 'SimpleFIN', good, { error: 'simplefin_payment_required' });
+    for (const [slug, mask, bank] of [['one', '1234', 'Juniper Bank'], ['two', '5678', 'Saguaro Credit Union']]) { f.account(slug, 'Checking', mask, bank, 'item-link'); f.rowsIn(slug, range(1, 12), { item: 'item-link' }); }
+    for (const q of ['check my Brain', 'Is my bank data current?', 'Why is my bank not updating?', 'When did my banks last update?']) {
+      const text = await status(f, q);
+      assert.match(text, /\nOne thing needs you: SimpleFIN says your plan needs payment\. Sign in at SimpleFIN and check your plan\.\nNot everything is in yet: .*check did not finish/, q);
+      assert.match(text, /^- Juniper Bank: last good check .*It waits until your SimpleFIN plan is paid\./m, q);
+      assert.doesNotMatch(text, /Nothing needs you|tries again by itself|to see why/, q);
+    }
+    f.raw('UPDATE bank_feed_health SET last_error_code=NULL,last_successful_sync_at=last_attempt_at');
+    assert.doesNotMatch(await status(f, 'Is my bank data current?'), /payment|is paid/, 'the next good check ends it');
+  });
 
 test('one bank by name gets one answer, and a bank that is not there is said plainly', async t => {
   const f = await brain(t);
@@ -198,7 +214,7 @@ test('unread attachments are named with the sender, the day and the reason', asy
     const text = await status(f, q);
     assert.match(text, /^3 email attachments could not be read: 1 locked with a password, 1 too big and 1 kept out for safety\. The emails themselves are saved\.$/m, q);
     assert.match(text, /^- "Statement November\.pdf" from Pat Example, December 20: locked with a password\n- "Site photos\.zip" from Robin Sample, December 15: too big$/m, q);
-    assert.match(text, /^1 calendar invite, contact card or signature was skipped, because there is nothing to read in it\.$/m, q);
+    assert.match(text, /^1 calendar invite, contact card or signature was skipped\.$/m, q);
     assert.doesNotMatch(text, /password list|Quote\.pdf|Big scan|deleted\.pdf|invite\.ics|@example|Google Drive/, q);
   }
 });
@@ -208,6 +224,199 @@ test('a very big mailbox says which part of it was looked at', async t => {
   f.env.DB.prepare = sql => prepare(sql.replace('(SELECT count(*) FROM newest) AS looked', '20000 AS looked'));
   assert.match(await status(f, 'which email attachments could you not read'), /^In your newest mail, 2 email attachments could not be read: 1 locked with a password and 1 too big\./m);
   assert.match(await status(f, 'is anything missing'), /5 files and at least 2 email attachments could not be read\./);
+});
+
+/** Every place that tells an owner about email attachments: the page, the checkup, the source list, the phone, an answer with its notes, and the plain questions. */
+async function mailPlaces(f) {
+  const { coverageGapReport, freshnessReport, sourceInventory } = await import('../src/lib/store-d1.js');
+  const { inventoryOwnerSourceStatus } = await import('../src/lib/owner-source-status.js');
+  const { ownerSystemStatus } = await import('../src/lib/system-status.js');
+  const { phoneGuide } = await import('../src/lib/phone-guide.js');
+  const { ownerSourceRows } = await import('../../operations/owner-checklist.mjs');
+  const none = async () => null, daily = { runnable: true, sourceNames: ['mail', 'shop'] };
+  const page = await ownerSystemStatus(f.env, { freshness: freshnessReport, health: none, diagnose: none, vectorReadiness: none });
+  const { sources } = await freshnessReport(f.env, { includeStorageCounts: false });
+  return {
+    page: page.sources.map(row => row.owner_status.sentence).join('\n'),
+    checkup: ownerSourceRows(sources, { now: NOW, daily }).join('\n'),
+    list: (await sourceInventory(f.env, { now: NOW })).rows.map(row => inventoryOwnerSourceStatus(row, { now: NOW }).sentence).join('\n'),
+    phone: await phoneGuide(f.env, { about: 'status' }, { origin: 'https://brain.invalid', fetchImpl: async () => { throw Error('offline'); } }),
+    answer: (await freshnessReport(f.env, { sourceNames: ['mail'], includeStorageCounts: false })).sources.map(row => row.owner_status.sentence).join('\n'),
+    notes: (await coverageGapReport(f.env)).gaps.map(gap => [gap.detail, gap.missing].join(' ')).join('\n'),
+    status: await status(f, 'is anything missing'),
+    named: await status(f, 'is my gmail up to date'),
+    asked: await status(f, 'which attachments could you not read'),
+  };
+}
+/** What the load of 0.4.80 and 0.4.82 sends along: emails with an unread attachment, and attachments of a kind it does not read. */
+function mailLoad(f, emails, kinds = 0, { box = 'mail', at = '2026-12-22T16:38:00.000Z', detail = null } = {}) {
+  f.run(box, at, { reasons: emails ? { attachment: emails } : null });
+  if (kinds) f.raw("INSERT INTO source_events(source_name,event,at,documents,detail) VALUES (?,'gmail_set_aside',?,?,?)", box, at, kinds, `load:${JSON.stringify({ unsupported_attachment: kinds })}`);
+  if (detail) f.raw("INSERT INTO source_events(source_name,event,at,documents,detail) VALUES (?,'ingest',?,0,?)", box, at, `gmail sweep; gmail_files=${detail}; run_id=${box}-${at}`);
+  // Every saved mail and every note about an attachment holds some text.
+  f.raw("INSERT INTO chunks(chunk_uid,doc_uid,chunk_ix,text,source,title) SELECT doc_uid||':0',doc_uid,0,'Synthetic text',source,title FROM documents WHERE source=? AND doc_uid NOT IN (SELECT doc_uid FROM chunks)", box);
+}
+const SCARY = /8,?0\d\d|9,?\d\d\d/;
+
+test('what a mail program wrote is left out by its type, and every place says the same number', async t => {
+  const f = await emptyBrain(t), file = (mail, part, type, filename, state = 'unsupported') => f.attachment(mail, state, filename, { part, type, date: '2026-12-20T17:00:00Z' });
+  f.source('mail', 'gmail', '2026-12-22T16:38:00.000Z');
+  file('came-back-1', '1.2', 'message/delivery-status', 'unnamed attachment');
+  file('came-back-1', '1.3', 'message/rfc822', 'unnamed attachment'); // The mail that came back, beside its report.
+  file('came-back-2', '1.2', 'message/delivery-status', 'details.txt', 'type_mismatch');
+  file('came-back-2', '1.3', 'text/rfc822-headers', 'Old invoice.txt');
+  file('was-opened', '1.2', 'message/disposition-notification', 'unnamed attachment');
+  file('says-yes', '1.1.3', 'text/calendar', 'unnamed attachment');
+  file('says-yes', '1.2', 'application/ics', 'invite.ics', 'type_mismatch');
+  file('lease', '1.2', 'application/pdf', 'Lease.pdf', 'encrypted');
+  file('board', '1.2', 'application/pdf', 'Board.ics', 'type_mismatch'); // The name is a guess. The type says that it is a PDF.
+  file('older', '1.2', 'message/rfc822', 'Older mail.eml', 'unreadable'); // A person sent this one along. No report stands beside it.
+  file('older', '2.3', 'message/delivery-status', 'unnamed attachment');
+  file('bill', '1.2', 'image/png', 'Bill.png'); // It can be a logo or a photo of a bill, and the type cannot tell.
+  file('plans', '1.2', 'application/zip', 'Plans.zip');
+  mailLoad(f, 9, 8);
+  const { page, checkup, list, phone, answer, notes, status: text, named, asked } = await mailPlaces(f);
+  assert.equal(page, 'Gmail is up to date. 5 email attachments could not be read.');
+  assert.equal(checkup, '✔ OK: Gmail is up to date. 5 email attachments could not be read.');
+  assert.match(phone, /^Gmail is up to date\. Last loaded Tuesday, December 22 at 9:38 AM\. 5 email attachments could not be read\./m);
+  assert.match(text, /^Not everything is in yet: 5 email attachments could not be read\.$/m);
+  assert.match(named, /^Not everything is in yet: 5 email attachments could not be read\.$/m);
+  assert.match(asked, /^5 email attachments could not be read: 1 locked with a password, 2 damaged or unreadable, 1 of a kind the Brain cannot open and 1 picture\. The emails themselves are saved\.$/m);
+  assert.match(asked, /^6 mail reports were skipped\. A mail program wrote them, not a person\.$/m);
+  assert.match(asked, /^2 calendar invites, contact cards and signatures were skipped\.$/m);
+  assert.match(asked, /^Pictures count because they may show a bill\.$/m);
+  for (const name of ['Lease.pdf', 'Board.ics', 'Older mail.eml', 'Bill.png', 'Plans.zip']) assert.ok(asked.includes(`- "${name}" from Pat Example, December 20: `), name);
+  assert.doesNotMatch(asked, /unnamed|without a name|details\.txt|Old invoice|invite\.ics/);
+  // These two do not look at the saved records, so they give no number of their own.
+  for (const words of [list, answer]) assert.equal(words, 'Gmail is up to date. Some email attachments could not be read.');
+  assert.match(notes, /Some email attachments could not be read\./);
+  for (const words of [page, checkup, list, phone, answer, notes, text, named, asked]) assert.doesNotMatch(words, /(?<!\d)(?:7|8|9|13) (?:emails?|files|email attachments|unsupported)|at least/i);
+});
+
+test('8,057 emails from the last load never stand beside the number that is known', async t => {
+  const f = await emptyBrain(t);
+  f.source('mail', 'gmail', '2026-12-22T16:38:00.000Z');
+  f.attachment('lease', 'encrypted', 'Lease.pdf', { type: 'application/pdf', date: '2026-12-20T17:00:00Z' });
+  f.attachment('photos', 'file_limit', 'Photos.zip', { type: 'application/zip', date: '2026-12-18T17:00:00Z' });
+  f.attachment('came-back', 'unsupported', 'unnamed attachment', { type: 'message/delivery-status', date: '2026-12-21T17:00:00Z' });
+  mailLoad(f, 8057, 9312, { detail: '120,0,9470' });
+  const seen = await mailPlaces(f);
+  assert.equal(seen.page, 'Gmail is up to date. At least 2 email attachments could not be read.');
+  assert.equal(seen.checkup, '✔ OK: Gmail is up to date. At least 2 email attachments could not be read.');
+  assert.match(seen.phone, /^Gmail is up to date\. Last loaded Tuesday, December 22 at 9:38 AM\. At least 2 email attachments could not be read\./m);
+  assert.match(seen.status, /^Not everything is in yet: at least 2 email attachments could not be read\.$/m);
+  assert.match(seen.named, /^Not everything is in yet: at least 2 email attachments could not be read\.$/m);
+  assert.match(seen.asked, /^At least 2 email attachments could not be read: 1 locked with a password and 1 too big\. The emails themselves are saved\.$/m);
+  assert.match(seen.asked, /^There can be more that have no name in your Brain yet\.$/m);
+  for (const words of [seen.list, seen.answer]) assert.equal(words, 'Gmail is up to date. Some email attachments could not be read.');
+  for (const [place, words] of Object.entries(seen)) assert.doesNotMatch(words, SCARY, place);
+});
+
+test('attachments from people come before those that a program sent', async t => {
+  const f = await emptyBrain(t), at = n => `2026-12-${String(n).padStart(2, '0')}T17:00:00Z`;
+  f.source('mail', 'gmail', '2026-12-22T16:38:00.000Z');
+  for (let i = 0; i < 6; i++) {
+    // Gmail itself marks automatic mail. An address that takes no answer says the same.
+    f.document('mail', `shop-${i}`, { date: at(21), meta: { labels: ['INBOX', 'CATEGORY_UPDATES'] } });
+    f.attachment(`shop-${i}`, 'encrypted', `Order ${i}.pdf`, { type: 'application/pdf', date: at(21), sender: 'Synthetic Shop' });
+    f.attachment(`bank-${i}`, 'encrypted', `Notice ${i}.pdf`, { type: 'application/pdf', date: at(20), sender: 'Synthetic Bank <no-reply@example.invalid>' });
+  }
+  f.document('mail', 'long#part1of2', { date: at(19), meta: { labels: ['CATEGORY_UPDATES'] } }); // A long mail is saved in parts.
+  f.attachment('long', 'encrypted', 'Newsletter.pdf', { type: 'application/pdf', date: at(19), sender: 'Synthetic News' });
+  f.document('mail', 'pat', { date: at(2), meta: { labels: ['INBOX', 'CATEGORY_PERSONAL'] } });
+  f.attachment('pat', 'encrypted', 'Lease.pdf', { type: 'application/pdf', date: at(2) });
+  f.attachment('robin', 'unsupported', 'Roof.jpg', { type: 'image/jpeg', date: at(3), sender: 'Robin Sample' });
+  mailLoad(f, 15, 1);
+  const asked = await status(f, 'which attachments could you not read'), rows = asked.split('\n').filter(row => row.startsWith('- "'));
+  assert.match(asked, /^15 email attachments could not be read: 14 locked with a password and 1 picture\. .*\nThe ones from people come first:$/m);
+  assert.deepEqual(rows.slice(0, 2), ['- "Lease.pdf" from Pat Example, December 2: locked with a password', '- "Roof.jpg" from Robin Sample, December 3: a picture']);
+  assert.deepEqual(rows.slice(2).map(row => row.replace(/\d\.pdf/, 'n.pdf')), [...Array(6).fill('- "Order n.pdf" from Synthetic Shop, December 21: locked with a password'),
+    ...Array(2).fill('- "Notice n.pdf" from Synthetic Bank, December 20: locked with a password')]);
+  assert.match(await status(f, 'is anything missing'), /^- Attachments that could not be read, the ones from people first: "Lease\.pdf" \(locked with a password, December 2\), "Roof\.jpg" \(a picture, December 3\), "Order \d\.pdf"/m);
+});
+
+test('when only mail programs wrote what is unread, everything is up to date', async t => {
+  const f = await emptyBrain(t);
+  f.source('mail', 'gmail', '2026-12-22T16:38:00.000Z');
+  for (let i = 0; i < 3; i++) f.attachment(`came-back-${i}`, 'unsupported', 'unnamed attachment', { type: 'message/delivery-status', date: '2026-12-20T17:00:00Z' });
+  f.attachment('says-yes', 'type_mismatch', 'invite.ics', { type: 'application/ics', date: '2026-12-20T17:00:00Z' });
+  mailLoad(f, 4, 3);
+  const { page, checkup, phone, status: text, named, asked } = await mailPlaces(f);
+  assert.match(page, /^Gmail is up to date\. 4 records are saved\.$/);
+  assert.match(checkup, /^✔ OK: Gmail is up to date\.$/);
+  assert.match(phone, /^Gmail is up to date\. Last loaded /m);
+  assert.equal(named.split('\n')[1], 'Everything here is up to date. Nothing needs you for your email.');
+  assert.doesNotMatch(text, /Not everything is in yet/);
+  assert.match(asked, /^No email attachment is marked as unread\.\n3 mail reports were skipped\. .*\n1 calendar invite, contact card or signature was skipped\.$/m, 'what was left out is still told, after the answer');
+  // Also a mailbox without one readable record never gets an empty sentence.
+  const { freshnessReport } = await import('../src/lib/store-d1.js'), { ownerSourceStatus } = await import('../src/lib/owner-source-status.js');
+  const [row] = (await freshnessReport(f.env)).sources;
+  assert.equal(row.gmail_set_aside_count, 3);
+  assert.equal(ownerSourceStatus({ ...row, documents_with_searchable_text: 0 }, { now: NOW }).sentence, 'Gmail is up to date. 4 records are saved.');
+  // 60 emails whose files have no record here are not explained by those 4.
+  f.raw('DELETE FROM sync_runs'); mailLoad(f, 60, 0);
+  const more = await mailPlaces(f);
+  assert.equal(more.page, 'Gmail is up to date. Some email attachments could not be read.');
+  assert.match(more.phone, /^Gmail is up to date\. Last loaded Tuesday, December 22 at 9:38 AM\. Some email attachments could not be read\./m);
+  assert.match(more.status, /^Not everything is in yet: some email attachments could not be read\.$/m);
+  assert.match(more.asked, /^Some email attachments could not be read\. Their names are not in your Brain yet\.$/m);
+  for (const words of Object.values(more)) assert.doesNotMatch(words, /\b60\b/);
+});
+
+test('without one saved record the count of the last load is the only number', async t => {
+  const f = await emptyBrain(t);
+  f.source('mail', 'gmail', '2026-12-22T16:38:00.000Z');
+  f.document('mail', 'hello');
+  mailLoad(f, 7, 7);
+  let seen = await mailPlaces(f);
+  assert.equal(seen.page, 'Gmail is up to date. 7 emails have unread attachments.');
+  assert.match(seen.status, /^Not everything is in yet: attachments of 7 emails could not be read\.$/m);
+  assert.match(seen.status, /^Last checked today at 9:38 AM\. .* 7 emails have an attachment that could not be read\.$/m);
+  assert.match(seen.asked, /^7 emails have an attachment that could not be read\. The names are not in your Brain yet\.\nThis can include mail reports, calendar replies and signature pictures\.$/m);
+  // New mail that only holds kinds the Brain does not read is counted by file, never by email.
+  f.raw('DELETE FROM sync_runs'); mailLoad(f, 0, 7);
+  seen = await mailPlaces(f);
+  assert.equal(seen.page, 'Gmail is up to date. 7 email attachments could not be read.');
+  assert.match(seen.status, /^Not everything is in yet: 7 email attachments could not be read\.$/m);
+  assert.match(seen.asked, /^7 email attachments could not be read\. The names are not in your Brain yet\.$/m);
+});
+
+test('two mailboxes each say their own number, and a load that runs now takes nothing back', async t => {
+  const f = await emptyBrain(t);
+  for (const box of ['mail', 'shop']) f.source(box, 'gmail', '2026-12-22T16:38:00.000Z');
+  f.attachment('lease', 'encrypted', 'Lease.pdf', { type: 'application/pdf', date: '2026-12-20T17:00:00Z' });
+  for (const n of [1, 2]) f.attachment(`order-${n}`, 'encrypted', `Order ${n}.pdf`, { box: 'shop', type: 'application/pdf', date: '2026-12-19T17:00:00Z' });
+  mailLoad(f, 1); mailLoad(f, 5, 0, { box: 'shop' });
+  const seen = await mailPlaces(f);
+  assert.equal(seen.page, 'Gmail (mail) is up to date. 1 email attachment could not be read.\nGmail (shop) is up to date. At least 2 email attachments could not be read.');
+  assert.match(seen.status, /^Not everything is in yet: at least 3 email attachments could not be read\.$/m);
+  assert.match(seen.asked, /^At least 3 email attachments could not be read: 3 locked with a password\./m);
+  assert.match(await status(f, 'is shop up to date'), /^- Gmail \(shop\) is up to date\. Last good load today at 9:38 AM\.\n.* At least 2 email attachments could not be read\.$/m);
+  // The next load has just begun and has not counted anything yet.
+  f.run('shop', '2026-12-22T18:00:00.000Z', { finished: null });
+  f.raw("UPDATE sources SET status='indexing' WHERE name='shop'");
+  const now = await mailPlaces(f);
+  assert.match(now.status, /at least 3 email attachments could not be read/);
+  assert.match(now.checkup, /^Catching up: Gmail \(shop\) .* At least 2 email attachments could not be read\.$/m);
+  // A first line that is about something else leaves the number to a line of its own.
+  const { ownerSourceRows } = await import('../../operations/owner-checklist.mjs');
+  const row = { name: 'old', kind: 'gmail', state: 'manual', unread_attachments: { count: 2, more: true }, unread_inputs: { version: 1, count: 5, reasons: { attachment: 5 }, retrying: 0, review: 5 } };
+  assert.deepEqual(ownerSourceRows([row], { now: NOW }).slice(1), ['At least 2 email attachments could not be read.']);
+  assert.deepEqual(ownerSourceRows([{ ...row, unread_attachments: {} }], { now: NOW }).slice(1), []);
+});
+
+test('a count that cannot be made never fails the page and never becomes a zero', async t => {
+  const f = await emptyBrain(t);
+  f.source('mail', 'gmail', '2026-12-22T16:38:00.000Z');
+  f.attachment('lease', 'encrypted', 'Lease.pdf', { type: 'application/pdf', date: '2026-12-20T17:00:00Z' });
+  mailLoad(f, 8057, 9312);
+  f.control.failOn = /attachment\.filename/;
+  const seen = await mailPlaces(f);
+  assert.equal(seen.page, 'Gmail is up to date. Some email attachments could not be read.');
+  assert.match(seen.status, /^I could not check which email attachments could not be read just now\./m);
+  assert.match(seen.status, /^Not everything is in yet: some email attachments could not be read\.$/m);
+  for (const [place, words] of Object.entries(seen)) assert.doesNotMatch(words, SCARY, place);
+  f.control.failOn = null;
 });
 
 test('Outlook says that attachments are not read yet, and Dropbox names its files', async t => {
@@ -243,10 +452,10 @@ test('"how many files do i have" is counted, not guessed', async t => {
   const files = await status(f, 'how many files do i have');
   assert.match(files, /^Your Brain has 3 files: 2 from Google Drive and 1 from your computer \(scans\)\.$/m, 'a long file is one file, a removed one is none');
   assert.match(files, /^5 files could not be fully read\.$/m);
-  assert.match(files, /^Google Drive is still loading, so this still grows\.$/m);
+  assert.match(files, /^This still grows: Google Drive is loading now\.$/m);
   const mails = await status(f, 'how many emails are in my brain?');
   assert.match(mails, /^Your Brain has 2 emails, from Gmail\.\nIt also has 4 email attachments\.$/m);
-  assert.doesNotMatch(mails, /still loading/, 'only what was asked about');
+  assert.doesNotMatch(mails, /still loading|still grows/, 'only what was asked about');
   assert.match(await status(f, 'how many attachments do i have'), /^Your Brain has 4 email attachments\.$/m);
   await other(f, 'how many invoices did acme send me');
   assert.match(await status(await emptyBrain(t), 'how many files do i have'), /^There are none yet: nothing with files is connected to your Brain\.$/m);
@@ -263,7 +472,8 @@ test('a healthy Brain says so in one line, and still shows every time', async t 
   f.rowsIn('juniper-checking', range(1, 12), { item: 'item-juniper' });
   const text = await status(f, 'is anything missing');
   assert.equal(text.split('\n')[1], 'Everything is up to date. Nothing needs you.');
-  assert.equal(text.match(/^- .*last good (?:load|check) today at \d+:\d\d AM\./gm).length, 7);
+  assert.equal(text.match(/^- .*last good (?:load|check) today at \d+:\d\d AM\./gim).length, 7);
+  assert.equal(text.match(/^- .* is up to date\. Last good load /gm).length, 6, 'each source in the words of the table');
   assert.match(await status(f, 'is my calendar up to date'), /^Everything here is up to date\. Nothing needs you for your calendar\.$/m);
   assert.match(await status(f, 'is my brain up to date'), /Your Brain program is version 9\.9\.9\. To check for a newer one, say "Update my Brain" on your computer\.$/);
   // The same Brain with one empty stretch is not "up to date".
@@ -291,11 +501,11 @@ test('a first load, a failed one, a late one and a stopped one each say what the
   f.source('dropbox', 'dropbox', null, { status: 'indexing', stale: 'DROPBOX_CHECKPOINT_PENDING', created: '2026-12-22T15:00:00.000Z' });
   const text = await status(f, 'is anything stuck');
   assert.match(text, /^2 things need you\. Start with this one: sign in to Microsoft again\. Open Access \(https:\/\/brain\.invalid\/app\?view=access&provider=microsoft\)\. After that: Google Drive and iMessage stopped loading\. If the computer that loads your Brain was off, turn it on\. If it was on, say "Help with my Brain"\.$/m, 'two stopped sources are one thing to do');
-  assert.match(text, /^- Gmail: last good load yesterday at 9:38 AM\. The last try, today at 9:38 AM, did not finish, so newer emails may be missing\. It tries again by itself\.$/m);
-  assert.match(text, /^- Google Calendar: last good load Sunday, December 20 at 3:00 AM \(2 days ago\)\. It is behind: it should load every day\. Newer events may be missing\.$/m);
-  assert.match(text, /^- Google Drive: last good load Tuesday, December 1 at 3:00 AM \(21 days ago\)\. That is too long ago: it should load every day\.$/m);
-  assert.match(text, /^- Zoom: last good load yesterday at 3:00 AM\. The service asked the Brain to wait\. It goes on by itself\.$/m);
-  assert.match(text, /^- Dropbox: still loading for the first time\. The rest comes in by itself\.$/m);
+  assert.match(text, /^- Gmail: the last try did not finish\. What came in after yesterday at 9:38 AM may not be here yet\. It tries again by itself\.$/m);
+  assert.match(text, /^- Google Calendar is behind\. Nothing that came in after Sunday, December 20 at 3:00 AM \(2 days ago\) is here\.$/m);
+  assert.match(text, /^- Google Drive stopped loading\. Nothing that came in after Tuesday, December 1 at 3:00 AM \(21 days ago\) is here\.$/m);
+  assert.match(text, /^- Zoom is waiting, because its service asked for a pause\. What came in after yesterday at 3:00 AM may not be here yet\. It goes on by itself\.$/m);
+  assert.match(text, /^- Dropbox is still loading for the first time\.$/m);
   assert.match(text, /^Not connected to your Brain yet: bank and business data\.$/m);
 });
 
@@ -304,7 +514,7 @@ test('a part that cannot be checked is named, and nothing then reads as up to da
   f.control.failOn = /bank_feed_items/;
   const text = await status(f, 'is everything up to date');
   assert.match(text, /^I could not check your bank accounts just now\. What is saved is still there\. Please ask again in a few minutes\.$/m);
-  assert.match(text, /^- Gmail: last good load today at 9:38 AM\./m, 'the rest is still told');
+  assert.match(text, /^- Gmail is up to date\. Last good load today at 9:38 AM\./m, 'the rest is still told');
   assert.doesNotMatch(text, /Everything is up to date|Nothing needs you/);
   f.control.failOn = /attachment\.filename/;
   assert.match(await status(f, 'which attachments could you not read'), /^I could not check which email attachments could not be read just now\./m);
@@ -328,19 +538,20 @@ test('a half-done update and a full storage hold back every load, so they come f
   const paused = await status(f, 'is anything stuck');
   assert.match(paused, /^2 things need you\. Start with this one: an update of your Brain has started and is not finished, so new data waits\. If it is not running on your computer now, say "Update my Brain" there\. After that: sign in to Saguaro/m);
   assert.match(paused, /^Not everything is in yet: .*Google Calendar stopped loading/m);
-  assert.doesNotMatch(paused, /was off, turn it on|up to date|storage/, 'the update explains why the loads stopped');
+  assert.doesNotMatch(paused, /was off, turn it on|Everything (?:here )?is up to date|storage/, 'the update explains why the loads stopped');
+  assert.doesNotMatch(paused.split('\n').slice(0, 3).join('\n'), /up to date/, 'a source that loaded this morning is up to date, the Brain is not');
 });
 
 test('times follow the owner: another zone moves the clock and the day, no zone gives no clock at all', async t => {
   const f = await brain(t);
   const tokyo = await status(f, 'when did my email last update', { [ZONE_HEADER]: 'Asia/Tokyo' });
   assert.match(tokyo, /^As of Wednesday, December 23 at 4:05 AM \(Japan Standard Time\):$/m);
-  assert.match(tokyo, /Gmail: last good load today at 1:38 AM\./);
+  assert.match(tokyo, /Gmail is up to date\. Last good load today at 1:38 AM\./);
   delete f.env.BRAIN_TIMEZONE;
   for (const zone of ['UTC', 'Etc/GMT', 'nonsense', undefined]) {
     const text = await status(f, 'when did my email last update', zone ? { [ZONE_HEADER]: zone } : {});
     assert.match(text, /^Right now:$/m);
-    assert.match(text, /Gmail: last good load about 2 hours ago\./, 'never another zone\'s clock');
+    assert.match(text, /Gmail is up to date\. Last good load about 2 hours ago\./, 'never another zone\'s clock');
   }
 });
 
@@ -379,4 +590,52 @@ test('a live account without a connection rules out an all-current answer even w
   assert.match(text,/Not connected to a bank now: .*4321/);
   assert.doesNotMatch(text,/Everything here is up to date/);
   assert.match(text,/1 bank account is not connected to a bank now/);
+});
+
+/** Outlook as the Brain itself loads it: once a day, with no schedule of its own in the source row. */
+const cloudOutlook = (f, name, good, { attempt = '2026-12-22T14:05:00.000Z', ...more } = {}) => {
+  f.source(name, 'microsoft', good, { every: null, ...more });
+  f.raw(`INSERT INTO refresh_sources(source,kind,binding,cursor_format,bridge_version,cursor,mode,last_attempt_at)
+    VALUES (?,'microsoft','{}','fixture','fixture','{}','cloud',?)`, name, Date.parse(attempt));
+};
+
+test('Outlook and Zoom that the Brain loads itself are never called something that does not load by itself', async t => {
+  const f = await emptyBrain(t);
+  cloudOutlook(f, 'outlook', '2026-12-22T14:05:00.000Z');
+  cloudOutlook(f, 'outlook-calendar', null, { status: 'pending', stale: 'OUTLOOK_CALENDAR_REFRESH_PENDING', created: '2026-12-16T15:00:00.000Z' });
+  Object.assign(f.env, { ZOOM_ACCOUNT_ID: 'a', ZOOM_CLIENT_ID: 'b', ZOOM_CLIENT_SECRET: 'c', ZOOM_WEBHOOK_SECRET_TOKEN: 'd' });
+  f.raw("UPDATE zoom_reconciliation SET status='idle',completed_at_ms=?,next_page_token=NULL WHERE id=1", NOW - 600_000);
+  f.source('zoom', 'zoom', '2026-12-10T19:05:00.000Z', { every: null });
+  f.source('notes', 'granola', '2026-12-22T14:05:00.000Z', { every: null });
+  const text = await status(f, 'is anything stuck');
+  assert.match(text, /^- Outlook is up to date\. Last good load today at 7:05 AM\.$/m);
+  assert.match(text, /^- Outlook calendar is still loading for the first time\.$/m, 'a long first load is not a stopped one');
+  assert.match(text, /^- Zoom is up to date\. Last accepted records Thursday, December 10 at 12:05 PM \(12 days ago\)\.$/m, 'two weeks without a call are normal');
+  assert.match(text, /^- Granola does not load by itself\. Nothing that came in after today at 7:05 AM is here\.$/m, 'this one really does not');
+  assert.match(text, /^Nothing needs you\.$/m);
+});
+
+test('Outlook that the Brain no longer loads is stopped, and no computer is blamed for it', async t => {
+  const f = await emptyBrain(t);
+  cloudOutlook(f, 'outlook', '2026-12-13T19:05:00.000Z', { attempt: '2026-12-13T19:05:00.000Z' });
+  const alone = await status(f, 'is anything stuck');
+  assert.match(alone, /^One thing needs you: Outlook stopped loading; say "Help with my Brain"\.$/m);
+  assert.match(alone, /^- Outlook stopped loading\. Nothing that came in after Sunday, December 13 at 12:05 PM \(9 days ago\) is here\.$/m);
+  f.source('calendar', 'calendar', '2026-12-13T19:05:00.000Z');
+  assert.match(await status(f, 'is anything stuck'), /^2 things need you\. Start with this one: Google Calendar stopped loading\. If the computer that loads your Brain was off, turn it on\. If it was on, say "Help with my Brain"\. After that: Outlook stopped loading; say "Help with my Brain"\.$/m);
+});
+
+test('a mailbox that loaded today was not last checked weeks ago', async t => {
+  const f = await emptyBrain(t);
+  f.source('gmail', 'gmail', '2026-12-22T16:05:00.000Z');
+  f.run('gmail', '2026-12-05T16:27:00.000Z');
+  f.raw(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,metrics_version,docs_added) VALUES ('today','gmail','daily',?,?,0,1,40)`,
+    Date.parse('2026-12-22T16:00:00Z'), Date.parse('2026-12-22T16:05:00Z'));
+  f.source('whatsapp', 'whatsapp', '2026-12-22T15:05:00.000Z');
+  f.source('dropbox', 'dropbox', null, { status: 'pending' });
+  const text = await status(f, 'is anything stuck');
+  assert.match(text, /^- Gmail is up to date\. Last good load today at 9:05 AM\..*\nLast checked today at 9:05 AM\./m);
+  assert.match(text, /^- WhatsApp is up to date\. Last good load today at 8:05 AM\.\nLast checked today at 8:05 AM\./m);
+  assert.match(text, /^- Dropbox has nothing loaded yet\..*\nLast check unknown\./m, 'unknown is said only when it is unknown');
+  assert.doesNotMatch(text, /December 5/);
 });

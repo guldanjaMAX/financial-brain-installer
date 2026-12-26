@@ -16,7 +16,11 @@ const COMMON = list('american america national first united city state county gl
   'black white golden gold silver royal pacific atlantic western eastern southern northern sun home house pro smart quality advanced superior ' +
   'universal family community local modern classic great big little open next one san los saint mount lake river valley mountain desert ocean ' +
   'medical dental health legal law tax insurance financial capital consulting management property properties design digital media tech technology ' +
-  'systems software cleaning plumbing electric electrical construction roofing landscaping supply store shop market foods auto parts repair');
+  'systems software cleaning plumbing electric electrical construction roofing landscaping supply store shop market foods auto parts repair ' +
+  // States. Four that are also first names (Carolina, Dakota, Georgia, Virginia) are left out.
+  'alabama alaska arizona arkansas california colorado connecticut delaware florida hawaii idaho illinois indiana iowa kansas kentucky louisiana maine ' +
+  'maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada hampshire jersey mexico york ohio oklahoma oregon pennsylvania ' +
+  'rhode island tennessee texas utah vermont washington wisconsin wyoming');
 
 const words = value => (String(value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
   .replace(/['’`]/g, '').replace(/(?<=\p{L})\s?&\s?(?=\p{L}\b)/gu, '')

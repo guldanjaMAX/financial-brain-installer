@@ -101,7 +101,8 @@ test('only private doctor details identify the actual disputed posting and signe
     }
   });
   const ordinary = await read(false), owner = await read(true);
-  assert.equal(owner.state,'mismatch');
+  // Money given back is not settled, not wrong. The installer still sees the row.
+  assert.equal(owner.state,'not_finished');
   assert.deepEqual(owner.diagnostics,ordinary.diagnostics);
   assert.match(owner.lines.join('\n'),/USD.*1,837\.41.*1,939\.46.*102\.05 lower/);
   assert.match(owner.lines.join('\n'),/2026-10-02.*checking.*posting #10.*refund.*0\.00.*102\.05.*102\.05 lower/);
@@ -266,7 +267,11 @@ async function checkPayers(f, expected, change = () => {}) {
   assert.deepEqual(grouped, [['2026-11-01', '2026-11-30', expected]]);
   assert.ok(raw.length && raw.every(sql => sql.includes('fin_transactions') && !/\btxn\b/.test(sql)));
   assert.deepEqual(result.money.map(r => r.question), [5]);
-  return { row: result.money[0], reads: raw.length, result };
+  // An answer that agrees is looked at once more for own transfers. That look
+  // compares no figure, so the count of comparison reads stays as it was.
+  const looks = raw.filter(sql => sql.includes('AS out_payee')).length;
+  assert.equal(looks, Number(result.money[0].pass));
+  return { row: result.money[0], reads: raw.length - looks, result };
 }
 
 const winner = ['USD', 'row a', 60000];

@@ -55,7 +55,7 @@ test('common money and document questions have fixed call, read and full MCP byt
       const overview = row.per_tool.find(tool => tool.name === 'brain_money_overview');
       assert.ok(overview.bytes <= 50000, `overview full MCP bytes ${overview.bytes}`);
       assert.equal(overview.facts_digest, '695569f9a920aef5355a0525947e67a6c10ca2d2d8971a261eb2186bc25fad00', 'figures, dates, accounts and 0.4.40 bank evidence');
-      assert.equal(overview.assessment_digest, '21fa601ae1e10ae7a7f172b235e30b8912ea5a8cdf6bed1b3f32c78f58cbf3f3', 'score and every nonduplicate assessment field');
+      assert.equal(overview.assessment_digest, 'c85850841b9ae8d220dc6f211ce0241fe9803932e32310cebf35d77f8531da80', 'score and every nonduplicate assessment field');
     }
   }
 });

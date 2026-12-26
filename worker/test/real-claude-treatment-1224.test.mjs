@@ -47,3 +47,47 @@ test('one doubt with both sorts of payments gives each sort its own dollars', as
   assert.deepEqual(result.rows.map(row => row.cents), [5000]);
   assert.deepEqual(of('kind_not_proved'), [['counted', 1, 5000, 0], ['left_out', 1, 7000, 0]], JSON.stringify(list));
 });
+
+// The sentence of such a doubt only says that its dollars "keep their current treatment in the figure". A real Claude had
+// to guess: it put a loan payment in the income, and it said the loan payment was left out of the spending that held it.
+const about = (result, dollars) => {
+  const lines = result.confidence.reasons;
+  const i = lines.findIndex(line => line.startsWith(dollars + ' rests on'));
+  assert.ok(i >= 0, 'found the estimate for ' + dollars);
+  const placed = /^I (?:counted|left|subtracted) /.test(lines[i + 1]);
+  const reasons = lines.slice(i, i + (placed ? 2 : 1));
+  for (const line of reasons) assert.equal(result.confidence.reasons.filter(why => why === line).length, 1);
+  return reasons;
+};
+
+test('a doubt that is partly counted says which dollars are counted and which are not', async t => {
+  const f = book(t);
+  f.add('unknown', 120000, 'outflow', 'ACH DEBIT');
+  f.add('credit', 5000, 'inflow', 'PROVISIONAL PAYMENT CUSTOMER');
+  f.add('refund', 7000, 'inflow', 'PROVISIONAL REFUND');
+  for (const measure of ['received', 'spent']) {
+    const { result } = await f.doubts(measure);
+    assert.deepEqual(about(result, '$120.00 received'), [
+      '$120.00 received rests on wording without a trusted money-type certificate. These estimated dollars keep their current treatment in the figure. Confirm these rows.',
+      'I counted $50.00 received as income. I left $70.00 received out of both income and spending.']);
+    // A plain payment that is simply counted needs no second sentence.
+    assert.equal(about(result, '$1,200.00 paid').length, 1);
+  }
+});
+
+test('a loan payment in doubt is counted in spending once, and its loan side is in neither', async t => {
+  const f = book(t);
+  f.account('truck', 'manual', 'card');
+  f.run("UPDATE fin_accounts SET account_kind='loan',mask='9965' WHERE account_slug='truck'");
+  f.coverage('truck', '2026-10-01', '2026-11-13');
+  f.add('payment', 85000, 'outflow', 'MADE UP LENDER LOAN PAYMENT 9965');
+  f.row('received', 'truck', '2026-10-12', 85000, 'inflow', { description: 'LOAN PAYMENT RECEIVED' });
+  const { result } = await f.doubts('spent');
+  assert.deepEqual(result.rows.map(row => row.cents), [85000], 'the payment is in the spending total');
+  assert.equal(about(result, '$850.00 received and $850.00 paid')[1],
+    'I counted $850.00 paid as spending. I left $850.00 received out of both income and spending.');
+  // Asked about the paying account alone, only the counted side is there. It must not be called left out.
+  const alone = await queryMoney(f.env, { sql: "SELECT SUM(expense_minor) AS cents FROM txn WHERE account_slug='operating' AND posted_on BETWEEN '2026-10-01' AND '2026-10-31'", ...PERIOD }, { now: () => NOW });
+  assert.equal(alone.rows[0].cents, 85000);
+  assert.equal(about(alone, '$850.00 paid')[1], 'I counted $850.00 paid as spending.');
+});

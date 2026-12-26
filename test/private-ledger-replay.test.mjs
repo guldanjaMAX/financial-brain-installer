@@ -121,7 +121,7 @@ test('export contract requires all table counts, exact provider projections and 
   bad.fin_transactions[0].amount_minor = Number.MAX_SAFE_INTEGER + 1;
   assert.throws(() => check(bad), /EXPORT_INVALID/);
   const projection = structuredClone(r.tables);
-  projection.bank_feed_items = [{ tenant_id: 'primary', item_ref: 'synthetic', last_synced_at: null, status: 'connected', removed_at: null }];
+  projection.bank_feed_items = [{ tenant_id: 'primary', item_ref: 'synthetic', environment: 'production', last_synced_at: null, status: 'connected', removed_at: null }];
   const withItem = counts.map(t => ({ ...t, row_count: t.row_count + (t.table_name === 'bank_feed_items' ? 1 : 0) }));
   assert.ok(validateEnvelope(r.meta, projection, withItem, withItem, r.questions));
   projection.bank_feed_items[0].access_ciphertext = 'omitted';
@@ -261,7 +261,7 @@ test('incomplete exports, provider secrets and unsafe integer cents fail closed 
   const countsWithItem = f.api.TABLES.map(table => ({ table_name: table.name, row_count: f.counts[table.name] + (table.name === 'bank_feed_items' ? 1 : 0) }));
   f.put('counts-before.json', f.d1(countsWithItem));
   f.put('counts-after.json', f.d1(countsWithItem));
-  f.put('bank_feed_items.json', f.d1([{ tenant_id: 'primary', item_ref: 'synthetic', last_synced_at: null, status: 'connected', removed_at: null, access_ciphertext: 'omitted' }]));
+  f.put('bank_feed_items.json', f.d1([{ tenant_id: 'primary', item_ref: 'synthetic', environment: 'production', last_synced_at: null, status: 'connected', removed_at: null, access_ciphertext: 'omitted' }]));
   assert.equal(cli([f.dir, f.questions, join(outputRoot(), 'projection')]).stderr.trim(), 'PRIVATE_REPLAY_EXPORT_INVALID');
   f.put('bank_feed_items.json', f.d1([]));
   for (const name of ['counts-before', 'counts-after']) f.put(`${name}.json`, f.d1(f.api.TABLES.map(table => ({ table_name: table.name, row_count: f.counts[table.name] }))));
@@ -326,7 +326,7 @@ test('in-memory provider projections change the real empty-history coverage deci
   Object.assign(r.tables.fin_accounts[0], { feed_mode: 'live', source_feed: 'bank-feed:synthetic-item' });
   Object.assign(r.tables.fin_account_coverage[0], { covered_from: null, provenance: 'feed', source_feed: 'bank-feed:synthetic-item' });
   Object.assign(r.tables.fin_balance_snapshots[0], { current_minor: 0, available_minor: 0 });
-  r.tables.bank_feed_items = [{ tenant_id: 'primary', item_ref: 'synthetic-item', status: 'connected', removed_at: null, last_synced_at: sync }];
+  r.tables.bank_feed_items = [{ tenant_id: 'primary', item_ref: 'synthetic-item', environment: 'production', status: 'connected', removed_at: null, last_synced_at: sync }];
   r.tables.bank_feed_backfill = [{ tenant_id: 'primary', item_ref: 'synthetic-item', state: 'complete', provider_history_state: 'HISTORICAL_UPDATE_COMPLETE', unread_lines: 0, requested_days: 730, queued_at: sync, finished_at: sync }];
   const green = f.api.runPrivateArm(ROOT, r);
   assert.equal(green.invalid, 0);
@@ -341,7 +341,7 @@ test('in-memory provider projections change the real empty-history coverage deci
   assert.equal(refused.trace.sql[0].rows[0].empty_provider_from, null);
   assert.equal(refused.trace.source_row_counts.plaid_sync_windows, 1);
 });
-test('private replay requires versioned SimpleFIN evidence with real refusal and green peers', async () => {
+test('private replay requires versioned SimpleFIN evidence and never certifies a figure without it', async () => {
   const f = await fixture(), r = request(f);
   Object.assign(r.tables.fin_accounts[0], { feed_mode: 'live', source_feed: 'bank-feed:synthetic-item', external_ref: 'synthetic-account' });
   Object.assign(r.tables.fin_account_coverage[0], { provenance: 'feed', source_feed: 'bank-feed:synthetic-item' });
@@ -354,12 +354,18 @@ test('private replay requires versioned SimpleFIN evidence with real refusal and
     const green = f.api.runPrivateArm(ROOT, r).observations[0];
     assert.equal(green.execution_status, 'complete');
     assert.ok(green.body.ledger?.expense_total_minor > 0, 'versioned source reaches the real expense decision');
+    assert.equal(green.trace.sql[0].rows[0].coverage_review_required, 0);
     r.tables.simplefin_sync_windows = [{ ...proof, ...fault }];
     const refused = f.api.runPrivateArm(ROOT, r).observations[0];
     assert.equal(refused.execution_status, 'complete');
-    assert.equal(refused.body.answer, null);
     assert.equal(refused.trace.sql[0].row_count, 1, 'invalid evidence reaches the same nonempty inventory');
     assert.equal(refused.trace.sql[0].rows[0].coverage_review_required, 1);
+    // Since 0.4.37 saved payments are shown with the gap named, and never as a complete total.
+    const { answer, ledger, evidence_gate: gate } = refused.body;
+    assert.match(answer, /^\$146\.90 observed amount for October\.\nSpending I could check: \$146\.90 this month \(history unverified\)\./);
+    assert.match(answer, /Full history is unverified for your account ending 3131\./);
+    assert.deepEqual([ledger.complete, ledger.complete_total_minor, ledger.amount_basis, gate.complete, gate.partial, gate.reason],
+      [false, null, 'observed_records', false, true, 'coverage_review_required']);
   }
 });
 

@@ -90,7 +90,9 @@ test('an earlier sweep cannot hide queued files and malformed counters never rea
   assert.ok(reply.answer_contract);
   const shown=answerText(reply);
   assert.ok(!shown.includes('gmail_files='));
-  assert.equal(/Gmail attachments.*7 read.*2 waiting.*1 (?:unread|not read)/i.test(shown),i===1);
+  // The one number of what could not be read is the one of the status page, so a note says only that there is some.
+  assert.equal(/Gmail attachments.*7 read.*2 waiting.*some were not read/i.test(shown),i===1);
+  assert.doesNotMatch(shown,/\b1 (?:unread|not read)/i);
  }
 });
 

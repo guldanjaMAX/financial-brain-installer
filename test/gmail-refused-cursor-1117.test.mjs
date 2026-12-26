@@ -52,7 +52,7 @@ for (const existing of [false, true]) test(`refusal advances and stays private, 
     assert.equal(first.receipt.status, "ready");
     assert.equal(first.receipt.docs_refused, 1);
     assert.deepEqual(first.state.gmail_refusals?.["gmail:refused-entry"], {
-      version: 1, reason_code: "credential_detected", policy_fingerprint: first.state.gmail_policy_fingerprint,
+      version: 2, reason_code: "credential_detected", policy_fingerprint: first.state.gmail_policy_fingerprint,
     });
     assert.equal(first.state.gmail_retry, undefined);
     assert.equal(f.forgotten, 0);

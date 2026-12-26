@@ -65,19 +65,19 @@ test('a pending Drive checkpoint qualifies both saved documents and scoped misse
   const q = 'When is the vendor review?';
   const saved = await ask(q);
   assert.match(saved.answer, /November 13/);
-  assert.match(saved.source_statuses[0].sentence, /still loading/i);
+  assert.match(saved.source_statuses[0].sentence, /^Google Drive: new files do come in[.] .*The full check is not finished yet, so some files may still be missing[.]$/);
   const miss = await ask('Find squareneedle in my Drive');
   assert.equal(miss.results.length, 0);
   for (const answer of [saved, miss]) {
-    assert.match(answer.answer, /Drive is still loading/);
+    assert.match(answer.answer, /Not all files from Google Drive are here yet\./);
     assert.equal(answerResponseContractDiagnostic(answer), null);
   }
   const owner = await post('/api/rag/think', { q }, await f.ownerHeaders());
-  assert.match(owner.answer, /November 13[\s\S]*Drive is still loading/);
+  assert.match(owner.answer, /November 13[\s\S]*Not all files from Google Drive are here yet\./);
   assert.equal(owner.confidence, undefined);
-  assert.doesNotMatch((await ask('Find the squareneedle email in Gmail')).answer, /Drive is still loading/);
+  assert.doesNotMatch((await ask('Find the squareneedle email in Gmail')).answer, /Not all files from Google Drive are here yet|still loading/);
   await post('/api/admin/brain/source-receipt', { ...receipt, run_id: 'done', walk_complete: true, provider_check_complete: true });
-  assert.doesNotMatch((await ask(q)).answer, /Drive is still loading/);
+  assert.doesNotMatch((await ask(q)).answer, /Not all files from Google Drive are here yet|still loading/);
 });
 
 test('a failed Gmail refresh qualifies a current Gmail answer and leaves other questions quiet', async t => {

@@ -4,7 +4,7 @@ This candidate feature requires the reviewed update and owner approval before li
 
 The installer can run `brain bank custody <manifest> [--json]` for a read-only check. It reports each active connection's declared key version, current dedicated wrapping-key fingerprint, whether saved access opens, last good sync observation and saved-cursor fingerprint. Legacy authentication keys are never fingerprinted. Their identity is reported as unavailable. Neither fingerprints nor successful opening prove complete bank history. Exit 0 means all checked references open, 2 means an unreadable reference, 3 means another custody diagnostic requires review; command or transport failures use the normal CLI failure exit.
 
-1. In Access > Banks, choose **Replace unreadable connection** or **Continue recovery** for the affected bank. Keep the saved accounts and history. Do not use Disconnect or start an unrelated fresh connection.
+1. In Access > Banks, choose **Link again** or **Continue** for the affected bank. Keep the saved accounts and history. Do not use Disconnect or start an unrelated fresh connection.
 2. Read the preservation preview. After the installer establishes that original access cannot be recovered, confirm that check. Complete the bank sign-in yourself on the provider's screen.
 3. Fetch the next history page until the account and overlap review appears. The new connection uses its own cursor. The old cursor and older months remain saved.
 4. Confirm each account's name, last four, type, currency and owner. Similar last four digits alone are insufficient. A missing or ambiguous account stays in review; the software does not guess.
@@ -30,9 +30,9 @@ after the ownership migration; their saved transaction cursor is preserved.
 The existing Worker scheduled trigger must be installed and active. This code
 does not install a trigger or prove a deployed trigger is firing.
 
-Access > Banks shows where refresh runs. On the Connect a bank page, each saved
-connection offers **Use my computer for bank refresh** or **Refresh banks in my
-cloud**. A handoff waits until a live Item refresh finishes. Cloud and laptop
+Banks says once where updates run. On the Connect a bank page, **Update
+settings** offers **Use my computer for updates** or **Use my cloud for
+updates** for each saved connection. A handoff waits until a live Item refresh finishes. Cloud and laptop
 claims use the same durable ownership predicate; expired writers cannot commit
 after a switch. A manual owner refresh still uses the selected owner's lease.
 The computer's daily task checks health and wakes bank connections it owns. If

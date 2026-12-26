@@ -74,10 +74,10 @@ const owner=()=>load('setup-test-owner.js');
 const next='2026-12-04T09:00:00.000Z',now=Date.parse('2026-12-03T13:00:00.000Z');
 function cited(amount='731.29') {
   return {answer:'Recorded amount USD '+amount+' [1].\nCoverage: This synthetic record.\nMissing or counted twice: Original verification.\nEstimates: None.\nHow to check: Open source [1].',
-    answer_contract:{version:1,kind:'document'},confidence:{percent:70,missing:['Original verification.']},
+    answer_contract:{version:1,kind:'document'},
     citations:[{source:'documents',ref:'fixture',n:1}]};
 }
-test('answer validation reaches each named part, cited source, exact minor-unit figure and internal gaps',()=>{
+test('answer validation reaches each named part, cited source, exact minor-unit figure and stated gaps',()=>{
   const result=owner().answerCheck(cited(),'documents:fixture',73129);
   assert.equal(result.status,'PASS');assert.equal(result.figureChecked,true);
   assert.doesNotMatch(JSON.stringify(result),/confidence|percent|70|731/);
@@ -87,12 +87,13 @@ for(const [label,change,reason] of [
   ['wrong source',b=>b.citations[0].ref='other','answer-source'],
   ['uncited source',b=>b.answer=b.answer.replaceAll('[1]','[2]'),'answer-citation'],
   ['missing part',b=>b.answer=b.answer.replace('Estimates:','Notes:'),'answer-parts'],
-  ['hidden gap',b=>b.confidence.missing=['Missing statement.'],'answer-missing-evidence'],
+  ['hidden gap',b=>b.answer=b.answer.replace('Original verification.','None.'),'answer-missing-evidence'],
   ['visible label',b=>b.answer+=' High confidence','answer-confidence-visible'],
   ['visible percentage',b=>b.answer+=' Confidence: 70%','answer-confidence-visible'],
   ['standalone percentage',b=>b.answer+=' (70%)','answer-confidence-visible'],
   ['refusal',b=>b.answer="I cannot answer. "+b.answer,'answer-refusal'],
-  ['unassessed',b=>delete b.confidence,'answer-internal-assessment'],
+  ['internal score sent',b=>b.confidence={percent:70,missing:['Original verification.']},'answer-internal-assessment'],
+  ['internal score line sent',b=>b.confidence_text='Confidence: Medium (70%).','answer-internal-assessment'],
 ])test('answer probe rejects '+label+' after a valid five-part answer reaches the decision',()=>{
   const b=cited();change(b);assert.throws(()=>owner().answerCheck(b,'documents:fixture',73129),new RegExp(reason));
 });

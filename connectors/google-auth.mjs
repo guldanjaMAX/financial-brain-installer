@@ -1745,7 +1745,7 @@ export function createTokenProvider({
     if (clientSecret) body.set("client_secret", clientSecret);
     const signal = Number(timeout) > 0 &&
       typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(timeout)
+      ? AbortSignal.timeout(Math.floor(timeout))
       : undefined;
     let res;
     try {

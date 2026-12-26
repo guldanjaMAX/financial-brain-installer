@@ -292,7 +292,7 @@ for (const retries of [0, 2, 26]) test(`Drive exclusions and ${retries} real ret
   assert.equal(d.source.freshness_advanced, !retries);
   assert.equal(d.source.check_verified, !retries);
   assert.equal(d.row.owner_status.tier, retries ? 'needs_you' : 'ok', d.row.owner_status.sentence);
-  if (retries) assert.match(d.row.owner_status.sentence, /waiting to be tried again/);
+  if (retries) assert.match(d.row.owner_status.sentence, new RegExp(`The full check is not finished yet: ${retries} files could not be loaded in the last run\\.`));
 });
 
 for (const moving of [true, false]) test(`queued Drive restores with ${moving ? 'verified progress' : 'a stalled check'}`, async () => {
@@ -578,7 +578,9 @@ for (const [status, cls] of [[401, 'auth'], [503, 'network']]) {
     assert.equal(h.receipts.at(-1).failure_evidence.error_class, cls);
     assert.equal(h.receipts.at(-1).failure_evidence.retained_old_count, 10);
     assert.equal(d.source.status, 'failed');
-    assert.equal(d.owner.tier, 'needs_you');
+    // The next daily run repairs a network fault by itself. A sign-in needs the owner.
+    assert.equal(d.owner.tier, status === 401 ? 'needs_you' : 'catching_up');
+    assert.match(d.owner.sentence, status === 401 ? /^Google Drive needs you to sign in again\./ : /^Google Drive: the last try did not finish\. What came in after .* may not be here yet\./);
     assert.doesNotMatch(d.owner.sentence, /up to date/i);
   });
 }
@@ -737,4 +739,56 @@ test('an expired first window with a saved page and queued restores cannot certi
   assert.equal(result.more_history, true);
   assert.equal(result.drive_feed_checked, false);
   assert.equal(h.receipts.at(-1).checkpoint_pending, true);
+});
+
+test('a timed out photo beside 26 skipped media files stays listed on a good daily check', async t => {
+  const state = { version:1, sync_token:'before', skipped:{}, done:{}, drive_failures:{} };
+  for (let i=0;i<26;i++) {
+    const id='media-'+i;
+    state.drive_failures['drive:'+id]={id,name:id+'.mp4',version:'version-'+id,code:'non_text_media',
+      retryable:false,observed_at:iso(NOW-DAY)};
+  }
+  state.drive_failures['drive:photo']={ id:'photo',name:'sample.png',code:'file_failed',version:'version-photo',
+    retryable:true,photo_scan_timeout:true,observed_at:iso(NOW-DAY),scan_days:[2,1].map(n=>iso(NOW-n*DAY).slice(0,10)) };
+  const h=harness(state);
+  const read=h.args.drive.toEnvelope;
+  let calls=0;
+  h.args.drive.toEnvelope=(get,file)=>{
+    if (file.id!=='photo') return read(get,file);
+    calls++;
+    throw Object.assign(new Error('synthetic scan timeout'),{photo_scan_timeout:true,code:'NETWORK_UNREACHABLE'});
+  };
+  const d=await daily(t,h);
+  assert.equal(calls,1);
+  assert.deepEqual(h.sent,['fresh']);
+  assert.equal(d.observed.receipt,'ready');
+  assert.equal(d.source.check_verified,true);
+  assert.equal(d.row.docs_refused,27);
+  assert.equal(d.row.docs_failed,0);
+  assert.equal(d.row.owner_status.tier,'ok',d.row.owner_status.sentence);
+  assert.equal(d.observed.daily,'complete');
+  assert.equal(d.owner.tier,'ok');
+  assert.match(d.row.owner_status.sentence,/1 photo scan ran out of time/);
+  assert.equal(h.receipts.at(-1).complete_sweep,false);
+});
+
+test('a saved exhausted read stays visible with its older copy on a verified daily check', async t => {
+  const key='drive:earlier';
+  const state={version:1,sync_token:'before',done:{[key]:'old'},drive_failures:{[key]:{
+    id:'earlier',name:'sample.pdf',code:'unread_input_held',retryable:false,
+    version:'replacement',observed_at:iso(NOW-DAY)}}};
+  for(let day=3;day>0;day--) recordUnreadInput(state,key,unreadRevision('replacement'),
+    {skip:{code:'extraction_failed'}},NOW-day*DAY);
+  const h=harness(state);
+  const d=await daily(t,h);
+  assert.deepEqual(h.sent,['fresh']);
+  assert.equal(d.observed.daily,'complete');
+  assert.equal(d.observed.receipt,'ready');
+  assert.equal(d.source.check_verified,true);
+  assert.equal(d.row.docs_failed,0);
+  assert.equal(d.row.withheld_reasons.drive_file_unread,1);
+  assert.equal(d.owner.tier,'ok');
+  assert.equal(h.state.done[key],'old');
+  assert.equal(unreadInputSummary(h.state).review,1);
+  assert.equal(h.receipts.at(-1).complete_sweep,false);
 });

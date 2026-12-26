@@ -1363,3 +1363,35 @@ test(`DRIVE-R12 global control: ${stop} after OCR pending stops the current page
   assert.ok(!h.calls.some(c=>c.id==='addition'&&c.media),'suffix cannot write after a global stop');
   assert.ok((await h.run()).created===1,'same-path recovered ownership/checkpoint permits healthy suffix'); noDriveDelete(f);
 });
+
+test('a complete split Drive revision clears after exact readback, with no stale base or extra parts',async t=>{
+  const f=fixture(); t.after(()=>f.db.close());
+  const h=await driveFeedFixture(t,f,['record']);
+  h.connector.toEnvelope=async()=>({envelope:f.envelope('First section of the sample. '.repeat(14500)+'Last section.'),version:'next-version'});
+  const first=await h.run();
+  const saved=h.state(), key='drive:record';
+  assert.equal(saved.drive_accepted_parts[key].parts.length,2);
+  assert.equal(first.complete,true);
+  assert.equal(saved.drive_pending_removals[key],undefined);
+  assert.equal(saved.ingest_pending_families?.[key],undefined);
+  const revisit=async hash=>{
+    const state=h.state();
+    state.drive_pending_removals[key]={id:'record',reason:'replacement_family_needs_review'};
+    state.ingest_pending_families={[key]:{stateKey:key,hash,family:{family_kind:'structural',base_doc_uid:key,
+      keep_doc_uids:[key+'#part1of2',key+'#part2of2']}}};
+    h.saveState(state);
+    const before=f.calls.length;
+    const result=await h.run();
+    assert.ok(f.calls.slice(before).some(sql=>sql.includes('drive_family_parts')));
+    return result.complete;
+  };
+  assert.equal(await revisit('other-version'),false);
+  assert.ok(h.state().ingest_pending_families[key]);
+  assert.equal(await revisit('next-version'),true);
+  f.db.prepare("UPDATE documents SET meta=? WHERE doc_uid=?").run(JSON.stringify({part:2,part_count:2,part_of:'another'}),key+'#part2of2');
+  assert.equal(await revisit('next-version'),false);
+  f.db.prepare("UPDATE documents SET meta=? WHERE doc_uid=?").run(JSON.stringify({part:2,part_count:2,part_of:'record'}),key+'#part2of2');
+  assert.equal((await f.ingest(f.envelope('A different saved version.'))).created,1);
+  assert.equal(await revisit('next-version'),false);
+  noDriveDelete(f);
+});

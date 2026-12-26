@@ -7,6 +7,7 @@
 //
 // A name comes from a file or an email, so it is only ever data: cleaned here,
 // shown in quotes, never followed.
+import { CALENDAR_TYPES, MAIL_REPORT_TYPES, RETURNED_MAIL_TYPES } from './email-attachment-identity.js';
 import { UNREAD_REASONS } from './unread-inputs.js';
 import { list, number } from './owner-status-words.js';
 import { redact } from './secret-scan.js';
@@ -27,8 +28,10 @@ const WORDS = {
   safety: ['kept out for safety', 'kept out for safety'],
   attachment: ['email attachments', 'an email attachment'],
   unsupported: ['of a kind the Brain cannot open', 'a kind of file the Brain cannot open'],
+  picture: ['pictures', 'a picture', 'picture'],
 };
-export const reasonCounts = reasons => list(Object.keys(WORDS).filter(key => reasons[key]).map(key => `${number(reasons[key])} ${WORDS[key][0]}`));
+export const reasonCounts = reasons => list(Object.keys(WORDS).filter(key => reasons[key])
+  .map(key => `${number(reasons[key])} ${reasons[key] === 1 && WORDS[key][2] || WORDS[key][0]}`));
 export const reasonOf = reason => WORDS[reason]?.[1] ?? 'could not be read';
 
 // Control, zero-width and direction marks can make a name read as something else.
@@ -82,36 +85,85 @@ export async function readUnreadNames(env, source) {
 
 const STATUS_REASON = { encrypted: 'password_protected', file_limit: 'too_large', message_limit: 'too_large', text_limit: 'too_large',
   scan_only: 'scan', unreadable: 'extraction_failed', type_mismatch: 'extraction_failed', incomplete: 'partial', fetch_missing: 'unavailable',
-  file_count_limit: 'too_many', credential_withheld: 'safety', unsupported: 'unsupported' };
+  file_count_limit: 'too_many', credential_withheld: 'safety', unsupported: 'unsupported', picture: 'picture' };
 // Months of a very busy mailbox, and still quick enough for every question.
 const NEWEST_DOCUMENTS = 20_000;
-// Calendar invites, contact cards and signatures hold nothing to read. They
-// are counted, but they never push a locked statement off the list.
-const MINOR = ['.ics', '.vcf', '.p7s', '.asc', '.sig', 'winmail.dat'].map(end => `lower(name) LIKE '%${end}'`).join(' OR ');
+// Mail reports, calendar entries, contact cards and signatures hold no file
+// that somebody has to open. They are counted on their own, by the type that
+// the mail gives them. The name is not asked: "Lease.ics" can be a contract.
+const typed = (...types) => `type IN ('${types.flat().join("','")}')`;
+const REPORT = typed(MAIL_REPORT_TYPES);
+const KIND = `CASE WHEN ${REPORT} OR ${typed(RETURNED_MAIL_TYPES)} AND max(${REPORT}) OVER (PARTITION BY source,rtrim(part,'0123456789')) THEN 'report'
+  WHEN ${typed(CALENDAR_TYPES, 'text/vcard', 'text/x-vcard', 'text/directory', 'application/pkcs7-signature', 'application/x-pkcs7-signature',
+    'application/pgp-signature', 'application/pgp-keys')} THEN 'minor' END`;
+// What the type cannot tell. The daily report about a mail domain is a plain zip,
+// but its name has a form that no person uses: service!domain!second!second.
+// Native D1 rejects a single GLOB with twenty digit classes. Check the
+// shape first, then the two ten-digit fields after the service and domain.
+const DOMAIN = "substr(name,instr(name,'!')+1)";
+const STAMPS = `substr(${DOMAIN},instr(${DOMAIN},'!')+1)`;
+const DOMAIN_REPORT = `name GLOB '?*!?*.?*!??????????!??????????[!.]*'
+  AND ${STAMPS} GLOB '??????????!??????????[!.]*'
+  AND substr(${STAMPS},1,10) NOT GLOB '*[^0-9]*'
+  AND substr(${STAMPS},12,10) NOT GLOB '*[^0-9]*'`;
+// A signature picture is small and comes back with the mails of one sender, the
+// same size and type in at least three messages. Without a sender or a size there
+// is no proof, and the picture stays in the number.
+const SIGNATURES = `SELECT source,writer,type,size FROM sorted WHERE why='picture' AND writer<>'' AND size BETWEEN 1 AND 100000
+  GROUP BY source,writer,type,size HAVING count(DISTINCT mail)>=3`;
+// Only for the order of the list, never for the number: an address that takes
+// no answer, or the label that Gmail itself gives to automatic mail.
+const AUTOMATIC = `max(coalesce(${['noreply', 'donotreply', 'mailerdaemon', 'postmaster@', 'mail delivery']
+    .map(words => `instr(writer,'${words}')`).join('+')},0)>0,
+  coalesce((SELECT max(${['UPDATES', 'PROMOTIONS', 'SOCIAL'].map(label => `instr(p.meta,'"CATEGORY_${label}"')`).join('+')}) FROM documents p
+    WHERE p.doc_uid>=s.source||':'||s.mail AND p.doc_uid<s.source||':'||s.mail||'#q'),0)>0)`;
 const ATTACHMENTS = `WITH newest AS MATERIALIZED (SELECT rowid AS id FROM documents WHERE document_date<=?1 ORDER BY document_date DESC LIMIT ${NEWEST_DOCUMENTS}),
-  unread AS (SELECT * FROM (SELECT d.document_date,json_extract(d.meta,'$.attachment.filename') AS name,json_extract(d.meta,'$.attachment.sender') AS sender,
-      json_extract(d.meta,'$.attachment.status') AS status FROM newest n JOIN documents d ON d.rowid=n.id
+  unread AS MATERIALIZED (SELECT * FROM (SELECT d.document_date,d.source,substr(d.source_id,1,instr(d.source_id,'#mime')-1) AS mail,
+      substr(d.source_id,1,instr(d.source_id||'#part','#part')-1) AS part,lower(json_extract(d.meta,'$.attachment.mime_type')) AS type,
+      json_extract(d.meta,'$.attachment.filename') AS name,json_extract(d.meta,'$.attachment.sender') AS sender,
+      json_extract(d.meta,'$.attachment.size') AS size,json_extract(d.meta,'$.attachment.status') AS status FROM newest n JOIN documents d ON d.rowid=n.id
     WHERE CASE WHEN d.source_id LIKE '%#mime%' THEN d.deleted_at IS NULL AND json_valid(d.meta) AND (d.source_id NOT LIKE '%#part%' OR d.source_id LIKE '%#part1of%') END)
     WHERE status IS NOT NULL AND status NOT IN ('extracted','inline_excluded')),
-  placed AS (SELECT *,count(*) OVER (PARTITION BY status,minor) AS total,row_number() OVER (PARTITION BY status,minor ORDER BY document_date DESC) AS place
-    FROM (SELECT *,(${MINOR}) IS TRUE AS minor FROM unread))
-  SELECT *,(SELECT count(*) FROM newest) AS looked FROM placed WHERE place<=${UNREAD_NAME_LIMIT}`;
+  sorted AS MATERIALIZED (SELECT *,${KIND} AS typed,CASE WHEN status='unsupported' AND type LIKE 'image/%' THEN 'picture' ELSE status END AS why,
+    replace(replace(replace(lower(sender),'-',''),'_',''),'.','') AS writer FROM unread),
+  judged AS MATERIALIZED (SELECT *,CASE WHEN typed IS NOT NULL THEN typed WHEN ${DOMAIN_REPORT} THEN 'report'
+    WHEN why='picture' AND (source,writer,type,size) IN (${SIGNATURES}) THEN 'signature' END AS kind FROM sorted),
+  placed AS (SELECT *,count(*) OVER (PARTITION BY kind,why) AS total,max(automatic) OVER () AS any_automatic,
+      row_number() OVER (PARTITION BY kind,why ORDER BY automatic,document_date DESC) AS place
+    FROM (SELECT *,CASE WHEN kind IS NULL THEN ${AUTOMATIC} END AS automatic FROM judged s)),
+  boxes AS (SELECT source,sum(kind IS NULL) AS count,count(DISTINCT CASE WHEN typed IS NULL THEN mail END) AS mails,count(DISTINCT mail) AS all_mails,
+      count(DISTINCT CASE WHEN status<>'unsupported' THEN mail END) AS other_mails,sum(typed IS NULL AND status='unsupported') AS unsupported,
+      sum(status='unsupported') AS all_unsupported FROM judged GROUP BY source)
+  SELECT placed.*,(SELECT count(*) FROM newest) AS looked,(SELECT json_group_array(json_object('source',source,'count',count,'mails',mails,'all_mails',all_mails,
+      'other_mails',other_mails,'unsupported',unsupported,'all_unsupported',all_unsupported)) FROM boxes) AS boxes
+    FROM (SELECT 1) LEFT JOIN placed ON place<=${UNREAD_NAME_LIMIT}`;
 
-/** { total, minor, reasons, names, partial }. `partial` means older mail was not looked at. */
+const LEFT_OUT = { report: 'reports', minor: 'minor', signature: 'signatures' };
+
+/**
+ * { total, reasons, names, reports, minor, signatures, people_first, partial, of(source) }.
+ * `partial` means older mail was not looked at. `of` has the counts of one mailbox for attachmentCount().
+ * Beside the number itself those go by the type alone, because that is all the load knows.
+ */
 export async function readUnreadAttachments(env, now) {
   const { results } = await env.DB.prepare(ATTACHMENTS).bind(now).all();
-  const found = { total: 0, minor: 0, reasons: {}, names: [], partial: results[0]?.looked >= NEWEST_DOCUMENTS };
-  for (const row of results) {
-    const reason = STATUS_REASON[row.status] ?? 'extraction_failed';
-    if (row.minor) { found.minor += row.place === 1 ? row.total : 0; continue; }
+  const partial = results[0]?.looked >= NEWEST_DOCUMENTS;
+  const boxes = new Map(JSON.parse(results[0]?.boxes ?? '[]').map(({ source, ...counts }) => [source, counts]));
+  const found = { total: 0, reports: 0, minor: 0, signatures: 0, reasons: {}, names: [], partial,
+    of: source => ({ count: 0, mails: 0, all_mails: 0, other_mails: 0, unsupported: 0, all_unsupported: 0, ...boxes.get(source), partial }) };
+  for (const row of results.filter(row => row.place)) {
+    if (row.kind) { found[LEFT_OUT[row.kind]] += row.place === 1 ? row.total : 0; continue; }
+    const reason = STATUS_REASON[row.why] ?? 'extraction_failed';
     if (row.place === 1) { found.total += row.total; found.reasons[reason] = (found.reasons[reason] ?? 0) + row.total; }
     // A withheld attachment has no name to show: the name itself was the risk.
-    if (reason !== 'safety') found.names.push({ name: plainName(row.name) ?? 'an attachment without a name', reason, at: row.document_date,
+    if (reason !== 'safety') found.names.push({ name: plainName(row.name) ?? 'an attachment without a name', reason, at: row.document_date, automatic: row.automatic,
       sender: plainName(String(row.sender ?? '').replace(/(?!^)<[^>]*>/g, ' ').replace(/["'<>]/g, ' '), 48) });
   }
-  // A locked statement matters more to the owner than a kind nobody can open.
-  found.names.sort((a, b) => (a.reason === 'unsupported') - (b.reason === 'unsupported') || b.at - a.at);
+  // What a person sent comes first. A locked statement matters more to the owner than a picture or a kind nobody can open.
+  const last = row => ['unsupported', 'picture'].includes(row.reason);
+  found.names.sort((a, b) => a.automatic - b.automatic || last(a) - last(b) || b.at - a.at);
   found.names.length = Math.min(found.names.length, UNREAD_NAME_LIMIT);
+  found.people_first = results[0]?.any_automatic === 1 && found.names[0]?.automatic === 0;
   return found;
 }
 

@@ -522,6 +522,14 @@ export async function createPlaidLinkToken(env, {
   };
 }
 
+// The replacement writer fence also covers a bank that was linked again. Only the
+// owner's own new sign-in may pass it, inside one atomic batch.
+function signInLatch(env,tenantId,itemRef,on) {
+  return env.DB.prepare(`UPDATE plaid_item_replacements SET publishing=?
+      WHERE tenant_id=? AND new_item_ref=? AND published_revision>0
+        AND state IN ('active','history_review','candidate_staged')`).bind(on,tenantId,itemRef);
+}
+
 export async function completePlaidLink(env, {
   sessionRef,
   publicToken = null,
@@ -561,20 +569,20 @@ export async function completePlaidLink(env, {
     try {
       health = await callPlaid(env, "/item/get", { access_token: accessToken }, { fetchImpl });
     } catch (error) {
-      await env.DB.prepare(
+      await env.DB.batch([signInLatch(env,tenantId,row.item_ref,1),env.DB.prepare(
         `UPDATE bank_feed_items SET status='reauth_required',
             status_detail='Bank sign-in returned, but provider health could not be confirmed.',last_error_at=?
           WHERE tenant_id=? AND item_ref=?`,
-      ).bind(stamp, tenantId, row.item_ref).run();
+      ).bind(stamp, tenantId, row.item_ref),signInLatch(env,tenantId,row.item_ref,0)]);
       error.code ||= "PLAID_UPDATE_HEALTH_UNAVAILABLE";
       throw error;
     }
     if (!health?.item || health.item.item_id !== row.item_ref || health.item.error) {
-      await env.DB.prepare(
+      await env.DB.batch([signInLatch(env,tenantId,row.item_ref,1),env.DB.prepare(
         `UPDATE bank_feed_items SET status='reauth_required',
             status_detail='Bank sign-in returned, but the provider still reports that this connection needs attention.',last_error_at=?
           WHERE tenant_id=? AND item_ref=?`,
-      ).bind(stamp, tenantId, row.item_ref).run();
+      ).bind(stamp, tenantId, row.item_ref),signInLatch(env,tenantId,row.item_ref,0)]);
       const error = new Error("Plaid update completed without a healthy matching Item");
       error.code = "PLAID_UPDATE_HEALTH_NOT_CONFIRMED";
       throw error;
@@ -592,12 +600,17 @@ export async function completePlaidLink(env, {
         `UPDATE plaid_link_operations SET state='completed',receipt_json=?,completed_at=?,updated_at=?
           WHERE tenant_id=? AND session_ref=?`,
       ).bind(JSON.stringify(receipt), stamp, stamp, tenantId, sessionRef),
+      signInLatch(env,tenantId,row.item_ref,1),
       env.DB.prepare(
         `UPDATE bank_feed_items SET status='connected',status_detail=NULL,last_error_at=NULL,
             institution_ref=COALESCE(institution_ref,?)
           WHERE tenant_id=? AND item_ref=?`,
       ).bind(typeof health.item.institution_id === "string" && health.item.institution_id.length <= 200
         ? health.item.institution_id : null, tenantId, row.item_ref),
+      // A bank that was linked again is planned once a day. After a sign-in it is due now.
+      env.DB.prepare(`UPDATE plaid_reconciliation SET state='pending',due_at=?,updated_at=?
+          WHERE tenant_id=? AND item_ref=? AND state='complete'`).bind(stamp, stamp, tenantId, row.item_ref),
+      signInLatch(env,tenantId,row.item_ref,0),
     ]);
     return receipt;
   }
@@ -1347,7 +1360,11 @@ async function promotePlaidWindow(env, details, receipt = {}) {
   if (!readiness.ready) return assignmentBlockedResult(details.itemRef, readiness, receipt);
   // Window start is a conservative observation bound even for ready rows from
   // older Workers whose updated_at was overwritten by a later history webhook.
-  const observedAt = balanceObservation(staged[0]?.started_at, details.stamp);
+  const startedAt = balanceObservation(staged[0]?.started_at, details.stamp);
+  // A retry with zero saved pages fetches all accounts and pages anew.
+  // Only use that later cut when every account confirms the fresh read.
+  const observedAt = details.resumedSnapshot === false && accountMappings.every(a => a.observedAt === details.stamp)
+    ? details.stamp : startedAt;
   let promotion;
   try {
     const result = await runPlaidSyncBatch(env, details.lease, promotionStatements(env, { ...details, accountMappings, observedAt }));
@@ -1438,7 +1455,7 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
     // Every entry point, including an explicit owner wake, shares this floor.
     // Queue writers can retain webhook debt without granting provider access.
     const cooldown = await env.DB.prepare(
-      `SELECT provider_retry_not_before FROM plaid_reconciliation WHERE tenant_id=? AND item_ref=?`,
+      `SELECT provider_retry_not_before,reason FROM plaid_reconciliation WHERE tenant_id=? AND item_ref=?`,
     ).bind(tenantId, itemRef).first();
     if (cooldown?.provider_retry_not_before > stamp) return custodyResult("PLAID_SYNC_COOLDOWN");
     await runPlaidSyncBatch(env, lease, [bankAttemptStatement(env,tenantId,itemRef,stamp,Boolean(cloudProvider))]);
@@ -1449,6 +1466,14 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
     });
     const providerEnv = plaidItemEnvironment(env, item);
     const window = await syncWindowRow(env, tenantId, itemRef, stamp, lease);
+    // An earlier discovery can be waiting for owner choices before page one.
+    // Preserve that hold before replacing the wake reason with sync_fetch.
+    if (cooldown?.reason === "assignment_wait" && window.state === "staging" && window.next_page_index === 0) {
+      const review = await plaidAccountAssignmentReadiness(env, { tenantId, windowRef: window.window_ref });
+      if (review.account_count > 0 && !review.ready) {
+        return await deferIncomplete(assignmentBlockedResult(itemRef, review));
+      }
+    }
     if (window.state === "ready") {
       await restoreReadyWindowAssignmentInventory(env, {
         tenantId,

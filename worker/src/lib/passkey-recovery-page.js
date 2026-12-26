@@ -1,12 +1,18 @@
+import { randomToken } from './auth-store.js';
+import { OWNER_PAGE_CSS, escapeHtml } from './owner-page-style.js';
+
 // Small dedicated ceremony surface. Fragment capability stays in memory only.
-export function recoveryPage() {
+export function recoveryPage(env = {}, hostname = '') {
+  const nonce = randomToken(18);
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Recover owner access</title><body><main><h1>Recover owner access</h1>
-<p>Create a replacement passkey on this device. Completing recovery signs out every previous device and disconnects assistants.</p>
-<button id="recover" type="button">Create replacement passkey</button><p id="status" role="status"></p><a href="/app">Go to sign in</a></main>
+<title>Recover owner access</title><style nonce="${nonce}">${OWNER_PAGE_CSS}</style>
+<body><main class="task"><h1 class="h1">Recover owner access</h1>
+<p>${escapeHtml(env.BRAIN_NAME || 'Your Brain')} · Brain address <strong id="address">${escapeHtml(hostname)}</strong></p>
+<p class="lede">Create a replacement passkey on this device. Completing recovery signs out every previous device and disconnects assistants.</p>
+<button class="btn btn-primary" id="recover" type="button">Create replacement passkey</button><p id="status" role="status"></p><a href="/app">Go to sign in</a></main>
 <script type="module" src="/auth/recovery/client.js"></script></body></html>`, { headers: {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy': `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     'X-Content-Type-Options': 'nosniff',
   } });
 }

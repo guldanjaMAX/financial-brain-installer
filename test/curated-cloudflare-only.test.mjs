@@ -528,7 +528,9 @@ test("F2 real reinstall CLI bounds filesystem and child-process errors", { skip:
       : [fileURLToPath(new URL("../operations/curated-sync-scheduler.mjs", import.meta.url)), "reinstall", f.path];
     const cli = spawnSync(process.execPath, ["--import", pathToFileURL(hookPath).href, ...command], {
       encoding: "utf8", env: { HOME: home, TMPDIR: tmpdir(), PATH: "/usr/bin:/bin",
-        BRAIN_NO_WRANGLER_LOGIN: "1", COUNTERS: countersPath, FAULT: fault },
+        BRAIN_NO_WRANGLER_LOGIN: "1", COUNTERS: countersPath, FAULT: fault,
+        // The shared Brain lock comes first; keep it out of the computer's own shared folder.
+        BRAIN_LIFECYCLE_LOCK_ROOT: join(f.root, "lifecycle-locks") },
     });
     const counters = JSON.parse(readFileSync(countersPath));
     assert.equal(counters.network, 0);

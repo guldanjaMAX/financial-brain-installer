@@ -286,3 +286,21 @@ test('bank tie-out help retains only its closed reason code', () => {
  assert.doesNotMatch(unknown,/private synthetic account detail|Bank balance check:/);
  assert.equal(validHelpEvidence(unknown),true);
 });
+
+test('the 74 routine Drive checks name folder changes without exposing file identities',t=>{
+ const temp=scratch(t),path=join(temp,'brain.manifest.json');writeFileSync(path,'{}');
+ const pending=Object.fromEntries(Array.from({length:74},(_,i)=>['drive:example'+i,
+   {reason:i<69?'folder_change_needs_descendant_review':'source_policy'}]));
+ let reads=0;
+ const c=collectLocalHelpEvidence({manifestPath:path,manifest:{brain:{domain:'owner.invalid'}},
+   checkup:{productVersion:CURRENT_VERSION,checks:[],sources:[{name:'drive',kind:'drive',state:'stale'}]},
+   daily:{enabled:true,runnable:true,sourceNames:['drive']},now:NOW,
+   readJson:()=>{reads++;return {drive_pending_removals:pending,done:{}};}});
+ const s=buildHelpEvidence(c,NOW);
+ assert.equal(reads,1);
+ assert.match(s,/internal checks that clear by themselves: 74/);
+ assert.match(s,/folder changes: 69; .*5/);
+ assert.doesNotMatch(s,/pending decisions: 74|drive:example/);
+ assert.equal(validHelpEvidence(s),true);
+ assert.equal(validHelpEvidence(s.replace('folder changes: 69','folder changes: example')),false);
+});

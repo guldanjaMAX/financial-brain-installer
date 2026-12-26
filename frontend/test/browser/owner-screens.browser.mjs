@@ -192,10 +192,10 @@ try {
     bank.health.tie_out_reason = "tie_out_gap";
     const start = requests.length;
     await page.goto(origin + "/app?view=" + view);
-    await page.getByText(/catching up on transactions and balances/).first().waitFor();
+    await page.getByText(/does not match your records yet/).first().waitFor();
     assert.equal(await page.locator('a[href*="mode=reauthorise"]').count(), 0);
     await page.getByText(/Up to date|The last check finished/).first().waitFor();
-    assert.equal(await page.getByText(/catching up on transactions and balances/).count(), 0);
+    assert.equal(await page.getByText(/does not match your records yet/).count(), 0);
     assert.deepEqual(requests.slice(start).filter(path => /catch-up|link-token/.test(path)), ["/api/bank-feed/catch-up"]);
   });
   await test("local sources render and cloud-only setup stays hidden", async () => {

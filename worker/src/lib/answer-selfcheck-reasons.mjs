@@ -12,6 +12,7 @@ export const ANSWER_SELFCHECK_REASONS = Object.freeze({
   input_incomplete: 'The money check returned an incomplete snapshot.',
   result_truncated: 'The money check returned only part of its result.',
   movement_unsettled: 'The independent comparison could not settle how a movement between accounts is counted.',
+  own_transfer_unproved: 'The income figure includes a deposit that may be money moved between your own accounts. It stays counted until a bank record proves the move.',
   figure_unavailable: 'A figure needed for the comparison is unavailable.',
   confidence_unavailable: 'The check could not read the confidence evidence.',
   no_records: 'There are no records for this check in the selected period.',

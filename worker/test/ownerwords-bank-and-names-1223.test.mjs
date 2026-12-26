@@ -85,10 +85,11 @@ test('bank page: a bank that stopped is not told to press Check again for an upd
   const failing = rowLine({ status: 'connected', connected_at: '2026-10-01T00:00:00Z', revocation: { state: 'none' },
     health: { state: 'error', last_error_code: 'BANK_SYNC_FAILED', last_successful_sync_at: '2026-11-25T00:00:00Z' } });
   assert.doesNotMatch(failing, /Check again/);
-  assert.equal(failing, 'New records from this bank are not confirmed yet. Your saved records are safe. Your Brain tries again by itself.');
+  assert.equal(failing, 'Newer records are not in yet. Please get help so we can look.');
   // Nobody tries a disconnected bank again.
-  for (const bank of [{ status: 'removed' }, { status: 'removed', revocation: { state: 'retryable' } }]) {
-    assert.equal(rowLine({ connected_at: '2026-10-01T00:00:00Z', health: {}, ...bank }), 'New records from this bank have stopped. Your saved records stay.');
+  for (const [bank, line] of [[{ status: 'removed' }, 'No new records come in. Nothing for you to do.'],
+    [{ status: 'removed', revocation: { state: 'retryable' } }, 'We asked for access to end and wait for the answer. Nothing for you to do.']]) {
+    assert.equal(rowLine({ connected_at: '2026-10-01T00:00:00Z', health: {}, ...bank }), line);
   }
 });
 

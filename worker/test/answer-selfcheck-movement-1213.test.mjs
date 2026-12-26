@@ -86,6 +86,24 @@ test('a loan payment to an account with no postings yet, and a refund, are not r
   assert.equal(flagged(dropped.money[1]), true);
 });
 
+for (const memo of ['CHARGEBACK CREDIT', 'DISPUTE WON', 'PROVISIONAL CREDIT', 'CHECK 1234 REVERSED', 'IRS TREAS 310 TAX REF']) {
+  test(`money given back is not reported as a wrong income figure: ${memo}`, async t => {
+    const f = fixture(t);
+    f.account('business-checking');
+    f.row('client-b', 'business-checking', deposit, { day: '2026-11-17', payee: 'Synthetic client B' });
+    f.row('back', 'business-checking', 4999, { day: '2026-11-09', memo, payee: 'Synthetic bank' });
+    assert.deepEqual(await f.query("SELECT money_kind,income_minor FROM txn WHERE txn_uid='back'"), [{ money_kind: 'refund', income_minor: 0 }]);
+    const result = await answerSelfcheck(f.env, { now, retrieve: cited, question: 1 });
+    assert.deepEqual([flagged(result.money[0]), result.money[0].pass, result.money[0].reason], [false, false, 'movement_unsettled']);
+    // A real deposit missing beside it, or one cent too much, is still a wrong figure.
+    for (const change of [-deposit, 1]) {
+      const wrong = await answerSelfcheck(f.env, { now, retrieve: cited, question: 1,
+        query: engineFault(lastMonth('SUM(income_minor)'), rows => { rows[0].figure += change; }) });
+      assert.deepEqual([flagged(wrong.money[0]), wrong.money[0].reason_code], [true, 'FIGURE_MISMATCH']);
+    }
+  });
+}
+
 for (const [name, question, query] of [
   ['income off by one cent', 1, engineFault(lastMonth('SUM(income_minor)'), rows => { rows[0].figure += 1; })],
   ['a real deposit dropped from income', 1, engineFault(lastMonth('SUM(income_minor)'), rows => { rows[0].figure -= deposit; })],

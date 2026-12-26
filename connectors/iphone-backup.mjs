@@ -804,8 +804,11 @@ export async function loadBackupHistory({
       counts.documents_would_send += envelopes.length;
       return;
     }
-    await sendEnvelopes(envelopes);
-    counts.documents_sent += envelopes.length;
+    const receipt=await sendEnvelopes(envelopes);
+    for (const {source_id:id} of envelopes) {
+      if (receipt?.failedSourceIds?.includes(id)) counts.pending_deliveries=(counts.pending_deliveries ?? 0)+1;
+      else if (!receipt?.refusedSourceIds?.includes(id)) counts.documents_sent++;
+    }
   };
 
   const opened = await openDb(located);

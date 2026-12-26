@@ -13,6 +13,7 @@
  * data. It is shown in quotes and only after the sensitive-record screen.
  */
 import { activeChunkLimitSql, activeChunkSql } from './retained-ingest.js';
+import { textReviewNote } from './text-conversations.js';
 import { currentMemorySql } from './memory-supersession.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
 import { oneEditApart } from './retrieval-expansion.js';
@@ -164,7 +165,7 @@ function titlePeople(title, owner) {
   return people.filter(isPerson);
 }
 
-function callEntry(row, { zone, owner }) {
+function callEntry(row, { zone, owner, request }) {
   const head = String(row.head || ''), lines = head.split('\n');
   const people = [];
   const list = text => { for (const name of String(text || '').split(/[",;[\]\n]|\\n/)) { const found = person(name); if (isPerson(found)) people.push(found); } };
@@ -183,8 +184,11 @@ function callEntry(row, { zone, owner }) {
   }
   for (const label of labels.values()) people.push({ ...label, spoke: true });
   const entry = { uid: row.doc_uid, source: row.source, title: String(row.title || ''), place: row.place, size: Number(row.size) || 0,
-    // A record whose text is being replaced cannot be read yet.
-    pending: Boolean(row.pending) || row.head === null, examined: Number(row.examined) || 0, people, titled: titlePeople(row.title, owner), ...callTime(row, lines, zone) };
+    numbered: /^Participants: .*\+?\d{7,15}/m.test(head),
+    // A call whose text is being replaced cannot be read yet: half a transcript
+    // reads like a whole one. A text conversation is short. Its words are saved
+    // before the last step marks it finished, so they are shown, with a note.
+    pending: row.head === null || Boolean(row.pending) && request.kind !== 'text', saving: Boolean(row.pending), examined: Number(row.examined) || 0, people, titled: titlePeople(row.title, owner), ...callTime(row, lines, zone) };
   // One heading such as "Pricing:" is not a second speaker. Labels repeat. A
   // bare address does not say who else was on the call.
   entry.known = people.filter(item => item.spoke ? item.count > 1 : !item.mail);
@@ -316,6 +320,15 @@ async function callsAbout({ env, request }, groups) {
 
 async function readPersonCalls(context) {
   const { request } = context;
+  if (request.review === 'replies') {
+    // Include later sessions for a question about earlier incoming texts.
+    // Explicit source, date, zone and access filters apply to both sides.
+    const days = request.days && { ...request.days, end:localDay(context.now, context.zone) };
+    const recent = await callPage(context, { roster:true, days });
+    const ids = recent.filter(entry => !entry.pending && !entry.saving).slice(0, SHOWN_CALLS).map(entry => entry.uid);
+    const rows = ids.length ? await callRows(context, ids) : [];
+    return { request, rows, leads:[], zone:context.zone, now:context.now, owner:context.env.BRAIN_OWNER };
+  }
   const owner = context.owner;
   const definite = request.people.length > 0 && request.people.every(item => item.sure);
   const keysOf = lists => [...new Set(lists.flat())].filter(word => /^[a-z0-9]{2,40}$/.test(word)).slice(0, 8);
@@ -344,6 +357,21 @@ async function readPersonCalls(context) {
   }
   if (!found.calls.length && definite) {
     const roster = await callPage(context, { roster: true });
+    // A similar spelling on another chat does not identify the sender.
+    // Keep the newest conversations and a few records naming the person
+    // for the same authorization and sensitive-record checks as any hit.
+    if (request.kind === 'text' && request.recent && !request.about.length && people.length === 1 &&
+        people[0].length === 1 && /^\p{L}{1,40}$/u.test(people[0][0])) {
+      const ids = roster.filter(entry => !entry.pending && !entry.saving && entry.numbered).slice(0, 16).map(entry => entry.uid);
+      const rows = ids.length ? await callRows(context, ids) : [];
+      // A slow supplementary lookup must not cost the owner the texts.
+      let timer;
+      const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), 1500); });
+      const known = await Promise.race([callRows(context, [], people[0][0]), late])
+        .catch(() => null).finally(() => clearTimeout(timer));
+      return { request:{ ...request, review:'unnamed', incompleteNames:!known }, rows:[...rows, ...known || []], leads:[],
+        zone:context.zone, now:context.now, owner:context.env.BRAIN_OWNER };
+    }
     const again = choose(roster, people, { ...options, close: near });
     if (again.calls.length && again.sure) {
       found = again;
@@ -381,30 +409,136 @@ async function readPersonCalls(context) {
   // Only the day of the newest call is said, so it needs no row of its own.
   const { newest, ...shown } = relevant;
   const picked = [...leads, ...Object.values(shown).filter(Boolean)];
-  const uids = [...new Set(picked.map(entry => entry.uid))];
+  // Saved for the asked day, but without a word to show yet. That is not "none".
+  const unready = !missed ? 0 : entries.filter(entry => entry.pending && entry.day >= missed.start && entry.day <= missed.end &&
+    people.every(item => presence(entry, item, same, owner).level)).length;
+  const records = request.steps ? leads.map(lead => [lead, ...sameMeeting(lead, found.calls, entries)]) : [];
+  const uids = [...new Set([...picked, ...records.flat()].map(entry => entry.uid))];
   const rows = uids.length ? await callRows(context, uids) : [];
   const readable = new Set(rows.map(row => row.doc_uid));
   const keep = entry => entry && readable.has(entry.uid) ? entry : null;
-  return { request, zone: context.zone, now: context.now, sure: found.sure, partial, missed, guess, looked, examined: entries[0]?.examined || 0,
+  const told = records.length ? await callEnds(context, records.map(list => list.filter(keep)), rows).catch(() => null) : null;
+  return { request, ...told, zone: context.zone, now: context.now, sure: found.sure, partial, missed, guess, looked, examined: entries[0]?.examined || 0,
     leads: leads.filter(keep), hidden: leads.some(entry => !keep(entry)), newestDay: newest?.day || null,
     ...Object.fromEntries(Object.entries(shown).map(([key, entry]) => [key, keep(entry)])),
-    copies: found.calls.flatMap(group => group.copies), pending: first ? entries.some(entry => entry.pending && entry.day >= first.day && entry.place <= 3) : false,
+    copies: found.calls.flatMap(group => group.copies), unready, pending: first ? entries.some(entry => entry.pending && entry.day >= first.day && entry.place <= 3) : false,
     // An absence can only be stated for the whole saved set and a stated name.
     complete: definite && !Object.keys(context.filters).length, rows };
 }
 
-async function callRows({ env, filters, access, scope, bounded, deps }, uids) {
-  const params = [...uids];
+/* ------------------------------------------------------------ what is left to do */
+
+const NOTES_AT_ONCE = 2;
+const KEPT_IN = { zoom: 'Zoom', granola: 'Granola', drive: 'Google Drive', dropbox: 'Dropbox', microsoft: 'Microsoft 365', notion: 'Notion', upload: 'your files' };
+// About twelve thousand letters: the last quarter of an hour of a call.
+const END_CHUNKS = 8;
+const NOTE_CHUNKS = 40;
+const KIND_WORDS = words(`transcript transcripts notes note summary minutes recap recording by gemini vtt txt docx doc md pdf meeting call for of the`);
+const bareTitle = title => nameWords(title).filter(word => !KIND_WORDS.has(word)).join(' ');
+
+/** The other saved records of one meeting: its copies, and notes that lie beside the transcript in one folder. */
+function sameMeeting(lead, groups, entries) {
+  const copies = groups.find(group => group.best.uid === lead.uid)?.copies || [], title = bareTitle(lead.title);
+  return entries.filter(entry => entry.uid !== lead.uid && !entry.pending && (copies.includes(entry.uid) ||
+    (title && entry.source === lead.source && entry.day === lead.day && bareTitle(entry.title) === title && foldName(entry.title) !== foldName(lead.title))))
+    .slice(0, NOTES_AT_ONCE);
+}
+
+// "## Next steps", "**Action items:**", "Suggested next steps", "4. To-dos".
+const STEPS_NAME = '(?:next steps?|action (?:items?|points?)|actions|to[- ]?dos?(?: list)?|follow[- ]?ups?|tasks|open items|commitments)';
+const STEPS_HEADING = new RegExp(`^(?:(?:suggested|agreed|proposed|open|our|my|key)\\s+)?${STEPS_NAME}$`, 'i'), IN_HEADING = new RegExp(`\\b${STEPS_NAME}\\b`, 'i');
+const BULLET = /^\s*(?:[-*•–]\s*)?(?:\[[ xX]?\]\s*|\d{1,2}[.)]\s+|[-*•–]\s+)/;
+const STEP_ITEMS = 8, STEP_CHARS = 200;
+
+/** A heading: its depth ("##" is 2, a bold line 7, "Summary:" 8), its words, and what follows them on the line. */
+function headingOf(line) {
+  const marks = /^\s*(#{1,6})\s/.exec(line)?.[1].length || (/^\s*(?:\d+[.)]\s*)?(\*\*|__)[^*_]+\1:?\s*$/.test(line) ? 7 : 0);
+  const plain = line.replace(/^[\s#>*_]+|^\s*\d+[.)]\s+/g, '').replace(/[\s*_]+$/, '');
+  const [, name = plain, rest = ''] = /^([^:]{2,60}):[\s*_]*(.*)$/.exec(plain) || [];
+  const steps = STEPS_HEADING.test(name.trim()) || marks > 0 && name.length <= 60 && IN_HEADING.test(name);
+  if (steps) return { depth: marks || 8, name, rest, steps };
+  return marks || !BULLET.test(line) && /^[^.!?]{2,60}:$/.test(plain) ? { depth: marks || 8, name, rest } : null;
+}
+
+/** The lines under the notes' own heading for next steps. Nothing is read into other text. */
+function nextSteps(text) {
+  const items = [];
+  let depth = 0, who = '', taken = 0, gap = false;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) { gap = true; continue; }
+    const heading = headingOf(line);
+    if (heading?.steps) {
+      depth = heading.depth; who = ''; taken = 0; gap = false;
+      if (heading.rest) { items.push(heading.rest); taken++; }
+    } else if (depth && heading && (heading.depth > depth || heading.depth === 8 && !taken)) {
+      who = heading.name.trim() + ': '; gap = false; // "### Casey" under "## Next steps"
+    } else if (depth) {
+      const bullet = BULLET.test(line);
+      // The section ends at the next heading, or where running text follows it.
+      if (heading || gap && taken && !bullet) { depth = 0; continue; }
+      items.push(who + line.replace(BULLET, '')); taken++; gap = false;
+    }
+  }
+  return items.map(item => shownText(item, STEP_CHARS)).filter(item => /\p{L}{2}/u.test(item));
+}
+
+/** Stored parts open with the title and repeat the end of the part before. */
+function joined(parts, title) {
+  return parts.reduce((all, part) => {
+    const text = part.startsWith(`[${title}]`) ? part.slice(title.length + 2).trimStart() : part;
+    let same = Math.min(400, all.length, text.length);
+    while (same > 0 && !all.endsWith(text.slice(0, same))) same--;
+    return all + (same > 12 || !all ? '' : '\n') + text.slice(same > 12 ? same : 0);
+  }, '');
+}
+
+/** The end of each call and the next steps in its notes. `records`: per call the lead first, then its other records. */
+async function callEnds({ env }, records, rows) {
+  const wanted = records.flat();
+  if (!wanted.length) return null;
+  const leads = records.map(list => list[0]?.uid);
+  const { results } = await env.DB.prepare(`
+    /* how the calls end */
+    SELECT c.doc_uid, c.text, last.ix AS last_ix FROM (
+        SELECT d.doc_uid, d.meta, (SELECT MAX(c.chunk_ix) FROM chunks c WHERE c.doc_uid=d.doc_uid${activeChunkSql('c', 'd')}) AS ix
+          FROM documents d WHERE d.doc_uid IN (SELECT value FROM json_each(?1)) AND d.deleted_at IS NULL) last
+      CROSS JOIN chunks c ON c.doc_uid=last.doc_uid AND c.chunk_ix<=last.ix
+        AND c.chunk_ix>last.ix-CASE WHEN last.doc_uid IN (SELECT value FROM json_each(?2)) THEN ${END_CHUNKS} ELSE ${NOTE_CHUNKS} END
+      ORDER BY c.doc_uid, c.chunk_ix`).bind(JSON.stringify(wanted.map(entry => entry.uid)), JSON.stringify(leads)).all();
+  const textOf = entry => joined((results || []).filter(row => row.doc_uid === entry.uid).map(row => row.text), entry.title);
+  const steps = [], ends = {}, beside = [], most = Math.max(3, Math.floor(STEP_ITEMS / records.length));
+  for (const [lead, ...others] of records) {
+    if (!lead) continue;
+    for (const entry of [lead, ...others]) {
+      const text = textOf(entry), items = nextSteps(text);
+      if (entry !== lead) beside.push({ uid: entry.uid, of: lead.uid, size: entry.size });
+      if (items.length) steps.push({ uid: entry.uid, of: lead.uid, title: entry.title, from: KEPT_IN[rows.find(row => row.doc_uid === entry.uid)?.source_kind], items: items.slice(0, most), more: Math.max(0, items.length - most) });
+      ends[entry.uid] = text.slice(-END_CHUNKS * 1500);
+    }
+  }
+  return { steps, ends, beside };
+}
+
+async function callRows({ env, request, filters, access, scope, bounded, deps }, uids, name = null) {
+  const params = name ? ['"' + name + '"'] : [...uids];
+  const from = name
+    ? `(SELECT rowid AS id FROM chunks_fts WHERE chunks_fts MATCH ?1 ORDER BY rowid DESC LIMIT 500) hit
+       CROSS JOIN chunks c ON c.id=hit.id AND c.chunk_ix=0 CROSS JOIN documents d ON d.doc_uid=c.doc_uid AND d.source=c.source`
+    : 'documents d CROSS JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0';
+  const select = name
+    ? `(src.kind IN ('gmail','imap','calendar','microsoft','contacts') OR d.category IN ('contact','contacts','calendar','email'))`
+    : `d.doc_uid IN (${uids.map((_, i) => '?' + (i + 1)).join(',')})`;
   const add = part => { params.push(...part.params); return part.clause; };
   const rules = add(deps.filterSql(filters, 'd', params.length + 1)) + add(deps.scopeSql(scope, 'd', params.length + 1)) +
     add(deps.accessSql(access, 'd', 'd', params.length + 1));
   const page = await readWithCustomApiVisibility(env, pointer => env.DB.prepare(`
     /* rows of the newest calls */
     SELECT ${deps.projection(bounded, true, { uri: 'd.uri' })}
-    FROM documents d CROSS JOIN chunks c ON c.doc_uid=d.doc_uid AND c.source=d.source AND c.chunk_ix=0
+    FROM ${from}
     LEFT JOIN sources src ON src.name=d.source
-    WHERE d.doc_uid IN (${uids.map((_, i) => '?' + (i + 1)).join(',')}) AND d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%'
-      ${activeChunkSql('c', 'd')}${currentMemorySql('d')}${customApiVisibilitySql('d', pointer)}${rules}`).bind(...params).all());
+    WHERE ${select} AND d.deleted_at IS NULL${request.kind === 'text' && !name ? '' : " AND d.content_hash NOT LIKE 'pending:%'"}
+      ${activeChunkSql('c', 'd')}${currentMemorySql('d')}${customApiVisibilitySql('d', pointer)}${rules}
+      ${name ? 'ORDER BY d.document_date DESC, d.doc_uid LIMIT 8' : ''}`).bind(...params).all());
   return deps.prepare(page.results || []);
 }
 
@@ -415,7 +549,7 @@ async function callRows({ env, filters, access, scope, bounded, deps }, uids) {
  */
 export function startPersonCalls(env, { query, filters = {}, access = null, scope = null, now = Date.now(), bounded = false, deps }) {
   const zone = callTimeZone(env.BRAIN_TIMEZONE);
-  const request = personCallRequest(query, { now, timeZone: zone, owner: env.BRAIN_OWNER, source: filters.source });
+  const request = personCallRequest(query, { now, timeZone: zone, owner: env.BRAIN_OWNER, source: filters.source, dated:Boolean(filters.from || filters.to) });
   if (!request) return null;
   let timer;
   const late = new Promise(resolve => { timer = setTimeout(() => resolve({ request, failed: true }), READ_LIMIT_MS); });
@@ -440,13 +574,29 @@ const utcDay = value => Number(value) > 0 ? new Date(Number(value)).toISOString(
  */
 export function placePersonCalls(ranked, calls, { bounded = false } = {}) {
   if (!calls || calls.failed) return { rows: ranked, calls };
-  const { rows: read, ...facts } = calls, { request, leads } = calls;
+  const { rows: read, ends, ...facts } = calls, { request, leads } = calls;
+  if (request.review) {
+    const taken = new Set(read.map(row => row.doc_uid));
+    const byTime = [...read].sort((a, b) => b.document_date - a.document_date);
+    if (request.review === 'unnamed') {
+      const texts = byTime.filter(row => ['imessage','sms'].includes(row.platform));
+      const people = byTime.filter(row => !texts.includes(row));
+      byTime.splice(0, byTime.length, ...texts.slice(0, 5), ...people, ...texts.slice(5));
+    }
+    return { rows:[...byTime, ...ranked.filter(row => !taken.has(row.doc_uid))], calls:facts };
+  }
   const wanted = request.recent || !bounded || (request.line && !calls.partial);
   if (!wanted) return { rows: ranked, calls: null };
   const found = new Map([...read, ...ranked].map(row => [row.doc_uid, row]));
   // A ranked row keeps the passage that matched the question.
-  const rowOf = entry => ({ ...found.get(entry.uid), local_time: callClock(entry, calls.zone), local_day: entry.day });
-  const front = leads.map(rowOf), taken = new Set(leads.map(entry => entry.uid));
+  const rowOf = entry => {
+    const row = found.get(entry.uid), end = calls.ends?.[entry.uid];
+    // A very long call is read from its start and cut. Its end goes along.
+    return { ...row, ...(end && bounded ? { source_excerpts: [...(row.source_excerpts || [row.text]), end] } : {}), local_time: callClock(entry, calls.zone), local_day: entry.day };
+  };
+  // The notes of a call stand right behind it when the question is what to do.
+  const front = leads.flatMap(lead => [rowOf(lead), ...(calls.beside || []).filter(item => item.of === lead.uid && found.has(item.uid)).map(item => found.get(item.uid))]);
+  const taken = new Set(front.map(row => row.doc_uid));
   const extra = list => list.filter(entry => entry && !taken.has(entry.uid) && taken.add(entry.uid)).map(rowOf);
   if (!bounded) {
     const beside = extra([calls.before, calls.without, calls.mention, calls.unnamed, calls.other]);
@@ -470,8 +620,16 @@ export function personCallDepth(calls, rows) {
   return read || PROMPT_DOCS;
 }
 /** A decision can stand anywhere in a call, so the asked call is read at length. */
-export const personCallChars = (calls, doc) => calls?.prompt && calls.leads.some(entry => entry.uid === doc.doc_uid)
-  ? Math.floor(CALL_PROMPT_CHARS / calls.leads.length) : undefined;
+export function personCallChars(calls, doc) {
+  if (!calls?.prompt) return undefined;
+  const beside = calls.beside || [], room = item => Math.min(CALL_PROMPT_CHARS / 3, (item.size + 1) * 1600);
+  const other = beside.find(item => item.uid === doc.doc_uid);
+  if (other) return Math.floor(room(other));
+  return calls.leads.some(entry => entry.uid === doc.doc_uid)
+    ? Math.floor((CALL_PROMPT_CHARS - beside.reduce((sum, item) => sum + room(item), 0)) / calls.leads.length) : undefined;
+}
+/** What is left to do is agreed at the end of a call. */
+export const personCallEnds = (calls, doc) => Boolean(calls?.request?.steps && personCallChars(calls, doc));
 
 /* ------------------------------------------------------------ the words */
 
@@ -481,8 +639,12 @@ export function callClock(entry, zone) {
   const day = longDay(entry.day);
   return entry.exact && zone ? `${day} at ${clock(entry.start, zone, { hour: 'numeric', minute: '2-digit' })}` : day;
 }
-const plainTitle = title => `"${String(title || 'no title').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\[/g, '(').replace(/\]/g, ')').replace(/["`*|]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, "'")
-  .replace(/https?:\/\/\S+/gi, 'a link').replace(/\s+/g, ' ').trim().slice(0, 120)}"`;
+function shownText(text, most) {
+  const plain = String(text).replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\[/g, '(').replace(/\]/g, ')').replace(/["`*|]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, "'")
+    .replace(/https?:\/\/\S+/gi, 'a link').replace(/\s+/g, ' ').trim();
+  return plain.slice(0, most);
+}
+const plainTitle = title => `"${shownText(title || 'no title', 120)}"`;
 const plainName = name => plainTitle(name).slice(1, -1).slice(0, 60).trim();
 const listed = (names, last = 'and') => names.length > 1 ? `${names.slice(0, -1).join(', ')} ${last} ${names.at(-1)}` : names[0] || '';
 const quoted = (words, last) => listed(words.map(word => `"${word}"`), last);
@@ -523,18 +685,25 @@ export function personCallLine(calls, rows = []) {
   const names = leads[0].names.map((name, i) => name ? plainName(name) : request.people[i].words.map(word => word[0].toUpperCase() + word.slice(1)).join(' '));
   const person = names.length ? ` with ${listed(names)}` : '', topic = mentioning(leads), many = leads.length > 1;
   if (calls.guess) parts.push(`I read "${asked}" as ${plainName(calls.guess)}.`);
-  if (calls.missed) parts.push(`I found no saved ${one}${person} ${calls.missed.label}.`);
+  if (calls.missed) parts.push(!calls.unready ? `I found no saved ${one}${person} ${calls.missed.label}.`
+    : `${calls.unready > 1 ? `${calls.unready} ${one}s` : `A ${one}`}${person} ${calls.missed.label} ${calls.unready > 1 ? 'are' : 'is'} still being saved, so I cannot show ${calls.unready > 1 ? 'them' : 'it'} yet. Please ask again in a few minutes.`);
   const list = many ? leads.map((entry, i) => `${i + 1}) ${when(entry)}`).join('; ') : when(leads[0]);
   if (!calls.sure) parts.push(`The newest saved ${one} with "${listed(names)}" in its title${topic}: ${list}. The people saved with it have other names, or none are saved.`);
   else if (request.days && !calls.missed) parts.push(`Your saved ${one}${many ? 's' : ''}${person} ${request.days.label}${topic}: ${list}.`);
   else parts.push(`Your ${many ? `${leads.length} ` : ''}newest saved ${one}${many ? 's' : ''}${person}${topic}: ${list}.`);
+  for (const lead of leads) for (const item of (calls.steps || []).filter(step => step.of === lead.uid && visible.has(step.uid))) {
+    parts.push(`The notes of ${many ? `meeting ${leads.indexOf(lead) + 1}` : 'this meeting'} (${plainTitle(item.title)}${item.from ? `, from ${item.from}` : ''}) have ${item.items.length + item.more === 1 ? 'this next step' : 'these next steps'}: ` +
+      `${item.items.map((text, i) => `${i + 1}) ${text.replace(/[.;\s]+$/, '')}`).join('; ')}${item.more ? `; and ${item.more} more in the notes` : ''}.`);
+  }
+  const saving = leads.filter(entry => entry.saving).length;
+  if (saving) parts.push(`${!many ? 'It is' : saving === leads.length ? 'They are all' : saving > 1 ? `${saving} of them are` : '1 of them is'} still being saved, so ${saving > 1 ? 'their' : 'its'} last messages may be missing.`);
   if (seen(calls.before)) parts.push(`The one before: ${when(calls.before)}.`);
   if (seen(calls.without)) parts.push(`A newer saved ${one}${person} does not have ${request.about.length > 1 ? 'these words' : 'that word'}: ${when(calls.without)}.`);
   if (calls.looked) parts.push(`I did not find ${quoted(request.about, 'or')} in ${calls.looked > 1 ? `the ${calls.looked} newest saved ${one}s${person}` : 'it'}.`);
   if (seen(calls.mention)) parts.push(`A newer saved ${one} has the name only in its title, and does not show ${listed(names)} on it: ${when(calls.mention)}.`);
   if (seen(calls.unnamed)) parts.push(`A newer saved ${one} does not say who was on it: ${when(calls.unnamed)}.`);
   if (calls.hidden || leads.length < calls.leads.length) parts.push(`A newer saved ${one} could not be shown here.`);
-  if (calls.pending) parts.push(`Another ${one} is still being saved.`);
+  if (calls.pending && !calls.unready) parts.push(`Another ${one} is still being saved.`);
   if (seen(calls.other)) parts.push(`You also have saved ${one}s with ${plainName(calls.other.names[0])}; the newest one is from ${longDay(calls.other.day)}.`);
   // Say since when nothing was saved, so an old call is not taken as the last.
   if (!texts && request.recent && newest && !request.days && newest <= addDays(today, -4)) parts.push(`No call after ${longDay(newest)} is saved yet.`);
@@ -543,6 +712,7 @@ export function personCallLine(calls, rows = []) {
 
 /** The paragraph, with the calls it names for a caller that can read them in full. */
 export function personCallNote(calls, rows = []) {
+  if (calls?.request.review && !calls.failed) return textReviewNote(calls, rows);
   const text = personCallLine(calls, rows);
   if (!text) return null;
   const visible = new Set(rows.map(row => row.doc_uid));
@@ -567,8 +737,12 @@ export function leadWithPersonCalls(reading, calls, rows) {
 export function personCallOrder(calls, docs = []) {
   if (!calls?.leads?.length) return '';
   const lines = calls.leads.map(entry => [docs.find(doc => doc.doc_uid === entry.uid)?.n, entry]).filter(([n]) => n)
-    .map(([n, entry]) => `[${n}] started ${callClock(entry, calls.zone)}`);
+    .map(([n, entry]) => `[${n}] started ${callClock(entry, calls.zone)}${entry.saving ? '; still being saved, its last messages may be missing' : ''}`);
   if (!lines.length) return '';
+  for (const item of calls.beside || []) {
+    const n = docs.find(doc => doc.doc_uid === item.uid)?.n;
+    if (n) lines.push(`Document [${n}] is another saved record of the same meeting. Use its next steps too, and name it.`);
+  }
   const who = listed(calls.leads[0].names.filter(Boolean).map(plainName)), one = calls.request.kind === 'text' ? 'text conversation' : 'call';
   return `\n\nCALL ORDER (the Worker compared the saved start times; local time, newest first):\n${lines.join('\n')}\n` +
     `The newest saved ${one}${who ? ` with ${who}` : ''}${mentioning(calls.leads.slice(0, 1))}${calls.request.days && !calls.missed ? ` ${calls.request.days.label}` : ''} is document ${lines[0].slice(0, lines[0].indexOf(' '))}.`;

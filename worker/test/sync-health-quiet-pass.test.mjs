@@ -65,7 +65,8 @@ async function scenario(t, { kind = "drive", cadence = 86400,
   assert.equal(run.metrics_version, sent.docs_refused === undefined || sent.docs_failed === undefined ? 0 : 1);
   assert.equal(run.walk_complete, sent.walk_complete ? 1 : 0);
   const row = fixture.first("SELECT * FROM sources WHERE name=?", source);
-  const report = await coverageGapReport(fixture.env, { now });
+  // Use the source-aware projection requested by the unified route.
+  const report = await coverageGapReport(fixture.env, { now, includeSources: true });
   assert.equal(report.unavailable, false);
   const readsBefore = fixture.seen.sql.length;
   const unified = await post(fixture, "/api/rag/unified", { q: "synthetic notes", limit: 5, rerank: 0 });
@@ -73,6 +74,7 @@ async function scenario(t, { kind = "drive", cadence = 86400,
     "unified reached the source coverage decision even when it omits an empty gaps field");
   const direct = report.gaps.filter(gap => gap.source === source);
   const routed = (unified.gaps || []).filter(gap => gap.source === source);
+  assert.ok(report.sources.some(row => row.name === source), "the comparison includes this source");
   assert.deepEqual(routed, direct, "the real retrieval route preserves source gaps");
   const fresh = (await freshnessReport(fixture.env, { now })).sources.find(row => row.name === source);
   const inventoryRead = await sourceInventory(fixture.env, { now });
@@ -143,6 +145,11 @@ for (const { label, expected = "review", ...arm } of negativeArms) {
     assert.equal(f.fresh.state, expected);
     assert.equal(f.item.freshness.state, expected);
     assert.ok(f.gaps.some(g => g.type === (expected === "broken" ? "sync_broken" : "sync_review")));
+    if (label === "failed") {
+      const gap = f.gaps.find(g => g.type === "sync_broken");
+      assert.equal(gap.lowers_confidence, true);
+      assert.match(gap.detail, /^Messages stopped loading\. Nothing that came in after .* is here\./);
+    }
     assert.equal(f.row.last_ingest_at, ACCEPTED);
     assert.equal(providerNoChangeCheckAt(arm.kind, f.item.receipt.latest_run), null);
     assert.equal(f.fresh.last_check_at, ACCEPTED, "the unverified walk is not an owner check");
@@ -238,7 +245,8 @@ test("folder and historical wording survives inventory merging, CLI, and daily r
     const row = read.inventory.sources[0];
     assert.equal(row.freshness.state, "manual");
     assert.equal(row.freshness.reason, reason);
-    assert.ok(read.output.includes(reason));
+    // The command says the state in the words of every other place. The reason stays in the row and in the daily report's data.
+    assert.ok(read.output.includes(historical ? "is kept as it was. It stays searchable and is no longer updated." : "New files come in when you add them."), read.output);
     assert.doesNotMatch(read.output, /manual,|stale/i);
     const daily = dailyFreshnessRows({ sources: [{ key: "sample-archive" }] }, read.inventory);
     assert.equal(daily.length, 1);

@@ -207,14 +207,14 @@ test("accepted work in a ready, incomplete Gmail window cannot cover the daily s
     start, Date.parse(run.finished_at)), false);
 });
 
-for (const [cause, count, label, pendingFamily = false, unreadableCount = 0] of [
-  ["blank_or_quality", 5, "Catching up"],
-  ["blank_or_quality", 5, "Catching up", false, 368],
-  ["explicit_deletion", 1, "Needs you"],
-  ["unknown", 1, "Needs you"],
-  ["blank_or_quality", 5, "Needs you", true],
+for (const [cause, count, pause, pendingFamily = false, unreadableCount = 0] of [
+  ["blank_or_quality", 5, true],
+  ["blank_or_quality", 5, true, false, 368],
+  ["explicit_deletion", 1, false],
+  ["unknown", 1, false],
+  ["blank_or_quality", 5, false, true],
 ]) {
-  test(`budget pause with ${count} retained ${cause} reviews${unreadableCount ? ` and ${unreadableCount} unreadable messages` : ""}${pendingFamily ? " and a pending family" : ""} shows ${label}`, async t => gmailBatchFixture(async f => {
+  test(`budget pause with ${count} retained ${cause} reviews${unreadableCount ? ` and ${unreadableCount} unreadable messages` : ""}${pendingFamily ? " and a pending family" : ""} ${pause ? "says that the time was up" : "does not blame the time"}`, async t => gmailBatchFixture(async f => {
     t.mock.timers.enable({ apis: ["Date"], now: start });
     const product = await createProductFixture();
     t.after(() => product.close());
@@ -262,15 +262,16 @@ for (const [cause, count, label, pendingFamily = false, unreadableCount = 0] of 
     const schedule = { ...native, ...dailyObservationStatus(plan, native, {}, true, options) };
     const row = brain.dailyFreshnessRows(plan, { sources: receiptRows.rows, as_of: iso(Date.now()) }, schedule)[0];
     assert.equal(receiptRows.rows[0].receipt.latest_run.outcome, "failed");
-    assert.equal(row.owner_status.label, label);
-    assert.equal(f.loadLeg.gmail_budget_state, label === "Catching up" ? "progress" : undefined);
+    assert.equal(row.owner_status.label, "Catching up", row.owner_status.sentence);
+    assert.equal(/The time for this update was up\.$/.test(row.owner_status.sentence), pause, row.owner_status.sentence);
+    assert.equal(f.loadLeg.gmail_budget_state, pause ? "progress" : undefined);
     if (unreadableCount) {
       assert.deepEqual(f.state().gmail_unreadable, state.gmail_unreadable);
       assert.equal(f.loadLeg.gmail_unreadable_count, unreadableCount);
       assert.equal(daily.sources[0].gmail_unreadable_count, unreadableCount);
       assert.equal(daily.sources[0].gmail_run_id, f.loadLeg.gmail_run_id);
       const dailyOwner = ownerSourceStatus({ ...daily.sources[0], kind: "gmail" }, { now: Date.now(), scheduled: true });
-      assert.equal(dailyOwner.label, label);
+      assert.equal(dailyOwner.label, "Catching up");
       assert.match(dailyOwner.sentence, /368 emails couldn't be read/);
       assert.equal(receiptRows.rows[0].receipt.latest_run.walk_complete, false);
       t.diagnostic(`Daily run — ${dailyOwner.label}: ${dailyOwner.sentence}`);
@@ -347,6 +348,25 @@ test("only settled attachments can accompany the matching daily checkpoint", asy
   assert.equal(row.last_check_at, null);
   assert.equal(row.docs_refused, 2);
   assert.deepEqual(row.unread_inputs, saved);
+});
+
+test("a load and the refresh status leave the number of unread attachments to the status page", async t => {
+  const f = await fixture(t)();
+  // The load counts emails, with every mail report of an older version. The page counts attachments. Two numbers for one thing only confuse.
+  const unread = { version: 1, count: 8060, reasons: { unsupported: 3, attachment: 8057 }, review: 8060, retrying: 0 };
+  const load = unread_inputs => brain.describeLoadResult({ created: 2, complete: true, gmail_run_id: syncId(0, 1), unread_inputs }).text;
+  assert.match(load(attachments(8057)), /, Some email attachments could not be read\.$/);
+  assert.match(load(unread), /, 3 files could not be fully read: 3 unsupported\. Some email attachments could not be read\.$/);
+  assert.doesNotMatch(load(attachments(0)), /could not be read/);
+  const view = kinds => {
+    const receipt = { ...f.row.receipt, latest_run: { ...f.run, unread_inputs: attachments(8057) }, ...(kinds ? { gmail_set_aside_reasons: { unsupported_attachment: kinds } } : {}) };
+    return { waiting: f.project(f.schedule, { ...f.row, receipt }), plain: f.project({ ...f.schedule, source_issues: [] }, { ...f.row, receipt }) };
+  };
+  for (const kinds of [0, 9312]) for (const [name, row] of Object.entries(view(kinds))) {
+    assert.match(row.owner_status.sentence, /\bsome email attachments could not be read\b/i, name);
+    assert.doesNotMatch(row.owner_status.sentence, /\d{3}/, name);
+    assert.equal(row.unread_inputs.count, 8057, "the exact count stays in the row for a helper");
+  }
 });
 
 async function postWindow(t, receipts, now = start) {
@@ -560,9 +580,11 @@ test("two HTTP 400 proof failures after actual progress cannot use the continuat
     assert.equal(view.daily.last_run_outcome, "failed");
     assert.equal(view.daily.last_progress_at, undefined);
     assert.equal(view.daily.last_successful_run_at, iso(start));
-    const tier = i === 1 ? "catching_up" : "needs_you";
-    assert.equal(view.health.owner_status.tier, tier);
-    assert.equal(view.daily.owner_status.tier, tier);
+    // It tries again by itself, but nothing here excuses it as a pause.
+    for (const { tier, sentence } of [view.health.owner_status, view.daily.owner_status]) {
+      assert.equal(tier, "catching_up");
+      assert.match(sentence, /^Gmail: the last try did not finish\. What came in after .* may not be here yet\. It tries again by itself\.$/);
+    }
     assert.equal(view.daily.current_state, i === 1 ? "catching_up" : "broken");
   }
 }));
@@ -644,4 +666,24 @@ test("Gmail help keeps measured omission counts without copying message data", (
     assert.equal(source.gmail_unreadable_count, undefined);
     assert.equal(source.gmail_set_aside_count, undefined);
   }
+});
+
+test("newest mail keeps its read reason and the single saved attachment count", () => {
+  const at = iso(start);
+  const source = {
+    kind: "gmail", source_status: "ready", continuation: "catching_up", finished_at: at,
+    gmail_newest_checked_at: at, gmail_set_aside_count: 10,
+    gmail_set_aside_reasons: { message_empty: 1, unsupported_attachment: 9 },
+    unread_attachments: { count: 2, more: true },
+  };
+  const result = ownerSourceStatus(source, { now: start, scheduled: true });
+  assert.equal(result.tier, "catching_up");
+  assert.match(result.sentence, /^Newest mail is current\. Older mail is still being checked\./);
+  assert.match(result.sentence, /no text in the email/);
+  assert.match(result.sentence, /At least 2 email attachments could not be read/);
+  assert.doesNotMatch(result.sentence, /9 unsupported|10 emails/);
+  const paused = ownerSourceStatus({ ...source, gmail_storage_wait: true }, { now: start, scheduled: true });
+  assert.equal(paused.tier, "needs_you");
+  assert.match(paused.sentence, /Older mail is paused/);
+  assert.match(paused.sentence, /At least 2 email attachments could not be read/);
 });

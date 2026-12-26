@@ -21,6 +21,7 @@ const banks = { configured: true, setup_available: true, provider: "plaid", time
   { item_ref: "fixture-current", institution_label: "Example Bank", status: "connected", health: { state: "healthy", last_successful_sync_at: "2026-11-29T16:24:00Z" } },
   { item_ref: "fixture-behind", institution_label: "Example Credit Union", status: "connected", health: { state: "overdue", last_successful_sync_at: "2026-11-26T21:08:00Z" } },
   { item_ref: "fixture-expired", institution_label: "Example Savings", status: "reauth_required", action: "reauthorise", health: { state: "login_required", needs_sign_in: true, last_successful_sync_at: "2026-11-26T16:12:00Z" } },
+  { item_ref: "fixture-unknown", institution_label: "Example Trust", status: "error", health: { state: "error" } },
 ] };
 const inventory = { accounts: [
   { connection_ref: "fixture-current", account_ref: "fixture-checking", masked_identifier: "Checking ending 3003", assignment: { entity_label: "Business" }, coverage: { state: "complete", covered_from: "2026-11-01", covered_to: "2026-11-29" } },
@@ -93,7 +94,7 @@ try {
     check((await primary.getByRole("button").allTextContents()).join(" ") === "Home Banks Access Sources Help More", `primary menu at ${width}`);
     check(await primary.getByRole("button", { name: "Banks" }).getAttribute("aria-current") === "page", `active Banks at ${width}`);
     await page.getByText("Up to date", { exact: true }).waitFor();
-    check(await page.getByText("Nov 29, 9:24 AM MST", { exact: true }).isVisible(), `owner time zone at ${width}`);
+    check(await page.getByText("Connected. Last full check today at 9:24 AM.", { exact: true }).isVisible(), `owner time zone at ${width}`);
     check(await page.getByText("Bank connections are read-only.", { exact: true }).isVisible(), `read-only note at ${width}`);
     check(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth), `Banks fits at ${width}`);
     await screenshot("banks", { fullPage: true });
@@ -105,7 +106,7 @@ try {
     await details.focus();
     await details.press("Enter");
     check(await currentRow.getByText("Checking ending 3003", { exact: true }).isVisible(), `masked account at ${width}`);
-    check(await currentRow.getByText(/History may be incomplete/).isVisible(), `coverage caveat at ${width}`);
+    check(await currentRow.getByText("Some older records may be missing.", { exact: true }).isVisible(), `coverage caveat at ${width}`);
     await currentRow.getByRole("button", { name: "Disconnect", exact: true }).click();
     check(await currentRow.getByText(/New transactions stop/).isVisible() && disconnects === 0, `disconnect confirmation at ${width}`);
 
@@ -153,14 +154,14 @@ try {
     await heading("Your connections").waitFor();
     const heldAccounts = await accountStarted;
     accountResponse = inventory;
-    await page.getByRole("button", { name: "Check status" }).click();
+    await page.getByRole("button", { name: "Check again" }).click();
     await page.locator("li").filter({ has: heading("Example Bank") }).locator("summary").click();
     await page.getByText("Checking ending 3003", { exact: true }).waitFor();
     await heldAccounts.fulfill({ json: { accounts: [] } }).catch(() => {});
     check(await page.getByText("Checking ending 3003", { exact: true }).isVisible(), `late account read at ${width}`);
 
     status = 502;
-    await page.getByRole("button", { name: "Check status" }).click();
+    await page.getByRole("button", { name: "Check again" }).click();
     await heading("We couldn’t check your banks").waitFor();
     check(await heading("Last known").isVisible() && await page.getByText(/couldn’t read the saved bank status/).isVisible(), `specific failure at ${width}`);
     check(await repair.count() === 0 && await page.getByRole("link", { name: "Connect a bank" }).count() === 0, `failed read blocks changes at ${width}`);

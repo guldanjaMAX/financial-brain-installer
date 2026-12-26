@@ -462,15 +462,29 @@ export function readCurrentUserProcessList({
       "}",
       "[Console]::Out.Write($found)",
     ].join("; ");
-    const result = run(command, [
+    // Windows can refuse the WMI question to a standard account: seen for a
+    // sign-in that was not at the screen, and WMI can also be locked down or
+    // broken. Then no reconnect could pass, whatever the owner closed. The
+    // plain process list needs no WMI. It names no owner, so a Claude of any
+    // account counts as open. A caller that Windows boxes in is shown only
+    // its own processes, so a list without Windows' System process (always
+    // number 4) is no answer at all. Written as one line: see the join above.
+    const withoutWmi = "$ErrorActionPreference='Stop'; $all=@(Get-Process); " +
+      "if (@($all | Where-Object { $_.Id -eq 4 -or $_.Id -eq $PID }).Count -ne 2) { throw 'partial' }; " +
+      "$found=0; if (@($all | Where-Object { $_.ProcessName -ieq 'claude' }).Count -gt 0) { $found=1 }; " +
+      "[Console]::Out.Write($found)";
+    const ask = input => run(command, [
       "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-",
     ], {
-      input: script,
+      input,
       encoding: "utf8",
       timeout: 60_000,
       windowsHide: true,
       env: { SystemRoot: systemRoot, WINDIR: systemRoot },
     });
+    let result = ask(script);
+    // An answer of the first question is final, readable or not.
+    if (result?.status !== 0) result = ask(withoutWmi);
     if (result?.status !== 0 || !/^[01]$/u.test(String(result.stdout))) {
       throw new Error("current-user process query failed");
     }

@@ -158,7 +158,7 @@ export function gmailAttachmentSummary(state) {
 export const gmailAttachmentMissing = state => gmailAttachmentSummary(state).missing;
 
 const NOT_READ = [
-  ['inside the mail text, like a logo', 'inline_excluded'],
+  ['with nothing to read, like a logo or a mail report', 'inline_excluded'],
   ['of a type your Brain does not read', 'unsupported'],
   ['too big', 'file_limit', 'message_limit', 'file_count_limit', 'text_limit'],
   ['locked with a password', 'encrypted'],

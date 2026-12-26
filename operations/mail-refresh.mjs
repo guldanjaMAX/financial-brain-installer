@@ -1,4 +1,4 @@
-/** New Gmail between daily runs: one small Mac task per Brain, every half hour.
+/** New Gmail between daily runs: one small task per Brain, every half hour.
  *
  * It runs only the newest-first Gmail pass that the daily already runs first,
  * then reads older attachments in what is left of its five minutes. The daily
@@ -15,7 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { withBrainLifecycleLock } from "./brain-lifecycle-lock.mjs";
 import { dailyRefreshIdentity, dailyRefreshPrincipal } from "./daily-refresh-plan.mjs";
 import { buildDailyRefreshDefinition, escapeTaskXml, readDailyRefreshUpdateTransaction } from "./daily-refresh-scheduler.mjs";
-import { readGmailCounts } from "../help-evidence.mjs";
+import { buildWindowsMailTask, reconcileWindowsMailTask } from "./windows-mail-refresh.mjs";
 
 /** Set to false to turn this off for every owner: each next daily removes its task. */
 export const MAIL_REFRESH_ON = true;
@@ -28,8 +28,11 @@ const LOG_LIMIT_BYTES = 128 * 1024; // and one older file of the same size
 const GOOGLE_BUSY = "Gmail ingest is already running on this computer. Wait for it to finish, then re-run the same command.";
 
 const labelOf = identity => `com.financialbrain.mail.${identity.id}`;
-const identityOf = (m, options) => dailyRefreshIdentity(m,
-  dailyRefreshPrincipal(Number.isInteger(options.uid) ? { uid: options.uid } : {}));
+const platformOf = options => options.platform ?? (Number.isInteger(options.uid) ? "darwin" : process.platform);
+const identityOf = (m, options) => dailyRefreshIdentity(m, dailyRefreshPrincipal({ ...options, platform: platformOf(options) }));
+const windowsOwner = identity => /^sid:S-1-\d+(?:-\d+)+$/u.test(identity?.principal);
+const dailyReadsGmail = plan => plan.sources.some(source => source.run_key === "gmail" && source.class === "machine-pull" &&
+  source.owner === "daily-task" && source.selection !== "held");
 
 /** Why this Brain should have no mail runs, or null. */
 function switchedOff(m, manifestPath, on = MAIL_REFRESH_ON) {
@@ -45,6 +48,7 @@ function switchedOff(m, manifestPath, on = MAIL_REFRESH_ON) {
 export function buildMailRefreshTask(m, manifestPath, options = {}) {
   const identity = identityOf(m, options);
   const path = resolve(manifestPath);
+  if (platformOf(options) === "win32") return buildWindowsMailTask(identity, path, m.operations?.daily_refresh?.cron ?? "0 9 * * *", options);
   // The daily's own builder picks the Node and the launcher, so both tasks
   // survive an update the same way.
   const daily = buildDailyRefreshDefinition({ identity, manifest_path: path, max_runtime_minutes: 45,
@@ -87,6 +91,7 @@ function macTask(identity, options) {
 
 export function removeMailRefreshSchedule(identity, options = {}) {
   try {
+    if (platformOf(options) === "win32" && windowsOwner(identity)) return { state: reconcileWindowsMailTask(identity, null, options) };
     if ((options.platform ?? process.platform) !== "darwin") return { state: "not_on_this_computer" };
     const task = macTask(identity, options);
     if (!task.exists) return { state: "absent" };
@@ -109,12 +114,12 @@ export function ensureMailRefreshSchedule(manifestPath, plan, options = {}) {
 }
 
 function ensureTask(manifestPath, plan, options) {
-  if ((options.platform ?? process.platform) !== "darwin") return "not_on_this_computer";
+  const windows = platformOf(options) === "win32" && windowsOwner(plan.identity);
+  if (!windows && platformOf(options) !== "darwin") return "not_on_this_computer";
   const m = JSON.parse(readFileSync(manifestPath, "utf8"));
-  const dailyReadsGmail = plan.sources.some(source => source.run_key === "gmail" && source.class === "machine-pull" &&
-    source.owner === "daily-task" && source.selection !== "held");
-  if (!dailyReadsGmail || switchedOff(m, manifestPath, options.on)) return removeMailRefreshSchedule(plan.identity, options).state;
+  if (!dailyReadsGmail(plan) || switchedOff(m, manifestPath, options.on)) return removeMailRefreshSchedule(plan.identity, options).state;
   const wanted = buildMailRefreshTask(m, manifestPath, options);
+  if (windows) return wanted.identity.id === plan.identity.id ? reconcileWindowsMailTask(plan.identity, wanted, options) : "foreign";
   const task = macTask(wanted.identity, options);
   if (task.foreign) return "foreign";
   const disabled = task.launchctl("print-disabled", task.domain);
@@ -185,6 +190,9 @@ export async function runMailRefresh(manifestPath, options = {}) {
     if (["failed", "slow_down"].includes(outcome.result)) waitLonger(identity, startedAt, options);
     if (["idle", "saved"].includes(outcome.result)) clearMailRefreshWait(identity, options);
     writeLog(identity, `${outcome.result} saved=${outcome.saved ?? 0}${outcome.older_files ? ` older_files=${outcome.older_files}` : ""} ` +
+      (outcome.gmail_older_waiting ? `older_waiting=${outcome.gmail_older_waiting} ` : "") +
+      (outcome.held_for_retry ? `held_for_retry=${outcome.held_for_retry} ` : "") +
+      (outcome.gmail_review_count ? `in_review=${outcome.gmail_review_count} ` : "") +
       `seconds=${Math.round((now() - startedAt) / 1000)}`, options);
   } catch { /* No readable settings, or no room for a note: nothing else to do. */ }
   return { status: "mail_refresh", ...outcome };
@@ -199,12 +207,55 @@ const gmailTurn = (lease, ingestDeadlineAt) => ({ ingestDeadlineAt,
 const readNewMail = (brain, m, manifestPath, turn) => brain.cmdIngestRemote(m, manifestPath, { from: "gmail" }, {
   recentOnly: true, dailyRecent: true, deferGmailRemovals: true, allowPartialRefresh: true, ...turn });
 
+// Match the two local clock minutes used by Task Scheduler. A ten-minute
+// daily followed by attachment work must not restart the half-hour clock.
+function nextMailSlot(m, time) {
+  const at = new Date(time);
+  const offset = Number.parseInt(m.operations?.daily_refresh?.cron ?? "0", 10) + 15;
+  const minutes = (offset - at.getMinutes() + 60) % 30 || 30;
+  return time + minutes * MINUTE - at.getSeconds() * 1000 - at.getMilliseconds();
+}
+
+/** The timer yields to a running daily. Between resumable source windows
+ * the daily itself can use its lease and quota for the missed newest pass.
+ * Never run two readers at once or extend a source's share of the daily. */
+export function checkMailDuringDaily(run, m, path, plan, { brain, gmailQuota, now, settings }) {
+  const gmail = plan.sources.find(source => source.run_key === "gmail");
+  if (!dailyReadsGmail(plan) || gmail?.status !== "ready" || switchedOff(m, path, settings.on)) return run;
+  let due = nextMailSlot(m, now());
+  const check = async lease => {
+    const started = now();
+    // A reader can stop just short of its deadline to save its checkpoint.
+    if (started < due - MINUTE || lease.deadlineAt <= started) return;
+    due = nextMailSlot(m, Math.max(due, started));
+    lease.assertOwned();
+    try {
+      if (!lease.canRetry(gmail) || switchedOff(m, path, settings.on) ||
+          started < readWait(plan.identity, settings).not_before) return;
+      const recent = await readNewMail(brain, m, path, { ...gmailTurn(lease, Math.min(lease.deadlineAt, started + RUN_LIMIT_MS)),
+        gmailQuota, mailCheckStartedAt: started });
+      if (recent.gmail_quota_paused || recent.cause) due = Infinity;
+    } catch { due = Infinity; } // The daily still owns its normal source checks.
+    lease.assertOwned();
+  };
+  return async (source, lease) => {
+    await check(lease);
+    const resumable = source.run_key === "gmail" || source.run_key === "google_drive";
+    const result = await run(source, resumable ? { ...lease, deadlineAt: Math.min(due, lease.deadlineAt) } : lease);
+    if (source.run_key === "gmail" && (result?.gmail_quota_paused || result?.cause || result?.failed ||
+        result?.unavailable || result?.entries?.some(entry => entry.cause || entry.status === "failed"))) due = Infinity;
+    await check(lease);
+    return result;
+  };
+}
+
 /** Older attachments, as long as the list that a daily began is unfinished.
  * What stops this pass says nothing about new mail, so it never counts as a
  * failed run: the next turn goes on where this one saved its place. */
 async function readOlderFiles(brain, m, manifestPath, turn, now) {
   try {
     if (turn.ingestDeadlineAt - now() < MINUTE || turn.lifecycleYieldRequested()) return 0;
+    const { readGmailCounts } = await import("../help-evidence.mjs");
     const counts = readGmailCounts(join(dirname(manifestPath), ".brain-ingest-gmail.json"));
     if (!counts?.older && !counts?.gmail_attachments.waiting) return 0;
     const run = await brain.cmdIngestRemote(m, manifestPath, { from: "gmail", "attachments-only": true }, turn);
@@ -235,7 +286,7 @@ export async function readFilesAfterDaily(manifestPath, daily, options = {}) {
       do {
         // Trouble with this one check waits for the next one, or for the next daily.
         if (end) await readNewMail(brain, m, path, gmailTurn(lease, Math.min(until, now() + RUN_LIMIT_MS))).catch(() => {});
-        end = Math.min(until, now() + NEW_MAIL_MS);
+        end = Math.min(until, platformOf(options) === "win32" ? nextMailSlot(m, Math.max(end ?? 0, now())) : now() + NEW_MAIL_MS);
         files += await readOlderFiles(brain, m, path, gmailTurn(lease, end), now);
       } while (now() >= end - MINUTE && until - now() >= 2 * MINUTE && lease.lock?.yieldRequested?.() !== true);
       return files;
@@ -249,9 +300,13 @@ async function refreshMail(m, manifestPath, identity, startedAt, options) {
   if (off) return { result: off };
   const task = buildMailRefreshTask(m, manifestPath, options);
   if (task.definition_hash !== expectedHash) return { result: "stale" };
-  try {
-    if ((options.readTransaction ?? readDailyRefreshUpdateTransaction)(identity, { ...options.lockOptions, home: options.home, manifestPath })) return { result: "update" };
-  } catch { return { result: "update" }; }
+  const updating = () => {
+    try {
+      return (options.readTransaction ?? readDailyRefreshUpdateTransaction)(identity,
+        { ...options.lockOptions, home: options.home, manifestPath });
+    } catch { return true; }
+  };
+  if (updating()) return { result: "update" };
   if (startedAt < readWait(identity, options).not_before) return { result: "waiting" };
   const clock = new Date(startedAt);
   const minute = clock.getHours() * 60 + clock.getMinutes() + clock.getSeconds() / 60;
@@ -267,13 +322,26 @@ async function refreshMail(m, manifestPath, identity, startedAt, options) {
     const brain = options.brainModule ?? await import("../brain.mjs");
     return await withBrainLifecycleLock({ ...options.lockOptions, manifestPath, operation: "ingest" }, async lease => {
       entered = true;
+      // Sign-in and wake can race a change to the saved plan or an update.
+      // Check again after the delay, while no other writer can start.
+      if (platformOf(options) === "win32") {
+        if (updating()) return { result: "update" };
+        const current = JSON.parse(readFileSync(manifestPath, "utf8"));
+        const offNow = switchedOff(current, manifestPath, options.on);
+        if (offNow) return { result: offNow };
+        if (JSON.stringify(current) !== JSON.stringify(m)) return { result: "stale" };
+      }
       const turn = gmailTurn(lease, now() + RUN_LIMIT_MS);
-      const run = await readNewMail(brain, m, manifestPath, turn);
+      const run = await readNewMail(brain, m, manifestPath, { ...turn, mailCheckStartedAt: startedAt });
       const outcome = run.recent_only ? { result: run.recent_only } : { saved: run.gmail_bodies_saved ?? (run.created + run.updated),
         result: run.gmail_quota_paused || run.cause ? "slow_down" : run.gmail_yielded_to_daily ? "stepped_aside"
           // A message that could not be saved waits for the daily. The log must not call that run "saved".
-          : run.held_for_retry || run.gmail_review_count ? "held" : "saved" };
-      if (["idle", "saved"].includes(outcome.result)) outcome.older_files = await readOlderFiles(brain, m, manifestPath, turn, now);
+          : (run.recent_held ?? (run.held_for_retry || run.gmail_review_count)) ? "held" : "saved" };
+      // Report what this turn saved alongside the daily's outstanding work.
+      if (run.gmail_older_waiting) outcome.gmail_older_waiting = run.gmail_older_waiting;
+      if (run.held_for_retry) outcome.held_for_retry = run.held_for_retry;
+      if (run.gmail_review_count) outcome.gmail_review_count = run.gmail_review_count;
+      if (!run.bodies_only && ["idle", "saved"].includes(outcome.result)) outcome.older_files = await readOlderFiles(brain, m, manifestPath, turn, now);
       return outcome;
     });
   } catch (error) {

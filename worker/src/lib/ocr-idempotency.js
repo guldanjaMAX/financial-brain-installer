@@ -241,7 +241,6 @@ export async function acknowledgeOcrPageRequests(db, {
     throw new TypeError("OCR acknowledgement is invalid");
   }
   const acknowledgedAt = now.toISOString();
-  const placeholders = requestIds.map((_, index) => `?${index + 2}`).join(",");
   const result = await db.prepare(
     `UPDATE ocr_page_requests
         SET acknowledged_at=COALESCE(acknowledged_at,?1),
@@ -250,9 +249,10 @@ export async function acknowledgeOcrPageRequests(db, {
               '$.acknowledged_at',
               COALESCE(json_extract(response_json,'$.acknowledged_at'),?1)
             )
-      WHERE request_id IN (${placeholders}) AND status='completed'
+      WHERE request_id IN (SELECT value FROM json_each(?2)) AND status='completed'
       RETURNING request_id,acknowledged_at,response_json`,
-  ).bind(acknowledgedAt, ...requestIds).all();
+    // One bound list: 100 pages and the time would be 101 values, and D1 takes 100.
+  ).bind(acknowledgedAt, JSON.stringify(requestIds)).all();
   if (!Array.isArray(result?.results) || result.results.length !== requestIds.length) {
     throw new Error("the OCR acknowledgement receipt was incomplete");
   }

@@ -53,6 +53,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
+import { namedMembers, SAVED_TEXT_PAGE } from "../worker/src/lib/text-participants.js";
 import { dedupeImessageEnvelopes } from "./imessage-documents.mjs";
 import { dirname, join } from "node:path";
 import {
@@ -362,12 +363,34 @@ export async function openChatDbReadOnly(path, {
 }
 
 /**
+ * Who else is in a chat, by the chat's own handles. One person can hold an
+ * iMessage and an SMS handle with the same address, so each address counts once.
+ */
+function chatMemberReader(db) {
+  let members;
+  try {
+    members = db.prepare(`SELECT DISTINCT member.id AS id FROM chat_handle_join joins
+      JOIN handle member ON member.ROWID = joins.handle_id
+      WHERE joins.chat_id = ? AND member.id IS NOT NULL ORDER BY member.id`);
+  } catch {
+    // The names are an addition. A database that keeps no such list still
+    // gives its texts, under the names of those who wrote.
+    return () => [];
+  }
+  const known = new Map();
+  return chatId => {
+    if (!known.has(chatId)) known.set(chatId, members.all(chatId).map(row => String(row.id)));
+    return known.get(chatId);
+  };
+}
+
+/**
  * One incremental page, strictly after the watermark, in ROWID order. ROWID
  * is monotically assigned by SQLite, so "everything after the last one seen"
  * is a complete resume with no clock involved.
  */
 export function fetchMessagesSince(db, sinceRowid, limit = IMESSAGE_PAGE_SIZE) {
-  return db.prepare(
+  const rows = db.prepare(
     `SELECT
        m.ROWID          AS rowid,
        m.guid           AS guid,
@@ -389,7 +412,8 @@ export function fetchMessagesSince(db, sinceRowid, limit = IMESSAGE_PAGE_SIZE) {
          ORDER BY linked.guid
        )) AS chat_guids,
        c.display_name   AS chat_display_name,
-       (SELECT COUNT(*) FROM chat_handle_join chj WHERE chj.chat_id = c.ROWID) AS chat_n_handles
+       (SELECT COUNT(*) FROM chat_handle_join chj WHERE chj.chat_id = c.ROWID) AS chat_n_handles,
+       c.ROWID          AS chat_rowid
      FROM message m
      LEFT JOIN handle h ON h.ROWID = m.handle_id
      -- Page messages, never joined pairs. A duplicate or multi-chat join must
@@ -402,6 +426,8 @@ export function fetchMessagesSince(db, sinceRowid, limit = IMESSAGE_PAGE_SIZE) {
      ORDER BY m.ROWID ASC
      LIMIT ?`
   ).all(sinceRowid, limit);
+  const membersOf = chatMemberReader(db);
+  return rows.map(row => ({ ...row, chat_members: row.chat_rowid === null ? [] : membersOf(row.chat_rowid) }));
 }
 
 /** Map one chat.db row to the shape MessageSessionizer.push() consumes. */
@@ -420,6 +446,8 @@ const rowCheck = row => ({
 export function rowToSessionRow(row) {
   const text = row.text && String(row.text).trim() ? String(row.text) : null;
   const body = text || parseAttributedBody(row.attributed_body) || "";
+  const ambiguous = chatGuids(row).length > 1;
+  const members = ambiguous ? [] : row.chat_members || [];
   return {
     id: String(row.guid || "").trim(),
     ts: macAbsoluteToIso(row.date_raw),
@@ -427,13 +455,15 @@ export function rowToSessionRow(row) {
     platform: platformOf(row.handle_service),
     // Ambiguous attribution is explicit and isolated. Choosing either chat
     // would attach one fact to an arbitrary preceding conversation.
-    thread_id: chatGuids(row).length > 1 ? `ambiguous:${digest(String(row.guid || "").trim())}` : String(row.chat_guid || "unknown"),
-    thread_title: chatGuids(row).length > 1 ? "Ambiguous chat attribution" : String(row.chat_display_name || ""),
+    thread_id: ambiguous ? `ambiguous:${digest(String(row.guid || "").trim())}` : String(row.chat_guid || "unknown"),
+    thread_title: ambiguous ? "Ambiguous chat attribution" : String(row.chat_display_name || ""),
+    // A sent text has no sender. Only the chat itself says who it went to.
+    thread_members: members,
     direction: row.is_from_me ? "out" : "in",
     // No contact-name resolution exists in this connector. Inbound speakers
     // appear as their raw handle (a phone number or an email address); the
     // source matrix says so plainly rather than this file pretending.
-    sender_name: row.is_from_me ? "" : String(row.handle_identifier || ""),
+    sender_name: row.is_from_me ? "" : String(row.handle_identifier || (members.length === 1 ? members[0] : "")),
   };
 }
 
@@ -470,6 +500,62 @@ export function saveCaptureState(path, state) {
     try { rmSync(tmp, { force: true }); } catch { /* original error wins */ }
     throw error;
   }
+}
+
+// Look up the saved thread, not the latest text. Even a session whose first
+// message has left the phone can still have an exact chat and member list.
+function savedChatReader(db) {
+  const chats = db.prepare("SELECT ROWID AS id FROM chat WHERE guid COLLATE BINARY = ? LIMIT 2");
+  const links = db.prepare(`SELECT DISTINCT c.guid FROM message m
+    JOIN chat_message_join j ON j.message_id=m.ROWID JOIN chat c ON c.ROWID=j.chat_id
+    WHERE m.guid COLLATE BINARY = ? LIMIT 2`);
+  const membersOf = chatMemberReader(db);
+  return ({ id, thread }) => {
+    const chat = chats.all(thread);
+    const linked = links.all(id);
+    if (chat.length > 1 || linked.some(row => row.guid !== thread)) return [];
+    const members = chat.length ? membersOf(chat[0].id) : [];
+    // Only an explicit direct-chat address can replace a missing roster.
+    const direct = /^(?:any|imessage|sms);-;(\+?\d{7,15}|[^\s;@]+@[^\s;@]+)$/i.exec(thread)?.[1];
+    if (direct) return members.some(member => member !== direct) ? [] : [direct];
+    return members;
+  };
+}
+
+export async function repairSavedTexts({ chatDbPath = defaultChatDbPath(), statePath, binding,
+  requestPage, assertOwned, openDb = openChatDbReadOnly }) {
+  const state = loadCaptureState(statePath, { strict: true });
+  const progress = state.text_participants?.binding === binding ? state.text_participants : null;
+  if (progress?.next === null) return;
+  const after = progress?.next ?? "";
+  const invalid = () => { throw new Error("Saved text names could not be checked."); };
+  assertOwned();
+  const page = await requestPage({ action: "text-page", after });
+  if (page?.code !== "text-page" || !Array.isArray(page.rows) || page.rows.length > SAVED_TEXT_PAGE ||
+      !(page.next === null || (typeof page.next === "string" && page.next && page.next !== after))) invalid();
+  if (page.rows.length) {
+    const opened = await openDb(chatDbPath);
+    let rows;
+    try {
+      const lookup = savedChatReader(opened.db);
+      rows = page.rows.map(({ id, thread, writers }) => {
+        const roster = lookup({ id, thread });
+        const byKey = new Map(roster.map(name => [digest([id, name]), name]));
+        const members = namedMembers(roster, writers.map(key => byKey.get(key)));
+        return { id, thread, members, omitted: roster.length - members.length };
+      });
+    } finally { opened.close(); }
+    assertOwned();
+    const receipt = await requestPage({ action: "text-members", after, rows });
+    if (receipt?.code !== "text-members" || receipt.next !== page.next ||
+        !Array.isArray(receipt.ids) || receipt.ids.length !== rows.length ||
+        rows.some(({ id }, i) => receipt.ids[i] !== id) ||
+        !Number.isSafeInteger(receipt.updated) || receipt.updated < 0 || receipt.updated > rows.length) invalid();
+  }
+  // A lost acknowledgement leaves the page eligible. Repeating it can only
+  // add missing members. The capture watermark and history holds are separate.
+  assertOwned();
+  saveCaptureState(statePath, { ...state, text_participants: { binding, next: page.next } });
 }
 
 /**
@@ -564,6 +650,8 @@ async function reconcileStoredHistory(previous, { readStoredSourceIds, chatDbPat
  * rather than a sleep — a first historical load proceeds at disk speed, and
  * only a short or empty page means "caught up".
  */
+import { nextItemRetry } from "../worker/src/lib/item-retry.js";
+
 export async function captureOnce({
   chatDbPath = defaultChatDbPath(),
   statePath,
@@ -602,6 +690,10 @@ export async function captureOnce({
   // append an already represented purchase to a conversation a second time.
   const knownGuids = new Map(Object.entries(checks).map(([rowid, check]) => [check.id, { rowid: Number(rowid), ...check }]));
   const pending = structuredClone(state.pending_rows || {});
+  const rowRetries = structuredClone(state.row_retries || {});
+  // Keep an undelivered closed session under the same owner-only atomic
+  // checkpoint as open sessions. No body is copied into a receipt or a log.
+  const deliveries = new Map((previous.delivery_retries ?? []).map(r => [r.envelope.source_id,r]));
   const historyGaps = structuredClone(previous.history_gaps || {});
   const refused = new Set(previous.refused_documents || []);
   // A replay can prove the CURRENT local database. It cannot prove that old
@@ -656,7 +748,7 @@ export async function captureOnce({
   };
 
   const sentDocuments = new Map();
-  const dispatch = async (envelopes) => {
+  const dispatch = async (envelopes, final = false) => {
     const unique = dedupeImessageEnvelopes(envelopes, { seen: sentDocuments });
     counts.duplicate_documents += unique.duplicates;
     // A complete-looking copy cannot establish which conflicting old window
@@ -672,11 +764,25 @@ export async function captureOnce({
     const annotated = envelopes.map(envelope => envelope.metadata?.thread_id?.startsWith("ambiguous:")
       ? { ...envelope, content: `${envelope.content}\n\nChat attribution is ambiguous; this message is represented once.`,
         metadata: { ...envelope.metadata, chat_attribution: "ambiguous" } } : envelope);
-    const receipt = await sendEnvelopes(annotated);
+    // A last batch with no other delivered work can still use the
+    // original checkpoint for immediate replay. Earlier pages and due
+    // retries must never keep a later session from being processed.
+    const receipt = await sendEnvelopes(annotated, {
+      finalOnly: final && !counts.documents_sent && !deliveries.size && !sessionizer.active.size,
+    });
     for (const id of receipt?.conflictingSourceIds || []) historyGaps[`duplicate:${digest(id)}`] = true;
     for (const id of receipt?.refusedSourceIds || []) refused.add(id);
     for (const id of receipt?.acceptedSourceIds || []) refused.delete(id);
-    counts.documents_sent += envelopes.length;
+    const failed = new Set(receipt?.failedSourceIds ?? []);
+    for (const envelope of envelopes) {
+      const id = envelope.source_id;
+      if (failed.has(id)) {
+        deliveries.set(id,{envelope,...nextItemRetry(deliveries.get(id),"delivery_failed",now())});
+      } else if (!deliveries.has(id) || receipt?.acceptedSourceIds?.includes(id) || receipt?.refusedSourceIds?.includes(id)) {
+        deliveries.delete(id);
+        counts.documents_sent++;
+      }
+    }
   };
   // Delivery bookkeeping for the two counts above. `pushedThrough` is the
   // newest message this pass handed to the sessionizer; `sessionOpenedAfter`
@@ -704,7 +810,8 @@ export async function captureOnce({
     counts.refused_documents = refused.size;
     counts.history = legacyUnverified ? "legacy_unverified" : counts.history_gaps ? "changed" : auditPending ? "checking" : "verified";
     counts.history_pending = legacyUnverified || auditPending;
-    counts.withheld = counts.pending_rows + counts.history_gaps + refused.size;
+    counts.pending_deliveries = deliveries.size;
+    counts.withheld = counts.pending_rows + counts.history_gaps + refused.size + deliveries.size;
     counts.history_held = counts.withheld > 0 || counts.history_pending;
   };
   const persist = () => {
@@ -712,7 +819,9 @@ export async function captureOnce({
     if (dryRun) return;
     saveCaptureState(statePath, {
       version: 1,
+      ...(previous.text_participants ? { text_participants: previous.text_participants } : {}),
       row_checks: checks, pending_rows: pending, history_gaps: historyGaps,
+      row_retries: rowRetries, delivery_retries: [...deliveries.values()],
       refused_documents: [...refused], legacy_history_unverified: legacyUnverified,
       ...(legacyCheckpoint ? { legacy_checkpoint: legacyCheckpoint } : {}),
       audit_cursor: auditCursor,
@@ -727,7 +836,7 @@ export async function captureOnce({
 
   if (flushOnly) {
     const envelopes = sessionizer.finish();
-    await dispatch(envelopes);
+    await dispatch(envelopes, true);
     counts.sessions_open = 0;
     persist();
     return counts;
@@ -742,6 +851,14 @@ export async function captureOnce({
 
   const opened = await openDb(chatDbPath);
   try {
+    // An earlier version saved open stretches without the chat's members, and
+    // such a stretch can close without another text.
+    const membersOf = chatMemberReader(opened.db);
+    for (const session of sessionizer.active.values()) if (!session.members) {
+      const chat = opened.db.prepare("SELECT MIN(ROWID) AS id FROM chat WHERE guid = ?").get(session.thread_id);
+      const members = chat.id === null ? [] : membersOf(chat.id);
+      if (members.length) session.members = members;
+    }
     if (verifyLocalRange) {
       counts.high_water = opened.db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS high_water FROM message").get().high_water;
       if (!Number.isSafeInteger(counts.high_water) || (counts.high_water < counts.started_watermark && !Object.keys(state.row_checks || {}).length)) {
@@ -779,9 +896,18 @@ export async function captureOnce({
     auditPending = oldRows.some(rowid => rowid > auditCursor);
     if (!auditPending) auditCursor = 0;
 
+    const due = [...deliveries.values()].filter(r => r.retry_at <= now())
+      .sort((a,b) => a.retry_at-b.retry_at).slice(0, auditPageSize);
+    if (due.length) await dispatch(due.map(r => r.envelope));
+
     // Bad rows live in a durable side queue rather than holding every newer
     // page. Recheck from the real database; never guess a date or identity.
-    for (const rowid of Object.keys(pending).map(Number).sort((a,b) => a-b).slice(0, auditPageSize)) {
+    // Local rows can be corrected between ticks. Prioritize untried
+    // rows, then use spare slots to see corrections without a delay.
+    const dueRows = Object.keys(pending).map(Number)
+      .sort((a,b) => (rowRetries[a]?.retry_at ?? 0)-(rowRetries[b]?.retry_at ?? 0) || a-b);
+    for (const rowid of dueRows.slice(0, auditPageSize)) {
+      rowRetries[rowid] = nextItemRetry(rowRetries[rowid],pending[rowid],now());
       const raw = fetchMessagesSince(opened.db, rowid - 1, 1)[0];
       if (!raw || raw.rowid !== rowid) continue;
       const row = rowToSessionRow(raw);
@@ -795,6 +921,7 @@ export async function captureOnce({
       checks[rowid] = rowCheck(raw);
       knownGuids.set(checks[rowid].id, { rowid, ...checks[rowid] });
       delete pending[rowid];
+      delete rowRetries[rowid];
     }
     let remaining = maxRows;
     for (;;) {
@@ -907,7 +1034,7 @@ export async function captureOnce({
     }
 
     const stale = finishStaleSessions(sessionizer, { nowMs: now(), maxGapMs });
-    await dispatch(stale);
+    await dispatch(stale, true);
     counts.sessions_open = sessionizer.active.size;
     settleDeliveredRange();
     settleGaps();

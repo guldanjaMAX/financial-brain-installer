@@ -295,3 +295,175 @@ test('numbers from unrelated words cannot be spliced into an exact payment', asy
     assert.notEqual(result.status,'found',amount);
   }
 });
+
+const cameIn = (f, uid, cents, day, payee, memo, account = 'checking') => f.row(uid, account, cents, { day, direction: 'inflow', payee, memo });
+
+test('a returned payment goes with the payment of the same name, not with a later shop of the same amount', async t => {
+  for (const [payee, memo] of [['Brightwater Plumbing', 'RETURNED PAYMENT'], [null, 'ACH RETURN BRIGHTWATER PLUMBING R01']]) {
+    const f = bank(t);
+    pay(f, 'plumber', 128_450, '2026-11-14', 'Brightwater Plumbing');
+    pay(f, 'shop', 128_450, '2026-11-15', 'Corner Clothing');
+    cameIn(f, 'back', 128_450, '2026-11-16', payee, memo);
+    const r = await find(f, bill);
+    assert.deepEqual([r.status, r.rows[0].posted_on], ['came_back', '2026-11-14'], memo);
+    assert.match(r.answer, /^The money was sent, but it came back: .*\$1,284\.50 came back on November 16, so this bill still looks open/);
+  }
+  // The shop gave its own money back. The plumber stays paid.
+  const g = bank(t);
+  pay(g, 'shop', 128_450, '2026-11-13', 'Corner Clothing');
+  pay(g, 'plumber', 128_450, '2026-11-14', 'Brightwater Plumbing');
+  cameIn(g, 'back', 128_450, '2026-11-20', 'Corner Clothing', 'REFUND');
+  const paid = await find(g, bill);
+  assert.deepEqual([paid.status, paid.rows[0].posted_on], ['found', '2026-11-14']);
+  assert.doesNotMatch(paid.answer, /came back/);
+});
+
+test('a returned payment without a name still undoes the latest payment of that amount', async t => {
+  for (const memo of ['RETURNED ITEM NSF', 'ACH RETURNED PAYMENT INSUFFICIENT FUNDS', 'REVERSAL OF BILL PAYMENT', 'ACH RETURN R01', 'DEPOSITED ITEM RETURN']) {
+    const f = bank(t);
+    pay(f, 'plumber', 128_450, '2026-11-14', 'Brightwater Plumbing');
+    cameIn(f, 'back', 128_450, '2026-11-17', null, memo);
+    assert.equal((await find(f, bill)).status, 'came_back', memo);
+  }
+});
+
+test('a part that came back does not count as paid', async t => {
+  for (const [payee, memo] of [['Brightwater Plumbing', 'RETURNED PAYMENT'], [null, 'RETURNED ITEM NSF']]) {
+    const f = bank(t);
+    pay(f, 'part-1', 100_000, '2026-11-14', 'Brightwater Plumbing');
+    pay(f, 'part-2', 28_450, '2026-11-20', 'Brightwater Plumbing');
+    cameIn(f, 'back', 28_450, '2026-11-23', payee, memo);
+    const r = await find(f, bill);
+    assert.equal(r.status, 'not_found', memo);
+    assert.doesNotMatch(r.answer, /looks paid/);
+    assert.match(r.answer, /You did pay them other amounts: \$1,000\.00 on November 14 .*\$284\.50 is still open/);
+    assert.match(r.answer, /\$284\.50 went to them on November 20, but it came back on November 23\./);
+    pay(f, 'again', 28_450, '2026-11-27', 'Brightwater Plumbing');
+    const second = await find(f, bill);
+    assert.equal(second.status, 'found_in_parts');
+    assert.match(second.answer, /in 2 parts that add up to \$1,284\.50: \$1,000\.00 on November 14 .* and \$284\.50 on November 27/);
+  }
+});
+
+test('a bill paid in parts stays paid when a shop refunds the same amount, or when the same person sends money', async t => {
+  const f = bank(t);
+  pay(f, 'shop', 64_225, '2026-11-10', 'TARGET 00012 PHOENIX');
+  pay(f, 'part-1', 64_225, '2026-11-14', 'Brightwater Plumbing');
+  pay(f, 'part-2', 64_225, '2026-11-20', 'Brightwater Plumbing');
+  cameIn(f, 'refund', 64_225, '2026-11-24', 'TARGET REFUND', 'PURCHASE REFUND');
+  cameIn(f, 'return', 64_225, '2026-11-25', 'TARGET', 'MERCHANDISE RETURN');
+  const r = await find(f, bill);
+  assert.equal(r.status, 'found_in_parts');
+  assert.doesNotMatch(r.answer, /came back|still open/);
+  const g = bank(t);
+  pay(g, 'part-1', 60_000, '2026-11-14', 'John Smith');
+  pay(g, 'part-2', 60_000, '2026-11-20', 'John Smith');
+  cameIn(g, 'rent', 60_000, '2026-11-25', 'John Smith', 'ZELLE FROM JOHN SMITH RENT');
+  const own = await find(g, { amount: '1200', name: 'John Smith', date: '2026-11-12' });
+  assert.equal(own.status, 'found_in_parts');
+  assert.doesNotMatch(own.answer, /came back/);
+});
+
+test('after a payment came back, the same amount sent again under another name is still shown', async t => {
+  const f = bank(t);
+  pay(f, 'before', 128_450, '2026-11-13', 'Corner Clothing');
+  pay(f, 'plumber', 128_450, '2026-11-14', 'Brightwater Plumbing');
+  cameIn(f, 'back', 128_450, '2026-11-16', 'Brightwater Plumbing', 'RETURNED PAYMENT');
+  const open = await find(f, bill);
+  assert.equal(open.status, 'came_back');
+  assert.doesNotMatch(open.answer, /after that/);
+  pay(f, 'again', 128_450, '2026-11-19', 'ZELLE TO JOE RIVERA');
+  const r = await find(f, bill);
+  assert.equal(r.status, 'came_back');
+  assert.match(r.answer, /came back on November 16, so this bill still looks open\. The same amount went out after that: \$1,284\.50 on November 19 from checking .*JOE RIVERA.*Check if that was for this bill\./);
+  assert.deepEqual(r.rows.map(row => row.posted_on), ['2026-11-14', '2026-11-19']);
+});
+
+test('a different shop cannot cancel a paid instalment or a whole bill', async t => {
+  for (const [seller, memo, part] of [['Other Books','REFUND',true], [null,'REFUND OTHER BOOKS',false]]) {
+    const f = bank(t);
+    if (part) pay(f,'deposit',60_000,'2026-11-13',bill.name);
+    const cents = part ? 68_450 : 128_450;
+    pay(f,'rest',cents,'2026-11-14',bill.name);
+    cameIn(f,'refund',cents,'2026-11-16',seller,memo);
+    const r = await find(f,bill);
+    assert.deepEqual([r.status,r.rows.length], [part ? 'found_in_parts' : 'found',part ? 2 : 1]);
+    assert.doesNotMatch(r.answer,/came back|still open/);
+  }
+});
+
+test('an ordinary purchase does not reverse an incoming payment for the same amount', async t => {
+  const f = bank(t);
+  cameIn(f,'received',128_450,'2026-11-14',bill.name,'DEPOSIT');
+  pay(f,'purchase',128_450,'2026-11-16',bill.name,{memo:'PURCHASE'});
+  const r = await find(f,{...bill,direction:'inflow'});
+  assert.deepEqual([r.status,r.rows[0].posted_on],['found','2026-11-14']);
+});
+
+test('a returned rent payment follows the invoice number and account even if the rent repeats', async t => {
+  for (const [account,memo] of [['checking','RETURNED ITEM INV 62391'],['card','RETURNED ITEM']]) {
+    const f = bank(t);
+    pay(f,'first',128_450,'2026-11-14',bill.name,{memo:'INV 62391'});
+    pay(f,'next',128_450,'2026-11-17',bill.name,{memo:'INV 84422',account});
+    cameIn(f,'back',128_450,'2026-11-20',bill.name,memo);
+    const r = await find(f,{...bill,reference:'62391'});
+    assert.deepEqual([r.status,r.rows[0].posted_on],['came_back','2026-11-14']);
+    assert.match(r.answer,/came back on November 20/);
+  }
+});
+
+test('a clear return on day 61 is visible and a later retry supplies the paid date', async t => {
+  const f = bank(t), due = {...bill,date:'2026-10-01'};
+  pay(f,'first',128_450,'2026-10-02',bill.name);
+  cameIn(f,'back',128_450,'2026-12-02',null,'RETURNED ITEM');
+  const r = await find(f,due);
+  assert.deepEqual([r.status,r.rows[0].posted_on],['came_back','2026-10-02']);
+  assert.match(r.answer,/came back on December 2/);
+  pay(f,'retry',128_450,'2026-12-03',bill.name);
+  const retry = await find(f,due);
+  assert.deepEqual([retry.status,retry.rows[0].posted_on],['found','2026-12-03']);
+});
+
+test('a partial reversal keeps its amount and day even beside an unrelated purchase or a split bill', async t => {
+  for (const split of [false,true]) {
+    const f = bank(t);
+    if (split) pay(f,'one',60_000,'2026-11-13',bill.name);
+    pay(f,'paid',split ? 68_450 : 128_450,'2026-11-14',bill.name);
+    pay(f,'other',20_000,'2026-11-15','Other Books');
+    cameIn(f,'refund',20_000,'2026-11-19',bill.name,'PARTIAL REVERSAL');
+    const r = await find(f,bill);
+    assert.deepEqual([r.status,r.rows.length],['maybe',split ? 2 : 1]);
+    assert.match(r.answer,/\$200\.00 .*November 19/);
+    assert.doesNotMatch(r.answer,/looks paid|was paid/);
+    assert.match(r.next_step,/return|refund/i);
+  }
+});
+
+test('one unnamed return against two different payees cannot prove either bill is paid', async t => {
+  const f = bank(t);
+  pay(f,'first',128_450,'2026-11-14',bill.name);
+  pay(f,'other',128_450,'2026-11-15','Other Books');
+  cameIn(f,'back',128_450,'2026-11-16',null,'RETURNED ITEM');
+  for (const name of [bill.name,'Other Books']) {
+    const r = await find(f,{...bill,name});
+    assert.deepEqual([r.status,r.rows[0].bank_name],['maybe',name]);
+    assert.match(r.answer,/November 16/);
+    assert.doesNotMatch(r.answer,/looks paid|was paid|still looks open/);
+  }
+});
+
+test('a retry can omit the original reference and a shared word is not the same seller', async t => {
+  const f = bank(t);
+  pay(f,'first',128_450,'2026-11-14',bill.name,{memo:'INV 62391'});
+  cameIn(f,'back',128_450,'2026-11-16',bill.name,'RETURNED ITEM INV 62391');
+  pay(f,'retry',128_450,'2026-11-19',bill.name);
+  const r = await find(f,{...bill,reference:'62391'});
+  assert.deepEqual([r.status,r.rows[0].posted_on],['found','2026-11-19']);
+  for (const shop of ['Brightwater Books','Brightwater Painting']) {
+    const g = bank(t);
+    pay(g,'invoice',128_450,'2026-11-14',bill.name);
+    cameIn(g,'refund',128_450,'2026-11-15',shop,'REFUND');
+    const paid = await find(g,bill);
+    assert.deepEqual([paid.status,paid.rows[0].posted_on],['found','2026-11-14']);
+  }
+});

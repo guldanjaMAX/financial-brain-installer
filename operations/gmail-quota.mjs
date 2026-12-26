@@ -25,6 +25,8 @@ export function createGmailQuota({
   let delay = 0;
   let attempt = 0;
 
+  const pause = () => Object.assign(new Error(GMAIL_QUOTA_PAUSE), { reason: GMAIL_QUOTA_EXHAUSTED });
+
   async function request(task) {
     try {
       return { value: await task() };
@@ -48,7 +50,7 @@ export function createGmailQuota({
     const current = tail.then(async () => {
       await Promise.allSettled(active);
       if (delay > MAX_WAIT_MS - waited || (delay && delay >= deadlineAt - now())) exhausted = true;
-      if (exhausted) throw Object.assign(new Error(GMAIL_QUOTA_PAUSE), { reason: GMAIL_QUOTA_EXHAUSTED });
+      if (exhausted) throw pause();
       if (delay) {
         waited += delay;
         await sleep(delay);
@@ -61,6 +63,16 @@ export function createGmailQuota({
   }
 
   return {
+    get slowed() { return slowed; },
+    // Old unread flags may use an idle queue, but never a quota retry.
+    // Leave the shared delay intact for ordinary mail.
+    noRetry: {
+      async run(task, deadlineAt = Infinity) {
+        const result = !slowed && await schedule(task, deadlineAt);
+        if (!result) throw pause();
+        return result.value;
+      },
+    },
     async run(task, deadlineAt = Infinity) {
       for (;;) {
         const result = await schedule(task, deadlineAt);

@@ -228,6 +228,26 @@ export function coverageIncompleteNotice(unavailable = false, candidatesFound = 
     : `${outcome} One or more source histories are not yet proven complete, so treat this result as provisional while records may still be loading.`;
 }
 
+/**
+ * Stands above records that were found while a part of the search gave no
+ * answer. Without it a thin list looks like everything there is: the footer
+ * names the missing part only among many other things.
+ */
+export const PARTIAL_SEARCH_LINE = "This search was not complete: your Brain could not finish every part of it. " +
+  "There may be more in your records than you see here. Please ask again in a few minutes.";
+const FAILED_SEARCH_PARTS = new Set(["keyword-query-failed", "vector-query-failed", "keyword-and-vector-query-failed",
+  "bounded-keyword-recovery", "bounded-keyword-recovery-failed"]);
+
+/** Did a part of this search fail? An index that is still building did not. */
+export const searchPartFailed = (reason) => FAILED_SEARCH_PARTS.has(reason);
+
+/** The same answer without that line. It counts only beside its own reason. */
+export function withoutPartialSearchLine(body) {
+  const lead = PARTIAL_SEARCH_LINE + "\n\n";
+  return typeof body?.answer === "string" && searchPartFailed(body.degraded_reason) && body.answer.startsWith(lead)
+    ? { ...body, answer: body.answer.slice(lead.length) } : body;
+}
+
 /** Copy for a completed hybrid search whose semantic projection is pending. */
 export function projectionCatchupNotice(candidatesFound = false, meaningSearch = null) {
   const outcome = candidatesFound
@@ -299,7 +319,7 @@ export function emptyRetrievalDisclosure(
         ? "Bounded keyword recovery returned a partial search reading. Relevant records may be outside its candidate bound."
         : "Bounded keyword recovery did not complete. The requested status or amount remains unverified in this reading.",
       gaps: [{type:"bounded_keyword_recovery",detail:completed
-        ? "The bounded keyword plan completed without proving relevant search coverage. Missing matches cannot establish absence, current status, payment, a total or zero dollars."
+        ? "The bounded keyword plan completed without proving relevant search coverage. Missing matches cannot establish absence, current status, payment, a total or that a figure is zero."
         : "The ordinary keyword search and bounded recovery failed. Missing: a completed authorized source search; the requested status or amount remains unknown, never zero."}],
     };
   }

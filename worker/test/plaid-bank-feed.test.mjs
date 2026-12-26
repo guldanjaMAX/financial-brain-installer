@@ -2670,3 +2670,32 @@ for (const arm of ["partial-provider", "missing-request"]) test(`empty history d
     assert.equal(row.coverage_status, "missing"); assert.equal(row.covered_from, null);
   } finally { fixture.close(); }
 });
+
+test("resuming an owner hold before page one keeps history paused until assignment", async () => {
+  const fixture = await createProductFixture({ env: {
+    BANK_FEED_PROVIDER: "plaid", BANK_FEED_ENV: "sandbox", BRAIN_NAME: "Example",
+    BANK_FEED_CLIENT_ID: "fixture-client", BANK_FEED_SECRET: "fixture",
+    BANK_FEED_WRAPPING_KEY_V2: "v2." + Buffer.alloc(32, 7).toString("base64url"),
+  } });
+  try {
+    const provider = new PlaidSandboxFake();
+    const now = "2026-08-30T13:00:00.000Z";
+    const { fetchImpl } = await connectAndStagePlaidItem(fixture, provider, now, "fixture-owner-wait-0001");
+    // Only discovery has completed. No transaction page has been accepted.
+    fixture.raw("DELETE FROM plaid_sync_stage_transactions");
+    fixture.raw(`UPDATE plaid_sync_windows SET state='staging', next_page_index=0,
+      resume_cursor=original_cursor, added_count=0, modified_count=0, removed_count=0, cursor_history_json='[]'`);
+    assert.equal(fixture.first("SELECT reason FROM plaid_reconciliation").reason, "assignment_wait");
+    const calls = provider.count("/transactions/sync");
+    const resume = () => syncPlaidItem(fixture.env, "item-sandbox-1", { now, fetchImpl });
+    const held = await resume();
+    assert.equal(held.status, "assignment_required");
+    assert.equal(held.assignments_remaining, 1);
+    assert.equal(held.cursor_advanced, false);
+    assert.equal(provider.count("/transactions/sync"), calls);
+    seedOwnedEntity(fixture, "fixture-owner", "Example Owner");
+    fixture.raw("UPDATE plaid_account_entity_assignments SET entity_slug='fixture-owner', assigned_at=?", now);
+    await resume();
+    assert.ok(provider.count("/transactions/sync") > calls);
+  } finally { fixture.close(); }
+});

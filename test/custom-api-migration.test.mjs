@@ -103,7 +103,7 @@ function setupDatabase() {
     CREATE TABLE sources (
       name TEXT PRIMARY KEY, kind TEXT NOT NULL, zone TEXT, status TEXT NOT NULL,
       created_at TEXT NOT NULL, last_ingest_at TEXT, document_count INTEGER NOT NULL DEFAULT 0,
-      last_complete_sweep_at TEXT, expected_refresh_seconds INTEGER, stale_reason TEXT
+      last_complete_sweep_at TEXT, expected_refresh_seconds INTEGER, stale_reason TEXT, cursor_updated_at TEXT
     );
     CREATE TABLE source_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, source_name TEXT NOT NULL, event TEXT NOT NULL,

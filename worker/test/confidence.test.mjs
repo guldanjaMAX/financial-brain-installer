@@ -73,6 +73,14 @@ test("a refusal during healthy retrieval outranks one during a blind spot", () =
   assert.ok(healthy.basis[0].includes("8 nearest candidates"), "the basis states the scope checked");
 });
 
+test("a source whose last load broke off lowers the score, whatever words the gap uses", () => {
+  const score = gap => computeAnswerConfidence({ approvedDocs: [dated("lease")], gaps: gap ? [{ type: "sync_broken", source: "drive", ...gap }] : [] }).percent;
+  const old = score({ detail: 'The "drive" source stopped updating 4 day(s) ago: The source asked the brain to wait.' });
+  assert.ok(old < score(null));
+  assert.equal(score({ lowers_confidence: true, detail: "Google Drive is waiting, because its service asked for a pause. It goes on by itself." }), old);
+  assert.equal(score({ detail: "Google Drive: new files do come in." }), score(null));
+});
+
 test("confidence never leaks into the answer text a refusal scorer reads", () => {
   // The eval requires every clause of a refusal to read as a refusal. The
   // canonical sentence must stay a pass on its own, and the rendered

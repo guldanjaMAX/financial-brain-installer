@@ -20,18 +20,10 @@ const banner = [
   "const console = Object.freeze({ log() {}, info() {}, warn() {}, error() {} });",
 ].join("\n");
 
-// Check the parsed trailer and each actual local ZIP header, not arbitrary
-// byte sequences in document data. Both libraries can otherwise proceed with
-// plaintext when encryption metadata is malformed. A PDF with a usable lock
-// goes on to the parser's own password check: a statement that opens without
-// a password stays readable, and one that needs a password is refused there.
-// Refuse a dependency change that bypasses either checked parser location.
+// Both PDF trailer guards now run in pdf-picture-build.mjs. Use that same
+// reviewed PDF.js for uploads and mail. Keep the ZIP guard here.
+const pdfLibrary = "../vendor/gmail-unpdf.mjs";
 const parserGuards = [
-  {
-    filter: /unpdf[\\/]dist[\\/]pdfjs\.mjs$/,
-    anchor: 'warn$1(`XRef.parse - Invalid "Encrypt" reference: "${e}".`)}if(n instanceof F){',
-    guarded: 'throw Error()}if(t.has("Encrypt")&&!(n instanceof F))throw Error();if(n instanceof F){',
-  },
   {
     filter: /fflate[\\/]esm[\\/]browser\.js$/,
     anchor: 'if (l > i + 30 + fnl + es) {',
@@ -42,6 +34,7 @@ const applied = new Set();
 const guardUploads = {
   name: "guard-encrypted-uploads",
   setup(builder) {
+    builder.onResolve({ filter: /^unpdf$/ }, () => ({ path: pdfLibrary, external: true }));
     for (const guard of parserGuards) {
       builder.onLoad({ filter: guard.filter }, ({ path }) => {
         const text = readFileSync(path, "utf8");
@@ -77,7 +70,8 @@ const generated = result.outputFiles[0].text;
 const imports = Object.values(result.metafile?.outputs || {})
   .flatMap((output) => output.imports || [])
   .map((entry) => entry.path);
-const unexpected = imports.filter((specifier) => specifier !== "./ocr.js");
+if (!imports.includes(pdfLibrary)) throw new Error("Missing shared PDF reader");
+const unexpected = imports.filter((specifier) => !["./ocr.js", pdfLibrary].includes(specifier));
 if (unexpected.length) {
   throw new Error(`generated Worker extractor retained unexpected imports: ${[...new Set(unexpected)].join(", ")}`);
 }

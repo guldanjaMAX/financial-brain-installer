@@ -384,6 +384,7 @@ test("healthy bank and latest answer check are ok, and the entire JSON omits pri
     answers_check_kind: "model_access",
     daily_last_run_age_h: null,
     daily_last_result: "never",
+    daily_missed: null,
     local_version: null,
     sources_external: 0,
     sources_needs_you: 0,

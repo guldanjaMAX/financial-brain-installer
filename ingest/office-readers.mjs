@@ -78,7 +78,7 @@ export function readReportSheet(buf) {
   return { sheet, rows };
 }
 
-export function sheetsToText(buf, name, { zipped = false, readReportCompany = false, attachmentLocations = false, preserveNumericValues = false, archiveLimits } = {}) {
+export function sheetsToText(buf, name, { zipped = false, readReportCompany = false, attachmentLocations = false, preserveNumericValues = false, archiveLimits, onTable } = {}) {
   const wb = readSpreadsheet(buf, { zipped, cellFormula: readReportCompany || preserveNumericValues, cellStyles: preserveNumericValues,inspectFormulaMarkers:preserveNumericValues,archiveLimits });
   const out = [];
   const companies = new Set();
@@ -132,7 +132,7 @@ export function sheetsToText(buf, name, { zipped = false, readReportCompany = fa
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: "", blankrows: false });
     if (!rows.length) continue;
     if (readReportCompany) companies.add(printedWorkbookCompany(ws));
-    const rendered = renderTableResult(rows, {
+    const rendered = renderTableResult(rows, { onTable,
       label: `Sheet: ${sheetName}${name ? ` (${name})` : ""}`,
     });
     if (rendered.text) {

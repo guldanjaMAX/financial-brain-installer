@@ -22,6 +22,7 @@ export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,n
   const remaining=()=>stopAt-now();
   let failure={};
   const remember=error=>{
+    if(error?.transport==='timeout' && remaining()<1) return;
     const observed=bankRequestFailure(error);
     if(observed.issue_code) failure=observed;
   };
@@ -86,10 +87,10 @@ export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,n
     if(result.paused) {complete=false;paused=true;}
     if(result.health_attention>0 || result.items.some(item=>item.ok===false || item.partial)) complete=false;
     if(result.ran===0 || result.paused) {
-      if(remaining()<=0) return finish(initial,false,true);
+      if(remaining()<1) return finish(initial,false,true);
       let after;
       try {after=await readStatus();} catch (error) {remember(error);complete=false;}
-      if(remaining()<=0) return finish(after || initial,false,true);
+      if(remaining()<=0 || (!after && remaining()<1)) return finish(after || initial,false,true);
       return finish(after,true);
     }
   }

@@ -60,6 +60,20 @@ export function connectorSqlTokens(sql) {
   return tokens;
 }
 
+// Cloudflare refuses a statement over 100,000 characters, and a scoped money
+// question repeats its rules at every level. Only the gaps between words shrink;
+// quoted text is one token and stays exactly as written. SQLite reads only
+// space, tab, newline, form feed and return as a gap: a no-break space is a
+// letter to it, so a gap holding anything but those and comments stays as written.
+function compactSql(sql) {
+  let out='', end=0;
+  for(const token of connectorSqlTokens(sql)) {
+    const gap=sql.slice(end,token.start);
+    out+=(/[^ \t\n\f\r]/.test(gap.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g,''))?gap:gap&&out?' ':'')+sql.slice(token.start,token.end); end=token.end;
+  }
+  return out;
+}
+
 function tableColumns(sql) {
   const tokens=connectorSqlTokens(String(sql)), columns=new Set();
   for(let i=1;i<tokens.length-1;i++) if (['(',','].includes(tokens[i-1].value) && tokens[i].kind==='word' &&
@@ -84,19 +98,25 @@ export async function connectorScopedEnvironment(env, grant, { onDecision = () =
     AND (CASE WHEN json_valid(${alias}.meta) THEN json_extract(${alias}.meta,'$.account_slug') END IS NULL OR
       ${scope.accounts.length ? '('+scope.accounts.map(a=>`(CASE WHEN json_valid(${alias}.meta) THEN json_extract(${alias}.meta,'$.account_slug') END=${quote(a.account_slug)} AND COALESCE(CASE WHEN json_valid(${alias}.meta) THEN json_extract(${alias}.meta,'$.tenant_id') END,'primary')=${quote(a.tenant_id)})`).join(' OR ')+')':'0'})`;
   const permittedAccount = alias => `${account(alias)} AND ${member(alias+'.source_feed',scope.sources)}`;
-  const accountExists = alias => `EXISTS (SELECT 1 FROM main.fin_accounts cb_a WHERE cb_a.tenant_id=${alias}.tenant_id AND cb_a.account_slug=${alias}.account_slug AND ${permittedAccount('cb_a')})`;
-  const permittedAssignment = (alias, plaid) => `EXISTS (SELECT 1 FROM main.fin_accounts cb_a
-    WHERE cb_a.tenant_id=${alias}.tenant_id AND ${permittedAccount('cb_a')}
+  const accountExists = alias => `EXISTS (SELECT 1 FROM mq_cb_ok cb_a WHERE cb_a.tenant_id=${alias}.tenant_id AND cb_a.account_slug=${alias}.account_slug)`;
+  const permittedAssignment = (alias, plaid) => `EXISTS (SELECT 1 FROM mq_cb_ok cb_a
+    WHERE cb_a.tenant_id=${alias}.tenant_id
       AND ((cb_a.source_feed='bank-feed:'||${alias}.item_ref
         AND (cb_a.external_ref=${alias}.account_ref${plaid?` OR cb_a.external_ref=${alias}.provider_account_id`:''}))
         OR (cb_a.source_feed IS NULL AND cb_a.external_ref=${alias}.account_ref)))`;
-  const permittedItem = alias => `EXISTS (SELECT 1 FROM main.fin_accounts cb_a
-    WHERE cb_a.tenant_id=${alias}.tenant_id AND ${permittedAccount('cb_a')}
+  const permittedItem = alias => `EXISTS (SELECT 1 FROM mq_cb_ok cb_a
+    WHERE cb_a.tenant_id=${alias}.tenant_id
       AND (cb_a.source_feed='bank-feed:'||${alias}.item_ref OR (cb_a.source_feed IS NULL AND (
         EXISTS (SELECT 1 FROM main.plaid_account_entity_assignments cb_p
           WHERE cb_p.tenant_id=cb_a.tenant_id AND cb_p.item_ref=${alias}.item_ref AND cb_p.account_ref=cb_a.external_ref)
         OR EXISTS (SELECT 1 FROM main.simplefin_account_assignments cb_s
           WHERE cb_s.tenant_id=cb_a.tenant_id AND cb_s.item_ref=${alias}.item_ref AND cb_s.account_ref=cb_a.external_ref)))))`;
+  // A permitted row can still belong to the previous Item after a move.
+  // Its environment and removal metadata must follow the same row grants.
+  const historical = ['fin_balance_snapshots','fin_transactions','fin_account_coverage','fin_statements','fin_obligations']
+    .filter(table=>tables.has(table)).map(table=>`SELECT cb_old.tenant_id,cb_old.source_feed FROM main.${table} cb_old
+      JOIN mq_cb_ok cb_a USING (tenant_id,account_slug)
+      ${table==='fin_transactions' ? 'WHERE '+member('cb_old.category',scope.categories) : ''}`).join(' UNION ALL ');
   const predicate = (table,columns) => {
     const a='cb_r';
     if (table === 'documents') return document(a);
@@ -109,8 +129,8 @@ export async function connectorScopedEnvironment(env, grant, { onDecision = () =
     if (table === 'simplefin_account_assignments') return permittedAssignment(a,false);
     if (table === 'fin_transactions') return `${accountExists(a)} AND ${member(a+'.source_feed',scope.sources)} AND ${member(a+'.category',scope.categories)}`;
     if (table === 'fin_account_links') return ['manual_account_slug','live_account_slug'].map(field=>
-      `EXISTS (SELECT 1 FROM main.fin_accounts cb_a WHERE cb_a.tenant_id=${a}.tenant_id AND cb_a.account_slug=${a}.${field} AND ${permittedAccount('cb_a')})`).join(' AND ');
-    if (table === 'fin_entities') return `EXISTS (SELECT 1 FROM main.fin_accounts cb_a WHERE cb_a.tenant_id=${a}.tenant_id AND cb_a.entity_slug=${a}.entity_slug AND ${permittedAccount('cb_a')})`;
+      `EXISTS (SELECT 1 FROM mq_cb_ok cb_a WHERE cb_a.tenant_id=${a}.tenant_id AND cb_a.account_slug=${a}.${field})`).join(' AND ');
+    if (table === 'fin_entities') return `EXISTS (SELECT 1 FROM mq_cb_ok cb_a WHERE cb_a.tenant_id=${a}.tenant_id AND cb_a.entity_slug=${a}.entity_slug)`;
     if (columns.has('tenant_id') && columns.has('account_slug')) return accountExists(a) + (columns.has('source_feed') ? ` AND ${member(a+'.source_feed',scope.sources)}` : '');
     // Operational singletons carry no corpus, account or credential content.
     if (['install_state','write_barrier'].includes(table)) return '1';
@@ -142,7 +162,10 @@ export async function connectorScopedEnvironment(env, grant, { onDecision = () =
     let body=sql;
     for(const edit of edits.sort((a,b)=>b.start-a.start)) body=body.slice(0,edit.start)+edit.text+body.slice(edit.end);
     if (!referenced.size) { onDecision({kind:'read',tables:0}); return body; }
-    const ctes=[];
+    // The approved accounts are named once; every rule below asks this one list.
+    const ctes=[`mq_cb_ok AS MATERIALIZED (SELECT tenant_id,account_slug,source_feed,external_ref,entity_slug FROM main.fin_accounts cb_a WHERE ${permittedAccount('cb_a')})`];
+    if (historical && ['bank_feed_items','simplefin_connections','plaid_revocation_outbox'].some(table=>referenced.has(table)))
+      ctes.push(`mq_cb_prior AS MATERIALIZED (SELECT tenant_id,source_feed FROM (${historical}) cb_p WHERE ${member('cb_p.source_feed',scope.sources)})`);
     for (const table of referenced) {
       let projection='cb_r.*';
       if (table==='sources') projection=[...tables.get(table)].map(column=>column==='document_count'
@@ -153,18 +176,21 @@ export async function connectorScopedEnvironment(env, grant, { onDecision = () =
       // trusted reader. Credential and other connection fields stay NULL.
       if (table==='bank_feed_items' || table==='simplefin_connections') {
         const metadata=new Set(table==='bank_feed_items'
-          ? ['tenant_id','item_ref','environment','status','last_synced_at','removed_at']
+          ? ['tenant_id','item_ref','environment','status','last_synced_at','removed_at','connected_at']
           : ['tenant_id','item_ref']);
         projection=[...tables.get(table)].map(column=>metadata.has(column)
           ? `cb_r.${ident(column)}` : `NULL AS ${ident(column)}`).join(',');
       }
       const where=predicate(table,tables.get(table));
       if(where==='0' && /^(?:fin_|bank_|plaid_|simplefin_)/.test(table))omittedEvidence.add(table);
-      ctes.push(`mq_cb_${table} AS MATERIALIZED (SELECT ${projection} FROM main.${ident(table)} cb_r WHERE ${where})`);
+      const history=historical && ['bank_feed_items','simplefin_connections','plaid_revocation_outbox'].includes(table)
+        ? ` UNION SELECT ${projection} FROM main.${ident(table)} cb_r
+          WHERE (cb_r.tenant_id,'bank-feed:'||cb_r.item_ref) IN (SELECT tenant_id,source_feed FROM mq_cb_prior)` : '';
+      ctes.push(`mq_cb_${table} AS MATERIALIZED (SELECT ${projection} FROM main.${ident(table)} cb_r WHERE ${where}${history})`);
       ctes.push(`${ident(table)} AS (SELECT * FROM mq_cb_${table})`);
     }
     onDecision({kind:'read',tables:referenced.size});
-    return `WITH ${ctes.join(',')} SELECT * FROM (\n${body}\n)`;
+    return compactSql(`WITH ${ctes.join(',')} SELECT * FROM (\n${body}\n)`);
   };
   const database = minimize => ({ prepare(sql) {
     const scopedSql=rewrite(sql);

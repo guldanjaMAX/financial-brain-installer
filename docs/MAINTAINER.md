@@ -201,7 +201,7 @@ the full release gate.
 | Credentials | `node test/admin-key-rotation.test.mjs`, `node test/google-auth-storage.test.mjs`, and `node test/mcp-rotation.test.mjs` |
 | Ingest and extraction | `node test/ingest-run.test.mjs` and `node test/quality.test.mjs` |
 | D1 migrations | `node test/migrations.test.mjs` |
-| Recovery | `node test/verified-recovery.test.mjs` and `node test/cloudflare-recovery-adapter.test.mjs` |
+| Recovery | `node test/verified-recovery.test.mjs`, `node test/cloudflare-recovery-adapter.test.mjs`, and for the disposable recovery campaign `node test/disposable-recovery-adapter.test.mjs` |
 | Worker data plane | `node worker/test/routes.test.mjs`, `node worker/test/store.test.mjs`, and `node worker/test/store-d1.test.mjs` |
 | Evaluation | `npm run test:eval` |
 | Published package privacy | `node test/package-privacy.test.mjs` |

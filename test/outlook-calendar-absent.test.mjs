@@ -74,6 +74,20 @@ test('an unclear reply never stops the load and is asked again; a long list goes
   assert.deepEqual([full.asked.length, full.cursor.event_ids.length], [20, 0]);
 });
 
+test('long-lived lookup failures cannot keep a later deleted meeting on the calendar', async () => {
+  const ids = Array.from({length: CHECKS}, (_, i) => 'A' + i).concat('Zgone');
+  const box = mailbox(ids.map(id => event(id, id, '2026-12-10T16:00:00')));
+  await box.load(NOW);
+  box.events = [];
+  for (const id of ids) box.known.set(id, id === 'Zgone' ? 404 : 403);
+  await box.load(NOW + DAY);
+  assert.equal(box.asked.length, CHECKS);
+  const next = await box.load(NOW + 2 * DAY);
+  assert.ok(box.asked.length <= CHECKS);
+  assert.equal(status(next, 'Zgone'), 'removed_from_view');
+  assert.equal(box.cursor.event_ids.length, CHECKS);
+});
+
 test('a window that says nothing new asks nothing: the same day, a lost place, older ids', async () => {
   for (const change of [box => { box.expired = true; }, box => { box.cursor.id_type = null; box.later = DAY; }, () => {}]) {
     const box = mailbox([event('gone', 'Gone', '2026-12-10T16:00:00')]);

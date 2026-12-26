@@ -69,7 +69,8 @@ for (const readiness of ['outbox', 'state']) test(`shared D1 admission failure r
   const body = await request();
   assert.equal(counts.keyword, 2, 'ordinary SQL and bounded recovery both reached');
   assert.equal(counts.exactNote, 0, 'bounded recovery must not add a note lookup');
-  assert.equal(counts.hydration, 1, 'successful vector provider reached D1 hydration');
+  // SEARCHSPEED-1224: a 7429 refusal ran nothing, so the stage asks once more.
+  assert.equal(counts.hydration, 2, 'successful vector provider reached D1 hydration and its one repeat');
   assert.equal(counts.query, 1); assert.equal(counts.describe, 1);
   assert.equal(counts.outbox, 1); assert.equal(counts.state, readiness === 'state' ? 1 : 0);
   assert.equal(body.results.length, 0, 'no fabricated evidence after both authoritative reads fail');

@@ -101,10 +101,18 @@ export async function sendHelpNote(env, args, { fetch = globalThis.fetch, now = 
     }, 12_000); });
     const attempt = (async () => {
       const response = await fetch(INTAKE, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body, credentials: 'omit', redirect: 'error', signal: controller.signal });
+        body, credentials: 'omit', redirect: 'manual', signal: controller.signal });
+      // Workers require manual redirects. Only the original intake can confirm a send.
+      if (response.redirected || response.type === 'opaqueredirect' || response.type === 'opaque') return HELP_UNCONFIRMED;
+      if (!response.ok || !(response.status >= 200 && response.status < 300)) {
+        // A privacy rejection must never offer the same text as an email fallback.
+        if ([400, 422].includes(response.status) && (await receiptBody(response))?.code === 'UNSAFE_CONTENT') {
+          return { ...unsafe(), status: 'unconfirmed' };
+        }
+        return HELP_UNCONFIRMED;
+      }
       const receipt = await receiptBody(response);
-      if ([400, 422].includes(response.status) && receipt?.code === 'UNSAFE_CONTENT') return unsafe();
-      if (!response.ok || receipt?.ok !== true || receipt.reference_id !== reference_id ||
+      if (receipt?.ok !== true || receipt.reference_id !== reference_id ||
           !HELP_REFERENCE.test(receipt.reference_id) || (receipt.synthetic !== undefined && receipt.synthetic !== false)) return HELP_UNCONFIRMED;
       return { status: 'sent', reference_id, message: `Sent. Reference ${reference_id}. The team will reply by email.` };
     })();

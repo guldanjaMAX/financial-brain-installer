@@ -3,7 +3,7 @@ import { moneyMinorText } from './money-format.js';
 import { certifyMoneyQuery } from './money-query-certificate.js';
 import { moneyTypeRisk, isNonOperatingMoneyCategory } from './clean-money-risk.js';
 import { isRecognisedOperatingCategory } from './money-operating-categories.js';
-import { moneyOverlapGroups, moneyOverlapMinor, moneyReversalPartners } from './money-query-overlap.js';
+import { moneyOverlapGroups, moneyOverlapMinor, moneyReversalPartners, repeatHistory } from './money-query-overlap.js';
 
 const typeFields=['income_minor','expense_minor','income_adjust_minor','sales_adjust_minor','refund_minor','interest_expense_minor'];
 const partyName=value=>norm(value).replace(/(?: (?:llc|inc|corp|corporation|ltd|limited|co))+$/g,'');
@@ -107,7 +107,7 @@ export function moneyTypeCertificate({tokens=[],rows=[],decisions=[],snapshot,sc
   // Duplicate identity is independent of party/type proof. Materiality may
   // price this uncertainty, but can never prove two observations are two cash
   // movements. Keep the full provisional figure and name possible extra dollars.
-  for(const group of moneyOverlapGroups(history||rows,contributing)) {
+  for(const group of moneyOverlapGroups(history||rows,contributing,history?repeatHistory(snapshot):rows)) {
     const extra=moneyOverlapMinor(group,contributing);
     gaps.push({code:'duplicate_identity_unproved',why:`${amountText(group[0].currency,extra)} may be counted twice in the figure; repeated source observations have no disjoint posting proof. The provisional figure is retained.`,
       missing:'Confirm these rows against the original statement and provider posting identities, proving each repeated amount is a separate cash movement.'});

@@ -31,7 +31,7 @@
  */
 
 import { ocrEnabled } from "./ocr.js";
-import { dailyHealthCauses } from "./health-causes.js";
+import { dailyHealthCauses, dailyMissedSentence } from "./health-causes.js";
 import { reviewedDriveScope } from "./drive-history-protocol.js";
 import { backendOf, D1 } from "./store.js";
 import { ownerSourceStatus, sourceStatusLabels, ownerStatusSummary, sourceTiming } from "./owner-source-status.js";
@@ -239,12 +239,13 @@ export async function ownerSystemStatus(env, deps, { now = Date.now() } = {}) {
   const unavailable = [];
   const out = {};
 
-  const [health, diag, fresh, vectors, cloud] = await Promise.all([
+  const [health, diag, fresh, vectors, cloud, daily] = await Promise.all([
     (async () => deps.health(env))().catch(() => null),
     deps.diagnose(env).catch(() => null),
     deps.freshness(env).catch(() => null),
     deps.vectorReadiness(env).catch(() => null),
     deps.cloudChecks?.(env),
+    dailyHealthCauses(env, backendOf(env) === D1 && env.VECTOR_DRAIN_MODE !== "paused-for-upgrade", now),
   ]);
 
   // `accepting_documents` absent is a third answer, not a default to yes. A
@@ -349,11 +350,16 @@ export async function ownerSystemStatus(env, deps, { now = Date.now() } = {}) {
       ...(s.name === "outlook" && s.kind === "microsoft" && cloud?.outlook?.length ? { cloud_checks:cloud.outlook } : {}),
       ...(s.name === "bank_activity" && s.kind === "bank_activity" && cloud?.banks?.length ? { cloud_checks:cloud.banks } : {}),
     }));
-    out.source_status_summary = ownerStatusSummary(out.sources.map(s => s.owner_status));
+    // A daily that did not happen comes first: the lines below can still look fine.
+    out.source_status_summary = [dailyMissedSentence(daily), ownerStatusSummary(out.sources.map(s => s.owner_status))]
+      .filter(Boolean).join(" ");
   } else {
     unavailable.push("freshness");
     unavailable.push("zones");
   }
+
+  const storage = await deps.storage?.(env, now).catch(() => null);
+  if (storage) out.source_status_summary = [out.source_status_summary, storage].filter(Boolean).join(" ");
 
   if (vectors) {
     const expected = Number.isSafeInteger(vectors.expected_vectors) && vectors.expected_vectors >= 0

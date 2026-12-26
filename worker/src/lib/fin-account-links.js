@@ -92,6 +92,35 @@ async function amountsInBoth(env, binds) {
   return { from, through, in_file: amounts.size, in_both: [...amounts.values()].filter(Boolean).length };
 }
 
+// A file with only older payments shares no day with the live link, so no payment can be compared. Its last balance and
+// the live rows after it must still lead to the balance that the bank gives.
+// Keep the latest file balance, including zero. Filtering it out would silently
+// compare an earlier day instead.
+async function balancesJoin(env, binds) {
+  const { results: [row] } = await env.DB.prepare(`SELECT f.current_minor AS file_balance,f.current_minor+COALESCE((SELECT sum(CASE t.direction WHEN 'inflow' THEN t.amount_minor ELSE -t.amount_minor END)
+      FROM fin_transactions t WHERE t.tenant_id=?1 AND t.account_slug=?3 AND t.pending=0 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+        AND t.posted_on>f.as_of_date AND t.posted_on<=v.as_of_date),0)=v.current_minor AS joined
+    FROM fin_balance_snapshots f JOIN fin_balance_snapshots v ON v.tenant_id=?1 AND v.account_slug=?3 AND v.current_minor IS NOT NULL AND v.as_of_date>=f.as_of_date
+    WHERE f.tenant_id=?1 AND f.account_slug=?2 AND f.current_minor IS NOT NULL
+    ORDER BY f.as_of_date DESC,f.id DESC,v.as_of_date DESC,v.id DESC LIMIT 1`).bind(...binds).all();
+  return row;
+}
+const bankWords = a => (String(a.institution || '').toLowerCase().match(/\p{L}{3,}/gu) || []).filter(w => !/^(?:the|and|banks?|credit|union|national|first|federal|savings)$/.test(w));
+
+// Only whole institution names are aliases. A word like "capital" must not match every Capital bank.
+// Two banks that merged are not aliases: an owner can hold an account at each, and a wrong tie hides a payment.
+const bankAliases = [
+  ['bofa', 'bank of america'], ['citi', 'citibank'], ['capone', 'capital one'],
+  ['becu', 'boeing employees credit union'], ['penfed', 'pentagon federal credit union'], ['wells fargo', 'wellsfargo'],
+  ['三菱ufj銀行', '三菱ufj'],
+];
+function differentBanks(manual, live) {
+  const file = bankWords(manual), bank = bankWords(live);
+  if (!file.length || !bank.length || file.some(word => bank.includes(word))) return false;
+  const names = [manual, live].map(a => String(a.institution).toLowerCase());
+  return !bankAliases.some(pair => names.every(name => pair.includes(name)));
+}
+
 export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT || 'primary',
   manualSlug, liveSlug, unlink = false, dryRun = true, approve = null, now = new Date(Date.now()).toISOString() } = {}) {
   if (![tenantId, manualSlug, liveSlug].every(s => typeof s === 'string' && SLUG.test(s)) ||
@@ -115,7 +144,13 @@ export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT
   // link requires eligible current accounts and no competing active approval.
   const same = unlink || holds || !eligible || conflict ? null : await amountsInBoth(env, binds);
   const otherPayments = Boolean(same && same.in_file >= 5 && same.in_both < same.in_file / 2);
-  const blocked = !unlink && (!eligible || conflict || otherPayments || Boolean(active && !holds));
+  const comparison = unlink || holds || !eligible || conflict || same?.in_file >= 5 || manual.balance_role !== 'asset' ? null : await balancesJoin(env, binds);
+  // A live account that started at zero explains its own balance. Without
+  // shared days, that sum says nothing about the file that ended at zero.
+  const zeroOnly = comparison?.file_balance === 0 && comparison.joined === 1 && !same?.in_file;
+  const joined = !comparison || zeroOnly ? null : comparison.joined === 1;
+  const otherBank = (joined === false || zeroOnly) && differentBanks(manual, live);
+  const blocked = !unlink && (!eligible || conflict || otherPayments || otherBank || Boolean(active && !holds));
   const blockedReason = !blocked ? null
     : !manual || !live ? `There is no account named "${manual ? liveSlug : manualSlug}".`
     : manual.feed_mode !== 'manual' || live.feed_mode !== 'live' ? 'The first account must come from a file and the second from a live bank link.'
@@ -123,6 +158,8 @@ export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT
     : active && !holds ? 'The live link has become another account since these two were tied. Take the old tie away first with --unlink.'
     : conflict ? 'One of the two is already tied to another account.'
     : otherPayments ? `From ${same.from} to ${same.through} only ${same.in_both} of the ${same.in_file} different amounts in the file are in the live account too. This looks like another account.`
+    : otherBank && zeroOnly ? 'The banks differ. The file ends at zero and the accounts share no days. Check the bank and the last four digits on the file.'
+    : otherBank ? `The file is from ${manual.institution} and the live account is at ${live.institution}, and the last balance in the file does not lead to the live account's balance. This looks like another account. If they are one account, load the file again with --institution "${live.institution}".`
     : manual.account_kind !== live.account_kind ? `The file account is kept as ${manual.account_kind} and the live one as ${live.account_kind}. If they are one account, load the file again with --account-kind ${live.account_kind}.`
     : null;
   const desired = unlink ? !active : !!active && !blocked;
@@ -130,7 +167,7 @@ export async function maintainAccountLink(env, { tenantId = env.BANK_FEED_TENANT
   const receipt = { dry_run: dryRun, action: unlink ? 'unlink' : 'link', manual_account_slug: manualSlug,
     live_account_slug: liveSlug, accounts: accounts.map(a => ({ account_slug: a.account_slug,
       institution: a.institution, mask: a.mask, kind: a.account_kind, label: a.label, feed_mode: a.feed_mode })),
-    blocked, ...(blockedReason ? { blocked_reason: blockedReason } : {}), ...(same ? { amounts_in_both: same } : {}),
+    blocked, ...(blockedReason ? { blocked_reason: blockedReason } : {}), ...(same ? { amounts_in_both: same } : {}), ...(joined === null ? {} : { balances_join: joined }),
     complete: desired, mutation_count: 0, plan_hash: planHash };
   if (dryRun) {
     const brings = blocked || desired || unlink ? null : (await env.DB.prepare(STILL_BRINGS).bind(...binds).first())?.days;

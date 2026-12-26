@@ -118,10 +118,10 @@ test('"is everything loaded" says what is loaded, what is not, and since when in
   for (const answer of [await f.ask('is everything loaded?'), await f.guide()]) {
     assert.match(answer, /Gmail[^\n]*9:30 AM/);
     assert.match(answer, /Calendar[^\n]*Saturday, December 19 at 4:30 AM/);
-    assert.match(answer, /Google Drive[^\n]*still loading/i);
+    assert.match(answer, /Google Drive is loading now\. What came in after (?:Tuesday, December 22|today) at 11:30 AM may not be here yet\./, 'a run is open');
     assert.match(answer, /Example Bank[^\n]*7:30 AM/);
   }
-  assert.match(await f.guide(), /^2 of 4 connections are up to date\. Calendar is behind\. Google Drive is still loading\.\n\n- Calendar[^]*\n- Gmail is up to date\. Last loaded Tuesday, December 22 at 9:30 AM\./);
+  assert.match(await f.guide(), /^2 of 4 connections are up to date\. Calendar stopped loading\. Google Drive is loading now\.\n\n- Calendar[^]*\n- Gmail is up to date\. Last loaded Tuesday, December 22 at 9:30 AM\./, 'a daily source without a load for 80 hours stopped');
   assert.equal(f.models, 0, 'a status question needs no paid model');
 });
 
@@ -255,7 +255,7 @@ test('a connection that stays behind: turn the computer on, or wait when the com
   f.source('gmail', 'gmail', 80); f.run('gmail', 80.2, { finished: 80 });
   f.daily(80);
   const off = await f.say('is everything loaded?');
-  assert.match(off, /^Gmail last loaded Saturday, December 19 at 4:30 AM, so newer mail may be missing until the next load\./);
+  assert.match(off, /^Gmail stopped loading\. Nothing that came in after Saturday, December 19 at 4:30 AM is here\./);
   assert.match(off, /The last daily load on your computer was Saturday, December 19 at 4:30 AM\./);
   assert.match(off, /What to do: Turn your computer on and leave it on\. New data then loads by itself\.$/);
   f.source('calendar', 'calendar', 3); f.run('calendar', 3.2, { finished: 3 });
@@ -306,10 +306,10 @@ test('a bank says what the owner\'s page says, and never asks for the computer t
   f.bank('late', 'Second Sample Bank', 80);
   f.bank('new', 'Third Sample Bank', null);
   const answer = await f.say('is my bank up to date?');
-  assert.match(answer, /- Example Bank is connected\. Your Brain is still catching up on its transactions and balances\. Last bank update Tuesday, December 22 at 7:30 AM\./);
-  assert.match(answer, /- Second Sample Bank has sent nothing new since Saturday, December 19 at 4:30 AM\./);
+  assert.match(answer, /- Example Bank was fully checked Tuesday, December 22 at 7:30 AM\. A balance there does not match your saved records yet, so a record may be missing or counted twice\. It is compared again at the next daily check\./);
+  assert.match(answer, /- Second Sample Bank: newer records are not in yet\. Last bank update Saturday, December 19 at 4:30 AM\./);
   assert.match(answer, /- Third Sample Bank has not loaded yet\./);
-  assert.doesNotMatch(answer, /up to date\.|computer (?:on|was off)/);
+  assert.doesNotMatch(answer, /up to date\.|catching up|computer (?:on|was off)/);
   assert.match(answer, /What to do: Wait for the next load\./);
   assert.match(await f.say('sync my bank'), /New data comes in by itself at least once a day, even when your computer is off\./);
   assert.doesNotMatch(await f.say('sync my bank'), /Refresh my/, 'nothing on the computer loads this bank');
@@ -338,7 +338,7 @@ test('an empty Brain gets a first step, and a failed check is never called empty
   assert.equal(await f.say('is my outlook up to date?'), `Outlook is not connected to your Brain yet.\n\n${STEP('Connect my Outlook')}`);
   // Something loaded once keeps what it saved, and is not called behind.
   f.source('whatsapp', 'whatsapp', 900, { every: null });
-  assert.equal(await f.say('are my whatsapp messages loaded?'), `WhatsApp does not load new data.\n\nWhat is already in your Brain stays there.\n\n${STEP('Connect my WhatsApp')}`);
+  assert.equal(await f.say('are my whatsapp messages loaded?'), `WhatsApp does not load by itself. Nothing that came in after Sunday, November 15 at 12:30 AM is here.\n\nWhat is already in your Brain stays there.\n\n${STEP('Connect my WhatsApp')}`);
   assert.match(await f.say('connect my bank'), new RegExp(`^To add a bank: Open ${PAGE.replace('?', '\\?')}, sign in, and tap Connect a bank\\.`));
   f.source('gmail', 'gmail', 3); f.run('gmail', 3.2, { finished: 3 });
   f.control.failOn = /bank_feed_items/;
@@ -366,7 +366,7 @@ test('files: what the phone can do, and the one step for the rest', async t => {
   assert.match(await f.say('add this file'), /From your phone, you can save the file in Google Drive, in a folder that your Brain reads\. It comes in with the next load\./);
   assert.match(await f.say('is everything loaded?'), /Files you loaded yourself change only when you load them again\./);
   f.source('scanned-letters', 'upload', 80); f.run('scanned-letters', 80.2, { finished: 80 });
-  assert.match(await f.say('are my files up to date?'), /Folder "Scanned letters" last loaded Saturday, December 19 at 4:30 AM/, 'a watched folder has its own line');
+  assert.match(await f.say('are my files up to date?'), /Folder "Scanned letters" stopped loading\. Nothing that came in after Saturday, December 19 at 4:30 AM is here\./, 'a watched folder has its own line');
 });
 
 test('saved reports stay on the computer, and the phone says so in one step', async t => {
@@ -385,7 +385,7 @@ test('without a saved time zone it says how long ago, never a wrong hour', async
   f.source('calendar', 'calendar', 80); f.run('calendar', 80.2, { finished: 80 });
   const answer = await f.say('is everything loaded?');
   assert.match(answer, /Gmail is up to date\. Last loaded about 3 hours ago\./);
-  assert.match(answer, /Calendar last loaded about 3 days ago/);
+  assert.match(answer, /Calendar stopped loading\. Nothing that came in after about 3 days ago is here\./);
   assert.doesNotMatch(answer, /\b(?:AM|PM|December)\b/);
 });
 
@@ -405,7 +405,7 @@ test('many connections stay short, with the ones that need something first', asy
   const f = await phone(t);
   for (let n = 0; n < 20; n++) f.bank(`b${n}`, `Sample Bank ${String.fromCharCode(65 + n)}`, n === 19 ? 80 : 5);
   const answer = await f.say('is everything loaded?');
-  assert.match(answer, /^19 of 20 connections are up to date\. Sample Bank T is behind\.\n\n- Sample Bank T has sent nothing new/);
+  assert.match(answer, /^19 of 20 connections are up to date\. Sample Bank T is behind\.\n\n- Sample Bank T: newer records are not in yet\. Last bank update/);
   assert.match(answer, /- And 8 more, all up to date\./);
   assert.ok(answer.split('\n').length < 22, answer);
 });

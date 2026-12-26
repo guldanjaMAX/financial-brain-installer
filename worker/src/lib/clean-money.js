@@ -79,9 +79,14 @@ const lastObservedSql = scope => `(SELECT MAX(observed_at) FROM (
       UNION ALL SELECT s.last_seen_at FROM simplefin_account_assignments s WHERE s.tenant_id=a.tenant_id
         AND ${SIMPLEFIN_LEDGER_REFERENCE_SQL} AND ${scope('simplefin_account_assignments', 's')}))`;
 
+// D1 takes one statement of at most 100,000 bytes, with an assistant's own query in
+// it. The notes below are for readers of this file only. Everything else stays as it
+// is written: readWithPostingChecks looks for one exact piece of this statement.
+const sentSql = sql => sql.replace(/\n *--.*/g, '');
+
 function moneyInputCtes(environment, instant) {
   const scope = (table, alias) => moneyLedgerScopeSql(table, alias, environment);
-  return `mq_base_accounts AS MATERIALIZED (
+  return sentSql(`mq_base_accounts AS MATERIALIZED (
   -- Masks and kinds describe accounts; only a current owner-approved link
   -- authorizes comparing another account's postings for duplicates.
   SELECT a.*,e.kind AS entity_kind,e.relationship,e.basis_state AS entity_basis,
@@ -139,15 +144,17 @@ function moneyInputCtes(environment, instant) {
   FROM fin_account_coverage c JOIN mq_base_accounts a
     ON a.tenant_id=c.tenant_id AND a.account_slug=c.account_slug
   WHERE c.superseded_by_id IS NULL AND ${scope('fin_account_coverage', 'c')}
-), ${feedImportCtes('mq_links','mq_posted',environment)}, ${importedCopyCtes('mq_links',environment)}`;
+), ${feedImportCtes('mq_links','mq_posted',environment)}, ${importedCopyCtes('mq_links',environment)}`);
 }
 
 export function cleanMoneyCtes(window = null, frozenMembership = false, environment = 'production', instant, frozenInputs = null) {
   const within = alias => window ? `${alias}.posted_on BETWEEN '${window.from}' AND '${window.through}'` : '1';
   const membership = name => frozenMembership ? `t.mq_${name}` : `m.${name}`;
   const scope = (table, alias) => moneyLedgerScopeSql(table, alias, environment);
+  // Pair on the same seven exact days as pairingWorkProbe. CROSS JOIN
+  // keeps the day known before the lookup, even for a common price.
   const inputs = frozenInputs || moneyInputCtes(environment, instant);
-  return `${inputs}, mq_ranges AS MATERIALIZED (
+  return `${inputs}, ` + sentSql(`mq_ranges AS MATERIALIZED (
   -- Only posted rows use these ranges. Every scoped posted row is already
   -- in the whole-account history, so avoid expanding the account links again.
   SELECT h.tenant_id,h.account_slug,
@@ -223,10 +230,10 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
           AND (SELECT count(DISTINCT account_identity) FROM mq_accounts a WHERE a.tenant_id=i.tenant_id AND a.mask=i.account)=1
           AND (${directedMemo('o', 'o', 'i', 'to')} OR ${directedMemo('i', 'o', 'i', 'from')})
         THEN 'counterpart_memo' END END AS evidence
-  FROM mq_out o JOIN mq_in i ON o.direction='outflow' AND i.direction='inflow'
-    AND o.tenant_id=i.tenant_id AND o.amount_minor>0 AND o.amount_minor=i.amount_minor AND o.currency=i.currency
+  FROM mq_out o CROSS JOIN (VALUES(-3),(-2),(-1),(0),(1),(2),(3)) d CROSS JOIN mq_in i
+    ON o.tenant_id=i.tenant_id AND o.amount_minor>0 AND o.amount_minor=i.amount_minor AND o.currency=i.currency
     AND o.account_identity<>i.account_identity
-    AND abs(julianday(o.posted_on)-julianday(i.posted_on))<=3
+    AND i.posted_on=date(o.posted_on,d.column1||' days')
 ), mq_pairs_all AS MATERIALIZED (
   SELECT *, (out_matches=1 AND in_matches=1) AS unique_match,
     (out_matches=1 AND in_matches=1 AND evidence IS NOT NULL) AS proved FROM mq_candidates
@@ -324,7 +331,7 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
   LEFT JOIN mq_coverage_rows r ON r.tenant_id=a.tenant_id AND r.account_slug=a.account_slug
   LEFT JOIN mq_coverage_pending pending ON pending.tenant_id=a.tenant_id AND pending.account_slug=a.account_slug
   LEFT JOIN mq_coverage_proof c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug
-)`;
+)`);
 }
 export const CLEAN_MONEY_CTES = cleanMoneyCtes();
 
@@ -535,7 +542,13 @@ function snapshotCte(name, fields, rows, binds, overrides = {}) {
 // Keep inferred digits local to this test. A conflicting direction or an outside payee vetoes the pair.
 const nameEachOther = (pair, accounts) => {
   const out=accounts.get(pair.out.effective_account_slug),into=accounts.get(pair.in.effective_account_slug);
-  if (![pair.out, pair.in].every(row => row.source_provider === 'simplefin' && row.provenance === 'feed')) return false;
+  // The older half of an account is its bank file, once the owner has tied the two. It carries the same bank text.
+  // A file row proves this only where the money stays in sight: inside one entity, or between the business and the
+  // personal side, where it shows as money crossing sides. Between two entities of one side it would be gone from both.
+  const inSight = pair.out.entity === pair.in.entity ||
+    pair.out.side !== pair.in.side && [pair.out.side, pair.in.side].every(side => ['business', 'personal'].includes(side));
+  if (![pair.out, pair.in].every(row => row.source_provider === 'simplefin' && row.provenance === 'feed' ||
+    row.provenance === 'extracted' && row.identity_basis === 'owner_link' && inSight)) return false;
   const locator = member => member.mask || namedDigits(member.label);
   const names = (row, account) => {
     const mask = locator(account);
@@ -557,6 +570,9 @@ const nameEachOther = (pair, accounts) => {
       !/\b(?:customer|client|invoice|refund|refunded|returned|reversal|reversed|reimbursement|chargeback|charge|fee|interest|income|revenue|sale|sales|reward|cashback|bonus)\b/.test(normalizeLedgerText([r.description,r.category].join(' '))));
 };
 
+/** movement_classification of a proved or likely move from one of the owner's entities to another one on the same side. */
+export const BETWEEN_ENTITIES = 'own_transfer_between_entities';
+
 export function moneyMembershipDecisions(snapshot) {
   const decisions = [], readingRows=[], depositOriginal=new Map(),transferOriginal=new Map();
   const endpoints = new Map();
@@ -568,13 +584,14 @@ export function moneyMembershipDecisions(snapshot) {
     const labels = new Map();
     for (const account of tenantAccounts) {
       const digits = account.mask || namedDigits(account.label);
-      if (digits) labels.set(digits, (labels.get(digits) || 0) + 1);
+      // Both halves of an approved link carry the live account's name. They are one account, not two with equal digits.
+      if (digits) labels.set(digits, (labels.get(digits) || new Set()).add(account.account_identity));
     }
     for (const raw of tenantAccounts) {
       const reviewed = applyAccountKindReview(raw);
       const digits = namedDigits(reviewed.label);
       // Include idle accounts in the ambiguity check even if they have no postings here.
-      const a = !reviewed.mask && simpleFin.has(reviewed.account_slug) && labels.get(digits) === 1
+      const a = !reviewed.mask && simpleFin.has(reviewed.account_slug) && labels.get(digits)?.size === 1
         ? { ...reviewed, mask: digits } : reviewed;
       // Kind evidence survives loss of ownership; endpoint authority does not.
       postingKinds.set(a.account_slug,a.account_kind);
@@ -684,15 +701,22 @@ export function moneyMembershipDecisions(snapshot) {
     }
     const ownDecisions=decisions.filter(d=>byId.has(d.id));
     matchPlatformReserves(rows,ownDecisions,accounts);
-    const sides=new Map(snapshot.coverage.filter(c=>c.tenant_id===tenant).map(c=>[c.account_slug,c.side]));
+    const holders=new Map(snapshot.coverage.filter(c=>c.tenant_id===tenant).map(c=>[c.account_slug,c]));
     for (const d of ownDecisions) if(d.money_kind==='own_transfer') {
-      const r=byId.get(d.id),pair=pairs.find(p=>p.out.id===r.id || p.in.id===r.id),
-        counterpart=pair ? (pair.out.id===r.id ? pair.in.account_slug : pair.out.account_slug) : possibleOwnedMovement(r,accounts)?.counterpart;
-      d.counterpart_side=sides.get(counterpart);
+      const r=byId.get(d.id),pair=pairs.find(p=>p.out.id===r.id || p.in.id===r.id),other=pair?.out.id===r.id ? pair.in : pair?.out,
+        counterpart=pair ? other.account_slug : possibleOwnedMovement(r,accounts)?.counterpart,holder=holders.get(counterpart);
+      d.counterpart_side=holder?.side;
+      // Money that leaves one entity for another entity of the same owner is no income and no spending of the owner,
+      // but it is money out of the one and into the other. Between business and personal it shows as crossing sides.
+      if(d.classification==='own_transfer' && holder?.entity && r.entity && holder.entity!==r.entity &&
+          !(r.side!==holder.side && [r.side,holder.side].every(side=>['business','personal'].includes(side))))
+        d.between_entities={id:other?.id ?? null,account_slug:counterpart,entity:holder.entity};
     }
     markFeedDuplicates(rows,ownDecisions,new Set(pairs.flatMap(p=>[p.out.id,p.in.id])),snapshot.coverage);
   }
   cleanMoneyContributions(readingRows,decisions,snapshot.pairs,snapshot.accounts,{depositOriginal,transferOriginal,endpoints,entities:snapshot.entities ?? []});
+  // Named last, for the reader only: every rule above knows this movement as an own transfer.
+  for(const d of decisions)if(d.between_entities){if(d.money_kind==='own_transfer')d.classification=BETWEEN_ENTITIES;else delete d.between_entities;}
   return decisions;
 }
 
@@ -722,7 +746,11 @@ export function classifiedMoneyCtes(snapshot, binds, window = null, decisions = 
   // JSON-backed relations have tiny planner estimates. Joining 10,000 frozen
   // decisions back to 10,000 rows chose a quadratic scan in SQLite. Bind the
   // shared classifier's decision beside its exact row instead (same snapshot).
-  const rows = snapshot.rows.map(({ plaid_details_json, ...row }) => {
+  // The frozen rows feed only txn. Pair flags, account evidence and coverage
+  // were computed on the full book above. Keep the SQL scope check as well.
+  const visible = snapshot.rows.filter(r => (!accountSlugs || accountSlugs.includes(r.account_slug)) &&
+    (!period || r.posted_on >= period.from && r.posted_on <= period.to));
+  const rows = visible.map(({ plaid_details_json, ...row }) => {
     const decision = membership.get(row.id);
     return { ...row, ...Object.fromEntries(membershipFields.map(key => [`mq_${key}`, decision?.[key]])) };
   });

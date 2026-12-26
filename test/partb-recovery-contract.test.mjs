@@ -2123,7 +2123,8 @@ async function successfulConnectScheduleArm({ savedDomain, schedulerFixture }) {
         },
       },
       acquireLock: () => ({
-        assertOwned() { lockAssertions += 1; },
+        // A check after the release proves nothing, so it does not count.
+        assertOwned() { if (!lockReleases) lockAssertions += 1; },
         release() { lockReleases += 1; },
       }),
       runSource: async () => {
@@ -2219,7 +2220,6 @@ function assertSuccessfulScheduleDecisionPoints(arm, label) {
 test("successful connect keeps every supported daily scheduler contract runnable", async (t) => {
   for (const schedulerFixture of DAILY_SCHEDULER_FIXTURES) {
     const schedulerPlatform = schedulerFixture.platform;
-    const windowsCatchup = schedulerPlatform === "win32";
     await t.test(schedulerPlatform, async () => {
       const changed = await successfulConnectScheduleArm({
         savedDomain: false,
@@ -2244,18 +2244,17 @@ test("successful connect keeps every supported daily scheduler contract runnable
       assert.equal(changed.freshnessReads, 2,
         `${schedulerPlatform}: the later run read source freshness before and after the scheduled source`);
       for (const arm of [changed, control]) {
-        // Windows adds two ownership checks around catch-up preflight and
-        // another before settling the attempt journal after the daily receipt.
-        assert.equal(arm.lockAssertions, windowsCatchup ? 8 : 5,
+        // Five ordinary checks. The Mac catches up on a missed import too now,
+        // so catch-up adds two checks around its preflight on both systems, and
+        // two around each of the two writes of its attempt journal. Saving how
+        // far the source got adds four. The record of the source being read adds
+        // five: two per write and one before the source runs.
+        assert.equal(arm.lockAssertions, 5 + 2 + 4 + 4 + 5,
           `${schedulerPlatform}: the later run retained the daily lifecycle lock throughout`);
-        if (windowsCatchup) {
-          assert.equal(arm.catchupAttempt?.outcome, "complete",
-            "the later run settled its durable catch-up attempt");
-          assert.equal(arm.catchupAttempt.definition_hash, arm.registeredDefinitionHash,
-            "the journal is bound to the post-connect registration");
-        } else {
-          assert.equal(arm.catchupAttempt, null, "the calendar-only run made no catch-up attempt");
-        }
+        assert.equal(arm.catchupAttempt?.outcome, "complete",
+          "the later run settled its durable catch-up attempt");
+        assert.equal(arm.catchupAttempt.definition_hash, arm.registeredDefinitionHash,
+          "the journal is bound to the post-connect registration");
       }
       assert.equal(changed.lockReleases, 1,
         `${schedulerPlatform}: the later run released the daily lifecycle lock`);

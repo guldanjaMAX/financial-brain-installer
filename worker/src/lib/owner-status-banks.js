@@ -3,9 +3,11 @@
 // read or shown, and no bank is asked.
 import { bankConnectionHealth, bankHealthRows } from './bank-feed-health.js';
 import { readBankBalanceChecks } from './bank-balance-tie-out.js';
-import { bankLinkAnswers } from './bank-link-answers.js';
+import { BANK_SIGN_IN_ISSUE, UNSHOWN_ISSUE, bankLinkAnswers } from './bank-link-answers.js';
+import { SIMPLEFIN_PAYMENT_LINE } from './cloud-sync-status.js';
 import { DISCOVERED_LEDGER_REFERENCE_SQL, DISCOVERED_PROVIDER_CONFLICT_SQL, MONEY_FEED_ASSIGNMENTS_SQL, moneyDataLabel,
   moneyItemEnvironmentSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
+import { verifiedMoneySyncInstant } from './money-confidence.js';
 import { capital, count, list, monthWords } from './owner-status-words.js';
 import { plainName } from './unread-names.js';
 
@@ -37,7 +39,9 @@ const waitingSql = environment => `SELECT count(*) AS n FROM (${MONEY_FEED_ASSIG
     AND ${moneyItemEnvironmentSql('b', environment)}
   WHERE p.tenant_id=?1 AND NOT (${DISCOVERED_PROVIDER_CONFLICT_SQL}) AND NOT EXISTS (SELECT 1 FROM main.fin_accounts a
     WHERE a.tenant_id=p.tenant_id AND a.superseded_by_id IS NULL AND ${DISCOVERED_LEDGER_REFERENCE_SQL})`;
-const connectionsSql = environment => `SELECT b.item_ref,b.institution_label,b.last_synced_at,h.state AS history,c.last_errlist_json AS notices,c.backfill_next>c.backfill_end AS history_read
+const connectionsSql = environment => `SELECT b.item_ref,b.institution_label,b.last_synced_at,h.state AS history,c.last_errlist_json AS notices,c.backfill_next>c.backfill_end AS history_read,
+    EXISTS (SELECT 1 FROM simplefin_sync_windows w WHERE w.tenant_id=c.tenant_id AND w.item_ref=c.item_ref
+      AND w.fetched_at=b.last_synced_at AND w.state='promoted' AND w.revision=w.staging_revision AND w.errlist_json='[]') AS read_verified
   FROM bank_feed_items b LEFT JOIN bank_feed_backfill h ON h.tenant_id=b.tenant_id AND h.item_ref=b.item_ref
   LEFT JOIN simplefin_connections c ON c.tenant_id=b.tenant_id AND c.item_ref=b.item_ref
   WHERE b.tenant_id=?1 AND ${moneyItemEnvironmentSql('b', environment)} ORDER BY b.item_ref LIMIT ${MAX_ACCOUNTS + 1}`;
@@ -59,11 +63,13 @@ const COMMON = new Set(['bank', 'banks', 'the', 'of', 'and', 'credit', 'union', 
 const bankWords = name => (name ?? '').toLowerCase().split(/[^\p{L}\d]+/u).filter(word => word.length > 1 && !COMMON.has(word));
 const sameBank = (a, b) => !bankWords(a).length || !bankWords(b).length || bankWords(a).some(word => bankWords(b).includes(word));
 
-/** What the bank service itself said about a login that no longer works. Quoted, never followed. */
+/** What the bank service itself said about a login that no longer works. Quoted, never followed. The Brain's own sentence is no quote. */
 function notice(json) {
   try {
     const issue = JSON.parse(json || '[]').find(row => row?.kind === 'blocking' && typeof row.text === 'string');
-    return issue ? plainName(issue.text, 140) : null;
+    if ([BANK_SIGN_IN_ISSUE, UNSHOWN_ISSUE].includes(issue?.text)) return issue.text;
+    const said = issue ? plainName(issue.text, 140) : null;
+    return said ? `The bank service says: "${said}".` : null;
   } catch { return null; }
 }
 
@@ -79,7 +85,14 @@ async function readBanks(env, now, year) {
   const at = value => { const ms = Date.parse(value ?? ''); return Number.isFinite(ms) && ms <= now ? ms : null; };
   const connections = new Map(items.map(item => {
     const row = health.find(other => other.item_ref === item.item_ref);
-    const state = row ? bankConnectionHealth(row, now) : null, good = at(state?.last_successful_sync_at) ?? at(item.last_synced_at);
+    // A complete historical pull clears the item's error and stamps both the pull and the attempt.
+    // Equal timestamps need the matching promoted window. Older days cannot certify a current daily sync.
+    const synced = verifiedMoneySyncInstant(item.last_synced_at, now), tried = verifiedMoneySyncInstant(row?.last_attempt_at, now);
+    const paid = unpaid(row) && row.help_provider === 'simplefin' && row.status === 'connected' &&
+      !row.last_error_at && !row.status_detail && tried !== null && synced !== null &&
+      (synced > tried || (synced === tried && item.read_verified === 1));
+    const state = row ? bankConnectionHealth(paid ? { ...row, last_error_code: null, last_error_meaning: null } : row, now) : null;
+    const good = at(state?.last_successful_sync_at) ?? (paid ? null : at(item.last_synced_at));
     const since = good ?? at(row?.connected_at), quiet = since !== null && now - since > 2 * DAY;
     // "Waiting" is fine for a new connection, not for one that has been silent for days.
     return [item.item_ref, { bank: bankName(item.institution_label), state, removed: !row || Boolean(row.removed_at), history: item.history, historyRead: item.history_read === 1, good, since, quiet,
@@ -104,7 +117,7 @@ async function readBanks(env, now, year) {
     if (same.length === 1) { same[0].files.push(file); file.partOf = same[0]; }
   }
   return { accounts, connections: [...connections.values()].filter(connection => !connection.removed), waiting: waiting[0].n,
-    more: rows.length > MAX_ACCOUNTS, test: moneyDataLabel(environment).data_label };
+    more: rows.length > MAX_ACCOUNTS, othersFine: balances.others_fine, test: moneyDataLabel(environment).data_label };
 }
 
 /** The months of one year in which an account has no rows, or null when none are expected at all. */
@@ -138,6 +151,8 @@ function ownConnection(connection, members, now) {
     history: connection.historyRead ? null : connection.history };
 }
 
+const unpaid = state => state?.last_error_code === 'simplefin_payment_required';
+
 function connectionLine(bank, connection, members, clock) {
   const { state, good, tried, history, since } = connection;
   const balance = Math.max(0, ...members.map(account => account.balanceAt ?? 0));
@@ -145,10 +160,11 @@ function connectionLine(bank, connection, members, clock) {
   if (state?.needs_sign_in) say.push('The bank wants you to sign in again.');
   else if (state?.needs_reconnect) say.push('It has to be connected again. Everything saved is kept.');
   else if (connection.signIn) say.push('This bank wants you to sign in again at SimpleFIN.');
+  else if (unpaid(state)) say.push('It waits until your SimpleFIN plan is paid.');
   else if (connection.behind) say.push(good === null && since !== null ? `It was connected ${clock.when(since)}.` : 'It is behind: it should check every day.');
   else if (state?.state === 'error') say.push(`The last try${tried === null ? '' : `, ${clock.when(tried)},`} did not finish. It tries again by itself.`);
   else if (good === null) say.push('The first full check comes in by itself.');
-  if (connection.notice && state?.state !== 'healthy') say.push(`The bank service says: "${connection.notice}".`);
+  if (connection.notice && state?.state !== 'healthy') say.push(connection.notice);
   if (['queued', 'running'].includes(history)) say.push('Not all of its rows are in yet.');
   if (history === 'failed') say.push('Some of its rows did not come in.');
   if (members.length) say.push(capital(list(members.map(account => `${account.name} (${account.last ? `newest row ${clock.day(account.last)}` : 'no rows yet'}${
@@ -168,7 +184,8 @@ export async function readBankStatus(env, { now, clock, origin, year, named = nu
     accounts = [...new Set(accounts.map(account => account.partOf ?? account).filter(account => named(account.bank, byAccount && account.name, account.connection?.bank)))];
     connections = connections.filter(connection => named(connection.bank) || accounts.some(account => account.connection === connection));
   }
-  const lines = [], needs = [], gaps = [], signIn = new Set(), atSimpleFin = new Set(), reconnect = new Set(), late = new Set();
+  const lines = [], needs = [], gaps = [], differing = [], signIn = new Set(), atSimpleFin = new Set(), reconnect = new Set(), late = new Set();
+  let payment = false;
   const page = origin ? `Banks (${origin}/app?view=banks)` : 'Banks';
   const open = accounts.filter(account => !account.closed && !account.partOf);
   for (const link of connections) {
@@ -185,21 +202,32 @@ export async function readBankStatus(env, { now, clock, origin, year, named = nu
       if (state?.needs_sign_in) signIn.add(bank);
       else if (state?.needs_reconnect) reconnect.add(bank);
       else if (connection.signIn) atSimpleFin.add(bank);
+      else if (unpaid(state)) { payment = true; gaps.push(`the newest ${bank} check did not finish`); }
       else if (connection.behind) { if (connection.quiet) late.add(bank); else gaps.push(`the newest ${bank} check is late`); }
       else if (state?.state === 'error') gaps.push(`the newest ${bank} check did not finish`);
       else if (good === null) gaps.push(`${bank} has no full check yet`);
       if (['queued', 'running', 'failed'].includes(history)) gaps.push(`some ${bank} rows are not in yet`);
       const different = members.filter(account => account.difference);
-      if (different.length) gaps.push(`the saved rows and the bank's balance do not match for ${list(different.map(account => account.title))}`);
+      if (different.length) differing.push([different, `the saved rows and the bank's balance do not match for ${list(different.map(account => account.title))}`]);
     }
   }
+  const place = gaps.length;
   if (signIn.size) needs.push({ rank: 1, text: `sign in to ${list([...signIn])} again. Open ${page} and choose Sign in again` });
   if (atSimpleFin.size) needs.push({ rank: 1, text: `sign in to ${list([...atSimpleFin])} again at SimpleFIN` });
+  if (payment) needs.push({ rank: 1, text: SIMPLEFIN_PAYMENT_LINE.slice(0, -1) });
   if (reconnect.size) needs.push({ rank: 1, text: `connect ${list([...reconnect])} again. Open ${page}; everything saved is kept` });
   if (late.size) needs.push({ rank: 2, text: `${list([...late])} had no good check for more than 2 days. Open ${page} to see why` });
   const loose = open.filter(account => !account.connection);
   const disconnected = loose.filter(account => account.live).length;
   if (disconnected) gaps.push(`${count(disconnected, 'bank account is', 'bank accounts are')} not connected to a bank now`);
+  // The account and its day, and once that the difference stops there. That is
+  // left out as soon as this answer reports anything else about a bank.
+  const fine = !gaps.length && !needs.length && !banks.waiting && !banks.more && banks.othersFine;
+  gaps.splice(place, 0, ...differing.map(([different, words], i) => {
+    const checked = Math.max(0, ...different.map(account => account.balanceAt ?? 0));
+    const about = [checked && `checked ${clock.dayOf(checked)}`, i === differing.length - 1 && fine].filter(Boolean);
+    return words + (about.length ? ` (${about.join('; ')})` : '');
+  }));
   if (loose.length) lines.push(`Not connected to a bank now: ${list(loose.map(account => `${account.title} (${account.last ? `newest row ${clock.day(account.last)}` : 'no rows'})`))}.`);
   const today = [clock.year, String(clock.month).padStart(2, '0'), String(clock.date).padStart(2, '0')].join('-');
   // A month-by-month report already dates the file beside its empty months.

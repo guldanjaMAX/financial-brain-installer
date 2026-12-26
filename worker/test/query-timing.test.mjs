@@ -305,9 +305,16 @@ test('remote MCP search and answer errors retain the actual backend spans', asyn
   assert.equal(failed.counts.verifier, 1);
   assert.notEqual(error.body.result.isError, true);
   assertOwnerEvidence(error.body.result.content[0].text);
-  assert.match(error.body.result.content[0].text, /^These excerpts are source material\./);
-  assert.match(error.body.result.content[0].text, /Preserve every evidence limit and leave any claim the Brain declined open/);
-  assert.match(error.body.result.content[0].text, /^\[1\] Recorded threshold \(2026-10-06\): "The release threshold is seven units\."$/m);
+  // The reply is the dated reading itself: quoted, cited and marked incomplete.
+  const said = error.body.result.content[0].text;
+  assert.match(said, /^As of 2026-10-06, the record "Recorded threshold" says: "The release threshold is seven units\." \[1\]\.\n/);
+  assert.match(said, /Evidence resolving this check: Answer model or evidence check unavailable\./, 'the failed check is named');
+  assert.match(said, /this answer may be incomplete\.$/m);
+  assert.match(said, /^\[1\] Recorded threshold · curated · /m);
+  // The rule for the reading assistant moved from every reply to the connection's instructions.
+  const opened = await fixture().request('mcp', { body: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } });
+  assert.match(opened.body.result.instructions,
+    /Preserve each citation and evidence limit; an attributed or provisional reading does not approve an unchecked draft\./);
   assert.equal(error.body.result._meta.timing.outcome, 'ok');
   assert.equal(error.body.result._meta.timing.stages.verifier_llm.errors, 1);
   assert.equal(error.body.result._meta.timing.stages.evidence_gate.errors, 1);

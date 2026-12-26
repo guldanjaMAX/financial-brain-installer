@@ -1,4 +1,5 @@
 import { UNREAD_REASONS } from '../worker/src/lib/unread-inputs.js';
+import { PICTURE_READER } from "./picture-retry.mjs";
 export const UNREAD_MAX_ATTEMPTS = 3;
 const transient = new Set(['timeout','extraction_failed','unavailable']);
 const actions = {scan:'approved_ocr',partial:'approved_ocr',too_large:'smaller_original',unsupported:'readable_copy',timeout:'bounded_retry',extraction_failed:'bounded_retry',attachment:'selected_folder_or_drive',unavailable:'restore_original',password_protected:'unlocked_copy'};
@@ -40,6 +41,21 @@ export function unreadInputDecision(result) {
   }};
 }
 export function unreadEntry(state, id) { return state.unread_inputs?.items?.[id]; }
+// Only the two diagnostics from the old scan reader. No match for OCR
+// disabled, a model returning no text, or an unrelated parsing failure.
+const pictureRefusal = /^no text layer: this is a scanned PDF \([1-9]\d* pages? of images\)\. OCR was attempted and (?:its pages hold no image this can read, so there was nothing to send to OCR|produced only (?:0|[1-9]\d?|100) characters per page, under the 100 a readable document clears)\.$/u;
+export function needsPictureRetry(state, id, ocr) {
+  const entry = unreadEntry(state, id);
+  if (typeof ocr !== "function" || entry?.reason !== "scan" || entry.status !== "review" ||
+      !entry.original_available) return false;
+  const reader = entry.picture_reader === undefined ? 0 : entry.picture_reader;
+  if (!Number.isSafeInteger(reader) || reader < 0 || reader >= PICTURE_READER) return false;
+  const failure = state.drive_failures?.[id];
+  if (failure && (failure.retryable !== false || failure.code !== "extraction_refused" ||
+      (failure.failure_class && failure.failure_class !== "no_text_layer"))) return false;
+  if (state.done?.[id] && (!failure || state.done[id] === failure.version)) return false;
+  return pictureRefusal.test(failure?.reason ?? state.skipped?.[id]);
+}
 export function canAttemptUnread(state, id, revision, now = Date.now()) {
   const entry = unreadEntry(state,id);
   return !entry || entry.revision !== revision || (entry.status === 'retrying' && entry.attempts < UNREAD_MAX_ATTEMPTS && now >= entry.next_retry_at);
@@ -51,8 +67,12 @@ export function recordUnreadInput(state, id, revision, result, now = Date.now())
   const old = unreadEntry(state,id);
   const same = old?.revision === revision;
   const attempts = Math.min(UNREAD_MAX_ATTEMPTS, (same ? old.attempts : 0) + 1);
+  // Restoring an old Drive failure supplies only a skip. It must not spend
+  // this attempt. A fresh PDF read carries a typed observation.
+  const pictureTried = d.reason === "scan" && result?.observation?.state === "scan_only_ocr_needed";
   const retrying = transient.has(d.reason) && attempts < UNREAD_MAX_ATTEMPTS;
   Object.defineProperty(state.unread_inputs.items,id,{enumerable:true,configurable:true,writable:true,value:{...d,revision,attempts,
+    ...(pictureTried ? { picture_reader: PICTURE_READER } : {}),
     status:retrying?'retrying':'review',first_seen_at:same?old.first_seen_at:now,last_attempt_at:now,
     next_retry_at:retrying?now:null}});
   return true;

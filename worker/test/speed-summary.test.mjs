@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { performance } from 'node:perf_hooks';
+import { book, FROM, TO } from './helpers/moneyscope-fixture.mjs';
 import assert from 'node:assert/strict';
 import { sourceModuleHarness } from '../../test/helpers/source-module-harness.mjs';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
@@ -27,10 +29,81 @@ async function rpc(f,method,params,profile='librarian') {
     {grant:{profile},transport:{message,modern:true}});
   return (await response.json()).result;
 }
+test('both money guides explain how to read the compact evidence in a summary', async t => {
+  const f = setup(t);
+  const params = {name:'brain_money_guide', arguments:{section:'evidence'}};
+  const remote = await rpc(f, 'tools/call', params);
+  let wire;
+  const harness = local({PROFILE:'owner-assistant', process:{stdout:{write:line=>{wire=line;}}}}, '({handle})');
+  await harness.result.handle({jsonrpc:'2.0', id:1, method:'tools/call', params});
+  for (const guide of [remote, JSON.parse(wire).result]) {
+    assert.ok(!guide.isError);
+    assert.match(guide.content[0].text, /Compact gap reason_index and missing_index refer to the zero-based reasons and missing arrays\./);
+  }
+});
+
+// The fixture has two pairs that share wording. Pin both forms independently
+// of the formatter so that every amount, date, caution and gap remains tested.
+const period = 'for 2025-12-01 through 2025-12-31 (postings 2025-12-15 through 2025-12-18)';
+const confirm = 'These estimated dollars keep their current treatment in the figure. Confirm these rows.';
+const paid = '$4.55 paid rests on an unrecorded counterparty.';
+const received = '$88.81 received rests on an earlier unresolved money-type estimate.';
+const pairs = new Map([
+  ['Unproved income, expense or payment membership for 2025-12-01 through 2025-12-31, by account: 1234: $88.81 of inflow, $4.55 of outflow (postings 2025-12-15 through 2025-12-18).',
+    ['$88.81 of inflow', '$4.55 of outflow'].map(amount => `Account 1234: ${amount} ${period} have unproved income, expense or payment membership.`)],
+  [`${paid} ${received} ${confirm}`, [`${paid} ${confirm}`, `${received} ${confirm}`]],
+]);
+const originalByCode = new Map([['counterparty_unrecorded', `${paid} ${confirm}`], ['prior_estimate', `${received} ${confirm}`]]);
+
+// Resolve each wire reply independently, then restore the two pairs and
+// compare the entire assessment with the uncompressed query.
+function expandedAssessment(assessment) {
+  const expanded = structuredClone(assessment);
+  for (const [index, field, table] of [['reason_index', 'why', 'reasons'], ['missing_index', 'missing', 'missing']]) {
+    assert.ok(Array.isArray(assessment[table]) && assessment[table].length > 0);
+    let resolved = 0;
+    for (const gap of expanded.gaps) {
+      if (!Object.hasOwn(gap, index)) continue;
+      assert.ok(!Object.hasOwn(gap, field));
+      const i = gap[index];
+      assert.ok(Number.isSafeInteger(i) && i >= 0 && i < assessment[table].length);
+      const text = assessment[table][i];
+      assert.ok(typeof text === 'string' && text.trim().length > 0);
+      if (field === 'why' && pairs.has(text)) {
+        const original = originalByCode.get(gap.code);
+        assert.ok(pairs.get(text).includes(original));
+        gap[field] = original;
+      } else gap[field] = text;
+      delete gap[index];
+      resolved++;
+    }
+    assert.ok(resolved > 0, 'the summary exercised ' + index);
+  }
+  for (const joined of pairs.keys()) assert.equal(expanded.reasons.filter(line => line === joined).length, 1);
+  expanded.reasons = expanded.reasons.flatMap(line => pairs.get(line) ?? [line]);
+  return expanded;
+}
+
 test('named summary carries comparison, gap, hold and owner day in one call on both surfaces',async t=>{
   const f=setup(t);
   const {include_coverage,...old}=args;
   const reference=JSON.parse(JSON.stringify(await queryMoney(f.env,old)));
+  // MCP sends each reason and missing check once. Require exact references
+  // to the direct query's text, preserving every other field on both surfaces.
+  const {gaps,reasons,missing}=reference.confidence;
+  assert.ok(gaps.length>0);
+  const wireReasons = [...reasons];
+  for (const [joined, originals] of pairs) {
+    const at = wireReasons.indexOf(originals[0]);
+    assert.ok(at >= 0);
+    assert.deepEqual(wireReasons.splice(at, 2, joined), originals);
+  }
+  const wireGaps=gaps.map(({why,missing:check,...facts})=>{
+    const joined = [...pairs].find(([, originals]) => originals.includes(why));
+    const reason_index=wireReasons.indexOf(joined?.[0] ?? why), missing_index=missing.indexOf(check);
+    assert.ok(reason_index>=0 && missing_index>=0);
+    return {...facts,reason_index,missing_index};
+  });
   const params={name:'brain_money_query',arguments:args};
   const start=f.calls.length;
   const result=await rpc(f,'tools/call',params);
@@ -50,7 +123,8 @@ test('named summary carries comparison, gap, hold and owner day in one call on b
     assert.equal(p.as_of.basis,'owner_time_zone');
     assert.equal(p.evidence.accounts[0].pending.inflow_minor,924);
     assert.deepEqual(p.rows,reference.rows);
-    assert.deepEqual(p.confidence,reference.confidence);
+    assert.deepEqual(p.confidence,{...reference.confidence,reasons:wireReasons,gaps:wireGaps});
+    assert.deepEqual(expandedAssessment(p.confidence),reference.confidence);
     assert.deepEqual(p.example,reference.example);
     assert.deepEqual(p.certificate,reference.certificate);
     assert.match(p.bank_tie_out.coverage_text,/daily bank comparison/i);
@@ -86,4 +160,50 @@ test('an unknown date zone, no recorded rows and a failed read stay distinct',as
   assert.equal(failed.complete,false);
   assert.equal(failed.rows,null);
   assert.equal(failed.confidence.percent,0);
+});
+
+test('20,000 equal amounts far apart still give the full income inside the summary deadline', async t => {
+  const f = book(t);
+  const day = (from, i) => new Date(Date.parse(from) + i % 60 * 86400000).toISOString().slice(0, 10);
+  f.db.exec('BEGIN');
+  for (let i = 0; i < 10000; i++) {
+    f.row('in-' + i, 'operating', 5000, { day: day('2026-08-01', i), payee: 'Outside customer', memo: 'Invoice receipt', category: 'SALES' });
+    f.row('out-' + i, 'personal', 5000, { day: day('2026-10-05', i), direction: 'outflow', payee: 'Outside shop', memo: 'Purchase', category: 'OFFICE_SUPPLIES' });
+  }
+  f.db.exec('COMMIT');
+  // The fixture freezes Date.now. Keep its calendar but advance the real query budget.
+  const instant = Date.now(), start = performance.now();
+  const result = await queryMoney(f.env, { preset: 'summary', measure: 'received', period_from: FROM, period_to: TO,
+    account_slugs: ['operating', 'card'], include_coverage: true }, { now: () => instant + Math.floor(performance.now() - start) });
+  const elapsed = performance.now() - start;
+  t.diagnostic('income in ' + Math.round(elapsed) + ' ms, longest SQL ' + Math.max(...f.calls.map(sql => Buffer.byteLength(sql))));
+  assert.ok(f.calls.some(sql => sql.includes('mq_candidates')), 'pairing reached');
+  assert.deepEqual(result.rows?.map(row => row.cents), [50112000], result.code);
+  assert.deepEqual(result.period, { from: FROM, to: TO });
+  assert.equal(result.complete, true);
+  assert.equal(f.calls.filter(sql => sql.includes('AS mq_snapshot')).length, 2, 'both guarded observations ran');
+  assert.equal(f.calls.filter(sql => sql.startsWith('WITH mq_input_rows')).length, 1, 'identical inputs derive once');
+  assert.ok(elapsed < 20000, 'inside the original 20 second budget');
+  assert.ok(f.calls.every(sql => Buffer.byteLength(sql) <= 100000));
+});
+
+test('a one-cent change on a large book still forces fresh evidence and keeps the first figure', async t => {
+  const f = book(t);
+  f.db.exec('BEGIN');
+  for (let i = 0; i < 10001; i++) f.row('sale-' + i, 'operating', 100, {
+    day: '2026-09-01', payee: 'Outside buyer', memo: 'Invoice receipt', category: 'SALES' });
+  f.db.exec('COMMIT');
+  const batch = f.env.DB.batch;
+  let changed = 0;
+  f.env.DB.batch = async statements => {
+    changed += f.run("UPDATE fin_transactions SET amount_minor=101 WHERE txn_uid='sale-10000'").changes;
+    return batch(statements);
+  };
+  const result = await queryMoney(f.env, { preset: 'summary', measure: 'received',
+    period_from: '2026-09-01', period_to: '2026-09-30', account_slugs: ['operating'] });
+  assert.equal(changed, 1);
+  assert.equal(f.calls.filter(sql => sql.startsWith('WITH mq_input_rows')).length, 2);
+  assert.deepEqual(result.rows.map(row => row.cents), [1000100]);
+  assert.equal(result.confidence.percent, 0);
+  assert.match(result.confidence.reasons.join(' '), /snapshot changed/);
 });

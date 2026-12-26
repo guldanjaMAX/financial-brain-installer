@@ -118,8 +118,12 @@ single argument must exit 1 with an attempted-call witness. Tests also corrupt
 returned evidence and remove delivered source contributors.
 
 `build-route-fixtures.mjs` is an explicit offline fixture-authoring tool. It
-executes real SQL on the complete tiny migrated synthetic database and uses
-declared synthetic model outputs. It never captures a live service and is never
+records the money questions in `money-route-v1.json` with the present Worker and
+real SQL on the complete tiny migrated synthetic database. Each query text is
+stored once under its hash; the hash of the whole file is pinned in
+`route-replay.mjs`. The older streams in `tapes.json` stay frozen. Document
+questions are not recorded again: the Worker now logs each model call, and this
+harness refuses every write. The tool never captures a live service and is never
 called by replay to repair a miss. Review regenerated tapes as fixture changes.
 These results are development evidence, not a release or private-quality gate.
 

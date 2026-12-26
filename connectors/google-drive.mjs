@@ -25,6 +25,7 @@
  */
 
 import { FOLDER_SCAN_MAX_BYTES, photoExtension, photoMime, isImageFile, PHOTOS_OFF_LINE } from "../worker/src/lib/folder-photo-format.js";
+import { oldWordName, OLD_WORD_UNSUPPORTED, OLD_WORD_BYTES, canReadOldWord, readOldWord } from "../ingest/old-word.mjs";
 import { extract, canExtract, extensionOf } from "../ingest/extract.mjs";
 import "../ingest/formats.mjs";
 import { textQuality, isLikelyBinary } from "../ingest/quality.mjs";
@@ -51,6 +52,7 @@ export const EXPORT_LIMIT = 10 * 1024 * 1024;
 export const DOWNLOAD_LIMIT = 8 * 1024 * 1024;
 export function downloadLimitFor(file) {
   const ext = extensionOf(file.name);
+  if (oldWordFile(file)) return OLD_WORD_BYTES;
   return photoExtension(file.mimeType) || photoMime(ext) || ext === ".pdf" ? FOLDER_SCAN_MAX_BYTES : DOWNLOAD_LIMIT;
 }
 const GOOGLE_PAGE_TOKEN_MAX_LENGTH = 8_192;
@@ -947,8 +949,13 @@ export async function listChanges(getAccessToken, pageToken, opts = {}) {
   return { changed, removed, nextToken };
 }
 
+export function oldWordFile(file) {
+  return oldWordName(file?.name) && !file.mimeType?.startsWith("application/vnd.google-apps.") &&
+    !SKIP_MIME.test(file.mimeType || "") && !photoExtension(file.mimeType);
+}
+
 /** Should this file be fetched at all? Decided before spending a request. */
-export function triage(file, { photos = true } = {}) {
+export function triage(file, { photos = true, oldWord } = {}) {
   if (file.trashed) return { skip: "the file is in the trash", skipCode: "source_deleted" };
   if (file.mimeType === FOLDER_MIME) return { skip: null, folder: true };
   if (file.mimeType === SHORTCUT_MIME) {
@@ -972,7 +979,12 @@ export function triage(file, { photos = true } = {}) {
   if (!photo && SKIP_MIME.test(file.mimeType || "")) {
     return { skip: `${file.mimeType} carries no text`, skipCode: "non_text_media" };
   }
-  if (!photo && !canExtract(file.name)) {
+  // Only a selected desktop folder can pass the reader. Other connectors
+  // using this triage keep their existing admission rules.
+  const word = oldWordFile(file);
+  if (word && (!oldWord || !canReadOldWord(oldWord)))
+    return {skip:OLD_WORD_UNSUPPORTED, skipCode:"unsupported_extension"};
+  if (!word && !photo && !canExtract(file.name)) {
     return {
       skip: `no extractor for "${extensionOf(file.name) || "(no extension)"}" files`,
       skipCode: "unsupported_extension",
@@ -1117,8 +1129,8 @@ export async function fetchContent(getAccessToken, file, plan, opts = {}) {
  * Deliberately mirrors ingest/run.mjs prepare() so a Drive document and a local
  * one are judged by exactly the same rules.
  */
-export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYPE, pathOf = () => "", ocr = null, photos = true } = {}, opts = {}) {
-  const plan = triage(file, { photos });
+export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYPE, pathOf = () => "", ocr = null, photos = true, oldWord, pictureReview } = {}, opts = {}) {
+  const plan = triage(file, { photos, oldWord });
   if (plan.folder) return null;
   if (plan.skip) {
     return { skip: { path: file.name, id: file.id, reason: plan.skip, code: plan.skipCode || "unknown" } };
@@ -1145,7 +1157,8 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
   }
 
   const name = file.name + (plan.export?.ext || photoExtension(file.mimeType));
-  if (!isBinaryFormat(name) && isLikelyBinary(buf)) {
+  const word = oldWordFile(file);
+  if (!word && !isBinaryFormat(name) && isLikelyBinary(buf)) {
     return {
       skip: { path: file.name, id: file.id, reason: "the file is binary, not text", code: "binary_content" },
     };
@@ -1155,8 +1168,8 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
   // judged by different rules than a local one despite the comment above
   // promising otherwise. OCR is threaded through explicitly here, because
   // Drive is where a client's scanned filing cabinet actually lives.
-  const got = await extract(buf, name, ocr ? {
-    ocr,
+  const got = word ? readOldWord(buf, oldWord) : await extract(buf, name, ocr ? {
+    ocr, pictureReview,
     ocrDocument: { source: sourceName, sourceItemId: String(file.id) },
   } : {});
   if (got.error || got.text == null) {

@@ -47,11 +47,13 @@ import { isD1Busy, d1BusyResponse } from "./d1-busy.js";
 import { FAVICON } from "./app-page.js";
 import { OWNER_PAGE_CSS } from "./owner-page-style.js";
 import { acceptsOwnerHtml, ownerMessageResponse } from "./owner-message-response.js";
+import { BANK_RETURN_PREFIX as bankHint, bankReturnCookie } from "./sessions.js";
 import { ownerNavigationPrincipal, ownerSessionPrincipal } from "./owner-auth.js";
 import { importBankExport, balanceRoleFor } from "./fin-import.js";
 import { bankFeedProfile } from "./bank-feed-profiles.js";
 import { bankConnectionRef } from "./bank-connection-ref.js";
 import { bankCurrentCheck } from "./bank-current.js";
+import { bankOwnerWords, bankTime, BANK_CLOUD_LINE, BANK_UPDATE_OPEN } from "./bank-words.js";
 import { ownerMoneyDay } from "./money-format.js";
 import { latestBankActivityDay } from "./ledger-question.js";
 import {
@@ -301,7 +303,9 @@ export function redactFeedText(text) {
 export function safeFeedError(error) {
   if (privateException(error)) return "the bank feed could not be reached: the step did not finish";
   if (error instanceof FeedConfigError) return error.message;
-  if (bankFeedRefusalReason(error) === "invalid_api_keys") {
+  const reason = bankFeedRefusalReason(error);
+  if (reason === "link_customization") return bankFeedOwnerErrorMessage({ reason }, 502);
+  if (reason === "invalid_api_keys") {
     return "Plaid did not accept the keys saved on this Brain for its Plaid environment (INVALID_API_KEYS). " +
       "Re-enter both keys with brain connect bank <manifest> --replace-keys";
   }
@@ -312,7 +316,7 @@ export function safeFeedError(error) {
 }
 
 /**
- * The two provider refusals an owner or installer can fix themselves, named by
+ * The provider refusals an owner or installer can fix themselves, named by
  * a fixed reason. Plaid answers INVALID_API_KEYS when the client_id and secret
  * do not belong to the environment being called, and INVALID_FIELD naming the
  * redirect URI when the page address is not on the dashboard's allowed list.
@@ -322,6 +326,7 @@ export function bankFeedRefusalReason(error) {
   if (privateException(error)) return null;
   const code = String(error?.code || "");
   if (code === "INVALID_API_KEYS") return "invalid_api_keys";
+  if (code === "INVALID_LINK_CUSTOMIZATION") return "link_customization";
   if (code === "INVALID_FIELD" && /redirect/i.test(String(error?.message || ""))) return "redirect_uri_not_allowed";
   return null;
 }
@@ -333,11 +338,14 @@ export function bankFeedOwnerErrorMessage(data, status) {
     const base = 'Your bank may have accepted this step, but we could not confirm it. Please do not try again yet. Say "Help with my Brain" in Claude.';
     return code ? `${base} Reference code: ${code}.` : base;
   }
-  // Both refusals below happen before Plaid opens, so nothing was connected or
+  // These refusals happen before Plaid opens, so nothing was connected or
   // changed, and repeating the same click cannot succeed until the cause is fixed.
   if (code === "INVALID_API_KEYS" || data?.reason === "invalid_api_keys") {
     const base = 'Plaid did not accept the two keys saved in your Brain, so your bank was not connected. Nothing was changed. Say "Help with my Brain" in Claude to enter the keys again.';
     return `${base} Reference code: ${code || "INVALID_API_KEYS"}.`;
+  }
+  if (code === "INVALID_LINK_CUSTOMIZATION" || data?.reason === "link_customization") {
+    return "Please publish your reason for linking in the Plaid dashboard.";
   }
   if (data?.reason === "redirect_uri_not_allowed") {
     const address = data && typeof data.redirect_uri === "string" ? data.redirect_uri : "this page's address";
@@ -1492,6 +1500,7 @@ export function connectPageHtml(config, { ownerEntityCount = null } = {}) {
 <link rel="apple-touch-icon" href="${FAVICON}">
 <style>${OWNER_PAGE_CSS}
 /* The step script owns visibility and completion; these rules only present it. */
+body { background: #fff; }
 [hidden] { display: none !important; }
 .back { display: inline-flex; align-items: center; min-height: var(--control-h); }
 .panel { margin-top: var(--space-8); }
@@ -1508,6 +1517,7 @@ summary { cursor: pointer; min-height: var(--control-h); padding-block: var(--sp
 summary.ok { list-style: none; }
 summary.ok::-webkit-details-marker { display: none; }
 #connect-body > p { color: var(--color-ink-soft); font-size: var(--text-sm); line-height: var(--leading-prose); margin-bottom: var(--space-4); }
+#account-choices { border: 0; padding: 0; margin: 0; min-width: 0; }
 #account-step > p, #entity-details, #entity-create p { margin-top: var(--space-3); }
 #entity-details > summary { font-size: var(--text-sm); font-weight: var(--weight-medium); }
 #entity-details > .note { margin-block: var(--space-2); }
@@ -1531,7 +1541,13 @@ button:disabled { opacity: .5; cursor: default; }
   padding: var(--space-3) var(--space-4); border-radius: var(--radius-control); }
 #sync-status.note { background: var(--color-wait-bg); color: var(--color-wait); border: 1px solid var(--color-wait-line);
   padding: var(--space-3) var(--space-4); border-radius: var(--radius-control); }
-#account-status:empty, #entity-status:empty, #status:empty { display: none; }
+#arrival-status.act, #sync-status.act { background: var(--color-act-bg); color: var(--color-act); border: 1px solid var(--color-act-line);
+  padding: var(--space-3) var(--space-4); border-radius: var(--radius-control); font-size: var(--text-sm); }
+#account-status:empty, #entity-status:empty, #status:empty, #update-settings-line:empty { display: none; }
+#update-settings { border-top: 1px solid var(--color-line); margin-top: var(--space-4); padding-top: var(--space-2); }
+#update-settings > summary { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--color-accent); }
+#update-settings-list { margin-top: var(--space-4); }
+#update-settings-list button { margin-top: var(--space-2); }
 .bank-group { border-top: 1px solid var(--color-line); padding-top: var(--space-4); margin-top: var(--space-5); }
 .bank-group > h3 { font-size: var(--text-base); font-weight: var(--weight-semibold); margin-bottom: var(--space-1); }
 .bank-group > .ok { margin-top: var(--space-2); }
@@ -1556,8 +1572,10 @@ button:disabled { opacity: .5; cursor: default; }
 .connection-row:first-child { border-top: 0; padding-top: 0; }
 .connection-row:last-child { padding-bottom: 0; }
 .connection-row h3 { font-size: var(--text-base); font-weight: var(--weight-medium); }
-.connection-row p { margin-top: var(--space-1); }
+.connection-row p { margin-top: var(--space-1); text-wrap: pretty; }
+#connections > :first-child { margin-top: var(--space-3); }
 .connection-row a, footer a { display: inline-flex; align-items: center; min-height: var(--control-h); }
+.connection-row .btn { margin-top: var(--space-3); }
 footer { border-top: 1px solid var(--color-line); margin-top: var(--space-8); padding-top: var(--space-4); }
 footer p + p { margin-top: var(--space-2); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
@@ -1575,11 +1593,13 @@ password or security codes. This connection reads your accounts and transactions
   </div>
 </section>
 <p id="status" role="status" aria-live="polite"></p>
+<p id="bank-pause" class="note" role="status" hidden></p>
 <p id="arrival-status" role="status" aria-live="polite" hidden></p>
 <details class="panel card" id="account-step" aria-labelledby="accounts-heading" hidden>
   <summary id="accounts-heading">STEP 2 of 3 · Whose accounts are these?</summary>
   <p class="note">Your bank may return personal and business accounts together. Choose the person, household, or business that owns each account. Transactions stay waiting until every account has a choice.</p>
   <p class="note">Each account belongs to one choice. If you use one account for both personal and business spending, those transactions are not automatically split between them.</p>
+  <fieldset id="account-choices" aria-labelledby="accounts-heading">
   <details id="entity-details"${addOwnerOpen}>
     <summary>Add a person, household, or business</summary>
     <p class="note">If a choice is missing, add its name here. You can assign an account to it as soon as it is saved.</p>
@@ -1596,15 +1616,21 @@ password or security codes. This connection reads your accounts and transactions
   </details>
   <p id="account-status" role="status" aria-live="polite">Looking for connected accounts…</p>
   <div id="accounts"></div>
+  </fieldset>
 </details>
 <section class="panel card" id="sync-step" aria-labelledby="sync-heading" hidden>
-  <h2 id="sync-heading">STEP 3 of 3 · Loading your transactions</h2>
+  <h2 id="sync-heading">STEP 3 of 3 · Loading your records</h2>
   <p id="sync-status" role="status" aria-live="polite"></p>
-  <button id="another" class="secondary" type="button" hidden>Connect another bank</button>
 </section>
+<button id="another" class="secondary" type="button" hidden>Connect another bank</button>
 <section class="panel card" id="saved-connections" aria-labelledby="connections-heading" hidden>
   <h2 id="connections-heading">Your saved connections</h2>
   <div id="connections" aria-live="polite"></div>
+  <details id="update-settings" hidden>
+    <summary>Update settings</summary>
+    <p id="update-settings-line" class="note"></p>
+    <div id="update-settings-list"></div>
+  </details>
 </section>
 <footer class="note">
   ${config.environment === "sandbox" ? "<p>Test mode: practice banks, no real money.</p>" : ""}
@@ -1621,15 +1647,31 @@ const accountSay = (text, bad) => { const target = el("account-status"); target.
 const errorMessage = ${bankFeedOwnerErrorMessage.toString()};
 const NO_OWNER_LINE = "Add an owner first. Choose who each account belongs to.";
 async function requestJson(path, init) {
-  const r = await fetch(path, { credentials: "same-origin", ...init, headers: appHeaders });
+  const r = await fetch(path, { credentials: "same-origin", ...init, headers: { ...appHeaders, ...init.headers } });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) { const error = new Error(errorMessage(d, r.status)); error.code = d.code; throw error; }
+  if (!r.ok) {
+    const error = new Error(errorMessage(d, r.status));
+    error.code = d.code;
+    // Only this explicit refusal precedes all provider work. A lost response
+    // or an uncertain exchange must never be retried automatically.
+    if (r.status === 503 && d.code === "BANK_WRITES_PAUSED" && d.paused === true &&
+        !d.outcome_unknown && d.retry_safe !== false) {
+      error.beforeWrite = true;
+      setBankAvailability({ writes_paused: true });
+      renderBankSteps();
+      scheduleBankProgress();
+    }
+    throw error;
+  }
   return d;
 }
 const post = (path, body) => requestJson(path, { method: "POST", body: JSON.stringify(body || {}) });
 const get = (path) => requestJson(path, { method: "GET" });
+function linkRequestKey(mode, itemRef) {
+  return "bank_link_request_id:" + mode + ":" + (itemRef || "");
+}
 function linkRequestId(mode, itemRef) {
-  const key = "bank_link_request_id:" + mode + ":" + (itemRef || "");
+  const key = linkRequestKey(mode, itemRef);
   let value = null;
   try { value = sessionStorage.getItem(key); } catch (e) {}
   if (!value) {
@@ -2306,38 +2348,50 @@ async function waitForAccounts() {
   }
   accountSay("The connection is saved, but the account list is still loading. You can leave this page open or check again in a few minutes.");
 }
-function bankRowOutcome(bank, now) {
+// STEP 3 speaks for all banks at once. One bank that is late, or one balance
+// that differs, never keeps "loading" on the page.
+function bankStepWords(banks, outcomes, checkingRepair) {
+  const at = (test) => outcomes.map((outcome, index) => test(outcome.words) ? index : -1).filter((index) => index >= 0);
+  const name = (index) => banks.length > 1 ? (banks[index].institution_label || "This bank") + ": " : "";
+  const read = ["fine", "balance", "older", "replaced", "removed"];
+  const needs = at((words) => words.needs);
+  const loading = at((words) => words.state === "loading");
+  const open = at((words) => !words.needs && words.state !== "loading" && !read.includes(words.state));
+  if (needs.length) return { heading: needs.length === 1 ? "One bank needs you" : needs.length + " banks need you", tone: "act",
+    line: needs.length === 1 ? name(needs[0]) + outcomes[needs[0]].line : "The next step is under each bank below.", shown: needs.length === 1 ? needs[0] : -1 };
+  if (loading.length) return { heading: "Loading your records", tone: "note", line: "The last 30 days usually come first. You can close this page.", shown: -1 };
+  if (open.length) return { heading: open.length === 1 ? "One bank is still being checked" : open.length + " banks are still being checked", tone: "note",
+    line: open.length === 1 ? name(open[0]) + outcomes[open[0]].line : "More is under each bank below.", shown: open.length === 1 ? open[0] : -1 };
+  if (checkingRepair) return { heading: "Loading your records", tone: "note", line: "Your sign-in is saved. We wait for the first full check after it. You can close this page.", shown: -1 };
+  const notes = at((words) => ["balance", "older"].includes(words.state));
+  return { heading: "Done", tone: "note", line: "Your records are in." + (notes.length === 1 ? " " + name(notes[0]) + outcomes[notes[0]].line : notes.length ? " More is under each bank below." : ""),
+    shown: notes.length === 1 ? notes[0] : -1 };
+}
+let stepPage = {};
+// kind steers this page (wake, repair, done). What the owner reads comes from
+// bank-words.js, the same words as on the Banks list.
+function bankRowOutcome(bank, now, page) {
   const health = bank.health || {};
-  const check = (${bankCurrentCheck.toString()})(bank, now);
-  if (check.revoking && bank.status !== "removed") return { kind: "problem", line: check.issue };
-  if (health.needs_reconnect || bank.replacement_ref || bank.access_reference_state === "unreadable") {
-    const action = bank.replacement_ref ? "Continue recovery" : "Re-link bank";
-    return { kind: "problem", mode: "replace", action, line: "Choose “" + action + "” to reconnect your bank." };
-  }
-  if (health.needs_sign_in || bank.status === "reauth_required" || bank.status === "permission_revoked") {
-    return { kind: "problem", mode: "reauthorise", action: "Repair connection", line: "Choose “Repair connection” to sign in again." };
-  }
+  const currentCheck = ${bankCurrentCheck.toString()};
+  const check = currentCheck(bank, now);
+  const words = (${bankOwnerWords.toString()})(bank, { ...page, now }, currentCheck, ${bankTime.toString()});
+  const outcome = (kind) => ({ kind, line: words.line2, words });
+  if (check.revoking && bank.status !== "removed") return outcome("problem");
+  if (health.needs_reconnect || bank.replacement_ref || bank.access_reference_state === "unreadable") return outcome("problem");
+  if (health.needs_sign_in || bank.status === "reauth_required" || bank.status === "permission_revoked") return outcome("problem");
   const pending = Number(bank.accounts_needing_owner);
-  if (Number.isSafeInteger(pending) && pending > 0) return {
-    kind: "needs_you", line: "△ Needs you · " + pending + (pending === 1 ? " account needs an owner." : " accounts need an owner."),
-  };
+  if (Number.isSafeInteger(pending) && pending > 0) return outcome("needs_you");
   const code = health.last_error_code;
-  const connected = Date.parse(bank.connected_at);
-  const age = now - connected;
+  const age = now - Date.parse(bank.connected_at);
   const loading = bank.status === "connected" && !health.last_successful_sync_at &&
     Number.isFinite(age) && age >= 0 && age <= 48 * 60 * 60 * 1000 &&
     !health.overdue && !health.pending_overdue &&
     (!code || code === "BANK_SYNC_PARTIAL");
-  if (loading) return { kind: "working", line: "○ Working on it · Loading your transactions." };
-  if (check.current) return { kind: "current", line: "● Current · Last checked " + new Date(check.receipt).toLocaleString() };
-  if (check.issue && bank.status === "connected" && !code) return { kind: "problem", line: check.issue };
-  // The joined status line also contains the technician's balance comparison.
-  if (!check.problem && health.state === "healthy" && !code && health.tie_out_reason === "tie_out_gap") return {
-    kind: "catching_up", line: "Connected. Your Brain is catching up on transactions and balances.",
-  };
-  if (bank.status === "removed" || (bank.revocation && bank.revocation.state && bank.revocation.state !== "none"))
-    return { kind: "problem", line: "New records from this bank have stopped. Your saved records stay." };
-  return { kind: "problem", line: "New records from this bank are not confirmed yet. Your saved records are safe. Your Brain tries again by itself." };
+  if (loading) return outcome("working");
+  if (check.current) return outcome("current");
+  if (check.issue && bank.status === "connected" && !code) return outcome("problem");
+  if (!check.problem && health.state === "healthy" && !code && health.tie_out_reason === "tie_out_gap") return outcome("catching_up");
+  return outcome("problem");
 }
 let stepConnections = [];
 let connectionNotices = [];
@@ -2345,6 +2399,27 @@ let stepAccounts = null;
 let stepOwnersDone = false;
 let addingBank = false;
 let addingBankCount = 0;
+let bankWritesPaused = false;
+let maintenance = false;
+let resumeExchange = null;
+function setBankAvailability(data) {
+  maintenance = Boolean(data.writes_paused);
+  bankWritesPaused = maintenance || data.setup_available === false;
+  stepPage = { ...stepPage, paused: maintenance, canChange: data.setup_available !== false };
+  const note = el("bank-pause");
+  note.hidden = !bankWritesPaused;
+  note.textContent = maintenance ? ${JSON.stringify(BANK_UPDATE_OPEN)}
+    : bankWritesPaused ? "Bank connections need setup. To set them up, say “Help with my Brain” in Claude." : "";
+  el("account-choices").disabled = bankWritesPaused;
+}
+// Keep the completed sign-in only in this page while writes are paused.
+async function exchangeLink(body) {
+  for (;;) {
+    if (maintenance) await new Promise(resolve => { resumeExchange = resolve; });
+    try { return await post("/api/bank-feed/exchange", body); }
+    catch (error) { if (!error.beforeWrite) throw error; }
+  }
+}
 let connectionLoadBusy = false;
 let progressTimer = null;
 const gapWakes = new Map();
@@ -2372,7 +2447,7 @@ function renderBankSteps() {
   // download. Require both readbacks before collapsing the later steps.
   const ownersDone = connected && hasAccounts && accounts.every((account) => account.assignment?.state === "assigned") &&
     stepConnections.length > 0 && stepConnections.every((bank) => Number(bank.accounts_needing_owner) === 0);
-  const outcomes = stepConnections.map((bank) => bankRowOutcome(bank, Date.now()));
+  const outcomes = stepConnections.map((bank) => bankRowOutcome(bank, Date.now(), stepPage));
   const current = ownersDone && (!repairRequested || repairFinished) && outcomes.every((outcome) => outcome.kind === "current");
   el("connect-heading").textContent = connected ? "✓ STEP 1 of 3 · Bank connected" : "STEP 1 of 3 · Connect your bank";
   el("connect-heading").className = connected ? "ok" : "";
@@ -2384,38 +2459,76 @@ function renderBankSteps() {
   el("accounts-heading").className = ownersDone ? "ok" : "";
   if (hasAccounts && location.hash === "#accounts") el("account-step").open = true;
   el("arrival-status").hidden = !connected || Boolean(hasAccounts);
-  const problem = outcomes.find((outcome) => outcome.kind === "problem");
-  const notice = problem || outcomes.find((outcome) => outcome.kind === "catching_up");
-  el("arrival-status").textContent = el("arrival-status").hidden ? "" : problem ? problem.line : "○ Working on it · Plaid is sending your accounts. Usually under a minute. We check for up to 30 minutes; then use Check again.";
-  el("arrival-status").className = problem ? "err" : "note";
+  const waiting = outcomes.findIndex((outcome) => outcome.kind === "problem");
+  const problem = outcomes[waiting];
+  const step = bankStepWords(stepConnections, outcomes, repairRequested && !repairFinished);
+  // The page may be finished while one check is late or still on its way. Then the heading says that, as the row does.
+  const done = current && step.heading === "Done";
+  el("arrival-status").textContent = el("arrival-status").hidden ? "" : problem ? (stepConnections.length > 1 ? (stepConnections[waiting].institution_label || "One bank") + ": " : "") + problem.line : "Plaid is sending your accounts. This usually takes less than a minute.";
+  el("arrival-status").className = problem && problem.words.needs ? "act" : "note";
   el("sync-step").hidden = !ownersDone;
-  el("sync-heading").textContent = current ? "STEP 3 of 3 · Done ✓" : "STEP 3 of 3 · Loading your transactions";
-  el("sync-heading").className = current ? "ok" : "";
-  el("sync-status").textContent = !ownersDone ? "" : current ? "Transactions are in." : notice ? notice.line :
-    "○ Working on it · Loading your transactions. ⏱ The last 30 days usually come first; older history keeps loading in the background. You can close this page. We check for up to 30 minutes; then use Check again.";
-  el("sync-status").className = problem && !current ? "err" : "note";
+  el("sync-heading").textContent = "STEP 3 of 3 · " + (done ? "Done ✓" : step.heading);
+  el("sync-heading").className = done ? "ok" : "";
+  el("sync-status").textContent = !ownersDone ? "" : done ? "Your records are in." : step.line;
+  el("sync-status").className = done ? "note" : step.tone;
   // Show the message once. Keep each bank's own action reachable below.
-  const shown = ownersDone ? notice : connected && !hasAccounts ? problem : null;
+  const shown = ownersDone ? (done ? null : outcomes[step.shown]) : connected && !hasAccounts ? problem : null;
   connectionNotices.forEach((node, index) => {
     const outcome = outcomes[index];
     node.hidden = outcome === shown;
     node.textContent = node.hidden ? "" : outcome.line;
   });
-  el("another").hidden = !current;
+  // Adding a separate login does not certify this bank or its history.
+  el("another").hidden = !connected || bankWritesPaused;
+  el("start").hidden = bankWritesPaused;
 }
 function scheduleBankProgress() {
-  if (progressTimer !== null || document.visibilityState !== "visible" || Date.now() - progressStartedAt >= 30 * 60 * 1000) return;
+  if (progressTimer !== null || document.visibilityState !== "visible" ||
+      (!maintenance && Date.now() - progressStartedAt >= 30 * 60 * 1000)) return;
   progressTimer = setTimeout(() => { progressTimer = null; loadConnections(); }, 5000);
 }
+// Where updates run is a setting, not a next step: said once, closed, at the end.
+function renderUpdateSettings(data) {
+  const banks = data.connections.filter((bank) => bank.refresh_owner && bank.status !== "removed");
+  // A switch that cannot be saved now is not offered.
+  el("update-settings").hidden = banks.length === 0 || bankWritesPaused;
+  const cloud = banks.every((bank) => bank.refresh_owner === "cloud");
+  el("update-settings-line").textContent = !banks.length ? "" : cloud ? ${JSON.stringify(BANK_CLOUD_LINE)}
+    : "A bank that updates from your computer needs that computer on.";
+  el("update-settings-list").replaceChildren(...banks.map((bank) => {
+    const row = make("div", null, "connection-row");
+    row.append(make("h3", bank.institution_label || "Saved bank connection"));
+    const ownership = make("button", bank.refresh_owner === "cloud" ? "Use my computer for updates" : "Use my cloud for updates", "secondary");
+    ownership.type = "button";
+    ownership.addEventListener("click", async () => {
+      ownership.disabled = true;
+      try {
+        await post("/api/bank-feed/refresh-owner", { item_ref: bank.item_ref, mode: bank.refresh_owner === "cloud" ? "laptop" : "cloud" });
+        await loadConnections();
+      } catch (error) { say(error.message || "The change could not be saved. Try again shortly.", true); }
+      finally { ownership.disabled = false; }
+    });
+    row.append(ownership);
+    return row;
+  }));
+}
+if (location.hash === "#update-settings") el("update-settings").open = true;
 async function loadConnections() {
   if (connectionLoadBusy) return;
   connectionLoadBusy = true;
+  let status = null;
   const checkingRepair = repairSignInFinished;
   const root = el("connections");
   try {
-    const data = await get("/api/bank-feed/status");
+    const ref = savedLink?.session_ref;
+    const data = await requestJson("/api/bank-feed/status", { method: "GET",
+      headers: typeof ref === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(ref) ? { "X-Bank-Link-Session": ref } : {},
+    });
     if (!Array.isArray(data.connections)) throw new Error("The saved connection list is unavailable. Please check again before adding a bank.");
     stepConnections = data.connections;
+    status = data;
+    stepPage = { timeZone: data.time_zone, provider: data.provider || "plaid" };
+    setBankAvailability(data);
     connectionNotices = [];
     for (const bank of stepConnections) {
       if (bankRowOutcome(bank, Date.now()).kind !== "catching_up") continue;
@@ -2439,33 +2552,21 @@ async function loadConnections() {
       const title = make("h3", connection.institution_label || "Saved bank connection");
       if (connection.connection_ref) titles.set(connection.connection_ref, title);
       row.append(title);
-      if (connection.health?.cloud_sync_line) row.append(make("p", connection.health.cloud_sync_line, "note"));
-      if (connection.refresh_status_line) {
-        row.append(make("p", connection.refresh_status_line, "note"));
-        const ownership = make("button", connection.refresh_owner === "cloud" ? "Use my computer for bank refresh" : "Refresh banks in my cloud");
-        ownership.type = "button";
-        ownership.addEventListener("click", async () => {
-          ownership.disabled = true;
-          try {
-            await post("/api/bank-feed/refresh-owner", {item_ref:connection.item_ref,mode:connection.refresh_owner === "cloud" ? "laptop" : "cloud"});
-            await loadConnections();
-          } catch (error) { say(error.message || "The refresh switch could not be verified. Try again shortly.", true); }
-          finally { ownership.disabled = false; }
-        });
-        row.append(ownership);
-      }
-      const outcome = bankRowOutcome(connection, Date.now());
-      const notice = make("p", outcome.line, "connection-status " + (outcome.kind === "problem" ? "err" : "note"));
+      const outcome = bankRowOutcome(connection, Date.now(), stepPage);
+      row.append(make("p", outcome.words.line1, "note"));
+      const notice = make("p", outcome.line, "connection-status note");
       connectionNotices.push(notice);
       row.append(notice);
-      if (outcome.action) {
-        const repair = make("a", outcome.action);
-        repair.href = "/app/connect/bank?mode=" + outcome.mode + "&item_ref=" + encodeURIComponent(connection.item_ref) +
-          (connection.replacement_ref ? "&operation_ref=" + encodeURIComponent(connection.replacement_ref) : "");
-        row.append(repair);
+      // STEP 2 above holds the owner choice, and the footer holds Check again.
+      const button = outcome.words.button;
+      if (button && button.href && button.kind !== "owner") {
+        const action = make("a", button.label, "btn " + (button.kind === "help" ? "btn-secondary" : "btn-primary"));
+        action.href = button.href;
+        row.append(action);
       }
       root.append(row);
     }
+    renderUpdateSettings(data);
     const progress = await get("/api/bank-feed/accounts");
     if (!Array.isArray(progress.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
     stepAccounts = progress.accounts;
@@ -2487,12 +2588,21 @@ async function loadConnections() {
     renderBankSteps();
   } catch (error) {
     stepAccounts = null;
+    if (!status) bankWritesPaused = true;
     renderBankSteps();
     el("saved-connections").hidden = false;
     root.replaceChildren(make("p", error.message, "err"));
-  } finally { connectionLoadBusy = false; scheduleBankProgress(); }
+  } finally {
+    connectionLoadBusy = false;
+    scheduleBankProgress();
+    if (status && !bankWritesPaused) {
+      if (resumeExchange) { resumeExchange(); resumeExchange = null; }
+      if (savedLink && !linkBusy) resumeLink(status.link_return);
+    }
+  }
 }
 el("another").onclick = () => {
+  if (bankWritesPaused || linkBusy) return;
   // Leave the repair behind before starting an independent new connection.
   window.history.replaceState(null, "", "/app/connect/bank");
   say("");
@@ -2507,32 +2617,42 @@ el("another").onclick = () => {
 };
 window.onhashchange = () => { if (location.hash === "#accounts" && !el("account-step").hidden) el("account-step").open = true; };
 window.onfocus = () => loadConnections();
+// Back can restore the frozen, pre-redirect page with a disabled Link button.
+window.onpageshow = event => { if (event.persisted && linkBusy) location.reload(); };
 // OAuth returns to the registered shared path. Restore only the operation
 // identity; all replacement authority is rechecked by the owner-only routes.
-if (new URLSearchParams(location.search).has('oauth_state_id')) {
+if (repairParams.has("oauth_state_id") && !savedLink) {
   let replacement=null; try {replacement=JSON.parse(sessionStorage.getItem('bank-replacement-current'));} catch {}
   if(replacement?.item && replacement?.op) {
     const continuation=new URL(location.href); continuation.searchParams.set('mode','replace'); continuation.searchParams.set('item_ref',replacement.item);
     location.replace(continuation.href);
+  } else {
+    window.history.replaceState(null, "", "/app/connect/bank");
   }
 }
 let linkBusy = false;
 function finishLink() { linkBusy = false; el("start").disabled = false; }
 async function start(existing) {
-  if (linkBusy) return;
+  if (linkBusy || bankWritesPaused) return;
+  if (!existing) {
+    // Let the first read settle a stale repair or resume a website return.
+    // A click on the first-bank button is not consent to add a second copy.
+    if (savedLink || el("start").disabled) return;
+    el("start").disabled = true;
+    say("Checking your banks…");
+    await initialConnections;
+    if (bankWritesPaused) { say(""); return finishLink(); }
+    if (el("connect-body").hidden) {
+      say("To add a bank, choose “Connect another bank”.");
+      return finishLink();
+    }
+  }
   linkBusy = true;
   el("start").disabled = true;
-  // A click during the first status read must not start a second connection
-  // for a bank that is already catching up.
-  if (!existing && !addingBank) {
-    await initialConnections;
-    if (stepConnections.some(bank => (!repairParams.get("item_ref") || bank.item_ref === repairParams.get("item_ref")) &&
-        bankRowOutcome(bank, Date.now()).kind === "catching_up")) return finishLink();
-  }
   say("Preparing a secure connection…");
   const requestedMode = repairRequested ? "reauthorise" : "connect";
   const itemRef = repairRequested ? repairParams.get("item_ref") : null;
-  const retry = linkRequestId(requestedMode, itemRef);
+  const retry = existing ? null : linkRequestId(requestedMode, itemRef);
   let begun = existing;
   try {
     begun = begun || await post("/api/bank-feed/link-token", {
@@ -2541,20 +2661,24 @@ async function start(existing) {
       item_ref: itemRef,
     });
   } catch (error) {
+    if (error.beforeWrite) { say(""); return finishLink(); }
     if (error.code === "plaid_link_handoff_rejected") {
       try { sessionStorage.removeItem("bank_link_session"); sessionStorage.removeItem(retry.key); } catch (ignored) {}
     }
     throw error;
   }
   const token = begun.link_token;
-  try { sessionStorage.setItem("bank_link_session", JSON.stringify({ ...begun, item_ref: itemRef })); } catch (e) {}
+  if (!existing) try { sessionStorage.setItem("bank_link_session", JSON.stringify({ ...begun, item_ref: itemRef })); } catch (e) {}
+  let settled = false;
   const config = {
     token,
     onSuccess: async (publicToken, meta) => {
+      if (settled) return;
+      settled = true;
       say("Finishing up…");
       try {
         const previous = stepConnections.find(bank => bank.item_ref === itemRef)?.health?.last_successful_sync_at;
-        const done = await post("/api/bank-feed/exchange", {
+        const done = await exchangeLink({
           session_ref: begun.session_ref,
           public_token: publicToken,
           institution_ref: meta && meta.institution && meta.institution.institution_id,
@@ -2563,10 +2687,7 @@ async function start(existing) {
             id: account.id, name: account.name, mask: account.mask, type: account.type, subtype: account.subtype,
           })) : null,
         });
-        try {
-          sessionStorage.removeItem("bank_link_session");
-          sessionStorage.removeItem(retry.key);
-        } catch (e) {}
+        if (!existing) clearLink(begun.session_ref, retry.key);
         if (requestedMode === "reauthorise") {
           repairSignInFinished = Boolean(itemRef) && done.item_ref === itemRef && done.updated === true &&
             done.health_verified === true && done.exchanged !== true;
@@ -2584,18 +2705,25 @@ async function start(existing) {
       } catch (e) {
         // A failed completion must not pin this tab (or a restored copy) to the
         // same Link token. The server still fences any unknown exchange outcome.
-        try { sessionStorage.removeItem("bank_link_session"); sessionStorage.removeItem(retry.key); } catch (ignored) {}
+        if (!existing) clearLink(begun.session_ref, retry.key);
         say(e.message, true);
       } finally { finishLink(); }
     },
-    onExit: (err) => { if (err) say("The bank sign-in was not finished. Nothing changed. Choose " + el("start").textContent + " to try again.", true); finishLink(); },
+    onExit: (err) => {
+      if (settled) return;
+      settled = true;
+      if (!existing) clearLink(begun.session_ref, retry.key);
+      if (err) say("The bank sign-in was not finished. Nothing changed. Choose " + el("start").textContent + " to try again.", true);
+      finishLink();
+    },
   };
   // Many banks bounce the browser out to their own site and back. Both halves
   // of that return leg are required: without them every bank that uses its own
   // login page fails silently at the last step.
-  if (window.location.search.indexOf("oauth_state_id") >= 0) config.receivedRedirectUri = window.location.href;
+  if (existing) config.receivedRedirectUri = window.location.href;
   const sdk = window[${JSON.stringify(global)}];
   if (!sdk || typeof sdk.create !== "function") { say("The bank window could not open. Check your internet, then reload this page.", true); finishLink(); return; }
+  if (existing) consumeReturn(existing);
   sdk.create(config).open();
 }
 el("start").onclick = () => start().catch((e) => { say(e.message, true); finishLink(); });
@@ -2603,16 +2731,33 @@ if (repairRequested) el("start").textContent = "Repair connection";
 el("refresh").onclick = () => { loadAccounts(); loadConnections(); };
 loadAccounts();
 const initialConnections = loadConnections();
-if (savedLink) {
+function clearLink(ref, key) {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem("bank_link_session"));
+    if (stored?.session_ref === ref) sessionStorage.removeItem("bank_link_session");
+    if (sessionStorage.getItem(key) === ref) sessionStorage.removeItem(key);
+  } catch (e) {}
+}
+function consumeReturn(saved) {
+  clearLink(saved.session_ref, linkRequestKey(saved.mode || "connect", saved.item_ref));
+  window.history.replaceState(null, "", "/app/connect/bank");
+}
+function resumeLink(result) {
+  // An add has no item until exchange. Neither the bank count nor any other
+  // login's status identifies it. Only a repair has a known target here.
   const saved = savedLink;
-  initialConnections.then(() => {
-    if ((saved.mode === "reauthorise" && !stepConnections.length) || stepConnections.some(bank =>
-        (!saved.item_ref || bank.item_ref === saved.item_ref) && bankRowOutcome(bank, Date.now()).kind === "catching_up")) {
-      try { sessionStorage.removeItem("bank_link_session"); } catch (e) {}
-      return;
-    }
-    return start(saved);
-  }).catch((e) => { say(e.message, true); finishLink(); });
+  savedLink = null;
+  const repair = saved.mode === "reauthorise";
+  const target = repair && stepConnections.find(bank => bank.item_ref === saved.item_ref);
+  if (!saved.session_ref || (result && result !== "ready") ||
+      (repair && (!target || bankRowOutcome(target, Date.now()).kind === "catching_up"))) {
+    consumeReturn(saved);
+    if (result === "pending") say(errorMessage({ code: "plaid_connection_in_progress" }, 409), true);
+    else if (result === "stale" || !saved.session_ref || (repair && !target))
+      say(errorMessage({ code: "LINK_SESSION_STALE" }, 409), true);
+    return;
+  }
+  start(saved).catch(e => { say(e.message, true); finishLink(); });
 }
 </script></body></html>`;
   return { html, csp };
@@ -2620,6 +2765,17 @@ if (savedLink) {
 
 async function readJson(request) {
   try { return await request.json(); } catch { return {}; }
+}
+
+// A copied tab can still carry the original session after the first tab
+// exchanged it. Read only that operation, without returning any handoff data.
+async function bankLinkReturn(env, tenantId, ref, now) {
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(ref)) return "stale";
+  const row = await env.DB.prepare(`SELECT state,link_expires_at FROM plaid_link_operations
+    WHERE tenant_id=? AND session_ref=?`).bind(tenantId, ref).first();
+  if (row?.state === "completed") return "completed";
+  if (row?.state === "exchange_started" || row?.state === "link_completed") return "pending";
+  return row?.state === "link_ready" && Date.parse(row.link_expires_at) > Date.parse(now) ? "ready" : "stale";
 }
 
 function bankStatusAction(bank, provider) {
@@ -2639,6 +2795,41 @@ function bankStatusAction(bank, provider) {
  * client-facing form that asks for it trains people to paste it anywhere.
  * Operator routes take the admin key and no session.
  */
+// The Mac and Windows Setups share one numbered enrollment migration. Every
+// other installation keeps its original sign-in page, including when the
+// ledger cannot be read. This marker never grants access.
+async function usesBankReturn(env) {
+  try {
+    return Boolean(await env.DB.prepare(
+      "SELECT 1 FROM schema_migrations WHERE version = -1 AND name = 'installer_0001_attempts' AND checksum = '7de7b01371711747'"
+    ).first());
+  } catch { return false; }
+}
+
+// The app returns to one fixed page. This short-lived hint carries navigation
+// only. Recheck its fields after authentication, even for a host-only cookie.
+function bankIntent(params) {
+  const intent = new URLSearchParams();
+  const fields = ["mode", "item_ref", "operation_ref", "oauth_state_id"];
+  const add = params.getAll("add");
+  if (add.length === 1 && add[0] === "1" && !fields.some(field => params.has(field))) return "add=1";
+  for (const field of fields) {
+    const values = params.getAll(field);
+    if (values.length !== 1 || !values[0] || values[0].length > 256) continue;
+    if (field === "mode" && !["replace", "reauthorise"].includes(values[0])) continue;
+    intent.set(field, values[0]);
+  }
+  const query = intent.toString();
+  return encodeURIComponent(query).length <= 3800 ? query : "";
+}
+
+function bankNavigation(destination, remember = "") {
+  return new Response(null, { status: 303, headers: {
+    Location: destination, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+    "Set-Cookie": bankReturnCookie(remember),
+  } });
+}
+
 export async function handleBankFeed(env, request, url, path, ctx) {
   if (env.VECTOR_DRAIN_MODE === "paused-for-upgrade" && request.method === "POST" &&
       path.startsWith("/api/bank-feed/") &&
@@ -2683,12 +2874,27 @@ export async function handleBankFeed(env, request, url, path, ctx) {
           }
           return new Response("Only the owner can connect a bank.", { status: 403 });
         }
+        const intent = bankIntent(url.searchParams);
+        if ((intent || acceptsOwnerHtml(request)) && await usesBankReturn(env)) {
+          return bankNavigation("/app?then=connect-bank", intent);
+        }
         return ownerMessageResponse({
           title: "Sign in to connect your bank",
           line: "STEP 1 of 3",
           code: "SIGN_IN_REQUIRED",
           action: { label: "Sign in with a passkey", href: "/app?then=connect-bank" },
         }, 401);
+      }
+      if (!url.search) {
+        const hints = (request.headers.get("Cookie") || "").split(/;\s*/).filter(part => part.startsWith(bankHint));
+        if (hints.length && await usesBankReturn(env)) {
+          let intent = "";
+          if (hints.length === 1) {
+            try { intent = bankIntent(new URLSearchParams(decodeURIComponent(hints[0].slice(bankHint.length)))); }
+            catch { /* Expire an unreadable hint. */ }
+          }
+          return bankNavigation("/app/connect/bank" + (intent ? "?" + intent : ""));
+        }
       }
       if (!bankFeedEnabled(env)) {
         return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -2928,6 +3134,8 @@ export async function handleBankFeed(env, request, url, path, ctx) {
           provider,
           setup_available: setupAvailable,
           writes_paused: writesPaused,
+          ...(access.authorised && provider === "plaid" && request.headers.has("X-Bank-Link-Session")
+            ? { link_return: await bankLinkReturn(env, tenantId, request.headers.get("X-Bank-Link-Session"), now) } : {}),
           time_zone: ownerMoneyDay(now, zone) ? zone : "UTC",
           ...(access.authorised && provider === "plaid" && status.environment === "sandbox" ?
             { latest_bank_activity_day: latestBankActivityDay(now, env.BRAIN_TIMEZONE) } : {}),

@@ -58,6 +58,20 @@ function structuralPriorVersion(version, runningVersion) {
 // Only reviewed Setup runs may identify a locator-bound owner install.
 const SETUP_RUNS = Object.freeze({ '0436': '0.4.36', '0445': '0.4.45' });
 
+// A directly extracted Windows package lacks npm's enclosing directory.
+// Only the reviewed build under this user's product root qualifies. The
+// caller must still prove the exact locator, metadata and server bytes.
+export function directWindowsPackage(runtimePath) {
+  const local = process.env.LOCALAPPDATA;
+  if (process.platform !== "win32" || !local || !isAbsolute(local) ||
+      typeof runtimePath !== "string" || runtimePath !== resolve(runtimePath)) return null;
+  const root = dirname(dirname(runtimePath));
+  if (runtimePath !== join(root, "components", "brain-mcp.mjs") || basename(root) !== "package" ||
+      !basename(dirname(root)).endsWith("-0.4.80-dc98dfa6b2849d9c") ||
+      dirname(dirname(dirname(root))).toLowerCase() !== join(local, "FinancialBrain").toLowerCase()) return null;
+  return root;
+}
+
 function priorInstallerPackageRoot(runtimePath) {
   if (typeof runtimePath !== "string" || !isAbsolute(runtimePath) ||
       runtimePath !== resolve(runtimePath) ||
@@ -71,6 +85,9 @@ function priorInstallerPackageRoot(runtimePath) {
   if (basename(packageRoot) === 'package' && setupVersion &&
       basename(dirname(nodeModules)) === 'FinancialBrainClient') {
     return { packageRoot, setupRoot: nodeModules, setupVersion, windowsVersion: null, updatePrefix: false };
+  }
+  if (directWindowsPackage(runtimePath)) {
+    return { packageRoot, windowsVersion: "0.4.80", direct: true, updatePrefix: false };
   }
   if (basename(packageRoot) !== "brain-installer" || basename(nodeModules) !== "node_modules") return null;
   const container = dirname(nodeModules);
@@ -95,7 +112,7 @@ export function recognizedMovedPriorInstallerRuntime(runtimePath, {
   runningVersion, home, localAppData,
 } = {}) {
   const location = priorInstallerPackageRoot(runtimePath);
-  if (!location) return false;
+  if (!location || location.direct) return false;
   const container = dirname(dirname(location.packageRoot));
   const prefix = basename(container).toLowerCase() === "lib" ? dirname(container) : container;
   const outsideClaude = process.platform === "win32"
@@ -182,6 +199,10 @@ export function recognizedPriorInstallerRuntime(runtimePath, {
         if (!carried || compareSemver(carried, semverParts(setupVersion)) < 0) return false;
       }
       if (windowsVersion && pkg.version !== windowsVersion) return false;
+      if (location.direct && (
+        createHash("sha256").update(bytes).digest("hex") !== "ed7858a83600e57c3fa59f5f96448fdfdfd28443fc9aabe2dcb83bcb40bd4dca" ||
+        createHash("sha256").update(runtimeBytes).digest("hex") !== "9794f836dd7839f7fd1205d31efef8a5ecfa19dc47509a3a55d132c9b99fe841"
+      )) return false;
       if (Object.hasOwn(PRIOR_INSTALLER_MCP_RUNTIME_SHA256, pkg.version)) {
         return createHash("sha256").update(runtimeBytes).digest("hex") ===
           PRIOR_INSTALLER_MCP_RUNTIME_SHA256[pkg.version];

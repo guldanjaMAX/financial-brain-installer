@@ -1,7 +1,7 @@
 import { sourceModuleHarness } from '../../test/helpers/source-module-harness.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
 import { assignSimpleFinAccountEntity, claimSimpleFinAccess, runSimpleFinMaintenance } from '../src/lib/simplefin-bank-feed.js';
 import { maintainSimpleFinCoverage } from '../src/lib/simplefin-coverage-review.js';
@@ -202,6 +202,11 @@ async function assistant(f,profile='owner-assistant') {
 test('installed owner approval binds one explicit bank-history question without changing ledger or coverage',async t=>{
   const {f,pull,read} = await setup(t);
   const local = await assistant(f);
+  // A check saved by an earlier version holds the fingerprint with its time stamps.
+  const from = JSON.parse(f.first('SELECT anchor_json FROM bank_balance_checks').anchor_json).asOf.slice(0,10);
+  f.raw('UPDATE bank_balance_checks SET ledger_fingerprint=?',createHash('sha256').update(JSON.stringify({
+    rows:f.rows('SELECT id,posted_on,amount_minor,direction,currency,pending,basis_state,recorded_at FROM fin_transactions WHERE removed_at IS NULL AND (posted_on>=? OR pending=1) ORDER BY id',from),
+    balance:f.first('SELECT id,as_of_date,current_minor,provider_position_minor,currency,basis_state,recorded_at FROM fin_balance_snapshots ORDER BY as_of_date DESC LIMIT 1') })).digest('hex'));
   const money = () => JSON.stringify(['fin_transactions','fin_accounts','fin_balance_snapshots','fin_account_coverage','simplefin_coverage_reviews']
     .map(table=>f.rows('SELECT * FROM '+table)));
   const before = money();
@@ -212,7 +217,7 @@ test('installed owner approval binds one explicit bank-history question without 
   assert.match(preview.question,/Checking.*USD 80\.00.*2026-12-09.*USD 20\.00.*1 .*2026-12-09 through 2026-12-18/);
   assert.match(preview.plan_hash,/^[a-f0-9]{64}$/);
   assert.ok(local.tool.inputSchema.properties.kind.enum.includes('bank_opening'));
-  assert.match(local.tool.description,/full bank history/i);
+  assert.match(local.tool.description,/For a SimpleFIN opening difference.*full bank history/i);
   const confirm = {dry_run:false,approve:preview.plan_hash,statement:"That's right"};
   assert.equal((await local.invoke({...confirm,statement:'My balance was $80'})).saved,false);
   assert.equal((await local.invoke({...confirm,approve:'0'.repeat(64)})).saved,false);

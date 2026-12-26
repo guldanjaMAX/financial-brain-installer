@@ -30,8 +30,8 @@ export async function emptyBrain(t, env = {}) {
   f.document = (source, id, { title = id, date = '2026-12-10T17:00:00Z', saved = date, meta = null, deleted = null } = {}) => f.raw(
     `INSERT INTO documents(doc_uid,source,source_id,title,document_date,date_reliable,ingested_at,content_hash,meta,deleted_at)
      VALUES (?,?,?,?,?,1,?,?,?,?)`, `${source}:${id}`, source, id, title, Date.parse(date), Date.parse(saved), `hash-${source}-${id}`, meta && JSON.stringify(meta), deleted);
-  f.attachment = (mail, status, filename, { sender = 'Pat Example <pat@example.invalid>', date } = {}) => f.document('mail', `${mail}#mime0.1`,
-    { date, meta: { extracted_as: 'gmail_attachment', attachment: { filename, status, sender } } });
+  f.attachment = (mail, status, filename, { sender = 'Pat Example <pat@example.invalid>', date, type, part = '0.1', box = 'mail' } = {}) => f.document(box, `${mail}#mime${part}`,
+    { date, meta: { extracted_as: 'gmail_attachment', attachment: { filename, status, sender, ...(type === undefined ? {} : { mime_type: type }) } } });
   f.bank = (ref, name, good, { status = 'connected', error = null } = {}) => {
     f.raw(`INSERT INTO bank_feed_items(item_ref,institution_label,access_ciphertext,access_iv,environment,status,status_detail,connected_at,last_synced_at)
       VALUES (?,?,'c3ludGhldGljY2lwaGVydGV4dA==','c3ludGhldGljaXY=','production',?,?,'2026-03-20T15:00:00.000Z',?)`, ref, name, status, error, good);
@@ -74,7 +74,7 @@ export async function brain(t, env) {
   f.document('drive', 'file-1', { title: 'Lease', saved: '2026-12-22T08:10:00Z' }); // The last saved document, 1:10 AM in Phoenix.
   f.attachment('mail-1', 'encrypted', 'Statement November.pdf', { date: '2026-12-20T17:00:00Z' });
   f.attachment('mail-2', 'file_limit', 'Site photos.zip', { date: '2026-12-15T17:00:00Z', sender: '"Robin Sample" <robin@example.invalid>' });
-  f.attachment('mail-3', 'unsupported', 'invite.ics', { date: '2026-12-21T17:00:00Z' });
+  f.attachment('mail-3', 'unsupported', 'invite.ics', { type: 'text/calendar', date: '2026-12-21T17:00:00Z' });
   f.attachment('mail-4', 'extracted', 'Quote.pdf', { date: '2026-12-21T18:00:00Z' });
   f.bank('item-juniper', 'Juniper Bank', '2026-12-22T18:53:45.000Z');
   f.bank('item-saguaro', 'Saguaro Credit Union', '2026-12-18T15:00:00.000Z', { status: 'reauth_required', error: 'simplefin_login_required' });

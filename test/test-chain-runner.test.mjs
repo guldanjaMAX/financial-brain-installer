@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { hiccupLabPlan } from "../scripts/customer-hiccup-lab.mjs";
 import {
   RUNNER_TEST_COMMAND,
   CREDENTIAL_GUARD_PATH,
@@ -30,6 +31,13 @@ const readOrder = () => readFileSync(logPath, "utf8").trim().split("\n").filter(
 const resetLog = () => writeFileSync(logPath, "", "utf8");
 
 try {
+  // A test file without a line in the chain never runs. The two tests that guard
+  // the 12-24 repairs (timer receiver in workerd, Gmail rule clock) had none.
+  const listed = new Set(TEST_COMMANDS.flatMap((item) => item.split(" ").filter((word) => word.endsWith(".test.mjs"))));
+  const unlisted = ["test", "worker/test"].flatMap((folder) => readdirSync(join(ROOT, folder))
+    .filter((name) => name.endsWith(".test.mjs")).map((name) => `${folder}/${name}`)).filter((file) => !listed.has(file));
+  assert.deepEqual(unlisted, [], "npm test must run every test file in test/ and worker/test/");
+
   // Tests added after the legacy chain was frozen are projected out by name, so
   // the original 172 commands and their order stay provable byte-for-byte. The
   // projection list must never be used to hide an edit to an original command.
@@ -65,6 +73,18 @@ try {
   ]) {
     assert.equal(TEST_COMMANDS.filter(item => item === daily).length, 1, "run once: " + daily);
   }
+  // The legacy command covers schema and Worker contracts. Every crash part
+  // must also run exactly once in both the release chain and the hiccup lab.
+  const resumeFiles = readdirSync(join(ROOT, "test"))
+    .filter(name => /^migrations-resume-.*\.test\.mjs$/.test(name))
+    .map(name => `test/${name}`).sort();
+  assert.ok(resumeFiles.length > 0);
+  const lab = hiccupLabPlan({ only: "migration-resume" }).scenarios[0].tests;
+  for (const file of ["test/migrations.test.mjs", ...resumeFiles]) {
+    assert.equal(TEST_COMMANDS.filter(item => item === `node ${file}`).length, 1, file);
+    assert.equal(lab.filter(item => item === file).length, 1, file);
+  }
+
   const checkedFigure = "node --test worker/test/document-checked-figure-1207.test.mjs";
   assert.equal(TEST_COMMANDS.filter(item => item === checkedFigure).length, 1,
     "npm test must run the checked-figure suite exactly once");

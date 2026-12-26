@@ -10,7 +10,8 @@ export const TABLES = Object.freeze([
   { name: 'fin_account_links' },
   { name: 'fin_transactions' },
   { name: 'fin_balance_snapshots' },
-  { name: 'bank_feed_items', columns: ['tenant_id', 'item_ref', 'last_synced_at', 'status', 'removed_at'] },
+  // Money reads take an Item's rows only when its environment is known.
+  { name: 'bank_feed_items', columns: ['tenant_id', 'item_ref', 'environment', 'last_synced_at', 'status', 'removed_at'] },
   { name: 'bank_feed_backfill', columns: ['tenant_id', 'item_ref', 'state', 'provider_history_state', 'unread_lines', 'requested_days', 'queued_at', 'finished_at'] },
   { name: 'plaid_sync_windows', columns: ['tenant_id', 'item_ref'] },
   { name: 'simplefin_account_assignments', columns: ['tenant_id', 'item_ref', 'account_ref'] },

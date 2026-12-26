@@ -1,4 +1,4 @@
-import { requestMaintenance } from './ledger-rekey.mjs';
+import { ownManifest, requestMaintenance } from './ledger-rekey.mjs';
 import { renderCliCommands } from './cli-guidance.mjs';
 import { reviewedAccountRole, validAccountKindSelector } from '../worker/src/lib/fin-account-kinds.js';
 
@@ -45,7 +45,7 @@ export async function runLedgerAccountKind(args, deps) {
   const write = deps.write ?? console.log;
   write(JSON.stringify(receipt));
   if (receipt.blocked) write('Account identity needs review. Select an exact account ID if masks repeat; revoke a stale review first.');
-  else if (args.dryRun) write(renderCliCommands(`Review the masked account, provider values and proposed fact. Run brain ledger account-kind <manifest> --account ${args.selector}${args.revoke ? ' --revoke' : ` --kind ${args.kind} --role ${args.role}`} --apply --approve ${receipt.plan_hash}`));
+  else if (args.dryRun) write(renderCliCommands(`Review the masked account, provider values and proposed fact. Run brain ledger account-kind ${ownManifest(args)} --account ${args.selector}${args.revoke ? ' --revoke' : ` --kind ${args.kind} --role ${args.role}`} --apply --approve ${receipt.plan_hash}`));
   else write(args.revoke ? 'Account review revoked; history retained.' : 'Owner account classification verified.');
   return receipt;
 }

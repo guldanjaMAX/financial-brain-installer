@@ -1,7 +1,7 @@
 import { canExtract, extract, extensionOf } from './gmail-shared/extract.mjs';
 import { utf16Encoding, isLikelyBinary } from './quality.js';
 import { withFirstPartySourceProvenance } from './provenance-receipt.js';
-import { sanitizeEnvelope, sanitizeSensitiveLinks, scanEnvelope as scanEnvelopeSecrets } from './secret-scan.js';
+import { sanitizeEnvelope, maskMailEnvelope, maskMailLinks, sanitizeSensitiveLinks, scanEnvelope as scanEnvelopeSecrets } from './secret-scan.js';
 
 export const GMAIL_ATTACHMENT_POLICY_VERSION = 1;
 export const EMAIL_ATTACHMENT_LIMITS = Object.freeze({ fileBytes: 8 * 1024 * 1024,
@@ -73,7 +73,6 @@ export async function extractEmailAttachments(parts, { sourceName, messageId, se
   const outcomes = [];
   for (const part of parts) {
     if (!/^1(?:\.\d+)*$/.test(part.mimePartPath || '')) throw new Error('Attachment MIME identity is unavailable');
-    const unsafeProvenance=scanEnvelopeSecrets({source_type:'gmail',title:String(part.filename||''),content:String(sender||'')}).shouldRefuse;
     const bytes = part.content instanceof Uint8Array ? part.content : new Uint8Array(part.content || new ArrayBuffer(0));
     const mime = String(part.mimeType || '').toLowerCase();
     const filename = clean(part.filename || 'unnamed attachment');
@@ -135,7 +134,9 @@ export async function extractEmailAttachments(parts, { sourceName, messageId, se
     }, { textSource: 'native', textReliable: status === 'extracted' });
     // Scan the COMPLETE original provenance and text before sanitization,
     // splitting or any durable outcome. Never let a filename hide a secret.
-    if (unsafeProvenance || scanEnvelopeSecrets(envelope).shouldRefuse) {
+    const original = { ...envelope, uncut: [String(part.filename || ''), String(sender || '')] };
+    const prepared = maskMailEnvelope(original);
+    if (scanEnvelopeSecrets(prepared).shouldRefuse) {
       status = 'credential_withheld';
       envelope = withFirstPartySourceProvenance({
         source_type: sourceName, source_id: envelope.source_id, title: 'Email attachment withheld for credential safety',
@@ -146,24 +147,26 @@ export async function extractEmailAttachments(parts, { sourceName, messageId, se
             mime_part_path: part.mimePartPath, status } },
       }, { textSource: 'native', textReliable: false });
     }
-    const safe = sanitizeEnvelope(envelope);
+    delete prepared.uncut;
+    const safe = sanitizeEnvelope(status === 'credential_withheld' ? envelope : prepared);
     if (Array.isArray(envelope.metadata?.attachment?.locations) && safe.content !== envelope.content) {
       // Capability URLs can shrink during sanitization. Rebase the parser's
       // offsets using disjoint sections, after the complete original scan.
       // Generated section boundaries contain whitespace, so no URL crosses
       // them. Verify that invariant before retaining any locator.
+      const cleanSegment = text => sanitizeSensitiveLinks(maskMailLinks(text));
       let cursor = 0, offset = 0;
       const segments = [];
       const locations = envelope.metadata.attachment.locations.map((location, index) => {
-        const gap = sanitizeSensitiveLinks(envelope.content.slice(cursor, location.start));
-        const text = sanitizeSensitiveLinks(envelope.content.slice(location.start, location.end));
+        const gap = cleanSegment(envelope.content.slice(cursor, location.start));
+        const text = cleanSegment(envelope.content.slice(location.start, location.end));
         segments.push(gap, text);
         const start = offset + gap.length;
         offset = start + text.length;
         cursor = location.end;
         return { ...safe.metadata.attachment.locations[index], start, end: offset };
       });
-      segments.push(sanitizeSensitiveLinks(envelope.content.slice(cursor)));
+      segments.push(cleanSegment(envelope.content.slice(cursor)));
       if (segments.join('') !== safe.content) throw new Error('Attachment citation sanitization is not confirmed');
       safe.metadata.attachment.locations = locations;
     }

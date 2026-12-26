@@ -119,14 +119,14 @@ for (const [title, run] of [
 ]) test(`an empty source is not loaded when ${title}`, () => {
   const result = withSecondSource('calendar', run);
   assert.equal(result.finished, false);
-  assert.deepEqual(result.missing, [{ code: 'source_not_loaded', message: 'Calendar has not loaded any records yet.', source_index: 2 }]);
+  assert.deepEqual(result.missing, [{ code: 'source_not_loaded', message: 'We could not tell if Calendar has loaded yet.', source_index: 2 }]);
 });
 
 test('each registered source, including a disabled provider, needs its own load proof', () => {
   const evidence = healthy();
   evidence.sources.sources.push({ name: 'second-private-source', kind: 'gmail', registered: true, receipt: {} });
   const result = evaluateFinishedBrain({ corpora: { bank_feed: { not_wanted: true } } }, evidence);
-  assert.deepEqual(result.missing, [{ code: 'source_not_loaded', message: 'Gmail has not loaded any records yet.', source_index: 2 }]);
+  assert.deepEqual(result.missing, [{ code: 'source_not_loaded', message: 'We could not tell if Gmail has loaded yet.', source_index: 2 }]);
   assert.doesNotMatch(JSON.stringify(result), /second-private-source/u);
 });
 
@@ -161,13 +161,91 @@ for (const [title, bank, config, finished, code] of [
   ['enabled contradicts not wanted', [], { enabled: true, not_wanted: true }, false, 'bank_choice_needed'],
   ['connected with verified access', [{ state: 'connected', ok: true }], { enabled: true }, true],
   ['removed bank is absent', [{ state: 'removed', ok: true }], {}, false, 'bank_choice_needed'],
-  ['broken access is not connected', [{ state: 'connected', ok: false }], {}, false, 'bank_choice_needed'],
+  ['connected but failed', [{ state: 'connected', ok: false }], {}, false, 'bank_check_failed'],
+  ['connected but check unavailable', [{ state: 'connected', ok: null }], {}, false, 'bank_check_failed'],
+  ['conflicting bank records', [{ state: null, ok: false, mismatch: true }], {}, false, 'bank_unchecked'],
+  ['saved status unknown', [{ state: 'unknown', ok: false }], {}, false, 'bank_unchecked'],
+  ['one good bank preserves the setup rule', [{ state: 'error', ok: true }, { state: 'connected', ok: true }], {}, true],
   ['bank read unavailable', null, {}, false, 'bank_unchecked'],
 ]) test(`bank choice: ${title}`, () => {
   const evidence = healthy(); evidence.bank = bank;
   const result = evaluateFinishedBrain({ corpora: { ...manifest.corpora, bank_feed: config } }, evidence);
   assert.equal(result.finished, finished);
   if (code) assert.ok(result.missing.some(row => row.code === code));
+});
+
+for (const [state, opens, expected] of [
+  ['connected', true, null],
+  ['connected', false, 'bank_check_failed'],
+  ['error', true, 'bank_check_failed'],
+  ['error', false, 'bank_check_failed'],
+  ['reauth_required', true, 'bank_attention'],
+  ['permission_revoked', false, 'bank_attention'],
+  ['removed', false, 'bank_choice_needed'],
+  [null, false, 'bank_choice_needed'],
+]) test(`bank guidance from the saved status: ${state}, opens=${opens}`, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'bank-guidance-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'brain.manifest.json');
+  writeFileSync(path, JSON.stringify({ brain: { domain: 'brain.example.invalid' }, corpora: { bank_feed: { enabled: true } } }));
+  const evidence = healthy(); delete evidence.bank;
+  const calls = [], lines = [];
+  const result = await dispatchFinishedBrain([path, '--json'], {
+    write: line => lines.push(line), finishedBrainReaders: readers(evidence), selfcheckOptions: {
+      resolveKey: () => 'synthetic',
+      request: async (url, init) => {
+        calls.push([init.method, new URL(url).searchParams.get('update_selfcheck')]);
+        return Response.json({ update_selfcheck: state ? [{
+          connection_ref: 'private-sentinel', state, opens,
+          code: opens ? 'BANK_ACCESS_READABLE' : ['removed', 'permission_revoked'].includes(state)
+            ? 'BANK_ACCESS_NOT_APPLICABLE' : 'BANK_ACCESS_REFERENCE_UNREADABLE',
+        }] : [] });
+      },
+    },
+  });
+  assert.deepEqual(calls, [['GET', '1']]);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(JSON.parse(lines[0]), result);
+  assert.equal(result.finished, !expected);
+  assert.deepEqual(result.missing.map(row => row.code), expected ? [expected] : []);
+  const text = finishedBrainLines(result).join('\n');
+  if (expected === 'bank_choice_needed') {
+    assert.equal(result.missing[0].message, 'Connect your bank, or choose that you do not want a bank connection.');
+  } else assert.doesNotMatch(text, /connect your bank/i);
+  if (expected === 'bank_check_failed') assert.equal(result.missing[0].message,
+    'Your bank is connected. Its last check did not finish. Open Connections in your Brain.');
+  if (expected === 'bank_attention') assert.equal(result.missing[0].message,
+    'Your bank needs your help. Open Connections in your Brain.');
+  assert.doesNotMatch(text + lines[0], /private-sentinel|BANK_ACCESS|confidence|\d+%/);
+});
+
+test('doctor gives one next step when both bank checks report the same problem', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'bank-checkup-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'brain.manifest.json');
+  writeFileSync(path, JSON.stringify({ client: { slug: 'fixture' },
+    brain: { domain: 'brain.example.invalid', worker_name: 'fixture' },
+    infrastructure: { cloudflare: { account_id: '1'.repeat(32), storage: 'd1', d1_database_id: '2'.repeat(32), vectorize_index: 'fixture-index' } },
+    corpora: { bank_feed: { enabled: true } } }));
+  const lines = [], calls = [];
+  const pass = () => ({ name: 'Node', status: 'ok' });
+  const result = await cmdDoctor(path, {
+    withAvailableCloudflareToken: fn => fn(), doctorRunAll: async () => [pass()],
+    buildUpgradePauseCheck: pass, buildAnthropicWorkerSecretCheck: pass,
+    buildChecksumDriftCheck: pass, checkBankFeedRedirect: pass, checkPrioritySlice: pass,
+    readOwnerDaily: () => ({ present: false }), reportChecklist: line => lines.push(line),
+    finishedBrainReaders: { ...readers(healthy()), bank: () => {
+      calls.push('access'); return [{ state: 'error', ok: true }];
+    } },
+    readOwnerCheckupEvidence: () => {
+      calls.push('status'); return { sources: [], diagnostics: { bank: [{ state: 'attention' }] } };
+    },
+  });
+  assert.deepEqual(calls, ['access', 'status']);
+  assert.equal(result.finished, false);
+  assert.match(lines.join('\n'), /Your bank is connected\. Its last check did not finish\./);
+  assert.doesNotMatch(lines.join('\n'), /connect your bank/i);
+  assert.equal(lines.filter(line => line.includes('Open Connections')).length, 1);
 });
 
 test('all readers are reached and failures yield only closed owner words', async () => {
@@ -192,11 +270,12 @@ test('Setup function and parsed CLI return identical JSON without writing the ma
   const output = [];
   const result = await dispatchFinishedBrain([path, '--json'], { ...options, write: line => output.push(line) });
   assert.deepEqual(result, direct);
+  assert.equal(output.length, 1);
   assert.deepEqual(JSON.parse(output[0]), direct);
   await assert.rejects(() => dispatchFinishedBrain([path, '--repair'], options), /Use /u);
   const plain = [];
   await cmdFinishedBrain(path, { ...options, write: line => plain.push(line) });
-  assert.deepEqual(plain, ['Brain finished: yes.']);
+  assert.deepEqual(plain, ['Checking what has loaded.', 'Brain finished: yes.']);
   assert.deepEqual(readFileSync(path), before);
 });
 
@@ -298,7 +377,70 @@ test('finished CLI never opens the outer Wrangler credential session', async () 
   assert.equal(credentials, 0);
 });
 
-for (const mode of ['loaded', 'unavailable', '502-once', '502-persistent', '403', 'query-failure']) test(`production bounded source inventory reader: ${mode}`, async t => {
+const completionReceipt = () => ({ contract_version: 3, kind: 'source_freshness', as_of: at,
+  sources: [{ source_id: 'gmail', name: 'gmail', kind: 'gmail', registered: true,
+    connector: { kind: 'gmail', provider: 'google' }, freshness: { state: 'stale' },
+    receipt: { registered_at: '2025-01-01T00:00:00.000Z', last_successful_run_at: '2025-02-01T00:00:00.000Z',
+      latest_run: { outcome: 'failed' } } }] });
+
+for (const [title, edit, gap] of [
+  ['old load and later failure', () => {}, null],
+  ['failed first run', row => { row.receipt.last_successful_run_at = null; }, 'source_not_loaded'],
+  ['missing receipt', row => { delete row.receipt; }, 'sources_unchecked'],
+  ['previous registration', row => { row.receipt.registered_at = at; }, 'source_not_loaded'],
+  ['future receipt', row => { row.receipt.last_successful_run_at = '2027-01-01T00:00:00.000Z'; }, 'source_not_loaded'],
+  ['no proof from status', row => { row.receipt = { status: 'ready', last_check_at: at }; }, 'source_not_loaded'],
+  ['wrong source', row => { row.source_id = 'other'; }, 'sources_unchecked'],
+  ['unknown registration', row => { delete row.registered; }, 'sources_unchecked'],
+  ['bad failure detail', row => { row.last_failure = { http_status: 400 }; }, 'sources_unchecked'],
+  ['bad date', row => { row.receipt.last_successful_run_at = '2025-02-31T00:00:00.000Z'; }, 'source_not_loaded'],
+  ['bad complete flag', (_, body) => { body.complete = 'false'; }, 'sources_unchecked'],
+  ['incomplete', (_, body) => { body.complete = false; }, 'sources_unchecked'],
+  ['truncated', (_, body) => { body.truncated = true; }, 'sources_unchecked'],
+  ['duplicate', (row, body) => { body.sources.push(row); }, 'sources_unchecked'],
+  ['private field', row => { row.receipt.title = 'private-sentinel'; }, 'sources_unchecked'],
+]) test(`completion via daily receipts: ${title}`, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'load-receipt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'brain.manifest.json');
+  writeFileSync(path, JSON.stringify({ ...manifest, brain: { domain: 'brain.example.invalid' } }));
+  const body = completionReceipt();
+  edit(body.sources[0], body);
+  const calls = [], lines = [];
+  const evidence = healthy(); delete evidence.sources;
+  const result = await dispatchFinishedBrain([path, '--json'], { write: line => lines.push(line),
+    finishedBrainReaders: readers(evidence), finishedBrainSourceOptions: {
+      resolveAdminKey: () => 'synthetic', fetchImpl: async (_, init) => {
+        calls.push(JSON.parse(init.body));
+        return Response.json(body);
+      },
+    } });
+  assert.deepEqual(calls, [{ mode: 'freshness' }]);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(JSON.parse(lines[0]), result);
+  assert.equal(result.finished, gap === null);
+  assert.deepEqual(result.missing.map(item => item.code), gap ? [gap] : []);
+  assert.doesNotMatch(lines[0], /private-sentinel|confidence|\d+%/i);
+});
+
+test('update finish reads the same receipts after daily and assistant readback', async t => {
+  const fixture = updateFixture(t, { resume: true, acceptanceOptions: { healthyRetrieval: true } });
+  const evidence = healthy(); delete evidence.sources;
+  evidence.bank = [{ state: 'connected', ok: true }];
+  const calls = [];
+  fixture.options.finishedBrainReaders = readers(evidence);
+  fixture.options.finishedBrainSourceOptions = { resolveAdminKey: () => 'synthetic', fetchImpl: async (_, init) => {
+    calls.push([JSON.parse(init.body), fixture.state().enabled, fixture.events.includes('assistants:refresh')]);
+    return Response.json(completionReceipt());
+  } };
+  t.mock.method(console, 'log', () => {});
+  await fixture.run();
+  assert.deepEqual(calls, [[{ mode: 'freshness' }, true, true]]);
+  assert.match(fixture.closing.join('\n'), /Brain finished: yes\./);
+  assert.equal(fixture.transaction(), null);
+});
+
+for (const mode of ['loaded', 'unavailable', '502-once', '502-persistent', '403', 'query-failure']) test(`production load receipt reader: ${mode}`, async t => {
   const root = mkdtempSync(join(tmpdir(), 'finished-sources-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, 'brain.manifest.json');
@@ -313,23 +455,12 @@ for (const mode of ['loaded', 'unavailable', '502-once', '502-persistent', '403'
     fetchImpl: async (_url, init) => {
       requests++;
       assert.equal(init.method, 'POST');
-      assert.deepEqual(JSON.parse(init.body), { mode: 'bounded', limit: 5000 });
+      assert.deepEqual(JSON.parse(init.body), { mode: 'freshness' });
       if (mode === 'unavailable') return Response.json({ message: 'private-error-sentinel' }, { status: 401 });
       if (mode === '403') return new Response(null, { status: 403 });
       if (mode === 'query-failure') return new Response(null, { status: 503, headers: { 'X-Brain-Inventory-Failure': 'scan:query' } });
       if (mode === '502-persistent' || mode === '502-once' && requests === 1) return new Response(null, { status: 502 });
-      return Response.json({ contract_version: 3, kind: 'source_inventory', complete: true,
-        total: 1, returned: 1, truncated: false, cursor: null, as_of: at,
-        snapshot: { id: `sha256:${'a'.repeat(64)}`, as_of: at, stable: true, total: 1 },
-        recovery_plan_summary: {}, limitations: {}, sources: [{
-          source_id: 'gmail', name: 'gmail', kind: 'gmail', registered: true, zone: null,
-          connector: { kind: 'gmail', provider: 'google', provider_identity_status: 'supported' },
-          configuration: { status: 'partial', missing_subfields: [] },
-          storage: { physical_documents: 1, logical_documents: 1, chunks: 1, readable_documents: 1, unreadable_documents: 0 },
-          readability: { status: 'complete' }, provenance: { status: 'complete', missing_subfields: [] },
-          recovery_plan: { status: 'no_candidates', candidate_documents: 0 }, last_failure: null,
-          freshness: { state: 'ok' }, receipt: { first_stored_ingest_at: at },
-        }] });
+      return Response.json(completionReceipt());
     },
   } });
   const expectedDelays = mode === '502-persistent' ? [10000, 20000, 30000, 40000] : mode === '502-once' ? [10000] : [];
@@ -434,4 +565,49 @@ test('update retains the same diagnostic gaps and ends Done after resuming daily
   assert.match(logs.join('\n'), /One check needs a review/u);
   assert.doesNotMatch(logs.join('\n'), /passed its checks/u);
   assert.equal(fixture.transaction(), null, 'an incomplete install does not re-pause a safe updated runtime');
+});
+
+test('an update can verify the saved choice to run without a daily task', async () => {
+  const evaluate = async (change = () => {}) => {
+    const state = {
+      manifest: { corpora: { bank_feed: { not_wanted: true } }, operations: { daily_refresh: { enabled: false } } },
+      finishOptions: { verifiedOffBeforeUpdate: true },
+      evidence: {
+        daily: { plan: { identity: { id: 'fixture' }, ready: true, enabled: false, sources: [] },
+          schedule: { identity: { id: 'fixture' }, installed: false, enabled: false, verified: true } },
+        sources: { complete: true, sources: [{ name: 'chosen-' + 'a'.repeat(24), kind: 'upload',
+          registered: true, receipt: { last_successful_run_at: at } }] },
+        bank: [], claude: { reachable: true },
+      },
+    };
+    change(state);
+    const observed = [];
+    const result = await checkFinishedBrain({ manifest: state.manifest, finishOptions: state.finishOptions,
+      readers: Object.fromEntries(Object.entries(state.evidence).map(([key, value]) =>
+        [key, () => { observed.push(key); return value; }])) });
+    assert.deepEqual(observed.sort(), ['bank', 'claude', 'daily', 'sources']);
+    return result;
+  };
+  const verified = await evaluate();
+  assert.equal(verified.finish_state, 'passed');
+  assert.equal(verified.finished, true);
+  for (const change of [
+    s => delete s.finishOptions.verifiedOffBeforeUpdate,
+    s => delete s.manifest.operations.daily_refresh.enabled,
+    s => s.evidence.daily.plan.ready = false,
+    s => s.evidence.daily.plan.enabled = true,
+    s => s.evidence.daily.plan.sources.push({ enabled: true, class: 'machine-pull' }),
+    s => s.evidence.daily.schedule.installed = true,
+    s => s.evidence.daily.schedule.enabled = true,
+    s => s.evidence.daily.schedule.verified = false,
+    s => s.evidence.daily.schedule.identity.id = 'another',
+    s => s.evidence.sources.sources[0].receipt = {},
+    s => s.evidence.claude.reachable = false,
+    s => s.manifest.corpora.bank_feed.not_wanted = false,
+  ]) {
+    const result = await evaluate(change);
+    assert.equal(result.finished, false);
+    assert.notEqual(result.finish_state, 'passed');
+    assert.ok(result.missing.length);
+  }
 });

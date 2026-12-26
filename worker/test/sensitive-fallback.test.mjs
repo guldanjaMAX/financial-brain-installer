@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
 import { filterThinkCandidates } from '../src/lib/think-candidate-policy.js';
+import { handleMcp } from '../src/lib/mcp-endpoint.js';
 import { taxQuestionScopeAssessment } from '../src/lib/tax-evidence-scope.js';
 import { POST_LAUNCHER_TEST_COMMANDS } from '../../scripts/run-test-chain.mjs';
 import { scanEnvelope } from '../src/lib/secret-scan.js';
@@ -239,10 +240,41 @@ test('local candidate export independently rejects sensitive marker bytes', asyn
   assert.ok(retrievals > 0, 'export control reached nonempty real retrieval');
   const [out] = localAdapter(t, { [ownQuestions[0]]: body });
   const readable = [...(out.results || []), ...(out.citations || [])];
-  assert.equal(out.answer, null);
-  assert.ok(readable.some(row => row.title === 'Cabinet note' && row.snippet.includes(BENIGN)), 'benign export control is nonempty');
   containsNone(JSON.stringify(out), rejectedMarkers(records), 'local export contains no rejected marker bytes');
-  assert.equal(readable.length, 1, 'only the benign candidate is exported');
+  // A declined draft still gives the dated reading of the permitted record.
+  assert.equal(out.answer, body.answer);
+  assert.match(out.answer, /^Likely relevant: As of 2026-10-15, the record "Cabinet note" says: "[^"]*The cabinet is blue\." \[1\]\.\n/);
+  assert.ok(readable.some(row => row.snippet?.includes(BENIGN)) || out.answer.includes(BENIGN), 'benign export control is nonempty');
+  assert.ok(readable.length > 0);
+  assert.deepEqual([...new Set(readable.map(row => row.title))], ['Cabinet note'], 'only the benign candidate is exported');
+});
+
+test('no phone reply carries bytes of a record that was set aside', async t => {
+  const records = baseRecords(), markers = rejectedMarkers(records);
+  for (const refuse of [false, true]) {
+    const fixture = await setup(t, records, { refuse });
+    const phone = async (name, args) => {
+      const url = new URL('https://fixture.invalid/mcp'), found = [];
+      const response = await handleMcp(fixture.f.env, new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) }), url, {
+        grant: { profile: 'librarian' },
+        think: async body => { const { body: reply } = await fixture.ask(body.q); found.push(reply); return reply; },
+        search: async body => { const reply = await (await fixture.f.post('/api/rag/unified', body, { 'X-Admin-Key': fixture.f.env.ADMIN_KEY })).json(); found.push(reply); return reply; },
+      });
+      const reply = (await response.json()).result;
+      assert.notEqual(reply.isError, true);
+      assert.equal(found.length, 1, 'the reply was made from the real route');
+      return reply;
+    };
+    const asked = await phone('ask', { question: 'What does the cabinet note say?' });
+    const searched = await phone('search', { query: 'What color is the cabinet?' });
+    for (const reply of [asked, searched]) {
+      assert.ok(JSON.stringify(reply).includes(BENIGN), 'the permitted record still reaches the phone');
+      containsNone(JSON.stringify(reply), markers, 'no byte of a record that was set aside');
+    }
+    assert.equal(asked.structuredContent.documents_set_aside, records.length - 1, 'the owner is told that records were set aside');
+    assert.equal(JSON.parse(searched.content[0].text).documents_set_aside, records.length - 1);
+  }
 });
 
 test('mixed refusal retains withholding status and never assigns absence confidence', async t => {

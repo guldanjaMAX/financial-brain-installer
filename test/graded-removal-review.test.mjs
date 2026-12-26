@@ -161,7 +161,7 @@ test(`probe: ${mode} removal work is partial through load, daily and durable sou
 });
 
 for (const kept of [false, true])
-test(`a paired unavailable file ${kept ? 'completes after KEEP' : 'shows its open review'} on the owner row`, async t => {
+test(`a paired unavailable file ${kept ? 'completes after KEEP' : 'is told without asking for anything'} on the owner row`, async t => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const db = await createProductFixture();
   t.after(() => db.close());
@@ -191,9 +191,11 @@ test(`a paired unavailable file ${kept ? 'completes after KEEP' : 'shows its ope
   assert.equal(row.storage.readable_documents, 1);
   assert.equal(result.complete, kept);
   assert.equal(receipt.walk_complete, kept);
-  assert.equal(owner.label, kept ? 'OK' : 'Needs you');
+  assert.equal(owner.label, 'OK');
   if (!kept) {
-    assert.match(owner.sentence, /removal review/i);
+    // The copy stays whatever the owner does, so nobody is asked to review it.
+    assert.equal(owner.sentence, 'Google Drive is up to date. 1 file was deleted in Google Drive, or is no longer shared with you or chosen for your Brain. Your Brain keeps its copy. You do not have to do anything.');
+    assert.doesNotMatch(owner.sentence, /removal review|set aside/i);
     assert.doesNotMatch(owner.sentence, /ask your installer to check the refresh/i);
     assert.doesNotMatch(owner.sentence, /Newer records may be missing. Say|The last update did not finish/i);
   }

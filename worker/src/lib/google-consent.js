@@ -1,3 +1,4 @@
+import { acceptsOwnerHtml, ownerMessageResponse } from './owner-message-response.js';
 /** Owner-account Google consent. Tokens never leave the Worker's sealed D1 row. */
 import { readDriveAccountId, driveAccountIdOK, DRIVE_ACCOUNT_MISMATCH, DRIVE_IDENTITY_MISSING } from './drive-account-identity.js';
 import { openWriter, commit, prepare } from './commit-boundary.js';
@@ -40,7 +41,11 @@ function headers() {
 function cookie(value, maxAge = 600) {
   return `${COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 }
-function callbackResult() {
+function callbackResult(request, accepted = false) {
+  // A stale browser tab must not discard a newer sign-in cookie.
+  if (!accepted && acceptsOwnerHtml(request)) {
+    return new Response(null, { status:303, headers:{...headers(), Vary:'Accept', Location:RESULT+'?retry=1'} });
+  }
   // Remove provider codes and state from the address bar, even on failure.
   return new Response(null, { status: 303, headers: {
     ...headers(), Location: RESULT, 'Set-Cookie': cookie('', 0),
@@ -350,15 +355,22 @@ async function acceptCallback(env, request, url, db, config, epoch, fetchImpl) {
   if (results[preconditions.length].meta?.changes !== 1) return;
   const saved = await db.prepare('SELECT token_sealed FROM google_cloud_connections WHERE tenant_id = ?').bind(TENANT).first();
   if (saved?.token_sealed !== sealed) throw new Error('unavailable');
+  return true;
 }
 
 export async function handleGoogleConsent(env, request, url, path, { fetchImpl = globalThis.fetch } = {}) {
-  if (path === RESULT && request.method === 'GET') return new Response(
-    '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Google return</title><main><p>Google returned to your Brain. Check your connection to finish enabling the reviewed sources.</p><p><a href="/app?view=access&amp;google=manage">Return to Access &gt; Google</a></p></main></html>',
-    { headers: { ...headers(), Refresh: '0; url=/app?view=access&google=manage', 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" } },
-  );
+  if (path === RESULT && request.method === 'GET') {
+    const retry = url.searchParams.has('retry');
+    const href = '/app?view=access&google=manage';
+    return ownerMessageResponse({
+      title: 'Google return',
+      line: retry ? 'Sign-in could not be confirmed. Check your connection and try again.'
+        : 'Google returned to your Brain. Check your connection to finish enabling the reviewed sources.',
+      action: { label:'Return to Access > Google', href },
+    }, 200, { ...headers(), ...(!retry && { Refresh:'0; url='+href }) });
+  }
   const callback = path === GOOGLE_CONSENT_CALLBACK;
-  if (callback && request.method !== 'GET') return callbackResult();
+  if (callback && request.method !== 'GET') return callbackResult(request);
   if (!callback && ![`${GOOGLE_CONSENT_PREFIX}/start`, `${GOOGLE_CONSENT_PREFIX}/status`, `${GOOGLE_CONSENT_PREFIX}/disconnect`, `${GOOGLE_CONSENT_PREFIX}/enroll`].includes(path)) {
     return reply({ error: 'not_found' }, 404);
   }
@@ -372,15 +384,15 @@ export async function handleGoogleConsent(env, request, url, path, { fetchImpl =
     }
     const status = path.endsWith('/status');
     const disconnect = path.endsWith('/disconnect');
-    if (paused(env) && !status) return callback ? callbackResult() : reply({ error: 'paused_for_upgrade' }, 503);
+    if (paused(env) && !status) return callback ? callbackResult(request) : reply({ error: 'paused_for_upgrade' }, 503);
     const config = disconnect ? null : settings(env, url);
     if (callback) {
       const guarded = await guardPublicRequest(env, request, url, path);
-      if (guarded.response) return callbackResult();
+      if (guarded.response) return callbackResult(request);
     }
     const db = env.DB.withSession?.('first-primary') ?? env.DB;
     const epoch = status ? null : await consentEpoch(db);
-    if (!status && epoch === null) return callback ? callbackResult() : reply({ error: 'paused_for_upgrade' }, 503);
+    if (!status && epoch === null) return callback ? callbackResult(request) : reply({ error: 'paused_for_upgrade' }, 503);
     if (disconnect) {
       await db.prepare(`DELETE FROM google_cloud_connections WHERE tenant_id = ? AND ${consentAdmission}`)
         .bind(TENANT, epoch).run();
@@ -389,11 +401,11 @@ export async function handleGoogleConsent(env, request, url, path, { fetchImpl =
       return reply({ connected: false });
     }
     if (callback) {
-      await acceptCallback(env, request, url, db, config, epoch, fetchImpl);
-      return callbackResult();
+      const accepted = await acceptCallback(env, request, url, db, config, epoch, fetchImpl);
+      return callbackResult(request, accepted);
     }
     if (path.endsWith('/start')) return await startConsent(db, config, epoch, requestedCalendar(env) ? CALENDAR_SCOPES : GOOGLE_READONLY_SCOPES);
-    const connection = await db.prepare('SELECT connection_issue FROM google_cloud_connections WHERE tenant_id=?').bind(TENANT).first();
+    const connection = await db.prepare('SELECT connection_issue,claimed,state_hash,token_sealed FROM google_cloud_connections WHERE tenant_id=?').bind(TENANT).first();
     const issue = connection?.connection_issue;
     const message = issue === 'drive_account_mismatch' ? DRIVE_ACCOUNT_MISMATCH : DRIVE_IDENTITY_MISSING;
     if (path.endsWith('/enroll')) {
@@ -401,15 +413,22 @@ export async function handleGoogleConsent(env, request, url, path, { fetchImpl =
       const { enrollGoogleCloudSources } = await import('./google-cloud-enroll.js');
       return reply(await enrollGoogleCloudSources(env, { transport:fetchImpl }));
     }
-    const token = await readGoogleCloudToken(env);
+    // Starting a reconnect retains the previous grant. Read its binding and
+    // the pending state together so that an old grant cannot confirm a new flow.
+    const token = connection?.claimed === 1 && connection.token_sealed
+      ? validateCloudToken(await open(config, 'token', connection.token_sealed)) : null;
+    if (!token || token.consent_state !== connection.state_hash) {
+      return reply({ connected: false, state: 'needs_sign_in', ...(issue ? {issue,message} : {}),
+        scopes: [], calendar_access_update: false, enrollment: {state:'needs_sign_in',enrolled:false,sources:[]} });
+    }
     const { googleCloudEnrollmentStatus } = await import('./google-cloud-enroll.js');
-    return reply({ connected: token !== null, state: token ? 'connected' : 'needs_sign_in',
+    return reply({ connected: true, state: 'connected',
       ...(issue ? {issue,message} : {}),
-      scopes: token ? token.scope.split(/\s+/).filter(Boolean) : [],
-      calendar_access_update: Boolean(token && requestedCalendar(env) && !token.calendar_account), enrollment: await googleCloudEnrollmentStatus(env) });
+      scopes: token.scope.split(/\s+/).filter(Boolean),
+      calendar_access_update: Boolean(requestedCalendar(env) && !token.calendar_account), enrollment: await googleCloudEnrollmentStatus(env) });
   } catch {
     // Provider, database, crypto, and configuration errors never enter logs or responses.
-    return callback ? callbackResult() : reply({ error: 'google_connection_unavailable' }, 503);
+    return callback ? callbackResult(request) : reply({ error: 'google_connection_unavailable' }, 503);
   }
 }
 

@@ -3,6 +3,7 @@
  * rules of Gmail. A scan or a picture gets a note with its name; its words are
  * read only by a computer. The mail's own record says how far its files are, so
  * the saved position stays small and an earlier version can still read it. */
+import {nextItemRetry} from './item-retry.js';
 import {prepare,preparedPayloadDigest} from './commit-boundary.js';
 import {prepareD1RefreshDocument,chunkGeometry} from './store.js';
 import {restampFirstPartySourceProvenance} from './provenance-receipt.js';
@@ -37,9 +38,11 @@ export async function markOutlookFiles(env,envelope) {
     Object.assign(envelope.metadata,{attachment_files:{list,read:list},attachments_omitted:false,attachment_contents_read:true});
     return;
   }
-  const saved=await env.DB.prepare(`SELECT json_extract(meta,'$.attachment_files.read') AS list,json_extract(meta,'$.attachments_omitted') AS omitted
+  const saved=await env.DB.prepare(`SELECT json_extract(meta,'$.attachment_files.read') AS list,
+    json_extract(meta,'$.attachment_files') AS progress,json_extract(meta,'$.attachments_omitted') AS omitted
     FROM documents WHERE doc_uid=? AND deleted_at IS NULL`).bind('outlook:'+envelope.source_id).first();
-  Object.assign(envelope.metadata,{attachment_files:{list},...(saved?.list===list?{attachments_omitted:!!saved.omitted,attachment_contents_read:!saved.omitted}:{})});
+  const progress=saved?.progress?JSON.parse(saved.progress):null;
+  Object.assign(envelope.metadata,{attachment_files:progress?.list===list?progress:{list},...(saved?.list===list?{attachments_omitted:!!saved.omitted,attachment_contents_read:!saved.omitted}:{})});
 }
 
 /** Mail with files nobody looked at yet, or that did not come on an earlier day. */
@@ -129,13 +132,17 @@ export function createOutlookFiles({env,row,encode,receipt}) {
     return done(finished);
 
     async function one({id,parent,meta,name,file}) {
-      const mark=name.slice(-16),tries=meta.attachment_files?.failed?.[mark]??0;
+      const mark=name.slice(-16),prior=meta.attachment_files?.failed?.[mark];
       const passBy=(counts=true)=>{
         Object.assign(files,{at:files.at+1,part:0,parts:0,missed:true,misses:files.misses+1});
-        return done(counts?[patch(parent,{attachment_files:{failed:{[mark]:tries+1}}})]:[]);
+        return done(counts?[patch(parent,{attachment_files:{failed:{[mark]:nextItemRetry(typeof prior==='number'?{attempts:prior}:prior,'unreadable_file',Date.now())}}})]:[]);
       };
       if(long?.name!==name) {
         let status=attachmentPreflightStatus(part(file)),bytes=null;
+        // Old receipts stored a count. The limit belongs to this file,
+        // not to the number of different files missed on the page.
+        const tries=typeof prior==='number'?prior:prior?.attempts??0;
+        if(!status&&prior?.retry_at>Date.now())return passBy(false);
         if(!status&&tries>=TRIES)status='unreadable';
         if(!status) {
           // The runs before this one ended right here without saving anything, so this file is not touched today.
@@ -146,7 +153,8 @@ export function createOutlookFiles({env,row,encode,receipt}) {
           catch(error) {
             // At the start of a run there is room for any file within the limit, so this one is bigger than it said.
             if(error.code==='response_too_large'||error.code==='budget'&&first)status='file_limit';
-            else if(['budget','throttled','needs_reconnect','renew_credential','origin','clock'].includes(error.code)||files.misses>=TRIES-1)throw error;
+            else if(['budget','throttled','needs_reconnect','renew_credential','origin','clock','redirect','cursor'].includes(error.code)||
+              error.retryAt || budget.providerHold)throw error;
             else return passBy();
           }
         }

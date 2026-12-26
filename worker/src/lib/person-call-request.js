@@ -55,7 +55,8 @@ const COMMON = set(`about action actions after agenda all also am any anyone any
   summaries summarise summarize summarized summary take takeaway takeaways task tasks than that them then there these they thing things this
   those through to todo todos together topic topics transcript transcripts under up update updates use very vs well what whats when where
   which while who whom whose why will with without word words work yes yet answer another assigned attendee attendees two three four five
-  six seven eight nine ten couple`);
+  six seven eight nine ten couple next to-do to-dos dos follow-up follow-ups ups assignment assignments homework deliverable deliverables left
+  got receive received unread`);
 const GROUP = set('team teams company folks guys group office side client clients people person firm');
 // Services and assistants are connected to a Brain. Nobody meets them on a call.
 const SERVICE = set('google gmail drive onedrive outlook dropbox quickbooks stripe plaid notion slack hubspot claude chatgpt gpt codex zoom granola otter teams');
@@ -63,6 +64,8 @@ const NUMBER = { two: 2, couple: 2, three: 3, few: 3, four: 4, five: 5, six: 6, 
 const APPOINTMENT = /\b(?:tomorrow|upcoming|next (?:call|meeting|zoom|week|month|time|mon|tues|wednes|thurs|fri|satur|sun)|(?:re)?schedule[ds]?|calendar|book|set up|arrange|cancel|prep(?:are)?|still on|do(?:es)? [a-z' ]{1,30}have(?! (?:from|to)\b)|have i got|am i|are we|is there|are there|when(?:'s| is)|what time is|will i|should i)\b/;
 const MONEY = /\b(?:how much|pay|paid|spend|spent|costs?|charged?|balance|invoices?|owed?|revenue|refund(?:ed)?)\b/;
 const COUNTING = /\b(?:how many|how often|number of)\b/;
+// What somebody has to do because of a call. It stands in the notes, or at the end.
+const STEPS = /\b(?:(?:have|need|got|supposed|left) to do|(?:should|must|do) i do|next steps?|action (?:items?|points?)|to[- ]?dos?|follow[- ]?ups?|tasks?|assign(?:ed|ments?)|homework|deliverables?|promised?|commit(?:ted|ments?)|agreed?|agreements?)\b/;
 const CONTENT = /\b(?:decided?|decisions?|discuss(?:ed)?|talk(?:ed)?|sa(?:id|y)|agreed?|summar(?:y|ies|i[sz]e)|recap|notes?|transcripts?|action items?|next steps?|follow ?ups?|takeaways?|happened|cover(?:ed)?|(?:key|main) points?|important|was|were|did|had)\b/;
 
 export const foldName = value => String(value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
@@ -326,6 +329,10 @@ function contactPhrase(list, lower, today, lastTime) {
     if (!people.length && contact && !/^discuss/.test(word) && [1, 2, 3].some(step => SELF.has(at(i - step)))) people = namesFrom(list, i + 1);
     const later = list.findIndex((item, k) => k > i && item.word === 'with');
     if (!people.length && later > 0) people = namesFrom(list, later + 1);
+    // "Who texted me today" names nobody and asks for the texts of a day.
+    if (!people.length && days && /^(?:text|texted|messaged)$/.test(word) && /^(?:me|us)$/.test(at(i + 1))) {
+      return { kind: 'text', people, qualifiers: [], recent: false, count: 0, linked: true, plural: true, topicAt: 0 };
+    }
     if (!people.length) continue;
     // "Talked to Casey about the lease" is a topic. "What did we talk about" is not.
     const topic = /^discuss/.test(word) ? i : list.findIndex((item, k) => k > i && isTopic(item.word));
@@ -351,11 +358,20 @@ function contactPhrase(list, lower, today, lastTime) {
  * `line` marks a bare search line such as "Casey Rowe call notes". It asks for
  * the newest call only when every word that is left over is a person.
  */
-export function personCallRequest(query, { now = Date.now(), timeZone = null, owner = null, source = null } = {}) {
+export function personCallRequest(query, { now = Date.now(), timeZone = null, owner = null, source = null, dated = false } = {}) {
   if (typeof query !== 'string' || !query.trim() || query.length > 400 || !Number.isFinite(now)) return null;
-  const text = plainText(query), lower = text.toLowerCase(), list = tokens(text);
+  // "Yesterdays meeting", as it is typed on a phone.
+  const text = plainText(query).replace(/\b(yesterday|today|tonight)s\b/gi, "$1's"), lower = text.toLowerCase(), list = tokens(text);
   if (!list.length || list.length > 60 || COUNTING.test(lower) || /^(?:draft|write|send|reply|compose|email)$/.test(list[0].word)) return null;
   const today = localDay(now, timeZone), lastTime = /\blast time\b/.test(lower);
+  // A desktop assistant may ask for the day's conversations before it
+  // knows which of them have replies. Compare both writers on that read.
+  const textList = dated && list.every(item => /^(?:messages?|conversations?|texts?|imessages?|sms|received|incoming|outgoing|sent)$/.test(item.word)) &&
+    (/\b(?:texts?|imessages?|sms)\b/.test(lower) || /^(?:imessages?|messages?|sms)$/i.test(source));
+  if (textList || (/\b(?:texts?|texted|imessages?|sms)\b/.test(lower) && !/\b(?:about|regarding|from (?!yesterday|today|last|this))/.test(lower) &&
+    /\b(?:unanswered|unreplied|(?:haven't|didn't|not|never|no|need|needs|without|yet to) (?:a |my |been )?(?:reply|replied|respond|responded|response|answer|answered|text back))\b/.test(lower))) {
+    return { kind:'text', review:'replies', people:[], about:[], count:1, days:askedDays(lower, today), recent:true };
+  }
   const question = /^(?:what|when|who|which|where|how|did|do|does|have|has|is|are|was|were|can|could|please|tell|show|summari[sz]e|give|recap)$/.test(list[0].word);
   const searchLine = !question && list.length <= 12;
 
@@ -371,8 +387,11 @@ export function personCallRequest(query, { now = Date.now(), timeZone = null, ow
   }
   if (!found) return null;
   if (lastTime) found.recent = true;
+  const steps = found.kind === 'call' && STEPS.test(lower);
+  // "What should I do after yesterday's meeting" comes from a call that is over.
+  const fromCall = steps && /\b(?:from|after)\b/.test(lower);
   // An appointment is a calendar question unless the past is asked for too.
-  if ((APPOINTMENT.test(lower) || MONEY.test(lower)) && !found.recent) return null;
+  if ((APPOINTMENT.test(lower) && !fromCall || MONEY.test(lower)) && !found.recent) return null;
 
   let { people } = found;
   const { topicAt } = found;
@@ -400,9 +419,9 @@ export function personCallRequest(query, { now = Date.now(), timeZone = null, ow
     // over, or words about the past. "My meetings today" asks for the calendar.
     // Texts are never an appointment, so their day is enough: "any texts last night".
     if (found.kind === 'text' ? !found.recent && !days
-      : !found.recent && !(days && (found.linked || found.which) && (days.end < today || CONTENT.test(lower)))) return null;
+      : !found.recent && !(days && (found.linked || found.which || fromCall) && (days.end < today || CONTENT.test(lower) || fromCall && days.end <= today))) return null;
   } else if (!found.linked && !found.recent && !days && question && !people.some(person => person.sure)) return null;
   const count = found.count || (/\b(?:second|2nd|next)[ -]to[ -]last\b|\bbefore (?:the )?last\b/.test(lower) ? 2 : found.plural ? (days ? 5 : 3) : 1);
-  return { kind: found.kind, people: people.slice(0, 3), about: about?.words || [], count: Math.min(count, 5), days, line: searchLine && !found.plural,
+  return { kind: found.kind, people: people.slice(0, 3), about: about?.words || [], count: Math.min(count, 5), days, steps, line: searchLine && !found.plural,
     recent: Boolean(found.recent || days || (!found.plural && found.linked && (question || people.some(person => person.sure)))) };
 }

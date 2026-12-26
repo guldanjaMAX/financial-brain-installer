@@ -1,3 +1,4 @@
+import { retryTask } from "./fixtures/windows-retry-task.mjs";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -143,10 +144,11 @@ for (const [pathKind, owner] of [["ascii", "owner"], ["accented", "ownér"], ["C
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), `daily-registration-probe-${owner}-`)));
   const identity = { id: `v1-${randomBytes(16).toString("hex")}`, principal: `sid:${sid}` };
   const name = `\\Financial Brain Probe\\${identity.id}`;
+  const retryName = name + "-retry";
   const plan = { identity, manifest_path: join(home, "synthetic.manifest.json"), manifest_path_hash: "sha256:path",
     manifest_content_hash: "sha256:content", source_plan_hash: "sha256:sources", cron: "0 9 * * *", timezone: "UTC",
     max_runtime_minutes: 45, enabled: true, ready: true, sources: [] };
-  const adapter = createNativeDailyRefreshAdapter({ platform: "win32", home, environment, taskSpec: { name: () => name },
+  const adapter = createNativeDailyRefreshAdapter({ platform: "win32", home, environment, taskSpec: { name: () => name, retryName: () => retryName },
     spawn: probe.spawn, onTaskXmlDecode: probe.onTaskXmlDecode });
   const definition = buildDailyRefreshDefinition(plan, { platform: "win32", home, includeOwnerLogon: true });
   // Never execute even if this probe happens at the daily clock slot. Register
@@ -159,10 +161,11 @@ for (const [pathKind, owner] of [["ascii", "owner"], ["accented", "ownér"], ["C
     probe.run(() => {
       assert.equal(Boolean(adapter.read(identity)?.exists), false, "the isolated random task is absent before registration");
       attempted = true;
-      adapter.install({ ...definition, serialized });
+      adapter.install({ ...definition, serialized }, { enabled: false });
       const status = statusDailyRefreshSchedule(plan, { platform: "win32", home, adapter });
       assert.equal(status.installed, true, "registration reached the real OS");
       assert.equal(status.enabled, false, "the probe cannot execute");
+      assert.equal(status.state.retry_enabled, false, "the retry cannot execute either");
       assert.equal(status.verified, true, "real schtasks /Query /XML passes the production projection");
       assert.equal(status.definition_matches_plan, true);
       assert.notEqual(status.native_fired, true, "the disabled probe has never run");
@@ -181,10 +184,12 @@ for (const [pathKind, owner] of [["ascii", "owner"], ["accented", "ownér"], ["C
     // path is ours to clean even if verification itself is broken.
     if (attempted) {
       const command = win32Path.join(systemRoot, "System32", "schtasks.exe");
-      const query = spawnSync(command, ["/Query", "/TN", name, "/XML"], { encoding: "utf8", env: environment, windowsHide: true });
-      if (query.status === 0) {
-        const removed = spawnSync(command, ["/Delete", "/F", "/TN", name], { encoding: "utf8", env: environment, windowsHide: true });
-        assert.equal(removed.status, 0, "failure cleanup removed only the isolated probe task");
+      for (const target of [retryName, name]) {
+        const query = spawnSync(command, ["/Query", "/TN", target, "/XML"], { encoding: "utf8", env: environment, windowsHide: true });
+        if (query.status === 0) {
+          const removed = spawnSync(command, ["/Delete", "/F", "/TN", target], { encoding: "utf8", env: environment, windowsHide: true });
+          assert.equal(removed.status, 0, "failure cleanup removed only the isolated probe task");
+        }
       }
       probe.run(() => assert.equal(Boolean(adapter.read(identity)?.exists), false, "cleanup readback proves the task is gone"));
     }
@@ -203,7 +208,9 @@ test("native probe reports safe byte facts on decode and verification failure, w
   for (const outcome of ["good", "decode", "verify"]) {
     const lines = [];
     let reads = 0;
-    const probe = taskXmlProbe({ diagnostic: line => lines.push(line) }, () => {
+    const retries = retryTask();
+    const probe = taskXmlProbe({ diagnostic: line => lines.push(line) }, (_command, args) => {
+      const other = retries.run(args); if (other) return other;
       reads++;
       const text = definition.serialized.replaceAll("\n", "\r\r\n");
       return { status: 0, stdout: Buffer.from(outcome === "decode" ? [0xff, 0xfe, 0x3c]

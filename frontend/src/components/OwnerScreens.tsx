@@ -73,7 +73,7 @@ function AccountDialog({ account, banks, close, changed }: { account: BankAccoun
     <p>{account.institution_label || bank?.institution_label}</p>
     <BankAccountDetails inventory={{ state: "ready", accounts: [account] }} />
     <BalanceDate slug={account.account_slug} />
-    {bank ? <CompleteSync bank={bank} now={Date.now()} zone={banks?.time_zone} /> : <p>Last complete sync unconfirmed.</p>}
+    {bank ? <CompleteSync bank={bank} now={Date.now()} zone={banks?.time_zone} /> : <p>The last full check is not confirmed.</p>}
     {canAssign && (review && selected ? <>
       <p>Assign <strong>{account.masked_identifier}</strong> to <strong>{selected.label}</strong>?</p>
       <div className="slice-actions"><button onClick={save} disabled={busy}>{busy ? "Saving…" : "Confirm assignment"}</button>

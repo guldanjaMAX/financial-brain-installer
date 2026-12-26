@@ -25,7 +25,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { printGuidance } from "./cli-guidance.mjs";
-import { readImessageCaptureProof } from "./imessage-capture-proof.mjs";
+import { captureStatePath, readImessageCaptureProof } from "./imessage-capture-proof.mjs";
 import { ensureImessageRuntime, imessageRuntimePath } from "./imessage-runtime.mjs";
 import {
   buildSchedulerPlan,
@@ -143,12 +143,52 @@ function printSupportReceipt(eventId) {
   printGuidance("Review the exact safe record with: brain support --preview");
 }
 
+// Not switched on: the scheduled run must leave texts that are already saved as
+// they are. New texts carry their names from the capture itself.
+// Run only after this tick's own successful catch-up. The child has released
+// its lock, so take a fresh lifecycle lease and revalidate the manifest pin
+// before using the existing private owner channel for one page.
+export async function repairAfterCapture(result, proof, options = {}) {
+  if (result.status !== "complete" || proof?.complete !== true || !freshCapture(result, proof)) return;
+  const { loadCaptureState, repairSavedTexts } = await import("../connectors/imessage.mjs");
+  const statePath = captureStatePath(result.path);
+  const done = loadCaptureState(statePath, { strict: true }).text_participants;
+  if (done?.binding === result.configHash && done.next === null) return;
+  const lock = options.withBrainLifecycleLock ?? (await import("./brain-lifecycle-lock.mjs")).withBrainLifecycleLock;
+  await lock({ manifestPath: result.path, operation: "ingest" }, async lease => {
+    lease.assertOwned();
+    const plan = buildImessageSchedulerPlan(result.path, options);
+    if (plan.configHash !== result.configHash) throw new Error(IMESSAGE_SCHEDULER_SPEC.configChangedError);
+    const origin = new URL("https://" + plan.manifest.brain.domain);
+    if (origin.host !== plan.manifest.brain.domain || origin.username || origin.password) throw new Error("Invalid host.");
+    const resolveKey = options.resolveAdminKey ?? (await import("../brain.mjs")).resolveAdminKey;
+    const key = resolveKey(plan.path, { ignoreEnvironment: true });
+    if (!key) throw new Error("Missing owner access.");
+    const signal = AbortSignal.timeout(15_000);
+    await repairSavedTexts({ statePath, binding: plan.configHash, chatDbPath: options.chatDbPath,
+      assertOwned: () => lease.assertOwned(),
+      requestPage: async payload => {
+        const response = await (options.request ?? fetch)(new URL("/api/admin/brain/refresh-laptop", origin), {
+          method: "POST", redirect: "error", signal,
+          headers: { "X-Admin-Key": key, "Content-Type": "application/json" },
+          body: JSON.stringify({ source: "imessage", ...payload }),
+        });
+        if (!response.ok) throw new Error("Saved text names could not be checked.");
+        return response.json();
+      } });
+  });
+}
+
+function freshCapture(result, proof) {
+  const observed = Date.parse(proof?.observed_at);
+  return proof?.schedulerPid === process.pid && observed >= Date.parse(result.startedAt) && observed <= Date.parse(result.finishedAt);
+}
+
 // A bounded child also exits zero. Only its own fresh proof distinguishes
 // the end of a page from the end of the local Messages database.
 export function captureLogMessage(result, proof) {
   if (result.status !== "complete") return result.reason || `iMessage capture ${result.status}`;
-  const observed = Date.parse(proof?.observed_at);
-  if (proof?.schedulerPid === process.pid && observed >= Date.parse(result.startedAt) && observed <= Date.parse(result.finishedAt)) {
+  if (freshCapture(result, proof)) {
     if (proof.complete === false && proof.reason === "backlog_pending") return "iMessage capture backlog pending";
     if (proof.complete === true) return "iMessage capture complete" +
       (proof.open > 0 ? ", conversations waiting for delivery" : "") +

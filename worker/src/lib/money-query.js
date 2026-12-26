@@ -1,22 +1,24 @@
 import { readWithPostingChecks } from './ledger-reader.js';
 import {withOwnerCorrections} from './save-anything.js';
-import { readBankBalanceChecks, moneyBankBalanceChecks, bankComparisonUnresolved } from './bank-balance-tie-out.js';
+import { readBankBalanceChecks, moneyBankBalanceChecks, bankComparisonReason, bankComparisonUnresolved } from './bank-balance-tie-out.js';
 import { queryMeasureRisks, queryContextRisks, moneyRiskMateriality, questionMoneyEvidence, requestedMoneyRanking, inferredPostedMeasure } from './money-query-risk.js';
 import { certifyMoneyQuery } from './money-query-certificate.js';
 import { headlineCertificate, checkHeadlineSupport } from './money-headline-support.js';
 import { moneyTypeCertificate } from './money-type-certificate.js';
 import { moneyQueryScopedAccounts } from './money-query-account-scope.js';
-import { moneyDepositParts, moneyMovementExclusions } from './money-query-exclusions.js';
+import { moneyDepositParts, unmatchedTransferDeposits, transferDepositLines, moneyMovementExclusions, moneyQuestionAccounts, ownEntityMoveGaps, summaryWarnings, movementProjection, groupedWarnings, monthlyMoves } from './money-query-exclusions.js';
 import { PENDING_LEAD_DAYS } from './money-pending.js';
-import { moneyMinorText } from './money-format.js';
+import { moneyMinorText, bankPayeeText, moneyPresentation } from './money-format.js';
 import { ownerMoneyDay as ownerLedgerDay } from './money-format.js';
 import { moneyDayArguments } from './local-date-time.js';
 import { moneyBalances } from './money-balances.js';
 import { moneyBankFreshness } from './bank-feed-health.js';
+import { historyCoverageStartSql } from './money-history.js';
 import { bankAnswer, bankAnswerSql, bankLinkAnswers } from './bank-link-answers.js';
+import { readRepeatEvidence } from './money-query-overlap.js';
 import { moneyQueryQuality } from './money-query-quality.js';
 import { PROCESSOR_SWEEP_LOOKBACK_DAYS } from './clean-money-transfers.js';
-import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor, boundMoneyQueryReply, MONEY_QUERY_OFFSET_MAX, moneyQueryPage, presetPage, MONEY_MCP_PAGE_HEADER, MONEY_QUERY_PAGE_ROWS, MONEY_QUERY_DEFAULT_ROWS } from './money-query-contract.js';
+import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, unreadMoneyDays, localDateFor, boundMoneyQueryReply, MONEY_QUERY_OFFSET_MAX, moneyQueryPage, presetPage, MONEY_MCP_PAGE_HEADER, MONEY_QUERY_PAGE_ROWS, MONEY_QUERY_DEFAULT_ROWS } from './money-query-contract.js';
 import { feedReplacementNotes } from './feed-replaces-import.js';
 import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, cleanMoneySnapshotSql, stagedMoneySnapshot, EMPTY_MONEY_MEMBERSHIP_CTE, classifiedMoneyCtes, moneyMembershipDecisions, MoneySnapshotLimitError } from './clean-money.js';
 import { missingPlaidTransferEvidence, readWithOptionalPlaidTransferEvidence } from './transfer-group-label.js';
@@ -34,10 +36,11 @@ import { moneyQueryBankHistory, moneyQueryConfidence, moneyQueryEvidence, readsR
 import { loanProceedsConfidence } from './money-loan-proceeds-confidence.js';
 import { portableMoneyMedian } from './money-query-median.js';
 import { importedCopyNotes } from './feed-import-copies.js';
-import { transactionInput, needsTenantProof, tenantProofSql, pairingWorkProbe, moneyQuerySelection, moneyQueryWindow, isoDay, shiftDay, POSTING_DATE_FLOOR, POSTING_DATE_CEILING } from './money-query-budget.js';
+import { transactionInput, needsTenantProof, tenantProofSql, pairingWorkProbe, moneyQuerySelection, moneyQueryWindow, moneyDateRange, isoDay, shiftDay, POSTING_DATE_FLOOR, POSTING_DATE_CEILING } from './money-query-budget.js';
 import { loopWork, sourceAliases, callerCteNames, loopBounds, loopName, formatWorkMultiplier } from './money-query-plan.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
 import { readBalanceRecomputeSnapshot, balanceRecomputeCtes } from './money-balance-recompute.js';
+import { positionCtes } from './bank-balance-scope.js';
 import { removedAccount, balanceQuestionDay } from './bank-balance-scope.js';
 import { moneyAccountsCte, readMoneyBalanceEvidence, balanceResultScope, positionInputs } from './money-balance-evidence.js';
 import { DISCOVERED_LEDGER_REFERENCE_SQL, DISCOVERED_PROVIDER_CONFLICT_SQL, MONEY_FEED_ASSIGNMENTS_SQL,
@@ -73,7 +76,21 @@ const reasons = {
   preset:'Use preset "tax_payments" with optional year, max_rows or time_zone, or send a SQL query.',
   year:'Pass year as a calendar year integer from 1900 through 2999.',
   value_too_big:'A value in this query grew past the 2,000,000-byte database limit. Return rows instead of aggregating many rows into one cell, or select fewer columns.',
+  too_many_selects:'The database joins at most 5 SELECTs with UNION, EXCEPT or INTERSECT. Use one SELECT with GROUP BY, or join groups of five: SELECT * FROM (five SELECTs) UNION ALL SELECT * FROM (the next five).',
+  too_deep:'The database nests at most 100 conditions, and each AND, OR or + in one row nests one deeper. Put brackets around groups of 25: (a OR b OR c) OR (d OR e OR f).',
+  too_many_columns:'A query here returns at most 98 columns. Return one row per month, account or payee instead of one column for each.',
+  pattern_too_long:"The database reads LIKE and GLOB patterns of at most 50 bytes. For a longer text use instr(lower(column),'the text in lower case') > 0.",
 };
+// D1 refuses SQL that Node's SQLite runs. Name the limit and a form that works,
+// so the next query answers instead of guessing.
+const databaseLimits = [
+  [/too many terms in compound SELECT/i,'too_many_selects'],
+  [/Expression tree is too large/i,'too_deep'],
+  [/too many columns/i,'too_many_columns'],
+  [/LIKE or GLOB pattern too complex/i,'pattern_too_long'],
+  [/string or blob too big|SQLITE_TOOBIG/i,'value_too_big'],
+];
+const databaseLimit = failure => databaseLimits.find(([text]) => text.test(String(failure?.message ?? '')))?.[1];
 const error = (code = 'MONEY_QUERY_INVALID', reason = null, detail = null, limit = null) => {
   const sentence = reason === 'table_not_readable' ? `${detail??'That table'} is not readable. Readable tables and views are listed in brain_money_guide.` :
     reason === 'function_not_allowed' ? `${detail}() is not available. For a median, use window functions.` :
@@ -101,6 +118,8 @@ function transientMoneyRead(failure) {
 }
 
 function sqlError(failure) {
+  const limit = databaseLimit(failure);
+  if (limit) return error('MONEY_QUERY_INVALID',limit);
   const detail = /(?:no such (?:column|table|function): [\w.$]{1,64}|ambiguous column name: [\w.$]{1,64}|near "[^"\n]{0,40}": syntax error|circular reference: [\w$]{1,64})(?![\w.$])/.exec(String(failure?.message ?? ''))?.[0] ?? null;
   return error('MONEY_QUERY_INVALID','sql_error',detail);
 }
@@ -264,6 +283,37 @@ export async function validateMoneySql(sql, read) {
     occurrenceTables:catalogue.some(r=>r.name==='plaid_occurrence_heads'), sql: query, references, prefixEnd, tokens, loopPlan:qp, aliases:sourceAliases(tokens,callerCtes), callerCtes };
 }
 
+// Two independently ranked subqueries can carry the same old observation
+// to different endpoints. Give each SELECT its own membership before ranking.
+function comparisonSql(sql, asOf, currency) {
+  const tokens = tokensOf(sql);
+  if (tokens.filter(t => t.kind !== 'string' && t.v === 'fin_balance_snapshots').length < 2) return sql;
+  const stack = [], edits = [], targets = new Set();
+  for (let i=0; i<tokens.length; i++) {
+    const {v,kind} = tokens[i];
+    if (kind === 'string') continue;
+    if (v === '(') stack.push(i+1);
+    if (v === ')') {
+      const start = stack.pop();
+      if (!targets.has(start)) continue;
+      const part = tokens.slice(start,i);
+      if (!part.some(t => ['row_number','rank','max','limit'].includes(t.v))) continue;
+      const day = balanceQuestionDay(part);
+      if (day === undefined) continue;
+      const past = day && day < asOf.date ? day : null;
+      const inputs = positionCtes({accounts:'mq_balance_accounts',balances:'mq_balance_observations',
+        statements:'mq_balance_statements',day:past,through:past || asOf.date,zone:asOf.time_zone});
+      const offset = tokens[start].start;
+      edits.push([offset, `WITH fin_balance_snapshots AS (WITH ${inputs}
+        SELECT * FROM mq_position${currency ? ` WHERE currency='${currency}'` : ''}) `]);
+    }
+    if (v === 'fin_balance_snapshots' && ['from','join'].includes(tokens[i-1]?.v) && tokens[stack.at(-1)]?.v==='select')
+      targets.add(stack.at(-1));
+  }
+  for (const [at,prefix] of edits.sort((a,b)=>b[0]-a[0])) sql = sql.slice(0,at)+prefix+sql.slice(at);
+  return sql;
+}
+
 const busyDatabases = new WeakMap();
 const runningQueries = new WeakMap();
 const MONEY_DEADLINE_MS = 20_000;
@@ -297,6 +347,19 @@ function snapshotOf(rows) {
   return snapshot;
 }
 
+// Large summaries read all inputs twice. Compare the exact staged inputs
+// in bounded chunks so we need not retain another book. Feed replacements
+// also consult live peers during derivation and must always run both joins.
+async function summaryInputs(records) {
+  if (records.some(r => r.snapshot_kind === 'mq_feed_imports')) return null;
+  const hashes = [], encoder = new TextEncoder();
+  for (let i = 0; i < records.length; i += 128) {
+    const bytes = encoder.encode(JSON.stringify(records.slice(i, i + 128)));
+    hashes.push([...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]);
+  }
+  return JSON.stringify(hashes);
+}
+
 function sameFinancialSnapshot(left, right) {
   // Compare complete records, order independently, never log or persist them.
   // A second read may certify old amounts only when all their evidence agrees.
@@ -322,6 +385,16 @@ const yearCoverageSql = (environment, instant) => `WITH fin_transactions AS MATE
 ), year_counts AS (
   SELECT tenant_id,account_slug,json_group_object(month,n) AS counts,min(first_row) AS first_row,max(last_row) AS last_row
   FROM year_months GROUP BY tenant_id,account_slug
+), year_accounts AS (
+  -- Keep coverage's account and history proof. Joining its other posting
+  -- totals as well as year_counts expands the same duplicate checks twice
+  -- and exceeds SQLite's nesting limit on the linked-account ledger.
+  SELECT a.tenant_id,a.account_slug,a.account_identity,a.identity_basis,a.label AS account_label,
+    a.mask AS account,a.currency,a.last_sync,COALESCE(c.mq_verified,0) AS coverage_verified,
+    ${historyCoverageStartSql('a','h.first_posted','c.mq_verified')} AS covered_from,c.covered_to
+  FROM mq_accounts a
+  LEFT JOIN mq_history h ON h.tenant_id=a.tenant_id AND h.account_slug=a.account_slug
+  LEFT JOIN mq_coverage_proof c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug
 ), feed_accounts AS MATERIALIZED (
   SELECT p.*,b.institution_label,s.account_label,s.currency,h.last_successful_sync_at,
     (b.status='connected' AND b.removed_at IS NULL) AS connected
@@ -337,7 +410,7 @@ SELECT CASE WHEN c.identity_basis='owner_link' THEN c.account_identity END AS li
   (SELECT max(p.connected) FROM feed_accounts p WHERE a.feed_mode='live' AND p.tenant_id=a.tenant_id
     AND ${DISCOVERED_LEDGER_REFERENCE_SQL}) AS connected,
   c.last_sync,${bankAnswerSql} AS bank_answer
-FROM coverage c
+FROM year_accounts c
 JOIN main.fin_accounts a ON a.tenant_id=c.tenant_id AND a.account_slug=c.account_slug AND a.superseded_by_id IS NULL
 LEFT JOIN year_counts m ON m.tenant_id=c.tenant_id AND m.account_slug=c.account_slug
 UNION ALL
@@ -412,8 +485,107 @@ export async function helpBankYearCoverage(env) {
   } catch { return null; }
 }
 
+// For a series the effective day belongs to the row (or the month being
+// closed). Convert transition instants in the owner's zone, including DST.
+// Only numeric seconds and generated dates go into the shared SQL calendar.
+async function seriesBalances(read, tokens, asOf, period) {
+  const events = await read(`SELECT DISTINCT unixepoch(coalesce(q.requested_at,i.removed_at)) AS stamp
+    FROM main.bank_feed_items i LEFT JOIN main.plaid_revocation_outbox q USING(tenant_id,item_ref)
+    UNION SELECT unixepoch(connected_at) FROM main.bank_feed_items`);
+  const calendar = Object.fromEntries(events.filter(e => Number.isSafeInteger(e.stamp))
+    .map(({stamp}) => [stamp,localDateFor({timeZone:asOf.time_zone,now:stamp*1000}).date]));
+  const month = tokens.some((t,i) => t.v==='as_of_date' && tokens[i+1]?.v===',' &&
+    tokens[i+2]?.v==='1' && tokens[i+3]?.v===',' && tokens[i+4]?.v==='7') ||
+    tokens.some(t => t.kind==='string' && t.v==='%y-%m');
+  const last = period?.to < asOf.date ? period.to : asOf.date;
+  const day = month ? `min(date(x.as_of_date,'start of month','+1 month','-1 day'),'${last}')` : 'x.as_of_date';
+  return `(WITH cuts AS MATERIALIZED (
+    SELECT i.tenant_id,'bank-feed:'||i.item_ref AS source_feed,i.status,opened.value AS started,
+      CASE WHEN g.source_feed IS NOT NULL THEN coalesce(closed.value,'${asOf.date}') END AS gone
+    FROM main.bank_feed_items i LEFT JOIN main.plaid_revocation_outbox q USING (tenant_id,item_ref)
+    LEFT JOIN mq_gone g ON g.tenant_id=i.tenant_id AND g.source_feed='bank-feed:'||i.item_ref
+    LEFT JOIN json_each('${JSON.stringify(calendar)}') opened ON opened.key=cast(unixepoch(i.connected_at) AS text)
+    LEFT JOIN json_each('${JSON.stringify(calendar)}') closed ON closed.key=cast(unixepoch(coalesce(q.requested_at,i.removed_at)) AS text)),
+  first_read AS MATERIALIZED (
+    SELECT tenant_id,account_slug,source_feed,min(as_of_date) AS first_day FROM mq_balance_observations
+    WHERE provenance='feed' AND basis_state='confirmed' AND current_minor IS NOT NULL GROUP BY 1,2,3)
+  SELECT ${MONEY_TABLE_COLUMNS.fin_balance_snapshots.map(c=>'b.'+c).join(',')}
+    FROM (SELECT x.*,${day} AS cutoff FROM mq_balance_observations x) b
+    LEFT JOIN mq_deposits a USING (tenant_id,account_slug)
+    LEFT JOIN cuts old ON old.tenant_id=b.tenant_id AND old.source_feed=b.source_feed
+    LEFT JOIN cuts link ON link.tenant_id=a.tenant_id AND link.source_feed=a.source_feed
+    LEFT JOIN first_read f ON f.tenant_id=a.tenant_id AND f.account_slug=a.account_slug AND f.source_feed=a.source_feed
+    WHERE b.cutoff<'${asOf.date}' AND (b.provenance<>'feed' OR old.gone IS NULL OR old.gone>b.cutoff
+      OR link.source_feed IS NULL OR (link.started<=b.cutoff AND (link.gone IS NULL OR link.gone>b.cutoff)
+        AND (link.status<>'connected' OR f.first_day IS NULL OR f.first_day>b.cutoff)))
+  UNION ALL SELECT x.* FROM mq_position x WHERE ${day}>='${asOf.date}' OR x.id<0)`;
+}
+
+// Format only after matching, ordering, grouping and proof. SQL aliases
+// can carry the original payee or description under a different heading.
+function displayBankText(rows, snapshot) {
+  let originals;
+  return rows.map(row => {
+    let copy;
+    for (const [key, value] of Object.entries(row)) {
+      if (typeof value !== 'string' || value.length < 9) continue;
+      const shown = bankPayeeText(value);
+      if (shown === value) continue;
+      if (!/^(payee|description|memo|payer_group|payee_group)$/i.test(key)) {
+        if (!snapshot) continue;
+        originals ??= new Set(snapshot.rows.flatMap(r => [r.payee, r.description]));
+        if (!originals.has(value)) continue;
+      }
+      copy ??= { ...row };
+      copy[key] = shown;
+    }
+    return copy ?? row;
+  });
+}
+
+// A clean-view query can read earlier history for matching without
+// counting it. Only the SQL's own closed posting interval can distinguish
+// that lookback from two conflicting requests for an answer period.
+function earlierHistoryWindow(body) {
+  if (body?.preset !== undefined || typeof body?.sql !== 'string' || body.sql.length > 20000 ||
+      body.to !== undefined || !isoDay(body.from) || !isoDay(body.through) ||
+      !isoDay(body.period_from) || body.through !== body.period_to || body.from >= body.period_from) return false;
+  try {
+    const scope = moneyConfidenceScope({ tokens: tokensOf(body.sql) });
+    return scope?.from === body.period_from && scope.to === body.period_to;
+  } catch { return false; }
+}
+
+// These lists read one calendar year. Days inside one year name that year, and
+// the reply says when it holds more than was asked for.
+const YEAR_LISTS = new Set(['year_coverage', 'tax_payments']);
+async function yearListForDays(env, { period_from, period_to, ...body }, options) {
+  // A start day alone runs through today, and an end day alone opens with its year.
+  const today = localDateFor({ timeZone: body.time_zone || env.BRAIN_TIMEZONE, now: (options.now ?? Date.now)() }).date;
+  const from = period_from ?? String(period_to).slice(0, 4) + '-01-01', to = period_to ?? (from > today ? from : today), year = Number(String(from).slice(0, 4));
+  const unread = (reason, detail) => unreadMoneyDays(unavailableMoneyQuery('MONEY_QUERY_INVALID'), reason, detail);
+  if (!isoDay(from) || !isoDay(to) || from > to) return unread('date_unclear');
+  if (to.slice(0, 4) !== from.slice(0, 4)) return unread('one_year', Number(to.slice(0, 4)) === year + 1 && [year, year + 1]);
+  if (body.year !== undefined && body.year !== year) return unread('date_conflict');
+  const reply = await queryMoney(env, { ...body, year }, options);
+  if (!Array.isArray(reply.rows) || from.endsWith('-01-01') && to.endsWith('-12-31')) return reply;
+  const { period } = moneyPresentation({ now: reply.as_of.local_date + 'T12:00:00Z', timeZone: 'UTC' });
+  return { ...reply, asked_period: { from, to }, note: [`This covers all of ${year}. You asked for ${period(from, to)}, so look only at those days.`,
+    body.preset === 'tax_payments' && 'The totals are for the whole year.', reply.note].filter(Boolean).join(' ') };
+}
+
 export async function queryMoney(env, body, options = {}) {
   body = moneyDayArguments(body, body?.time_zone || env.BRAIN_TIMEZONE);
+  const range = moneyDateRange(body ?? {}) ?? (earlierHistoryWindow(body) ? body : null);
+  if (!range) return unreadMoneyDays(body.preset === 'summary' ? unavailableMoneySummary(body, null, 'MONEY_QUERY_INVALID')
+    : unavailableMoneyQuery('MONEY_QUERY_INVALID'), 'date_conflict');
+  if (YEAR_LISTS.has(body?.preset) && (range.period_from !== undefined || range.period_to !== undefined)) return yearListForDays(env, range, options);
+  // Preserve the clean SQL window (including its matching margin and date
+  // repairs). Only a split pair needs to be assembled before validation.
+  if (body?.preset === undefined && (body?.period_from !== undefined || body?.period_to !== undefined)) {
+    const fullWindow = body.from !== undefined && (body.through !== undefined || body.to !== undefined);
+    body = fullWindow ? { ...body, ...range } : range;
+  }
   // Only identical owner requests share an in-flight result. Internal
   // replays, scoped overviews and custom limits must run with their own guards.
   if (!env.DB || Object.keys(options).some(key => !['defaultPageRows', 'waitUntil'].includes(key)))
@@ -509,6 +681,7 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
   };
   const remaining = () => Math.max(0, Math.min(timeoutMs, MONEY_DEADLINE_MS) - (now() - started));
   timer = setTimeout(expire, remaining());
+  const tooDeep = failure => /\bVIEWs and\/or subqueries nested too deep\b/i.test(failure?.message ?? failure);
   let transientRetried = false;
   const read = async (sql, binds = []) => {
     for (;;) {
@@ -539,7 +712,7 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
         const failed = parts.find(part => part?.success === false);
         if (failed) {
           const failure = new Error(typeof failed.error === 'string' ? failed.error : '');
-          if (transientMoneyRead(failure) || missingPlaidTransferEvidence(failure)) throw failure;
+          if (tooDeep(failure) || transientMoneyRead(failure) || missingPlaidTransferEvidence(failure)) throw failure;
           throw error('MONEY_QUERY_UNAVAILABLE', 'read_failed');
         }
         if (parts.length !== (Array.isArray(sql) && (executeBatch || !execute && env.DB.batch) ? sql.length : 1) ||
@@ -583,6 +756,14 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
     // Sentinels describe lifecycle bounds, never an owner's posting period.
     const sqlDates=checked.tokens.filter(t=>t.kind==='string' && isoDay(t.v) && t.v>=POSTING_DATE_FLOOR && t.v<=POSTING_DATE_CEILING).map(t=>t.v).sort();
     sqlPeriod=sqlScope ? {from:sqlScope.from,to:sqlScope.to} : sqlDates.length ? {from:sqlDates[0],to:sqlDates.at(-1)} : null;
+    // Raw SQL uses its own posted_on bounds. Treat a date pair only as
+    // the declared period there. A mixed clean/raw window stays invalid.
+    if (readsRaw && !usesClean && (window || usesTo)) {
+      const { period_from: from, period_to: to } = moneyDateRange(body);
+      if (!isoDay(from) || !isoDay(to) || from > to) throw error('MONEY_QUERY_WINDOW');
+      period = { from, to };
+      window = null;
+    }
     // A declared period supplies a default, never permission to erase SQL's
     // comparison months. Keep the owner's declaration separate from the read.
     readPeriod=period && {from:[period.from,...sqlDates].sort()[0],to:[period.to,...sqlDates].sort().at(-1)};
@@ -609,7 +790,7 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
       window=parseMoneyWindow({from:recovered.from,through:recovered.to});
       windowAdjustments=recovered.adjustments || [];
     }
-    if(usesTo) {
+    if(usesTo && !(readsRaw && !usesClean)) {
       try {
         const w=moneyQueryWindow(body,usesClean?selection:null,calendar);
         windowAdjustments=w?.adjustments || [];
@@ -643,13 +824,15 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
     const position = balanceDay !== undefined
       ? { day: balanceDay && balanceDay < asOf.date ? balanceDay : null,
           through: balanceDay && balanceDay < asOf.date ? balanceDay : asOf.date, zone: asOf.time_zone } : null;
-    // A series of totals needs both sets of rows. Keep earlier dated readings
-    // and their accounts, but use the current position for the owner's day.
+    // Close each day or month using the links in force then.
     // A list of the stored observations remains a raw history read.
-    const series = readsBalances && !position && checked.tokens.some(t => t.kind !== 'string' &&
-      ['sum','total','avg'].includes(t.v)) && checked.tokens.some(t => t.kind !== 'string' &&
+    const compares = checked.tokens.filter(t => t.kind !== 'string' && t.v === 'fin_balance_snapshots').length > 1 &&
+      checked.tokens.some(t => t.kind !== 'string' && ['row_number','rank','max','limit'].includes(t.v));
+    const series = readsBalances && !position && (compares || checked.tokens.some(t => t.kind !== 'string' &&
+      ['sum','total','avg'].includes(t.v))) && checked.tokens.some(t => t.kind !== 'string' &&
       ['current_minor','available_minor','provider_position_minor'].includes(t.v));
     const membershipDay = series ? { day: null, through: asOf.date, zone: asOf.time_zone } : position;
+    const seriesSource = series ? await seriesBalances(read, checked.tokens, asOf, period) : null;
     let removed = [];
     let amountMinorUnitGaps = [], minorUnitCheckUnavailable = false, summaryExample = null;
     // A JSON array alone is not a receipt: null or incomplete entries must
@@ -665,7 +848,7 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
       return rows;
     };
     let ctes = '';
-    let snapshot, decisions, baseSnapshotSql, snapshotPlan, preflight;
+    let snapshot, decisions, baseSnapshotSql, snapshotPlan, preflight, summaryProof;
     const binds = [];
     let budgetGuard = '';
     const knownCounts = {};
@@ -729,10 +912,11 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
         const omitted=partial?` UNION ALL SELECT 'missing',json_object('currency',currency,'direction',direction,'n',count(*),'minor',SUM(amount_minor),'first',MIN(posted_on),'last',MAX(posted_on)),NULL
           FROM (${input.base}) WHERE pending=0 ${window?`AND posted_on BETWEEN '${(readPeriod||scored||{from:window.from}).from}' AND '${(readPeriod||scored||{to:window.through}).to}'`:''} AND id NOT IN (SELECT id FROM (${input.base} ORDER BY id LIMIT ${limit})) GROUP BY currency,direction`:'';
         const minorUnitSnapshot = simpleFinMinorUnitSnapshotSql(environment);
-        const records = await readWithOptionalPlaidTransferEvidence(plaidEvidence => {
+        const records = await readWithOptionalPlaidTransferEvidence(async plaidEvidence => {
           // Preserve the existing overview and custom-query evidence order.
           // Summaries use the staged plan for both independent observations.
-          snapshotPlan = inline && !summary ? {
+          const direct = inline && !summary;
+          snapshotPlan = direct ? {
             ctes: cleanMoneyCtes(window, false, environment, started),
             sql: cleanMoneySnapshotSql(environment, plaidEvidence),
             finish: rows => rows,
@@ -740,13 +924,27 @@ async function readMoneyQuery(env, body, { timeoutMs = MONEY_DEADLINE_MS, suppor
           // mq_read_guard already checks the same scan limit in this statement.
           // Avoid expanding a second copy of the scan per input reference.
           const source = !partial ? `fin_transactions AS MATERIALIZED (${input.base} LIMIT ${limit + 1})` : input.ctes;
-          baseSnapshotSql=`WITH ${source},${EMPTY_MONEY_MEMBERSHIP_CTE},${snapshotPlan.ctes},mq_read_guard AS MATERIALIZED (${budgetGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
+          const statement = () => `WITH ${source},${EMPTY_MONEY_MEMBERSHIP_CTE},${snapshotPlan.ctes},mq_read_guard AS MATERIALIZED (${budgetGuard}),mq_pair_guard AS MATERIALIZED (${pairGuard})
 SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${snapshotPlan.sql}${omitted} UNION ALL ${minorUnitSnapshot}) AS mq_snapshot WHERE mq_read_guard.ok AND mq_pair_guard.ok`;
-          return read(baseSnapshotSql);
+          baseSnapshotSql = statement();
+          try { return await read(baseSnapshotSql); }
+          catch (failure) {
+            // SQLite may expand every use of a materialized view before it
+            // runs even one row. Reuse the summary plan, with the same two
+            // guards, deadline and independent evidence read. Never replay
+            // an arbitrary failure or the owner's own SELECT here.
+            if (!direct || !tooDeep(failure)) throw failure;
+            snapshotPlan = stagedMoneySnapshot(window, environment, started, plaidEvidence, taxYear, maxBinds, inline);
+            baseSnapshotSql = statement();
+            return read(baseSnapshotSql);
+          }
         });
         try {
           snapshot=snapshotOf(await snapshotPlan.finish(records, read));
+          summaryProof = summary && snapshot.rows.length > 10000 ? await summaryInputs(records).catch(() => null) : null;
           snapshot.partial=partial;snapshot.readFrom=window?.scanFrom ?? null;
+          // Without this evidence a payment is only named as a possible repeat, as before.
+          snapshot.seriesRows=window && !snapshotReading ? await readRepeatEvidence(snapshot.rows,window,ledgerScope('fin_transactions','t'),read).catch(()=>[]) : [];
           decisions=moneyMembershipDecisions(snapshot);
           binds.length=0;
           if (!taxYear && !snapshotReading) ctes=classifiedMoneyCtes(snapshot,binds,window,decisions,{maxBinds,period:readPeriod,accountSlugs,coveragePeriod:scored?.from?scored:null,asOf:asOf.date});
@@ -778,13 +976,16 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
             : limitMoneyConfidence(moneyQueryConfidence({ snapshot, decisions, period, asOf, evidence, truncated }), 'Some tax payments may remain unidentified in the bank records.',
                 'Tax payment receipts showing the type and applied tax period.', 89);
           const feedNotes=[...importedCopyNotes(snapshot,period,null),...feedReplacementNotes(snapshot.feed_imports,period,null)];
-          return boundMoneyQueryReply(taxPaymentPage({
+          const reply = boundMoneyQueryReply(taxPaymentPage({
             ...(feedNotes.length && {feed_replacement_notes:feedNotes}),
             ...dataLabel, preset: 'tax_payments', year: taxYear, posting_year_totals: taxPaymentTotals(posted), rows, complete: !partial && !truncated, truncated,
             truncated_reason: truncated ? 'row_limit' : null,
             as_of, window: { from: period.from, through: period.to }, evidence, confidence, confidence_text: confidenceText(confidence), ms: now() - started,
             note: `${partial ? 'The transaction snapshot is incomplete. ' : ''}${truncated ? 'This list is partial. Increase max_rows for a larger list, up to 1,000 rows. ' : ''}Subtotals cover the listed posting-year rows only. The yearly totals include every tax payment found in the records checked, even if the list is cut short. ${taxJanuary ? 'The following January was searched for tax-payment candidates with memos naming the selected year. Receipts are needed to establish the applied tax period. ' : ''}Transaction tagging is unavailable in this version.`,
           }));
+          for (const key of ['rows', 'groups', 'excluded', 'adjacent_january_candidates'])
+            if (Array.isArray(reply[key])) reply[key] = displayBankText(reply[key]);
+          return reply;
         }
         knownCounts.txn=snapshot.rows.length;knownCounts.coverage=snapshot.coverage.length;knownCounts.transfer_pairs=snapshot.pairs.length;
         break;
@@ -847,6 +1048,9 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
         binds.length=beforeBinds;balanceRead=undefined;balanceReadCtes='';balanceRecomputeUnavailable=true;
       }
     }
+    let projection = usesClean && !summary && !confidenceScope && snapshot && (decisions.some(d => d.estimated) || snapshot.pairs.some(p => !p.proved))
+      ? movementProjection(checked) : null;
+    let movementIds;
     const run = async (present, accountFilter = '', currency = null, checkMinorUnits = true, retried = false) => {
     let executionGuard=budgetGuard;
     if(workGuards.length) {
@@ -855,13 +1059,13 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
     }
     const scopedTable = name => `SELECT a.* FROM main.${name} a WHERE ${ledgerScope(name, 'a')}`;
     const membership = membershipDay ? positionInputs(membershipDay, environment, balanceRead, accountReviewsUnavailable) : '';
-    const balanceSource = !readsBalances ? '' : series ? `(
-      SELECT ${MONEY_TABLE_COLUMNS.fin_balance_snapshots.join(',')} FROM mq_balance_observations WHERE as_of_date<'${asOf.date}'
-      UNION ALL SELECT * FROM mq_position WHERE as_of_date>='${asOf.date}')`
+    const balanceSource = !readsBalances ? '' : series ? seriesSource
       : position ? 'mq_position' : balanceRead ? 'mq_balance_observations' : `(${scopedTable('fin_balance_snapshots')})`;
     const balanceCurrencyCte = !readsBalances ? '' : `fin_balance_snapshots AS MATERIALIZED (
       SELECT * FROM ${balanceSource}${currency?` WHERE currency='${currency}'`:''})`;
-    const accountsCte = position && checked.references.has('fin_accounts') ? `fin_accounts AS MATERIALIZED (
+    // Payments and coverage may join the same inventory. Restrict their
+    // sibling balance observations only, so both legs still have an account.
+    const accountsCte = position && !usesClean && !readsRaw && checked.references.has('fin_accounts') ? `fin_accounts AS MATERIALIZED (
       SELECT a.* FROM (SELECT s.* FROM mq_balance_accounts s WHERE NOT EXISTS (
         SELECT 1 FROM mq_removed r WHERE r.tenant_id=s.tenant_id AND r.account_slug=s.account_slug
           AND s.superseded_by_id IS NULL)) a ${accountFilter})`
@@ -886,7 +1090,8 @@ SELECT mq_snapshot.* FROM mq_read_guard CROSS JOIN mq_pair_guard CROSS JOIN (${s
         'tenant_id',tenant_id,'currency',currency,'amount_minor',amount_minor,
         'direction',direction,'cents',${summary.column},'estimated',estimated,'estimate_reason',estimate_reason)
       FROM txn WHERE ${summary.predicate} ORDER BY estimated,posted_on,id LIMIT 1) END AS mq_example` : '';
-    const sql = !allCtes ? checked.sql : `WITH ${allCtes} SELECT *${summaryColumn} FROM (\n${checked.sql}\n)`;
+    const caller = series && !checked.callerCtes.has('fin_balance_snapshots') ? comparisonSql(checked.sql,asOf,currency) : projection?.sql ?? checked.sql;
+    const sql = !allCtes ? caller : `WITH ${allCtes} SELECT *${summaryColumn} FROM (\n${caller}\n)`;
     // CROSS JOIN fixes the guard before the caller input. An outer WHERE alone
     // can evaluate only after SQLite has already aggregated an oversized input.
     // LIMIT -1 is an optimizer fence: the guard join must preserve caller ORDER BY.
@@ -919,6 +1124,10 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
         ...(readsBalances ? balanceRead?.minorUnits || [] : []), ...evidence,
       ]), ...(minorUnitCheckUnavailable || !checkMinorUnits ? [SIMPLEFIN_MINOR_UNIT_UNAVAILABLE] : [])];
       if (includeEvidence) for (const row of result) delete row[evidenceColumn];
+      if (projection) {
+        movementIds = result.map(row => row.mq_move_ids);
+        for (const row of result) delete row.mq_move_ids;
+      }
       if (summary && result.length) {
         summaryExample = JSON.parse(result[0].mq_example);
         if (summaryExample && !summaryExample.estimated && !summaryExample.estimate_reason) {
@@ -933,6 +1142,13 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       // All final-read fallbacks share one retry, including older-schema
       // compatibility. Persistent failures cannot chain independent retries.
       if(retried)throw failure;
+      // A private group list can push a previously readable row over the
+      // database limit. Retry the original guarded amount once, with the
+      // same inputs and deadline, without guessing which postings it used.
+      if (projection && /string or blob too big|SQLITE_TOOBIG|too many columns|expression tree is too large|statement too long/i.test(String(failure?.message))) {
+        projection = null;
+        return run(present,accountFilter,currency,checkMinorUnits,true);
+      }
       // Older storage can lack optional account reviews independently of the
       // minor-unit receipt. Keep that existing compatibility retry available.
       if (!accountReviewsUnavailable && checked.references.has('fin_accounts') &&
@@ -1009,9 +1225,14 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       (!assessmentPeriod || r.posted_on>=assessmentPeriod.from && r.posted_on<=assessmentPeriod.to) &&
       (!evidenceSlugs || evidenceSlugs.includes(r.account_slug)) &&
       ['account_slug','account_identity','account','tenant_id','side','currency','entity'].every(k=>!assessedScope?.filters?.[k] || r[k]===assessedScope.filters[k]));
-    const immaterialRisk=moneyRiskMateriality({tokens:checked.tokens,result:rows,rows:assessedRows,decisions:assessmentDecisions,contextRows:snapshot?.rows});
+    // A possible own move changes the split between income and spending
+    // even when its share of the total is small. Keep the lower ceiling.
+    const byMonth = confidenceScope && snapshot ? monthlyMoves(snapshot, decisions, confidenceScope) : null;
+    const movementNotes = projection ? groupedWarnings(snapshot, decisions, projection, movementIds.slice(0, kept.length))
+      : snapshot && summary && summary.measure !== 'deposits' ? summaryWarnings(snapshot, decisions, summary, kept) : null;
+    const immaterialRisk=!movementNotes && !byMonth?.size && moneyRiskMateriality({tokens:checked.tokens,result:rows,rows:assessedRows,decisions:assessmentDecisions,contextRows:snapshot?.rows,seriesRows:snapshot?.seriesRows});
     let cleanCheckTooLarge=false,balances,evidence;
-    let guideAssessment;
+    let guideAssessment, unmatched = [], unmapped = false;
     try {
       // Optional assessment follows a successful amount read. Missing global
       // identity/coverage evidence cannot erase an otherwise readable raw slice.
@@ -1043,9 +1264,13 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
           run:(filter,currency)=>run(false,filter,currency)});
       }
       evidence=moneyQueryEvidence({snapshot:assessmentSnapshot,decisions:assessmentDecisions,period:assessmentPeriod,accountSlugs:evidenceSlugs,asOf});
-      if(snapshot && summary?.measure==='deposits')evidence.deposit_parts=moneyDepositParts({snapshot,decisions,period:assessmentPeriod,accountSlugs:evidenceSlugs,totals:rows});
+      if (usesClean && snapshot && !confidenceScope && measure !== 'posted_spending' && summary?.measure !== 'spent') {
+        unmatched = unmatchedTransferDeposits(snapshot, decisions, assessmentPeriod, evidenceSlugs, assessedScope?.filters);
+      }
+      if(snapshot && summary?.measure==='deposits')evidence.deposit_parts=moneyDepositParts({snapshot,decisions,period:assessmentPeriod,accountSlugs:evidenceSlugs,totals:rows,unmatched});
       else if(usesClean && snapshot) {
-        const movements=moneyMovementExclusions({snapshot,decisions,period:assessmentPeriod,accountSlugs:evidenceSlugs});
+        const movements=moneyMovementExclusions({snapshot,decisions,period:assessmentPeriod,accountSlugs:evidenceSlugs,
+          unmatched,risks:movementNotes?.risks,filtered:Boolean(projection)});
         if(movements)evidence.excluded_movements=movements;
       }
       guideAssessment=moneyQueryConfidence({ pendingRequested:pendingRequested,snapshot:assessmentSnapshot,decisions:assessmentDecisions,period:assessmentPeriod,accountSlugs:evidenceSlugs,immaterialRisk,evidence,balances,balanceScope,asOf,balanceAsOf,cleanCheckTooLarge,references:[...checked.references],raw:checked.references.has('fin_transactions'),truncated});
@@ -1064,10 +1289,11 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       ? snapshot.coverage.filter(c=>(!accountSlugs || accountSlugs.includes(c.account_slug)) &&
         ['account_identity','account'].every(k=>!freshnessScope.filters[k] || c[k]===freshnessScope.filters[k])).map(c=>c.account_slug)
       : askedSlugs;
+    const ownerDay = value => ownerLedgerDay(value,env.BRAIN_TIMEZONE)?.day;
     const periodEnd = [period?.to,window?.through,freshnessScope?.to,selection?.rewrites ? sqlPeriod?.to : null].filter(isoDay).sort().at(-1) ||
-      (isoDay(body?.period_end)?body.period_end:null) || ownerLedgerDay(started,env.BRAIN_TIMEZONE)?.day || null;
+      (isoDay(body?.period_end)?body.period_end:null) || ownerDay(started) || null;
     let freshnessGaps, freshnessFailed = false, bankAnswers = new Map();
-    try { ({ gaps:freshnessGaps, answers:bankAnswers } = await moneyBankFreshness(env, { read, periodEnd, now:started, scope:{...freshnessScope,accountSlugs:freshnessAccountSlugs}, ownerDay:value=>ownerLedgerDay(value,env.BRAIN_TIMEZONE)?.day })); }
+    try { ({ gaps:freshnessGaps, answers:bankAnswers } = await moneyBankFreshness(env, { read, periodEnd, now:started, scope:{...freshnessScope,accountSlugs:freshnessAccountSlugs}, ownerDay })); }
     catch {
       freshnessFailed = true;
       freshnessGaps = [{reason:'Bank connection freshness could not be verified.',missing:'A successful connection health read and bank activity through the asked period.'}];
@@ -1090,16 +1316,25 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       if (snapshot && scope) {
         if (!confidenceScope && scope.currenciesSeparated && !rows.every(row => typeof row.currency === 'string' && /^[A-Z]{3}$/.test(row.currency))) scope.currenciesSeparated = false;
         const records = await read([baseSnapshotSql, moneyConfidenceSnapshotSql(checked.replacementTables,checked.occurrenceTables,environment,started)]);
-        const evidence = snapshotOf(await snapshotPlan.finish(records, read));
+        // The batch's connection and pending evidence is always fresh. Only
+        // reuse the classification when every source row is identical.
+        const fresh = r => r.snapshot_kind.startsWith('confidence_');
+        const identical = summaryProof && summaryProof === await summaryInputs(records.filter(r => !fresh(r))).catch(() => null);
+        const evidence = identical ? { ...snapshotOf(records.filter(fresh)), coverage: snapshot.coverage }
+          : snapshotOf(await snapshotPlan.finish(records, read));
         // Unmapped discoveries can matter to an entity/whole-book question,
         // but cannot enlarge an explicit set of asked account identities.
         const discovery = accountSlugs || ['account_slug','account_identity','account'].some(k=>scope.filters?.[k])
           ? [] : evidence.confidence_unassigned;
-        evidence.partial=partial;evidence.readFrom=window?.scanFrom ?? null;moneyMembershipDecisions(evidence);
-        if (!sameFinancialSnapshot(snapshot, evidence)) confidence = unknownMoneyConfidence(
+        evidence.partial=partial;evidence.readFrom=window?.scanFrom ?? null;
+        if (!identical) moneyMembershipDecisions(evidence);
+        if (!identical && !sameFinancialSnapshot(snapshot, evidence)) confidence = unknownMoneyConfidence(
           'The financial snapshot changed between the amount and confidence reads; the original coherent amount is retained.',
           'Repeat one complete bounded read of the requested accounts and dates to obtain matching financial and confidence evidence; changed dollar impact is unknown.');
         else {
+          // Checking the other side needs the whole inventory even when
+          // only the receiving account is named in the question.
+          unmapped = evidence.confidence_unassigned.length > 0;
           // Match inventory filters to the very same frozen public identities.
           // Private connection facts keep their fixed, credential-free shape.
           qualityAccounts = evidence.confidence_accounts.map(a=>({
@@ -1112,8 +1347,12 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
           const evidenceBinds = [...binds];
           const amountSql=confidenceAmountsSql(ctes, scope, evidenceBinds);
           if(evidenceBinds.length>maxBinds)throw new Error('confidence parameter budget');
-          let amounts = await read(amountSql, evidenceBinds);
-          if(explicitPosted) {
+          // Manual summaries use assessStatic below and never filter on a
+          // processor. Avoid projecting the full JSON book again for a score
+          // that is discarded. Keep the independent coverage/discovery batch.
+          const manualSummary = summary && staticEvidence && snapshot.rows.length > 10000;
+          let amounts = manualSummary ? [] : await read(amountSql, evidenceBinds);
+          if(explicitPosted && !manualSummary) {
             const byId=new Map(assessmentDecisions.map(d=>[d.id,d]));
             amounts=assessedRows.map(r=>({...r,kind:byId.get(r.id)?.estimated || byId.get(r.id)?.kind_unproved?'unproved membership':'proved',from_date:r.posted_on,to_date:r.posted_on}));
           }
@@ -1201,6 +1440,12 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     for(const gap of queryMeasureRisks({tokens:checked.tokens,rows:assessedRows,decisions:assessmentDecisions,scope:assessedScope,measure:questionMeasure,accounts:snapshot?.accounts,readFrom:snapshot?.readFrom,contextRows:(snapshot?.rows||[]).filter(r=>(!assessmentPeriod || r.posted_on>=assessmentPeriod.from && r.posted_on<=assessmentPeriod.to) &&
       (!(accountSlugs || ['account_slug','account_identity','account'].some(k=>assessedScope?.filters?.[k])) || evidenceSlugs?.includes(r.account_slug)))}))
       confidence=limitMoneyConfidence(confidence,gap.why,gap.missing,89);
+    if(usesClean && snapshot && !confidenceScope && decisions.some(d=>d.between_entities)) {
+      const asked=await moneyQuestionAccounts({checked,snapshot,read,columns:MONEY_TABLE_COLUMNS.txn,scopedTable:name=>`SELECT a.* FROM main.${name} a WHERE ${ledgerScope(name,'a') || '1=1'}`});
+      const slugs=asked.accountSlugs?.filter(slug=>!evidenceSlugs || evidenceSlugs.includes(slug)) ?? evidenceSlugs;
+      for(const gap of ownEntityMoveGaps({snapshot,decisions,period:assessmentPeriod,accountSlugs:slugs,byEntity:asked.split}))
+        confidence=limitMoneyConfidence(confidence,gap.why,gap.missing,89);
+    }
     const queryCertificate=certifyMoneyQuery(checked);
     const shapeGaps=queryCertificate.certified?[]:[queryCertificate];
     for(const gap of shapeGaps)confidence=limitMoneyConfidence(confidence,gap.why,gap.missing,89);
@@ -1222,9 +1467,18 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       confidence=limitMoneyConfidence(confidence,'The owner time zone is unconfigured at this recent period boundary; the UTC calendar may select a different relative period or hide the remaining part of the owner day.',
         'The owner IANA time zone and confirmation of the asked dates and completed observation through the end of that owner day.',89);
     for (const gap of freshnessGaps) confidence = limitMoneyConfidence(confidence, gap.reason, gap.missing, freshnessFailed ? 0 : 69);
+    const possibleIncome = transferDepositLines(unmatched, snapshot, assessmentPeriod, accountSlugs,
+      Boolean(env[CONNECTOR_READ_SCOPE]) || freshnessFailed || bankTieOut.unavailable ||
+      unmapped || bankTieOut.inventory_incomplete);
+    if (possibleIncome.length && summary?.measure !== 'deposits') {
+      const unknown = possibleIncome.some(line => line.label === 'could not check');
+      confidence = limitMoneyConfidence(confidence,
+        unknown ? 'I could not check all your accounts for a matching payment.' : 'Some deposits marked as transfers were left out.',
+        unknown ? 'Some accounts or days are missing.' : 'Check what these deposits were for.', 89);
+    }
     const unresolvedTieOut = bankTieOut.checks.filter(bankComparisonUnresolved);
     if (unresolvedTieOut.length)
-      confidence = limitMoneyConfidence(confidence,'Bank balance comparisons remain unverified; see coverage.',
+      confidence = limitMoneyConfidence(confidence,bankComparisonReason(bankTieOut.checks),
         'Compare balances and posted activity at the bank.',69);
     if (bankTieOut.unavailable) confidence = limitMoneyConfidence(confidence,bankTieOut.coverage_text,
       'Read the daily bank balance check before treating these figures as verified against the bank.',69);
@@ -1297,12 +1551,18 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     const replacementNotes = [...importedCopyNotes(snapshot,assessmentPeriod,noteAccounts,assessedScope?.filters?.currency),
       ...feedReplacementNotes(snapshot?.feed_imports,assessmentPeriod,noteAccounts,assessedScope?.filters?.currency)];
     for (const why of replacementNotes) confidence.caveats.push({code:'feed_replaces_import',why});
-    const result = { ...dataLabel, ...(replacementNotes.length && {feed_replacement_notes:replacementNotes}), bank_tie_out:moneyBankBalanceChecks(bankTieOut), complete:!partial, evidence, rows: kept, row_count: kept.length, truncated, truncated_reason, note, as_of, ms: now() - started,
+    // The debt records hold no card balances. A total from them says so.
+    const debt = checked.references.has('fin_obligations') && !/\bkind\s*=\s*'note_receivable'/i.test(checked.sql) &&
+      /\b(?:balance|principal)_minor\b|\bSELECT\s+(?:\w+\.)?\*/i.test(checked.sql);
+    const debtNote = `This leaves out ${checked.references.has('fin_balance_snapshots') ? '' : 'card balances and '}any debt that is not linked or recorded.`;
+    const result = { ...dataLabel, ...(possibleIncome.length && { possible_income: possibleIncome }), ...(debt && {debt_note:debtNote}), ...(replacementNotes.length && {feed_replacement_notes:replacementNotes}), bank_tie_out:moneyBankBalanceChecks(bankTieOut), complete:!partial, evidence, rows: kept, row_count: kept.length, truncated, truncated_reason, note, as_of, ms: now() - started,
       confidence: confidenceScope ? confidence : { ...confidence, band: confidence.level }, confidence_text: confidenceText(confidence), window:window?(usesTo || !requestedWindow ? {from:window.from,to:window.through,margin_days:6} : {from:window.from,through:window.through}):null };
+    if (movementNotes) Object.assign(result, movementNotes.lines);
+    if (byMonth?.size) result.monthly_moves = byMonth;
     if (removed.length) result.removed = removed;
     if (!confidenceScope && (!summary || summary.includeCoverage)) {
       const bankHistory = moneyQueryBankHistory({ evidence, snapshot:assessmentSnapshot, from:freshnessScope?.from || assessmentPeriod?.from,
-        to:periodEnd, freshness:freshnessGaps.flatMap(gap => gap.histories || []) });
+        to:periodEnd, ownerDay, answers:bankAnswers, freshness:freshnessGaps.flatMap(gap => gap.histories || []) });
       if (bankHistory.length) result.bank_history_gaps = bankHistory;
     }
     if (!confidenceScope) result.page = moneyQueryPage(pageOffset, orderedPage && body.supports === undefined, kept.length, truncated);
@@ -1351,6 +1611,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       clearTimeout(timer);
       timer = setTimeout(expire, Math.min(remaining(), 2000));
     }
+    if (!summary && (usesClean || readsRaw)) result.rows = displayBankText(kept, snapshot);
     const reply = summary ? moneySummaryReply(summary, result, summaryExample) : boundMoneyQueryReply(result);
     // A saved note about these months travels beside the total it may change.
     const asked = scored?.from ? scored : readPeriod || sqlPeriod;
@@ -1367,7 +1628,8 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     if(e instanceof MoneySnapshotLimitError)throw error('MONEY_QUERY_SCAN_LIMIT');
     if (e?.[internalError]) throw e;
     if(/(?:bad JSON path:|JSON path error near) 'mq_history_limit'/.test(String(e?.message??'')))throw error('MONEY_QUERY_HISTORY_LIMIT');
-    if(/string or blob too big|SQLITE_TOOBIG/i.test(String(e?.message??'')))throw error('MONEY_QUERY_INVALID','value_too_big');
+    const limit=databaseLimit(e);
+    if(limit)throw error('MONEY_QUERY_INVALID',limit);
     throw error('MONEY_QUERY_UNAVAILABLE', 'read_failed');
   } finally { clearTimeout(timer); }
 }

@@ -1,5 +1,6 @@
 import { bankConnectionHealth, bankSyncError } from '../worker/src/lib/bank-feed-health.js';
 import { bankCurrentCheck } from '../worker/src/lib/bank-current.js';
+import { bankWords } from '../worker/src/lib/bank-words.js';
 import { simpleFinNumberLine } from '../worker/src/lib/cloud-sync-status.js';
 import { helpHttpFields } from '../worker/src/lib/help-bank-codes.js';
 
@@ -27,7 +28,7 @@ export function projectBankStatus(body, now, {daily=false}={}) {
     const check=bankCurrentCheck({...bank,health:{...health,...receipt}},new Date(now).getTime());
     const current=health.state==='healthy' && check.current;
     const line=health.state==='healthy' && !current
-      ? check.issue || (receipt.tie_out_reason==='tie_out_gap' ? 'Connected. Your Brain is catching up on transactions and balances.' : 'Bank status is not confirmed.')
+      ? check.issue || (receipt.tie_out_reason==='tie_out_gap' ? 'Connected. '+bankWords(bank,{now:new Date(now).getTime()}).line2 : 'Bank status is not confirmed.')
       : health.status_line;
     return {bank:label(bank.institution_label) || 'A bank',status,
       // Its first load is still under way and nothing is wrong so far.

@@ -261,6 +261,9 @@ try {
   // Static isolation from update and the macOS refusal are both proved below.
   const quickBooksDesktopBridge = join("operations", "quickbooks-desktop-bridge.mjs");
   const dynamicWindowsOnlyFiles = new Set([quickBooksDesktopBridge]);
+  // The first update of a finished Windows 0.4.36 Setup repeats what that Setup already demanded: Windows on x64.
+  // Its exact text, Setup's own refusal and the refusal of a Mac before the value is read are proved below.
+  const setupFirstUpdate = join("operations", "setup-first-update.mjs");
   const updatePathFiles = [
     "brain.mjs", "doctor.mjs", "support-journal.mjs", "support-recovery.mjs",
     "acceptance.mjs", "report.mjs", join("connectors", "google-auth.mjs"),
@@ -269,11 +272,13 @@ try {
     ...inDirectory("ingest", ".mjs"),
     ...inDirectory(join("worker", "src", "lib"), ".js"),
   ].filter((relativePath) => !dynamicFirstSourceArchitectureFiles.has(relativePath) &&
-    !dynamicWindowsOnlyFiles.has(relativePath));
-  // support-journal.mjs is the single allowed reader: it RECORDS the value in a
+    !dynamicWindowsOnlyFiles.has(relativePath) && relativePath !== setupFirstUpdate);
+  // support-journal.mjs is an allowed reader: it RECORDS the value in a
   // support event and never decides anything on it. That is asserted below by
   // calling it, not by trusting the exemption.
-  const archRecordingOnly = new Set(["support-journal.mjs"]);
+  // The Messages program keeps the same rule: it records the value beside the saved Node copy.
+  const messagesRuntime = join("operations", "imessage-runtime.mjs");
+  const archRecordingOnly = new Set(["support-journal.mjs", messagesRuntime]);
   const archBranches = updatePathFiles.filter((relativePath) =>
     !archRecordingOnly.has(relativePath) &&
     archPattern.test(readFileSync(join(ROOT, relativePath), "utf8")));
@@ -298,6 +303,23 @@ try {
     bridgeArchHits.length === 1 && bridgeArchHits[0] === "'x64'" &&
       /for \(const \[view, architecture\] of \[\[32, 'x86'\], \[64, 'x64'\]\]\)/u.test(bridgeSource),
     JSON.stringify(bridgeArchHits));
+  const setupFirstSource = readFileSync(join(ROOT, setupFirstUpdate), "utf8");
+  const setupFirstArchHits = setupFirstSource.match(new RegExp(archPattern.source, "g")) || [];
+  check("the finished Setup's first update names the architecture once, behind both Windows checks, and Setup itself refuses any other",
+    setupFirstArchHits.join() === 'process.arch,"x64"' &&
+      setupFirstSource.includes('requireProof(platform === "win32" && process.platform === "win32" && process.arch === "x64" &&') &&
+      /PROCESSOR_ARCHITECTURE -cne 'AMD64'\) \{ throw 'WINDOWS_X64_REQUIRED' \}/u
+        .test(readFileSync(join(ROOT, "machine-prep", "setup-exe", "setup.ps1"), "utf8")),
+    JSON.stringify(setupFirstArchHits));
+  const { inspectSetupFirst } = await import("../operations/setup-first-update.mjs");
+  const ownArch = Object.getOwnPropertyDescriptor(process, "arch");
+  let archReads = 0, macGuard = null;
+  Object.defineProperty(process, "arch", { configurable: true, enumerable: true, get() { archReads++; return ownArch.value; } });
+  try { await inspectSetupFirst({}, "", { platform: "darwin", environment: {}, home: "" }, {}); }
+  catch (error) { macGuard = error.guard; }
+  finally { Object.defineProperty(process, "arch", ownArch); }
+  check("a Mac is refused there before its processor type is read",
+    macGuard === "machine" && archReads === 0, JSON.stringify({ macGuard, archReads }));
   const staticDesktopImporters = updatePathFiles.filter((relativePath) =>
     /^\s*(?:import|export)\b[^;]*?\bfrom\s*["'][^"']*quickbooks-desktop[^"']*\.mjs["']/mu
       .test(readFileSync(join(ROOT, relativePath), "utf8")));
@@ -365,6 +387,20 @@ try {
     armEvent.arch === "arm64" && intelEvent.arch === "x64" &&
     armEvent.platform === "darwin",
     JSON.stringify({ arm: armEvent.arch, intel: intelEvent.arch }));
+
+  const { sameMessagesNode } = await import("../operations/imessage-runtime.mjs");
+  const savedNode = { version: "24.1.0", arch: "x64", platform: "darwin" };
+  check("the Messages program stays the same one when the owner moves from an Intel to an Apple Mac",
+    sameMessagesNode(savedNode, { ...savedNode, arch: "arm64" }) &&
+    sameMessagesNode({ ...savedNode, arch: "arm64" }, savedNode) &&
+    !sameMessagesNode(savedNode, { ...savedNode, version: "24.2.0" }) &&
+    !sameMessagesNode(savedNode, { ...savedNode, platform: "linux" }) &&
+    !sameMessagesNode(undefined, savedNode),
+    "sameMessagesNode decides on more or less than version and platform");
+  const messagesArchHits = readFileSync(join(ROOT, messagesRuntime), "utf8").match(new RegExp(archPattern.source, "g")) || [];
+  check("the Messages program names the architecture once, in the line that records it",
+    messagesArchHits.length === 1 && /JSON\.stringify\(\{version:process\.versions\.node,arch:process\.arch,platform:process\.platform\}\)/u
+      .test(readFileSync(join(ROOT, messagesRuntime), "utf8")), JSON.stringify(messagesArchHits));
 
   // The one module that does read process.arch ships a native daemon and is
   // not on this path. Prove both halves: brain.mjs never imports it, and its

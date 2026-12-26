@@ -106,6 +106,8 @@ function canResumeGmailCheck(check, observed, policyFingerprint) {
         check.database.generation < observed.database.generation));
 }
 
+const GMAIL_UNREAD_SAVE_ENTRIES = 5000;
+
 async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
   policyFingerprint, read, invalidate, save, maxEntries, expired, onProgress, revisionOf }) {
   let check = state[checkpointKey];
@@ -117,22 +119,50 @@ async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
     const saved = proofs[key];
     return saved.parts?.length && saved.revision === revisionOf(key) && saved.policy_fingerprint === policyFingerprint;
   };
+  // A stale receipt needs no database reply. Finish this work before sampling:
+  // even a successful sample can spend the entire slice. Alternating old and
+  // current receipts must not split every database batch into singletons.
+  const readable = [];
+  let unsaved = 0;
+  for (const key of keys) {
+    if (reusable(key)) { readable.push(key); continue; }
+    if (maxEntries <= 0 || expired()) {
+      if (unsaved) save();
+      return false;
+    }
+    invalidate(key);
+    delete proofs[key];
+    if (check) {
+      check.complete = false;
+      if (check.verified) delete check.verified[key];
+    }
+    maxEntries--;
+    if (++unsaved === GMAIL_UNREAD_SAVE_ENTRIES) { save(); unsaved = 0; }
+    onProgress?.();
+  }
+  if (!readable.length) {
+    if (check) delete state[checkpointKey];
+    if (unsaved || check) save();
+    return true;
+  }
+  if (unsaved) save();
+  if (maxEntries <= 0 || expired()) return false;
+  keys = readable;
   const digests = new Map(keys.map(key => [key, signature(key)]));
   const pendingAtSavedCut = keys.filter(key => check?.verified?.[key] !== digests.get(key));
-  const sampleKey = pendingAtSavedCut.find(reusable) ?? keys[0];
+  const sampleKey = pendingAtSavedCut[0] ?? keys[0];
   const first = proofs[sampleKey];
-  const firstParts = first.parts?.length ? first.parts : [{ source_id: sampleKey.split(":").slice(1).join(":") }];
   const sample = [];
   // The first pending batch also observes the cut. A run with time for one
   // request can then commit new proofs instead of rereading a verified prefix.
-  for (const key of pendingAtSavedCut.slice(pendingAtSavedCut.indexOf(sampleKey), maxEntries)) {
+  for (const key of pendingAtSavedCut.slice(0, maxEntries)) {
     const saved = proofs[key];
-    if (!reusable(key) || sample.length + saved.parts.length > 50 ||
+    if (sample.length + saved.parts.length > 50 ||
         saved.geometry?.size !== first.geometry?.size || saved.geometry?.overlap !== first.geometry?.overlap) break;
     sample.push(...saved.parts);
   }
   if (expired()) return false;
-  const observed = await read({ proof: { ...first, parts: sample.length ? sample : firstParts.slice(0, 1) },
+  const observed = await read({ proof: { ...first, parts: sample.length ? sample : first.parts.slice(0, 1) },
     gmailPreviousCut: validDatabase(check?.database) ? check.database.nonce : null });
   if (!observed || !validDatabase(observed.database)) return false;
   if (!canResumeGmailCheck(check, observed, policyFingerprint) || typeof check.verified !== "object" || check.verified === null) {
@@ -195,16 +225,6 @@ async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
       if (!await flush()) return false;
       partsInBatch = 0;
     }
-    if (!reusable(key)) {
-      if (!await flush()) return false;
-      partsInBatch = 0;
-      invalidate(key);
-      delete proofs[key];
-      check.after = key;
-      save();
-      onProgress?.();
-      continue;
-    }
     batch.push(key);
     partsInBatch += saved.parts.length;
   }
@@ -226,13 +246,13 @@ export function setPartReadbackSleepForTest(fn) { sleepMs = fn; }
  * invalidate the affected part without replaying an intact sibling.
  */
 export async function readCurrentIngestParts({ base, adminKey, source, envelopes, proof, request = fetch,
-  assertOwned, deadlineAt = Infinity, now = Date.now, matchCalendarRevision = false, gmailPreviousCut, keptSourceIds }) {
-  const candidates = envelopes || proof?.parts || [];
+  assertOwned, deadlineAt = Infinity, now = Date.now, matchCalendarRevision = false, deferProofTimeout = false, gmailPreviousCut, keptSourceIds, pictureId }) {
+  const candidates = envelopes || proof?.parts || (pictureId ? [{source_id:pictureId}] : []);
   if (!candidates.length) return null;
   const ids = candidates.map(part => part.source_id);
   if (new Set(ids).size !== ids.length) throw new Error('Part readback needs unique identities.');
   const confirmed = [];
-  let database, geometry, previousCutPreserved;
+  let database, geometry, previousCutPreserved, picturePages;
   for (let offset = 0; offset < ids.length; offset += 50) {
     assertOwned?.();
     const selected = ids.slice(offset,offset+50);
@@ -241,7 +261,8 @@ export async function readCurrentIngestParts({ base, adminKey, source, envelopes
       const remaining = deadlineAt - now();
       if (remaining <= 0) throw Object.assign(new Error('Part readback deadline reached.'), {reason:'requestDeadline'});
       response = await request(`${base}/api/admin/brain/ingest-part-proof`, {
-        method:'POST', redirect:'error', headers:{'Content-Type':'application/json','X-Admin-Key':adminKey},
+        method:'POST', redirect:'error', headers:{'Content-Type':'application/json','X-Admin-Key':adminKey,
+          ...(pictureId ? {'X-Brain-Picture-Check':'1'} : {})},
         body:JSON.stringify({source,source_ids:selected,...(matchCalendarRevision ? {calendar_revision:true} : {}),
           ...(gmailPreviousCut !== undefined ? { gmail_previous_cut: gmailPreviousCut } : {})}), signal:AbortSignal.timeout(Math.min(30000,Math.ceil(remaining))),
       });
@@ -257,7 +278,15 @@ export async function readCurrentIngestParts({ base, adminKey, source, envelopes
       await sleepMs(wait);
     }
     if (!response.ok) throw Object.assign(new Error('Current database part readback failed; source work remains pending.'), {status:response.status});
-    const body = await response.json();
+    let body;
+    try { body = await response.json(); }
+    catch (error) {
+      if (deferProofTimeout && ["AbortError", "TimeoutError"].includes(error?.name) && now() >= deadlineAt) {
+        assertOwned?.();
+        throw Object.assign(new Error('Part readback deadline reached.', {cause:error}), {reason:'requestDeadline'});
+      }
+      throw error;
+    }
     const g = body?.geometry;
     if (body?.source !== source || !validDatabase(body.database) || !Array.isArray(body.parts) ||
         !Number.isInteger(g?.size) || g.size < 256 || g.size > 1800 || !Number.isInteger(g.overlap) || g.overlap < 0 || g.overlap >= g.size ||
@@ -265,6 +294,16 @@ export async function readCurrentIngestParts({ base, adminKey, source, envelopes
         body.parts.some(p=>!selected.includes(p.source_id) || !/^[a-f0-9]{64}$/.test(p.content_hash) || !Number.isInteger(p.chunk_count) || p.chunk_count < 1 || p.chunk_count > 512) ||
         (database && (!sameDatabase(database,body.database) || geometry.size !== g.size || geometry.overlap !== g.overlap))) {
       throw new Error('Current database part readback changed or was invalid; source work remains pending.');
+    }
+    // Folder checkpoints have the original byte hash, not a part receipt.
+    // Requesting only the prior counts never manufactures acceptance proof.
+    if (pictureId) {
+      // Keep the regular proof and its audit fingerprint stable on every part.
+      for (const part of body.parts) {
+        if (part.source_id === pictureId) picturePages = part.picture_pages;
+        delete part.picture_pages;
+      }
+      if (!proof && !envelopes) return { picturePages };
     }
     if (offset === 0) previousCutPreserved = body.previous_cut_preserved === true;
     database = body.database; geometry = g;
@@ -286,5 +325,5 @@ export async function readCurrentIngestParts({ base, adminKey, source, envelopes
           (envelopes || (proof.geometry?.size === g.size && proof.geometry?.overlap === g.overlap))) confirmed.push(part);
     }
   }
-  return { database, geometry, parts:confirmed, ...(gmailPreviousCut !== undefined ? { previousCutPreserved } : {}) };
+  return { database, geometry, parts:confirmed, ...(pictureId ? { picturePages } : {}), ...(gmailPreviousCut !== undefined ? { previousCutPreserved } : {}) };
 }

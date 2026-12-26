@@ -360,6 +360,18 @@ export function mailQuestion(query, { now = Date.now(), timeZone = 'UTC', source
   const question = String(query ?? '');
   if (!question.trim() || question.length > 400) return null;
   const zone = retrievalTimeZone(timeZone), channel = mailChannel(source);
+  // After finding a sender, desktop search often sends just their display
+  // name and address with a date bound. Do not turn a general contact or
+  // topic search into a mailbox query.
+  const named = from && (!source || channel) &&
+    /^(\p{Lu}[\p{L}'’-]+)(?: \p{Lu}[\p{L}'’.-]*){1,4} ([\w.+-]+@[\w.-]+\.[a-zA-Z]{2,})$/u.exec(question.trim());
+  if (named && named[2].split('@')[0].toLowerCase().includes(named[1].toLowerCase())) {
+    const range = filterRange({ from, to }, zone);
+    if (range && range.start < range.end) return {
+      provider:{ gmail:'gmail', outlook:'microsoft' }[channel] ?? null, sender:named[2], inbox:channel === 'inbox',
+      range, count:false, all:false, limit:1, asked:null, unread:false, reply:false, read:false,
+    };
+  }
   const sentences = sentencesOf(question).filter(sentence => !GREETING.test(sentence));
   if (!sentences.length) sentences.push('');
   const instructions = sentences.filter((sentence, i) => i && listing(sentence));

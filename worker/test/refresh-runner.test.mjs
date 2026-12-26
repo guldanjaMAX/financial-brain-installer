@@ -323,3 +323,54 @@ test('two exhausted sources cannot reserve both cloud turns ahead of eligible wo
     .all().map(row => row.source), ['ready', 'waiting']);
   assert.deepEqual(f.state(), before, 'exhausted source keeps its cursor, lease and retry debt');
 });
+
+test('a quiet terminal page cannot certify a source with unread items, and recovery releases it', async t => {
+  const f = fixture(t);
+  const r = await runner();
+  const source = 'calendar';
+  f.db.exec("CREATE TABLE google_cloud_connections(id TEXT);CREATE TABLE owner_removals(family_uid TEXT,restored_at TEXT);ALTER TABLE refresh_sources ADD COLUMN last_failure_code TEXT");
+  f.db.exec(readFileSync(new URL('../../migrations/d1/0101_history_load.sql', import.meta.url),'utf8'));
+  f.db.exec(readFileSync(new URL('../../migrations/d1/0092_provider_signin.sql', import.meta.url),'utf8'));
+  await r.enrollRefreshSource(f.env, {source,kind:'calendar',binding,cursorFormat:'fixture-v1',cursor:'0',bridgeVersion:'fixture-v1',mode:'cloud'});
+  const token = JSON.stringify({kind:'ITEM_CLOUD_RETRY',folder:null,waiting_since:START,attempts:1,retry_at:START+900000,reason:'event'});
+  f.db.prepare("INSERT INTO refresh_history_items(source,item_id,epoch,state,obligation) VALUES('calendar','x',0,'blocked',?)").run(token);
+  let calls = 0;
+  const a = {...adapter(f),next:async () => {
+    calls++;
+    return {complete:true,nextCursor:String(calls),guards:calls === 1 ? [] :
+      [prepare("DELETE FROM refresh_history_items WHERE source='calendar' AND item_id='x'")]};
+  }};
+  const run = () => r.runRefreshSource(f.env,source,'cloud',a,{now:()=>0});
+  const state = () => f.db.prepare("SELECT * FROM refresh_sources WHERE source='calendar'").get();
+  const pending = await run();
+  assert.equal(calls,1);
+  assert.equal(state().cursor,'1');
+  assert.equal(pending.code,'partial');
+  assert.equal(state().outcome,'partial');
+  assert.equal(state().last_success_at,null);
+  f.now += 900000;
+  assert.equal((await run()).code,'complete');
+  assert.equal(calls,2);
+  assert.equal(state().outcome,'complete');
+  assert.equal(state().last_success_at,f.now);
+});
+
+test('laptop finishes the page but reports partial until the last item is read', async () => {
+  const {createLaptopRefreshBridge} = await import('../../operations/laptop-refresh-bridge.mjs');
+  let calls = 0, releases = 0;
+  const client = {
+    claimLaptop: async () => ({binding,cursor:'0'}),
+    coverLaptop: async () => ({outcome:'checkpoint',cursor:'1',complete:true,waiting:++calls === 1}),
+    finishLaptop: async (_source,_owned,{failed}) => { assert.equal(failed,false); releases++; },
+  };
+  const adapter = {binding,next:async () => ({complete:true,nextCursor:'1',proposal:{}})};
+  const bridge = createLaptopRefreshBridge({client,adapter,now:()=>0});
+  const run = () => bridge.run({state:{source:'calendar'},lease:{assertOwned(){}}});
+  const result = await run();
+  assert.equal(calls,1);
+  assert.equal(releases,1);
+  assert.equal(result.status,'partial');
+  assert.equal((await run()).status,'complete');
+  assert.equal(calls,2);
+  assert.equal(releases,2);
+});

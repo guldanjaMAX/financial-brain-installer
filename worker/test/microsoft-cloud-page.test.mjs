@@ -67,8 +67,10 @@ test('missing calendar access has a direct reconnect action instead of an import
  assert.equal(f.nodes.enable.hidden,true);assert.match(f.nodes.connect.className,/btn-secondary/);
 });
 test('actual consent, callback enrollment and disconnect retain the same-origin request boundary',async()=>{
- const f=await mount({connected:true,enrollment:{enrolled:false,state:'prepared',sources:[]}},{pending:true});
- assert.equal(f.calls.filter(c=>c.path.endsWith('/enroll')).length,1,'saved consent marker reaches enrollment');
+ const f=await mount({connected:true,enrollment:{enrolled:false,state:'prepared',sources:[{kind:'outlook',enrolled:false}]}},{pending:true});
+ assert.deepEqual(f.calls.map(c=>c.options.method),['GET']);
+ await f.nodes.enable.listeners.click();await f.settle();
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/enroll')).length,1,'explicit approval reaches enrollment once');
  await f.nodes.connect.listeners.click();await f.settle();assert.equal(f.navigation.length,1);
  assert.equal(new URL(f.navigation[0]).hostname,'login.microsoftonline.com');
  await f.nodes.disconnect.listeners.click();await f.settle();assert.equal(f.nodes.status.textContent,introduction);

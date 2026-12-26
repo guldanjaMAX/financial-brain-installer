@@ -20,7 +20,7 @@ export function createUpdateReadRetry({ deadlineAt = Infinity, now = Date.now,
     if (delay === undefined || now() + delay >= deadlineAt) return 0;
     attempt++;
     await sleep(delay);
-    return Math.max(0, deadlineAt - now());
+    return Math.max(0, Math.floor(deadlineAt - now()));
   };
 }
 

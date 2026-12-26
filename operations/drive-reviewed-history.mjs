@@ -4,7 +4,7 @@ import { driveId, driveToken } from '../worker/src/lib/drive-history-protocol.js
 // A separate, requested metadata walk. It cannot write a file, move the
 // feed token, settle a removal or reuse a partially checked folder.
 export async function verifyDriveHistory({ drive, getToken, state, policy, sourceName,
-  policyFingerprint, scannerFingerprint, readStoredInventory, readFamily, readParts,
+  policyFingerprint, readPolicy = policyFingerprint, scannerFingerprint, readStoredInventory, readFamily, readParts,
   deadlineAt, now, assertOwned }) {
   const cut = state.drive_progress_recheck?.database;
   if (!cut || !state.drive_progress_recheck.complete || !scannerFingerprint ||
@@ -55,7 +55,7 @@ export async function verifyDriveHistory({ drive, getToken, state, policy, sourc
         const scanned = state.drive_scanned_versions?.[uid];
         if (!Number.isFinite(Date.parse(item.modifiedTime)) || documents.has(uid) ||
             state.done[uid] !== version || proof?.revision !== version ||
-            proof.policy_fingerprint !== policyFingerprint || proof.parts?.length !== 1 ||
+            proof.policy_fingerprint !== readPolicy || proof.parts?.length !== 1 ||
             proof.parts[0].source_id !== item.id || (state.credential_scanner_fingerprint !== scannerFingerprint &&
               (scanned?.version !== version || scanned.fingerprint !== scannerFingerprint))) return 0;
         documents.set(uid, proof);

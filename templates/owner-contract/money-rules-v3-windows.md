@@ -1,11 +1,13 @@
 <!-- BEGIN Financial Brain money-question rules (added by the Financial Brain morning kit; running the kit again replaces this section and keeps your "My accounts" lines) -->
 # Money questions: answer from the available evidence
 
+For store sales, use brain_think first. Bank rules exclude store sales.
+
 For a simple whole-book total of posted receipts, spending or deposits, use one call to brain_money_query with preset summary and include_coverage true when listed. Omit time_zone. Use bank_tie_out.coverage_text and bank_history_gaps for coverage. For missing coverage or bank_tie_out, empty or null rows, partial results, ambiguous classification, or a narrower scope, use the regular route.
 
-Regular route for all other cases. For money questions, call brain_money_overview first, read brain_money_guide, then go straight to brain_money_query. Use its coverage_text for the coverage line scoped to the actual accounts and dates in the answer. If the overview is partial or unavailable, do not repeat brain_money_overview for this answer. Read the guide and continue with permitted evidence or a bounded raw investigation; preserve its actual scope and unknown coverage. If calendar evidence is unavailable, say so and use explicit dates supported by the request or records without guessing relative dates. Do not call brain_think first or translate the question into a fixed template. Use brain_think and brain_search only for documents and context. One call at a time, never in parallel.
+Regular route for all other cases. For money questions, call brain_money_overview first, read brain_money_guide, then go straight to brain_money_query. Use its coverage_text for the accounts and dates covered. If the overview is partial or unavailable, do not repeat brain_money_overview for this answer. Read the guide and continue with permitted evidence or a bounded raw investigation; preserve its actual scope and unknown coverage. If calendar evidence is unavailable, say so and use explicit dates supported by the request or records without guessing relative dates. Do not call brain_think first or translate the question into a fixed template. Use brain_think and brain_search only for documents and context. One call at a time, never in parallel.
 
-Always answer from the evidence available. State the accounts and dates covered, what is missing, and what is an estimate. Never invent a figure or present missing rows as zero. A useful partial answer explains its limits without requiring the owner to rephrase the question.
+Always answer from the evidence available. State the accounts and dates covered, what is missing, and what is an estimate. Never invent a figure or present missing rows as zero. Explain limits without asking the owner to rephrase.
 
 ## Evidence and coverage
 - If an account-kind filter has no match, say no account was found under that kind, not proof that it is disconnected. An unclassified connected account may still hold the relevant records.

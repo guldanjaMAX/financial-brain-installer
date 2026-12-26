@@ -1,5 +1,7 @@
-import { removedBankSql, replacedReadingSql } from "./bank-balance-scope.js";
+import { boundSourceSql, removedBankSql, removedDepositSql, replacedReadingSql } from "./bank-balance-scope.js";
 import { accountKindReviewSql, applyAccountKindReview, effectiveAccountKindSql } from "./fin-account-kinds.js";
+import { currentMoneyLinksSql } from "./feed-replaces-import.js";
+import { bankDayForOwner } from "./money-format.js";
 
 /**
  * fin-d1 — the read path over the structured financial ledger (migration 0015).
@@ -202,7 +204,8 @@ export async function ledgerAccounts(env, { tenantId = DEFAULT_TENANT, entitySlu
             a.provenance, a.source_doc_uid, a.source_locator, a.source_feed,
             a.confidence_bp, a.basis_state, a.unparsed_reason,
             c.coverage_status, c.covered_from, c.covered_to,
-            c.covered_via_account_slug, c.basis_note, c.computed_at
+            c.covered_via_account_slug, c.basis_note, c.computed_at,
+            CASE WHEN c.provenance='feed' THEN c.computed_at END AS checked_at
        FROM fin_accounts a
        LEFT JOIN fin_account_coverage c
               ON c.account_slug = a.account_slug
@@ -242,7 +245,7 @@ export async function ledgerAccounts(env, { tenantId = DEFAULT_TENANT, entitySlu
         ? "partial" : row.coverage_status === "complete" && !row.covered_from
         ? "missing" : row.coverage_status || null,
       covered_from: row.covered_from || null,
-      covered_to: row.covered_to || null,
+      covered_to: bankDayForOwner(row.covered_to, row.checked_at, env.BRAIN_TIMEZONE),
       covered_via_account_slug: row.covered_via_account_slug || null,
       coverage_note: row.coverage_status === "complete" && /^Read from a bank export covering /i.test(row.basis_note || "")
         ? "Coverage is unproven: a legacy partial import may have widened this interval. Retain every transaction and independently review the source interval before certifying a total or zero."
@@ -454,10 +457,15 @@ export async function ledgerCashPosition(
       reason: a.balance_role === "liability" ? "money_owed_not_held" : "not_a_deposit_account",
     }));
 
+  // SimpleFIN can hand over a balance hours after the bank gave it. The balance
+  // check keeps that moment; without one, the time of saving has to do.
+  const moments = (await safeAll(env, `SELECT 'simplefin-'||substr(account_ref,5) AS account_slug, as_of
+    FROM bank_balance_checks WHERE tenant_id = ? AND provider = 'simplefin' AND as_of IS NOT NULL`, [tenantId])).results;
   const figures = new Map(), removed = [], considered = [];
   let balanceUnavailable = false;
   for (const account of deposits) {
-    const read = await confirmedBalanceFor(env, tenantId, account.account_slug, asOf);
+    const read = await confirmedBalanceFor(env, tenantId, account.account_slug, asOf,
+      moments.filter((check) => check.account_slug === account.account_slug));
     balanceUnavailable = balanceUnavailable || read.unavailable;
     if (read.removed) {
       removed.push({ account_slug: account.account_slug, label: account.label,
@@ -466,6 +474,24 @@ export async function ledgerCashPosition(
     }
     considered.push(account);
     if (!conflicts.includes(account)) figures.set(account.account_slug, read.figure);
+  }
+  // An approved bank/file pair is one deposit. Decide after removal so
+  // a retained file balance can stand on its own.
+  if (considered.some(a => a.feed_mode === "manual") && considered.some(a => a.feed_mode === "live")) {
+    const links = await safeAll(env, `WITH mq_base_accounts AS (SELECT * FROM fin_accounts WHERE tenant_id=?)
+      ${currentMoneyLinksSql}`, [tenantId]);
+    balanceUnavailable ||= links.unavailable;
+    const copies = new Set();
+    for (const { manual_account_slug: file, live_account_slug: live } of links.results) {
+      if (!figures.has(file) || !figures.has(live)) continue;
+      const a = figures.get(file), b = figures.get(live);
+      const fileNewer = a && (!b || a.as_of > b.as_of || a.as_of === b.as_of &&
+        (a.recorded_at > b.recorded_at || a.recorded_at === b.recorded_at && a.id > b.id));
+      copies.add(fileNewer ? live : file);
+    }
+    for (let i = considered.length - 1; i >= 0; i--)
+      if (copies.has(considered[i].account_slug)) considered.splice(i, 1);
+    for (const slug of copies) figures.delete(slug);
   }
   const conflict = considered.some(account => conflicts.includes(account));
 
@@ -576,45 +602,51 @@ export function minorRoundedFields(locator) {
  * is named so the caller can cite it. `proposed` and `unparsed` rows are not
  * eligible: a figure the extractor was unsure of is not a balance.
  */
-async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null) {
+async function confirmedBalanceFor(env, tenantId, accountSlug, asOf = null, moments = []) {
+  const removed = removedDepositSql("a", "figures", asOf, env.BRAIN_TIMEZONE);
   const { results, unavailable } = await safeAll(
     env,
-    `WITH figures AS (
+    `WITH ${asOf ? "all_figures" : "figures"} AS (
      SELECT period_end AS as_of, closing_balance_minor AS amount_minor, currency, tenant_id, provenance, recorded_at, id,
-            'statement' AS figure_source, source_doc_uid, source_feed, NULL AS source_locator
+            'statement' AS figure_source, source_doc_uid, source_feed, NULL AS source_locator, NULL AS checked_at
        FROM fin_statements
       WHERE tenant_id = ? AND account_slug = ? AND ${LIVE}
         AND parse_state = 'parsed' AND basis_state = 'confirmed'
         AND closing_balance_minor IS NOT NULL
       UNION ALL
      SELECT as_of_date AS as_of, current_minor AS amount_minor, currency, tenant_id, provenance, recorded_at, id,
-            'balance_snapshot' AS figure_source, source_doc_uid, source_feed, source_locator
+            'balance_snapshot' AS figure_source, source_doc_uid, source_feed, source_locator,
+            CASE WHEN provenance='feed' THEN recorded_at END AS checked_at
        FROM fin_balance_snapshots
       WHERE tenant_id = ? AND account_slug = ?
         AND basis_state = 'confirmed' AND current_minor IS NOT NULL
-    )
-    SELECT f.*, ${removedBankSql("a", asOf, env.BRAIN_TIMEZONE)} AS removed_account,
+    )${asOf ? ", figures AS (SELECT * FROM all_figures WHERE as_of <= ?)" : ""}
+    SELECT f.*, ${removed} AS removed_account,
            (a.source_feed GLOB 'bank-feed:*' AND f.provenance='feed'
              AND ${removedBankSql("f", asOf, env.BRAIN_TIMEZONE)}
-             AND (${removedBankSql("a", asOf, env.BRAIN_TIMEZONE)} OR ${replacedReadingSql("a", "figures")})) AS removed_figure
-      FROM fin_accounts a LEFT JOIN figures f ON 1
+             AND (${removed} OR ${replacedReadingSql("a", "figures")})) AS removed_figure
+      FROM (SELECT a.tenant_id,a.account_slug,a.superseded_by_id,${boundSourceSql("a")} AS source_feed
+              FROM fin_accounts a) a LEFT JOIN figures f ON 1
      WHERE a.tenant_id=? AND a.account_slug=? AND a.superseded_by_id IS NULL
-     ORDER BY removed_figure ASC, f.as_of DESC, f.figure_source DESC, f.recorded_at DESC, f.id DESC
+     ORDER BY removed_figure ASC, f.as_of DESC, f.recorded_at DESC, f.figure_source DESC, f.id DESC
      LIMIT 1`,
-    [tenantId, accountSlug, tenantId, accountSlug, tenantId, accountSlug],
+    [tenantId, accountSlug, tenantId, accountSlug, ...(asOf ? [asOf] : []), tenantId, accountSlug],
   );
   const row = results[0];
   // The flag rides alongside the figure rather than being dropped. Without it
   // a failed read is indistinguishable from an account that genuinely has no
   // confirmed figure, and the position reports a coverage gap when the truth
   // is an outage.
+  // Every caller compares and shows this day, so the owner's day comes first.
+  const moment = row?.checked_at && moments.find((check) => check.as_of.slice(0, 10) === row.as_of)?.as_of;
+  const as_of = bankDayForOwner(row?.as_of, moment || row?.checked_at, env.BRAIN_TIMEZONE);
   if (row?.removed_account && (!row.figure_source || row.removed_figure))
-    return { figure: null, unavailable, removed: true, last_confirmed_as_of: row.as_of };
+    return { figure: null, unavailable, removed: true, last_confirmed_as_of: as_of };
   if (!row?.figure_source || row.removed_figure) return { figure: null, unavailable };
   return {
     unavailable,
     figure: {
-      as_of: row.as_of,
+      as_of, recorded_at: row.recorded_at, id: row.id,
       amount_minor: Number(row.amount_minor),
       currency: row.currency,
       figure_source: row.figure_source,
@@ -843,6 +875,7 @@ export async function ledgerObligations(
                 AND owner.provenance='owner_stated' AND owner.basis_state='confirmed'
                 AND owner.superseded_by_id IS NULL
             ) THEN 1 ELSE 0 END AS shadowed_by_owner,
+            CASE WHEN provenance='feed' THEN recorded_at END AS checked_at,
             ${PROVENANCE_COLUMNS}
        FROM fin_obligations
       WHERE ${where} AND ${LIVE}
@@ -860,7 +893,7 @@ export async function ledgerObligations(
     account_slug: row.account_slug || null,
     principal_minor: nullableInt(row.principal_minor),
     balance_minor: nullableInt(row.balance_minor),
-    balance_as_of: row.balance_as_of || null,
+    balance_as_of: bankDayForOwner(row.balance_as_of, row.checked_at, env.BRAIN_TIMEZONE),
     payment_minor: nullableInt(row.payment_minor),
     payment_cadence: row.payment_cadence || null,
     rate_bp: nullableInt(row.rate_bp),

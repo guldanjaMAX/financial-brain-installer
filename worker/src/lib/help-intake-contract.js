@@ -96,6 +96,7 @@ export const SUPPORT_ERROR_CODES = Object.freeze([
   "GMAIL_MESSAGES_REFUSED",
   "HEALTH_CHECK_FAILED",
   "INDEX_WRITE_FAILED",
+  "INGEST_BUSY_RETRY",
   "INGEST_FAILED",
   "INPUT_REFUSED",
   "INSTALL_DRIVE_SPACE_LOW",
@@ -633,6 +634,34 @@ export function gmailStopLine(n, stop) {
   return `Source ${n} gmail_stop: ${clean.class_name} ${code} ${clean.file ? clean.file + ':' + grouped(clean.line) : '-'}`;
 }
 
+// The same form carries one fixed sentence when a daily update was missed.
+export const HELP_DAILY_MISSED_LINES = Object.freeze({
+  missed: 'Source 1 daily_missed: The latest automatic update did not finish on time. It catches up by itself while the computer is on and signed in.',
+  repair: 'Source 1 daily_missed: Automatic daily updates are waiting for a small repair of the schedule.',
+});
+
+// Why a money check is open, in fixed words. Only question numbers vary, so no
+// name, date or amount can enter. The same form keeps an older website safe.
+const answerReasons = Object.freeze({
+  own_transfer_unproved: 'income may include a move between own accounts that is not proved',
+  movement_unsettled: 'the two readings differ only by moves between accounts that are not proved',
+});
+export function helpAnswerReasonLines(questions) {
+  return Object.entries(answerReasons).flatMap(([reason, words]) => {
+    const numbers = [...new Set((Array.isArray(questions) ? questions : [])
+      .filter(q => q?.status === 'not-checked' && q.reason === reason && Number.isInteger(q.question) && q.question >= 1 && q.question <= 10)
+      .map(q => q.question))].sort((a, b) => a - b);
+    return numbers.length ? [`Source 1 answer_reason: Question ${numbers.join(', ')}: ${words}.`] : [];
+  });
+}
+function validAnswerReasonLine(line) {
+  const match = /^Source 1 answer_reason: Question ([\d, ]{1,29}): /u.exec(line);
+  if (!match) return false;
+  const numbers = match[1].split(', ').map(Number);
+  return Object.keys(answerReasons).some(reason =>
+    helpAnswerReasonLines(numbers.map(question => ({ status: 'not-checked', reason, question })))[0] === line);
+}
+
 function validGmailStopLine(line) {
   const match = /^Source ([1-9]\d{0,5}) gmail_stop: (\w+) ([A-Za-z_]{3,23}|-) (?:([a-z.-]+):([\d,]{1,9})|-)$/u.exec(line);
   return !!match && line === gmailStopLine(match[1], {class_name:match[2],code:match[3],file:match[4],line:ungrouped(match[5])});
@@ -669,6 +698,114 @@ function validGmailAttachmentLine(line) {
   return line === gmailAttachmentLine(match[1], { read, waiting, cannot_read, reasons });
 }
 
+// Bank Help only. Every word comes from these lists and every date must be a
+// real day. Spelled months keep long runs of digits out of the lines, so an
+// older website removes a line it does not know instead of refusing the note.
+const bankMonths = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+export const BANK_CHECK_KINDS = Object.freeze(['checking','savings','card','loan','line of credit','investment',
+  'retirement','merchant','point of sale','escrow','other','unknown']);
+export const BANK_CHECK_BANDS = Object.freeze(['under 10','10 to 100','100 to 1000','over 1000']);
+export const BANK_LINK_STATES = Object.freeze(['no error on file','removed','not tied to the bank service','storage key missing',
+  'needs reconnect','sign-in expired','bank asks to reconnect','payment asked','too many requests','refused',
+  'bank denied the read','partial read','other error','no first read yet','overdue','unknown']);
+export const BANK_LINK_SIGNS = Object.freeze(['storage key missing','saved bank access cannot be opened','sign-in expired',
+  'bank asks to reconnect','payment asked','too many requests','refused','bank denied the read','partial read',
+  'other error','no first read yet','second schedule is late','second schedule has a bad time',
+  'daily request limit reached','daily requests used up','bank service sent us elsewhere','reply was capped',
+  'bank is refreshing','bank reported a problem','a saved time is bad','no good read for over two days',
+  'next read is overdue','paused for an update','bank reads are switched off','waiting to retry',
+  'next read is scheduled','tried just now','due but not tried','tried after it was due',
+  'a newer read is not confirmed','older history still loading','a history read is unfinished',
+  'a difference has no record','last read was good']);
+export const BANK_ACCOUNT_SIGNS = Object.freeze(['difference open','difference carried from an earlier check',
+  'difference does not add up','difference equals first-day postings','figures are equal but opposite',
+  'bank figure is on the unusual side for this type','bank gave no older history','older history still loading',
+  'missing days between reads','a read is incomplete','history review partial','history not reviewed',
+  'possible repeats to review','also has an uploaded file','bank changed or removed postings',
+  'same bank on another link','ending shared with another','two bank figures for one day',
+  'needs an owner picked','no ledger record','two ledger records','marked closed','feed not live',
+  'no ending on file','bank figure date unusable','no bank figure','ledger record missing','ledger not verified',
+  'needs an opening figure','never compared','check belongs to an older record','last check is old',
+  'matched at last check']);
+export const BANK_DAILY_STATES = Object.freeze(['started at the last slot','did not start at the last slot',
+  'task missing','task switched off','start unknown']);
+export const BANK_DAILY_SIGNS = Object.freeze(['task not seen','trigger switched off','node missing','runner missing',
+  'plan not ready','task definition changed','task ended with an error','a saved update step is pending',
+  'waited for an update to finish','no source check','clock moved back','slot already checked',
+  'cooling down before a retry','another run held the lock','still running','last run complete','last run failed',
+  'last run partial','last run waits for the owner','last run deferred','last result unknown',
+  'bank step could not reach the network','bank step needs access','bank step was rate limited',
+  'bank step found the service down','bank step got a bad reply','bank step had another issue',
+  'no report reached the Brain','last report is older than the last run']);
+export const BANK_FAILURE_KINDS = Object.freeze(['payment','forbidden','account issue','account failed','missing data',
+  'connection issue','connection auth','general issue','api issue','general auth','timeout','transport','body',
+  'invalid reply','too large','currency','pending','identity','promotion refused','promotion unverified',
+  'superseded','login','rate','budget','refused','partial','access unreadable','key missing','key invalid',
+  'legacy key','other']);
+
+/** `2026-09-19` reads `19 Sep 2026`. Anything else reads `unknown`. */
+export function bankDay(value) {
+  const match = typeof value === 'string' ? /^(\d{4})-(\d\d)-(\d\d)$/u.exec(value) : null;
+  const text = match && `${match[3]} ${bankMonths[Number(match[2]) - 1]} ${match[1]}`;
+  return text && validBankDay(text) ? text : 'unknown';
+}
+/** `2026-09-19T13:20:00.000Z` reads `19 Sep 2026 at 13:20 UTC`. */
+export function bankTime(value) {
+  const day = typeof value === 'string' && /^\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{3})?Z$/u.test(value) ? bankDay(value.slice(0, 10)) : 'unknown';
+  return day === 'unknown' ? day : `${day} at ${value.slice(11, 16)} UTC`;
+}
+function validBankDay(text) {
+  if (text === 'unknown') return true;
+  const match = /^(\d\d) ([A-Z][a-z]{2}) ([12]\d{3})$/u.exec(text);
+  const month = match ? bankMonths.indexOf(match[2]) : -1;
+  const date = match && new Date(Date.UTC(Number(match[3]), month, Number(match[1])));
+  return month >= 0 && date.getUTCMonth() === month && date.getUTCDate() === Number(match[1]) && date.getUTCFullYear() >= 1970;
+}
+function validBankTime(text) {
+  if (text === 'unknown') return true;
+  const match = /^(.{11}) at (?:[01]\d|2[0-3]):[0-5]\d UTC$/u.exec(text);
+  return !!match && validBankDay(match[1]);
+}
+// The words of a list keep the order of its vocabulary, each at most once.
+function validBankList(text, allowed) {
+  if (text === 'none') return true;
+  let last = -1;
+  return text.split(', ').every(word => {
+    const at = allowed.indexOf(word);
+    const ordered = at > last;
+    last = at;
+    return ordered;
+  });
+}
+const bankAny = list => `(?:${list.join('|')})`;
+const bankIndex = '(?:[1-9][0-9]{0,2}|1000)', bankLinkIndex = '(?:[1-9]|[1-5][0-9]|6[0-4])';
+const bankDayText = '(\\d\\d [A-Z][a-z]{2} \\d{4}|unknown)', bankTimeText = '(\\d\\d [A-Z][a-z]{2} \\d{4} at \\d\\d:\\d\\d UTC|unknown)';
+const bankWords = '([A-Za-z0-9 -]+(?:, [A-Za-z0-9 -]+)*)', bankHttp = '(?: with HTTP [1-5][0-9]{2})?';
+const bankAccountRow = new RegExp(`^Bank check ${bankIndex}: ${bankAny(BANK_CHECK_KINDS)} at bank (?:${bankIndex}|unknown) on link (?:${bankLinkIndex}|unknown)\\.` +
+  ` Link state: ${bankAny(BANK_LINK_STATES)}\\. Last seen ${bankDayText}\\. Asked from ${bankDayText}\\. Has days ${bankDayText} to ${bankDayText}\\.` +
+  ` Bank figure dated ${bankDayText}\\. Difference: (?:none sized|bank (?:higher|lower) by ${bankAny(BANK_CHECK_BANDS)})\\.` +
+  ` Late postings: (?:yes|no|unknown)\\. In last bank reply: (?:yes|no|unknown)\\. Signs: ${bankWords}\\.$`, 'u');
+const bankLinkRow = new RegExp(`^Bank link ${bankLinkIndex}: ${bankAny(BANK_LINK_STATES)}${bankHttp}\\. Tried ${bankTimeText}\\.` +
+  ` Last good read ${bankTimeText}\\. Next due ${bankTimeText}\\. Signs: ${bankWords}\\.$`, 'u');
+const bankDailyRow = new RegExp(`^Bank daily job: ${bankAny(BANK_DAILY_STATES)}\\. Slot ${bankTimeText}\\. Task started ${bankTimeText}\\.` +
+  ` Last local run ${bankTimeText}\\. Last report ${bankTimeText}\\. Signs: ${bankWords}\\.$`, 'u');
+const bankFailureRow = new RegExp(`^Bank failures: last on ${bankTimeText}, ${bankAny(BANK_FAILURE_KINDS)}${bankHttp}\\. Kinds in two weeks: ${bankWords}\\.$`, 'u');
+const bankCount = '(?:0|[1-9][0-9]{0,3})';
+const bankCountRow = new RegExp(`^Bank check count: (?:${bankCount}|unknown) found; ${bankCount} listed; cut: (?:yes|no)$`, 'u');
+
+function validBankCheckLine(line) {
+  if (!line.startsWith('Bank ')) return false;
+  if (line === 'Bank failures: unknown.' || line === 'Bank failures: none recorded in two weeks.' || bankCountRow.test(line)) return true;
+  let match = bankAccountRow.exec(line);
+  if (match) return match.slice(1, 6).every(validBankDay) && validBankList(match[6], BANK_ACCOUNT_SIGNS);
+  match = bankLinkRow.exec(line);
+  if (match) return match.slice(1, 4).every(validBankTime) && validBankList(match[4], BANK_LINK_SIGNS);
+  match = bankDailyRow.exec(line);
+  if (match) return match.slice(1, 5).every(validBankTime) && validBankList(match[5], BANK_DAILY_SIGNS);
+  match = bankFailureRow.exec(line);
+  return !!match && match[1] !== 'unknown' && validBankTime(match[1]) && validBankList(match[2], BANK_FAILURE_KINDS);
+}
+
 /** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
 export function validHelpEvidence(text, acceptExtraLine = () => false) {
   if(typeof text!=='string'||!text||new TextEncoder().encode(text).byteLength > HELP_MAX_DIAGNOSTICS_BYTES)return false;
@@ -676,13 +813,17 @@ export function validHelpEvidence(text, acceptExtraLine = () => false) {
   const sourceKind = [...kinds, 'unknown'].join('|');
   const grammar=[
     {test: isSourceFailureDetailLine},
+    {test: validBankCheckLine},
     {test: validGmailStopLine},
+    {test: validAnswerReasonLine},
+    {test: line => Object.values(HELP_DAILY_MISSED_LINES).includes(line)},
     {test: validGmailAttachmentLine},
     /^Checkup completion: (?:completed|interrupted|unknown)$/u,
     new RegExp(`^Brain schema: ${numeric}; accepting documents: (?:yes|no|unknown); ready: ${numeric}; pending: ${numeric}; unregistered: ${numeric}$`,'u'),
     new RegExp(`^Source inventory: sources observed: ${numeric}; stale: ${numeric}; schedules off: ${numeric}$`,'u'),
     new RegExp(`^Source ${numeric} (?:${sourceKind}|\\((?:${sourceKind})\\)): (${[...states].join('|')}) \\(([^)]+)\\); last good run: ${dt}; held: ${numeric}; pending: ${numeric}; skipped: ${numeric}; unsupported: ${numeric}; schedule: (?:on|off|unknown); next run: (?:none|${dt})$`,'u'),
     new RegExp(`^Source ${numeric} cloud waiting: files: ${numeric}; folders: ${numeric}; metadata unavailable: (?:yes|no|unknown); bounded: (?:yes|no|unknown)$`,'u'),
+    new RegExp(`^Drive ${numeric}: internal checks that clear by themselves: ${numeric}; folder changes: ${numeric}; skipped files: ${numeric}$`,'u'),
     new RegExp(`^Drive ${numeric}: pending decisions: ${numeric}; trashed: ${numeric}; removed or access lost: ${numeric}; folder descendant review: ${numeric}; other: ${numeric}; matching held documents: ${numeric}; comparison: (?:checkpoint|worker-inventory|unknown)$`,'u'),
     new RegExp(`^Drive ${numeric} dry run: at: ${dt}; scanned: ${numeric}; prepared: ${numeric}; skipped: ${numeric}; would remove: ${numeric}; unsupported candidates: ${numeric}; images: ${numeric}; extensionless: ${numeric}; shortcuts: ${numeric}$`,'u'),
     new RegExp(`^Messages ${numeric} last helper proof: helper: (?:${[...helperStates].join('|')}); last captured: ${dt}; blocked by message: (?:yes|no|unknown)$`,'u'),
@@ -711,6 +852,7 @@ export function validHelpEvidence(text, acceptExtraLine = () => false) {
     new RegExp(`^Collection (?:${[...parts].join('|')}): (?:ok|failed|unavailable) \\(([^)]+)\\)$`,'u'),
     /^Journal events: included: \d+; omitted older: \d+$/u,
     new RegExp(`^Journal \\d+: ${dt}; command: (?:${[...commands,'unknown'].join('|')}); code: [A-Z_a-z0-9]+$`,'u'),
+    new RegExp(`^Journal \\d+: ${dt}; command: ingest; code: [A-Z_a-z0-9]+; source: (?:${sourceKind})$`,'u'),
     new RegExp(`^Latest run: (?:doctor|update|installer|unknown); at: ${dt}; lines: \\d+; omitted older: \\d+$`,'u'),
     /^Run line \d+: [A-Z_a-z0-9]+ \(content redacted\)$/u,
     /^Omitted (?:checks|source detail rows|capture|questions|copies|prompts|acceptance|bank|cloud|journal|run|detail rows): \d+$/u,

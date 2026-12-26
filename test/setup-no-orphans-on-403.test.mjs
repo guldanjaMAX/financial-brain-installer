@@ -25,6 +25,8 @@ import { fileURLToPath } from "node:url";
 import {
   cmdDeploy,
   cmdProvision,
+  VECTOR_METADATA_INDEXES,
+  ensureMetadataIndex,
   cmdSetup,
   commandPath,
   detectWorkersPlan,
@@ -976,4 +978,174 @@ test("hanging identity probes stay inside the propagation budget instead of mult
   assert.ok(clock >= MIN_PROPAGATION_BUDGET_MS, `the gate gave up after ${clock} ms, before the propagation budget`);
   const saved = JSON.parse(readFileSync(target, "utf8"));
   assert.equal(saved.brain?.domain, undefined);
+});
+
+function planTimer() {
+  let elapsed = 0;
+  const waits = [];
+  return { waits, now: () => elapsed, sleep: async ms => {
+    assert.ok(ms > 0 && elapsed + ms <= 180_000);
+    waits.push(ms);
+    elapsed += ms;
+  } };
+}
+
+const planStop = "Cloudflare still doesn’t show Workers Paid for this account. Please check the plan and try again.";
+
+for (const code of [10027, 100328]) {
+  test("plan delay " + code + " rechecks D1 before a second create", async () => {
+    const path = writeProvisionRecoveryManifest("delay");
+    const planWait = planTimer(), calls = [];
+    const db = { name: "fixture-brain", uuid: "fixture-db" };
+    const run = withFixture(async (url, { method }) => {
+      if (url.endsWith("/accounts")) return apiResponse([{ id: ACCOUNT_ID }]);
+      if (url.endsWith("/vectorize/v2/indexes")) return apiResponse(method === "GET" ? [] : {});
+      if (url.endsWith("/metadata_index/list")) return apiResponse({ metadataIndexes: VECTOR_METADATA_INDEXES });
+      assert.ok(url.endsWith("/d1/database"));
+      calls.push(method);
+      if (method === "GET") return apiResponse([]);
+      return calls.length === 2 ? refused(code) : apiResponse(db);
+    }, () => cmdProvision(path, { planWait }));
+    await run;
+    assert.deepEqual(calls, ["GET", "POST", "GET", "POST"]);
+    assert.ok(planWait.now() > 0 && planWait.now() < 180_000);
+    assert.equal(JSON.parse(readFileSync(path)).infrastructure.cloudflare.d1_database_id, db.uuid);
+  });
+}
+
+test("a paid-plan retry never recreates or adopts a database that appeared during the wait", async () => {
+  for (const inventory of [[{ name: "fixture-brain", uuid: "other" }], null]) {
+    const path = writeProvisionRecoveryManifest("appeared");
+    const planWait = planTimer(), calls = [];
+    await assert.rejects(withFixture(async (url, { method }) => {
+      if (url.endsWith("/accounts")) return apiResponse([{ id: ACCOUNT_ID }]);
+      assert.ok(url.endsWith("/d1/database"));
+      calls.push(method);
+      return method === "POST" ? refused(10027) : apiResponse(calls.length === 1 ? [] : inventory);
+    }, () => cmdProvision(path, { planWait })));
+    assert.ok(planWait.now() > 0);
+    assert.deepEqual(calls, ["GET", "POST", "GET"]);
+    assert.equal(JSON.parse(readFileSync(path)).infrastructure.cloudflare.d1_database_id, undefined);
+  }
+});
+
+test("the Worker upload waits for Workers Paid and checks the exact script before retrying", async () => {
+  for (const appeared of [false, true]) {
+    const h = harness({ subdomainRead: "ok", health: "healthy" });
+    const planWait = planTimer(), calls = [];
+    const run = withFixture(async (url, init) => {
+      if (url.endsWith("/scripts/" + SCRIPT_NAME) && init.method === "PUT") {
+        calls.push("upload");
+        if (calls.length === 1) return refused(100328);
+      }
+      if (url.endsWith("/scripts/" + SCRIPT_NAME + "/settings") && init.method === "GET") {
+        calls.push("check");
+        return appeared ? apiResponse({}) : refused(10007, 404);
+      }
+      return h.fetchImpl(url, init);
+    }, () => cmdDeploy(writeManifest(), { planWait }));
+    if (appeared) await assert.rejects(run);
+    else await run;
+    assert.deepEqual(calls, appeared ? ["upload", "check"] : ["upload", "check", "upload"]);
+    assert.ok(planWait.now() > 0);
+  }
+});
+
+test("a schedule retry reads again, preserves new schedules and verifies the result", async () => {
+  const planWait = planTimer(), calls = [];
+  let rows = [];
+  await withFixture(async (url, { method, body }) => {
+    assert.ok(url.endsWith("/schedules"));
+    calls.push(method);
+    if (method === "GET") return apiResponse(rows);
+    if (calls.length === 2) {
+      rows.push({ cron: "5 6 * * *" });
+      return refused(10027, 403);
+    }
+    rows = JSON.parse(body);
+    return apiResponse([]);
+  }, () => ensureVectorDrainSchedule({ accountId: ACCOUNT_ID, scriptName: SCRIPT_NAME, cfg: {}, context: "setup", planWait }));
+  assert.deepEqual(calls, ["GET", "PUT", "GET", "PUT", "GET"]);
+  assert.deepEqual(rows, [{ cron: "5 6 * * *" }, { cron: "* * * * *" }]);
+  assert.ok(planWait.now() > 0);
+});
+
+test("a plan delay stops at three minutes, without replaying ambiguous or unrelated failures", async () => {
+  for (const failure of ["plan", "text", "mixed", "lost", "server", "throttled"]) {
+    const planWait = planTimer(), calls = [];
+    const run = withFixture(async (url, { method }) => {
+      assert.ok(url.endsWith("/schedules"));
+      calls.push(method);
+      if (method === "GET") return apiResponse([]);
+      if (failure === "lost") throw Error("fixture lost reply");
+      if (failure === "text") return apiResponse(null, { success: false, status: 400, message: "10027" });
+      if (failure === "mixed") return Response.json({ success: false, errors: [{code: 10027}, {code: 10000}] }, {status: 400});
+      return refused(100328, failure === "server" ? 503 : failure === "throttled" ? 429 : 400);
+    }, () => ensureVectorDrainSchedule({ accountId: ACCOUNT_ID, scriptName: SCRIPT_NAME, cfg: {}, context: "setup", planWait }));
+    if (failure === "plan") {
+      await assert.rejects(run, { message: planStop });
+      assert.ok(calls.length > 2);
+      assert.equal(planWait.now(), 180_000);
+      assert.ok(calls.every((method, i) => method === (i % 2 ? "PUT" : "GET")));
+    } else {
+      await assert.rejects(run);
+      assert.deepEqual(calls, ["GET", "PUT"]);
+      assert.deepEqual(planWait.waits, []);
+    }
+  }
+});
+
+test("plan delays on the search index and filters share one deadline", async () => {
+  const path = writeProvisionRecoveryManifest("filters");
+  const planWait = planTimer(), calls = [];
+  let created = false;
+  const run = withFixture(async (url, { method }) => {
+    if (url.endsWith("/accounts")) return apiResponse([{ id: ACCOUNT_ID }]);
+    if (url.endsWith("/d1/database")) return apiResponse(method === "GET" ? [] : { uuid: "fixture-db" });
+    if (url.endsWith("/vectorize/v2/indexes")) {
+      calls.push(method + " index");
+      if (method === "GET") return apiResponse([]);
+      if (calls.length === 2) return refused(10027);
+      created = true;
+      return apiResponse({});
+    }
+    if (url.endsWith("/metadata_index/list")) {
+      calls.push("read filters");
+      return apiResponse({ metadataIndexes: [] });
+    }
+    assert.ok(url.endsWith("/metadata_index/create"));
+    calls.push("create filter");
+    return refused(100328);
+  }, () => cmdProvision(path, { planWait }));
+  await assert.rejects(run, { message: planStop });
+  assert.ok(created);
+  assert.deepEqual(calls.slice(0, 4), ["GET index", "POST index", "GET index", "POST index"]);
+  assert.ok(calls.length > 6);
+  assert.ok(calls.slice(4).every((step, i) => step === (i % 2 ? "create filter" : "read filters")));
+  assert.equal(planWait.now(), 180_000);
+});
+
+test("a lost filter create reply is checked before sending the create again", async () => {
+  const calls = [];
+  const indexes = [{ propertyName: "source", indexType: "string" }];
+  await ensureMetadataIndex({ indexes, sleep: async () => {}, log() {},
+    async list() { calls.push("read"); return calls.length === 1 ? [] : indexes; },
+    async create() { calls.push("create"); if (calls.length === 2) throw Error("fixture lost reply"); },
+  });
+  assert.equal(calls[0], "read");
+  assert.equal(calls[1], "create");
+  assert.equal(calls[2], "read");
+  assert.equal(calls.filter(step => step === "create").length, 1);
+});
+
+test("a plan recheck that used up the window cannot dispatch a late write", async () => {
+  const planWait = planTimer(), calls = [];
+  await assert.rejects(withFixture(async (url, { method }) => {
+    assert.ok(url.endsWith("/schedules"));
+    calls.push(method);
+    if (calls.length === 3) await planWait.sleep(180_000 - planWait.now());
+    return method === "GET" ? apiResponse([]) : refused(10027);
+  }, () => ensureVectorDrainSchedule({ accountId: ACCOUNT_ID, scriptName: SCRIPT_NAME, cfg: {}, context: "setup", planWait })),
+  { message: planStop });
+  assert.deepEqual(calls, ["GET", "PUT", "GET"]);
 });

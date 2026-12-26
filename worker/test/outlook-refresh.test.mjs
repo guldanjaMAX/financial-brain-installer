@@ -198,3 +198,14 @@ test('planned attachment notes cannot become owner needs-you labels, while real 
  const failed=ownerSourceStatus({...ready,state:'broken',reason_code:'throttled'},{now:epoch,scheduled:true});
  assert.equal(failed.tier,'needs_you','actual failure decision reached');
 });
+
+test('when Microsoft no longer accepts the sign-in, the owner is asked to sign in again',async t=>{
+ const f=await fixture(t);await f.run();
+ const {readOwnerStatusReport}=await import('../src/lib/owner-status-report.js');
+ const status=async()=>(await readOwnerStatusReport(f.env,{now:epoch,timeZone:'America/Phoenix',origin:'https://brain.invalid'})).text;
+ assert.match(await status(),/Nothing needs you\./);
+ f.raw('UPDATE refresh_sources SET next_attempt_at=0,next_cloud_at=0');f.graph=async()=>new Response('{}',{status:403});
+ assert.equal((await f.run()).failed,1);
+ assert.match(await status(),/One thing needs you: sign in to Microsoft again\. Open Access \(https:\/\/brain\.invalid\/app\?view=access&provider=microsoft\)\./);
+ assert.match(await status(),/^- Outlook needs you to sign in again\. /m);
+});

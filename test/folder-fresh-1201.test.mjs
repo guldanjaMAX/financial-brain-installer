@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { buildConfiguredDailyPlan, cmdIngestLocal, cmdLoad, dailyFreshnessRows, splitStatements } from "../brain.mjs";
 import { runDailyRefresh } from "../operations/daily-refresh-run.mjs";
-import { observeDailyRun, readDailyObservation } from "../operations/daily-refresh-observation.mjs";
+import { appendDailySourceFailure, dailyObservationStatus, observeDailyRun, readDailyObservation, renderDailyObservation } from "../operations/daily-refresh-observation.mjs";
 import { sourceSelfcheckRows } from "../operations/update-selfcheck.mjs";
 import { dailySlotCovered } from "../operations/daily-catchup.mjs";
 import { isolatedLifecycleOptions } from "./fixtures/isolated-update-schedulers.mjs";
@@ -212,6 +212,42 @@ for (const partialFiles of [[], [{ rel: "sample.txt" }]]) {
     assert.equal(f.seen.receipts, 0);
   });
 }
+
+test("the owner reads which folder is missing or shut after a daily run, and its path stays private", async t => {
+  const f = fixture(t);
+  const manifestPath = join(f.root, "brain.json");
+  const shut = join(f.root, "private-marker shut");
+  mkdirSync(shut);
+  writeFileSync(manifestPath, JSON.stringify({ client: { slug: "fixture", timezone: "UTC" }, brain: { domain: "fixture.invalid" },
+    corpora: { upload: { enabled: true, folders: [{ path: join(f.root, "private-marker gone"), source: "letters" }, { path: shut, source: "scans" }] } } }));
+  const identity = { id: "v1-0123456789abcdef" }, now = () => new Date(NOW), lines = [];
+  const plan = { enabled: true, ready: true, identity, manifest_path: manifestPath, max_runtime_minutes: 45, cron: "0 6 * * *", timezone: "UTC",
+    sources: [{ key: "upload", run_key: "upload", source_names: ["letters", "scans"], class: "machine-pull", owner: "daily-task", status: "ready" }] };
+  let walks = 0;
+  // The daily's own route: the real loader, the real journal and the real status text.
+  const result = await observeDailyRun(identity, beginObservation => runDailyRefresh({ plan, now, beginObservation,
+    acquireLock: () => ({ assertOwned() {}, release() {} }), readFreshness: async () => ({}),
+    runSource: () => cmdLoad(manifestPath, { flags: { only: "upload" }, lifecycleLockHeld: true, allowPartialRefresh: true, dailyNow: now,
+      log: line => lines.push(line), commands: { ingestLocal: (m, path, flags) => cmdIngestLocal(m, path, flags, {
+        withSourceIngestLock: async (_options, run) => run({ assertOwned() {} }),
+        ingestLib: async () => ({ walk: () => { walks++; return { files: [], skipped: [], complete: false }; } }),
+        resolveAdminKey: () => { throw new Error("unexpected credential lookup"); },
+        postSourceReceipt: () => { throw new Error("unexpected write"); },
+      }) } }),
+    writeFailureLog: record => appendDailySourceFailure(identity, record, { home: f.root }),
+  }), { home: f.root, now });
+  assert.equal(result.status, "failed");
+  assert.equal(walks, 1, "the shut folder reached the walker and the missing one did not");
+  const status = dailyObservationStatus(plan, { enabled: true, plan_matches_registered_definition: true },
+    { known: true, running: false }, true, { home: f.root, now, localTimezone: "UTC" });
+  const shown = [];
+  renderDailyObservation(status, line => shown.push(line));
+  for (const [source, reason] of [["letters", "there is no such folder on this computer"], ["scans", "the folder could not be read completely"]]) {
+    assert.ok(shown.some(line => line.startsWith(`Daily attention: ${source}: ${reason}. `)), shown.join(" | "));
+    assert.ok(lines.some(line => /fail/.test(line) && line.includes(`${source}: ${reason}`)), "the daily log says it too");
+  }
+  assert.doesNotMatch(JSON.stringify([result, status, shown, lines.filter(line => /fail/i.test(line))]), /private-marker/);
+});
 
 test("folder quiet proof covers the daily slot without claiming export-provider freshness", () => {
   const row = { kind: "upload", status: "ready", state: "ok", latest_run: quiet };

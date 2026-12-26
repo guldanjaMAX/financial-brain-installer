@@ -82,6 +82,9 @@ const setAside = { upload: at => ({
     withheld_reasons: { local_file_unsupported: 22 } }),
   result: { status: 'partial', partial: 1 },
   entry: { status: 'partial', local_checks: [{ source: 'documents', run_id: `documents-${at}`, reasons: { local_file_unsupported: 22 } }] } }) };
+const attachments = { gmail: at => ({
+  row: finished('gmail', at, { provider_check_complete: true, unread_inputs: { version: 1, count: 8057, reasons: { attachment: 8057 }, retrying: 0, review: 8057 } }),
+  entry: { gmail_set_aside_count: 9312, gmail_set_aside_reasons: { unsupported_attachment: 9312 } } }) };
 const mailLeft = () => {
   let window = 0;
   const step = () => ({ checkpoint_revision: `r${Math.min(window, 1)}`, phase: 'history', queued_work: window ? 120 : 140 });
@@ -109,6 +112,8 @@ for (const { name, options = {}, status, headline, line, on = ['darwin', 'win32'
       'or take it out of the folder. The next update will try again.' },
   { name: '22 files of a kind the Brain cannot read', options: { loads: setAside }, status: 'complete', headline: 'OK',
     line: 'OK: Saved files is up to date. 22 files set aside (22 unsupported file type); nothing you need to do. Checked Dec 22, 5:00 AM.' },
+  { name: 'email attachments could not be read', options: { loads: attachments }, status: 'complete', headline: 'OK',
+    line: 'OK: Gmail is up to date. Some email attachments could not be read; nothing you need to do. Checked Dec 22, 5:00 AM.' },
   { name: 'mail is not finished', options: { loads: mailLeft() }, status: 'partial', headline: 'Catching up',
     line: 'Catching up: Gmail is catching up with 120 messages left in this batch for the next scheduled update.' },
   { name: 'a bank wants a new sign-in', options: { bank: banks({}, signIn) }, status: 'partial', headline: 'Needs you',

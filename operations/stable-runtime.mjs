@@ -134,12 +134,7 @@ export function checkStableRuntimeLauncher({ runtimeRoot = productRoot, ...optio
   return inspectLauncher(join(bin, "brain.mjs")) ? "absent" : "match";
 }
 
-export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnly = false, stageOnly = false, ...options } = {}) {
-  const bin = installedLauncherBin(runtimeRoot, options);
-  if (!bin) return null;
-  for (const dir of [dirname(bin), bin, join(bin, "releases")]) ensureDirectory(dir);
-  const before = readStableSelection(bin);
-  if (initializeOnly && before) return withSelectionLock(bin, () => ensureLauncher(bin));
+function storeRelease(bin, runtimeRoot, expectedRevision) {
   const source = realpathSync(runtimeRoot);
   const pkg = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
   if (pkg.name !== "brain-installer" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(pkg.version)) {
@@ -147,6 +142,7 @@ export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnl
   }
   const inventory = privateRuntimeInventory(source);
   const revision = `${pkg.version}-${createHash("sha256").update(inventory).digest("hex")}`;
+  if (expectedRevision && revision !== expectedRevision) throw new Error("the previous Brain tools do not match the reviewed release");
   const releases = join(bin, "releases");
   const target = join(releases, revision);
   // Power that goes out right after the copy can leave empty files in it.
@@ -182,8 +178,23 @@ export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnl
       rmSync(staging, { force: true, recursive: true });
     }
   }
-  const cli = stableEntryPath(bin, revision, "cli");
   if (privateRuntimeInventory(target) !== inventory) throw new Error("the stored Brain tools did not match the installed package");
+  return { revision, pkg };
+}
+
+export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnly = false, stageOnly = false, rollbackPackage, ...options } = {}) {
+  const bin = installedLauncherBin(runtimeRoot, options);
+  if (!bin) return null;
+  for (const dir of [dirname(bin), bin, join(bin, "releases")]) ensureDirectory(dir);
+  const before = readStableSelection(bin);
+  if (initializeOnly && before) return withSelectionLock(bin, () => ensureLauncher(bin));
+  // The first activation can have a directly packaged predecessor. Verify
+  // its entire tree before copying it. Nothing in that tree runs here.
+  const prior = !before && rollbackPackage && process.platform === "win32"
+    ? storeRelease(bin, rollbackPackage, "0.4.80-2e751b0c049870c01e9ed415f24e9277188915c8c26dc772e1f907726b1dfe96").revision
+    : null;
+  const { revision, pkg } = storeRelease(bin, runtimeRoot);
+  const cli = stableEntryPath(bin, revision, "cli");
   for (const entry of Object.keys(stableEntries).filter(entry => entry !== "cli")) {
     if (checkedNode(["--check", stableEntryPath(bin, revision, entry)], options).status !== 0) {
       throw new Error("a staged Brain entry could not be parsed");
@@ -196,7 +207,7 @@ export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnl
     const selected = readStableSelection(bin);
     if (selected?.current === revision) return ensureLauncher(bin);
     const launcher = ensureLauncher(bin);
-    publishSelection(bin, before, { current: revision, previous: before?.current ?? null });
+    publishSelection(bin, before, { current: revision, previous: before?.current ?? prior });
     return launcher;
   });
 }
@@ -212,10 +223,17 @@ export function rollbackStableRuntime(bin, before = readStableSelection(bin), { 
   }
   smokeRuntime(cli, version);
   withSelectionLock(bin, () => {
-    if (platform === "win32" &&
-        !lstatSync(join(dirname(cli), "operations", "daily-refresh-host.js"), { throwIfNoEntry: false })?.isFile()) {
-      (adapter ?? createNativeDailyRefreshAdapter({ platform, home: dirname(dirname(bin)) }))
-        .prepareLegacyDailyRollback(join(bin, "brain.mjs"));
+    if (platform === "win32") {
+      const operations = join(dirname(cli), "operations");
+      const isFile = name => lstatSync(join(operations, name), { throwIfNoEntry: false })?.isFile() === true;
+      const keepHost = isFile("daily-refresh-host.js");
+      // An older version cannot read a task that starts again on the same day.
+      const contract = "windows-task-contract.mjs";
+      const readsTask = !isFile(contract) || readFileSync(join(operations, contract), "utf8").includes("DAILY_CATCHUP_REPETITION");
+      if (!keepHost || !readsTask) {
+        (adapter ?? createNativeDailyRefreshAdapter({ platform, home: dirname(dirname(bin)) }))
+          .prepareLegacyDailyRollback(join(bin, "brain.mjs"), ...(keepHost ? [{ keepHost }] : []));
+      }
     }
     publishSelection(bin, before, { current: before.previous, previous: before.current });
   });

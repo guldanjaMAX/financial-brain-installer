@@ -23,7 +23,7 @@ const digest = async (value) => [...new Uint8Array(await cryptoStep(() => crypto
   "SHA-256", new TextEncoder().encode(JSON.stringify(value)),
 )))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
-async function marker(env) {
+async function marker(env, freshnessOnly) {
   // Schema 45 already fences every document/chunk change. Recovery import
   // suppresses that fence, so refuse it rather than inventing snapshot proof.
   const state = await env.DB.prepare(`SELECT schema_version, outbox_generation,
@@ -59,7 +59,10 @@ async function marker(env) {
     custom.push(await boundedTable(env, "custom_api_schedule_state", "*", SOURCE_LIMIT, "source"));
   }
   // Only the digest crosses the HTTP boundary, never raw scope or run errors.
-  return digest({ state, sources, runs, highWater, custom });
+  // A receipt page reads no documents or vectors. Keep the recovery guard
+  // and every registry/run fence, but do not restart on unrelated edits.
+  const scope = freshnessOnly ? { schema_version: state.schema_version, freshnessOnly } : state;
+  return digest({ state: scope, sources, runs, highWater, custom });
 }
 
 export async function sourceInventoryScanPage(env, { after = 0, limit = INVENTORY_DOCUMENT_PAGE_SIZE,
@@ -67,7 +70,7 @@ export async function sourceInventoryScanPage(env, { after = 0, limit = INVENTOR
   if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) ||
       limit < 1 || limit > INVENTORY_DOCUMENT_PAGE_SIZE) throw new TypeError("invalid inventory page");
   if (![eventsAfter, runsAfter].every(value => Number.isSafeInteger(value) && value >= 0)) throw new TypeError("invalid receipt page");
-  const before = await marker(env);
+  const before = await marker(env, freshnessOnly);
   if (snapshot !== null && snapshot !== before) fail("source_inventory_changed");
   // INTEGER PRIMARY KEY range lookup, including tombstones in the work bound.
   // Filtering deleted/custom rows before LIMIT would make sparse pages unbounded.
@@ -116,7 +119,7 @@ export async function sourceInventoryScanPage(env, { after = 0, limit = INVENTOR
   }
   const inventory = await sourceInventorySlice(env, { now, documentPage: { after, limit: freshnessOnly ? 0 : limit },
     receiptPage: { events: eventsAfter, runs: runsAfter } });
-  if (await marker(env) !== before) fail("source_inventory_changed");
+  if (await marker(env, freshnessOnly) !== before) fail("source_inventory_changed");
   return { ...inventory, snapshot: before, scan: {
     after, through: page.through_id, scanned: page.scanned, limit,
     max_pages: INVENTORY_MAX_PAGES, max_documents: INVENTORY_MAX_PAGES * INVENTORY_DOCUMENT_PAGE_SIZE,

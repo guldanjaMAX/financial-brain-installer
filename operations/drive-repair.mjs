@@ -7,6 +7,8 @@ import { validDriveChangeId } from '../connectors/google-drive.mjs';
 const REMOVAL_REASONS = new Set(['trashed', 'removed_or_access_lost', 'source_policy',
   'left_configured_roots', 'legacy_owner_review', 'folder_change_needs_descendant_review']);
 const MAX_FOLDERS = 100000;
+// The most folder pages one wide first-load turn may list.
+const WIDE_PAGES = 100;
 
 export function requestDriveRepair(state, policyFingerprint) {
   if (state.drive_repair && state.drive_repair.policy_fingerprint === policyFingerprint &&
@@ -56,7 +58,10 @@ export async function reconcileDriveRemovalDecisions({ state, sourceName, policy
     // stored absence is still mandatory before settling the bookkeeping.
     const coveredByRepair = decision.reason === 'source_policy' && decision.repair_observation === true &&
       state.drive_repair?.policy_fingerprint === policyFingerprint;
-    if (!coveredByRepair) requestDriveRepair(state, policyFingerprint);
+    // An exact file-only exclusion with verified stored absence has no
+    // descendants or missing content to search for in a folder walk.
+    if (!coveredByRepair && !(decision.reason === 'source_policy' && decision.exact_file_exclusion === true))
+      requestDriveRepair(state, policyFingerprint);
     if (decision.reason === 'folder_change_needs_descendant_review') {
       // A folder identity is not its descendants. Audit EVERY held family
       // before settling this bookkeeping entry; real descendants receive their
@@ -110,7 +115,7 @@ function commitRepair(repair, save, change) {
 }
 
 export async function runDriveRepair({ drive, getToken, state, sourceName, policy, policyFingerprint,
-  process, readStoredPage, save, now, deadlineAt, maxFiles = 50, maxPages = 2 }) {
+  process, readStoredPage, save, now, deadlineAt, stopped = () => false, maxFiles = 50, maxPages = 2 }) {
   const repair = state.drive_repair;
   if (!repair) return;
   validateDriveRepairCheckpoint(repair);
@@ -121,7 +126,7 @@ export async function runDriveRepair({ drive, getToken, state, sourceName, polic
     state.drive_repair = null; requestDriveRepair(state, policyFingerprint); save(); return;
   }
   let files = 0, pages = 0;
-  const within = () => files < maxFiles && pages < maxPages && now() < deadlineAt;
+  const within = () => !stopped() && files < maxFiles && pages < maxPages && now() < deadlineAt;
   while (within() && repair.phase === 'held') {
     if (!repair.held_page) {
       const page = await readStoredPage(repair.held_cursor);
@@ -136,7 +141,7 @@ export async function runDriveRepair({ drive, getToken, state, sourceName, polic
       pages++;
     }
     const page = repair.held_page;
-    while (page.offset < page.uids.length && files < maxFiles && now() < deadlineAt) {
+    while (!stopped() && page.offset < page.uids.length && files < maxFiles && now() < deadlineAt) {
       const uid = page.uids[page.offset];
       await process({fileId:uid.slice(sourceName.length+1)}, {recovery:true, repair:true});
       files++; commitRepair(repair,save,()=>{page.offset++;});
@@ -156,17 +161,22 @@ export async function runDriveRepair({ drive, getToken, state, sourceName, polic
     }); } catch (error) {state.drive_pending_removals = pending; throw error;}
   }
   if (repair.phase !== 'walk') return;
-  await walkDriveFolders({drive,getToken,repair,policy,process,save,now,deadlineAt,maxFiles:maxFiles-files,maxPages:maxPages-pages});
+  await walkDriveFolders({drive,getToken,repair,policy,process,save,now,deadlineAt,stopped,maxFiles:maxFiles-files,maxPages:maxPages-pages});
   if (!repair.folders.length) commitRepair(repair,save,()=>{
     repair.phase = 'done'; repair.completed_at = new Date(now()).toISOString();
     repair.selfcheck_pending = true;
   });
 }
 
-async function walkDriveFolders({drive,getToken,repair,policy,process,save,now,deadlineAt,maxFiles,maxPages,inventory}) {
+async function walkDriveFolders({drive,getToken,repair,policy,process,save,now,deadlineAt,maxFiles,maxPages,inventory,stopped,wide = false}) {
   const seen = new Set(repair.seen_folders);
-  let files = 0, pages = 0;
-  while (repair.folders.length && files < maxFiles && pages < maxPages && now() < deadlineAt) {
+  let files = 0, pages = 0, extra = false;
+  // Wide: past the ordinary limits a turn only lists pages, enters folders and
+  // passes files the Brain already holds. A file that needs a read or a save
+  // keeps the ordinary limits, so it waits for the next turn.
+  const within = () => files < maxFiles && pages < maxPages;
+  while (!stopped() && repair.folders.length && (within() || wide && pages < WIDE_PAGES) && now() < deadlineAt) {
+    if (!within()) extra = true;
     const folder = repair.folders[0];
     if (!repair.page) {
       // Do not follow a queued folder after it moves outside approved scope.
@@ -194,13 +204,14 @@ async function walkDriveFolders({drive,getToken,repair,policy,process,save,now,d
     }
     const page = repair.page;
     const stored = inventory && await inventory(page.files.slice(page.offset).filter(file => file.mimeType !== drive.FOLDER_MIME), deadlineAt);
-    while (page.offset < page.files.length && files < maxFiles && now() < deadlineAt) {
+    while (!stopped() && page.offset < page.files.length && (files < maxFiles || wide) && now() < deadlineAt) {
       const file = page.files[page.offset];
+      const past = extra || files >= maxFiles;
       // One indexed inventory reply proves this entire contiguous run.
       // Commit it together, stopping before any folder or unproved item.
       if (file.mimeType !== drive.FOLDER_MIME && stored?.has(file.id)) {
         let count = 1;
-        while (files + count < maxFiles && page.offset + count < page.files.length) {
+        while ((wide || files + count < maxFiles) && page.offset + count < page.files.length) {
           const next = page.files[page.offset + count];
           if (next.mimeType === drive.FOLDER_MIME || !stored.has(next.id)) break;
           count++;
@@ -214,7 +225,11 @@ async function walkDriveFolders({drive,getToken,repair,policy,process,save,now,d
         continue;
       }
       if (!(folder.shallow && file.mimeType === drive.FOLDER_MIME)) {
+        if (past && file.mimeType !== drive.FOLDER_MIME) return;
         const outcome = await process({fileId:file.id,file}, {recovery:true,repair:true,firstLoad:Boolean(inventory),deadlineAt});
+        // A deferred file has its own durable retry. A folder retry alone
+        // cannot account for unvisited descendants, so keep its walk position.
+        if (file.mimeType === drive.FOLDER_MIME && outcome?.deferred) return;
         const descend = file.mimeType === drive.FOLDER_MIME && !seen.has(file.id) &&
           outcome?.descend !== false && (!inventory || outcome?.descend);
         commitRepair(repair,save,()=>{
@@ -267,7 +282,7 @@ export function driveFirstLoadProgress(state) {
 }
 
 export async function runDriveFirstLoad({drive,getToken,state,sourceName,policy,process,readStoredFamilies,save,now,
-  deadlineAt,maxFiles,maxPages}) {
+  deadlineAt,maxFiles,maxPages,stopped = () => false,wide = false}) {
   const root = state.drive_first_load?.find(root => root.walk);
   if (!root || now() >= deadlineAt) return;
   const walk = root.walk;
@@ -278,7 +293,7 @@ export async function runDriveFirstLoad({drive,getToken,state,sourceName,policy,
     if (!(stored instanceof Set)) throw new Error('Drive first-load inventory is incomplete.');
     return new Set([...stored].map(uid => uid.slice(sourceName.length + 1)));
   };
-  await walkDriveFolders({drive,getToken,repair:walk,policy,process,save,now,deadlineAt,maxFiles,maxPages,inventory});
+  await walkDriveFolders({drive,getToken,repair:walk,policy,process,save,now,deadlineAt,maxFiles,maxPages,inventory,stopped,wide});
   if (!walk.folders.length) {
     delete root.walk;
     root.checked = walk.scanned;

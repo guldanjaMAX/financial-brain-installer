@@ -34,7 +34,7 @@ export function driveFileOwner(file) {
   return file?.ownedByMe === false ? saved('other', person(file.owners?.[0]), person(file.sharingUser)) : {};
 }
 
-const OWN = "in the owner's own Drive";
+const OWN = "in the owner's own Drive", OWN_LEFT = "the owner's own file";
 const OTHERS = /^(?:shared by|file of) /;
 
 const nameWords = value => plain(value).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/\p{L}+/gu) || [];
@@ -46,6 +46,9 @@ function hasOwnersName(name, owner) {
   const [short, long] = [nameWords(name), nameWords(owner)].sort((a, b) => a.length - b.length);
   return short.length > 1 && short.every(word => long.includes(word));
 }
+// The end of whose_file when the owner kept the copy of a file that left. The words come from kept-copies.js.
+const SAVED = 'saved copy from [A-Z][a-z]+ \\d{1,2}, \\d{4}, no longer in (?:your Drive|the folders your Brain reads)';
+const KEPT = new RegExp(`; (${SAVED})$`);
 
 /** "Clients / Dana Quill / … / 2025", short enough for one line. */
 function folderName(path) {
@@ -56,36 +59,52 @@ function folderName(path) {
 /**
  * Plain words for a stored Drive row, or null for any other record. They are
  * for the owner: a person who may read some records only does not get them.
+ * `kept` says from when a saved copy is whose file has left the Drive.
  */
-export function whoseFile(row, { owner: brainOwner } = {}) {
+export function whoseFile(row, { owner: brainOwner, kept } = {}) {
   let meta = row?.authority_meta ?? row?.meta;
   if (typeof meta === 'string') try { meta = JSON.parse(meta); } catch { meta = null; }
   if ((meta?.platform ?? row?.platform) !== 'drive') return null;
   const saved = meta?.file_owner, owner = plain(saved?.owner), sharedBy = plain(saved?.shared_by);
-  const who = saved?.kind === 'own' ? OWN
+  const who = saved?.kind === 'own' ? kept?.endsWith('your Drive') ? OWN_LEFT : OWN
     : saved?.kind === 'shared_drive' ? 'in a shared drive'
       : saved?.kind !== 'other' ? 'not saved whose file this is'
         : hasOwnersName(owner || sharedBy, brainOwner) ? "from another account with the owner's own name"
           : owner && sharedBy ? `file of ${owner}, shared by ${sharedBy}` : `shared by ${owner || sharedBy || 'somebody else'}`;
   const folder = folderName(meta?.folder || row?.top_folder);
-  return who + (folder ? `; folder "${folder}"` : '');
+  return who + (folder ? `; folder "${folder}"` : '') + (kept ? `; ${kept}` : '');
 }
 
 /* ------------------------------------------------------------ in front of an answer */
 
 const ABOUT_OWNER = /\b(?:my|mine|i|im|me|our|ours|we)\b/i;
 const NAMED = '"[^"\\n]{1,100}" \\((?:shared by|file of) [^()"\\n]{1,150}\\)';
-const NOTE = new RegExp(`^(?:This|Part of this) comes from (?:a file that is|files that are) not your own: ${NAMED}(?:(?:, | and )${NAMED}){0,2}(?: and \\d{1,2} more)?\\.$`);
+const NOT_OWN = `(?:This|Part of this) comes from (?:a file that is|files that are) not your own: ${NAMED}(?:(?:, | and )${NAMED}){0,2}(?: and \\d{1,2} more)?\\.`;
+const COPY = `"[^"\\n]{1,100}" is a ${SAVED}\\.`;
+const COPIES = `${COPY}(?: ${COPY}){0,2}(?: \\d{1,2} more (?:file is a saved copy|files are saved copies) too\\.)?`;
+const NOTE = new RegExp(`^(?:${NOT_OWN}(?: ${COPIES})?|${COPIES})$`);
 
 /**
- * One plain line when an answer about the owner rests on somebody else's file.
- * It is written from what Google said, so the answering model does not have to
+ * One plain line when an answer rests on somebody else's file,
+ * or any answer on the saved copy of a file that has left the Drive. It is
+ * written from what Google said, so the answering model does not have to
  * notice it.
  */
-export function fileOwnerNote(question, docs = []) {
+export const fileOwnerNote = (question, docs = []) => [notOwnNote(question, docs), keptNote(docs)].filter(Boolean).join(' ') || null;
+
+function keptNote(docs) {
+  const files = [...new Set(docs.flatMap(doc => {
+    const [, words] = KEPT.exec(doc?.whose_file || '') || [];
+    return words ? [`"${plain(doc.title, 100) || 'no title'}" is a ${words}.`] : [];
+  }))];
+  const more = files.length - 3;
+  return files.slice(0, 3).join(' ') + (more > 0 ? ` ${more} more ${more > 1 ? 'files are saved copies' : 'file is a saved copy'} too.` : '');
+}
+
+function notOwnNote(question, docs) {
   const others = docs.filter(doc => OTHERS.test(doc?.whose_file || ''));
   if (!others.length || !ABOUT_OWNER.test(String(question || ''))) return null;
-  const files = [...new Map(others.map(doc => [doc.ref || doc.title, `"${plain(doc.title, 100) || 'no title'}" (${doc.whose_file.split('; folder "')[0]})`])).values()];
+  const files = [...new Map(others.map(doc => [doc.ref || doc.title, `"${plain(doc.title, 100) || 'no title'}" (${doc.whose_file.replace(KEPT, '').split('; folder "')[0]})`])).values()];
   const shown = files.slice(0, 3), more = files.length - shown.length;
   const named = more || shown.length < 2 ? shown.join(', ') : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
   return `${others.length === docs.length ? 'This' : 'Part of this'} comes from ${files.length > 1 ? 'files that are' : 'a file that is'} not your own: ${named}${more ? ` and ${more} more` : ''}.`;
@@ -103,9 +122,14 @@ export function withoutFileOwnerNote(body) {
 
 const ABOUT_OTHERS = "A file shared by somebody else, or kept in a folder named after a client or another person, is about them unless its text names the owner or the owner's company.";
 
-/** Beside results with a Drive file that is shared, or that has a folder to judge by. */
-export const whoseFileRule = rows => rows?.some(row => row?.whose_file && row.whose_file !== OWN)
-  ? `Say whose file it is (whose_file) before you use it for "my" or "I". ${ABOUT_OTHERS}` : undefined;
+/** Beside results with a Drive file that is shared, that has a folder to judge by, or that has left the Drive. */
+export function whoseFileRule(rows) {
+  const files = (rows || []).map(row => row?.whose_file).filter(Boolean);
+  return [files.some(whose => ![OWN, OWN_LEFT].includes(whose.replace(KEPT, ''))) &&
+      `Say whose file it is (whose_file) before you use it for "my" or "I". ${ABOUT_OTHERS}`,
+  files.some(whose => KEPT.test(whose)) && 'When whose_file calls a file a saved copy, say so with its date: the file itself is no longer there.']
+    .filter(Boolean).join(' ') || undefined;
+}
 
 /** For a shortened reply, which prints a title and a date only: the title then says whose file it is. */
 export const ownersInTitles = reading => Array.isArray(reading?.citations) ? { ...reading,

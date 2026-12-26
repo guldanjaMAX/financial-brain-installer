@@ -353,7 +353,9 @@ test('both surfaces share a read-only overview descriptor next to the money quer
   const index = MONEY_TOOLS.findIndex(t => t.name === 'brain_money_query');
   const tool = MONEY_TOOLS[index + 1];
   assert.equal(tool?.name, 'brain_money_overview');
-  assert.deepEqual(tool.inputSchema, { type: 'object', properties: {}, additionalProperties: false });
+  // Dates are optional and take either pair of names. Nothing else is accepted.
+  assert.deepEqual([tool.inputSchema.type, Object.keys(tool.inputSchema.properties), tool.inputSchema.required, tool.inputSchema.additionalProperties],
+    ['object', ['from', 'through', 'to', 'period_from', 'period_to'], undefined, false]);
   assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, openWorldHint: false });
   for (const text of [MONEY_GUIDE, MONEY_ANSWER_INSTRUCTIONS]) assert.match(text, /call brain_money_overview first/i);
 });
@@ -669,7 +671,8 @@ test('overview detects output truncation and bounds a stalled connection read af
 });
 
 const windowProbe = /^SELECT count\(\*\) AS n FROM \(SELECT t\.\* FROM \(SELECT DISTINCT tenant_id,account_slug FROM main\.fin_accounts\)[\s\S]*BETWEEN '2024-12-18' AND '2026-01-06'/;
-const wholeProbe = /^SELECT count\(\*\) AS n FROM \(SELECT \* FROM main\.fin_transactions mq_input WHERE [\s\S]*mq_item\.environment='production'[\s\S]* AND removed_at IS NULL AND superseded_by_id IS NULL LIMIT 10001\)$/;
+// One statement scans the whole ledger, counts it and pairs it only within the limit. A second, plain count would be a second scan.
+const wholeProbe = /^(?:SELECT count\(\*\) AS n FROM|WITH mq_bounded AS MATERIALIZED) \(SELECT \* FROM main\.fin_transactions mq_input WHERE [\s\S]*mq_item\.environment='production'[\s\S]* AND removed_at IS NULL AND superseded_by_id IS NULL LIMIT 10001\)(?:\s+SELECT count\(\*\) AS n, CASE WHEN count\(\*\)<=10000 THEN \([\s\S]*\) END AS pairs FROM mq_bounded)?$/;
 const overviewNow = () => NOW;
 
 test('overview keeps processor sales behind the January boundary when older history overflows', async t => {
@@ -906,4 +909,33 @@ test('MO-1125-07 a tool body cannot supply the overflow window', async t => {
   assert.equal(response.status, 200);
   assert.ok(f.calls.some(sql => wholeProbe.test(sql)));
   assert.ok(!f.calls.some(sql => windowProbe.test(sql)));
+});
+
+test('gross movements stay separate by account, currency and month at the overview limit', async t => {
+  const { overviewMoney } = await load();
+  const f = fixture(t);
+  f.account('first');
+  f.account('second');
+  f.account('third', 'manual', 'checking', 'EUR');
+  f.row('in', 'first', '2025-06-01', 12501);
+  f.row('also-in', 'second', '2025-06-04', 300);
+  f.row('out', 'second', '2025-06-14', 192, 'outflow');
+  f.row('other', 'third', '2025-06-15', 991, 'inflow', { currency: 'EUR' });
+  f.row('later', 'first', '2025-07-01', 43);
+  const body = await overviewMoney(f.env, { now: () => NOW, maxScanRows: 1 });
+  assert.ok(f.calls.some(sql => sql.includes("'older_copies'")), 'the fixed gross aggregation was reached');
+  const june = body.months.find(m => m.month === '2025-06');
+  const usd = june.totals.find(t => t.currency === 'USD');
+  assert.equal(usd.money_in_minor, 12801);
+  assert.equal(usd.money_out_minor, 192);
+  assert.equal(usd.row_count, 3);
+  assert.equal(usd.income_minor, null);
+  assert.equal(usd.expense_minor, null);
+  assert.equal(june.totals.find(t => t.currency === 'EUR').money_in_minor, 991);
+  assert.equal(body.months.find(m => m.month === '2025-07').totals.find(t => t.currency === 'USD').money_in_minor, 43);
+  const cols = body.monthly_account_columns;
+  assert.deepEqual(june.accounts.filter(a => a[cols.indexOf('currency')] === 'USD')
+    .map(a => a[cols.indexOf('money_in_minor')]).sort((a, b) => a - b), [300, 12501]);
+  assert.ok(body.limitations.some(l => l.code === 'MONEY_OVERVIEW_UNCLASSIFIED'));
+  assert.ok(body.confidence.percent < 90);
 });

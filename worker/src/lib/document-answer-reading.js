@@ -7,6 +7,8 @@ import { documentFigureProvenance } from './document-answer-provenance.js';
 import { questionMailDay, recordObservation } from './query-intent.js';
 import { DOCUMENT_SET_ASIDE_EMPTY } from './think-candidate-policy.js';
 import { DRIVE_CHECKPOINT_PENDING } from './source-receipt.js';
+import { stateSentence } from './source-state.js';
+import { lateSourceLabels } from './owner-source-status.js';
 import { fileOwnerNote } from './file-owner.js';
 
 const text = value => String(value || '').replace(/\s+/g, ' ').trim();
@@ -572,9 +574,14 @@ export function documentEvidenceExcerpt(doc, question) {
 // when none does). The finalizer still grounds every claim against the whole
 // stored record, so text outside the window still keeps an answer below High.
 export const DOCUMENT_PROMPT_CHARS = 8000;
-export function documentPromptWindow(doc, question, limit = DOCUMENT_PROMPT_CHARS) {
+export function documentPromptWindow(doc, question, limit = DOCUMENT_PROMPT_CHARS, atEnd = false) {
   const body = text(doc.snippet || doc.text);
   if (body.length <= limit) return null;
+  // What was agreed to do stands at the end of a call, whatever words the question has.
+  if (atEnd) {
+    const start = Math.max(body.length - limit, body.indexOf(' ', body.length - limit) + 1);
+    return { text:body.slice(start), start, end:body.length, total:body.length };
+  }
   const sentences = recordSentences(body);
   const words = terms(question);
   const candidates = sentences.map((sentence, index) => index).filter(index => {
@@ -607,8 +614,10 @@ const PAYMENT_ASKED = new Set('pay pays paid paying payment payments owe owes ow
 // population and its confidence inputs unchanged, including contrary records.
 function questionOrderedRecords(records, question, cited) {
   if (question===INSTALL_SMOKE_QUESTION) return records;
-  const words = terms(question).filter(word => !SUBJECT_STOP.has(word) && !PAYMENT_ASKED.has(word));
-  const sets = records.map(doc => new Set(terms(`${doc.title || ''} ${sourceText(doc)}`)));
+  // One and many are the same word here: "how does she want the invoices" is answered by the note
+  // "she wants every invoice as one PDF".
+  const words = [...new Set(terms(question).filter(word => !SUBJECT_STOP.has(word) && !PAYMENT_ASKED.has(word)).map(stem))];
+  const sets = records.map(doc => new Set(terms(`${doc.title || ''} ${sourceText(doc)}`).map(stem)));
   const identifiers=value=>new Set(text(value).toLowerCase().match(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)+/gu)||[]);
   const asked=identifiers(question),named=records.map(doc=>identifiers(`${doc.title || ''} ${sourceText(doc)}`));
   const weight = new Map(words.map(word => [word, 1 / Math.max(1, sets.filter(set => set.has(word)).length)]));
@@ -975,9 +984,10 @@ export function documentConnectorCoverageLine(kind) {
     : "For now, I'm using the saved records I can check while coverage for this question is being confirmed.";
 }
 
+// What this answer can miss, not the state of Drive: that one has its own sentence (source-state.js).
 export function driveLoadingNote(gaps) {
   return gaps.some(gap => gap.type === 'coverage_stale' && gap.reason_code === DRIVE_CHECKPOINT_PENDING)
-    ? 'Drive is still loading. Some files may be missing from this answer.' : null;
+    ? 'Not all files from Google Drive are here yet. Some may be missing from this answer.' : null;
 }
 
 // Mail and calendar share a provider but refresh independently.
@@ -1067,7 +1077,7 @@ const UNREAD_PARTS_MISSING = 'could not be read, so anything written there is mi
 // Only collapse reading diagnostics. A quoted amount, a numbered citation or
 // a specific money qualification must never be rewritten as a generic gap.
 // Acceptance independently rebuilds this line from the same full evidence.
-export function documentGapSummary(missing, gaps, docs) {
+export function documentGapSummary(missing, gaps, docs, mailGap = null) {
   const figure = /\p{Sc}|\b(?:USD|CAD|EUR|GBP|AUD|JPY|CHF|NZD|CNY|INR|dollars?|euros?|pounds?|yen|cents?)\b|\[\d+\]/iu;
   if (missing.some(line => figure.test(line) || /(?:exact figure|heading .+scale|reconcile the answer with)/i.test(line)) ||
       gaps.some(gap => /ledger|money|bank|payment|tax|duplicate|cancel/.test(gap?.type) ||
@@ -1093,7 +1103,7 @@ export function documentGapSummary(missing, gaps, docs) {
   const effect = missing.some(line => /^A completed search/.test(line)) ? 'the search is incomplete'
     : conflict ? 'the records still need to be reconciled'
     : indexing ? 'search may miss other wording' : 'this answer may miss details';
-  return [bounded, ...missing.filter(line => line.endsWith(UNREAD_PARTS_MISSING)),
+  return [mailGap, bounded, ...missing.filter(line => line.endsWith(UNREAD_PARTS_MISSING)),
     `${limitation}, and ${effect}. Any financial impact is unknown.`].filter(Boolean).join(' ');
 }
 
@@ -1485,7 +1495,19 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   const partialReading = omitted.length
     ? `${sentenceStart(documentRecordReferences(omitted.map(d => d.n)))} ${omitted.length === 1 ? 'was' : 'were'} only partly read.`
     : '';
-  const missingFrom = items => [...new Set([...(base.missing || []), ...items.map(d => d.missing),
+  const waiting = gaps.some(gap => gap.reason_code === "gmail_older_waiting" &&
+    (requestedSource ? requestedSource === gap.source : used.some(doc => doc.source === gap.source) ||
+      (!used.length && /\b(?:gmail|mail|emails?|inbox)\b/i.test(question))));
+  // A check can fail after a recent load. Keep the cited mailbox's own state
+  // in the missing evidence, without applying another score deduction.
+  const brokenMail = (coverage?.sources || []).filter(source => source.kind === 'gmail' &&
+    used.some(doc => doc.source === source.name) &&
+    gaps.some(gap => gap.source === source.name && gap.type === 'sync_broken' && isConnectorGap(gap)));
+  const labels = brokenMail.length && lateSourceLabels(coverage.sources);
+  const mailGap = brokenMail.map(source => stateSentence(source.load_state ?? {
+    id: 'try_failed', at: Number.isFinite(Date.parse(source.last_ingest_at)) ? source.last_ingest_at : null,
+  }, labels.get(source), source.kind)).join(' ');
+  const missingFrom = items => [...new Set([...(mailGap ? [mailGap] : []), ...(base.missing || []), ...items.map(d => d.missing),
     ...[partialReading].filter(Boolean), 'Independent verification and a complete search of the relevant source periods.'])];
   const missing = missingFrom(deductions);
   const sources = [...new Set(used.map(d => d.source))].map(source => source ?? '');
@@ -1530,11 +1552,14 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   // reading: it approves no draft and moves no confidence.
   const ownerNote = smokeFacts ? null : fileOwnerNote(question, used);
   if (ownerNote) answer = `${ownerNote}\n\n${answer}`;
+  if (waiting && !smokeFacts) answer += "\nSome older mail is still waiting to be read.";
   if (connectorNote) answer += `\n\n${connectorNote}`;
   const ownerMissing = missingFrom(deductions.filter(deduction => !deduction.connector));
   const details = /\b(?:full|all|detailed|show|list) (?:the )?(?:gap details|gaps|missing evidence|coverage details|reading details|details)\b/i.test(question);
-  const summary = !smokeFacts && !details && !mail?.footer ? documentGapSummary(ownerMissing, gaps, used) : null;
-  answer += mail?.footer ?? documentAnswerFooter({ read: used.length, retrieved: retrievedCount, sources, dates,
+  const summary = !smokeFacts && !details && !mail?.footer ? documentGapSummary(ownerMissing, gaps, used, mailGap) : null;
+  const mailFooter = mailGap && !smokeFacts
+    ? mail?.footer?.replace('\nMissing or counted twice: ', part => part + mailGap + ' ') : mail?.footer;
+  answer += mailFooter ?? documentAnswerFooter({ read: used.length, retrieved: retrievedCount, sources, dates,
     missing: ownerMissing, ...smokeFacts, rung, reading, summary });
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('DOCUMENT_ANSWER_EMPTY');
   return { answer, confidence, confidence_text: ownerConfidenceLine(confidence),

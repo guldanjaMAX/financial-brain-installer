@@ -40,6 +40,7 @@ import { splitStatements, cmdImportBank } from "../brain.mjs";
 import { validateBankEnvelope, BANK_IMPORT_PATH } from "../worker/src/lib/fin-upload.js";
 import { readBankExport } from "../ingest/bank-export.mjs";
 import { extract } from "../ingest/extract.mjs";
+import { pastedWords } from "./helpers/pasted-line.mjs";
 
 let fail = 0, ran = 0;
 const check = (name, condition, detail = "") => {
@@ -225,6 +226,18 @@ const runImport = (b, flags) => captured(() => cmdImportBank(manifest, manifestP
     replay.error?.message || JSON.stringify(bankActivityState(b)));
 }
 
+/* The line for the searchable copy is made for pasting, also from a folder like "Financial Brain". */
+{
+  const b = brain();
+  const own = join(sandbox, "Robin's Financial Brain", "brain.manifest.json");
+  const done = await captured(() => cmdImportBank(manifest, own, { file: fixture("checking-july.ofx"), entity: "primary" }, b.options));
+  let words;
+  try { words = pastedWords(done.out.split("\n").find((line) => line.includes("the searchable copy")), "ingest"); }
+  catch (error) { words = error.message; }
+  check("THE LINE AFTER A LOAD WORKS IN THE OWNER'S SHELL, with a space and an apostrophe in the path",
+    JSON.stringify(words) === JSON.stringify(["ingest", own, "--path", "the folder with this file"]), words);
+}
+
 /* ============ 1. END TO END: a real file becomes real ledger rows ============ */
 {
   const b = brain();
@@ -398,6 +411,20 @@ const runImport = (b, flags) => captured(() => cmdImportBank(manifest, manifestP
   const table = await extract(readFileSync(fixture("paired-columns.csv")), "paired-columns.csv");
   check("THE ORDINARY .CSV DOCUMENT PATH IS UNTOUCHED: the same file still extracts as a table, not a bank export",
     table.how === "csv" && !/bank export/.test(String(table.how)), JSON.stringify(table.how));
+}
+
+{
+  const b = brain();
+  const load = (file, words) => {
+    const path = join(sandbox, file);
+    writeFileSync(path, `Date,Description,Debit,Credit\n2026-11-15,${words},250.00,\n`);
+    return runImport(b, { file: path, account: "checking-file", "account-kind": "checking", entity: "primary" });
+  };
+  await load("one.csv", "Example Shop");
+  const second = await load("two.csv", "CARD PURCHASE EXAMPLE SHOP 0042");
+  check("the command counts possible repeats without claiming to know they are the same payment",
+    second.value?.already_in_ledger === 1 && b.count("fin_transactions") === 1 &&
+    /1 .*may repeat.*counted once/.test(second.out), second.error?.message);
 }
 
 /* ============ 8. the route is mounted, gated, and does not take an envelope on trust ============ */

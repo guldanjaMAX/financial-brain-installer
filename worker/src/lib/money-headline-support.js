@@ -1,3 +1,4 @@
+import { moneyDateRange } from './money-query-budget.js';
 import { confidenceText, limitMoneyConfidence, unknownMoneyConfidence } from './money-confidence.js';
 
 // References are replayable requests plus content digests, not bearer tokens.
@@ -136,9 +137,10 @@ async function verifyHeadlineSupport({body,result,checked,snapshot,replay}) {
     fail('support_shape_unproved','The supporting query is not a complete direct txn row projection with verifiable row identities. Raw pending, removed or superseded rows are separate evidence and cannot be counted under a posted certificate.');
   if(proof && ref?.query) {
     const allAccounts=[...new Set(snapshot?.coverage?.map(r=>r.account_slug)??[])].sort();
-    const sameContext=key=>same(body[key],ref.query[key]) ||
+    const asked = moneyDateRange(body), certified = moneyDateRange(ref.query);
+    const sameContext=key=>asked && certified && (same(asked[key],certified[key]) ||
       key==='measure' && body.measure===undefined ||
-      key==='account_slugs' && body.account_slugs===undefined && same(allAccounts,[...(ref.query.account_slugs??[])].sort());
+      key==='account_slugs' && body.account_slugs===undefined && same(allAccounts,[...(ref.query.account_slugs??[])].sort()));
     for(const key of ['period_from','period_to','account_slugs','measure','payment_evidence'])if(!sameContext(key)) {
       fail('support_context_differs',`The supporting request has a different ${key} from the certified headline.`);break;
     }

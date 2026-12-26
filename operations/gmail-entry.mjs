@@ -1,4 +1,5 @@
 import { isGmailItemFailure } from "./gmail-batch-window.mjs";
+export { GMAIL_NEWEST_CURRENT } from "../worker/src/lib/owner-source-status.js";
 
 export const gmailDeadlineError = () => Object.assign(new Error("Gmail daily deadline reached; the saved window remains pending"),
   { name: "TimeoutError", reason: "requestDeadline" });

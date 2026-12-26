@@ -1,11 +1,12 @@
+import {holdRead} from './refresh-item-retry.js';
 import { googleContentObligation, gmailPendingSql, gmailUnreadSql } from './google-content-debt.js';
 import { prepare, preparedPayloadDigest } from './commit-boundary.js';
 import { prepareD1RefreshDocument, chunkText, chunkGeometry } from './store.js';
-import { sanitizeEnvelope, scanEnvelope } from './secret-scan.js';
+import { maskMailEnvelope, sanitizeEnvelope, scanEnvelope } from './secret-scan.js';
 import { restampFirstPartySourceProvenance } from './provenance-receipt.js';
 import { gmailLabelDecision, normalizeGmailSince } from './gmail-policy.js';
 import { googleScopesAreReadonly } from './google-consent.js';
-import {gmailAttachmentContext,gmailAttachmentRecoveryIds,attachmentProofGuard,publicAttachmentContext} from './gmail-attachment-state.js';
+import {WITHHELD_TITLE,WITHHELD_BODY,gmailAttachmentContext,gmailAttachmentRecoveryIds,attachmentProofGuard,publicAttachmentContext} from './gmail-attachment-state.js';
 import {buildGmailAttachmentUnit} from './gmail-attachment-refresh.js';
 import {attachmentPreflightStatus} from './email-attachments.js';
 import { GMAIL_CURSOR_FORMAT, GMAIL_BRIDGE_VERSION, GMAIL_ORIGINS, gmailDigest, gmailRefreshCursor,
@@ -109,6 +110,10 @@ export function createGmailRefreshAdapter({env,row}) {
     const current=row.mode==='laptop'?await installationAuthority(env):await authority(env);
     if(current.installation!==bound.installation || row.mode!=='laptop' && current.state_hash!==bound.consent)throw gmailRefreshError();
     const guards=[authorizationGuard(env,row,current)];
+    if(proposal.type==='defer') {
+      guards.push(await holdRead(env,row.source,c.pending.ids[0],c.pending.attachments?'attachment':'message',Date.now()));
+      return {...next,guards:[...guards,...receipts(null)]};
+    }
     if(proposal.type==='attachment')return buildGmailAttachmentUnit({env,row,cursor,proposal,next,guards,receipts,observedAt:c.pending.observedAt});
     if(proposal.type!=='message')return {...next,guards:[...guards,...receipts(null)]};
     const id=c.pending.ids[0],result=proposal.result;
@@ -123,7 +128,7 @@ export function createGmailRefreshAdapter({env,row}) {
       guards.push(googleContentObligation(row.source,id,obligation));
       return {...next,guards:[...guards,...receipts(null)]};
     }
-    const incoming=result.envelope;
+    const incoming=maskMailEnvelope(result.envelope);
     if(incoming?.source_type!==row.source || incoming.source_id!==id || incoming.source_original_receipt ||
       incoming.metadata?.part_of || incoming.metadata?.family_of || incoming.metadata?.part_count ||
       !gmailLabelDecision(incoming.metadata?.labels,{since:bound.since,
@@ -148,11 +153,13 @@ export function createGmailRefreshAdapter({env,row}) {
     const missingAttachments=result.attachmentsComplete
       ?incoming.metadata.gmail_attachment_outcomes.some(x=>!['extracted','inline_excluded'].includes(x.status))
       :incoming.partial_flags?.attachments_omitted;
-    const unsafe=scanEnvelope(incoming).shouldRefuse;
+    const unsafe=scanEnvelope(incoming).shouldRefuse || (incoming.partial_flags?.body_parts_unreadable &&
+      incoming.title===WITHHELD_TITLE && incoming.content===WITHHELD_BODY);
     const bodyOverBound=new TextEncoder().encode(incoming.content).length>1_000_000||
       chunkText(incoming.content,{header:incoming.title?'['+incoming.title+']':'',...chunkGeometry(env)}).length>20;
     const omission=missingAttachments && !result.attachmentsComplete?'GMAIL_CLOUD_ATTACHMENTS_PENDING'
-      :unsafe||bodyOverBound||incoming.partial_flags?.body_parts_unreadable?'GMAIL_CLOUD_BODY_PENDING'
+      :unsafe?'GMAIL_CLOUD_BODY_RECHECKED'
+      :bodyOverBound||incoming.partial_flags?.body_parts_unreadable?'GMAIL_CLOUD_BODY_PENDING'
       :missingAttachments?'GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED':null;
     guards.push(googleContentObligation(row.source,id,omission));
     let safeIncoming=incoming;
@@ -160,18 +167,18 @@ export function createGmailRefreshAdapter({env,row}) {
       const md=incoming.metadata;
       const delivery=scanEnvelope({source_type:'gmail',content:JSON.stringify(md.gmail_attachment_context)}).shouldRefuse
         ?{sender:'withheld sender',sentAt:null,receivedAt:incoming.occurred_at,uri:incoming.uri}:md.gmail_attachment_context;
-      safeIncoming={source_type:row.source,source_id:id,title:unsafe?'Email body withheld for credential safety':'Email body exceeds the scheduled reading limit',
-        content:unsafe?'The email body was withheld by the credential safety check; attachment readings are accounted for separately.'
+      safeIncoming={source_type:row.source,source_id:id,title:unsafe?WITHHELD_TITLE:'Email body exceeds the scheduled reading limit',
+        content:unsafe?WITHHELD_BODY
           :'The email body exceeds the scheduled text limit; its complete text is missing. Attachment readings are accounted for separately.',
         occurred_at:incoming.occurred_at,date_source:incoming.date_source,date_reliable:incoming.date_reliable,uri:incoming.uri,
         metadata:{category:row.source,extracted_as:'gmail',labels:md.labels,gmail_attachment_manifest:manifest,
           gmail_attachment_revision:md.gmail_attachment_revision,gmail_attachment_context:delivery,
           gmail_attachment_outcomes:md.gmail_attachment_outcomes,gmail_attachment_body_pending:true}};
     }
-    const envelope=restampFirstPartySourceProvenance(sanitizeEnvelope(safeIncoming),{textSource:'native',textReliable:!unsafe && !omission && incoming.text_reliable===true});
+    const envelope=restampFirstPartySourceProvenance(sanitizeEnvelope(safeIncoming),{textSource:'native',textReliable:!unsafe && !omission && incoming===result.envelope&&incoming.text_reliable===true});
     if(unsafe&&!manifest?.length || scanEnvelope(envelope).shouldRefuse || new TextEncoder().encode(envelope.content).length>1_000_000 ||
       chunkText(envelope.content,{header:envelope.title?'['+envelope.title+']':'',...chunkGeometry(env)}).length>20) {
-      guards.push(googleContentObligation(row.source,id,'GMAIL_CLOUD_CONTENT_PENDING'));
+      guards.push(googleContentObligation(row.source,id,'GMAIL_CLOUD_CONTENT_RECHECKED'));
       return {...next,guards:[...guards,...receipts(null)]};
     }
     const removed=await env.DB.prepare('SELECT 1 AS removed FROM owner_removals WHERE family_uid=? AND restored_at IS NULL').bind(row.source+':'+id).first();
@@ -186,7 +193,7 @@ export function createGmailRefreshAdapter({env,row}) {
         OR EXISTS(SELECT 1 FROM documents WHERE doc_uid>=?4 AND doc_uid<?5)
         OR EXISTS(SELECT 1 FROM documents WHERE doc_uid=?3 AND (json_type(meta,'$.part_of') IS NOT NULL OR json_type(meta,'$.family_of') IS NOT NULL)) AS family`)
       .bind(row.source,id,row.source+':'+id,row.source+':'+id+'#part',row.source+':'+id+'#paru').first();
-    if(manifest&&priorAttachments?.anchor) {
+    if(manifest&&priorAttachments?.anchor&&(!priorAttachments.withheld||unsafe||bodyOverBound)) {
       // Adding an attachment plan must never replace a richer retained body
       // or its structural parts with the structured API's partial rendering.
       const md=envelope.metadata;
@@ -199,7 +206,7 @@ export function createGmailRefreshAdapter({env,row}) {
       return {...next,guards:[...guards,...receipts('unchanged')]};
     }
     if(retained?.family && !(manifest&&priorAttachments?.meta?.gmail_attachment_manifest) || omission && retained?.present && !manifest) {
-      if(retained?.family)guards.push(googleContentObligation(row.source,id,omission??'GMAIL_CLOUD_CONTENT_PENDING'));
+      if(retained?.family)guards.push(googleContentObligation(row.source,id,omission??'GMAIL_CLOUD_CONTENT_RECHECKED'));
       return {...next,guards:[...guards,...receipts(null)]};
     }
     const textBytes=new TextEncoder().encode(envelope.content).length;

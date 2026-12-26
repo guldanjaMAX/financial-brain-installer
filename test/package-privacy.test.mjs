@@ -433,6 +433,12 @@ const expected = [
   "worker/src/vendor/gmail-fflate.LICENSE.txt",
   "worker/src/vendor/gmail-fflate.mjs",
   "worker/src/vendor/gmail-inventory.json",
+  "scripts/pdf-picture-build.mjs",
+  "worker/src/lib/pdf-picture-decoders.js",
+  "worker/src/vendor/pdfjs-jbig2.mjs",
+  "worker/src/vendor/pdfjs-jbig2.LICENSE.txt",
+  "worker/src/vendor/pdfjs-openjpeg.mjs",
+  "worker/src/vendor/pdfjs-openjpeg.LICENSE.txt",
   "worker/src/vendor/gmail-pdfjs.mjs",
   "worker/src/vendor/gmail-unpdf.LICENSE.txt",
   "worker/src/vendor/gmail-unpdf.mjs",
@@ -581,6 +587,7 @@ const expected = [
   "ingest/unread-inputs.mjs",
   "ingest/message-session.mjs",
   "ingest/page-image.mjs",
+  "ingest/picture-retry.mjs",
   "ingest/page-print.mjs",
   "ingest/pdf-child.mjs",
   "ingest/quality.mjs",
@@ -591,6 +598,8 @@ const expected = [
   "ingest/cloud-metadata.ps1",
   // Physical selected-root consent, metadata inventory and read verification.
   "ingest/chosen-root.mjs",
+  // Reads saved sheets once more after a repair of the sheet reader; file names only.
+  "ingest/sheet-reread.mjs",
   "ingest/sms-backup.mjs",
   // Append-only journal beside one large saved progress file.
   "ingest/state-journal.mjs",
@@ -686,8 +695,11 @@ const expected = [
   "operations/manifest-daily-transaction.mjs",
   "operations/manifest-settings-lock.mjs",
   "operations/windows-task-contract.mjs",
+  "operations/windows-repeating-task.mjs",
+  "operations/windows-mail-refresh.mjs",
   "operations/windows-update-bridge.mjs",
   "operations/windows-current-launchers.mjs",
+  "operations/windows-command-line.mjs",
   "operations/windows-runtime-context.mjs",
   // Current-user sign-in console: fixed helper, non-secret profile argv,
   // allowlisted environment, no captured output, no manifest or token handoff.
@@ -806,6 +818,8 @@ const expected = [
   "operations/private-update-swap.mjs",
   // Saved, credential-free executable closure for the existing update transaction.
   "operations/pending-update-recovery.mjs",
+  // Which answers count as busy while an update reads. No credential, transport or saved data.
+  "operations/patient-update-reads.mjs",
   // Claude Code connection discovery and the structural trust gate for
   // connections an earlier installer wrote (0.4.6 up to the running version).
   // They read .claude.json and installer package metadata only; no credential.
@@ -914,6 +928,7 @@ const expected = [
   // Reviewed user-linked root discovery; no account defaults or credentials.
   "connectors/dropbox-root.mjs",
   "connectors/hubspot.mjs",
+  "connectors/microsoft-file-retry.mjs",
   "connectors/microsoft-graph.mjs",
   "connectors/microsoft-mail-attachments.mjs",
   "connectors/microsoft-mail-transition.mjs",
@@ -1189,6 +1204,7 @@ const expected = [
   // The Windows Setup bootstrap reads the signed witness and owner receipts at runtime.
   "operations/setup-first-proof.mjs",
   "operations/setup-first-update.mjs",
+  "operations/second-daily.mjs",
   "operations/update-compatibility.mjs",
   "operations/update-connection-rollback.mjs",
   "operations/update-scheduler-inventory.mjs",
@@ -1253,6 +1269,7 @@ const expected = [
   "help-seal.mjs",
   "help-team-recipients.mjs",
   "worker/src/lib/help-bank-codes.js",
+  "worker/src/lib/help-bank-check.js",
   "worker/src/lib/help-intake-contract.js",
   "worker/src/lib/help-note-screen.js",
   "worker/src/lib/help-note.js",
@@ -1322,6 +1339,8 @@ const expected = [
   // Existing owner-build helper: tenant-bound, one-way connection references.
   "worker/src/lib/bank-connection-ref.js",
   "worker/src/lib/bank-current.js",
+  // The words an owner reads about a bank. No bank data of its own.
+  "worker/src/lib/bank-words.js",
   // Which bank on a shared link did not answer: names and dates only.
   "worker/src/lib/bank-link-answers.js",
   "worker/src/lib/public-health-flags.js",
@@ -1426,6 +1445,10 @@ const expected = [
   // chat: dollars next to the cents, shorter replies, the owner's clock. No instance state.
   "worker/src/lib/money-balances.js",
   "worker/src/lib/money-in-dollars.js",
+  "worker/src/lib/money-reasons-once.js",
+  "worker/src/lib/kept-copies.js",
+  "worker/src/lib/storage-pace.js",
+  "ingest/old-word.mjs",
   "worker/src/lib/money-reply-fit.js",
   "worker/src/lib/local-date-time.js",
   "worker/src/lib/money-query-contract.js",
@@ -1510,6 +1533,9 @@ const expected = [
   "worker/src/lib/connector-answer.js",
   // By-time read of calls, whose file a result is, and the map of a long record.
   "worker/src/lib/person-calls.js",
+  "worker/src/lib/text-conversations.js",
+  "worker/src/lib/text-participants.js",
+  "worker/src/lib/saved-texts.js",
   "worker/src/lib/person-call-request.js",
   "worker/src/lib/saved-call-note.js",
   "worker/src/lib/file-owner.js",
@@ -1585,6 +1611,8 @@ const expected = [
   "operations/source-progress-checkpoint.mjs",
   "operations/source-progress-policy.mjs",
   "worker/src/lib/source-progress-policy.js",
+  "worker/src/lib/item-retry.js",
+  "worker/src/lib/refresh-item-retry.js",
   "worker/src/lib/refresh-store.js",
   "worker/src/lib/refresh-runner.js",
   "worker/src/lib/drive-refresh.js",
@@ -1608,6 +1636,10 @@ const expected = [
   "worker/src/lib/system-status.js",
   "worker/src/lib/brain-update-guidance.js",
   "worker/src/lib/owner-source-status.js",
+  // One clock per source: does it still bring records in, and when did it last do so.
+  "worker/src/lib/source-arrivals.js",
+  // One judge and one wording for the state of a source, for every place that says it.
+  "worker/src/lib/source-state.js",
   "worker/src/lib/owner-times.js",
   "worker/src/lib/owner-status-answer.js",
   "worker/src/lib/store-answer.js",
@@ -1643,6 +1675,7 @@ const expected = [
   "operations/gmail-part-progress.mjs",
   "operations/gmail-quota.mjs",
   "operations/gmail-set-aside.mjs",
+  "operations/gmail-read-reasons.mjs",
   "operations/rollback-cutover.mjs",
   "operations/rollback-writer-proof.mjs",
   "worker/src/lib/drive-family.js",

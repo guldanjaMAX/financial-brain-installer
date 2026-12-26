@@ -25,7 +25,7 @@ export function createHistoryLoadScheduleAdapter(options={}) {
 export function buildHistoryLoadDefinition(plan,options={}) {
   if((options.platform??process.platform)!=='win32' || !plan.ready || !plan.enabled || !/^sid:S-1-\d+(?:-\d+)+$/.test(plan.identity?.principal))throw fail();
   const runnerPath=options.runnerPath??fileURLToPath(new URL('./history-load-run.mjs',import.meta.url),{windows:true});
-  const base=buildDailyRefreshDefinition({...plan,cron:'0 0 * * *',max_runtime_minutes:2},{...options,runnerPath,includeOwnerLogon:true});
+  const base=buildDailyRefreshDefinition({...plan,cron:'0 0 * * *',max_runtime_minutes:2},{...options,runnerPath,includeOwnerLogon:true,windowsCatchUp:false});
   const definitionHash=hash([base.definition_hash,MARKER,WAKE,'PT5M','PT1M']);
   const ownerMarker=`${MARKER}:${plan.identity.id}:${definitionHash}`;
   const serialized=base.serialized.replace(base.name,taskName(plan.identity))

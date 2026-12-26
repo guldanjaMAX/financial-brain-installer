@@ -26,6 +26,8 @@ export const CLOUDFLARE_RECOVERY_ADAPTER_REGRESSION_TIMEOUT_MS = 45 * 60 * 1000;
 export const TECHNICIAN_SETUP_REGRESSION_TIMEOUT_MS = 20 * 60 * 1000;
 const REVIEWED_REGRESSION_TIMEOUTS = new Map([
   ["test/cloudflare-recovery-adapter.test.mjs", CLOUDFLARE_RECOVERY_ADAPTER_REGRESSION_TIMEOUT_MS],
+  // The disposable campaign part of the same proof, in a file of its own.
+  ["test/disposable-recovery-adapter.test.mjs", CLOUDFLARE_RECOVERY_ADAPTER_REGRESSION_TIMEOUT_MS],
   ["test/technician-setup.test.mjs", TECHNICIAN_SETUP_REGRESSION_TIMEOUT_MS],
 ]);
 

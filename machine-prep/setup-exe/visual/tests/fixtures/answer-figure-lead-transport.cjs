@@ -3,7 +3,7 @@
 const next='2026-12-04T09:00:00.000Z',now=Date.parse('2026-12-03T13:00:00.000Z');
 const accountRef='acct_'+'a'.repeat(32),bankRef=accountRef+':2026-12';
 function daily(){return {installed:true,enabled:true,verified:true,nextRun:next,folderWatched:true,sources:[{source:'local_folder',owner:'daily-task',connected:true,scheduled:true,nextRun:next}]};}
-function cited(amount){return {answer:'Recorded amount USD '+amount+' [1].\nCoverage: Synthetic records.\nMissing or counted twice: Original verification.\nEstimates: None.\nHow to check: Open source [1].',answer_contract:{version:1,kind:'document'},confidence:{percent:70,missing:['Original verification.']},citations:[{source:'documents',ref:'fixture',n:1}]};}
+function cited(amount){return {answer:'Recorded amount USD '+amount+' [1].\nCoverage: Synthetic records.\nMissing or counted twice: Original verification.\nEstimates: None.\nHow to check: Open source [1].',answer_contract:{version:1,kind:'document'},citations:[{source:'documents',ref:'fixture',n:1}]};}
 function transport(options={}) {
   const calls=[],native=[],credentials=[],authHeaders=[];let dropped=false,assigned=0,clock=now;
   const respond=(value,status=200)=>({ok:status>=200&&status<300,status,json:async()=>value});

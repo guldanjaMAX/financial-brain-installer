@@ -399,6 +399,13 @@ the outcome. Standalone acceptance and the founder release canary retain their
 hard gates, including answer-contract, money correctness and query-readiness
 failures. Owner update completion is a separate result.
 
+From the upload that closes the Worker until the update ends, a request that
+only reads is asked again after 5, 10, 20, 40 and then 60 seconds, for five
+minutes of busy answers in a row (`operations/patient-update-reads.mjs`). Busy
+means HTTP 408, 425, 429 or 5xx, a timeout, a lost connection or a passing D1
+fault. Every other answer still stops the update at once, a request that writes
+is never repeated there, and only the verified later stages open the Worker.
+
 Before an update can resume daily writers, its durable corpus witness must
 still agree with the database. Known document loss or an empty inventory without
 verified writer quiescence retains the recovery fence. A resumed, exact-runtime
@@ -591,6 +598,19 @@ source and load that source. Loading an unrelated file cannot certify that a
 particular attachment was recovered; the original gap remains until proved.
 Gmail attachment reading does not authorize OCR spending. OCR keeps
 its existing approval, page and daily cost limits.
+
+An owner sees one number of unread Gmail attachments. `attachmentCount` in
+`owner-source-status.js` makes it for the page, the checkup, the phone guide and
+the status answer, from the attachment records among the newest 20,000 saved
+documents (`readUnreadAttachments`). Mail reports, calendar entries, contact
+cards and signatures are left out by their MIME type. The daily report about a
+mail domain is a plain zip, so it is known by the fixed form of its name. A
+signature picture is known by coming back: small, the same type and the same
+number of bytes, in three or more mails of one sender. Any other picture sent as
+a file stays in, because it can be a photo of a bill. What is left out is still
+told when the owner asks which attachments were not read. The load counts emails, not files, so its count never stands beside
+that number. When the records do not explain it, the number reads "at least". A
+view that does not look at the records says only that some could not be read.
 
 Source receipts carry only closed aggregate counts, encoded beside existing
 omission evidence in `sync_runs.refusal_reason`. The Worker acknowledges the
@@ -1244,6 +1264,14 @@ and use its normal ten-second budget. The legacy batch response remains readable
 Closed incomplete-reason codes reach owner copy but never copy provider errors,
 SQL, amounts or content into the existing five-field support-journal note.
 
+Agreement alone does not pass an income answer (questions 1, 5, 8 and 9). Both
+readings count a deposit until a transfer is proved, so each agreeing income
+answer is read once more for deposits that may be the owner's own transfer: an
+equal payment from another own account within three days, or transfer wording
+with no outside party. Such an answer stays counted and is reported as
+`own_transfer_unproved`, never as a pass. The help note carries that reason in
+fixed words with question numbers only.
+
 The incremental producer requires the authenticated schema-65 retained-revision
 capability before its first receipt or document write. `retained-ingest.js`
 checkpoints both representations, then activates one complete document in a
@@ -1358,11 +1386,11 @@ source from `planLoad`; older connector-specific LaunchAgents remain registered
 higher-frequency owners rather than duplicate daily pulls. Linux still has no
 native product scheduler.
 
-On a Mac the scheduled daily also keeps one small task for new Gmail in place
+On macOS and Windows the scheduled daily also keeps one small task for new Gmail in place
 (`operations/mail-refresh.mjs`). It runs every half hour for at most five
 minutes, reads only the newest-first mail pass and then older attachments, and
-gives way to a daily, an update or any other run of that Brain. Windows has no
-such task. On both platforms a scheduled daily that ends before its runner
+gives way to a daily, an update or any other run of that Brain. On Windows the extra task requires the windowless script host,
+checks again after logon and resume, and never wakes the PC. On both platforms a scheduled daily that ends before its runner
 budget gives the rest of it to older attachments, after its result is recorded
 and its lease is released. When an owner has given the daily several hours, that
 pass looks for new mail every half hour. Neither pass can fail or replace a
@@ -1410,7 +1438,7 @@ environment, then the platform home. An isolated run never consults the OS
 account record instead. LOCALAPPDATA and selected-root overrides cannot move
 this slot within the same home. Shared and fallback leases, including explicit
 root overrides, retain this slot for their full lifetime. A second writer from
-the same account stops with `UPDATE_BRAIN_BUSY` and its help link.
+the same account stops with one short sentence and the code `UPDATE_BRAIN_BUSY`.
 After the account slot, acquisition retains the exact legacy ProgramData slot
 (identity, basename, owner.json and schema 2) that released CLIs honor, then any
 distinct selected root. An override cannot bypass this legacy boundary. Every
@@ -1814,8 +1842,11 @@ amount/date similarity without linkage never suppresses it.
 `brain_money_overview` shares the money tools' authorization and clean-view
 reader. It returns account coverage, each account's latest saved balance, twelve
 monthly currency-separated totals, the owner's local calendar date and plain
-coverage text before a money answer. The reply always fits the chat: detail is
-given up in a fixed order and `not_shown` names every cut.
+coverage text before a money answer. A chat may name the days instead, under
+either pair of names the money query takes. A limited connection's allowance
+counts such a reading, since one day can show a single posting. The reply
+always fits the chat: detail is given up in a fixed order and `not_shown`
+names every cut.
 A fixed private-state projection returns only a per-account connection boolean;
 it does not widen the public SQL table allowlist. Connection status is not sync
 freshness. Coverage gaps require confirmed coverage evidence, and row dates
@@ -2304,6 +2335,17 @@ early as the backend supports. Reciprocal rank fusion combines the rankings.
 Optional reranking may reorder a bounded candidate set when explicitly enabled.
 Scaffolding files are demoted rather than silently removed.
 
+D1 runs one statement at a time, so one slow search holds up everybody. A
+keyword filter therefore never joins `chunks` while FTS5 ranks. Each rule is a
+set of chunk ids read from its column's own index (from `documents` for an entity
+or a zone, from the grant's list for a grant) and compared with the FTS rowid.
+The statement itself leaves out a set too large to be worth building, and the
+ranked page repeats every rule. A new filter column needs an index and a place in
+`KEYWORD_SET_COLUMNS`. A statement that already names its records takes the
+filter's index out of the plan (`named`), because D1 keeps no row counts here and
+would otherwise walk a whole source. `search-filter-sets-1224.test.mjs` compares
+the rows with the full query and counts the rows opened.
+
 Explicit calendar, meeting or Zoom, and iMessage or text-message wording adds
 supplemental candidate lanes using the durable `category` or `platform`
 metadata. Each lane is prefiltered before Vectorize top-K and the FTS limit,
@@ -2394,9 +2436,13 @@ of is taken out instead of being written again, because that gap is shown with
 every answer.
 When writing or checking ran out of time, `RECORDS_IN_TIME_LINE` leads the quoted
 records beside an `answer_time_limit` gap. When nothing could be read,
-`BUSY_BRAIN_LINE` leads the reading and no absence is claimed. Acceptance admits
-exactly these two lines. D1 does not cancel a running statement, so a read that
-was left is never repeated beside itself. The owner's corrections are read while
+`BUSY_BRAIN_LINE` leads the reading and no absence is claimed. When a part of the
+search failed and the rest found records, `PARTIAL_SEARCH_LINE` leads them.
+Acceptance admits exactly these three lines. D1 does not cancel a running
+statement, so a read that was left is never repeated beside itself. A read that
+D1 refused (7429) did not run: the first keyword read goes on with its smaller
+plan, and all other reads of a stage share one repeat after a short pause, inside
+the same clock. The owner's corrections are read while
 a document answer is written; when they could not be read, the answer says so and
 acceptance asks again. AI cost rows and answer-service checks are written through
 `ctx.waitUntil`. The spending cap still charges the running Worker first, counts
@@ -2496,6 +2542,18 @@ get that field. When the answer to a question about "my" things rests on
 somebody else's file, the Worker puts one checked line before the reading
 (`file_owner_note`). A file saved by an earlier version says that its owner was
 not saved until the file is read again.
+
+When a file leaves Drive and the owner keeps the saved copy, `whose_file` ends
+with "saved copy from December 3, 2025, no longer in your Drive", and the same
+checked line opens an answer that rests on it. Only the computer that reads Drive
+knows these files. Its receipt carries `kept_copies`: file ids without names, on
+64 pages, only the pages whose mark differs from the one in the opening reply,
+and at most 10,000 ids at a time (`kept-copies.js`). The pages stand in
+`source_events` under `@kept:<source>` and leave with the source. The date is the
+day the copy was saved. A copy saved after the list came from a file that is there
+again, and a Drive that the cloud reads has no such list; neither gets the words.
+A search and a fetch ask for it inside the read for open Google content, so the
+answer waits for no further statement. No migration is needed.
 
 The first page of a record above 12,000 characters has an `outline`: the offset
 where each sheet tab, slide, PDF page, attachment, earlier message and heading
@@ -4050,6 +4108,23 @@ Pending holds stay separate; an equal net hold only suggests an explanation.
 SimpleFIN pending is explicitly unknown. A stale intraday timestamp with date-only
 postings, unavailable balance, missing account, ambiguous identity, changed ledger,
 or oversized account history cannot claim a match. Stored matches expire daily.
+Later bank checks on the same day stamp the same balance and rows again. The
+saved comparison therefore holds no times: only the rows, the amounts, whether
+the balance is of the compared day, and the newest balance. A new time alone
+keeps it. Another amount, currency or row ends it, also when only a balance of a
+later day moved.
+A Plaid posting dated the opening day can be listed after the opening balance
+that already held it. A missing entry of the same size, or a double, leaves the
+same saved data, so the difference stays open until the bank's balance agrees.
+The check only names the likely reason. It names nothing when a row known at the
+opening changed or went away, when a later balance of the opening day moved, when
+pending holds equal the difference, or when that day had not begun on the owner's
+clock. The opening review (`bank_opening`) is for SimpleFIN alone. No row and no
+total changes.
+A loan that never had a posting has nothing to compare. Its opening then follows
+the balance, and each earlier level stays a possible opening until the first match.
+The other linked accounts are called fine only when every connected bank was read and
+each of them has a finished check. An account without rows was not checked.
 
 Owner pages show catch-up progress for a healthy link. Money coverage retains
 dated matches, dollar gaps and missing proof. Internal scores can only fall.

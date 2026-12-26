@@ -6,6 +6,7 @@ import { personCallRequest } from '../src/lib/person-call-request.js';
 import { search } from '../src/lib/store-d1.js';
 import { nativeD1Fixture } from './helpers/native-d1-fixture.mjs';
 import { savedBrain } from './saved-brain-fixture.mjs';
+import { MessageSessionizer } from '../../ingest/message-session.mjs';
 
 // Tuesday, December 22, 2026, 1:00 PM in New York. Every name is made up.
 const NOW = Date.parse('2026-12-22T18:00:00Z');
@@ -341,4 +342,180 @@ test('the real D1 engine accepts the comparison, for one name and for three full
       }
     } };`, { BRAIN_TIMEZONE: ZONE, BRAIN_OWNER: 'Morgan Vale' });
   assert.equal(run.status, 0, run.output);
+});
+
+// Use the actual saved conversation format, including older owner-only records
+// without any other participant in the title or the message lines.
+function savedTexts(rows) {
+  const sessions = new MessageSessionizer({ ownerLabel:'Morgan Vale', groupingTimezone:ZONE });
+  return [...rows.flatMap(([id, at, handle, body, thread = 'any;-;' + handle, out = false]) =>
+    sessions.push({ id, ts:at, platform:'imessage', thread_id:thread, sender_name:out ? '' : handle,
+      direction:out ? 'out' : 'in', body })), ...sessions.finish()];
+}
+
+test('a missing first name leads with the newest incoming texts, masked endings and a next sentence', async t => {
+  const first = '+15550106571', second = '+15550102348', third = '+15550107638';
+  const b = await brain(t, savedTexts([
+    ['a', '2026-12-21T12:00:00Z', first, 'The sail is ready.'],
+    ['b', '2026-12-21T14:00:00Z', second, 'Bring the compass.'],
+    ['c', '2026-12-21T15:00:00Z', first, 'Meet at the pier.'],
+    ['d', '2026-12-21T16:00:00Z', second, 'Leaving now.', undefined, true],
+    ['e', '2026-12-21T19:00:00Z', third, 'SSN 000-00-0000.'],
+  ]), { noise:0 });
+  const q = 'Latest text message from Nella';
+  const reply = await b.desktop('brain_search', { q, sort:'newest' });
+  assert.ok(reply.answer_contract, 'the Worker finalized a search');
+  const direct = await b.post('rag/think', { q });
+  const remote = JSON.parse((await b.phone('search', { query:q })).content[0].text);
+  for (const result of [reply, direct, remote]) {
+    const lead = note(result.answer);
+    assert.match(lead, /6571.*December 21.*10:00 AM.*Meet at the pier.*2348.*Bring the compass/);
+    assert.match(lead, /no saved text.*Nella.*sender/i);
+    assert.match(lead, /the number ending 6571 is Nella/i);
+    assert.doesNotMatch(lead, /Leaving now|sail is ready|confidence|\d+%/i);
+    assert.doesNotMatch(result.answer, /1555010|7638|000-00-0000/);
+    for (const part of ['Coverage:', 'Missing or counted twice:', 'Estimates:', 'How to check:']) assert.ok(result.answer.includes(part), part);
+  }
+  assert.equal(answerResponseContractDiagnostic(direct), null);
+});
+
+test('saved senders, guests and contact names are clues, not an inferred text identity', async t => {
+  const person = '+15550104935';
+  const known = (source, category, content) => ({
+    source_type:source, source_id:category, title:'Saved ' + category, content,
+    occurred_at:'2026-11-01T17:00:00Z', date_source:'provider', date_reliable:true,
+    text_source:'native', text_reliable:true, metadata:{ category, evidence_lineage:{version:1,kind:'source_record'} },
+  });
+  const b = await savedBrain(t, [
+    ...savedTexts([['kite', YESTERDAY, person, 'The orange kite is ready.']]),
+    known('mail', 'email', 'From: Tavi Blue <sky@example.invalid>\nSubject: Picnic\n\nFrom: Tavi False'),
+    known('events', 'calendar', 'Meeting: Hill walk\nAttendees: Tavi Green <walk@example.invalid>\n\nNotes.'),
+    known('cards', 'contact', 'Name: Tavi Red\nPhone: ' + person),
+  ], { now:NOW, sources:{ message:'message', mail:'gmail', events:'calendar', cards:'upload' } });
+  const q = 'Newest text from Tavi';
+  const all = await b.post('rag/unified', { q });
+  assert.ok(all.answer_contract, 'the Worker finalized a search');
+  assert.match(all.saved_call_note, /4935.*orange kite/);
+  for (const who of ['Tavi Blue', 'Tavi Red', 'Tavi Green']) assert.ok(all.saved_call_note.includes(who), who);
+  assert.match(all.saved_call_note, /Tavi Red.*4935/);
+  assert.doesNotMatch(all.saved_call_note, /Tavi False|text from Tavi Red|Tavi Red sent/i);
+  const limited = await b.post('rag/unified', { q, source:'message' });
+  assert.match(limited.saved_call_note, /4935/);
+  assert.doesNotMatch(limited.answer, /Tavi (Blue|Red|Green)/);
+});
+
+test('two different numbers with the same ending need another clue', async t => {
+  const b = await brain(t, savedTexts([
+    ['one', YESTERDAY, '+15550104567', 'Pear tree.'],
+    ['two', TODAY, '+15550114567', 'Plum tree.'],
+  ]), { noise:0 });
+  const result = await b.post('rag/unified', { q:'Latest text from Vela' });
+  assert.ok(result.answer_contract);
+  assert.match(result.saved_call_note, /Plum tree.*Pear tree/);
+  assert.match(result.saved_call_note, /same last four|same ending/i);
+  assert.doesNotMatch(result.saved_call_note, /ending 4567 is Vela/i);
+});
+
+test('unnamed examples exclude named chats and keep non-phone figures intact', async t => {
+  const docs = savedTexts([
+    ['unlinked', YESTERDAY, '+15550108267', 'Crate 8264197 is ready.', 'unknown'],
+    ['named', TODAY, '+15550108134', 'Garden meeting.'],
+  ]);
+  docs[1].title = 'Orchard group · 2026-12-22';
+  docs[1].content = docs[1].content.replace('Conversation: +15550108134', 'Conversation: Orchard group');
+  const b = await brain(t, docs, { noise:0 });
+  const result = await b.post('rag/unified', { q:'Last text from Jori' });
+  assert.match(result.saved_call_note, /8267/);
+  assert.doesNotMatch(result.saved_call_note, /8134|Garden meeting/);
+  assert.match(result.saved_call_note, /Crate 8264197/);
+});
+
+test('a first-name lookup with no readable text still offers a next step', async t => {
+  const b = await brain(t, [], { noise:0 });
+  const reply = await b.post('rag/think', { q:'Latest text from Nella' });
+  assert.equal(reply.answer_contract.rung, 4);
+  assert.match(reply.answer, /^I found no saved text with Nella.*last four digits/);
+  assert.equal(answerResponseContractDiagnostic(reply), null);
+});
+
+test('the optional name lookup can fail without losing readable texts', async t => {
+  const b = await brain(t, savedTexts([['parcel', TODAY, '+15550107642', 'The parcel is here.']]), { noise:0 });
+  const extra = /rows of the newest calls[\s\S]*chunks_fts MATCH/;
+  b.f.control.failOn = extra;
+  const result = await b.post('rag/unified', { q:'Latest text from Vela' });
+  assert.ok(b.f.seen.sql.some(sql => extra.test(sql)), 'additional saved record lookup ran');
+  assert.match(result.saved_call_note, /7642.*parcel is here/);
+  assert.match(result.saved_call_note, /check.*other saved records/i);
+});
+
+test('dated text searches compare the last writers across separate saved sessions', async t => {
+  const answered = '+15550107851', open = '+15550106732', unrelated = '+15550108963';
+  const docs = savedTexts([
+    ['in', '2026-12-21T12:00:00Z', answered, 'Pick up the kite?'],
+    ['other', '2026-12-21T14:00:00Z', open, 'What color?'],
+    ['out', '2026-12-21T22:00:00Z', answered, 'On the way.', undefined, true],
+    ['different', '2026-12-21T22:30:00Z', unrelated, 'Almost done.', undefined, true],
+  ]);
+  assert.equal(docs.length, 4);
+  assert.doesNotMatch(docs.find(d => d.source_id === 'out').content, /7851/);
+  const b = await brain(t, docs, { noise:0 });
+  const reply = await b.desktop('brain_search', { q:'messages conversation', source:'message',
+    from:'2026-12-21T00:00:00Z', to:'2026-12-22T03:59:59Z', sort:'newest' });
+  assert.ok([...reply.results, ...reply.records || []].some(r => r.id === 'message:in' || r.ref === 'in'));
+  for (const result of [reply, await b.post('rag/unified', { q:"Which texts from yesterday still need a reply?" }),
+    await b.post('rag/think', { q:"Who texted yesterday that I didn't reply to?" })]) {
+    const lead = note(result.answer);
+    assert.match(lead, /no later reply from you.*6732/i);
+    assert.match(lead, /no later reply from you to the text from the number ending 6732 on Monday/i);
+    assert.match(lead, /wrote back.*7851.*5:00 PM/i);
+    assert.doesNotMatch(lead, /8963|1555010|confidence|\d+%/i);
+    assert.ok(result.answer_contract);
+  }
+});
+
+test('a long unanswered list says where the examples stop', async t => {
+  const b = await brain(t, savedTexts(Array.from({length:6}, (_, i) =>
+    ['in' + i, '2026-12-21T1' + i + ':00:00Z', '+1555010467' + i, 'Ready?'])), { noise:0 });
+  const result = await b.post('rag/unified', { q:'Unanswered texts yesterday' });
+  assert.equal(result.results.length, 6);
+  assert.match(result.saved_call_note, /no later reply from you.*4675.*4671/);
+  assert.match(result.saved_call_note, /five newest/i);
+  const reading = await b.post('rag/think', { q:'Unanswered texts yesterday' });
+  assert.equal(reading.saved_call_note, result.saved_call_note);
+  assert.equal(answerResponseContractDiagnostic(reading), null);
+});
+
+test('the last inbound text can follow a reply and unknown threads never link by suffix', async t => {
+  const person = '+15550104671';
+  const b = await brain(t, savedTexts([
+    ['first', '2026-12-21T11:00:00Z', person, 'Coming?'],
+    ['sent', '2026-12-21T11:10:00Z', person, 'Yes.', undefined, true],
+    ['later', '2026-12-21T11:45:00Z', person, 'When?'],
+    ['same-end', '2026-12-21T15:00:00Z', '+15550114671', 'Sure.', undefined, true],
+    ['mystery', '2026-12-21T17:45:00Z', person, 'All set.', 'unknown', true],
+  ]), { noise:0 });
+  const result = await b.post('rag/unified', { q:'Unanswered texts yesterday' });
+  assert.ok(result.results.some(r => r.source_id === 'first'));
+  assert.match(result.saved_call_note, /no later reply from you.*4671.*6:45 AM/i);
+  assert.doesNotMatch(result.saved_call_note, /wrote back|never replied/i);
+  assert.match(result.saved_call_note, /could not link/i);
+});
+
+test('a later day can settle a reply but an explicit end and a private message stay outside the comparison', async t => {
+  const person = '+15550107016';
+  const b = await brain(t, savedTexts([
+    ['question', '2026-12-21T11:00:00Z', person, 'Do we need a larger cart?'],
+    ['response', '2026-12-22T14:00:00Z', person, 'Yes.', undefined, true],
+    ['private', '2026-12-22T15:00:00Z', '+15550109352', 'SSN 000-00-0000.'],
+  ]), { noise:0 });
+  const all = await b.post('rag/think', { q:'Unanswered texts yesterday' });
+  assert.match(all.saved_call_note, /wrote back.*7016.*Tuesday/);
+  assert.equal(answerResponseContractDiagnostic(all), null);
+  const day = await b.post('rag/unified', { q:'text messages received', from:'2026-12-21', to:'2026-12-21T23:59:59Z' });
+  assert.match(day.saved_call_note, /no later reply from you.*7016/);
+  assert.doesNotMatch(day.saved_call_note, /wrote back/);
+  const recent = await b.post('rag/unified', { q:'unanswered texts' });
+  assert.ok(recent.documents_set_aside > 0);
+  assert.match(recent.saved_call_note, /7016/);
+  assert.doesNotMatch(JSON.stringify(recent), /9352|000-00-0000/);
 });

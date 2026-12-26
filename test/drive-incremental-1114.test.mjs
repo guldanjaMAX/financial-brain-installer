@@ -388,7 +388,7 @@ test("daily Drive defers a Brain request timeout at the saved offset and resumes
   assert.match(daily.schedule_attention.join(" "), /still loading/i);
   const owner = ownerSourceStatus({ ...source, kind: "drive" }, { now: clock, scheduled: true });
   assert.equal(owner.tier, "catching_up");
-  assert.match(owner.sentence, /still loading/i);
+  assert.match(owner.sentence, /still loading/i, "a run that no Brain has judged yet");
 
   // The schedule display reads the Worker's stored receipt separately.
   t.mock.timers.enable({ apis: ["Date"], now: clock });
@@ -408,10 +408,19 @@ test("daily Drive defers a Brain request timeout at the saved offset and resumes
   assert.equal(row.current_state, "stale");
   assert.equal(row.last_check_at, null);
   assert.equal(row.owner_status.tier, "catching_up", row.owner_status.sentence);
-  assert.match(row.owner_status.sentence, /still loading/i);
-  assert.equal(status({ ...inventory, as_of: new Date(clock + 3 * 86_400_000).toISOString() }).owner_status.tier, "needs_you");
-  const driveRow = inventory.sources.find(entry => entry.name === "drive");
-  assert.equal(status({ ...inventory, sources: [{ ...driveRow, receipt: { ...driveRow.receipt, status: "error" } }] })
+  assert.match(row.owner_status.sentence, /^Google Drive is still being checked\. The last check ran .*\. The full check is not finished yet, so some files may still be missing\.$/);
+  // Three days later without another run, it stopped.
+  t.mock.timers.setTime(clock + 3 * 86_400_000);
+  const silent = status(await post("/api/admin/brain/sources", { mode: "freshness" })).owner_status;
+  assert.equal(silent.tier, "needs_you");
+  assert.match(silent.sentence, /^Google Drive stopped loading\. Nothing that came in after .* is here\./);
+  t.mock.timers.setTime(clock);
+  // An older Brain sends no state. There an old or a failed receipt excuses nothing either.
+  const { freshness: { load_state: _state, ...freshness }, ...driveRow } = inventory.sources.find(entry => entry.name === "drive");
+  const older = { ...inventory, sources: [{ ...driveRow, freshness }] };
+  assert.equal(status(older).owner_status.tier, "catching_up");
+  assert.equal(status({ ...older, as_of: new Date(clock + 3 * 86_400_000).toISOString() }).owner_status.tier, "needs_you");
+  assert.equal(status({ ...inventory, sources: [{ ...driveRow, freshness, receipt: { ...driveRow.receipt, status: "error" } }] })
     .owner_status.tier, "needs_you");
 
   const next = harness({ state: saved, pages });

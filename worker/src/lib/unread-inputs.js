@@ -43,6 +43,13 @@ export function unreadInputsOwnerCopy(value) {
   const detail = UNREAD_REASONS.filter(k=>s.reasons[k]).map(k=>`${s.reasons[k]} ${LABELS[UNREAD_REASONS.indexOf(k)]}`).join(', ');
   return `${s.count} file${s.count === 1 ? '' : 's'} could not be fully read: ${detail}.`;
 }
+/** For Gmail. Its load counts emails and the page counts attachments, so a number here would be a second one. */
+export const SOME_ATTACHMENTS_UNREAD = 'Some email attachments could not be read.';
+export function gmailUnreadOwnerCopy(value) {
+  const s = normalizeUnreadSummary(value), { attachment = 0, ...reasons } = s?.reasons ?? {};
+  if (!attachment) return unreadInputsOwnerCopy(value);
+  return [unreadInputsOwnerCopy({ ...s, count: s.count - attachment, reasons, review: s.review - attachment }), SOME_ATTACHMENTS_UNREAD].filter(Boolean).join(' ');
+}
 export function unreadInputsRemedy(value) {
   const s = normalizeUnreadSummary(value);
   if (!s?.count) return null;

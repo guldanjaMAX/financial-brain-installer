@@ -50,6 +50,35 @@ test('shared update installation retains runtime bytes and inode after package a
   assert.equal(spawned, 1, 'the capture child uses the same stable executable');
 });
 
+test('Messages keeps its saved program when the owner moves from an Intel Mac to an Apple one', t => {
+  const f = fixture(t);
+  installScheduler(f.path, f.options);
+  const receipt = join(dirname(f.expected), 'identity.json');
+  const saved = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.equal(saved.node.arch, process.arch, 'the real saved record was reached');
+  const before = lstatSync(f.expected).ino, other = process.arch === 'arm64' ? 'x64' : 'arm64';
+  const record = change => writeFileSync(receipt, JSON.stringify({ ...saved, ...change }));
+  const reinstall = () => installScheduler(f.path, f.options).nodePath;
+
+  // The universal Node file ran as the other processor type when Messages was first connected.
+  record({ node: { ...saved.node, arch: other } });
+  assert.equal(reinstall(), f.expected);
+  // The update itself runs on a Node built for the other processor type.
+  const own = Object.getOwnPropertyDescriptor(process, 'arch');
+  Object.defineProperty(process, 'arch', { ...own, value: other });
+  try { assert.equal(reinstall(), f.expected); } finally { Object.defineProperty(process, 'arch', own); }
+  assert.equal(lstatSync(f.expected).ino, before, 'the file that holds the Full Disk Access permission is never replaced');
+
+  // What identifies the program is still checked.
+  for (const change of [{ sha256: '0'.repeat(64) }, { version: 2 }, { node: undefined },
+    { node: { ...saved.node, version: '22.0.0' } }, { node: { ...saved.node, platform: 'linux' } }]) {
+    record(change);
+    f.calls.length = 0;
+    assert.throws(reinstall, /runtime identity could not be verified/u, JSON.stringify(change));
+    assert.equal(f.calls.length, 0, 'a refused program changes no schedule');
+  }
+});
+
 test('an occupied runtime link is rejected before scheduler mutation', t => {
   const f = fixture(t);
   mkdirSync(dirname(f.expected), { recursive: true, mode: 0o700 });

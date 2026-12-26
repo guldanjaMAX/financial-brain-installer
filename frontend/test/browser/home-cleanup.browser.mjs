@@ -60,8 +60,8 @@ try {
     const current = page.locator("li").filter({ has: page.getByRole("heading", { name: "Current Bank", exact: true }) });
     await current.getByText("Account details", { exact: true }).click();
     await page.getByText("Checking ending 1234").waitFor();
-    assert.equal(await current.getByText("Saved records Nov 1, 2026 – Nov 27, 2026.", { exact: true }).count(), 1);
-    for (const state of ["Connected", "Syncing", "Needs sign-in again", "Stale", "Failed"]) {
+    assert.equal(await current.getByText("Saved records Nov 1, 2026 to Nov 27, 2026.", { exact: true }).count(), 1);
+    for (const state of ["fine", "loading", "sign_in", "not_updated", "unknown"]) {
       await page.locator('[data-bank-state="' + state + '"]').waitFor();
     }
     await screenshot("banks");
@@ -76,7 +76,7 @@ try {
     assert.equal(disconnectWrites, 0);
     await page.getByRole("button", { name: "Disconnect", exact: true }).click();
     await page.getByRole("button", { name: "Yes", exact: true }).click();
-    await page.locator('[data-bank-state="Disconnected"]').waitFor();
+    await page.locator('[data-bank-state="removed"]').waitFor();
     await page.getByText("Bank disconnected. Your saved history stays.", { exact: true }).waitFor();
     assert.equal(disconnectWrites, 1);
     await nav.getByRole("button", { name: "More", exact: true }).click();

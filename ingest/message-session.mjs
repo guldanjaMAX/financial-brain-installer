@@ -7,6 +7,7 @@
  * without dropping the conversation that straddled a page boundary.
  */
 
+import { peopleOf } from "../worker/src/lib/text-participants.js";
 import { withFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -58,20 +59,18 @@ const speakerOf = (row, ownerLabel) => {
   return clean(row.sender_name) || clean(row.thread_title) || "Incoming contact";
 };
 
-const sessionTitle = (session) => {
-  const subject = clean(session.thread_title);
-  const participants = [...new Set(session.participants || [])].filter(Boolean);
-  const who = subject || participants.slice(0, 3).join(", ") || "Conversation";
-  return `${who} · ${session.day}`;
-};
+const unique = (values) => [...new Set(values || [])].filter(Boolean);
+
+const sessionTitle = (session) =>
+  `${clean(session.thread_title) || peopleOf(session).short || "Conversation"} · ${session.day}`;
 
 const renderSession = (session) => {
-  const participants = [...new Set(session.participants || [])].filter(Boolean);
+  const people = peopleOf(session).all;
   const header = [
-    `Conversation: ${clean(session.thread_title) || participants.join(", ") || "untitled"}`,
+    `Conversation: ${clean(session.thread_title) || people || "untitled"}`,
     `Platform: ${platformLabel(session.platform)}`,
     `Date: ${session.day}`,
-    participants.length ? `Participants: ${participants.join(", ")}` : null,
+    people ? `Participants: ${people}` : null,
     `Messages: ${session.message_count}`,
   ].filter(Boolean).join("\n");
   return `${header}\n\n${session.lines.join("\n\n")}`.trim();
@@ -116,7 +115,6 @@ export function emailEnvelope(row, { ownerLabel = "Owner" } = {}) {
 
 export function sessionEnvelope(session) {
   if (!session?.first_id || !session?.message_count || !session.lines?.length) return null;
-  const participants = [...new Set(session.participants || [])].filter(Boolean);
   return withFirstPartySourceProvenance({
     source_type: "message",
     // The first message is stable for the lifetime of a session and keeps the
@@ -135,18 +133,21 @@ export function sessionEnvelope(session) {
       first_message_id: session.first_id,
       last_message_id: session.last_id,
       message_count: session.message_count,
-      participants,
+      participants: peopleOf(session).names,
       migrated_from: "messaging.messages",
       grouped_as: "bounded_conversation_session",
     },
   }, { textSource: "native", textReliable: true });
 }
 
+const membersOf = (row) => unique((row.thread_members || []).map(clean));
+
 const newSession = (row, ownerLabel, groupingTimezone) => {
   const id = rowId(row);
   const body = rowBody(row);
   const ts = rowTime(row);
   const speaker = speakerOf(row, ownerLabel);
+  const members = membersOf(row);
   return {
     platform: String(row.platform || "message").toLowerCase(),
     thread_id: String(row.thread_id || "unknown"),
@@ -160,6 +161,7 @@ const newSession = (row, ownerLabel, groupingTimezone) => {
     message_count: 1,
     content_chars: body.length,
     participants: speaker ? [speaker] : [],
+    ...(members.length ? { members } : {}),
     lines: [`[${ts}] ${speaker}: ${body}`],
   };
 };
@@ -173,6 +175,8 @@ const appendSession = (session, row, ownerLabel) => {
   session.message_count++;
   session.content_chars += body.length;
   if (speaker && !session.participants.includes(speaker)) session.participants.push(speaker);
+  const members = membersOf(row);
+  if (members.length) session.members = members;
   session.lines.push(`[${ts}] ${speaker}: ${body}`);
 };
 

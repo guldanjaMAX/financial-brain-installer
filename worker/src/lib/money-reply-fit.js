@@ -7,6 +7,7 @@ import { CONNECTOR_READ_SCOPE } from './connector-read-boundary.js';
 import { moneyBankAccount, moneyPresentation } from './money-format.js';
 import { removedBalanceText } from './bank-balance-scope.js';
 import { monthsInDollars } from './money-in-dollars.js';
+import { replyOnce } from './money-reasons-once.js';
 
 // Above this the overview of a few busy accounts uses the short form too.
 export const OVERVIEW_DETAIL_MAX_BYTES = 20_000;
@@ -119,7 +120,7 @@ const LEVELS = [{}, { lines: 6000 }, { lines: 6000, accountMonths: 9 }, { lines:
   { lines: 2000, accountMonths: 0 }, { lines: 2000, accountMonths: 0, months: 6 }, { lines: 2000, accountMonths: 0, months: 3 }];
 
 function shape(full, { lines = Infinity, accountMonths = Infinity, months = Infinity, accounts = Infinity }) {
-  const result = { ...full }, left = [], one = ONE_ACCOUNT;
+  const result = { ...full }, left = [...(full.not_shown ?? [])], one = ONE_ACCOUNT;
   // The bank comparison and the limitations are said twice. Keep the copy that the guide names.
   const comparison = (full.bank_tie_out?.coverage_text || '').split('\n'), said = new Set([...comparison, ...(full.limitations || []).map(({ text }) => text)]);
   result.coverage_text = [...full.coverage_text.split('\n').filter(line => !said.has(line)), 'The bank comparison is in bank_tie_out.'].join('\n');
@@ -133,7 +134,7 @@ function shape(full, { lines = Infinity, accountMonths = Infinity, months = Infi
   result.confidence = confidence;
   const newest = full.months?.slice(-months) ?? [], { period } = moneyPresentation({ now: full.today + 'T12:00:00Z', timeZone: 'UTC' });
   if (newest.length < full.months?.length) {
-    left.push(`Earlier months (${period(full.months[0].month + '-01', full.months.at(-newest.length - 1).through)}) are not listed. Ask for more months: brain_money_query on txn, grouped by month.`);
+    left.push(`Earlier months (${period(full.months[0].from ?? full.months[0].month + '-01', full.months.at(-newest.length - 1).through)}) are not listed. Ask for more months: brain_money_query on txn, grouped by month.`);
     result.months = newest;
   }
   // Nothing is sorted by kind in a large book, so there the estimated amounts are the same amounts again.
@@ -157,15 +158,21 @@ function shape(full, { lines = Infinity, accountMonths = Infinity, months = Infi
 }
 const dressed = result => { const in_dollars = monthsInDollars(result.months ?? []); return in_dollars ? { in_dollars, ...result } : result; };
 
-/** Shortens step by step until the reply fits. Every cut is counted and says how to see the rest. */
-export function fitOverview(full) {
-  const fits = result => { const text = JSON.stringify(result); return bytes(text) + bytes(JSON.stringify(text)) <= REPLY_MAX_BYTES; };
-  if (fits(dressed(full))) return dressed(full);
-  for (const level of LEVELS) { const result = shape(full, level); if (fits(result)) return result; }
+/**
+ * Shortens step by step until the reply fits. Every cut is counted and says how to see the rest.
+ * Then each reason is said once. named() gives the lines that still name their accounts.
+ */
+export function fitOverview(full, named) {
+  const size = result => { const text = JSON.stringify(result); return bytes(text) + bytes(JSON.stringify(text)); }, fits = result => size(result) <= REPLY_MAX_BYTES;
+  if (fits(dressed(full))) {
+    const short = replyOnce(dressed(full)), withAccounts = named && replyOnce(dressed({ ...full, confidence: named(full.confidence) }));
+    return withAccounts && size(withAccounts) <= size(short) ? withAccounts : short;
+  }
+  for (const level of LEVELS) { const result = shape(full, level); if (fits(result)) return replyOnce(result); }
   let low = 0, high = full.accounts?.length ?? 0;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
     if (fits(shape(full, { ...LEVELS.at(-1), accounts: middle }))) low = middle; else high = middle - 1;
   }
-  return shape(full, { ...LEVELS.at(-1), accounts: low });
+  return replyOnce(shape(full, { ...LEVELS.at(-1), accounts: low }));
 }

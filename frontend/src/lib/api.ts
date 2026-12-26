@@ -273,7 +273,10 @@ export type BankConnection = {
   action?: "replace" | "reauthorise" | "assign" | null;
   reconciliation?: { state?: string; refresh_pending?: boolean };
   revocation?: { state?: string; outcome_unknown?: boolean };
-  provider_issues?: { kind: string }[];
+  provider_issues?: { kind: string; text?: string }[];
+  silent_banks?: { bank: string; sign_in: boolean }[];
+  sign_in_asked?: boolean;
+  all_silent?: boolean;
   history?: { partial?: boolean };
   health?: {
     state: string;
@@ -285,6 +288,7 @@ export type BankConnection = {
     last_successful_sync_at?: string | null;
     tie_out_text?: string;
     tie_out_reason?: "tie_out_gap" | null;
+    balance_off?: { compared: number; waiting: number; accounts: { label: string; compared: boolean; pending: boolean; difference: string | null }[] };
     cloud_sync_line?: string | null;
     next_due_at?: string | null;
     pending_state?: string | null;

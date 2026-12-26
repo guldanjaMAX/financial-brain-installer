@@ -633,6 +633,8 @@ function utcDate(ms) {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+import {nextItemRetry} from './item-retry.js';
+
 /** Reconcile recent recordings so a missing webhook cannot become silent loss. */
 export async function reconcileZoomRecordings(env, deps = {}) {
   const store = deps.deliveryStore || zoomDeliveryStore;
@@ -649,6 +651,12 @@ export async function reconcileZoomRecordings(env, deps = {}) {
   let nextPageToken = lease.next_page_token || null;
   let pages = 0;
   let recordings = 0;
+  // A missing occurrence identity has no safe per-record lookup. Retain the
+  // whole starting date for a fresh walk after covering the later pages.
+  const held = /^recording_identity:(\d{1,9}):(\d{1,2})$/.exec(lease.last_error_code ?? "");
+  const attempts = Number(held?.[2] ?? 0);
+  let missing = nextPageToken ? Number(held?.[1] ?? 0) : 0;
+  const marker = (count, n) => 'recording_identity:' + Math.min(999999999,count) + ':' + n;
   try {
     const token = await getZoomAccessToken({
       accountId: env.ZOOM_ACCOUNT_ID,
@@ -663,12 +671,12 @@ export async function reconcileZoomRecordings(env, deps = {}) {
         requestOptions: deps.requestOptions,
       });
       pages++;
+      let pageMissing = 0;
       for (const meeting of page.meetings) {
-        if (!meeting?.uuid) {
-          throw new ProviderSyncError("zoom", "a recordings page carried an item without an occurrence UUID", {
-            kind: "retryable",
-            code: "recording_uuid_missing",
-          });
+        if (typeof meeting?.uuid !== 'string' || !meeting.uuid || meeting.uuid.length > 512 ||
+            meeting.uuid !== meeting.uuid.trim() || /[\u0000-\u001f\u007f]/.test(meeting.uuid)) {
+          pageMissing++;
+          continue;
         }
         await store.persist(env, {
           uuid: meeting.uuid,
@@ -678,6 +686,7 @@ export async function reconcileZoomRecordings(env, deps = {}) {
         });
         recordings++;
       }
+      missing += pageMissing;
       nextPageToken = page.nextPageToken;
       if (!nextPageToken) break;
       if (pages < (deps.maxPages || ZOOM_RECONCILE_MAX_PAGES)) {
@@ -686,6 +695,7 @@ export async function reconcileZoomRecordings(env, deps = {}) {
           windowFrom: from,
           nextRunAtMs: nowMs,
           status: "processing",
+          errorCode: missing || attempts ? marker(missing, attempts) : null,
           nowMs,
           release: false,
         });
@@ -693,6 +703,13 @@ export async function reconcileZoomRecordings(env, deps = {}) {
     }
 
     const completeWindow = !nextPageToken;
+    if (completeWindow && missing) {
+      const retry=nextItemRetry({attempts},'recording_identity',nowMs);
+      await store.checkpointReconciliation(env,lease,{nextPageToken:null,windowFrom:from,
+        nextRunAtMs:retry.retry_at,status:'retryable',errorCode:marker(missing,retry.attempts),nowMs,release:true});
+      return {acquired:true,pages,recordings,completeWindow:false,unidentified:missing,
+        outcome:ingestionOutcome('retryable',{reason:'A recording needs another identity check.'})};
+    }
     const nextWindowFrom = completeWindow
       ? utcDate(nowMs - (ZOOM_RECONCILE_OVERLAP_DAYS * 24 * 60 * 60 * 1000))
       : from;
@@ -701,6 +718,7 @@ export async function reconcileZoomRecordings(env, deps = {}) {
       windowFrom: nextWindowFrom,
       nextRunAtMs: completeWindow ? nowMs + ZOOM_RECONCILE_INTERVAL_MS : nowMs,
       status: "idle",
+      errorCode: !completeWindow && (missing || attempts) ? marker(missing,attempts) : null,
       nowMs,
       release: true,
     });
@@ -710,9 +728,9 @@ export async function reconcileZoomRecordings(env, deps = {}) {
     await store.checkpointReconciliation(env, lease, {
       nextPageToken,
       windowFrom: from,
-      nextRunAtMs: nowMs + ZOOM_RECONCILE_INTERVAL_MS,
+      nextRunAtMs: Math.max(nowMs + ZOOM_RECONCILE_INTERVAL_MS,error.retry_not_before_ms ?? 0),
       status: outcome.kind === "refused" ? "refused" : outcome.kind === "unavailable" ? "unavailable" : "retryable",
-      errorCode: zoomFailureCode(error),
+      errorCode: missing || attempts ? marker(missing,attempts) : zoomFailureCode(error),
       nowMs,
       release: true,
     });

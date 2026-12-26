@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createProductFixture } from './product-contract-fixture.mjs';
 import { makeCredential, signAssertion } from './webauthn-fixtures.mjs';
 import { cleanupPublicAuthState } from '../src/lib/public-request-guard.js';
+import { moneyGuideFor } from '../src/lib/money-query-contract.js';
 
 const ORIGIN = 'https://brain.invalid';
 const CALLBACK = 'https://assistant.invalid/callback';
@@ -245,8 +246,15 @@ test('pilot lists seven reader tools and direct write/admin attempts do no corpu
   }
   assert.ok(f.seen.sql.slice(start).some(sql => /(?:FROM|UPDATE) oauth_tokens/.test(sql)), 'bearer authorization reached');
   assert.equal(f.seen.sql.slice(start).filter(sql => /\b(INSERT(?: OR \w+)? INTO|REPLACE INTO|UPDATE|DELETE FROM)\s+(documents|chunks|fin_)/i.test(sql)).length, 0);
-  const guide = await (await mcp(f, token, 'tools/call', { name: 'brain_money_guide' })).json();
-  assert.ok(guide.result.content[0].text.includes('fin_transactions'), 'permitted read control works');
+  // Without a section the guide is its basics part. The stored tables are named in the later parts.
+  const guide = async section => {
+    const { result } = await (await mcp(f, token, 'tools/call', { name: 'brain_money_guide', ...(section && { arguments: { section } }) })).json();
+    assert.notEqual(result.isError, true, `permitted ${section ?? 'default'} guide`);
+    return result.content[0].text.split('\nToday is ')[0];
+  };
+  for (const section of [undefined, 'examples', 'reference'])
+    assert.equal(await guide(section), moneyGuideFor({ section: section ?? 'basics' }).split('\nToday is ')[0], 'permitted read control works');
+  for (const section of ['examples', 'reference']) assert.ok((await guide(section)).includes('fin_transactions'));
 });
 
 test('valid reader controls fetch independent text and return an independent query value', async t => {

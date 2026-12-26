@@ -1,5 +1,5 @@
 import { moneyBankAccount, moneyMinorNumber, moneyMinorText, shownDigits } from './money-format.js';
-import { moneyOverlapGroups, moneyOverlapMinor } from './money-query-overlap.js';
+import { moneyOverlapGroups, moneyOverlapMinor, repeatHistory } from './money-query-overlap.js';
 import { pendingInScope, pendingTotals, stalePending } from './money-pending.js';
 import { historyHoles, requiredMoneyCoverage } from './money-history.js';
 
@@ -65,7 +65,7 @@ export function moneyQueryEvidence({ snapshot, decisions = [], period = null, ac
   const repeatDollars = new Map(), addTo = (map,r,minor) => map.set(key(r),(map.get(key(r)) ?? 0)+minor);
   for(const r of rows)if(membership.get(r.id)?.duplicate_minor)addTo(duplicateDollars,r,membership.get(r.id).duplicate_minor);
   const selectedIds=new Set(rows.map(r=>r.id));
-  for (const group of moneyOverlapGroups(snapshot.historyRows||snapshot.rows,selectedIds)) {
+  for (const group of moneyOverlapGroups(snapshot.historyRows||snapshot.rows,selectedIds,repeatHistory(snapshot))) {
     const affected=group.filter(r=>selectedIds.has(r.id));
     const slugs=[...new Set(group.map(r=>r.account_slug))].sort();
     // A marked pair covers only the dollars already attributed to its copy.
@@ -138,12 +138,13 @@ export function moneyQueryEvidence({ snapshot, decisions = [], period = null, ac
   return evidence;
 }
 
-export function moneyQueryBankHistory({ evidence, snapshot, freshness, from, to }) {
+export function moneyQueryBankHistory({ evidence, snapshot, freshness, answers, from, to, ownerDay }) {
   const gaps = new Map();
   const coverage = new Map((snapshot?.coverage || []).map(account => [key(account), account]));
   for (const a of evidence.accounts) {
     if (!a.unverified_dates.length) continue;
-    const lastSync = coverage.get(key(a))?.last_sync?.slice(0, 10);
+    const synced = answers?.get(a.account_slug)?.answered_at ?? coverage.get(key(a))?.last_sync;
+    const lastSync = synced && (ownerDay?.(synced) ?? synced.slice(0, 10));
     gaps.set(key(a), {
       account: moneyBankAccount({ institution:a.bank, label:a.label, mask:a.last4 }),
       dates: a.unverified_dates.map(({ from, to }) => from === to ? from : `${from} through ${to}`),
@@ -405,6 +406,12 @@ export function moneyQueryConfidence({ snapshot, decisions = [], raw = false, tr
     // records until the owner proves whether they are the same account.
     for (let i=0;i<selected.length;i++) for (const b of selected.slice(i+1)) {
       const a=selected[i];
+      if (a.approved_pair && a.approved_pair===b.approved_pair) {
+        balancePercent=Math.min(balancePercent,85);
+        add(`${a.account_slug} and ${b.account_slug} are linked as one account. Adding ${observation(a)} and ${observation(b)} would count the same money twice.`,
+          'Use the balances preset for the combined position. Count the newest eligible reading once.');
+        continue;
+      }
       if (a.tenant_id!==b.tenant_id || !a.mask || a.mask!==b.mask || a.account_kind!==b.account_kind ||
         a.currency!==b.currency || a.institution && b.institution && a.institution!==b.institution) continue;
       balancePercent=Math.min(balancePercent,85);

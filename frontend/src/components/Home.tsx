@@ -596,7 +596,8 @@ export function SourceCoverage({ status }: { status: SystemStatus | null }) {
             {source.owner_status && <p className="mt-1 text-[13px] text-ink-soft">{source.owner_status.sentence}</p>}
             {source.timing && <p className="mt-1 text-[13px] text-ink-soft">{source.timing}</p>}
             {source.coverage && <SourceCoverageDetailView label={source.label} coverage={source.coverage} />}
-            {source.cloud_checks?.map((check, checkIndex) => check.line && (
+            {/* Banks has one plain line for each bank, so no second one here. */}
+            {source.kind === "bank_activity" ? <p className="mt-1 text-[13px] text-ink-soft"><a className="text-accent underline" href="/app?view=banks">See each bank</a></p> : source.cloud_checks?.map((check, checkIndex) => check.line && (
               <p key={checkIndex} className="mt-1 text-[13px] text-ink-soft">{check.label} · {check.line}</p>
             ))}
           </div>

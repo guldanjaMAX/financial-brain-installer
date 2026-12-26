@@ -77,16 +77,18 @@ export function hasSensitiveLink(text) {
 /**
  * Transport identities are echoed in receipts and become durable keys, so they
  * cannot be safely rewritten. Refuse the envelope generically instead.
+ * An ordinary link with key=, token= or pwd= counts only at intake. A record
+ * that is already saved must not disappear because of one.
  */
-export function hasSensitiveTransportIdentity(envelope) {
+export function hasSensitiveTransportIdentity(envelope, { mailLinks = true } = {}) {
   if (!envelope || typeof envelope !== "object") return false;
   const seen = new Set();
   const contains = (value) => {
-    if (typeof value === "string") return hasSensitiveLink(value);
+    if (typeof value === "string") return hasSensitiveLink(value) || (mailLinks && mailLinkSpans(value).length > 0);
     if (!value || typeof value !== "object" || seen.has(value)) return false;
     seen.add(value);
     if (Array.isArray(value)) return value.some(contains);
-    return Object.entries(value).some(([key, item]) => hasSensitiveLink(key) || contains(item));
+    return Object.entries(value).some(([key, item]) => contains(key) || contains(item));
   };
   return contains(envelope.source_type) || contains(envelope.source_id);
 }
@@ -98,16 +100,16 @@ export function hasSensitiveTransportIdentity(envelope) {
  * source_type/source_id remain byte-for-byte stable so resume receipts and
  * lifecycle reconciliation still address the same record.
  */
-export function sanitizeEnvelope(envelope) {
+function mapEnvelopeStrings(envelope, transform) {
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) return envelope;
   const seen = new Map();
   const assign = (target, rawKey, value) => {
-    const base = sanitizeSensitiveLinks(rawKey);
+    const base = transform(rawKey);
     let key = base;
     // Two private keys can collapse to the same fixed marker. Keep every value
     // without retaining either original key.
     for (let suffix = 2; Object.prototype.hasOwnProperty.call(target, key); suffix++) {
-      key = `${base}_${suffix}`;
+      key = base.includes(MAIL_VALUE) ? `${suffix}_${base}` : `${base}_${suffix}`;
     }
     Object.defineProperty(target, key, {
       value,
@@ -117,7 +119,7 @@ export function sanitizeEnvelope(envelope) {
     });
   };
   const copy = (value) => {
-    if (typeof value === "string") return sanitizeSensitiveLinks(value);
+    if (typeof value === "string") return transform(value);
     if (!value || typeof value !== "object") return value;
     if (seen.has(value)) return seen.get(value);
     const target = Array.isArray(value) ? [] : {};
@@ -146,6 +148,43 @@ export function sanitizeEnvelope(envelope) {
     }
   }
   return sanitized;
+}
+
+export function isMailEnvelope(row) {
+  return !!row && (['gmail', 'email', 'imap'].includes(row.source_type) ||
+    ['gmail', 'gmail_attachment', 'imap'].includes(row.metadata?.extracted_as) ||
+    row.date_source === 'gmail_internal' ||
+    ((['outlook', 'microsoft'].includes(row.source_type) || /^outlook:(?:message|attachment):/.test(row.source_id)) &&
+      ['outlook', 'outlook_attachment'].includes(row.metadata?.workload)));
+}
+
+// The original envelope is the evidence for refusal. In particular a provider
+// key, JWT or suspected bare token *inside* the URL must never be erased before
+// the complete message has been checked. Callers gate the returned envelope.
+function prepareMail(envelope, includePaymentLinks) {
+  let changed = false;
+  const masked = mapEnvelopeStrings(envelope, text => {
+    const safe = maskMailLinks(text);
+    if (safe !== text) changed = true;
+    return includePaymentLinks ? sanitizeSensitiveLinks(safe) : safe;
+  });
+  if (!changed) return includePaymentLinks ? masked : envelope;
+  const raw = scanEnvelope(envelope);
+  if (raw.labels.length !== 1 || raw.labels[0] !== QUERY_LABEL || scanEnvelope(masked).shouldFlag) {
+    return envelope;
+  }
+  return masked;
+}
+
+// Readers derive titles, hashes and offsets from the masked version. Retain
+// the original object for unchanged or refused mail, so callers can distinguish
+// an actual omission without putting a private value into a receipt.
+export function maskMailEnvelope(envelope) {
+  return isMailEnvelope(envelope) ? prepareMail(envelope, false) : envelope;
+}
+
+export function sanitizeEnvelope(envelope) {
+  return isMailEnvelope(envelope) ? prepareMail(envelope, true) : mapEnvelopeStrings(envelope, sanitizeSensitiveLinks);
 }
 
 // Anchors that respect the token alphabet rather than JS's word definition. A
@@ -193,6 +232,8 @@ const PROVIDER = [
   ["plaid_access_token", re("access-(?:production|sandbox|development)-[0-9a-f\\-]{36}")],
 ].map(([label, pattern]) => ({ label, pattern, severity: CONFIRMED, group: 0, allowlist: false }));
 
+const QUERY_LABEL = 'url_query_secret';
+const QUERY_NAME = String.raw`(?:token|key|api[_-]?key|secret|access[_-]?token|password|passwd|pwd)`;
 const STRUCTURAL = [
   {
     label: "connection_string",
@@ -204,8 +245,8 @@ const STRUCTURAL = [
     allowlist: true,
   },
   {
-    label: "url_query_secret",
-    pattern: /[?&](?:token|key|api[_-]?key|secret|access[_-]?token|password|passwd|pwd)=([A-Za-z0-9._\-]{16,})/gi,
+    label: QUERY_LABEL,
+    pattern: new RegExp(String.raw`[?&]${QUERY_NAME}=([A-Za-z0-9._-]{16,})`, 'gi'),
     severity: CONFIRMED,
     group: 1,
     allowlist: true,
@@ -314,10 +355,8 @@ const GENERIC = [
   {
     // A bare 40-char token a git SHA cannot be: requires mixed case and a digit.
     label: "possible_bare_token_40",
-    pattern: new RegExp(
-      L + "(?=[A-Za-z0-9_\\-]{40}" + R + ")(?=[^\\s]*[a-z])(?=[^\\s]*[A-Z])(?=[^\\s]*[0-9])[A-Za-z0-9_\\-]{40}",
-      "g"
-    ),
+    pattern: re("[A-Za-z0-9_-]{40}"),
+    mixedSuffix: true,
     severity: SUSPECTED,
     group: 0,
     allowlist: true,
@@ -346,6 +385,9 @@ const MAIL_RULES = [
 const place = /\b(?:gate|door|garage|building|lobby|unit|lock[ -]?box|key[ -]?box|wi[ -]?fi|wlan|meeting|webinar|conference|bridge|google meet)[\s:-]+(?:(?:access|entry|security)\s+)?$/i;
 const invitation = /\b(?:(?:meeting|webinar|conference|event|besprechung)[ -](?:id|number|link|bridge|call)|join (?:the |your |a )?(?:(?:zoom|microsoft teams|teams|webex|google meet) )?(?:meeting|webinar|call)|(?:microsoft teams|zoom|webex)[ -]meeting|google meet|dial[ -]?in|einwahl|reunión de (?:zoom|teams|webex)|id de (?:la )?reunión)\b/i;
 const signIn = /\b(?:one[ -]?time|temporary|verification|authentication|log[ -]?in|sign[ -]?in|reset|account|2fa|mfa|otp)\b/i;
+// A short life, a warning not to share it, or another sign-in code beside it.
+const signInNearby = /\b(?:expires? (?:in|after) \d+ ?(?:min|sec|hour)|valid for \d+ ?(?:min|sec|hour)|(?:do not|don't|never) share|verify (?:it is|it's|that it's|your (?:account|identity|email|sign|log))|(?:verification|authentication|one[ -]?time|login) (?:code|pass)|otp|2fa|mfa)/i;
+const signInSentence = /\bto (?:sign|log)[ -]?in\b/i;
 const ambiguous = /\b(?:passcode|password|access code|security code)\b/gi;
 function hasMailCode(value) {
   if (!/\b(?:code|passcode|password|otp|use|enter)\b/i.test(value)) return false;
@@ -362,7 +404,15 @@ function hasMailCode(value) {
         !/\b(?:passcode|password|access code)\b/i.test(context.at(-1))) return ' ';
     return label;
   });
-  return MAIL_RULES.some(rule => rule.test(screened));
+  // "Account code" is bookkeeping (GL account code 6210) unless the owner is
+  // addressed or the text around it speaks of signing in. Only the label
+  // changes: the number and every other label stay in the scan.
+  const classified = screened.replace(/(\byour )?\baccount code\b/gi, (label, your, offset) => {
+    const before = screened.slice(Math.max(0, offset - 160), offset), after = screened.slice(offset, offset + 200);
+    const sentence = before.split(/[.!?\n]/).at(-1) + after.split(/[.!?\n]/)[0];
+    return your || signInNearby.test(before + after) || signInSentence.test(sentence) ? label : 'account number';
+  });
+  return MAIL_RULES.some(rule => rule.test(classified));
 }
 const MAIL_LABEL = 'mail_authentication_value';
 const REFUSAL_RULES = [...ALL_RULES, {label: MAIL_LABEL, severity: CONFIRMED}];
@@ -435,8 +485,24 @@ function matches(text) {
     // Global regexes carry lastIndex between calls; reset or every second scan
     // silently starts mid-string.
     rule.pattern.lastIndex = 0;
-    let m;
+    let m, runEnd = 0, mixedThrough = -1;
     while ((m = rule.pattern.exec(text)) !== null) {
+      if (rule.mixedSuffix) {
+        // The three original lookaheads can see to the next whitespace.
+        // Cache the last lower, upper and digit in that run. Otherwise a
+        // URL with thousands of 40-character segments costs quadratic time.
+        if (m.index >= runEnd) {
+          let lower = -1, upper = -1, digit = -1;
+          for (runEnd = m.index; runEnd < text.length && !/\s/.test(text[runEnd]); runEnd++) {
+            const c = text.charCodeAt(runEnd);
+            if (c >= 97 && c <= 122) lower = runEnd;
+            if (c >= 65 && c <= 90) upper = runEnd;
+            if (c >= 48 && c <= 57) digit = runEnd;
+          }
+          mixedThrough = Math.min(lower, upper, digit);
+        }
+        if (m.index > mixedThrough) continue;
+      }
       const val = rule.group ? m[rule.group] : m[0];
       if (val === undefined || val === null) continue;
       // A rule may declare values that match its shape but are plainly not a
@@ -489,8 +555,12 @@ export function scan(text) {
  * Values are scanned SEPARATELY. Joining adjacent fields could manufacture a
  * provider-shaped token from a prefix in a title and a suffix in content that
  * never existed in any source field.
+ *
+ * `mailLinks: false` is for records that are already saved. A short or encoded
+ * link value in older mail is no reason to hide it. Every credential shape and
+ * mail code is still found.
  */
-export function scanEnvelope(envelope) {
+export function scanEnvelope(envelope, { mailLinks = true } = {}) {
   const empty = { verdict: CLEAN, labels: [], findings: [], shouldRefuse: false, shouldFlag: false };
   if (!envelope || typeof envelope !== "object") return empty;
 
@@ -500,16 +570,25 @@ export function scanEnvelope(envelope) {
   let shouldFlag = false;
   const seen = new Set();
 
-  // Candidate screening wraps previously stored rows. Apply the same gate
-  // before showing older mail, even while the new policy sweep is pending.
-  const isMail = row => row && (row.source_type === 'gmail' || row.source === 'gmail' ||
-    ['gmail','gmail_attachment'].includes(row.metadata?.extracted_as) || row.date_source === 'gmail_internal');
-  const mail = isMail(envelope) || isMail(envelope.candidate);
+  // Candidate screening wraps previously stored rows. Older mail keeps its
+  // one-time codes withheld, even while the new policy sweep is pending.
+  const mail = isMailEnvelope(envelope) || isMailEnvelope(envelope.candidate) ||
+    envelope.source === 'gmail' || envelope.candidate?.source === 'gmail';
   const visit = (value) => {
     if (typeof value === "string") {
       if (mail && hasMailCode(value)) {
         labels.add(MAIL_LABEL);
         findings.push({label: MAIL_LABEL, severity: CONFIRMED, preview: '[withheld]'});
+        shouldFlag = shouldRefuse = true;
+      }
+      if (mail && mailLinks && mailLinkSpans(value, decoded => {
+        const decodedResult = scan(decoded);
+        for (const label of decodedResult.labels) labels.add(label);
+        findings.push(...decodedResult.findings);
+        if (hasMailCode(decoded)) labels.add(MAIL_LABEL);
+      }).length) {
+        labels.add(QUERY_LABEL);
+        findings.push({label: QUERY_LABEL, severity: CONFIRMED, preview: '[withheld]'});
         shouldFlag = shouldRefuse = true;
       }
       const result = scan(value);
@@ -543,6 +622,121 @@ export function scanEnvelope(envelope) {
     shouldRefuse,
     shouldFlag,
   };
+}
+
+// Identify the assignment in a decoded view, but cut bytes from the original
+// spelling. Decoding the stored URL could change its target. An encoded '&'
+// inside the value is data, never permission to retain its suffix.
+const MAIL_VALUE = '[REDACTED]';
+const assignment = new RegExp('[?&#]' + QUERY_NAME + '=', 'gi');
+const afterName = new RegExp('[?&#]' + QUERY_NAME + '$', 'i');
+const escapes = /%([0-9a-f]{2})|&amp;|&#(x[0-9a-f]{1,6}|\d{1,7});|=([0-9a-f]{2})|=?(?:\r\n?|[\n\u2028\u2029])[ \t]*|[\u00ad\u200b-\u200f\u2060\ufeff]/gi;
+
+function queryView(raw) {
+  let text = raw, offsets;
+  // Also cover an encoded redirect inside another encoded redirect. Bound the
+  // work per character even for deliberately nested percent escapes.
+  for (let pass = 0; pass < 4; pass++) {
+    escapes.lastIndex = 0;
+    if (!escapes.test(text)) break;
+    const next = new Uint32Array(text.length + 1);
+    const length = text.length;
+    let i = 0, j = 0;
+    const copyTo = end => {
+      while (i < end) { i++; next[++j] = offsets ? offsets[i] : i; }
+    };
+    text = text.replace(escapes, (whole, hex, entity, quoted, at) => {
+      copyTo(at);
+      i += whole.length;
+      // A hard wrap just after "?token=" retains the assignment. A
+      // quoted-printable soft break in a name or value loses its '='.
+      const afterEquals = whole.startsWith('=') && afterName.test(text.slice(Math.max(0, at-20), at));
+      // An ordinary assignment can start with two hex characters. Keep
+      // those characters in the inspection view, including provider prefixes.
+      if (afterEquals && quoted && quoted.toLowerCase() !== '3d') {
+        i = at;
+        copyTo(at + whole.length);
+        return whole;
+      }
+      const replacement = afterEquals ? '=' : hex || quoted ? String.fromCharCode(parseInt(hex || quoted,16))
+        : entity ? String.fromCharCode(Number('0'+entity))
+        : whole[0] === '&' ? '&' : '';
+      if (replacement) {
+        const end = afterEquals ? at+1 : i;
+        next[++j] = offsets ? offsets[end] : end;
+      }
+      return replacement;
+    });
+    copyTo(length);
+    offsets = next;
+  }
+  return {text, offsets};
+}
+
+function mailLinkSpans(text, inspect) {
+  const spans = [];
+  if (!/\/\/|www\./i.test(text)) return spans;
+  const links = /(?:(?:https?:)?\/\/|\bwww\.)[^\s<>"'`]+/gi;
+  const continuation = /(?:\r\n?|[\n\u2028\u2029])[ \t]*([^\s<>"'`]+)/y;
+  let match;
+  while ((match = links.exec(text))) {
+    // MIME usually unfolds quoted-printable already. Forwarded text, copied
+    // HTML and attachment text can still contain soft breaks or wrapped runs.
+    let tail = match[0];
+    while (true) {
+      continuation.lastIndex = links.lastIndex;
+      const more = continuation.exec(text);
+      if (!more || /^(?:https?:|\/\/|www\.)/i.test(more[1])) break;
+      // Do not swallow an amount, date or ordinary sentence on the next line.
+      const run = more[1];
+      // A suffix can be just a few letters followed by a space and
+      // more prose on the same line. End the span at that space. Preserve
+      // date lines, sentence starts and labels that introduce an amount.
+      if (!tail.endsWith('=') && /^(?:[+-]?\p{Sc}\d[\d.,]*(?:[A-Z]{3})?|[A-Z]{3}[+-]?\d[\d.,]*[.,]\d{2})$/u.test(run)) break;
+      const after = text.slice(continuation.lastIndex, continuation.lastIndex + 48);
+      const label = /^[\p{L}\p{M}]+$/u.test(run) &&
+        /^[ \t]+(?:[A-Z]{3}[ \t]+)?(?:\p{Sc}[ \t]*)?[+-]?\d/u.test(after);
+      const suffix = /^[\p{L}\p{M}\p{N}_-]+$/u.test(run) && !label &&
+        !/^(?:\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2,})$/.test(run);
+      if (!suffix && !tail.endsWith('=') && !/[%_=+\/]|[a-z]\d|\d[a-z]/i.test(run) &&
+          !/[a-z][A-Z]/.test(run)) break;
+      links.lastIndex = continuation.lastIndex;
+      tail = more[1];
+    }
+    const raw = text.slice(match.index, links.lastIndex);
+    const view = queryView(raw);
+    let through = 0;
+    for (const key of view.text.matchAll(assignment)) {
+      const offset = key.index + key[0].length;
+      const start = view.offsets ? view.offsets[offset] : offset;
+      if (start < through) continue;
+      let end = start;
+      while (end < raw.length && raw[end] !== '#') {
+        if (raw[end] !== '&') { end++; continue; }
+        // An HTML numeric character inside a value is part of the value.
+        const entity = /^&#(?:x[0-9a-f]{1,6}|\d{1,7});/i.exec(raw.slice(end, end+11));
+        if (!entity) break;
+        end += entity[0].length;
+      }
+      if (end === start || raw.slice(start, end) === MAIL_VALUE) continue;
+      if (!through && inspect && raw !== view.text) inspect(view.text);
+      through = end;
+      spans.push({start:match.index + start, end:match.index + end});
+    }
+  }
+  return spans;
+}
+
+export function maskMailLinks(text) {
+  const spans = mailLinkSpans(text);
+  if (!spans.length) return text;
+  const parts = [];
+  let cursor = 0;
+  for (const span of mergeSpans(spans)) {
+    parts.push(text.slice(cursor, span.start), MAIL_VALUE);
+    cursor = span.end;
+  }
+  return parts.join('') + text.slice(cursor);
 }
 
 function mergeSpans(spans) {

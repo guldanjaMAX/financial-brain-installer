@@ -15,7 +15,7 @@ const ptyFixture = fileURLToPath(new URL("./fixtures/cli-success-exit-pty.py", i
 const ARM_BUDGET_SECONDS = 20;
 
 const doneMessage = /Done\. Your Brain is now on version /u;
-const restartInstructions = /(?:One last step: quit Claude Code|In Claude Code type \/exit|Then ask: check my Brain\.)/u;
+const restartInstructions = /(?:One last step: quit|Close \w+ and open it again)/u;
 
 function assertUpdateIncomplete({ stdout, stderr }) {
   for (const stream of [stdout, stderr]) {
@@ -124,11 +124,19 @@ try {
     assert.match(arm.stdout, new RegExp(`DECISION ${arm.mode} completed opened=true prompt_open=false`));
   }
 
+  // The list keeps every open point. The last words repeat the most pressing one.
+  const close = "Close Claude and open it again.";
+  const listedThenNamed = ({ stdout }, text) => {
+    const lines = stdout.split(/\r?\n/u), at = lines.indexOf(close);
+    assert.equal(lines.slice(0, at).filter(line => line.includes(text)).length, 1, "the list says it once");
+    assert.ok(lines[at + 1].includes(text), "it is the one thing after the closing line");
+    assert.equal(lines.filter(line => line.includes(text)).length, 2);
+  };
   const dailyAttention = commandArms.find((arm) => arm.mode === "update-daily-attention");
   const pausedDailyGuidance = "Automatic refresh is not running on this computer. Your saved records are still available. Say \"Help with my Brain\" in Claude.";
   assert.equal(dailyAttention.code, 0, "verified daily-off state with an owner action is a successful update");
   assert.doesNotMatch(dailyAttention.stdout, /Daily update is off\./);
-  assert.equal(dailyAttention.stdout.split("\n").filter(line => line.includes(pausedDailyGuidance)).length, 1);
+  listedThenNamed(dailyAttention, pausedDailyGuidance);
   assert.match(dailyAttention.stdout, /DECISION daily recovery=false enabled=false upgrades=1/);
   assert.match(dailyAttention.stdout, /DECISION bridge enabled=false pauses=1/,
     "the successful attention arm actually paused its bridge and did not silently enable it");
@@ -141,7 +149,7 @@ try {
   assert.match(windowsAttention.stdout, /DECISION update-daily-attention completed opened=true prompt_open=false/);
   assert.match(windowsAttention.stdout, /DECISION daily recovery=false enabled=false upgrades=1/);
   assert.match(windowsAttention.stdout, /DECISION bridge enabled=false pauses=1/);
-  assert.equal(windowsAttention.stdout.split("\n").filter(line => line.includes(pausedDailyGuidance)).length, 1);
+  listedThenNamed(windowsAttention, pausedDailyGuidance);
 
   const restored = commandArms.find((arm) => arm.mode === "update-daily-restored");
   assert.match(restored.stdout, /DECISION daily recovery=false enabled=true upgrades=1 restore_attempts=[1-9]/,
@@ -166,7 +174,7 @@ try {
     const expected = advisory ? `Done. Your Brain is now on version ${version}.` : done;
     assert.equal(lines.filter(line => line === expected).length, 1);
     if (advisory) {
-      assert.ok(lines.includes("Some checks did not finish. They will run again after the next daily refresh."));
+      assert.ok(lines.includes("Your update is in. The remaining checks will run again after the next daily refresh."));
       assert.doesNotMatch(lines.join("\n"), /passed its checks/u);
     }
     return lines.indexOf(expected);
@@ -182,7 +190,9 @@ try {
       "Needs you: Google Drive: Newer records may be missing. Say \"Help with my Brain\" in Claude.",
       "Needs you: Gmail: Newer records may be missing. Say \"Help with my Brain\" in Claude.",
     ];
-    assert.deepEqual(lines.filter(line => sources.includes(line)), sources);
+    const at = lines.indexOf(close);
+    assert.deepEqual(lines.slice(0, at).filter(line => sources.includes(line)), sources);
+    assert.equal(lines[at + 1], sources[0], "one of the two is named at the end");
     assert.ok(assertCompleted(lines, true) > lines.indexOf(sources[1]));
   });
   // The clean control rules out an implementation that never reports completion.
@@ -200,11 +210,10 @@ try {
     assertCompleted(cleanLines);
   });
   await test("normal update prints the restart instructions once after Done", () => {
-    const restart = "One last step: quit Claude Code (and Codex, if you use it) and open it again, so it connects to the updated Brain.";
-    assert.equal(cleanLines.filter(line => line === restart).length, 1);
-    assert.ok(cleanLines.indexOf(restart) > assertCompleted(cleanLines));
-    assert.equal(cleanLines[cleanLines.indexOf(restart) + 1], "In Claude Code type /exit, then claude --continue.");
-    assert.equal(cleanLines[cleanLines.indexOf(restart) + 2], "Then ask: check my Brain.");
+    assert.equal(cleanLines.filter(line => line === close).length, 1);
+    assert.ok(cleanLines.indexOf(close) > assertCompleted(cleanLines));
+    const after = cleanLines.slice(cleanLines.indexOf(close) + 1).filter(line => line && !line.startsWith("DECISION "));
+    assert.deepEqual(after, [], "nothing needs the owner, so nothing follows");
   });
 
   assert.notEqual(

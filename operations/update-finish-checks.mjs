@@ -8,7 +8,7 @@ import {HELP_NOTE_ROUTE, validateHelpNote} from '../worker/src/lib/help-note.js'
 import {HELP_REFERENCE} from '../help-intake-contract.mjs';
 
 const states = new Set(['passed', 'not_finished', 'mismatch']);
-export const UPDATE_FINISH_PENDING = 'Some checks did not finish. They will run again after the next daily refresh.';
+export const UPDATE_FINISH_PENDING = 'Your update is in. The remaining checks will run again after the next daily refresh.';
 export const UPDATE_FINISH_MISMATCH = 'One check needs a review.';
 export const UPDATE_MISMATCH_HELP_NOTE = 'A check after the Brain update needs a review. The updated Brain is active, daily refresh is restored and the assistant connection is current.';
 
@@ -203,7 +203,7 @@ export async function persistUpdateFinishResult({state, openRecheck, connections
       : ' We could not confirm delivery of the help note.';
     if (!queued) note += ' The review could not be saved.';
   } else if (state === 'not_finished') {
-    note = queued ? UPDATE_FINISH_PENDING : 'Some checks did not finish. Their automatic recheck could not be saved.';
+    note = queued ? UPDATE_FINISH_PENDING : 'Your update is in. The automatic recheck could not be saved.';
   }
   if (answers?.noteSaved === false) note += ' The local support note could not be saved.';
   return {note, recheckScheduled: queued};

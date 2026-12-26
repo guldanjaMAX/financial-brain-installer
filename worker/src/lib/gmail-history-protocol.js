@@ -1,4 +1,4 @@
-import { gmailRefreshError, parseGmailBinding, gmailRefreshCursor, validGmailAttachmentPosition,
+import { deferGmailItem, gmailRefreshError, parseGmailBinding, gmailRefreshCursor, validGmailAttachmentPosition,
   initialGmailAttachmentPosition, advanceGmailAttachmentPosition } from './gmail-refresh-protocol.js';
 export const HISTORY_CURSOR_FORMAT='gmail-history-v1';
 export const HISTORY_BRIDGE_VERSION='gmail-raw-history-v1';
@@ -40,6 +40,8 @@ export function transitionHistory(proposal,raw) {
     if(c.phase==='inventory' && p.nextPageToken!==null && p.nextPageToken===c.pageToken)throw gmailRefreshError();
     if(c.phase==='catchup' && (!historyId(p.history) || BigInt(p.history)<BigInt(c.history)))throw gmailRefreshError();
     c.pending={ids:p.ids,nextPageToken:p.nextPageToken,history:p.history??null,continuation:p.continuation??null,more:p.more===true};
+  } else if(proposal.type==='defer') {
+    deferGmailItem(c,proposal);
   } else if(proposal.type==='message' && c.pending && !c.pending.attachments && proposal.id===c.pending.ids[0]) {
     if(proposal.result?.outcome==='loaded'&&proposal.result.envelope?.metadata?.gmail_attachment_manifest?.length&&!proposal.result.attachmentsComplete)
       c.pending.attachments=initialGmailAttachmentPosition(proposal.result);

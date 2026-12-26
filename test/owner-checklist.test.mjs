@@ -390,21 +390,22 @@ test("doctor uses the same bounded Gmail receipt as schedule status and keeps ne
   const runId = "sync_" + "a".repeat(32);
   const start = STATUS_NOW - 5 * 3600000;
   product.raw(`INSERT INTO sources (name, kind, status, created_at, last_ingest_at, expected_refresh_seconds, stale_reason)
-    VALUES ('gmail','gmail','error',?,?,86400,'INGEST_FAILED')`, start - 86400000, start - 3600000);
+    VALUES ('gmail','gmail','error',?,?,86400,'INGEST_FAILED')`, new Date(start - 86400000).toISOString(), new Date(start - 3600000).toISOString());
   product.raw(`INSERT INTO sync_runs (run_id, source, lane, started_at, finished_at, walk_complete, metrics_version,
     docs_failed, docs_refused, error, refusal_reason) VALUES (?, 'gmail', 'history', ?, ?, 0, 1, 0, 2, 'INGEST_FAILED', ?)`,
     runId, start, start + 60000, unreadInputsReason({ version: 1, count: 100, reasons: { attachment: 100 }, retrying: 0, review: 100 }));
   const { rows: inventory } = await sourceInventory(product.env, { now: STATUS_NOW });
   const [source] = (await freshnessReport(product.env, { now: STATUS_NOW, includeStorageCounts: false })).sources;
-  assert.equal(source.owner_status.tier, "needs_you");
+  assert.match(source.owner_status.sentence, /^Gmail: the last try did not finish\. What came in after .* may not be here yet\. It tries again by itself\. 100 emails have unread attachments\.$/);
   assert.equal(inventory[0].receipt.latest_run.run_id, runId);
   const issue = { source: "gmail", issue_code: "GMAIL_CONTINUATION", gmail_run_id: runId };
   const original = { last_run_at: "2026-12-05T09:00:00.000Z", reasonEvidence: { issues: [issue] } };
   const later = { last_result: "failed", last_run_at: "2026-12-05T14:00:00.000Z",
     gmail_checkpoint: { started_at: original.last_run_at, gmail_run_id: runId } };
-  for (const [daily, patch, expected] of [[original, {}, "Catching up"], [later, {}, "Catching up"],
-    [later, { last_attempt_at: later.last_run_at }, "Needs you"], [later, { last_failure: { http_status: 400 } }, "Needs you"],
-    [later, { reason_code: "AUTH_EXPIRED" }, "Needs you"], [{ ...later, runnable: false }, {}, "Needs you"]]) {
+  // The journal of this computer proves that this run only ran out of time. It never excuses another run or another fault.
+  for (const [daily, patch, expected, timeWasUp = false] of [[original, {}, "Catching up", true], [later, {}, "Catching up", true],
+    [later, { last_attempt_at: later.last_run_at }, "Catching up"], [later, { last_failure: { http_status: 400 } }, "Catching up"],
+    [later, { reason_code: "AUTH_EXPIRED", load_state: { ...source.load_state, id: "sign_in" }, owner_status: undefined }, "Needs you"], [{ ...later, runnable: false }, {}, "Needs you"]]) {
     const rows = [];
     let reads = 0;
     await cmdDoctor(manifest, {
@@ -419,16 +420,17 @@ test("doctor uses the same bounded Gmail receipt as schedule status and keeps ne
       reportChecklist: line => rows.push(line),
     });
     assert.equal(reads, 1);
-    assert.ok(rows.some(line => line.startsWith("100 files could not be fully read")));
     const gmail = rows.filter(line => /^(Catching up|Needs you): Gmail/.test(line));
     assert.equal(gmail.length, 1);
+    if (!patch.load_state) assert.equal(rows.join("\n").match(/100 (?:emails|files)/g)?.length, 1, "the unread attachments are told once");
     assert.ok(gmail[0].startsWith(expected), gmail[0]);
-    if (expected === "Catching up") assert.match(gmail[0], /saved progress.*2 refused items/);
+    assert.equal(/The time for this update was up\./.test(gmail[0]), timeWasUp, gmail[0]);
+    if (expected === "Catching up") assert.match(gmail[0], /the last try did not finish/);
   }
 });
 
-test("Check my Brain prints passes first and keeps a broken check to one calm line", async t => {
-  const { cmdDoctor } = await import("../brain.mjs");
+test("Check my Brain streams each result once and keeps a broken check to one calm line", async t => {
+  const { cmdDoctor, reportAnticipatedCliFailure } = await import("../brain.mjs");
   const { manifest } = ownerFixture(t);
   const rows = [];
   const broken = { name: "Bank feed", status: "fail", detail: "internal detail", fix: "internal code" };
@@ -447,9 +449,14 @@ test("Check my Brain prints passes first and keeps a broken check to one calm li
     readOwnerFreshness: async () => [{ name: "gmail", kind: "gmail", state: "ok", ...recentRead }],
     readOwnerDaily: async () => ({ present: true, enabled: true, runnable: true, schedule: ["09:00", 1, true] }),
     reportChecklist: line => rows.push(line),
-  }), { ownerMessage: "Bank feed needs attention. Say \"Help with my Brain\" in Claude." });
+  }), error => {
+    assert.equal(error.ownerMessage, 'Bank feed needs attention. Say "Help with my Brain" in Claude.');
+    return reportAnticipatedCliFailure(error, { write: line => rows.push(line), support: { command: "support" } });
+  });
   assert.deepEqual(rows, [
-    "✔ Local runtime checked", "✔ Version 0.4.33", "✔ Brain database checked",
+    "Checking this computer.", 'Bank feed needs attention. Say "Help with my Brain" in Claude.',
+    "✔ Local runtime checked", "Checking your Brain online.", "✔ Version 0.4.33", "✔ Brain database checked",
+    "Checking for new records.",
     "✔ Daily update on, scheduled for 9:00 AM", "✔ OK: Gmail is up to date.",
   ]);
   assert.equal(ownerDoctorRow(unused, { googleExpected: true }),
@@ -857,4 +864,66 @@ test("doctor reads the exact Worker trigger independently of the native job", as
     assert.equal(rows.some(row => /finish on its own/u.test(row)), expected);
     assert.equal(rows.some(row => /Automatic refresh is not running/u.test(row)), false);
   }
+});
+
+for (const slow of ["answers", "sources"]) test(`owner checkup streams results while waiting for ${slow}`, async t => {
+  const { cmdDoctor } = await import("../brain.mjs");
+  const { manifest } = ownerFixture(t);
+  const lines = [], reached = [];
+  let clock = 0;
+  const first = clock;
+  let firstMs;
+  const gate = Promise.withResolvers();
+  const pass = name => ({ name, status: "ok", detail: "private-sentinel" });
+  const pending = cmdDoctor(manifest, {
+    reportChecklist: text => {
+      firstMs ??= clock - first;
+      lines.push({ text, clock });
+    },
+    withAvailableCloudflareToken: async run => { reached.push("start"); clock += 6000; return run(); },
+    doctorRunAll: async ({ onResult }) => {
+      const row = pass("Node");
+      onResult(row);
+      clock += 6000;
+      return [row];
+    },
+    buildUpgradePauseCheck: () => pass("upgrade state"),
+    buildAnthropicWorkerSecretCheck: () => pass("Anthropic Worker key"),
+    buildChecksumDriftCheck: () => pass("migration checksums"),
+    checkBankFeedRedirect: () => pass("Bank feed"), checkPrioritySlice: () => pass("priority slice"),
+    finishedBrainReaders: { daily: () => null, sources: () => ({ complete: true, sources: [] }),
+      bank: () => [], claude: () => ({ reachable: false }) },
+    readOwnerDaily: () => ({ present: true, enabled: true, runnable: true }),
+    readOwnerFreshness: async () => {
+      reached.push("sources");
+      if (slow === "sources") await gate.promise;
+      return [{ name: "gmail", kind: "gmail", state: "ok", ...recentRead }];
+    },
+    answerSelfcheckOptions: { resolveKey: () => "synthetic", request: async () => {
+      reached.push("answers");
+      if (slow === "answers") await gate.promise;
+      return Response.json({ document: true, money: Array.from({ length: 10 }, (_, index) => ({
+        question: index + 1, pass: true, difference: "none", confidence: "High", coverage: "verified",
+      })) });
+    } },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const early = lines.slice();
+  clock += 33000;
+  gate.resolve();
+  await pending;
+  t.diagnostic(JSON.stringify({ firstMs, firstAt: lines[0]?.clock, early: early.length, end: clock }));
+  assert.deepEqual(reached, ["start", "start", "sources", "answers"]);
+  assert.ok(firstMs < 5000);
+  assert.deepEqual(early[0], { text: "Checking this computer.", clock: 0 });
+  assert.ok(early.some(row => row.text === "✔ Local runtime checked" && row.clock === 6000));
+  for (const label of ["Checking your Brain online.", "Checking what has loaded.", "Brain finished: no.",
+    "Checking for new records.", "Checking your answers.", "✔ Daily update is on",
+    slow === "answers" ? "✔ OK: Gmail is up to date." : "Answer checks completed."]) {
+    assert.ok(early.some(row => row.text === label), label);
+    assert.equal(lines.filter(row => row.text === label).length, 1);
+  }
+  const last = slow === "answers" ? "Answer checks completed." : "✔ OK: Gmail is up to date.";
+  assert.deepEqual(lines.filter(row => row.text === last), [{ text: last, clock }]);
+  assert.doesNotMatch(JSON.stringify(lines), /private-sentinel|confidence|High|\d+%/i);
 });

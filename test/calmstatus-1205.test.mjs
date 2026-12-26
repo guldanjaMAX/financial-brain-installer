@@ -487,3 +487,39 @@ test("a recent provider rate limit waits for its automatic retry without an owne
   assert.equal(status.tier, "catching_up");
   assert.match(status.sentence, /service asked us to wait/);
 });
+
+test("a busy connection and unreadable data explain different outcomes", async () => {
+  const { customApiOwnerMessage } = await import("../worker/src/lib/custom-api-visibility.js");
+  assert.equal(customApiOwnerMessage("RUN_BUSY", "order feed"), "The order feed is already updating.");
+  assert.equal(customApiOwnerMessage("INVALID_RESPONSE", "order feed"),
+    "The order feed returned data the Brain could not safely understand. The saved data was left unchanged.");
+});
+
+test("open conversations are catching up while a failed capture still needs attention", async () => {
+  const { ownerStatusSummary } = await import("../worker/src/lib/owner-source-status.js");
+  const { readSource } = await import("../worker/src/lib/owner-status-sources.js");
+  const texts = { name: "texts", kind: "imessage", state: "stale", source_status: "ready",
+    reason_code: "IMESSAGE_OPEN_CONVERSATIONS", expected_every_days: 1, days_since_ingest: 0 };
+  const status = ownerSourceStatus(texts, { now: NOW });
+  assert.equal(status.tier, "catching_up");
+  assert.match(ownerStatusSummary([status]), /1 source is catching up/);
+  const rendered = readSource(texts, { last_ingest_at: new Date(NOW).toISOString() }, [texts],
+    { now: NOW, clock: { when: () => "today" } });
+  assert.match(rendered.line, /catching up/i);
+  assert.doesNotMatch(rendered.line, /stale|needs you/i);
+  assert.equal(rendered.needs, undefined);
+  assert.match(rendered.delay, /conversations that are not loaded yet/);
+  const broken = { ...texts, status: "failed", source_status: "error" };
+  const failed = ownerSourceStatus(broken, { now: NOW });
+  assert.equal(failed.tier, "needs_you");
+  const view = source => readSource(source, {}, [source], { now: NOW, clock: { when: () => "today" } });
+  const fault = view({ ...broken, owner_status: failed });
+  assert.ok(fault.needs, "the status report preserves a failed capture");
+  assert.doesNotMatch(fault.line, /catching up/i);
+  const waiting = view({ ...texts, load_state: { id: "texts_wait" } });
+  assert.equal(waiting.delay, rendered.delay);
+  assert.equal(waiting.line.split("Texts are catching up.").length, 2);
+  const repair = view({ ...texts, load_state: { id: "repair" } });
+  assert.ok(repair.needs, "a judged repair takes precedence over an old wait reason");
+  assert.doesNotMatch(repair.line, /catching up/i);
+});

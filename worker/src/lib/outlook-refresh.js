@@ -1,3 +1,4 @@
+import {holdRead,clearRead,appendDueReads,graphItemFault,hasRetry} from './refresh-item-retry.js';
 /** Outlook's covered cursor and canonical document/outbox writes share the existing source lease. */
 import {prepare,preparedPayloadDigest} from './commit-boundary.js';
 import {chunkGeometry,prepareD1RefreshDocument} from './store.js';
@@ -41,9 +42,9 @@ function authorizationGuard(bound,consent){
 /** `files`: the mail was in before; this step was about its files, and it knows whether one is still unread. */
 function receipt(complete=false,attachmentsOmitted=false,files=false){
  return prepare(`UPDATE sources SET
- status=?,
- stale_reason=CASE WHEN ? OR stale_reason=? THEN 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' ELSE ? END,
- last_ingest_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE last_ingest_at END
+ status=CASE WHEN ${hasRetry('outlook')} THEN 'pending' ELSE ? END,
+ stale_reason=CASE WHEN ${hasRetry('outlook')} THEN 'OUTLOOK_REFRESH_PENDING' WHEN ? OR stale_reason=? THEN 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' ELSE ? END,
+ last_ingest_at=CASE WHEN ? AND NOT ${hasRetry('outlook')} THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE last_ingest_at END
  WHERE name='outlook' AND kind='microsoft'`).bind(complete?'ready':'pending',
  Number(attachmentsOmitted),files?null:'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ',complete?null:'OUTLOOK_REFRESH_PENDING',Number(complete&&!files));
 }
@@ -53,7 +54,7 @@ async function statusEnvelope(id,state){
   metadata:{workload:'retained_status',retained_source_id:'outlook:message:'+id,microsoft_status:state},
   date_reliable:false},{textSource:'native',textReliable:true});
 }
-export function createOutlookRefreshAdapter({env,row,accessToken,transport}){
+export function createOutlookRefreshAdapter({env,row,accessToken,transport,now=Date.now}){
  let bound;try{bound=JSON.parse(row.binding);}catch{fail('binding');}
  if(row.source!=='outlook'||row.kind!=='microsoft'||row.mode!=='cloud'||bound?.v!==1||!Array.isArray(bound.installation)||bound.installation.length!==2)fail('binding');
  const readFiles=createOutlookFiles({env,row,encode,receipt});let steps=0;
@@ -78,7 +79,8 @@ export function createOutlookRefreshAdapter({env,row,accessToken,transport}){
     next.links[c.folder]=null;next.rebaselines++;
     return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[guard,receipt(false,next.attachmentsOmitted)]};
    }
-   next.pending={...page,index:0,observedAt:Date.now()};
+   next.pending={...page,index:0,observedAt:now()};
+   await appendDueReads(env,row.source,next,now(),c.folder);
    return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[guard,receipt(false,next.attachmentsOmitted)]};
   }
   if(c.pending.index===c.pending.items.length){
@@ -94,9 +96,16 @@ export function createOutlookRefreshAdapter({env,row,accessToken,transport}){
   if(change.removed){
    const prior=await env.DB.prepare("SELECT 1 AS present FROM documents WHERE source='outlook' AND source_id=? AND deleted_at IS NULL").bind(id).first();
    if(prior)envelope=await statusEnvelope(change.id,'removed_from_view');
-  }else{envelope=await reader.message(change.id,budget);
+  }else{
+   try { envelope=await reader.message(change.id,budget); }
+   catch(error) {
+     if(!graphItemFault(error,budget))throw error;
+     guards.push(await holdRead(env,row.source,change.id,'message',now(),c.folder));
+     return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[...guards,receipt(false,next.attachmentsOmitted)]};
+   }
    // A copy from the sent folder must not pass for mail that came in.
    if(envelope?.metadata)envelope.metadata.folder_id=OUTLOOK_FOLDERS[c.folder];}
+  guards.push(clearRead(row.source,change.id));
   if(!envelope)return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[...guards,receipt(false,next.attachmentsOmitted)]};
   const removed=await env.DB.prepare('SELECT 1 AS removed FROM owner_removals WHERE family_uid=? AND restored_at IS NULL').bind('outlook:'+id).first();
   guards.push(prepare(`INSERT INTO sources(name,kind,status,created_at) VALUES(CASE WHEN ${removed?'EXISTS':'NOT EXISTS'}
@@ -107,14 +116,14 @@ export function createOutlookRefreshAdapter({env,row,accessToken,transport}){
   next.attachmentsOmitted ||= envelope.metadata?.attachments_omitted===true;
   envelope=restampFirstPartySourceProvenance(sanitizeEnvelope(envelope),{textSource:'native',textReliable:true});
   if(scanEnvelope(envelope).shouldRefuse)envelope=outlookMailNotKept(change.id,'something in it looks like a password or a key',envelope);
-  envelope=restampFirstPartySourceProvenance(shortenOutlookMail(envelope,chunkGeometry(env)),{textSource:'native',textReliable:true});
+  // Reserve a chunk only when restoring a status alongside the mail.
+  const status=!change.removed&&await env.DB.prepare("SELECT 1 AS present FROM documents WHERE source='outlook' AND source_id=? AND deleted_at IS NULL").bind('status:'+id).first();
+  envelope=restampFirstPartySourceProvenance(shortenOutlookMail(envelope,chunkGeometry(env),status?19:20),{textSource:'native',textReliable:true});
   const digest=await hash(JSON.stringify(envelope));
   const prepared=await prepareD1RefreshDocument(env,envelope,{digest,observedAt:c.pending.observedAt});
   const statements=[...(prepared.atomic_statements??[])];let chunks=prepared.chunks??0,textBytes=new TextEncoder().encode(envelope.content).length;
-  if(!change.removed){
-   const status=await env.DB.prepare("SELECT 1 AS present FROM documents WHERE source='outlook' AND source_id=? AND deleted_at IS NULL").bind('status:'+id).first();
-   if(status){const active=await statusEnvelope(change.id,'active');const p=await prepareD1RefreshDocument(env,active,{digest:await hash(digest+':active'),observedAt:c.pending.observedAt});
-    statements.push(...(p.atomic_statements??[]));chunks+=p.chunks??0;textBytes+=new TextEncoder().encode(active.content).length;}
+  if(status){const active=await statusEnvelope(change.id,'active');const p=await prepareD1RefreshDocument(env,active,{digest:await hash(digest+':active'),observedAt:c.pending.observedAt});
+   statements.push(...(p.atomic_statements??[]));chunks+=p.chunks??0;textBytes+=new TextEncoder().encode(active.content).length;
   }
   if(!statements.length)return {checkpoint:true,complete:false,nextCursor:encode(next),guards:[...guards,receipt(false,next.attachmentsOmitted)]};
   return {complete:false,nextCursor:encode(next),guards,item:{id:envelope.source_id,revision:String(next.sequence)+':'+digest,

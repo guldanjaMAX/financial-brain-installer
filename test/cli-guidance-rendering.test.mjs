@@ -895,3 +895,29 @@ assert.equal(renderCliCommands("brain drain <manifest>", { ...inPrefix, platform
 assert.equal(brainCliPrefix({ ...noShim, platform: "linux" }), "brain");
 
 console.log("CLI guidance rendering: the Windows short form is printed only when PATH resolves it to THIS install");
+
+// PowerShell 5.1 reads a pipe using the console code page. Exercise the
+// actual CLI writers with both kinds of stdout, without starting a shell.
+{
+  const { sourceModuleHarness } = await import("./helpers/source-module-harness.mjs");
+  const cli = await sourceModuleHarness(new URL("../brain.mjs", import.meta.url));
+  for (const platform of ["win32", "darwin"]) for (const isTTY of [false, true]) {
+    const lines = [];
+    const { result } = cli({
+      process: { platform, stdout: { isTTY } },
+      console: { log: line => lines.push(line) },
+    }, "({ ok, info, printOwnerChecklist })");
+    result.ok("Saved");
+    result.info("Checked");
+    result.printOwnerChecklist("✔ First\n✔ Second\nKeep ✔ here");
+    assert.equal(lines.length, 3);
+    const pipe = platform === "win32" && !isTTY;
+    const green = mark => isTTY ? `\x1b[32m${mark}\x1b[0m` : mark;
+    const check = pipe ? "OK" : green("✔");
+    assert.deepEqual(lines, [
+      `  ${pipe ? "OK" : green("✓")}    Saved`,
+      `  ${pipe ? "-" : "\x1b[2m·\x1b[0m"}    Checked`,
+      `${check} First\n${check} Second\nKeep ✔ here`,
+    ], `${platform} tty=${isTTY}`);
+  }
+}

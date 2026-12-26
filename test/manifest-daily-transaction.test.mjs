@@ -1,3 +1,4 @@
+import { retryTask } from "./fixtures/windows-retry-task.mjs";
 import { runBankProviderCommand } from '../operations/bank-provider-command.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -60,8 +61,10 @@ async function fixture(t, platform = 'darwin', extra = {}) {
     }
     return { status: 0, stdout: '' };
   } });
+  const retries = retryTask();
   let native = null;
   const windowsAdapter = createNativeDailyRefreshAdapter({ platform: 'win32', home, environment: { SystemRoot: 'C:\\Windows' }, spawn: (_cmd, args) => {
+    const other = retries.run(args); if (other) return other;
     calls.native.push(args[0]);
     if (args.includes('/FO')) return { status: 0, stdout: '"\\Other\\Control","N/A","Ready"\r\n' };
     if (args[0] === '/Query') return native ? { status: 0, stdout: Buffer.from(`\ufeff${native}`, 'utf16le') }
@@ -77,7 +80,9 @@ async function fixture(t, platform = 'darwin', extra = {}) {
     return { status: 0, stdout: '' };
   } });
   const adapter = platform === 'win32' ? windowsAdapter : macAdapter;
-  const schedulerOptions = { platform, home, adapter, now: at,
+  // The update-recovery check reads the Brain lock folder. Keep it in the fixture:
+  // a Mac that plays Windows has no ProgramData, and no test may touch the real one.
+  const schedulerOptions = { platform, home, adapter, now: at, machineLockRoot: join(home, 'locks'),
     ...(platform === 'win32' ? { nodePath: 'C:\\Runtime\\node.exe', brainPath: 'C:\\Runtime\\brain.mjs', runnerPath: 'C:\\Runtime\\daily-refresh-run.mjs',
       nodePathExists: () => true, nodePathStat: () => ({ isFile: () => true }), nodeRealpath: p => p, nodePathAccess() {}, runnerPathUsable: () => true } : fixtureMacNode()) };
 

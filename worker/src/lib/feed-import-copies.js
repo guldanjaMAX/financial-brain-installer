@@ -15,6 +15,46 @@ import { moneyAccount } from './money-format.js';
 //    for more than a third of the bank postings. Equal rows in a file that only
 //    adds what the link does not have are other payments, so they stay counted.
 const SHIFT_DAYS = 3, LONE_SHIFT_DAYS = 5;
+// Where the file ends and the bank link begins, both lists can hold the payments
+// of the few shared days, and so few days cannot show that the file repeats the
+// link. There a lone pair on the very same day is one payment when the name in one
+// list stands whole in a text of the other: "Maria Lopez" in "ZELLE PAYMENT TO
+// MARIA LOPEZ CONF# 7QX2". Only words of the bank and numbers may stand around it.
+// "REFUND DESK" behind the name, "LOT 8" for "LOT 9", other initials, two different
+// confirmation numbers, another day or a second equal payment is no proof: both stay
+// counted, shown as a possible double.
+const SEAM_DAYS = 3;
+// These say how money moved or what a company is, not who was paid.
+const NO_NAME = ' ach debit credit online banking pos purchase checkcard card visa mastercard withdrawal deposit teller conf confirmation ref reference trace' +
+  ' ppd ccd web id no des indn payment payments pmt transfer recurring autopay mobile check from to on at the and for of co inc llc ltd corp com www sq tst zelle venmo paypal ';
+const wordsSql = text => {
+  let sql = `lower(${text})`;
+  for (const mark of '*#.,:/&-') sql = `replace(${sql},'${mark}',' ')`;
+  for (const code of [9, 10, 13]) sql = `replace(${sql},char(${code}),' ')`;
+  return `replace(${sql},'''','')`;
+};
+// One pass over all words of both rows says for each word where it stands: in the
+// payee or the text of the file row (fp, ft) and of the bank row (bp, bt). A row's
+// name (fn, bn) is its payee, or its text when it has none. "whole" asks that a name
+// stands in one text of the other row, and that no foreign word stands in there.
+// Every use of this step costs SQLite cursors, and one snapshot may open only so
+// many, so both rows are read once, for the pairs of a seam only.
+const sameNameSql = (file, bank) => {
+  const whole = (name, own, texts) => `max(${name} AND NOT number AND length(word)>2) AND (${texts.map(text =>
+    `min(${text} OR NOT ${name}) AND min(${own} OR number OR NOT ${text})`).join(' OR ')})`;
+  const spaced = text => `' '||${wordsSql(`coalesce(${text},'')`)}||' '`;
+  // An account suffix or date shared by both descriptions cannot cancel
+  // conflicting references. Extra numbers on only one side are still fine.
+  return `(SELECT NOT (max(number AND f AND NOT b) AND max(number AND b AND NOT f))
+      AND (${whole('fn', 'f', ['bp', 'bt'])} OR ${whole('bn', 'b', ['fp', 'ft'])})
+    FROM (SELECT *,fp OR ft AS f,bp OR bt AS b,CASE WHEN fnone THEN ft ELSE fp END AS fn,CASE WHEN bnone THEN bt ELSE bp END AS bn
+      FROM (SELECT value AS word,value GLOB '*[0-9]*' AS number,trim(fps)='' AS fnone,trim(bps)='' AS bnone,
+          instr(fps,' '||value||' ')>0 AS fp,instr(fts,' '||value||' ')>0 AS ft,instr(bps,' '||value||' ')>0 AS bp,instr(bts,' '||value||' ')>0 AS bt
+        FROM (SELECT ${spaced('x.payee')} AS fps,${spaced('x.description')} AS fts,${spaced('y.payee')} AS bps,${spaced('y.description')} AS bts
+            FROM main.fin_transactions x CROSS JOIN main.fin_transactions y WHERE x.id=${file} AND y.id=${bank}),
+          json_each('['||replace(json_quote(fps||fts||bps||bts),' ','","')||']')
+        WHERE value<>'' AND instr('${NO_NAME}',' '||value||' ')=0)))`;
+};
 const payment = 'link_id,direction,currency,amount_minor';
 const equals = `equals AS (PARTITION BY ${payment} ORDER BY day,bank,id)`;
 const days = `days AS (PARTITION BY ${payment} ORDER BY day)`;
@@ -99,9 +139,11 @@ export function importedCopyCtes(links, environment) {
       SELECT *,count(*) FILTER (WHERE fit>short AND proves) OVER link AS found,
         min(day) FILTER (WHERE fit>short AND proves) OVER link<max(day) FILTER (WHERE fit>short AND proves) OVER link AS some_days,
         count(*) FILTER (WHERE imported AND covered AND (fit>short OR max(late,early)<=${LONE_SHIFT_DAYS})) OVER link AS asked,
-        count(*) FILTER (WHERE bank AND covered) OVER link AS posted
-      FROM mq_copy_checked WINDOW link AS (PARTITION BY link_id))
+        count(*) FILTER (WHERE bank AND covered) OVER link AS posted,
+        imported AND shift=0 AND max(day) FILTER (WHERE imported) OVER link-min(day) FILTER (WHERE bank) OVER link<=${SEAM_DAYS} AS seam
+      FROM mq_copy_checked WINDOW link AS (PARTITION BY link_id)) mq_copy_ends
     WHERE fit>short AND some_days AND 3*found>=2*asked AND 3*(found-1)>=posted
+      OR CASE WHEN seam THEN ${sameNameSql('mq_copy_ends.id', 'same_day_id')} END
   )`;
 }
 

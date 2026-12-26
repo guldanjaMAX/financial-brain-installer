@@ -456,7 +456,7 @@ test('a failed calendar reread cannot leave a retained appointment eligible for 
   // The direct calendar answer says that the last load failed, and is no better evidence either.
   const direct = await (await worker.fetch(new Request(base + '/api/rag/think', { method: 'POST',
     headers: { 'X-Admin-Key': f.env.ADMIN_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ q: 'When is the synthetic planning meeting?' }) }), f.env, {})).json();
-  assert.match(direct.answer, /The latest try to load your Outlook calendar did not work\./);
+  assert.match(direct.answer, /The last try to load your Outlook calendar did not finish\./);
   assert.ok(direct.confidence.percent < 90);
   const { documentAnswerHasRefusal } = await import('../src/lib/document-answer-reading.js');
   assert.equal(documentAnswerHasRefusal(answer.answer), false);

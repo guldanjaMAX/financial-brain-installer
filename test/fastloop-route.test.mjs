@@ -4,9 +4,9 @@ import nodeTest from 'node:test';
 import { knownLimitTests } from './helpers/known-limit-0428.mjs';
 // 9243ae84's document time-label disclosures invalidate the frozen model prompts.
 // Keep passing tape guards active; re-record and restore these exact cases in 0.4.29.
+// The money cases were recorded again on 2026-12-24 and run. These need documents,
+// a model or the retrieval arms, and still wait.
 const KNOWN_LIMIT_0428 = new Set([
-  "all twelve base cases execute through both actual paths and preserve ledger bodies",
-  "HTTP authorization reaches the proxy restriction and the unauthenticated refusal",
   "clock governs ledger defaults, document retrieval windows and freshness end to end",
   "default Worker response bytes survive instrumentation on every money and document path",
   "exact synthetic tapes drive draft, answer repair, check and check retry through final gates",
@@ -31,9 +31,9 @@ import assert from 'node:assert/strict';
 import { loadRouteTapes, replayRoute } from '../eval/fast-loop/route-replay.mjs';
 import { BASE_CASES, CONTROLS } from './fixtures/fastloop-money/input.mjs';
 import { DOCUMENT_CASES, CLOCK_CASES } from './fixtures/fastloop-route/input.mjs';
-import { readFileSync } from 'node:fs';
 import { replay } from '../eval/fast-loop/money-replay.mjs';
-import { typed, exactTape, d1Tape } from '../eval/fast-loop/exact-tape.mjs';
+import { typed, exactTape, d1Tape, sha256 } from '../eval/fast-loop/exact-tape.mjs';
+import { SQL_CONTRACTS } from '../eval/fast-loop/ledger-sql-contracts.mjs';
 
 const fixtures = loadRouteTapes();
 const good = o => {
@@ -335,12 +335,16 @@ test('actual HTTP entry reaches owner ledger and preserves frozen response bytes
 });
 
 test('pending disclosure tapes keep a nonempty green peer and reject the untouched older stream', () => {
-  const original = JSON.parse(readFileSync(new URL('./fixtures/fastloop-route/tapes.json', import.meta.url), 'utf8'));
   const green = one({ cases: [control], fixtures });
   good(green);
   assert.equal(green.body.ledger.expense_total_minor, 61000);
   assert.ok(green.trace.rows_read.length > 0, 'real posted decision reached');
-  const stale = one({ cases: [control], fixtures: original });
+  // The stream as it was before the pending read was added: posted facts, then nothing.
+  const kinds = entry => (decode(entry.input.request).statements || []).map(statement => SQL_CONTRACTS.get(sha256(statement.sql)));
+  const calls = fixtures[control.id].d1, pending = calls.findIndex(entry => kinds(entry).includes('pending'));
+  assert.ok(pending > 0 && kinds(calls[pending - 1]).includes('transactions'), 'the pending read follows the posted read');
+  const older = { ...fixtures, [control.id]: { ...fixtures[control.id], d1: calls.slice(0, pending) } };
+  const stale = one({ cases: [control], fixtures: older });
   assert.equal(stale.execution_status, 'snapshot_miss');
   assert.ok(stale.trace.rows_read.length > 0, 'old stream reached posted facts before the additional pending read');
   assert.ok(stale.fatal.includes('SNAPSHOT_MISS'));

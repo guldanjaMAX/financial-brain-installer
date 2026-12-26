@@ -21,7 +21,7 @@ async function ceremonyFor(env, capability, origin) {
 }
 
 export async function handlePasskeyRecovery(env, request, url, path) {
-  if (request.method === 'GET' && path === '/auth/recovery') return recoveryPage();
+  if (request.method === 'GET' && path === '/auth/recovery') return recoveryPage(env, url.hostname);
   if (request.method === 'GET' && path === '/auth/recovery/client.js') return new Response(RECOVERY_JS, {
     headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   });

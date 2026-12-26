@@ -81,6 +81,24 @@ function validateLocation(input) {
   return prefix;
 }
 
+// npm's unquoted assignment splits an ampersand into another command.
+// Repair only a fresh shim, before hashing and publishing the prefix.
+function checkBatchDirectory(prefix, plan, fresh = false) {
+  if (!plan.prefix.includes("&")) return;
+  const path = join(prefix, "brain.cmd");
+  if (regular(path).size > 16384) refuse();
+  const text = readFileSync(path, "utf8");
+  const unsafe = /^SET dp0=%~dp0$/imu;
+  if (!unsafe.test(text) && /^SET "dp0=%~dp0"$/imu.test(text)) return;
+  if (!fresh || !unsafe.test(text)) refuse();
+  const expected = text.replace(unsafe, 'SET "dp0=%~dp0"');
+  if (unsafe.test(expected)) refuse();
+  const next = path + "." + randomUUID();
+  writeFileSync(next, expected, { flag: "wx", flush: true });
+  renameSync(next, path);
+  if (readFileSync(path, "utf8") !== expected) refuse();
+}
+
 export function planWindowsUpdatePrefix(input) {
   try {
     const prefix = validateLocation(input);
@@ -94,7 +112,7 @@ export function planWindowsUpdatePrefix(input) {
     plan.priorHash = treeHash(prefix);
     const stamp = join(prefix, ".brain-package-sha256");
     if (existsSync(stamp) && regular(stamp).size === 64 && readFileSync(stamp, "ascii").toLowerCase() === plan.expectedSha256) {
-      try { verifyCandidate(prefix, plan); plan.action = "reuse"; } catch { /* Rebuild owned incomplete tools. */ }
+      try { verifyCandidate(prefix, plan); checkBatchDirectory(prefix, plan); plan.action = "reuse"; } catch { /* Rebuild owned incomplete tools. */ }
     }
     return Object.freeze(plan);
   } catch (error) { throw new Error(error.message === FUTURE ? FUTURE : FOREIGN); }
@@ -115,6 +133,7 @@ export function activateWindowsUpdatePrefix(plan, candidate) {
       !samePath(dirname(resolve(candidate)), dirname(dirname(dirname(plan.prefix)))))) refuse();
   if (!basename(candidate).startsWith(`.financial-brain-stage-${plan.version}-`)) refuse();
   verifyCandidate(candidate, plan);
+  checkBatchDirectory(candidate, plan, true);
   const actual = existsSync(plan.prefix) ? treeHash(plan.prefix) : null;
   if (actual !== plan.priorHash) throw new Error("The tools folder changed while the update was preparing; please try updating again.");
   const backup = `${plan.prefix}.repair-${randomUUID()}`;

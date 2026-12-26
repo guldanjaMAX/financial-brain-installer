@@ -46,19 +46,24 @@ function installedDaily(f) {
     nodePath: String.raw`C:\Runtime\node.exe`, brainPath: String.raw`C:\Runtime\brain.mjs`,
     runnerPath: String.raw`C:\Runtime\daily-refresh-run.mjs`, nodePathExists: () => true,
     nodeRealpath: path => path, nodePathStat: () => ({ isFile: () => true }), nodePathAccess() {}, runnerPathUsable: () => true };
-  let serialized = buildDailyRefreshDefinition(plan, options).serialized;
+  const definition = buildDailyRefreshDefinition(plan, options);
+  let serialized = definition.serialized;
   const calls = [];
   const adapter = createNativeDailyRefreshAdapter({ platform: "win32", home: f.home,
     environment: { SystemRoot: String.raw`C:\Windows` },
     spawn(command, args) {
       calls.push({ command, args });
-      if (args[0] === "/Query" && args.includes("/XML")) return { status: 0, stdout: serialized };
+      if (args[0] === "/Query" && args.includes("/TN") && args.includes("/XML")) {
+        const name = args[args.indexOf("/TN") + 1];
+        if (name === definition.name) return { status: 0, stdout: serialized };
+        if (name === definition.retry.name) return { status: 0, stdout: definition.retry.serialized };
+      }
       if (command.endsWith("powershell.exe")) return { status: 0, stdout: '{"known":false}' };
       assert.fail("checkpoint must only inspect the synthetic installed task");
     } });
   Object.assign(f.dailyOptions, { platform: "win32", planDailyRefresh: () => plan,
     schedulerOptions: options, schedulerAdapter: adapter });
-  return { plan, options, adapter, calls,
+  return { plan, options, adapter, calls, definition,
     makeForeign() { serialized = serialized.replaceAll(plan.identity.id, "v1-foreign"); } };
 }
 
@@ -76,6 +81,9 @@ test("Windows checkpoint accepts the production adapter's installed owned daily 
   assert.equal(await f.checkpoint(true), true, "installed-task completion is verified");
   assert.equal(await f.checkpoint(), true, "the saved completion remains valid");
   assert.ok(h.calls.some(call => call.args.includes("/XML")), "native task inspection was reached");
+  for (const task of [h.definition, h.definition.retry]) {
+    assert.ok(h.calls.some(({ args }) => args.includes("/XML") && args.includes(task.name)), "each installed task was inspected");
+  }
   h.makeForeign();
   await assert.rejects(f.checkpoint(true), /review the daily refresh setting/u);
   assert.ok(h.calls.filter(call => call.args.includes("/XML")).length >= 4, "foreign ownership reached the production reader too");

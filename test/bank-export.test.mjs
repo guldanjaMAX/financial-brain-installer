@@ -21,8 +21,9 @@
 // account number appears in this file or in anything it reads.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { extract, canExtract, supported } from "../ingest/extract.mjs";
 import {
@@ -292,6 +293,52 @@ const read = (name, options = {}) => readBankExport(bytes(name), { name, ...opti
   const empty = detectCsvShape(parseDelimitedRows("Date,Details,Debit,Credit\n"));
   check("a header row with no transactions under it is refused",
     !empty.ok && /no transactions under it/.test(empty.refusal), JSON.stringify(empty));
+}
+
+/* ===================== "Unicode text", as Windows programs save it ===================== */
+{
+  const little = (text) => Buffer.from(text, "utf16le");
+  const ways = {
+    "low byte first": (text) => little("\uFEFF" + text),
+    "high byte first": (text) => little("\uFEFF" + text).swap16(),
+    "low byte first, no marker": little,
+    "high byte first, no marker": (text) => little(text).swap16(),
+  };
+  for (const name of readdirSync(FIXTURES)) {
+    const wrong = Object.entries(ways).filter(([, save]) =>
+      !isDeepStrictEqual(readBankExport(save(bytes(name).toString("utf8")), { name }), read(name))).map(([way]) => way);
+    check(`${name} saved as Unicode text reads as the same rows, figures and refusal`, !wrong.length, wrong.join("; "));
+  }
+  // Excel puts a tab between the columns and quotes a cell with a comma in it.
+  const cell = (value) => (/[",\t\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value);
+  for (const name of readdirSync(FIXTURES).filter((file) => file.endsWith(".csv"))) {
+    const tabbed = parseDelimitedRows(bytes(name).toString("utf8")).map((row) => row.map(cell).join("\t")).join("\r\n");
+    const options = { format: "csv", sourceDocUid: "one-file", accountHint: { accountKey: "checking", accountKind: "checking" } };
+    const plain = readBankExport(bytes(name), options);
+    check(`${name} saved by Excel as Unicode text reads as the same rows, figures and refusal`,
+      isDeepStrictEqual(readBankExport(ways["low byte first"](tabbed), options), plain) &&
+      isDeepStrictEqual(readBankExport(Buffer.from(tabbed), options), plain), JSON.stringify(readBankExport(ways["low byte first"](tabbed), options)));
+  }
+  const good = bytes("signed-with-balance.csv").toString("utf8").trimEnd();
+  const damaged = {
+    "a byte is missing at the end": ways["low byte first"](good).subarray(0, -1),
+    "a byte is missing in the middle": Buffer.concat([ways["low byte first"](good).subarray(0, 301), ways["low byte first"](good).subarray(302), Buffer.from([0])]),
+    "half a sign": Buffer.concat([ways["low byte first"](good), Buffer.from([0x3d, 0xd8, 0x0d, 0x00])]),
+    "plain rows joined to it": Buffer.concat([ways["low byte first"](good + "\r\n"), Buffer.from("2026-07-30,Paper,-10.00,1.00\r\n")]),
+    "one plain row joined to it": Buffer.concat([ways["low byte first, no marker"](good + "\n"), Buffer.from("2026-07-30,Paper,-10.00,1.00")]),
+    "plain column names above it": Buffer.concat([Buffer.from("Date,Description,Amount,Balance\r\n"), ways["low byte first"](good)]),
+    "zeros at the end": Buffer.concat([ways["high byte first"](good), Buffer.alloc(64)]),
+  };
+  for (const [what, file] of Object.entries(damaged)) {
+    const got = readBankExport(file, { name: "saved.csv" });
+    check(`Unicode text is refused in plain words when it is damaged: ${what}`,
+      got.ok === false && !got.accounts && /^it was saved as "Unicode text" and part of it cannot be read\. Download it again at the bank/.test(got.refusal), JSON.stringify(got).slice(0, 300));
+  }
+  const names = "Café “Mäx” – 東京 €5, Łódź 🙂";
+  const foreign = good.replace("CLIENT RETAINER", `"${names}"`);
+  check("names in other alphabets stay as they are",
+    isDeepStrictEqual(readBankExport(ways["low byte first"](foreign), { name: "a.csv" }), readBankExport(Buffer.from(foreign), { name: "a.csv" })) &&
+    JSON.stringify(readBankExport(Buffer.from(foreign), { name: "a.csv" })).includes(names), foreign.slice(0, 200));
 }
 
 /* ===================== identity and rendering ===================== */

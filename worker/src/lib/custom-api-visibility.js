@@ -38,6 +38,7 @@ export function customApiRedirectMessage(address) {
 export function customApiOwnerMessage(code, displayName = "custom business API") {
   if (Object.hasOwn(CUSTOM_API_CONFIG_REASONS, code)) return CUSTOM_API_CONFIG_REASONS[code];
   const name = String(displayName || "custom business API").replace(/\s+/g, " ").trim().slice(0, 80) || "custom business API";
+  if (code === "RUN_BUSY") return `The ${name} is already updating.`;
   if (code === "AUTH_REQUIRED") return `The ${name} refused the key. Ask its developer to check it.`;
   if (code === "RATE_LIMITED") return `The ${name} asked the Brain to wait. It will try again on the next scheduled pull.`;
   if (code === "REMOTE_UNAVAILABLE" || code === "NETWORK_UNREACHABLE") return `The ${name} could not be reached. The saved data was left unchanged.`;

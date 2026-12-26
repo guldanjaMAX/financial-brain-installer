@@ -310,14 +310,14 @@ test("an omitted test launcher is stopped before any host process", () => {
   assert.equal(calls, 1, "an injected launcher is the safe green control");
 });
 
-test("Windows stop copy has one real click, no commands, and no raw exception text", () => {
+test("Windows stop copy has one phrase to say, no commands, and no raw exception text", () => {
   for (const error of [{ code: "AUTH_EXPIRED" }, { code: "AUTH_REQUIRED" },
     { code: "CLOUDFLARE_KEYRING_UNAVAILABLE" }, { code: "REMOTE_PERMISSION_DENIED" },
     { code: "UPDATE_BRAIN_BUSY" }, { name: "WindowsDailyTaskRepairRequired" },
     { message: "private failure details" }]) {
     const message = windowsUpdateStopMessage(error);
-    assert.equal((message.match(/Click /g) || []).length, 1);
-    assert.match(message, /Keep any saved checkpoint/);
+    assert.equal((message.match(/Say "Help with my Brain" in this chat/g) || []).length, 1);
+    assert.match(message, /^(?:Cloudflare sign-in did not finish|Your Brain is busy with other work|Your update did not finish)\. Say "Help with my Brain" in this chat\.$/);
     assert.doesNotMatch(message, /private failure|\brun\b|\btype\b|\bnpx\b|\bPowerShell\b|\bbrain\s+update\b|\bwrangler\s+login\b/i);
   }
 });
@@ -382,13 +382,12 @@ test("the real background update enables the visible sign-in route and continues
   assert.equal(f.finish.length, 1);
 });
 
-for (const fault of ["cancel", "account", "permission"]) test(`the real update preserves its manifest and one-click stop after ${fault} refusal`, async t => {
+for (const fault of ["cancel", "account", "permission"]) test(`the real update preserves its manifest and one-phrase stop after ${fault} refusal`, async t => {
   const h = authentication(fault === "cancel" ? { windowStatus: WINDOWS_SIGNIN_EXIT.unfinished }
     : fault === "account" ? { wrongAccount: true } : { vectorizeRefused: true });
   const f = updateFixture(t, h);
   await assert.rejects(cmdUpdate(f.path, f.options), error => {
-    assert.match(error.ownerMessage, /Click back into this assistant conversation/);
-    assert.equal((error.ownerMessage.match(/Click /g) || []).length, 1);
+    assert.equal((error.ownerMessage.match(/Say "Help with my Brain" in this chat/g) || []).length, 1);
     assert.doesNotMatch(error.ownerMessage, /\brun\b|\btype\b|\bnpx\b/i);
     assert.ok(error.code, "the original support classification survives owner-copy rendering");
     return true;
@@ -403,7 +402,7 @@ for (const fault of ["cancel", "account", "permission"]) test(`the real update p
   assert.deepEqual(control.stages, ["verify", "upgrade"]);
 });
 
-test("a Windows task-safety stop preserves its diagnosis and gives the owner one click", async t => {
+test("a Windows task-safety stop preserves its diagnosis and gives the owner one phrase", async t => {
   const h = authentication({ expired: false });
   const diagnostic = new Error("The Task Scheduler task could not be read back; retry the update.");
   diagnostic.name = "WindowsDailyTaskRepairRequired";
@@ -414,8 +413,8 @@ test("a Windows task-safety stop preserves its diagnosis and gives the owner one
     assert.equal(error, diagnostic);
     assert.equal(error.supportCode, "SAFETY_REVIEW_REQUIRED");
     assert.match(error.message, /could not be read back/);
-    assert.match(error.ownerMessage, /Task Scheduler/);
-    assert.equal((error.ownerMessage.match(/Click /g) || []).length, 1);
+    assert.match(error.ownerMessage, /^Your update did not finish\./);
+    assert.equal((error.ownerMessage.match(/Say "Help with my Brain" in this chat/g) || []).length, 1);
     return true;
   });
   assert.equal(inspected, 1, "the safety decision was reached after authentication");
@@ -447,7 +446,7 @@ test("Windows sign-in precedes the answer-key gate, and missing keys still stop 
     } else {
       await assert.rejects(cmdUpdate(f.path, f.options), error => {
         assert.match(error.message, /Anthropic key.*missing/);
-        assert.match(error.ownerMessage, /Click back into this assistant conversation/);
+        assert.match(error.ownerMessage, /Say "Help with my Brain" in this chat/);
         return true;
       });
       assert.deepEqual(f.stages, []);
@@ -498,7 +497,7 @@ test("the real Windows CLI preserves option guidance when dispatch refuses befor
   assert.doesNotMatch(refused.stdout + refused.stderr, /TEST_SIDE_EFFECT_BLOCKED/);
   assert.match(output, /doesn't take --synthetic-unsupported\./);
   assert.match(output, /with no options\./);
-  assert.doesNotMatch(output, /Click back|The update is incomplete|saved checkpoint|\bnpx\b/i);
+  assert.doesNotMatch(output, /in this chat|did not finish|\bnpx\b/i);
   const control = spawnSync(process.execPath, [...args, "--help"], options);
   assert.equal(control.status, 0, control.stderr);
   assert.match(control.stdout, /Updates the installed Brain/, "the same safe CLI launch reaches the help control");

@@ -302,6 +302,10 @@ export function prepareBankExportImport(envelope, {
       statements.push(transactionRow(tenantId, accountKey, uid, txn, statementRef, source, envelope, stamp, overlap));
     }
   }
+  if (receipt.already_in_ledger) {
+    const n = receipt.already_in_ledger;
+    receipt.overlap_note = `${n} ${n === 1 ? "line" : "lines"} may repeat payments from an earlier file. Each pair of lines was counted once. Check the matches against your bank statement.`;
+  }
   return { receipt, statements, transactionUids };
 }
 
@@ -344,12 +348,24 @@ function matchPurchaseDays(key, mine, stored, known, assigned, matched) {
   }
 }
 
+// A bank may pad a check number or spell the label differently. A store
+// number, card suffix or date alone is not a check number.
+function checkNumber(description) {
+  // A "check card" purchase is no check.
+  const label = /^\s*(?:paid\s+)?(?:check|cheque|chk)(?=\b|\d)(?![\s-]*(?:card|crd|cd)\b)/i.exec(description ?? "");
+  if (!label) return;
+  // A check without a readable number can still be an uncertain match. So can one with more
+  // than seven digits: that is the bank's own trace number, and it may change.
+  return /^(?:\s+paid)?(?:\s+(?:no\.?|number|num))?[\s:#-]*0*([1-9]\d{0,6})\b(?![/.\-]\d)/i
+    .exec(description.slice(label[0].length))?.[1] ?? "";
+}
+
 /**
  * A second download of one account can name the same payment in other words, on its purchase day, or under a new bank
  * number. That is not a second payment. So a row the ledger does not know takes the place of one stored row of the
  * same amount and direction that this file does not name: the same day first, then in order within five days. Pairs
- * are one to one and never inside one file, so repeated purchases stay: a day ends with the larger of the two counts,
- * not with their sum. One of the two days must lie in the time the other file covers, so the next month is all new.
+ * are one to one and never inside one file. Different explicit check numbers always mean separate payments.
+ * One of the two days must lie in the time the other file covers, so the next month is all new.
  */
 export async function rowsAlreadyStored(env, envelope, options = {}) {
   const known = new Set(), assigned = new Map(), rows = [];
@@ -361,7 +377,7 @@ export async function rowsAlreadyStored(env, envelope, options = {}) {
   for (const key of new Set(rows.map(r => r.key))) {
     const mine = rows.filter(r => r.key === key), days = mine.map(r => r.day).sort(), first = days[0], last = days.at(-1);
     const read = async sql => (await env.DB.prepare(sql).bind(options.tenantId || DEFAULT_TENANT, key).all()).results;
-    const stored = await read(`SELECT txn_uid AS uid,posted_on AS day,substr(source_locator,-29) AS detail,amount_minor || '|' || direction AS kind FROM fin_transactions
+    const stored = await read(`SELECT txn_uid AS uid,posted_on AS day,external_id,payee,description,substr(source_locator,-29) AS detail,amount_minor || '|' || direction AS kind FROM fin_transactions
       WHERE tenant_id=? AND account_slug=? AND provenance='extracted' AND removed_at IS NULL AND superseded_by_id IS NULL
         AND amount_minor>0 AND posted_on IS NOT NULL ORDER BY posted_on,id`);
     const earlier = await read(`SELECT period_start,period_end FROM fin_statements
@@ -375,22 +391,54 @@ export async function rowsAlreadyStored(env, envelope, options = {}) {
     const named = new Set(), held = new Set(stored.map(r => r.uid)), free = new Map(), fresh = new Map();
     matchPurchaseDays(key, mine, stored, known, assigned, named);
     for (const r of mine) if (!known.has(r.txn)) named.add(assigned.get(r.txn) ?? r.uid);
-    const add = (map, r) => map.has(r.kind) ? map.get(r.kind).push(r) : map.set(r.kind, [r]);
+    // Numbered bank rows may be renumbered, but distinct payees are evidence of separate payments.
+    const byPayee = mine.every(r => r.txn.externalId && r.txn.payee) && stored.every(r => r.external_id && r.payee);
+    const byPurchase = mine.every(r => !r.txn.externalId && r.txn.transactionOn);
+    // Keep purchases from consuming a different check of the same amount.
+    const checks = list => {
+      const kinds = new Set();
+      for (const r of list) {
+        r.check = checkNumber((r.txn ?? r).description);
+        if (r.check !== undefined) kinds.add(r.kind);
+      }
+      return kinds;
+    };
+    const before = checks(stored), after = checks(mine);
+    const add = (map, r) => {
+      let key = r.kind;
+      if (byPayee) key += '|' + (r.txn?.payee ?? r.payee).trim().toLowerCase();
+      // Preserve a distinct purchase day even when two payments post together.
+      if (byPurchase) key += '|' + (r.txn?.transactionOn ?? /, transaction date (\d{4}-\d{2}-\d{2})$/.exec(r.detail)?.[1]);
+      if (!byPayee && r.check !== undefined && before.has(r.kind) && after.has(r.kind)) key += '|check';
+      if (map.has(key)) map.get(key).push(r); else map.set(key, [r]);
+    };
     for (const r of stored) if (!named.has(r.uid)) add(free, r);
-    for (const r of mine) if (!assigned.has(r.txn) && !known.has(r.txn) && !held.has(r.uid)) add(fresh, r);
-    for (const [kind, news] of fresh) {
-      const olds = free.get(kind) || [];
+    for (const r of mine) if (!known.has(r.txn) && !held.has(assigned.get(r.txn) ?? r.uid) &&
+      (byPurchase || !assigned.has(r.txn))) add(fresh, r);
+    const pair = (news, olds) => {
+      const match = (r, s) => { known.add(r.txn); named.add(s.uid); };
       const left = news.filter(r => {
         const at = olds.findIndex(s => s.day === r.day);
-        if (at >= 0) { olds.splice(at, 1); known.add(r.txn); }
+        if (at >= 0) match(r, olds.splice(at, 1)[0]);
         return at < 0;
       }).sort((a, b) => (a.day > b.day) - (a.day < b.day));
       for (let i = 0, j = 0; i < left.length && j < olds.length;) {
         const apart = (Date.parse(left[i].day) - Date.parse(olds[j].day)) / 86400000;
-        if (Math.abs(apart) <= 5 && (inFile(olds[j].day) || inEarlier(left[i].day))) { known.add(left[i++].txn); j++; }
+        if (Math.abs(apart) <= 5 && (inFile(olds[j].day) || inEarlier(left[i].day))) match(left[i++], olds[j++]);
         else if (apart < 0) i++;
         else j++;
       }
+    };
+    for (const [kind, news] of fresh) {
+      const olds = free.get(kind) || [];
+      if (!news.some(r => r.check) || !olds.some(r => r.check)) { pair(news, olds); continue; }
+      // Pair like numbers first, before an uncertain line can take a known
+      // check's place. Afterwards only a missing number permits a fallback.
+      const prior = Map.groupBy(olds, r => r.check);
+      for (const [number, group] of Map.groupBy(news, r => r.check)) pair(group, prior.get(number) || []);
+      const left = news.filter(r => !known.has(r.txn)), open = olds.filter(r => !named.has(r.uid));
+      pair(left.filter(r => r.check), open.filter(r => !r.check));
+      pair(left.filter(r => !r.check), open.filter(r => r.check));
     }
   }
   const uidForTransaction = (key, txn, ordinal) => known.has(txn) ? null : assigned.get(txn) ?? transactionUid(key, txn, ordinal);

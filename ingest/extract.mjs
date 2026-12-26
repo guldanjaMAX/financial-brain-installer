@@ -142,6 +142,141 @@ export function readCsvRows(bytes) {
 // embed. The cap is stated in the output so the truncation is visible.
 const MAX_ROWS = 5000;
 
+// Accounting, ad and billing programs print title lines (company, report, dates)
+// above the column names. Look at most this far down for the names.
+const MAX_TITLE_ROWS = 12;
+const cellText = (value) => String(value ?? "").trim();
+
+function scalarKind(value) {
+  // The email reader adds a note beside a rounded number. It is still a number.
+  const raw = value.replace(/ \[exact underlying number[^\]]*\]$/, "");
+  if (!raw || /^\$?\s*[-\u2013\u2014]+$/.test(raw)) return "empty"; // Accounting prints a zero as "-".
+  if (/^[+-]?\(?(?:[$£€]\s*)?\(?\d[\d,]*(?:\.\d+)?\)?%?$/.test(raw)) return "number";
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s].*)?$/.test(raw) ||
+      /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}(?:[T\s].*)?$/.test(raw)) return "date";
+  if (/^(?:true|false|yes|no)$/i.test(raw)) return "boolean";
+  return "text";
+}
+// "Invoice #", "% Change" and "Jan - Nov, 2026" are names. "Order #1042" is data.
+const fieldName = (name) => /^[#%$]$/.test(name) || (/[A-Za-z]/.test(name) && !/[#$]\d/.test(name) &&
+  /^[A-Za-z#%$][A-Za-z0-9 _./()#%$?&'’-]{0,79}$/.test(name.replace(/, (?=(?:19|20)\d\d\b)/g, " ")));
+// "2026", "11/2026", "31 - 60" and "91 and over": years, months and age groups.
+const periodName = (name) => /^(?:19|20)\d\d(?:[-/]\d{1,2}){0,2}$/.test(name) || /^\d{1,2}[-/](?:\d{1,2}[-/])?\d{2,4}$/.test(name) ||
+  /^(?:>\s?\d{1,3}|\d{1,3}\s?(?:-\s?\d{1,3}|\+|and over|days))$/i.test(name);
+// Above a column of numbers, "North & South", "Jan '26" and "Store #1" are names too.
+const looseName = (name) => name.length <= 80 && /[A-Za-z]/.test(name) && scalarKind(name) === "text";
+
+function columnsUnder(rows, from, names) {
+  const below = rows.slice(from, from + 25).map((row) => row.map(cellText));
+  const kinds = names.map((_, column) => below.map((row) => scalarKind(row[column] ?? "")).filter((kind) => kind !== "empty"));
+  const holds = (column) => kinds[column].length > 0 && kinds[column].filter((kind) => kind !== "text").length >= kinds[column].length * 0.8;
+  return { below, kinds, holds };
+}
+
+/** "Jan 2026" above "Actual, Budget" becomes "Jan 2026 Actual, Jan 2026 Budget". */
+function twoRowNames(rows, at) {
+  const upper = rows[at].map(cellText), lower = (rows[at + 1] || []).map(cellText);
+  const filled = (row) => row.flatMap((name, column) => name && column ? [column] : []);
+  const under = filled(lower), { holds } = columnsUnder(rows, at + 2, lower);
+  const first = filled(upper)[0];
+  if (lower[0] || first === undefined || under.length <= filled(upper).length || !under.every((column) => looseName(lower[column])) ||
+      under.filter(holds).length < 2 || !upper.every((name) => !name || looseName(name) || periodName(name))) return null;
+  let group = "";
+  return Array.from({ length: Math.max(upper.length, lower.length) }, (_, column) => {
+    if (column && upper[column]) group = upper[column];
+    return column ? [column >= first && (lower[column] || upper[column]) ? group : "", lower[column]].filter(Boolean).join(" ") : upper[0];
+  });
+}
+
+/**
+ * Find the column names: { at: their row, names, body: the first row below }, or null.
+ *
+ * Treat a row as names only when it looks like field names and later rows
+ * provide affirmative type evidence. The old "contains any text" test turned an
+ * ordinary headerless transaction such as `2026-01-01,Coffee,5.00` into column
+ * names, silently deleted it, and then mislabeled the next transaction.
+ * Ambiguity must preserve data.
+ */
+function columnNames(rows) {
+  for (let at = 0; at < rows.length - 1 && at <= MAX_TITLE_ROWS; at++) {
+    const names = Array.from(rows[at], cellText);
+    const filled = names.filter(Boolean).length;
+    if (!filled) continue;
+    const { below, kinds, holds } = columnsUnder(rows, at + 1, names);
+    const found = { at, names, body: at + 1 };
+    // One lone cell above a table is a title, never the name of the first column.
+    const title = filled === 1 && names[0] && below.some((row) => row.slice(1).some(Boolean));
+    if (at === 0 && !title && names.every((name) => !name || fieldName(name)) &&
+        names.some((name, column) => name && kinds[column].some((kind) => kind !== "text"))) return widerNames(rows, found) || found;
+    const pair = title ? null : twoRowNames(rows, at);
+    if (pair) return { at, names: pair, body: at + 2 };
+    // Below title lines, or beside an empty corner box, ask for more: names must
+    // stand above columns of numbers or dates, and years above plain numbers.
+    const beside = names.flatMap((name, column) => name && column ? [column] : []);
+    const holding = beside.filter(holds).length;
+    const periods = names.flatMap((name, column) => periodName(name) ? [column] : []);
+    // Beside a row label, only years in a row are names: "Rent, 2000, 2015" is money.
+    const years = periods.map((column) => names[column]).filter((name) => /^\d{4}$/.test(name)).map(Number);
+    const inARow = !names[0] || years.every((year, i) => !i || Math.abs(year - years[i - 1]) === 1);
+    const plain = names.every((name, column) => !name || fieldName(name) || periods.includes(column) || (column && looseName(name) && holds(column)));
+    const named = plain && inARow && (!periods.length || (new Set(periods.map((column) => names[column])).size > 1 &&
+      periods.every((column) => kinds[column].every((kind) => kind === "number"))));
+    const all = beside.length > 1 && holding === beside.length;
+    // A narrow report may have just one numeric column, or a cost that is
+    // empty throughout. A mixed list of values (vendor, amount, date) is a
+    // form, not evidence that its first value is a heading.
+    const narrow = at > 0 && names[0] && beside.length <= 2 && !periods.length &&
+      holding > 0 && beside.every(column => !kinds[column].length ||
+        (holds(column) && new Set(kinds[column]).size === 1));
+    const enough = at || !names[0] ? (!names[0] || beside.length > 2 ? holding > 0 : all || narrow) : all && !periods.length;
+    if (named && enough) return found;
+    if (filled > 2) return null; // A full row that is not a row of names: the data starts here.
+  }
+  return null;
+}
+
+/** A bank file can start with a small summary that has its own, fewer names. The list below it has the real ones. */
+function widerNames(rows, { names }) {
+  const width = names.filter(Boolean).length;
+  if (width > 3) return null;
+  for (let at = 2; at < rows.length - 1 && at <= MAX_TITLE_ROWS; at++) {
+    const next = rows[at].map(cellText);
+    if (next.filter(Boolean).length <= Math.max(width, 2) || !next.every((name) => name && fieldName(name) && scalarKind(name) === "text")) continue;
+    const { holds } = columnsUnder(rows, at + 1, next);
+    if (next.filter((_, column) => holds(column)).length > 1) return { at, names: next, body: at + 1 };
+  }
+  return null;
+}
+
+/**
+ * One row as text. A name says what a number is. Without a name only its place
+ * does, so empty boxes before it stay visible: "Repairs | (2 empty) | 300".
+ */
+function rowText(row, names) {
+  const cells = Array.from(row, cellText);
+  if (!cells.some(Boolean)) return "";
+  // Spreadsheets can omit trailing cells entirely. Do not shift a price
+  // into the place of an absent cost, or turn a missing value into a zero.
+  if (names) {
+    const fields = [];
+    for (let i = 0; i < Math.max(names.length, cells.length); i++) {
+      const value = cells[i] || "blank";
+      fields.push(names[i] ? `${names[i]}: ${value}` : value);
+    }
+    return fields.join(" | ");
+  }
+  if (cells.filter(Boolean).length < 2) return cells.join("");
+  const out = [];
+  let empty = 0;
+  for (const text of cells) {
+    if (!text) { empty++; continue; }
+    if (empty) out.push(`(${empty} empty)`);
+    empty = 0;
+    out.push(text);
+  }
+  return out.join(" | ");
+}
+
 /**
  * Render one bounded table and retain the omission count separately.
  *
@@ -149,47 +284,13 @@ const MAX_ROWS = 5000;
  * this richer result so a visible prose marker is never the only evidence that
  * rows were left out.
  */
-export function renderTableResult(rows, { label = "" } = {}) {
+export function renderTableResult(rows, { label = "", onTable } = {}) {
   if (!rows.length) return { text: "", omittedRows: 0, note: null };
-  const header = rows[0].map((h) => String(h).trim());
-  // Treat row 1 as a header only when it looks like a row of field names and
-  // later rows provide affirmative type evidence. The old "contains any
-  // text" test turned an ordinary headerless transaction such as
-  // `2026-01-01,Coffee,5.00` into column names, silently deleted it, and then
-  // mislabeled the next transaction. Ambiguity must preserve data.
-  const scalarKind = (value) => {
-    const raw = String(value ?? "").trim();
-    if (!raw) return "empty";
-    if (/^[+-]?(?:[$£€]\s*)?\(?\d[\d,]*(?:\.\d+)?\)?%?$/.test(raw)) return "number";
-    if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s].*)?$/.test(raw) ||
-        /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}(?:[T\s].*)?$/.test(raw)) return "date";
-    if (/^(?:true|false|yes|no)$/i.test(raw)) return "boolean";
-    return "text";
-  };
-  const simpleFieldName = (value) => /^[A-Za-z][A-Za-z0-9 _./()-]{0,79}$/.test(String(value ?? "").trim());
-  const later = rows.slice(1, Math.min(rows.length, 26));
-  const hasTypedContrast = header.some((value, index) =>
-    scalarKind(value) === "text" && later.some((candidate) =>
-      ["number", "date", "boolean"].includes(scalarKind(candidate[index]))));
-  const looksLikeHeader = later.length > 0 && header.some((value) => String(value).trim()) &&
-    header.every((value) => !String(value).trim() || simpleFieldName(value)) && hasTypedContrast;
-  const body = looksLikeHeader ? rows.slice(1) : rows;
-  const out = [];
-  if (label) out.push(label);
-
+  const { at, names, body: from } = columnNames(rows) || { at: 0, names: null, body: 0 };
+  const body = rows.slice(from);
   const shown = body.slice(0, MAX_ROWS);
-  for (const r of shown) {
-    if (!r.some((c) => String(c).trim())) continue;
-    const pairs = r
-      .map((c, i) => {
-        const v = String(c).trim();
-        if (!v) return null;
-        const h = looksLikeHeader ? header[i] : null;
-        return h ? `${h}: ${v}` : v;
-      })
-      .filter(Boolean);
-    if (pairs.length) out.push(pairs.join(" | "));
-  }
+  onTable?.(names, from, shown);
+  const out = [label, ...rows.slice(0, at).map((row) => rowText(row)), ...shown.map((row) => rowText(row, names))].filter(Boolean);
   const omittedRows = body.length - shown.length;
   const note = omittedRows
     ? `${omittedRows} further rows were not indexed; this file exceeds the ${MAX_ROWS} row limit`
@@ -214,10 +315,10 @@ export function leadingReportCompany(rows) {
   return { name: value.trim(), row, column };
 }
 
-function extractDelimited(buf, delim, name, readReportCompany = false) {
+function extractDelimited(buf, delim, name, readReportCompany = false, onTable) {
   const parsed = parseDelimited(dec(buf), delim, { strictQuotedField: readReportCompany });
   const rendered = renderTableResult(parsed.rows, {
-    label: name ? `Table: ${name}` : "",
+    label: name ? `Table: ${name}` : "", onTable,
   });
   const notes = [];
   if (rendered.note) notes.push(rendered.note);
@@ -231,9 +332,9 @@ function extractDelimited(buf, delim, name, readReportCompany = false) {
   };
 }
 
-register(".csv", (buf, { name, readReportCompany } = {}) =>
-  extractDelimited(buf, ",", name, readReportCompany), "csv");
-register(".tsv", (buf, { name } = {}) => extractDelimited(buf, "\t", name), "tsv");
+register(".csv", (buf, { name, readReportCompany, onTable } = {}) =>
+  extractDelimited(buf, ",", name, readReportCompany, onTable), "csv");
+register(".tsv", (buf, { name, onTable } = {}) => extractDelimited(buf, "\t", name, false, onTable), "tsv");
 
 /* ------------------------------------------------------------------- json */
 
@@ -395,7 +496,7 @@ for (const ext of [".ofx", ".qfx"]) {
     // between an operator who knows the figures are not in the ledger and one
     // who assumes they are because the file loaded without complaint.
     const notes = [
-      "the FIGURES in this export are not in the ledger; `brain import bank <manifest> --file <this file>` loads them",
+      "The figures in this export are not in the ledger. Preview them with `brain import bank <settings file> --dry-run --file <this file>`.",
     ];
     if (unreadable) {
       notes.unshift(`${unreadable} line(s) in this export could not be read and are recorded as unread rather than dropped`);

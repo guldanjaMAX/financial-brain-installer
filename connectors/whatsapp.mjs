@@ -367,6 +367,7 @@ export function rowToSessionRow(row, { directory = null } = {}) {
 
 /* ------------------------------------------------------------------- state */
 
+import { nextItemRetry } from "../worker/src/lib/item-retry.js";
 const FRESH_DRAIN_STATE = () => ({ version: 1, last_seq: 0, sessionizer: [] });
 
 export function loadDrainState(path) {
@@ -476,7 +477,9 @@ export async function drainOnce({
   if (!statePath) throw new Error("drainOnce requires a statePath");
   if (typeof sendEnvelopes !== "function") throw new Error("drainOnce requires a sendEnvelopes function");
 
-  const state = reset ? FRESH_DRAIN_STATE() : loadDrainState(statePath);
+  const previous = loadDrainState(statePath);
+  const state = reset ? FRESH_DRAIN_STATE() : previous;
+  const held = new Map((previous.delivery_retries ?? []).map(r => [r.envelope.source_id,r]));
   const sessionizer = new MessageSessionizer({
     ownerLabel,
     groupingTimezone,
@@ -509,14 +512,27 @@ export async function drainOnce({
       counts.documents_would_send += envelopes.length;
       return;
     }
-    await sendEnvelopes(envelopes);
-    counts.documents_sent += envelopes.length;
+    const receipt = await sendEnvelopes(envelopes);
+    for (const envelope of envelopes) {
+      const id = envelope.source_id;
+      if (receipt?.failedSourceIds?.includes(id)) {
+        held.set(id,{envelope,...nextItemRetry(held.get(id),"delivery_failed",now())});
+      } else if (receipt?.refusedSourceIds?.includes(id)) {
+        // A safety refusal must never enter the automatic replay queue.
+        held.delete(id);
+      } else if (!held.has(id) || receipt?.acceptedSourceIds?.includes(id)) {
+        held.delete(id);
+        counts.documents_sent++;
+      }
+    }
   };
   const persist = () => {
+    counts.pending_deliveries = held.size;
     if (dryRun) return;
     saveDrainState(statePath, {
       version: 1,
       last_seq: counts.watermark,
+      ...(held.size ? {delivery_retries:[...held.values()]} : {}),
       sessionizer: sessionizer.snapshot(),
       updated_at: new Date(now()).toISOString(),
     });
@@ -533,7 +549,16 @@ export async function drainOnce({
   const opened = await openDb(outboxPath);
   counts.outbox_writable = opened.writable !== false;
   try {
+    const stamp = () => {
+      if (!dryRun && opened.writable !== false && !held.size && counts.watermark > 0) {
+        try { counts.drained_marked += markDrained(opened.db, counts.watermark, new Date(now()).toISOString()); }
+        catch { /* telemetry only, the private checkpoint is already durable */ }
+      }
+    };
     const directory = outboxNameDirectory(opened.db);
+    const due = [...held.values()].filter(r=>r.retry_at <= now())
+      .sort((a,b)=>a.retry_at-b.retry_at).slice(0,Math.min(pageSize,10));
+    if (due.length) await dispatch(due.map(r=>r.envelope));
     let remaining = maxRows;
     let newestSeenMs = -Infinity;
     for (;;) {
@@ -584,11 +609,9 @@ export async function drainOnce({
       await dispatch(closed);
       counts.watermark = pageMaxSeq;
       persist();
-      if (!dryRun && opened.writable !== false) {
-        try {
-          counts.drained_marked += markDrained(opened.db, counts.watermark, new Date(now()).toISOString());
-        } catch { /* telemetry only; the cursor already advanced durably */ }
-      }
+      // Keep acknowledged pages marked if the next page is interrupted.
+      // The last short page still needs its quiet sessions to be flushed.
+      if (rows.length === limit) stamp();
       onPage({ page: counts.pages, rows: rows.length, watermark: counts.watermark });
 
       // A short page proves the outbox is caught up; a full page means known
@@ -603,6 +626,7 @@ export async function drainOnce({
     await dispatch(stale);
     counts.sessions_open = sessionizer.active.size;
     persist();
+    stamp();
     try { counts.undrained_remaining = countUndrained(opened.db); } catch { /* reporting only */ }
     return counts;
   } finally {

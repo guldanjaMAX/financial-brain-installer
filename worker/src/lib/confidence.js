@@ -115,9 +115,9 @@ function gapAdjustments(gaps, degraded) {
     delta -= 15;
     basis.push("relevant local folder coverage omits files still waiting to be read");
   }
-  if ((gaps || []).some((gap) => /stopped updating/i.test(String(gap?.detail || "")))) {
+  if ((gaps || []).some((gap) => gap?.lowers_confidence === true || /stopped updating/i.test(String(gap?.detail || "")))) {
     delta -= 8;
-    basis.push("a source has stopped updating recently");
+    basis.push("the last load of a source did not finish");
   }
   return { delta, basis };
 }

@@ -34,6 +34,8 @@ const commands = Object.freeze([
   ["test/cloudflare-recovery-adapter.test.mjs"],
   ["test/bank-feed-secrets.test.mjs"],
   ["worker/test/bank-feed.test.mjs"],
+  // Last, so that the bank checks run even while the campaign waits for its review.
+  ["test/disposable-recovery-adapter.test.mjs"],
 ]);
 
 try {

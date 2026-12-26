@@ -136,6 +136,8 @@ const SIGN_IN = /^(?:do|does|should|must) .*\bsignin\b|\bneeds? (?:(?:me|us) )?(
 const NEEDS = /\b(?:brain|sources?|connections?) needs? (?:me|my|anything|something|attention|help)\b|\bneeds? (?:me|my|attention)\b.*\b(?:brain|sources?|connections?)\b/;
 const ACCESS = /^(?:do|can|are) you (?:able to )?(?:have|see|read|access|get|look at) (?:access to )?(?:all )?(?:of )?(?:my|our) /;
 const NOT_READ = /\b(?:not|unable to|failed to) (?:(?:you|it|(?:the |my |your )?brain) )?(?:be |fully |able to )?(?:read|open(?:ed)?|load(?:ed)?|import(?:ed)?|process(?:ed)?|understand)\b|\bunreadable\b|\bnot readable\b|\b(?:you|it|brain) (?:have )?skip(?:ped)?\b|\b(?:did|have) you read (?:\w+ )?(?:all|every)\b/;
+// "What is not loaded" asks for everything that is not in, so a source that stopped too. Only "read" and "open" are about files.
+const NOT_IN = /\bnot (?:\w+ )?(?:load(?:ed)?|import(?:ed)?)\b/;
 const LEFT_OUT = /\b(?:unread|skip(?:ped)?|left out|rejected|refused|too (?:big|large)|locked|password protected|encrypted|corrupt(?:ed)?|damaged|failed|failing)\b/;
 const MONTHS = /\b(?:months?|gaps?|holes?)\b.*\b(?:missing|no|not|without|empty|blank|every|all|bank|accounts?)\b|\b(?:missing|no|without|empty|blank|every|all|any|which|what) (?:\w+ )?(?:months|gaps?|holes?)\b|\baccounts? (?:\w+ ){0,3}(?:gaps?|holes?|months)\b|\bbank (?:data|history|records|activity) (?:complete|full)\b|\bhow many months\b/;
 // "What do I pay every month by account" and "how many months of savings do I
@@ -183,6 +185,7 @@ function readSentence(sentence) {
   const onlyBank = areas.every(area => area === 'bank');
   // "Unread emails" are the owner's own unread mail. "Unread files" are ours.
   if (NOT_READ.test(text) || LEFT_OUT.test(text) && (attachments || areas.includes('files') && !areas.includes('mail'))) {
+    if (!strange.length && !areas.length && !attachments && NOT_IN.test(text) && !/\b(?:read|open|files?)/.test(text)) return found('status');
     return strange.every(i => PAPER.has(tokens[i])) ? found('unread') : null;
   }
   const loads = LAST.test(text) || WHEN.test(text) || DID.test(text), state = STATE.test(text) || SIGN_IN.test(text);

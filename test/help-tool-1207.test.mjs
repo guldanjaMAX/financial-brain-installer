@@ -27,7 +27,8 @@ async function fixture(t, response) {
   t.mock.method(globalThis, 'fetch', async (target, request) => {
     assert.equal(target, 'https://financialbrain.ai/api/help-intake');
     assert.equal(request.method, 'POST');
-    assert.equal(request.redirect, 'error');
+    if (request.redirect === 'error') throw new TypeError('Invalid redirect value');
+    assert.equal(request.redirect, 'manual');
     assert.equal(request.credentials, 'omit');
     assert.deepEqual(request.headers, { 'Content-Type': 'application/json' });
     const payload = JSON.parse(request.body);
@@ -262,6 +263,41 @@ test('real OAuth-authenticated MCP router lists and sends for a librarian token'
   assert.equal(denied.status, 401); assert.equal(posts.length, 1);
 });
 
+for (const [kind, status] of [
+  ['accepted', 202], ['redirect', 301], ['redirect', 302], ['redirect', 303],
+  ['redirect', 307], ['redirect', 308], ['other redirect', 399], ['opaqueredirect', 200],
+  ['opaque', 200], ['followed', 200], ['rejected', 422], ['unsafe', 400], ['unsafe', 422], ['failure', 500], ['synthetic', 200],
+]) test(`Worker fetch: ${kind} ${status} reaches intake exactly once`, async t => {
+  const { f } = await fixture(t);
+  const { sendHelpNote, HELP_UNCONFIRMED } = await import('../worker/src/lib/help-note.js');
+  const calls = [];
+  const result = await sendHelpNote(f.env, args, { now: () => NOW, fetch: async (target, init) => {
+    calls.push({ target, init });
+    if (init.redirect === 'error') throw new TypeError('Invalid redirect value');
+    const { reference_id } = JSON.parse(init.body);
+    const reply = Response.json(kind === 'unsafe' ? { code: 'UNSAFE_CONTENT' } :
+      { ok: true, reference_id, synthetic: kind === 'synthetic' }, { status,
+      headers: status >= 300 && status < 400 ? { Location: 'https://elsewhere.invalid/' } : {} });
+    if (kind.startsWith('opaque')) Object.defineProperty(reply, 'type', { value: kind });
+    if (kind === 'followed') Object.defineProperty(reply, 'redirected', { value: true });
+    return reply;
+  } });
+  assert.equal(calls.length, 1);
+  const [{ target, init }] = calls;
+  assert.equal(target, 'https://financialbrain.ai/api/help-intake');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.redirect, 'manual');
+  if (kind === 'accepted') {
+    assert.equal(result.status, 'sent');
+    assert.equal(result.reference_id, JSON.parse(init.body).reference_id);
+  } else if (kind === 'unsafe') {
+    assert.equal(result.status, 'unconfirmed');
+    assert.equal(result.code, 'HELP_UNSAFE_NOTE');
+    assert.match(result.message, /Remove account numbers/);
+    assert.doesNotMatch(result.message, /email link/);
+  } else assert.deepEqual(result, HELP_UNCONFIRMED);
+});
+
 test('both tools deliver the exact approved note over HTTP to a loopback intake fixture', async t => {
   const wireFetch = globalThis.fetch;
   const { send } = await fixture(t);
@@ -290,4 +326,18 @@ test('both tools deliver the exact approved note over HTTP to a loopback intake 
     assert.equal(result.reference_id, received.at(-1).reference_id);
   }
   assert.equal(received.length, 2);
+});
+
+test('ordinary balance wording reaches intake unchanged while numbers and labelled values stay private', async t => {
+  const { posts, send } = await fixture(t);
+  for (const note of ['My balance is missing.', 'My balance stopped updating on 2026-12-21.', 'The balance is empty.']) {
+    const result = decoded(await send('local', { ...args, note }));
+    assert.equal(result.status, 'sent');
+    assert.equal(posts.at(-1).note, note);
+  }
+  for (const note of ['Balance: 2026-12-21', 'My balance is 50', 'Balance １２', 'Balance: five hundred dollars',
+    'My balance is 20 on 2026-12-21', '1234-2026-12-21-5678', '2026-12-21 1234', 'card number 2026-12-21']) {
+    assert.equal(decoded(await send('remote', { ...args, note })).code, 'HELP_UNSAFE_NOTE');
+  }
+  assert.equal(posts.length, 3);
 });

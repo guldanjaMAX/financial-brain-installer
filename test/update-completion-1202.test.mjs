@@ -170,7 +170,7 @@ for (const persistent of [false, true]) test(`real update ${persistent ? 'says D
     : [1,1,2,3,4,5,6,7,8,9,10]);
   assert.deepEqual(sleeps, persistent ? Array.from({length: 10}, () => [10000, 20000, 30000, 40000]).flat() : [10000]);
   assert.match(output.join('\n'), /^Done\./m);
-  assert.match(persistent ? output.join('\n') : f.closing.join('\n'), persistent ? /Some checks did not finish/ : /Answer checks completed/);
+  assert.match(persistent ? output.join('\n') : f.closing.join('\n'), persistent ? /Your update is in\. The remaining checks will run again after the next daily refresh/ : /Answer checks completed/);
   assert.doesNotMatch(f.closing.join('\n'), /confidence|High|\d+%/);
 });
 
@@ -191,7 +191,7 @@ test('update finishes local work and says Done with one note when the source rec
   assert.equal(reads, 5);
   assert.equal(f.state().enabled, true);
   assert.ok(f.events.includes('assistants:refresh'));
-  assert.match(completion.at(-1).message, /Some checks did not finish/);
+  assert.match(completion.at(-1).message, /Your update is in\. The remaining checks will run again after the next daily refresh/);
   assert.equal(completion.at(-1).recheckScheduled, true);
   assert.equal(completion.at(-1)?.status, 'attention');
   assert.match(completion.at(-1).message, /^Done\./);
@@ -369,7 +369,7 @@ test('a checker reason alone finishes a stopped update with one check needing at
   assert.equal(f.history().at(-1).status, 'verified');
   assert.ok(f.writer.receipts.some(receipt => receipt.acceptance_diagnostics?.some(row =>
     row.name === 'think response contract' && row.status === 'warn')));
-  assert.match(output.join('\n'), /Done\..*\nSome checks did not finish/u);
+  assert.match(output.join('\n'), /Done\..*\nYour update is in\. The remaining checks will run again after the next daily refresh/u);
   assert.doesNotMatch(output.join('\n'), /passed its checks|\$2,000/u);
   const evidence = readHelpRunEvidence({ home: f.root, brainHost: 'brain.example.invalid' });
   assert.ok(evidence && validHelpEvidence(evidence.diagnostics));
@@ -816,9 +816,9 @@ for (const platform of ['darwin', 'win32']) {
       assert.equal(completions[0].status, 'verified', 'informational capture guidance creates no update admission gate');
       assert.match(completions[0].message, /^Done\./u);
       if (platform === 'darwin' && reason === 'full_disk_access_denied') {
-        assert.equal(completions[0].message.split('\n').at(-1), FDA_UPDATE_LINE, 'the quiet owner receipt carries the action');
+        assert.equal(completions[0].ending, `Close Claude and open it again.\n${FDA_UPDATE_LINE}`, 'the quiet owner receipt carries the action');
         assert.equal(output.join('\n').split(FDA_UPDATE_LINE).length - 1, 1, 'one line, no trailing duplicate');
-        assert.ok(output.findIndex(line => line.includes(FDA_UPDATE_LINE)) < output.findIndex(line => line.startsWith('One last step:')));
+        assert.equal(output.at(-1), completions[0].ending, 'reopening comes first, then the one switch');
       } else assert.doesNotMatch(output.join('\n'), /One switch to turn on|Full Disk Access/u);
     });
   }

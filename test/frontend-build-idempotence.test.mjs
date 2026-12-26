@@ -42,7 +42,9 @@ function copyFrontend(source, target) {
     "microsoft-retained-status.js", "grants.js", "core.js", "query-timing.js",
     // Scoped report grants add this pure validation dependency closure.
     "source-ingest.js", "ingest-envelope.js", "provenance-receipt.js", "secret-scan.js", "source-original-binding.js",
-    "conversation-memory-contract.js", "owner-source-status.js", "source-receipt.js", "unread-inputs.js", "monthly-report-contract.js"]) {
+    "conversation-memory-contract.js", "owner-source-status.js", "source-receipt.js", "unread-inputs.js", "monthly-report-contract.js",
+    // The money and bank words add this closure.
+    "money-format.js", "financial-money.js", "file-owner.js", "bank-current.js", "bank-words.js"]) {
     cpSync(join(dirname(source), "worker", "src", "lib", name), join(shared, name));
   }
 }

@@ -5,6 +5,7 @@ import { handleMcp } from '../src/lib/mcp-endpoint.js';
 import { handleMoneyQuery, queryMoney } from '../src/lib/money-query.js';
 import { normalisePlaidTransaction } from '../src/lib/plaid-protocol.js';
 import { moneyGuideFor, MONEY_TOOLS } from '../src/lib/money-query-contract.js';
+import { fitLines, shortenUncertainAmounts } from '../src/lib/money-reply-fit.js';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
 
 const instant = '2026-01-01T02:00:00Z', from = '2025-12-01', to = '2025-12-31';
@@ -171,11 +172,15 @@ test('twenty gapped Plaid accounts preserve all coverage, pending amounts and un
     const sql = await queryMoney(f.env, payload.certificate.query);
     assert.deepEqual(payload.rows, sql.rows.map(row => ({ ...row })));
     assert.equal(payload.confidence.percent, sql.confidence.percent);
-    for (const field of ['reasons', 'missing']) {
-      const written = new Set(sql.confidence[field]), listed = payload.confidence[field].filter(line => written.has(line));
-      assert.ok(listed.length > 10);
-      assert.deepEqual(payload.confidence[field].filter(line => !written.has(line)), [`${sql.confidence[field].length - listed.length} more lines not listed. Ask about one account to see its checks.`],
-        'every line is an original one, and the others are counted');
+    const said = [...payload.confidence.reasons, ...payload.confidence.missing].join('\n');
+    for (const [field, room] of [['reasons', 6000], ['missing', 4000]]) {
+      const kept = fitLines(shortenUncertainAmounts(sql.confidence)[field], room, 'Ask about one account to see its checks.');
+      assert.ok(kept.length > 10);
+      assert.match(kept.at(-1), /^\d+ more lines not listed\./);
+      assert.equal(payload.confidence[field].at(-1), kept.at(-1), 'the lines without room are counted');
+      // The others are told as before. Those that say the same share one sentence, with each account, amount and date in it.
+      assert.ok(payload.confidence[field].length < kept.length);
+      for (const line of kept) for (const figure of line.match(/[$€£]?\d[\d,]*\.\d{2}|\d{4}-\d{2}-\d{2}|\d+ days|\b\d{4}\b/g) ?? []) assert.ok(said.includes(figure), `${figure} of ${line}`);
     }
     const accounts = payload.evidence.accounts.map(account => ({ ...payload.evidence.account_defaults, ...account }));
     assert.equal(accounts.length, 20);

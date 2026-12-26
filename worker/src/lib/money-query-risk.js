@@ -175,13 +175,13 @@ export function queryMeasureRisks({tokens=[],rows=[],decisions=[],scope,measure,
 
 // Only a single-currency, monetary SUM can supply the materiality denominator.
 // Counts, averages, mixed currencies, zeroes and unknown impacts fail closed.
-export function moneyRiskMateriality({tokens=[],result=[],rows=[],decisions=[],contextRows=rows}) {
+export function moneyRiskMateriality({tokens=[],result=[],rows=[],decisions=[],contextRows=rows,seriesRows=[]}) {
   const projection=tokens.slice(0,tokens.findIndex(t=>t.v==='from'));
   if(!projection.some(t=>t.v==='sum') || projection.some(t=>['avg','count','min','max','amount','*','/'].includes(t.v) || t.kind==='number' && t.v!=='0'))return false;
   const currencies=new Set(rows.map(r=>r.currency));if(currencies.size!==1)return false;
   const currency=[...currencies][0];if(currency!=='USD')return false;
   const byId=new Map(decisions.map(d=>[d.id,d]));
-  const ids=new Set(moneyOverlapGroups(rows,null,contextRows).flatMap(group=>group.slice(1).map(r=>r.id)));
+  const ids=new Set(moneyOverlapGroups(rows,null,[...contextRows,...seriesRows]).flatMap(group=>group.slice(1).map(r=>r.id)));
   const risky=rows.filter(r=>ids.has(r.id) || byId.get(r.id)?.estimated || byId.get(r.id)?.kind_unproved);
   if(!risky.length)return false;
   // Materiality covers unresolved dollars, not a headline contradicted by

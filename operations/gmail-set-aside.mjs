@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { normalizeGmailSetAside } from "../worker/src/lib/source-receipt.js";
+import { GMAIL_READ_REASONS, normalizeGmailSetAside } from "../worker/src/lib/source-receipt.js";
 
 export const GMAIL_SET_ASIDE_MAX_ATTEMPTS = 5;
 const firstRetryMs = 15 * 60_000;
@@ -46,6 +46,8 @@ export function gmailSetAsideDue(state, now) {
   if (!map(state.gmail_set_aside) || !map(state.gmail_set_aside_pending)) invalid();
   for (const [hash, record] of records) {
     if (!/^[a-f0-9]{64}$/.test(hash) || !record ||
+        // A display reason from a legacy read never authorizes another download.
+        typeof record.failure_class !== "string" || Object.hasOwn(GMAIL_READ_REASONS, record.failure_class) ||
         !normalizeGmailSetAside({ [record.failure_class]: 1 }) ||
         !Number.isFinite(Date.parse(record.first_seen)) || !Number.isFinite(Date.parse(record.last_seen)) ||
         Date.parse(record.last_seen) < Date.parse(record.first_seen) ||
@@ -66,10 +68,17 @@ export function gmailSetAsideDue(state, now) {
   return due.sort((a, b) => a.at - b.at).map(({ id }) => id);
 }
 
-export function gmailSetAsideSummary(state) {
+export function gmailSetAsideSummary(state, source) {
   const reasons = {};
   for (const record of Object.values(state.gmail_set_aside || {})) {
     reasons[record.failure_class] = (reasons[record.failure_class] || 0) + 1;
+  }
+  // Only the source receipt includes the new observations. The private
+  // support export retains its separate, narrower allowlist.
+  if (source) for (const [key, reason] of Object.entries(state.gmail_unreadable || {})) {
+    if (!key.startsWith(source + ":") || typeof reason !== "string" || !normalizeGmailSetAside({[reason]:1}) ||
+        gmailSetAsideRecord(state,key.slice(source.length+1))) continue;
+    reasons[reason] = (reasons[reason] || 0) + 1;
   }
   return normalizeGmailSetAside(reasons);
 }

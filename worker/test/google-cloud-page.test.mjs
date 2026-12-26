@@ -28,11 +28,12 @@ test('actual page controller POSTs consent and enrolment then independently read
  const request=async(path,opts)=>{calls.push({path,opts});
   if(path.endsWith('/start'))return Response.json({authorization_url:'https://accounts.google.com/o/oauth2/v2/auth?state=fixture'});
   if(path.endsWith('/enroll'))return Response.json({enrolled:true});
-  read++;return Response.json({connected:true,enrollment:{state:read>1?'enrolled':'prepared',enrolled:read>1}});
+  read++;return Response.json({connected:true,enrollment:{state:read>2?'enrolled':'prepared',enrolled:read>2,sources:[{kind:'gmail',enrolled:read>2}]}});
  };
  const ui=new Script(GOOGLE_PAGE_JS).runInNewContext({document:doc,window:win,fetch:request,URL});await ui.ready;await ui.start();
  assert.equal(navigation,'https://accounts.google.com/o/oauth2/v2/auth?state=fixture');
  assert.ok(calls.some(c=>c.path.endsWith('/start') && c.opts.method==='POST'));
+ assert.equal(nodes.enable.hidden,false);
  await ui.enable();assert.ok(calls.some(c=>c.path.endsWith('/enroll') && c.opts.method==='POST'));
  assert.ok(calls.filter(c=>c.path.endsWith('/status')).length>=2,'readback reached');
  assert.match(nodes.status.textContent,/enabled/);

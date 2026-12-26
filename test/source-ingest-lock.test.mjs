@@ -839,9 +839,13 @@ const fixture = () => {
     brainSource.indexOf("export async function cmdLoad("),
     brainSource.indexOf("export function gmailFailureEvidence"),
   );
+  // Each writer of source receipts, whole: it asks for the lock itself and hands the same question to every send.
+  const receiptWriters = brainSource.match(/const recordSourceReceipt = (?:async )?\(receipt\) => \{[\s\S]*?\n  \};/g) || [];
   check("all supported provenance writers fence batch and receipt mutations with the active owner",
     (brainSource.match(/saveState, assertOwned: assertLockOwned/g) || []).length >= 2 &&
-    (brainSource.match(/const recordSourceReceipt = \(receipt\) => \{/g) || []).length >= 3 &&
+    receiptWriters.length >= 3 &&
+    receiptWriters.every((writer) => writer.includes("assertLockOwned?.();") &&
+      (writer.match(/postReceipt\(/g) || []).length === (writer.match(/assertOwned: ?assertLockOwned/g) || []).length) &&
     /ingestEnvelopes\(\{[\s\S]*assertOwned: assertLockOwned/.test(brainSource));
   check("a lock-lost failure cannot overwrite a successor's source receipt",
     /runOpeningAttempted && !runClosed && error\?\.code !== "source_ingest_lock_lost"\) \{\s+assertLockOwned\?\.\(\);\s+try \{/.test(brainSource));
@@ -1180,12 +1184,20 @@ const fixture = () => {
     );
     check("a newly created ownerless directory is treated as an initializing live lock", existsSync(path));
     utimesSync(path, OLD, OLD);
+    // A load that was stopped while it took this lock must not block its source for good.
+    const successor = acquireSourceIngestLock({ manifestPath: f.manifestPath, sourceName: "gmail", home: f.home });
+    check("an old ownerless source directory is replaced by a fresh lease", successor.assertOwned() === true);
+    successor.release();
+    // The record that every source shares still needs a proven dead owner, however old its folder is.
+    const shared = { manifestPath: f.manifestPath, sourceName: "gmail", sharedRecord: "provider:google", home: f.home };
+    const sharedPath = sourceIngestLockPath(shared);
+    mkdirSync(sharedPath, { mode: 0o700 });
+    utimesSync(sharedPath, OLD, OLD);
     assert.throws(
-      () => acquireSourceIngestLock({ manifestPath: f.manifestPath, sourceName: "gmail", home: f.home }),
+      () => acquireSourceIngestLock(shared),
       (error) => error.code === "source_ingest_already_running",
     );
-    check("an old ownerless directory remains protected without process identity", existsSync(path));
-
+    check("an old ownerless directory remains protected without process identity", existsSync(sharedPath));
   } finally {
     rmSync(f.root, { recursive: true, force: true });
   }

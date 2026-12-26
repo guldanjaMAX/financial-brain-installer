@@ -581,8 +581,17 @@ test('ordinary reader retains the reviewed integrated implementation', () => {
   // The integrated reader pin includes the expense exclusion repair, saved
   // balance timestamps, stable transfer-memo grouping, and identity ambiguity
   // clarification before a named account or entity can authorize a total.
+  // Reviewed again on 2026-12-24, change by change since 0.4.45: missing bank
+  // history is named; saved payments of an account with unverified history are
+  // included and said to be so;
+  // the spending difference and missing vendor names are disclosed; "cash flow
+  // this month" lists posted bank movement; "on <payee>" can name one exact
+  // payee; two postings that name each other's account digits count as an own
+  // transfer; card repayments and processor chargebacks are kept apart from
+  // purchases; and a removed bank feed no longer counts as current cash.
+  // Who may use this reader is decided above these bytes and did not change.
   const pinned = {
-  "ledger-answer.js": "316eb4287a5e665adbd3502eea01f42fe84f38e14e0ab3d5ead11128df451721",
+  "ledger-answer.js": "2265a8e5623dc4c06da28a8e152fa68dc6e5173a307723c7b269b0c59688c90d",
   "ledger-intent.js": "2438262ce3d598dc0c0b0d1556d48ec37e55b442c5c7db401dde54c17ccde502",
   "ledger-intent-scope.js": "daffc71b55dc59c77b53c8c378ee899a0307bcecedcf015c6f3b4a23e81a7d42"
 };

@@ -38,13 +38,14 @@
  * while the feature reported success on the easy ones.
  *
  * So this goes one level down to the same PDF.js surface unpdf uses, and
- * expands packed 1-bit rows itself. Still zero new dependencies: everything
- * imported here is already in `bundleDependencies`.
+ * expands packed 1-bit rows itself. The decoder files ship beside PDF.js.
  */
 
 import { zlibSync } from "fflate";
 import { inflateSync } from "node:zlib";
-import { getDocumentProxy, getResolvedPDFJS } from "unpdf";
+// Only the picture pass needs the bundled PDF.js decoders. The text pass
+// still uses the original unpdf parser in the isolated child.
+import { getDocumentProxy, getResolvedPDFJS } from "../worker/src/vendor/gmail-unpdf.mjs";
 import { MIN_CHARS_PER_PAGE } from "./pdf-result.mjs";
 
 /**
@@ -434,7 +435,7 @@ const MAX_DRAWN = 4200;
 /**
  * Combine the pictures on a page into one plane.
  *
- * One picture is the page and goes as it is stored. Several pieces (strips, a
+ * A single picture inside the page goes as stored. Several pieces (strips, a
  * background with the ink on top, two pasted screenshots) are painted in order
  * where the page puts them. A piece that is missing is REPORTED, so a half-read
  * page is visible rather than silently partial.
@@ -442,7 +443,17 @@ const MAX_DRAWN = 4200;
 export function composePage(planes) {
   const pieces = planes.filter((p) => p.gray), omitted = planes.length - pieces.length;
   if (!pieces.length) return null;
-  if (pieces.length === 1) return { ...pieces[0], omitted };
+  if (pieces.length === 1) {
+    const picture = pieces[0];
+    // One long scan may be painted on consecutive sheets at different
+    // offsets. Let the same compositor clip it to the visible page below.
+    const [a, b, c, d, x, y] = picture.at;
+    const [w, h] = picture.sheet;
+    if (x + Math.min(0, a) + Math.min(0, c) >= -0.01 &&
+        y + Math.min(0, b) + Math.min(0, d) >= -0.01 &&
+        x + Math.max(0, a) + Math.max(0, c) <= w + 0.01 &&
+        y + Math.max(0, b) + Math.max(0, d) <= h + 0.01) return { ...picture, omitted };
+  }
 
   const size = ({ at: [a, b, c, d] }) => Math.abs(a * d - b * c);
   const [wide, high] = pieces[0].sheet;
@@ -669,6 +680,26 @@ export async function scannedPagesAmong(bytes, pages, { draw = 0, maxDim = MAX_P
     png_base64: Buffer.from(encodeGrayPng(small.gray, small.width, small.height)).toString("base64") } : page));
 }
 
+// The older reader stacked equal widths. Otherwise the largest pixel
+// count won, even when it was just a heading. A logo inside a complete
+// page adds no coverage. Look for another piece beyond that old crop.
+function missedStrip(planes) {
+  const images = planes.filter(p => p.gray && p.ink === undefined);
+  if (!images.length || (images.length === planes.length && images.every(p => p.width === images[0].width))) return false;
+  const old = images.reduce((a, b) => a.width * a.height >= b.width * b.height ? a : b);
+  const bounds = ({ at: [a,b,c,d,x,y] }) => [
+    x + Math.min(0,a) + Math.min(0,c), y + Math.min(0,b) + Math.min(0,d),
+    x + Math.max(0,a) + Math.max(0,c), y + Math.max(0,b) + Math.max(0,d),
+  ];
+  const [l,t,r,b] = bounds(old), [width,height] = old.sheet;
+  return planes.some(p => {
+    if (!p.gray || p === old) return false;
+    const [x,y,right,bottom] = bounds(p);
+    return Math.max(x,0) < l - 1 || Math.max(y,0) < t - 1 ||
+      Math.min(right,width) > r + 1 || Math.min(bottom,height) > b + 1;
+  });
+}
+
 /** Every page of a PDF as a base64 PNG. Pages with no image come back null. */
 export async function renderPdfPageImages(bytes, { maxPages = 0, maxDim = MAX_PAGE_DIMENSION } = {}) {
   const pdf = await getDocumentProxy(bytes);
@@ -676,11 +707,12 @@ export async function renderPdfPageImages(bytes, { maxPages = 0, maxDim = MAX_PA
   const limit = maxPages > 0 ? Math.min(total, maxPages) : total;
   const pages = [];
   for (let n = 1; n <= limit; n++) {
-    const composed = composePage(await pageImagePlanes(pdf, n));
+    const planes = await pageImagePlanes(pdf, n), composed = composePage(planes);
     if (!composed) { pages.push(null); continue; }
     const small = downscale(composed.gray, composed.width, composed.height, maxDim);
     pages.push({
       page: n,
+      ...(missedStrip(planes) ? { missed_strip: true } : {}),
       width: small.width,
       height: small.height,
       source_width: composed.width,

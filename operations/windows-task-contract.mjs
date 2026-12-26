@@ -240,7 +240,9 @@ function taskEnabled(serialized) {
   } catch { return null; }
 }
 
-export function observedWindowsContract(serialized, { repetition = false, dailyLogonOwnerSid = null, historyLoadOwnerSid = null, resolveUserId = value => value } = {}) {
+export const DAILY_CATCHUP_REPETITION = Object.freeze({ interval: "PT2H", duration: "PT7H" });
+
+export function observedWindowsContract(serialized, { dailyRetry = false, repetition = false, dailyLogonOwnerSid = null, historyLoadOwnerSid = null, resolveUserId = value => value } = {}) {
   try {
     const root = parse(serialized);
     const task = children(root, ["RegistrationInfo", "Triggers", "Principals", "Settings", "Actions"], ["Triggers", "Principals", "Settings", "Actions"]);
@@ -252,6 +254,10 @@ export function observedWindowsContract(serialized, { repetition = false, dailyL
     const actions = children(task.Actions, ["Exec"], ["Exec"]);
     const exec = children(actions.Exec, ["Command", "Arguments", "WorkingDirectory"], ["Command", "Arguments"]);
     if (leaf(exec.WorkingDirectory, "") !== "") return invalid();
+    if (dailyRetry) {
+      if (repetition || dailyLogonOwnerSid !== null || historyLoadOwnerSid !== null) return invalid();
+      repetition = true;
+    }
     const historyLoad=historyLoadOwnerSid!==null;
     if(historyLoad) {if(!SID.test(historyLoadOwnerSid) || dailyLogonOwnerSid!==null || !repetition)return invalid();dailyLogonOwnerSid=historyLoadOwnerSid;}
     if (dailyLogonOwnerSid !== null && (repetition && !historyLoad || !SID.test(dailyLogonOwnerSid))) return invalid();
@@ -319,8 +325,17 @@ export function observedWindowsContract(serialized, { repetition = false, dailyL
     }
     if (repetition) {
       const repeat = children(calendar.Repetition, ["Interval", "Duration", "StopAtDurationEnd"], ["Interval", "Duration"]);
-      // Preserve the public repetition shape used by the QuickBooks scheduler.
-      Object.assign(contract, { repetition_interval: leaf(repeat.Interval), repetition_duration: leaf(repeat.Duration), stop_at_duration_end: bool(repeat.StopAtDurationEnd, false) });
+      if (dailyRetry) {
+        const expected = DAILY_CATCHUP_REPETITION;
+        if (contract.wake_to_run || !contract.trigger_enabled || contract.days_interval !== 1 ||
+            duration(leaf(repeat.Interval)) !== duration(expected.interval) ||
+            duration(leaf(repeat.Duration)) !== duration(expected.duration) ||
+            bool(repeat.StopAtDurationEnd, false) !== false) return invalid();
+        Object.assign(contract, { repetition_interval: expected.interval, repetition_duration: expected.duration, stop_at_duration_end: false });
+      } else {
+        // Preserve the public repetition shape used by the QuickBooks scheduler.
+        Object.assign(contract, { repetition_interval: leaf(repeat.Interval), repetition_duration: leaf(repeat.Duration), stop_at_duration_end: bool(repeat.StopAtDurationEnd, false) });
+      }
     }
     return { valid: true, contract, description };
   } catch {

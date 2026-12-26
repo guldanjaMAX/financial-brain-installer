@@ -57,8 +57,12 @@ function Resolve-ClaudeCodeConfigDirectory {
   if (!$root) { $root = $env:USERPROFILE }
   try {
     $logical = [IO.Path]::GetFullPath((Join-Path $root '.claude.json'))
-    if ([IO.File]::GetAttributes($logical) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked config file.' }
-    $file = [IO.File]::OpenRead($logical)
+    # Windows PowerShell can resolve a long app path but fail to open it.
+    # Keep the original logical name for the physical-location check below.
+    $openPath = $logical
+    if ($logical.Length -ge 260 -and $logical -match '^[a-z]:\\') { $openPath = '\\?\' + $logical }
+    if ([IO.File]::GetAttributes($openPath) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked config file.' }
+    $file = [IO.File]::OpenRead($openPath)
     try { $physical = Get-PhysicalFilePath $file }
     finally { $file.Dispose() }
     if ($physical.StartsWith('\\?\UNC\')) { $physical = '\\' + $physical.Substring(8) }
@@ -299,7 +303,9 @@ for ($index = 0; $index -lt $fixedArguments.Count; $index += 1) {
   }
 }
 foreach ($path in @($arguments[6], $arguments[7])) {
-  if (-not [System.IO.Path]::IsPathRooted($path) -or $path -match '["%\^!&|<>()\r\n]') {
+  # Release updates use node.exe with quoted arguments. Keep the restriction for npm.cmd.
+  if (-not [System.IO.Path]::IsPathRooted($path) -or $path -match '["%\^!|<>()\r\n]' -or
+      ($path.Contains('&') -and -not ($release -and $Update))) {
     Refuse-PublicNpmContract "path_contract"
   }
 }
@@ -463,6 +469,24 @@ function validateLocation(input) {
   return prefix;
 }
 
+// npm's unquoted assignment splits an ampersand into another command.
+// Repair only a fresh shim, before hashing and publishing the prefix.
+function checkBatchDirectory(prefix, plan, fresh = false) {
+  if (!plan.prefix.includes("&")) return;
+  const path = join(prefix, "brain.cmd");
+  if (regular(path).size > 16384) refuse();
+  const text = readFileSync(path, "utf8");
+  const unsafe = /^SET dp0=%~dp0$/imu;
+  if (!unsafe.test(text) && /^SET "dp0=%~dp0"$/imu.test(text)) return;
+  if (!fresh || !unsafe.test(text)) refuse();
+  const expected = text.replace(unsafe, 'SET "dp0=%~dp0"');
+  if (unsafe.test(expected)) refuse();
+  const next = path + "." + randomUUID();
+  writeFileSync(next, expected, { flag: "wx", flush: true });
+  renameSync(next, path);
+  if (readFileSync(path, "utf8") !== expected) refuse();
+}
+
 export function planWindowsUpdatePrefix(input) {
   try {
     const prefix = validateLocation(input);
@@ -476,7 +500,7 @@ export function planWindowsUpdatePrefix(input) {
     plan.priorHash = treeHash(prefix);
     const stamp = join(prefix, ".brain-package-sha256");
     if (existsSync(stamp) && regular(stamp).size === 64 && readFileSync(stamp, "ascii").toLowerCase() === plan.expectedSha256) {
-      try { verifyCandidate(prefix, plan); plan.action = "reuse"; } catch { /* Rebuild owned incomplete tools. */ }
+      try { verifyCandidate(prefix, plan); checkBatchDirectory(prefix, plan); plan.action = "reuse"; } catch { /* Rebuild owned incomplete tools. */ }
     }
     return Object.freeze(plan);
   } catch (error) { throw new Error(error.message === FUTURE ? FUTURE : FOREIGN); }
@@ -497,6 +521,7 @@ export function activateWindowsUpdatePrefix(plan, candidate) {
       !samePath(dirname(resolve(candidate)), dirname(dirname(dirname(plan.prefix)))))) refuse();
   if (!basename(candidate).startsWith(`.financial-brain-stage-${plan.version}-`)) refuse();
   verifyCandidate(candidate, plan);
+  checkBatchDirectory(candidate, plan, true);
   const actual = existsSync(plan.prefix) ? treeHash(plan.prefix) : null;
   if (actual !== plan.priorHash) throw new Error("The tools folder changed while the update was preparing; please try updating again.");
   const backup = `${plan.prefix}.repair-${randomUUID()}`;
@@ -590,7 +615,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     $candidate = Join-Path $stageRoot (".financial-brain-stage-$Version-" + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($candidate) | Out-Null
     Confirm-PhysicalToolsFolder $candidate
-    if ($legacyUpdate) { $firstLoader = $candidate }
+    # A stage that never becomes the tools folder is removed below. A full copy
+    # left behind by every failed try would fill a nearly full disk.
+    $firstLoader = $candidate
     $arguments[6] = $candidate
     $oldNpmConfig = $env:NPM_CONFIG_USERCONFIG
     $npmConfig = Join-Path $candidate '.brain-install.npmrc'
@@ -679,7 +706,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         [IO.Path]::GetFileName($owned) -cmatch '^\.financial-brain-stage-\d+\.\d+\.\d+-[0-9a-f]{32}$' -and
         !([IO.File]::GetAttributes($owned) -band [IO.FileAttributes]::ReparsePoint)) {
       Confirm-PhysicalToolsFolder $owned
-      Remove-Item -LiteralPath $owned -Force -Recurse -ErrorAction Stop
+      try { Remove-Item -LiteralPath $owned -Force -Recurse -ErrorAction Stop }
+      catch { if ($legacyUpdate) { throw } }
     }
   }
   if ($prefixRepairScript -and [IO.File]::Exists($prefixRepairScript)) { [IO.File]::Delete($prefixRepairScript) }

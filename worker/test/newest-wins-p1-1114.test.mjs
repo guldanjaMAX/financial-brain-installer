@@ -282,7 +282,8 @@ test('C1/C2/D2: eight real route replies retain the figure, five parts and Low c
 });
 
 test('B: reading concurrency is two, duplicate revisions reuse a read, and revision drift is partial',async()=>{
-  const f=await records(Array.from({length:4},(_,i)=>({source_id:`record-${i}`,content:'The status is open.',occurred_at:'2026-11-10'})));
+  // Identical text is stored once now, so each record needs words of its own.
+  const f=await records(Array.from({length:4},(_,i)=>({source_id:`record-${i}`,content:`Item ${i}: the status is open.`,occurred_at:'2026-11-10'})));
   let active=0,max=0,reads=0;const prepare=f.env.DB.prepare.bind(f.env.DB);
   f.env.DB.prepare=sql=>{const s=prepare(sql),bind=s.bind.bind(s);s.bind=(...p)=>{const b=bind(...p),all=b.all.bind(b);b.all=async()=>{if(!/total_chunks/.test(sql))return all();active++;max=Math.max(max,active);reads++;try{await new Promise(r=>setTimeout(r,2));return await all();}finally{active--;}};return b;};return s;};
   try {
@@ -353,7 +354,7 @@ test('MCP: remote search preserves successor, reading and recovery receipts with
     assert.equal(calls,1);assert.ok(b.results.length);assert.equal(b.retrieval_coverage.plan,'bounded_keyword');
     assert.equal(b.results[0].read_coverage.kind,'excerpt');assert.ok(b.results[0].selection);
     assert.match(prepared.answer,/1250/);
-    assert.equal(b.answer,undefined);
+    assert.equal(b.answer,prepared.answer,'the finished reading travels unchanged beside its evidence');
     assert.equal(b.results[0].snippet,'[Review memo] The taskword fee is USD 1250 monthly.');
     assert.ok(b.answer_contract);
     assert.deepEqual(b.answer_contract,prepared.answer_contract);

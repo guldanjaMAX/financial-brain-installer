@@ -1,7 +1,8 @@
+import {holdRead,dueReads} from './refresh-item-retry.js';
 import {historyChunks} from './dedupe.js';
 import { prepare, preparedPayloadDigest } from './commit-boundary.js';
 import { prepareD1RefreshDocument, expectedD1ContentHash, chunkText, chunkGeometry } from './store.js';
-import { sanitizeEnvelope, scanEnvelope } from './secret-scan.js';
+import { maskMailEnvelope, sanitizeEnvelope, scanEnvelope } from './secret-scan.js';
 import { restampFirstPartySourceProvenance } from './provenance-receipt.js';
 import { gmailLabelDecision } from './gmail-policy.js';
 import { gmailDigest, parseGmailBinding, gmailRefreshError } from './gmail-refresh-protocol.js';
@@ -29,6 +30,11 @@ export function createGmailHistoryAdapter({env,row}) {
         const rows=await env.DB.prepare("SELECT item_id FROM refresh_history_items WHERE source=? AND state='blocked' ORDER BY item_id LIMIT 100").bind(row.source).all();
         proposal={...proposal,ids:(rows.results??[]).map(x=>x.item_id)};
       }
+      if(proposal?.type==='page' && c.phase==='catchup' && Array.isArray(proposal.page?.ids) && proposal.page.ids.length<100) {
+        const ids=[...proposal.page.ids];
+        for(const id of await dueReads(env,row.source,Date.now()))if(ids.length<100&&!ids.includes(id))ids.push(id);
+        proposal={...proposal,page:{...proposal.page,ids}};
+      }
       let next=transitionHistory(proposal,state.cursor),n=parseHistoryCursor(next.nextCursor);
       const guards=[authorizationGuard(env,{...row,mode:'cloud'},current)];
       const tail=[];
@@ -43,7 +49,8 @@ export function createGmailHistoryAdapter({env,row}) {
         // One JSON bind avoids both the D1 bind limit and a 500-statement page.
         guards.push(prepare(`INSERT INTO refresh_history_items(source,item_id,epoch,state)
           SELECT ?1,value,?2,'pending' FROM json_each(?3) WHERE 1
-          ON CONFLICT(source,item_id) DO UPDATE SET epoch=excluded.epoch,state='pending',obligation=NULL`)
+          ON CONFLICT(source,item_id) DO UPDATE SET epoch=excluded.epoch,state='pending',
+          obligation=CASE WHEN obligation GLOB '*ITEM_CLOUD_RETRY*' THEN obligation END`)
           .bind(row.source,c.epoch,JSON.stringify(proposal.page.ids)));
       }
       if(proposal.type==='catchup')tail.push(prepare('UPDATE refresh_history_loads SET catchup_done=0 WHERE source=?').bind(row.source));
@@ -59,6 +66,13 @@ export function createGmailHistoryAdapter({env,row}) {
       const phaseTail=()=>[
         ...(c.phase==='inventory'&&n.phase==='catchup'?[prepare('UPDATE refresh_history_loads SET baseline_done=1 WHERE source=?').bind(row.source)]:[]),
         ...(n.phase==='ready'?[prepare('UPDATE refresh_history_loads SET catchup_done=1 WHERE source=? AND baseline_done=1').bind(row.source)]:[])];
+      if(proposal.type==='defer') {
+        const id=c.pending.ids[0];
+        guards.push(guard("EXISTS(SELECT 1 FROM refresh_history_items WHERE source=? AND item_id=? AND epoch=? AND state=?)",
+          row.source,id,c.epoch,c.pending.attachments?'blocked':'pending'));
+        guards.push(await holdRead(env,row.source,id,c.pending.attachments?'attachment':'message',Date.now()));
+        return {...next,coverage:'blocked',guards:[...guards,...phaseTail()]};
+      }
       if(proposal.type==='attachment') {
         const id=c.pending.ids[0];
         guards.push(guard("EXISTS(SELECT 1 FROM refresh_history_items WHERE source=? AND item_id=? AND epoch=? AND state='blocked')",row.source,id,c.epoch));
@@ -66,7 +80,8 @@ export function createGmailHistoryAdapter({env,row}) {
           completion:({obligation,outcomes,unfinished,body})=>{
             const accounted=obligation==='GMAIL_CLOUD_ATTACHMENTS_PENDING'&&!unfinished&&!body&&
               outcomes.length===c.pending.attachments.total&&outcomes.every(x=>x?.complete===true);
-            return [prepare(`UPDATE refresh_history_items SET state=?,obligation=? WHERE source=? AND item_id=? AND epoch=?`)
+            return [prepare(`UPDATE refresh_history_items SET state=?,obligation=CASE
+              WHEN ?2='GMAIL_CLOUD_ATTACHMENTS_PENDING' AND obligation GLOB '*ITEM_CLOUD_RETRY*' THEN obligation ELSE ?2 END WHERE source=? AND item_id=? AND epoch=?`)
               .bind(obligation?'blocked':'loaded',accounted?GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED:obligation,row.source,id,c.epoch)];
           }});
       }
@@ -76,7 +91,7 @@ export function createGmailHistoryAdapter({env,row}) {
       if(!result || !['loaded','excluded','blocked'].includes(result.outcome))throw gmailRefreshError();
       let outcome=result.outcome,envelope,hash=null,prepared,expectedChunks=null;
       if(outcome==='loaded') {
-        let incoming=result.envelope;
+        let incoming=maskMailEnvelope(result.envelope);
         // Validate original identity before a safety placeholder can replace
         // its fields. Withholding content never grants new identity authority.
         if(incoming?.source_type!==row.source||incoming.source_id!==id||incoming.source_original_receipt||
@@ -110,7 +125,7 @@ export function createGmailHistoryAdapter({env,row}) {
           typeof incoming.content!=='string' || new TextEncoder().encode(incoming.content).length>450000 ||
           !gmailLabelDecision(incoming.metadata?.labels,{since:binding.since,
             internalDate:incoming.occurred_at?String(Date.parse(incoming.occurred_at)):null}).allowed)throw gmailRefreshError();
-        envelope=restampFirstPartySourceProvenance(sanitizeEnvelope(incoming),{textSource:'native',textReliable:incoming.text_reliable===true});
+        envelope=restampFirstPartySourceProvenance(sanitizeEnvelope(incoming),{textSource:'native',textReliable:incoming===result.envelope&&incoming.text_reliable===true});
         if(scanEnvelope(envelope).shouldRefuse || Object.keys(incoming.partial_flags??{}).some(k=>
           !manifest||!['attachments_omitted','attachments_omitted_count','body_parts_unreadable'].includes(k)))outcome='blocked';
         // An owner removal or legacy structural family is an explicit coverage
@@ -156,7 +171,8 @@ export function createGmailHistoryAdapter({env,row}) {
         ?GMAIL_HISTORY_ATTACHMENTS_ACCOUNTED:'GMAIL_CLOUD_ATTACHMENTS_PENDING'):md?.gmail_attachment_body_pending?'GMAIL_CLOUD_BODY_PENDING'
         :outcome==='blocked'?'GMAIL_HISTORY_CONTENT_PENDING':null;
       const coverage=obligation?'blocked':outcome;
-      const receipt=prepare(`UPDATE refresh_history_items SET state=?,content_hash=?,expected_chunks=?,obligation=? WHERE source=? AND item_id=? AND epoch=?`)
+      const receipt=prepare(`UPDATE refresh_history_items SET state=?,content_hash=?,expected_chunks=?,obligation=CASE
+        WHEN ?4='GMAIL_CLOUD_ATTACHMENTS_PENDING' AND obligation GLOB '*ITEM_CLOUD_RETRY*' THEN obligation ELSE ?4 END WHERE source=? AND item_id=? AND epoch=?`)
         .bind(coverage,hash,expectedChunks,obligation,row.source,id,c.epoch);
       if(outcome==='loaded')tail.unshift(guard(`EXISTS(SELECT 1 FROM documents d WHERE d.source=? AND d.source_id=? AND d.content_hash=?
         AND d.deleted_at IS NULL AND ?4>0 AND ${historyChunks("?4","d")})`,row.source,id,hash,expectedChunks));

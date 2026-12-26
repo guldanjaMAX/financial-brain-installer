@@ -127,6 +127,7 @@ export async function syncQuickBooksOnline({
   now = Date.now,
   expectedCompanyFingerprint = null,
   expectedRealmFingerprint = null,
+  searchRecordsOnly = false,
 } = {}) {
   if (!String(realmId || "").trim() || !accessToken) {
     throw new TypeError("QuickBooks realmId and accessToken are required");
@@ -147,7 +148,7 @@ export async function syncQuickBooksOnline({
   const documents = [];
   let detailsOmitted = false;
   const withheldCounts = new Map();
-  let missingCurrencyCount = 0;
+  let missingCurrencyCount = 0, unidentified = 0;
   for (const entityValue of entities) {
     const entity = String(entityValue);
     const guard = createPaginationGuard("quickbooks", { maxPages: 10_000 });
@@ -171,6 +172,9 @@ export async function syncQuickBooksOnline({
       const rows = response[entity] ?? [];
       for (const row of rows) {
         const id = String(row?.Id || "").trim();
+        // No stable ID exists for a point retry. Re-read the entire snapshot
+        // on the next sync. Only the individual-record index may do this.
+        if (!id && searchRecordsOnly === true) { unidentified++; continue; }
         if (!id) throw new Error("QuickBooks returned a record without an identity.");
         const changed = row?.MetaData?.LastUpdatedTime || row?.TxnDate || null;
         const sourceId = `${entity.toLowerCase()}:${id}`;
@@ -215,6 +219,7 @@ export async function syncQuickBooksOnline({
       proposedCursor: null,
       deletionAuthority: "unavailable",
       warnings: [
+        ...(unidentified ? [`${unidentified} record${unidentified === 1 ? "" : "s"} could not be read yet. I'll check again on the next update. The total may change.`] : []),
         "QuickBooks query snapshots are idempotent for present records but do not prove which previously loaded records were deleted.",
         "QuickBooks search results cover matching individual records. They cannot prove a complete list of receivables, bills or account balances; check the complete list in QuickBooks.",
         ...(detailsOmitted ? ["Some QuickBooks records have additional details omitted from the bounded readable view; consult those provider records for the complete details."] : []),
@@ -222,6 +227,7 @@ export async function syncQuickBooksOnline({
         ...(missingCurrencyCount ? [`QuickBooks: ${missingCurrencyCount} record(s): reconciliation lines without a provider currency were omitted.`] : []),
       ],
     }),
+    ...(unidentified ? {walk_complete:false,provider_check_complete:false,coverage_incomplete:true} : {}),
     qbo_company_fingerprint: companyFingerprint,
   });
 }

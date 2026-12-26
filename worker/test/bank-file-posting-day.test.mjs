@@ -160,3 +160,122 @@ test('a long source label cannot truncate the purchase day on a replay',async t 
   }
   assert.match(db.prepare('SELECT source_locator FROM fin_transactions').get().source_locator,/transaction date 2026-11-15$/);
 });
+
+const list = (...rows) => 'Date,Description,Debit,Credit\n' + rows.map(([day, text]) => '2026-11-' + day + ',' + text + ',250.00,\n').join('');
+for (const route of ['operator', 'owner']) test(route + ' keeps a different check and reports uncertain matches on a cut download', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  await store(env, list([15, 'CHECK 101'], [16, 'Example Store 0042'], [17, 'Example Power']), 'one');
+  db.exec("UPDATE fin_entities SET relationship='owned'");
+  const load = async (text, id) => route === 'owner' ? (await ownerLoad(env, text, id)).import : store(env, text, id);
+  const cut = list([15, 'Check Paid #0000000102']);
+  assert.equal((await load(cut, 'two')).transactions, 1);
+  assert.deepEqual(spent(), { rows: 4, minor: 100000 });
+  await load(cut, 'three');
+  const same = await load(list([15, 'Check Paid #0000000101'], [15, 'CHK 102']), 'four');
+  assert.equal(same.already_in_ledger, 2);
+  const unclear = await load(list([16, 'DEBIT CARD PURCHASE 11/16 EXAMPLE STORE'], [17, 'ACH DEBIT ELECTRIC BILL']), 'five');
+  assert.equal(unclear.already_in_ledger, 2);
+  assert.match(unclear.overlap_note, /^2 .*may repeat.*counted once/);
+  assert.deepEqual(spent(), { rows: 4, minor: 100000 });
+});
+
+test('a shifted check matches its number before a same-day guess, even in reverse order', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  await store(env, list([12, 'CHECK 101'], [15, 'CHECK 102'], [16, 'CHECK 103']), 'first');
+  const second = await store(env, list([16, 'Check No. 104'], [15, 'Check Paid #00000101'], [12, 'CHECK #103']), 'second');
+  assert.equal(second.already_in_ledger, 2);
+  assert.deepEqual(db.prepare('SELECT description FROM fin_transactions ORDER BY id').all().map(r => r.description),
+    ['CHECK 101', 'CHECK 102', 'CHECK 103', 'Check No. 104']);
+  assert.deepEqual(spent(), { rows: 4, minor: 100000 });
+});
+
+test('a check with two dates keeps its number across a change of wording', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  const paper = words => bothDates + '2026-11-15,2026-11-18,' + words + ',250.00,\n';
+  await store(env, paper('CHECK 101'), 'one');
+  await store(env, paper('Check Paid #0000000101'), 'two');
+  await store(env, paper('Check #102'), 'three');
+  assert.deepEqual(spent(), { rows: 2, minor: 50000 });
+});
+
+test('one missing number alone cannot prove a second payment', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  await store(env, list([15, 'CHECK 101']), 'one');
+  const again = await store(env, list([15, 'Check Paid']), 'two');
+  assert.equal(again.already_in_ledger, 1);
+  assert.match(again.overlap_note, /^1 line may repeat/);
+  assert.deepEqual(spent(), { rows: 1, minor: 25000 });
+});
+
+test('a check that loses its number next to a numbered match is counted once', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  await store(env, list([15, 'CHECK 101'], [15, 'CHECK 102']), 'one');
+  const next = await store(env, list([15, 'Check Paid'], [15, 'Check Paid #0000000101']), 'two');
+  assert.equal(next.already_in_ledger, 2);
+  assert.deepEqual(spent(), { rows: 2, minor: 50000 });
+});
+
+test('a numbered check is paired before an unnumbered one in either file', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  await store(env, list([15, 'CHECK 101'], [15, 'Check Paid']), 'one');
+  const next = await store(env, list([15, 'CHECK 102'], [15, 'Check Paid #0000000101']), 'two');
+  assert.equal(next.already_in_ledger, 2);
+  assert.deepEqual(spent(), { rows: 2, minor: 50000 });
+});
+
+test('the same card purchase under new words with both dates still counts once', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  await store(env, bothDates + first, 'one');
+  const next = await store(env, bothDates + first.replace('Coffee', 'DEBIT CARD COFFEE'), 'two');
+  assert.equal(next.already_in_ledger, 1);
+  assert.deepEqual(spent(), { rows: 1, minor: 500 });
+});
+
+test('a possible overlap describes the count of lines, without claiming the underlying payments are identical', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  await store(env, list([15, 'Example Store']), 'one');
+  const next = await store(env, list([15, 'Market']), 'two');
+  assert.equal(next.already_in_ledger, 1);
+  assert.deepEqual(spent(), { rows: 1, minor: 25000 });
+  assert.match(next.overlap_note, /Each pair of lines was counted once/);
+});
+
+test('compact check labels retain their numbers and still match padded replays', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  await store(env, list([15, 'CHK00341']), 'first');
+  const next = await store(env, list([15, 'CHK00342']), 'different');
+  assert.equal(next.transactions, 1);
+  assert.deepEqual(spent(), { rows: 2, minor: 50000 });
+  const again = await store(env, list([15, 'Check #341'], [15, 'Paid cheque no. 342']), 'repeat');
+  assert.equal(again.already_in_ledger, 2);
+  assert.deepEqual(spent(), { rows: 2, minor: 50000 });
+});
+
+for (const words of ['CHECK CARD PURCHASE ACME', 'CHK CARD 1103 ACME', 'CHECK CRD PUR ACME', 'Check-Card Acme'])
+  test(`a card purchase named "${words}" is counted once beside a real check of the same amount`, async t => {
+    const { db, env, spent } = brain();
+    t.after(() => db.close());
+    await store(env, list([15, words], [15, 'CHECK 101']), 'one');
+    const next = await store(env, list([15, 'ACME STORE 12'], [15, 'CHECK 101']), 'two');
+    assert.equal(next.already_in_ledger, 1);
+    assert.deepEqual(spent(), { rows: 2, minor: 50000 });
+    await store(env, list([15, 'CHECK 102']), 'three');
+    assert.deepEqual(spent(), { rows: 3, minor: 75000 });
+  });
+
+test('a trace number before the check number does not make a second payment', async t => {
+  const { db, env, spent } = brain();
+  t.after(() => db.close());
+  await store(env, list([15, 'CHECK 1001']), 'one');
+  assert.equal((await store(env, list([15, 'CHECK 0099887766 1001']), 'two')).already_in_ledger, 1);
+  assert.deepEqual(spent(), { rows: 1, minor: 25000 });
+});

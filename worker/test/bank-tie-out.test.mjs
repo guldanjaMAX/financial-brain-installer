@@ -215,7 +215,7 @@ test('health and private help expose only the closed gap code', async t => {
   const publicBody = await publicResponse.json();
   assert.equal(publicBody.bank_tie_out_reason,'tie_out_gap');
   assert.equal(publicBody.bank,'needs_attention');
-  assert.equal(publicBody.bank_reason,'tie_out_gap', 'the balance override must replace the connection reason');
+  assert.equal(publicBody.bank_reason,'key_missing', 'a separate balance gap must preserve the connection error');
   assert.doesNotMatch(JSON.stringify(publicBody),/1234|synthetic-account|synthetic-item|10\.00/);
   const helpResponse = await s.f.worker.fetch(new Request('https://brain.invalid/api/admin/brain/freshness',
     {headers:{'X-Admin-Key':s.f.env.ADMIN_KEY}}),s.f.env,{});
@@ -921,9 +921,9 @@ test('freshness question uses one owner status per source and keeps the stale ba
   f.env.BRAIN_TIMEZONE = 'America/Phoenix';
   const result = await askOwner(f, 'What data is missing or out of date in my Brain?');
   assert.equal(result.answer_contract.kind, 'status');
-  assert.match(result.answer, /^- Gmail: last good load today at 5:00 AM\.$/m);
-  assert.match(result.answer, /^- Google Drive: last good load Friday, December 4 at 5:00 AM \(15 days ago\)\. It needs you to sign in again\.$/m);
-  assert.match(result.answer, /^- Business data \(orders\): last good load yesterday at 5:00 AM\.$/m);
+  assert.match(result.answer, /^- Gmail is up to date\. Last good load today at 5:00 AM\.$/m);
+  assert.match(result.answer, /^- Google Drive needs you to sign in again\. Nothing that came in after Friday, December 4 at 5:00 AM \(15 days ago\) is here\.$/m);
+  assert.match(result.answer, /^- Business data \(orders\) is up to date\. Last good load yesterday at 5:00 AM\.$/m);
   assert.match(result.answer, /^- Your bank: last balance from the bank Monday, December 14 at 5:00 AM \(5 days ago\)\..*ending 1234/m);
   assert.match(result.answer, /^2 things need you\. Start with this one: Your bank had no good check for more than 2 days\..*After that: sign in to Google again\./m);
   assert.doesNotMatch(result.answer, /AUTH_EXPIRED|CHECK_OK|Confidence:|\d+%/);

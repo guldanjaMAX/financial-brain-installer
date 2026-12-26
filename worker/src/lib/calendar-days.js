@@ -8,10 +8,14 @@
  * instructions. Callers must already have proven this is the unscoped owner. */
 import { OUTLOOK_GONE_READ } from './microsoft-calendar-event.js';
 import { attachMicrosoftRetainedStatus } from './microsoft-retained-status.js';
+import { activeChunkSql } from './retained-ingest.js';
+import { maskMeetingText } from './think-candidate-policy.js';
 import { scanEnvelope } from './secret-scan.js';
 import { fold, letterDistance } from './calendar-question.js';
 import { dayNumber, dayText, repeatDates, zoneClock } from './calendar-repeat.js';
 import { SINGLE_DATES_READ } from './calendar-single-dates.js';
+import { SOURCE_STATES } from './source-state.js';
+import { loadStates } from './store-d1.js';
 
 const DAY = 86_400_000;
 const MAX_ROWS = 12_000;
@@ -75,6 +79,10 @@ export async function calendarSetting(env, { zone = null, now = Date.now() } = {
       firstDay: saved?.firstDay ?? null, loadedAt, timeKnown: at <= now + DAY, status: row?.status ?? null, reach, goneKnown,
       heldBack: row?.kind === 'calendar' ? row.held_back ?? 0 : 0, singleDatesRead: row?.kind === 'calendar' ? row.single_dates_read === 1 : true });
   }
+  // Nothing was ever loaded to the end. Is a load under way, or does it need the owner? One judge says it for every place.
+  const open = calendars.filter(calendar => calendar.loadedAt === null);
+  const states = open.length ? await loadStates(env, open.map(calendar => calendar.name), now) : new Map();
+  for (const calendar of open) calendar.state = SOURCE_STATES[states.get(calendar.name)?.id]?.short?.[0] ?? null;
   return { now, clock: clock ?? zoneClock('UTC'), zoneKnown: Boolean(clock), today: local.day, time: local.time, calendars,
     events: calendars.reduce((total, calendar) => total + calendar.events, 0),
     ownMail: new Map([...mails].map(([calendar, counts]) => {
@@ -90,20 +98,25 @@ const plain = (text, limit) => {
     .replace(/([.!?]) (?=Want\b|Which would help most\?|If you tell me\b)/g, '$1 - ');
   return line.length > limit ? line.slice(0, limit - 1).trimEnd() + '…' : line;
 };
-/** The saved title without the date the loader adds. A title that looks like a
- * password or an identity number stays private; its time is still shown. */
 const savedTitle = saved => String(saved ?? '').replace(/ [\u2014-] \d{4}-\d{2}-\d{2}$/, '');
 function eventTitle(saved) {
-  const title = savedTitle(saved);
-  const hidden = /(?<!\d)\d{3}[- ]\d{2}[- ]\d{4}(?!\d)/.test(title) || scanEnvelope({ title }).shouldFlag;
+  const title = maskMeetingText(savedTitle(saved));
+  const hidden = scanEnvelope({ title }).shouldFlag;
   return { title: hidden ? 'Private event' : plain(title, 120) || 'Event without a title', hidden };
+}
+
+// Read the saved Notes section, including older entries. Calendar links and
+// the provider footer below the notes are not part of the owner's note.
+function eventNotes(text) {
+  const notes = maskMeetingText(/(?:^|\n)Notes:\s*([\s\S]*?)(?=\n+Calendar: |$)/.exec(text || '')?.[1]);
+  return notes && !scanEnvelope({ notes }).shouldFlag ? plain(notes, 1500) : '';
 }
 
 function guests(meta, own) {
   return String(meta.attendees ?? '').split('; ').filter(Boolean).map(entry => {
     const declined = / \(declined\)$/.test(entry), text = entry.replace(/ \(declined\)$/, '');
     const [, name, address] = /^(.*?)\s*<([^<>]*)>$/.exec(text) ?? [null, text.includes('@') ? '' : text, text.includes('@') ? text : ''];
-    return { name: plain(name || address.split('@')[0], 60), address: address.toLowerCase(), declined };
+    return { name: plain(maskMeetingText(name || address.split('@')[0]), 60), address: address.toLowerCase(), declined };
   }).filter(person => person.name).map(person => ({ ...person, owner: Boolean(own) && person.address === own }));
 }
 
@@ -126,13 +139,14 @@ function wordMatch(words, text) {
 const searchable = (row, meta) => [savedTitle(row.title), meta.attendees, meta.organizer_email, meta.location].join(' ');
 
 /** SQL that keeps every row a word could match; JavaScript then decides. A row
- * with accents or another script is always kept, because LIKE cannot fold them. */
+ * with accents or another script is always kept, because LIKE cannot fold them.
+ * D1 reads a pattern of at most 50 bytes: 40 plain letters, or 16 of any script. */
 function wordSql(words, first) {
   if (!words.length) return { sql: '', binds: [] };
   const text = `(r.title||' '||IFNULL(${field('attendees')},'')||' '||IFNULL(${field('organizer_email')},'')||' '||IFNULL(${field('location')},''))`;
   const other = `(substr(r.title,1,length(r.title)-13)||IFNULL(${field('attendees')},'')||IFNULL(${field('location')},'')) GLOB '*[^ -~]*' OR ${text} LIKE '%''%'`;
   return { sql: ` AND (${field('recurring_event_id')} IS NOT NULL OR ${other} OR (${words.map((_, i) => `${text} LIKE ?${first + i}`).join(' AND ')}))`,
-    binds: words.map(word => '%' + (word.length > 3 ? word.replace(/s$/, '') : word).slice(0, 40) + '%') };
+    binds: words.map(word => '%' + (word.length > 3 ? word.replace(/s$/, '') : word).slice(0, /^[ -~]*$/.test(word) ? 40 : 16) + '%') };
 }
 
 const RULE = `IFNULL(${field('recurrence')},'')`;
@@ -145,7 +159,8 @@ const ENDED = `IFNULL(${field('status')},'')<>'cancelled' AND length(${RULE})-le
  * name them all. `capped` means the calendar held more than one reading can. */
 export async function readCalendar(env, setting, { from, to, words = [] }) {
   const stamp = day => dayText(day).replaceAll('-', ''), wanted = words.slice(0, 6), filter = wordSql(wanted, 7);
-  const { results } = await env.DB.prepare(`SELECT /* calendar-days */ r.*,(SELECT s.kind FROM sources s WHERE s.name=r.source) AS source_kind FROM ${SAVED} r
+  const { results } = await env.DB.prepare(`SELECT /* calendar-days */ r.*,
+    (SELECT group_concat(text, char(10)) FROM (SELECT c.text FROM chunks c WHERE c.doc_uid=r.doc_uid${activeChunkSql('c','r')} ORDER BY c.chunk_ix LIMIT 8)) AS saved_text,(SELECT s.kind FROM sources s WHERE s.name=r.source) AS source_kind FROM ${SAVED} r
     WHERE (r.document_date BETWEEN ?1 AND ?2
       OR ${field('is_recurring_master')}=1 AND r.document_date<=?2 AND NOT (${ENDED})
       OR ${field('series_moves')} IS NOT NULL
@@ -191,9 +206,9 @@ export async function readCalendar(env, setting, { from, to, words = [] }) {
     // said once for the whole calendar, not at every event.
     const unchecked = provider === 'unavailable' && load?.reach && load.loadedAt !== null && load.status !== 'error';
     const called = meta.status === 'cancelled' || item.master?.meta.status === 'cancelled' || provider === 'cancelled';
-    const base = { ref: row.doc_uid, source: row.source, calendar: copy, ...eventTitle(row.title), level,
+    const base = { ref: row.doc_uid, source: row.source, calendar: copy, ...eventTitle(row.title), notes: eventNotes(row.saved_text), level,
       allDay, timeKnown: allDay || start.at !== null, repeats: series || Boolean(meta.recurring_event_id), uid: meta.ical_uid ?? null,
-      where: meta.location && !/:\/\//.test(meta.location) ? plain(meta.location, 80) : null, people: people.filter(person => !person.owner),
+      where: meta.location && !/:\/\//.test(meta.location) ? plain(maskMeetingText(meta.location), 80) : null, people: people.filter(person => !person.owner),
       state: called ? 'cancelled' : provider === 'removed_from_view' ? 'removed'
         : meta.owner_declined === true || people.some(person => person.owner && person.declined) ? 'declined' : 'on' };
     const length = start.at === null ? Math.max(1, (end?.day ?? start.day + 1) - start.day) : Math.max(0, (end?.at ?? start.at) - start.at);

@@ -3,7 +3,7 @@ import { withFirstPartySourceProvenance } from "./provenance-receipt.js";
 import { gmailLabelDecision } from './gmail-policy.js';
 import { extractEmailAttachments, EMAIL_ATTACHMENT_LIMITS, attachmentIsExcluded,attachmentPreflightStatus } from './email-attachments.js';
 import { extractGmailAttachment } from './gmail-attachment-extract.js';
-import { scanEnvelope } from './secret-scan.js';
+import { scanEnvelope, maskMailEnvelope } from './secret-scan.js';
 import { attachmentParts, ATTACHMENT_STAGED_MAX_BYTES } from './gmail-attachment-state.js';
 
 const ORIGIN = "https://gmail.googleapis.com";
@@ -98,12 +98,15 @@ async function requestWithToken(path, params, { transport, accessToken, maxRespo
     discardBody(response);
     if (status === 401) return { code: "TokenExpired" };
     if (status === 404) return { notFound: true };
-    if (status === 429) {
+    if (status === 429 || status >= 500 && response.headers.has("Retry-After")) {
       const retryAfter = response.headers.get("Retry-After");
       // Only legal delta-seconds or IMF-fixdate can leave the transport.
       const valid = retryAfter && (/^\d{1,15}$/.test(retryAfter) ||
         /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(retryAfter));
       return valid ? { code: "RateLimited", retryAfter } : { code: "RateLimited" };
+    }
+    if (path.startsWith("/messages/") && [408,500,502,504].includes(status)) {
+      return { code: "Retryable", reason: "provider_unavailable", itemRead: true };
     }
     return status === 408 || status >= 500
       ? { code: "Retryable", reason: "provider_unavailable" }
@@ -111,8 +114,8 @@ async function requestWithToken(path, params, { transport, accessToken, maxRespo
   };
   try {
     return await Promise.race([timeout, operation()]);
-  } catch {
-    return { code: "Retryable", reason: "transport_failure" };
+  } catch (error) {
+    return { code: "Retryable", reason: error?.code === "timeout" ? "timeout" : "transport_failure" };
   } finally {
     clearTimeout(timer);
   }
@@ -244,6 +247,14 @@ function decodeText(part) {
   return new TextDecoder(charset, { fatal: true }).decode(bytes).replace(/\r\n?/g, "\n").trim();
 }
 
+// Use the same screened name when planning a file and when rechecking an
+// inline part. Truncating first could leave a prefix of a long private value.
+function attachmentName(name) {
+  const safe = maskMailEnvelope({source_type:'gmail',title:name,content:name});
+  return scanEnvelope(safe).shouldRefuse ? null
+    : safe.title.replace(/[\x00-\x1f\x7f]+/g,' ').slice(0,512);
+}
+
 function extractParts(payload) {
   const plain = [];
   const html = [];
@@ -264,7 +275,7 @@ function extractParts(payload) {
       const size = part.body?.size;
       const mimePartPath=path;
       const attachmentId=part.body?.attachmentId;
-      const descriptor={mimePartPath,filename:name.replace(/[\x00-\x1f\x7f]+/g,' ').slice(0,512),mimeType:type||'application/octet-stream',
+      const descriptor={mimePartPath,filename:attachmentName(name),mimeType:type||'application/octet-stream',
         size:Number.isSafeInteger(size)&&size>=0?size:null,
         disposition:/^inline\b/i.test(disposition) ||
           (type.startsWith('image/') && header(part,'Content-ID') && !/^attachment\b/i.test(disposition)) ? 'inline' : 'attachment',
@@ -273,7 +284,7 @@ function extractParts(payload) {
         ...(typeof attachmentId==='string'&&/^[A-Za-z0-9_-]{1,4096}$/.test(attachmentId)?{attachmentId}:{}),
         ...(typeof part.body?.data==='string'?{inlineData:true}:{})};
       // Unsafe names never enter the durable plan. Keep an explicit safe marker.
-      if(scanEnvelope({source_type:'gmail',title:name,content:name}).shouldRefuse) {
+      if(descriptor.filename===null) {
         descriptor.filename='withheld attachment';descriptor.missingStatus='credential_withheld';
       }
       attachments.push({name:descriptor.filename,type:descriptor.mimeType,size:descriptor.size});
@@ -310,19 +321,6 @@ function renderHeader(name, value) {
   return name + ": " + value;
 }
 
-// A catalog or shipment lookup key can be indistinguishable from a
-// capability. Keep neither the URL nor the value. Leave login links, mixed
-// parameters and provider-shaped credentials to the normal whole-mail gate.
-export function omitGmailLookupLinks(text) {
-  if (!/[?&]key=/i.test(text)) return text;
-  return text.replace(/(?<!\S)https:\/\/[a-z0-9.-]+\/(?:catalog|items?|products?|tracking|status)\/?\?(?:type=public&)?key=[a-z0-9_-]{16,256}(?=\s|$)/gi,
-    link => {
-      const result = scanEnvelope({source_type:'gmail',content:link});
-      return result.labels.length === 1 && result.labels[0] === 'url_query_secret'
-        ? '[Lookup link removed for privacy]' : link;
-    });
-}
-
 export async function readMessage(id, deps = {}) {
   // The caller supplies the source bound to its authenticated owner connection.
   const { sourceName = "email" } = deps;
@@ -357,29 +355,30 @@ export async function readMessage(id, deps = {}) {
   const rendered = PROVENANCE_HEADERS.filter((name) => name !== "Message-ID").map((name) => renderHeader(name, headers[name])).filter(Boolean);
   const names = attachments.map(({ name }) => name).filter(Boolean);
   if (names.length) rendered.push("Attachments: " + names.join(", "));
-  const safeBody = omitGmailLookupLinks(body);
-  const content = [...rendered, "", safeBody].join("\n");
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
   const timestamp = /^\d+$/.test(message.internalDate) ? Number(message.internalDate) : 0;
   const occurred_at = timestamp > 0 && timestamp <= 8.64e15 ? new Date(timestamp).toISOString() : null;
+  const uri = "https://mail.google.com/mail/u/0/#all/" + id;
+  const raw = {
+    source_type: sourceName, source_id: id, content: [...rendered, "", body].join("\n"),
+    title: headers.Subject || "(no subject)", occurred_at,
+    date_source: occurred_at ? "gmail_internal" : "none", date_reliable: occurred_at !== null,
+    uri, partial_flags,
+    metadata: { category: sourceName, extracted_as: "gmail", thread_id: message.threadId, labels, headers, attachments,
+      ...(manifest.length ? { gmail_attachment_manifest: manifest, gmail_attachment_context: {
+        sender: headers.From, sentAt: Number.isFinite(Date.parse(headers.Date)) ? new Date(headers.Date).toISOString() : null,
+        receivedAt: occurred_at, uri,
+      }} : {}) },
+  };
+  const safe = maskMailEnvelope(raw);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(safe.content));
   const envelope = withFirstPartySourceProvenance({
-    source_type: sourceName,
-    // The ingest boundary supplies the source prefix.
-    source_id: id,
-    content,
+    ...safe, title: safe.title.slice(0, 200),
     content_hash: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""),
-    title: (headers.Subject || "(no subject)").slice(0, 200),
-    occurred_at,
-    date_source: occurred_at ? "gmail_internal" : "none",
-    date_reliable: occurred_at !== null,
-    uri: "https://mail.google.com/mail/u/0/#all/" + id,
-    partial_flags,
-    metadata: { category: sourceName, extracted_as: "gmail", thread_id: message.threadId, labels, headers, attachments, ...(manifest.length?{gmail_attachment_manifest:manifest,gmail_attachment_context:{sender:headers.From,sentAt:Number.isFinite(Date.parse(headers.Date))?new Date(headers.Date).toISOString():null,receivedAt:occurred_at,uri:'https://mail.google.com/mail/u/0/#all/'+id}}: {}) },
-  }, { textSource: "native", textReliable: !unreadable && safeBody === body });
+  }, { textSource: "native", textReliable: !unreadable && safe === raw });
   // Gmail history also changes for labels. Bind accepted attachment progress
   // to the immutable message rendering and MIME plan, not that event counter.
   const attachmentRevision=manifest.length?[...new Uint8Array(await crypto.subtle.digest('SHA-256',
-    new TextEncoder().encode(JSON.stringify([content,manifest]))))].map(x=>x.toString(16).padStart(2,'0')).join(''):null;
+    new TextEncoder().encode(JSON.stringify([safe.content,safe.metadata.gmail_attachment_manifest]))))].map(x=>x.toString(16).padStart(2,'0')).join(''):null;
   if(attachmentRevision)envelope.metadata.gmail_attachment_revision=attachmentRevision;
   return { outcome: "ok", envelope, ...(manifest.length?{attachment_body_readable:body.length>0}:{}) };
 }
@@ -417,7 +416,7 @@ export async function readAttachment(id,position,context,deps={}) {
           return {code:'Retryable',reason:'attachment_policy_changed'};
         let node=current.payload;
         for(const index of descriptor.mimePartPath.split('.').slice(1))node=node?.parts?.[Number(index)-1];
-        if(String(node?.filename??'').replace(/[\x00-\x1f\x7f]+/g,' ').slice(0,512)!==descriptor.filename||node?.mimeType?.toLowerCase()!==descriptor.mimeType)
+        if(attachmentName(String(node?.filename??''))!==descriptor.filename||node?.mimeType?.toLowerCase()!==descriptor.mimeType)
           return {code:'Retryable',reason:'attachment_identity_changed'};
         data=node?.body;
       }

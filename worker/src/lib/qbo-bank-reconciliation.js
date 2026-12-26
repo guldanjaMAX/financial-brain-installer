@@ -400,8 +400,9 @@ export async function runQuickBooksBankReconciliation(env, input = {}, options =
       [scope.account_slug, scope.period_start, scope.period_end, scope.direction, scope.currency]);
     const docUids = [...new Set(qboLines.map((line) => line.source_doc_uid))];
     if (docUids.length) {
-      const placeholders = docUids.map(() => "?").join(",");
-      const present = await all(env, `SELECT doc_uid, meta FROM documents WHERE doc_uid IN (${placeholders})`, docUids);
+      // One bound list. D1 takes 100 values per statement, and MAX_LINES allows 500 records.
+      const present = await all(env, "SELECT doc_uid, meta FROM documents WHERE doc_uid IN (SELECT value FROM json_each(?))",
+        [JSON.stringify(docUids)]);
       const found = new Map(present.map((row) => [row.doc_uid, row.meta]));
       if (docUids.some((uid) => !found.has(uid))) {
         fail(

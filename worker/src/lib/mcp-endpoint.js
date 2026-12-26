@@ -13,7 +13,7 @@ import { ASK_CALENDAR, calendarReply } from './calendar-words.js';
 import { activeChunkSql } from "./retained-ingest.js";
 import { documentEvidenceRevision, storedReadCoverage } from './document-read-coverage.js';
 import { finalizeDocumentAnswer, isConnectorGap, isPrivateDocumentGap, markerSafe } from "./document-answer.js";
-import { DOCUMENT_SET_ASIDE_NOTICE, filterThinkCandidates } from "./think-candidate-policy.js";
+import { DOCUMENT_SET_ASIDE_NOTICE, filterThinkCandidates, meetingView } from "./think-candidate-policy.js";
 import { savedCallLine, savedCallsFor } from './saved-call-note.js';
 import { ownersInTitles, whoseFile, whoseFileRule } from './file-owner.js';
 import { documentOutline, outlineNote, savedAttachments, OUTLINE_FROM_CHARS } from './document-outline.js';
@@ -23,10 +23,10 @@ import { moneyQuestionHandoff, moneyHandoffIdentityQuestion } from './money-hand
 import { readEffectiveAccounts } from './ledger-reader.js';
 import { moneyQuestionIdentityDecision, identityClarificationAnswer } from './answer-identity.js';
 import { questionMailDay, recordObservation } from './query-intent.js';
-import { ownerTimes } from './owner-times.js';
+import { ownerMoneyTimes, ownerTimes } from './owner-times.js';
 import { boundMoneyMcpReply, moneyReplyBytes, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, MONEY_QUERY_PAGE_ROWS } from './money-query-contract.js';
 import { queryMoney } from './money-query.js';
-import { overviewMoney, validateOverviewArguments } from './money-overview.js';
+import { overviewMoney, OVERVIEW_ARGUMENTS_TEXT, validateOverviewArguments } from './money-overview.js';
 import { startQueryStage } from "./query-timing.js";
 import { OWNER_STATUS_ALSO, OWNER_STATUS_SHORT as STATUS_INSTRUCTION, ownerStatusFirst, ownerStatusInstruction, ownerStatusQuestion } from './owner-status-question.js';
 import { withToolAudit } from './security-audit.js';
@@ -117,6 +117,12 @@ const OWN_WORDS = "The owner's own words, short and unchanged, for example: did 
   'The Brain knows the date and checks every source by itself. Do not add a date, places to look, or how to answer. ' +
   'In a follow-up add only the missing words: "and tomorrow" becomes "what do i have tomorrow".';
 
+const OWN_LIFE = 'The owner asks about their own life and work, also when a question sounds general ("what time do we close", "who fixes the roof"): look here before you use general knowledge. ';
+
+// A reply of ask names its sources by reference. Claude made links of them: "[Amendment 1](drive:18c)" opens nothing.
+// And it gave a text, which has no address, the link of the mail beside it: "[his text](.../mail/...)" opens another record.
+const REAL_LINKS = 'Link a record only with the url that a reply gives for that same record. Texts and calls have none, and a reference such as drive:abc is no url and opens nothing: name those without a link, never with the link of another record or page. ';
+
 const TOOLS = [
   helpNoteTool('send_help_note'),
   ...MONEY_TOOLS,
@@ -164,7 +170,7 @@ function usesClaudeAnswerPair(env) {
 const DOCUMENT_EXCERPT_INSTRUCTIONS = ASK_CALENDAR + ' ' + DOCUMENT_EXCERPT_RULES;
 
 function readToolsFor(env, profile) {
-  const instructions = DOCUMENT_EXCERPT_INSTRUCTIONS + ' ' + moneyInstructionsFor(profileHas(profile,"money:read"));
+  const instructions = OWN_LIFE + REAL_LINKS + DOCUMENT_EXCERPT_INSTRUCTIONS + ' ' + moneyInstructionsFor(profileHas(profile,"money:read"));
   return TOOLS.map((tool) => {
     if (tool.name === "ask" && !profileHas(profile,"money:read")) return {...tool,description:"Document and context lookups: use ask, search, then fetch to read the available records. " + instructions};
     if (!usesClaudeAnswerPair(env)) return tool.name === "ask" ? {...tool,description:tool.description + instructions} : tool;
@@ -243,15 +249,18 @@ function text(value) {
 // content, while search embeds JSON as a string. Neither size is its JS length.
 const documentReplyLimit = 20_000;
 const utf8 = new TextEncoder();
+const fitsReply = (id, result) => utf8.encode(JSON.stringify({jsonrpc:'2.0', id, result})).length <= documentReplyLimit;
 function boundedDocumentReply(id, result, search = false, original = null) {
-  const fits = candidate => utf8.encode(JSON.stringify({jsonrpc:'2.0', id, result:candidate})).length <= documentReplyLimit;
-  if (result.isError || fits(result)) return result;
+  const fits = candidate => fitsReply(id, search ? structuredMcpResult('search', candidate) : candidate);
+  // Preserve the base response and its full evidence when no shortening was needed.
+  // Newly attached links must fit both copies sent over the wire.
+  if (result.isError || fitsReply(id, result)) return result;
   const reading = ownersInTitles(search ? JSON.parse(result.content[0].text) : result.structuredContent);
   const contract = reading?.answer_contract;
   if (contract?.kind !== 'document' || typeof reading.answer !== 'string') return result;
   const render = value => search ? text(JSON.stringify(value)) :
     { ...result, ...text(value.answer), structuredContent:value };
-  const { saved_calls, whose_file_rule, stopped_sources } = reading;
+  const { saved_calls, whose_file_rule, stopped_sources, still_loading } = reading;
   // What the reading assistant has to know about the records it is given.
   const callLine = search ? null : [savedCallLine(saved_calls), whose_file_rule].filter(Boolean).join('\n');
   // When the reading fits but its supplementary material does not, keep
@@ -260,10 +269,10 @@ function boundedDocumentReply(id, result, search = false, original = null) {
   // because its complete internal evidence assessment is large.
   if (original && utf8.encode(original).length * 2 < documentReplyLimit) {
     const [first] = reading.results || [];
-    const citations = (reading.citations || []).map(({n, ref, source, source_id}) =>
-      ref ? {n, ref} : {n, source, source_id});
+    const citations = (reading.citations || []).map(({n, ref, source, source_id, scanned}) =>
+      ({...(ref ? {n, ref} : {n, source, source_id}), ...(scanned === true ? {scanned} : {})}));
     const primary = reading.citations?.[0];
-    const source = primary ? '\n\nSources:\n['+primary.n+'] '+primary.title+(primary.ts ? ' · '+(primary.came_in || primary.ts) : '') : '';
+    const source = primary ? '\n\nSources:\n['+primary.n+'] '+primary.title+(citationIsScanned(primary) ? ' '+SCANNED_CITATION_MARK : '')+(primary.ts ? ' · '+(primary.came_in || primary.ts) : '') : '';
     const compact = {
       answer: original, saved_calls, whose_file_rule, answer_kind: reading.answer_kind, confidence: reading.confidence,
       evidence_gate: reading.evidence_gate, documents_set_aside: reading.documents_set_aside,
@@ -275,12 +284,23 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     const intact = {...result, ...text(ownerOutputText(original+(callLine ? '\n\n'+callLine : '')+source)), structuredContent:compact};
     if (fits(intact)) return intact;
   }
+  // Links alone may have pushed a complete reading over the wire limit.
+  if (search && reading.results?.length) {
+    const withoutLinks = render({ ...reading, results: reading.results.map(({url, ...row}) => row) });
+    if (fits(withoutLinks)) return withoutLinks;
+  }
   // Try dropping only duplicate snippets before touching the reading.
   // An owner note has no other date: without its saved day two notes about one fact look equal.
-  const rows = (reading.results || []).map(row => ({id:row.id, title:row.title, date:row.date, ts:row.ts, whose_file:row.whose_file,
+  const lean = (reading.results || []).map(row => ({id:row.id, title:row.title, date:row.date, ts:row.ts, whose_file:row.whose_file,
+    ...(row.scanned === true ? { scanned:true } : {}),
     ...(ownerNoteSavedLabel(row) ? { record_observation:row.record_observation } : {})}));
-  const brief = render({...reading, results:rows, retrieval_coverage:undefined, snippets_omitted:true});
-  if (fits(brief)) return brief;
+  // A record without its link gets one that Claude makes up: "[first invoice](gmail:18c)" opens nothing.
+  // The links go first when they do not fit, so no reading becomes shorter for them.
+  const lists = search ? [lean.map((row, i) => ({...row, url:reading.results[i].url})), lean] : [lean];
+  for (const rows of lists) {
+    const brief = render({...reading, results:rows, retrieval_coverage:undefined, snippets_omitted:true});
+    if (fits(brief)) return brief;
+  }
 
   const labels = ['Coverage:', 'Missing or counted twice:', 'Estimates:', 'How to check:'];
   const answer = ownerOutputText(reading.answer);
@@ -290,7 +310,9 @@ function boundedDocumentReply(id, result, search = false, original = null) {
     : [answer,'Coverage: This is part of the saved reading.',
       'Missing or counted twice: Some evidence and limits are not shown.',
       'Estimates: Check the full records for estimates.', 'How to check: Search for each source and read it in full.'];
-  const gap = 'Some sources and details are not shown. Read the full records to check what may be missing.';
+  // Shortening may drop excerpts, never the fact that a figure was read off a scan.
+  const gap = ['Some sources and details are not shown. Read the full records to check what may be missing.',
+    scannedEvidenceNotice(reading)].filter(Boolean).join(' ');
   // Prefer whole lines. If a quotation alone is too large, stop at a word
   // boundary, label the excerpt and keep its citation. Never cut a figure.
   function excerpt(section, max) {
@@ -306,11 +328,20 @@ function boundedDocumentReply(id, result, search = false, original = null) {
   const shorten = (section,i,max) => i ? excerpt(section,max)
     : [excerpt(section,max)].concat(corrected).filter((line,at,all) => !at || !all[0].includes(line)).join('\n');
   const base = {
-    stopped_sources, owner_corrections:reading.owner_corrections, owner_correction_notice:reading.owner_correction_notice,
+    stopped_sources, still_loading, owner_corrections:reading.owner_corrections, owner_correction_notice:reading.owner_correction_notice,
     saved_calls, whose_file_rule, answer_kind:reading.answer_kind, documents_set_aside:reading.documents_set_aside,
     answer_contract:{version:contract.version,kind:'document',rung:contract.rung,
       read_count:contract.read_count,retrieved_count:contract.retrieved_count,bounded_reading:true},
     confidence, results:[], snippets_omitted:true,
+  };
+  // A saved-copy notice can tip a search over the limit. Keep the original
+  // coverage gaps whenever they fit without shortening the answer or its links.
+  const withGaps = value => {
+    if (search && Array.isArray(reading.gaps)) {
+      const detailed = render({ ...value, gaps:reading.gaps });
+      if (fits(detailed)) return detailed;
+    }
+    return render(value);
   };
   for (const scale of [1, 0.5, 0.25, 0.125, 0.0625]) {
     const parts = sections.map((part,i) => shorten(part,i,[3200,3200,1800,1000,1000][i]*scale));
@@ -322,15 +353,23 @@ function boundedDocumentReply(id, result, search = false, original = null) {
       n:c.n, source:c.source, ref:c.ref, title:c.title, ts:c.ts, came_in:c.came_in, date_reliable:c.date_reliable,
       text_reliable:c.text_reliable, scanned:c.scanned,
     }));
-    const sources = citations.map(c => '['+c.n+'] '+c.title+(c.ts?' ('+(c.came_in || c.ts)+')':''));
+    const sources = citations.map(c => '['+c.n+'] '+c.title+(citationIsScanned(c) ? ' '+SCANNED_CITATION_MARK : '')+(c.ts?' ('+(c.came_in || c.ts)+')':''));
     const rendered = ownerOutputText(shown + (sources.length ? '\n\nSources:\n'+sources.join('\n') : ''));
     // The cut text sends the reader to the full records. A search reply has no
     // citation list, so without its rows not one of them could be opened.
-    const projected = render({...base, results:search ? rows : [], answer:rendered, citations});
-    if (fits(projected)) return projected;
+    for (const rows of search ? lists : [[]]) {
+      if (search && rows === lean) {
+        // When links do not fit, keep any room they would have occupied for excerpts.
+        const excerpts = lean.map((row, i) => ({ ...row, snippet: reading.results[i].snippet }));
+        const complete = withGaps({...base, snippets_omitted:undefined, results:excerpts, answer:rendered, citations});
+        if (fits(complete)) return complete;
+      }
+      const projected = withGaps({...base, results:rows, answer:rendered, citations});
+      if (fits(projected)) return projected;
+    }
     // Long titles are optional. Never substitute a shortened record identity.
-    const compact = render({...base,results:search ? rows.map(({id,date,ts,record_observation})=>({id,date,ts,record_observation})) : [],
-      answer:shown,citations:citations.map(({n,source,ref,ts})=>({n,source,ref,ts}))});
+    const compact = withGaps({...base,results:search ? lean.map(({id,date,ts,scanned,record_observation})=>({id,date,ts,scanned,record_observation})) : [],
+      answer:shown,citations:citations.map(({n,source,ref,ts,scanned})=>({n,source,ref,ts,scanned}))});
     if (fits(compact)) return compact;
   }
   // Pathological identifiers can exceed the entire envelope. Keep the
@@ -386,13 +425,34 @@ function resultId(result) {
   return `${result.source || "doc"}:${result.ref_key || result.source_id || ""}`;
 }
 
-function citationUrl(uri, origin) {
+function safeSourceUrl(uri) {
   try {
     const parsed = new URL(uri);
     if (parsed.protocol === 'https:' && !parsed.username && !parsed.password &&
         sanitizeSensitiveLinks(uri) === uri) return uri;
-  } catch { /* Records without a safe source URL retain the owner app link. */ }
-  return `${origin}/app`;
+  } catch { /* A text or a call has no web address. */ }
+  return null;
+}
+
+// Records without a safe source URL retain the owner app link.
+const citationUrl = (uri, origin) => safeSourceUrl(uri) ?? `${origin}/app`;
+
+// Without its web address a source gets one that Claude makes up: "[Zoom's email](gmail:18c)" opens nothing. A text or a
+// call has none, and says so. Otherwise Claude lends it one: "[his text](.../mail/...)" opened the mail beside it.
+// The finished reply takes this last and only as much as fits, so no reading becomes shorter for it.
+function withSourceLinks(id, reply, { citations = [], results = [] }) {
+  const urls = new Map(results.map(row => [resultId(row), safeSourceUrl(row.uri)]));
+  const found = citations.map(({ n, source, ref }) => [n, urls.get(`${source}:${ref}`)]).filter(([, url]) => url !== undefined);
+  const { structuredContent: shown, content: [{ text: said }] } = reply, at = said.lastIndexOf('\nSources:\n');
+  const linked = (links, inText) => ({ ...reply,
+    ...(shown?.citations && { structuredContent: { ...shown, citations: shown.citations.map(source => links.has(source.n) ? { ...source, url: links.get(source.n) } : source) } }),
+    ...(inText && text(said.slice(0, at) + said.slice(at).replace(/^\[(\d+)\] .*/gm, (line, n) => links.has(Number(n)) ? `${line} · ${links.get(Number(n)) ?? 'no link'}` : line))) });
+  // The first sources matter most. The structured part repeats the text, so the text counts twice.
+  for (let count = found.length; count; count--) for (const inText of at < 0 ? [false] : [true, false]) {
+    const next = linked(new Map(found.slice(0, count)), inText);
+    if (fitsReply(id, structuredMcpResult('ask', next))) return next;
+  }
+  return reply;
 }
 
 async function runAsk(env, deps, args, profile, id) {
@@ -445,8 +505,23 @@ async function runAsk(env, deps, args, profile, id) {
     ? undefined : answerServiceOwnerStatus(body);
   const sourceStatuses = thought.source_statuses;
   const summarized = thought.answer_contract?.kind === "document" && thought.answer_contract.gap_summary === true;
-  const statusLines = [...(summarized ? [] : thought.stopped_sources || []),
-    ...[answerStatus, ...(summarized ? [] : sourceStatuses || [])].filter(Boolean).map(row => row.delayed ? row.sentence : `${row.label}: ${row.sentence}`)];
+  // The line of a late source and its status line open with the same sentence. It stands there once, with all that the status line adds.
+  const late = summarized ? [] : (thought.stopped_sources || []).map(line => sourceStatuses?.find(row => row.sentence.startsWith(line)) ?? line);
+  // The reading can already name a failed mailbox in the missing-evidence
+  // section. Keep that sentence intact and show any extra recovery action once.
+  const missing = thought.answer_contract?.kind === 'document' && typeof thought.answer === 'string'
+    ? /\nMissing or counted twice: ([^\n]+)\nEstimates:/u.exec(thought.answer)?.[1] : null;
+  const inFooter = sentence => Boolean(sentence && missing?.includes(sentence) &&
+    Array.isArray(thought.confidence?.missing) && thought.confidence.missing.some(item => typeof item === 'string' && item.includes(sentence)));
+  const recoveryActions = [];
+  const statusLines = [...late.map((row, i) => {
+    const line = row.sentence ?? row, state = thought.stopped_sources[i];
+    if (!inFooter(state)) return line;
+    const action = line.slice(state.length).trimStart();
+    if (action) recoveryActions.push(action);
+    return '';
+  }), ...[answerStatus, ...(summarized ? [] : sourceStatuses || []).filter(row => !late.includes(row) && !inFooter(row.sentence))]
+    .filter(Boolean).map(row => row.delayed ? row.sentence : `${row.label}: ${row.sentence}`)].filter(Boolean);
   const aside = {
     ...(setAside ? { documents_set_aside: setAside } : {}),
     ...(answerStatus ? { answer_status: answerStatus } : {}),
@@ -491,20 +566,22 @@ async function runAsk(env, deps, args, profile, id) {
     const coverageNote = thought.answer_contract.written ? null : documentExcerptCoverageNote(thought);
     const trust = summarized ? "" : ownerEvidenceNote(documentResponseConfidence(thought), thought.answer);
     const named = savedCallsFor(thought, 'fetch'), whose_file_rule = whoseFileRule(thought.results);
-    const addenda = [...[savedCallLine(named), whose_file_rule, coverageNote, trust].filter(Boolean), ...sources];
+    // A figure read off a scan is never handed on without saying so.
+    const scanned = scannedEvidenceNotice(thought);
+    const addenda = [...recoveryActions, ...[scanned, savedCallLine(named), whose_file_rule, coverageNote, trust].filter(Boolean), ...sources];
     const reading = finalInvitation ? thought.answer.slice(0, -(finalLine.length + 1)) : thought.answer;
     const lines = finalInvitation
       ? [reading, ...guidance, ...statusLines, ...addenda, finalLine]
       : [...guidance, ...statusLines, thought.answer, ...addenda];
     // Hide standalone server scores without rewriting finalized source evidence.
     const rendered = ownerOutputText(lines.join('\n'));
-    return boundedDocumentReply(id, { ...answerResult(rendered), structuredContent: { answer: rendered, answer_kind: 'document_reading',
+    return withSourceLinks(id, boundedDocumentReply(id, { ...answerResult(rendered), structuredContent: { answer: rendered, answer_kind: 'document_reading',
       answer_fallback_reason: thought.answer_contract?.fallback_reason,
       citations, results, evidence_gate, gaps, ...aside, saved_calls: named, whose_file_rule,
       answer_contract: thought.answer_contract,
       confidence: documentResponseConfidence(thought),
       retrieval_coverage: thought.retrieval_coverage } }, false,
-        finalInvitation ? null : ownerOutputText([...guidance, ...statusLines, thought.answer].join('\n')));
+        finalInvitation ? null : ownerOutputText([...guidance, ...statusLines, thought.answer, ...recoveryActions, ...(scanned ? [scanned] : [])].join('\n'))), thought);
   }
   const refusalExplanation = () => {
     const lines = [];
@@ -573,7 +650,7 @@ async function runAsk(env, deps, args, profile, id) {
       lines.push(`[${citation.n}] ${citation.title}${mark}${provenance.length ? ` · ${provenance.join(" · ")}` : ""}`);
     }
   }
-  return answerResult(finalAnswerText(withStatus(lines).join("\n"), selectedOffer));
+  return withSourceLinks(id, answerResult(finalAnswerText(withStatus(lines).join("\n"), selectedOffer)), thought);
 }
 
 // Search and fetch share result ids; tied dates keep the original Worker order.
@@ -597,7 +674,10 @@ function newestSearchRecord(results) {
 }
 
 // First in a search reply, where a long list of results cannot hide it.
-const stoppedForReader = found => found.stopped_sources?.length ? { stopped_sources: [...found.stopped_sources, 'Tell the owner this with your answer.'].join(' ') } : {};
+const stoppedForReader = found => ({
+  ...(found.stopped_sources?.length ? { stopped_sources: [...found.stopped_sources, 'Tell the owner this with your answer.'].join(' ') } : {}),
+  ...(found.still_loading?.length ? { still_loading: found.still_loading.join(' ') } : {}),
+});
 
 async function runSearch(env, deps, args, origin) {
   const query = String(args?.query || "").trim();
@@ -720,7 +800,7 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
     return toolError("This note is still being saved. Try fetch again shortly.");
   if (env[CONNECTOR_READ_SCOPE]) doc=minimizeConnectorValue(doc);
   doc = { ...doc, ...calendarCancellationPresentation(doc) };
-  doc = (await attachGoogleContentDebt(env,[doc]))[0];
+  doc = (await attachGoogleContentDebt(env,[doc],{kept:true}))[0];
   try {
     // Retained tails are recovery material. Exclude them before both reading
     // the text and counting the active revision for its whole-record receipt.
@@ -751,7 +831,17 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
   }
   // Chunks overlap by design; joined text repeats a little at the seams.
   // Complete and slightly redundant beats trimmed and possibly wrong.
-  const body = rows.map((row) => row.text).join("\n\n");
+  doc = meetingView(doc);
+  const meetingText = text => meetingView({ date_source: doc.date_source, source_kind: doc.source_kind, text }).text;
+  let body = meetingText(rows.map((row) => row.text).join("\n\n"));
+  if (doc.doc_uid?.startsWith('outlook:outlook:message:') && body.includes('Attachments (contents not read):')) {
+    // Cloud backfill updates the receipt, not the old generated header. Keep page offsets intact.
+    let meta;
+    try { meta = JSON.parse(doc.meta); } catch {}
+    if (meta?.attachment_contents_read === true) {
+      body = body.replace(/^(\[[^\n]*\]\n\nSubject: [^\n]*\nFrom: [^\n]*\nTo: [^\n]*\nCc: [^\n]*\nDate: [^\n]*\nAttachments )\(contents not read\):/, '$1(stored separately):');
+    }
+  }
   const screened = filterThinkCandidates([{...doc,snippet:body}], {
     question:`Show the document titled ${JSON.stringify(doc.title || '')}`,
   });
@@ -797,9 +887,9 @@ export async function readOwnerDocumentPage(env, args, origin, { requireRevision
     contentHash: doc?.content_hash,
   });
   const lineage = evidenceLineageFor(doc || {}).lineage;
-  const whose_file = whoseFile(doc, { owner: env.BRAIN_OWNER });
+  const whose_file = whoseFile(doc, { owner: env.BRAIN_OWNER, kept: doc.kept_copy });
   // The first page says what stands where, so a reader does not take it for the whole.
-  const map = offset === 0 && body.length > OUTLINE_FROM_CHARS ? documentOutline(rows.map(row => row.text)) : null;
+  const map = offset === 0 && body.length > OUTLINE_FROM_CHARS ? documentOutline(meetingText(rows.map(row => row.text))) : null;
   const attachments = offset || env[CONNECTOR_READ_SCOPE] ? undefined : await savedAttachments(env, doc.doc_uid || docUid, body);
   const readCoverage = storedReadCoverage({id:doc.doc_uid || docUid,revision,chunks:rows,
     total:Number(rows[0]?.total_chunks ?? rows.length),bounded:chunkPage.length>500,
@@ -987,7 +1077,7 @@ async function runRemember(deps, args, profile) {
       title, saved: true,
       status: receipt.value.action === "unchanged" ? "already saved" : "saved",
       ...((result.projection_queued ?? result.queued > 0)
-        ? { search: "Indexing is queued. Usually findable in search within ~2 minutes. Fetch by id now." } : {}),
+        ? { search: "Indexing is queued. Usually findable in search within ~2 minutes. Until then a search can miss it: when the owner asks about it in this chat, answer from what they just told you. Fetch by id now." } : {}),
       action: receipt.value.action,
       source: result.source,
       provenance: result.provenance?.label || "provenance confirmed",
@@ -1120,8 +1210,10 @@ export async function handleMcp(env, request, url, deps) {
   }
   // Fixed, argument-free aggregates and the public guide do not disclose a
   // paged corpus. Arbitrary SQL, search, ask and fetch share one allowance.
+  // An overview of chosen days counts too: one day can show a single posting.
   if (body.result && message?.method==='tools/call' &&
-    !['brain_money_overview','brain_money_guide'].includes(message.params?.name)) {
+    message.params?.name!=='brain_money_guide' &&
+    (message.params?.name!=='brain_money_overview' || Object.keys(message.params.arguments ?? {}).length)) {
     let reserved=false;
     // The protocol carries the same facts twice. Disclosure counts one
     // logical result. Wire-byte accounting remains a separate budget.
@@ -1287,11 +1379,14 @@ async function handleMcpImpl(env, request, url, deps) {
           ? toolError("Choose a listed money guide section. (Support code: MCP_INVALID_ARGUMENTS)")
           : text(guide));
       }
+      // All calculations and coverage checks use the original instants. Convert the
+      // completed cloud payload once, before measuring the final wire size.
+      const onOwnerClock = reply => ownerMoneyTimes(reply, env.BRAIN_TIMEZONE);
       if (name === "brain_money_overview") {
         try { validateOverviewArguments(args); }
-        catch { return rpcResult(id, toolError(JSON.stringify({ ...unavailableMoneyOverview(), code: 'MONEY_OVERVIEW_INVALID', error: 'The money overview takes an empty JSON object. (Support code: MONEY_OVERVIEW_INVALID)' }))); }
+        catch { return rpcResult(id, toolError(JSON.stringify({ ...unavailableMoneyOverview(), code: 'MONEY_OVERVIEW_INVALID', error: OVERVIEW_ARGUMENTS_TEXT + ' (Support code: MONEY_OVERVIEW_INVALID)' }))); }
         try {
-          return rpcResult(id, text(JSON.stringify(await overviewMoney(env, { waitUntil: deps.waitUntil, forChat: true }))));
+          return rpcResult(id, text(JSON.stringify(onOwnerClock(await overviewMoney(env, { waitUntil: deps.waitUntil, forChat: true, days: args })))));
         } catch { return rpcResult(id, text(JSON.stringify(unavailableMoneyOverview()))); }
       }
       if (name === "brain_money_query") {
@@ -1305,7 +1400,7 @@ async function handleMcpImpl(env, request, url, deps) {
         }
         try {
           const result = await queryMoney(env, args, { defaultPageRows: MONEY_QUERY_PAGE_ROWS, waitUntil: deps.waitUntil });
-          const bounded = boundMoneyMcpReply(result, value => moneyReplyBytes({jsonrpc:'2.0',id,
+          const bounded = boundMoneyMcpReply(onOwnerClock(result), value => moneyReplyBytes({jsonrpc:'2.0',id,
             result: { ...structuredMcpResult(name, text(JSON.stringify(value))),
               ...(deps.transport?.modern ? { resultType:'complete', _meta:{'io.modelcontextprotocol/serverInfo':{
                 name:env.BRAIN_NAME || 'brain',version:env.BRAIN_VERSION || '0.0.0'}} } : {}) } }), undefined, args.sql);

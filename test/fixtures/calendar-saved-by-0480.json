@@ -1,0 +1,523 @@
+{
+ "about": "What the published 0.4.80 (commit c3dcbd82) left behind for these invented events: its state file and the checksum it stored with each event. Made by work of that version only (its calendar command and its Worker, Google scripted). Not written by hand; make it again with the published version.",
+ "events": [
+  {
+   "id": "madeup0",
+   "status": "confirmed",
+   "summary": "Site visit 0",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup1",
+   "status": "confirmed",
+   "summary": "Site visit 1",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup2",
+   "status": "confirmed",
+   "summary": "Site visit 2",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup3",
+   "status": "confirmed",
+   "summary": "Site visit 3",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup4",
+   "status": "confirmed",
+   "summary": "Site visit 4",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup5",
+   "status": "confirmed",
+   "summary": "Site visit 5",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup6",
+   "status": "confirmed",
+   "summary": "Site visit 6",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup7",
+   "status": "confirmed",
+   "summary": "Site visit 7",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup8",
+   "status": "confirmed",
+   "summary": "Site visit 8",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup9",
+   "status": "confirmed",
+   "summary": "Site visit 9",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup10",
+   "status": "confirmed",
+   "summary": "Site visit 10",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup11",
+   "status": "confirmed",
+   "summary": "Site visit 11",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup12",
+   "status": "confirmed",
+   "summary": "Site visit 12",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup13",
+   "status": "confirmed",
+   "summary": "Site visit 13",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup14",
+   "status": "confirmed",
+   "summary": "Site visit 14",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup15",
+   "status": "confirmed",
+   "summary": "Site visit 15",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup16",
+   "status": "confirmed",
+   "summary": "Site visit 16",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup17",
+   "status": "confirmed",
+   "summary": "Site visit 17",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup18",
+   "status": "confirmed",
+   "summary": "Site visit 18",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup19",
+   "status": "confirmed",
+   "summary": "Site visit 19",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup20",
+   "status": "confirmed",
+   "summary": "Site visit 20",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup21",
+   "status": "confirmed",
+   "summary": "Site visit 21",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "madeup22",
+   "status": "confirmed",
+   "summary": "Site visit 22",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   }
+  },
+  {
+   "id": "withguests",
+   "status": "confirmed",
+   "summary": "Planning call",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "attendees": [
+    {
+     "email": "owner@example.invalid",
+     "self": true,
+     "responseStatus": "accepted"
+    },
+    {
+     "email": "guest-one@example.invalid",
+     "displayName": "Made-up guest-one",
+     "responseStatus": "accepted"
+    }
+   ],
+   "organizer": {
+    "email": "guest-one@example.invalid"
+   }
+  },
+  {
+   "id": "guestsaidno",
+   "status": "confirmed",
+   "summary": "Vendor review",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "attendees": [
+    {
+     "email": "owner@example.invalid",
+     "self": true,
+     "responseStatus": "accepted"
+    },
+    {
+     "email": "guest-two@example.invalid",
+     "displayName": "Made-up guest-two",
+     "responseStatus": "declined"
+    }
+   ]
+  },
+  {
+   "id": "noanswer",
+   "status": "confirmed",
+   "summary": "Open house",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "attendees": [
+    {
+     "email": "owner@example.invalid",
+     "self": true,
+     "responseStatus": "needsAction"
+    },
+    {
+     "email": "guest-three@example.invalid",
+     "displayName": "Made-up guest-three",
+     "responseStatus": "tentative"
+    }
+   ]
+  },
+  {
+   "id": "allday",
+   "status": "confirmed",
+   "summary": "Made-up holiday",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "date": "2031-04-09"
+   },
+   "end": {
+    "date": "2031-04-10"
+   }
+  },
+  {
+   "id": "weekly",
+   "status": "confirmed",
+   "summary": "Weekly check-in",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "recurrence": [
+    "RRULE:FREQ=WEEKLY;BYDAY=TU"
+   ],
+   "location": "Made-up room 4",
+   "description": "Bring the made-up plan."
+  },
+  {
+   "id": "focus",
+   "status": "confirmed",
+   "summary": "Focus time",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "eventType": "focusTime"
+  },
+  {
+   "id": "ownersaidno",
+   "status": "confirmed",
+   "summary": "All hands",
+   "updated": "2031-04-01T12:00:00Z",
+   "start": {
+    "dateTime": "2031-04-08T15:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "end": {
+    "dateTime": "2031-04-08T16:00:00-07:00",
+    "timeZone": "America/Phoenix"
+   },
+   "attendees": [
+    {
+     "email": "owner@example.invalid",
+     "self": true,
+     "responseStatus": "declined"
+    },
+    {
+     "email": "guest-four@example.invalid",
+     "displayName": "Made-up guest-four",
+     "responseStatus": "accepted"
+    }
+   ]
+  }
+ ],
+ "state": {
+  "primary": {
+   "sync_token": "made-up-1",
+   "param_fingerprint": "v1|cal=primary|single=false|deleted=true|types=default,focusTime,fromGmail,outOfOffice|since=",
+   "last_synced_at": "2026-12-24T19:33:40.595Z",
+   "last_error": null,
+   "consecutive_failures": 0,
+   "full_syncs": 1
+  },
+  "calendar_credential_refusals": {}
+ },
+ "stored": {
+  "calendar:gcal:primary:allday": "181c4043102cd21ff137c04c4d7416b5df4efc8b1822e9f588d301663e2acf1f",
+  "calendar:gcal:primary:focus": "2baaf6095899cc075d8effc53c3cc92eaae1d27cd2409217e55306c2e102ece1",
+  "calendar:gcal:primary:guestsaidno": "8a503597b05ccee40894a1e5b5edd4b4ef45c6642a8fe7de47ef9a1cc77f8441",
+  "calendar:gcal:primary:madeup0": "deead23f5f292be93ac8f102770c83fe16fc8025346b8a0d00271fde7996eb71",
+  "calendar:gcal:primary:madeup1": "2e3457125a22fd9ec4bf1b9c1cda31867b11dcbc33df68a98cc4c843869e659f",
+  "calendar:gcal:primary:madeup10": "00c51f91c66eed62cd3772b110e7da89403da8eeaf8ba9a698b269a9d4aad718",
+  "calendar:gcal:primary:madeup11": "c3f6fc5c85d3c2a97689e97d5bb4e06909a85cadfc748dc1fbd5a4276bff24ae",
+  "calendar:gcal:primary:madeup12": "c54d1b316f5774f5584e6a9f81d1229dd5433fc9b50949d9ded325428d8377f0",
+  "calendar:gcal:primary:madeup13": "ee9043e8426714793d22f9e0097d8d589c9900a39acec9680c64bb741bdef5de",
+  "calendar:gcal:primary:madeup14": "34fb5fae75d22e02983689cf53c14e13dc79ad0059ee06a6a9cf55731a8da606",
+  "calendar:gcal:primary:madeup15": "42f4e1a9579938e13d0ce0f1932a4d63408a18d7d27f221726c563521509866f",
+  "calendar:gcal:primary:madeup16": "7d6661fde9433630daf4297fa5fd21c69b8a8c791aca0ac718b4c4824c27a19f",
+  "calendar:gcal:primary:madeup17": "656eb984ec8fbdc9c63cfbeed35256ef59d9565fe3209ba96a11d4879ff350e2",
+  "calendar:gcal:primary:madeup18": "b35e98fc2442024d9139ce2b9700ccd27dac4713d04a0f4fad02c57f1ee5b350",
+  "calendar:gcal:primary:madeup19": "387e9dd9ff0151acdddcdb0815958621a9d5a17562146182e2555732cbb3cfd0",
+  "calendar:gcal:primary:madeup2": "d4d3d67a14a7fd310d896900ad252a1f709694f9a964344cd130571eb34935a3",
+  "calendar:gcal:primary:madeup20": "1f632a8a604b1b1aebff0e487b33cb85bf53c239eb7771d6f2b3bfeb434d4936",
+  "calendar:gcal:primary:madeup21": "f6a0c48c6562f07af16457d671b801282d9ffeb66d634455bb8ea991fcd7b564",
+  "calendar:gcal:primary:madeup22": "95ae7132dde8554808a8511d769b072aff4d439c7fdc2837ea8b9d70bdaf15a0",
+  "calendar:gcal:primary:madeup3": "38f4c6fa005653c9c21769a60cab20552fbe83105ee5b7c0493eebb292109036",
+  "calendar:gcal:primary:madeup4": "e044513738e527132be994d742f4193ef464aae643607c3bf4b07a1082839562",
+  "calendar:gcal:primary:madeup5": "8c73b0b56a861e5ae0417d7b5f090dc5225b08020e94a4c42621d0060d201f86",
+  "calendar:gcal:primary:madeup6": "6d07a87c6980bafdf01255830e4c319ababffc57f0329fc4775f97ec4419af5c",
+  "calendar:gcal:primary:madeup7": "86b60279939adf662f0e8c51d5711f698dbd410034018c57f6f48b567d4adedf",
+  "calendar:gcal:primary:madeup8": "4eef88954e03c7ab2b4ee8983bb559f378dee200411877b04db69150902f6050",
+  "calendar:gcal:primary:madeup9": "dbd2e0c0fe12a0e94e6cf4e668ab74e9fdbfdfc1115c38d0e734f0a08496f673",
+  "calendar:gcal:primary:noanswer": "77d2a1de90fdfb0b9e2b31f048d1b7a1aca7906890bb58dd49ca654d97bea61b",
+  "calendar:gcal:primary:ownersaidno": "779999d23948752867dbc876ca93095924573fa7da39bf7b3ed7aa533160f683",
+  "calendar:gcal:primary:weekly": "93c86882306860830801f2792f7c2f840ab9ef245270dad765db1627e19445a8",
+  "calendar:gcal:primary:withguests": "bf88cbde89362d287fb8801a207c209a87d2cd77213001b517703438fc086c62"
+ }
+}

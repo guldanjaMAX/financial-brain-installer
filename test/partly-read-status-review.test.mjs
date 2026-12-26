@@ -153,7 +153,7 @@ test("a changed credential check is finished once, not repeated every day", asyn
   assert.deepEqual(f.sent, []);
 });
 
-test("Drive or email with one partly read scan is up to date; a refused or waiting file still needs a look", async (t) => {
+test("Drive or email with one partly read scan is up to date; a refused file needs a look, and a waiting one is named", async (t) => {
   const b = brain(t);
   const check = async (day, run, kind = "drive") => {
     t.mock.timers.tick(DAY);
@@ -170,10 +170,11 @@ test("Drive or email with one partly read scan is up to date; a refused or waiti
   const mail = await check(1, { unread_inputs: { ...partly, reasons: { attachment: 1 } } }, "imap");
   assert.equal(mail.line.tier + ": " + mail.line.sentence, "ok: Email is up to date. 1 file could not be fully read: 1 emails with unread attachments.");
   const refused = await check(2, { unread_inputs: partly, docs_refused: 1 });
-  assert.equal(refused.line.tier, "needs_you");
+  assert.equal(refused.line.tier + ": " + refused.line.sentence, 'needs_you: Google Drive is up to date. 1 file could not be fully read: 1 partly read. 1 file was refused in the last check. Say "Help with my Brain" in Claude.');
   assert.equal(refused.done, false);
   const waiting = await check(3, { unread_inputs: { version: 1, count: 2, reasons: { timeout: 1, partial: 1 }, retrying: 1, review: 1 } });
-  assert.equal(waiting.line.tier, "needs_you");
+  // The file is named, and the next run tries it again. That is a remark on the source and no reason to call for help.
+  assert.equal(waiting.line.tier + ": " + waiting.line.sentence, "ok: Google Drive is up to date. 2 files could not be fully read: 1 timed out, 1 partly read.");
   assert.equal(waiting.done, false);
 });
 

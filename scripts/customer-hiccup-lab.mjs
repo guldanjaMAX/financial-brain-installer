@@ -8,6 +8,7 @@
  * customer folder, or live account.
  */
 
+import { MIGRATION_RESUME_TESTS } from "./run-test-chain.mjs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,7 +63,7 @@ export const HICCUP_SCENARIOS = Object.freeze([
     "Cloudflare or the installer becomes unavailable between schema statements.",
     "The real restart-safe adapter resumes compatible changes, preserves completed statements, and stops at incompatible schema.",
     "A disposable Cloudflare database still needs one controlled interrupted migration and recovery receipt.",
-    ["test/migration-hardening.test.mjs", "test/migrations.test.mjs", "worker/test/product-migration-contract.test.mjs"],
+    ["test/migration-hardening.test.mjs", "test/migrations.test.mjs", ...MIGRATION_RESUME_TESTS, "worker/test/product-migration-contract.test.mjs"],
   ),
   scenario(
     "search-queue",

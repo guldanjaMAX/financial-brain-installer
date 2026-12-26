@@ -231,7 +231,7 @@ test('the owner reads plain words: what is read, what waits and why some files a
     { path: '1.8', status: 'scan_only' }, { path: '1.9', status: 'type_mismatch' }, { path: '1.10', status: 'credential_withheld' }] },
   'gmail:b': { version: 1, revision: 'r', pending: true, outcomes: [{ path: '1.2', status: 'waiting' }] } } };
   assert.equal(gmailAttachmentOwnerLine(gmailAttachmentSummary(state), true),
-    'Gmail attachments: 1 read, 1 waiting. Older ones are still loading. Not read: 8 (1 inside the mail text, like a logo; ' +
+    'Gmail attachments: 1 read, 1 waiting. Older ones are still loading. Not read: 8 (1 with nothing to read, like a logo or a mail report; ' +
     '1 of a type your Brain does not read; 2 too big; 1 locked with a password; 1 scanned without readable text; ' +
     '1 could not be opened; 1 held back for safety).');
   assert.equal(gmailAttachmentOwnerLine({ read: 12345, waiting: 0, cannot_read: 0, reasons: {} }), 'Gmail attachments: 12,345 read, 0 waiting.');

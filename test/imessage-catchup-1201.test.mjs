@@ -441,7 +441,11 @@ test("an open conversation is a check with delivery pending even on a quiet tick
     assert.ok((await coverageGapReport(env, { now })).gaps.some(g => /open conversations/.test(g.detail)));
     assert.equal(report.sources[0].receipt.last_check_at, iso(now));
     assert.equal(report.sources[0].freshness.state, "stale");
-    assert.equal(dailyFreshnessRows(plan, report)[0].current_state, "stale");
+    const row = dailyFreshnessRows(plan, report)[0];
+    assert.equal(row.current_state, "catching_up");
+    assert.equal(row.owner_status.tier, "catching_up");
+    assert.match(row.owner_status.sentence, /texts|messages/i);
+    assert.doesNotMatch(row.owner_status.sentence, /needs you|stale/i);
   }
 });
 

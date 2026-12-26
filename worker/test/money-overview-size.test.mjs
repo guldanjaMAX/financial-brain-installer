@@ -183,7 +183,7 @@ test('a 41-account feed keeps the named gap and the observed cents in the aggreg
   f.run('UPDATE fin_accounts SET institution=? WHERE account_slug=?', 'Synthetic Credit Union', 'checking-40');
   for (const remote of [false, true]) {
     const response = await handleMoneyQuery(f.env, new Request('https://fixture.invalid/api/admin/brain/money-query',
-      { method:'POST', body:JSON.stringify({ ...args, ...(!remote && { time_zone:'America/Phoenix' }) }) }));
+      { method:'POST', body:JSON.stringify(args) })); // Both doors let the Worker use the owner's own posting calendar.
     assert.equal(response.status, 200, 'uncompacted query decision reached');
     const direct = await response.json();
     const projection = boundMoneyMcpReply(direct, () => 0);
@@ -243,7 +243,8 @@ test('41 stale accounts with longer bank names retain every named date and cent 
     for (const account of overview.payload.accounts) {
       assert.equal(account.bank, bank);
       assert.ok(account.unverified_dates.length);
-      assert.equal(({ ...overview.payload.account_defaults, ...account }).last_sync, '2025-11-15T20:00:00Z');
+      // A connected assistant gets the same moment on the owner's own clock.
+      assert.equal(({ ...overview.payload.account_defaults, ...account }).last_sync, remote ? '2025-11-15T12:00:00-08:00' : '2025-11-15T20:00:00Z');
     }
     assert.ok(overview.bytes <= 50_000, `long bank overview wire bytes ${overview.bytes}`);
     t.diagnostic(JSON.stringify({ remote, long_bank_aggregate_bytes:aggregate.bytes, long_bank_overview_bytes:overview.bytes }));

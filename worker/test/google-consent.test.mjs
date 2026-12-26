@@ -378,3 +378,42 @@ test('an in-flight consent exchange cannot publish after the durable gate closes
   assert.equal(tokenRow(f).token_sealed, null);
   assert.equal((await f.start()).status, 503);
 });
+
+test('an outstanding or denied Google reconnect cannot show the retained grant as the new sign-in', async t => {
+  const f = await fixture(t);
+  provider(t,f);
+  const first = await flow(f);
+  await f.call(first.callback,{headers:{Cookie:first.cookie}});
+  assert.equal(await connected(f),true);
+  const saved = tokenRow(f).token_sealed;
+  const next = await flow(f);
+  for (const claimed of [0,1]) {
+    if (claimed) await f.call('/callback?state='+next.state+'&error=access_denied',{headers:{Cookie:next.cookie}});
+    assert.equal(tokenRow(f).claimed,claimed);
+    assert.ok(saved && tokenRow(f).token_sealed === saved);
+    const status = await f.call('/status',{headers:f.owner});
+    assert.equal(status.status,200);
+    const body = await status.json();
+    assert.equal(body.connected,false);
+    assert.deepEqual(body.scopes,[]);
+    assert.equal(body.enrollment.enrolled,false);
+    assert.equal(f.calls.provider.length,1);
+  }
+});
+
+test('browser return distinguishes a stale Google tab without clearing the pending sign-in', async t => {
+  const f = await fixture(t);
+  provider(t,f);
+  const pending = await flow(f);
+  const headers = {Cookie:pending.cookie,Accept:'text/html'};
+  const stale = await f.call(pending.callback+'&state=duplicate',{headers});
+  assert.equal(stale.status,303);
+  assert.equal(tokenRow(f).claimed,0);
+  assert.equal(stale.headers.get('Location'),PREFIX+'/result?retry=1');
+  assert.equal(stale.headers.get('Set-Cookie'),null);
+  const page = await f.call('/result?retry=1');
+  assert.match(await page.text(),/Sign-in could not be confirmed/);
+  assert.equal(f.calls.provider.length,0);
+  cleanReturn(await f.call(pending.callback,{headers}));
+  assert.equal(await connected(f),true);
+});

@@ -6,6 +6,9 @@ import worker from '../worker/src/index.js';
 import { readBankExport } from '../worker/src/lib/bank-export.js';
 import { importBankExport } from '../worker/src/lib/fin-import.js';
 import { renderCliCommands } from '../operations/cli-guidance.mjs';
+import { parseLedgerAccountKindArgs, runLedgerAccountKind } from '../operations/ledger-account-kind.mjs';
+import { parseLedgerLinkArgs, parseLedgerRekeyArgs, parseLedgerRemoveArgs, runLedgerLink, runLedgerRekey, runLedgerRemove } from '../operations/ledger-rekey.mjs';
+import { pastedWords } from './helpers/pasted-line.mjs';
 
 const path = '/api/admin/fin/import-bank-export';
 globalThis.fetch = async () => { throw new Error('network forbidden'); };
@@ -55,4 +58,32 @@ test('F05 real CLI handler reaches authenticated maintenance, rejects stale appr
 test('ledger recovery commands render through the platform CLI prefix', () => {
   const windows = { platform: 'win32', nodePath: 'C:\\runtime\\node.exe', scriptPath: 'C:\\fixture\\brain.mjs', env: { PATH: '' }, existsSync: () => false };
   assert.equal(renderCliCommands('brain ledger rekey', windows), renderCliCommands('brain setup', windows).replace(/ setup$/, ' ledger rekey'));
+});
+
+test('every ledger line to copy holds the owner\'s own manifest and works when it is pasted', async () => {
+  const manifest = process.platform === 'win32' ? "C:\\Users\\Robin Vale\\Robin's Brain\\brain.manifest.json" : "/Users/robin vale/robin's brain/brain.manifest.json";
+  const approve = 'a'.repeat(64), account = ['--account', 'file-4407'], pair = ['--manual', 'file-4407', '--live', 'simplefin-1'];
+  const say = async (parse, run, argv, receipt) => {
+    const said = [], args = parse([argv[0], manifest, ...argv.slice(1)]);
+    await run(args, { manifest: { brain: { domain: 'brain.invalid' } }, credential: () => 'k'.repeat(64), write: line => said.push(line),
+      fetchImpl: async () => Response.json({ blocked: false, complete: false, mutation_count: 0, dry_run: args.dryRun, plan_hash: approve, ...receipt }) });
+    return said.at(-1);
+  };
+  const rekey = (...argv) => say(parseLedgerRekeyArgs, runLedgerRekey, ['rekey', ...account, ...argv], { candidate_count: 1 });
+  const link = receipt => say(parseLedgerLinkArgs, runLedgerLink, ['link-accounts', ...pair, '--preview'],
+    { manual_account_slug: 'file-4407', live_account_slug: 'simplefin-1', action: 'link', ...receipt });
+  for (const [printed, action, ...rest] of [
+    [await say(parseLedgerRemoveArgs, runLedgerRemove, ['remove-import', ...account, '--preview'], { account_slug: 'file-4407', files: 1, rows: 3 }),
+      'remove-import', ...account, '--apply', '--approve', approve],
+    [await rekey('--preview'), 'rekey', ...account, '--apply', '--approve', approve],
+    [await rekey('--apply', '--approve', approve), 'rekey', ...account, '--preview'],
+    [await link(), 'link-accounts', ...pair, '--apply', '--approve', approve],
+    [await say(parseLedgerAccountKindArgs, runLedgerAccountKind, ['account-kind', '--account', '4407', '--kind', 'checking', '--role', 'asset', '--preview'],
+      { selector: '4407', action: 'review', kind: 'checking', role: 'asset',
+        accounts: [{ account_id: 1, account_slug: 'file-4407', mask: '4407', provider_kind: 'checking', provider_role: 'asset' }] }),
+    'account-kind', '--account', '4407', '--kind', 'checking', '--role', 'asset', '--apply', '--approve', approve],
+  ]) assert.deepEqual(pastedWords(printed, `ledger ${action}`), ['ledger', action, manifest, ...rest]);
+  // This one stands in the middle of a sentence.
+  const early = await link({ feed_still_brings: 'history' });
+  assert.ok(!early.includes('<') && early.includes(`${manifest.replace("'", process.platform === 'win32' ? "''" : `'"'"'`)}' --account file-4407 --preview`), early);
 });

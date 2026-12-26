@@ -80,6 +80,22 @@ export function parseGmailBinding(raw) {
   return b;
 }
 
+// Only a failed item read with a known identity can be deferred. Never
+// translate a page, a credential failure, a throttle or a budget into a skip.
+export const gmailItemFault = result => result?.cursor_blocking === true ||
+  (result?.reason === 'provider_unavailable' && result.itemRead === true) ||
+  ['invalid_response','invalid_message','response_too_large','timeout','invalid_attachment',
+   'attachment_identity_changed','attachment_size_changed','attachment_policy_changed'].includes(result?.reason);
+
+export function deferGmailItem(c,proposal) {
+  if (!c.pending || !exactKeys(proposal,['from','type']) || c.pending.attachments?.part) throw gmailRefreshError();
+  // Keep the manifest incomplete. In particular no child proof or typed
+  // terminal omission is invented for this position.
+  if (c.pending.attachments && ++c.pending.attachments.index < c.pending.attachments.total) return;
+  delete c.pending.attachments;
+  c.pending.ids.shift();
+}
+
 // The same read-only proposal codec runs in the Worker and on the laptop.
 // Message identities live in D1; no fetched message text enters the cursor.
 export function createGmailProposalReader({binding,sourceName,deps,verifyMailbox=true}) {
@@ -109,6 +125,7 @@ export function createGmailProposalReader({binding,sourceName,deps,verifyMailbox
       if(c.pending.attachments.part===0 && !context?.retained && !context?.removed && filesLeft--<=0)
         throw Object.assign(new Error('Attachment work will continue on the next refresh.'),{code:'budget'});
       const result=await readAttachment(c.pending.ids[0],c.pending.attachments,context,{...deps(budget),sourceName,policy:{since:bound.since}});
+      if(!budget.providerHold && gmailItemFault(result))return {from:cursor,type:'defer'};
       if(result.code)throw gmailRefreshError(result);
       return {from:cursor,type:'attachment',result};
     }
@@ -117,6 +134,12 @@ export function createGmailProposalReader({binding,sourceName,deps,verifyMailbox
     if(result.envelope?.metadata?.gmail_attachment_manifest&&!context&&loadContext)context=await loadContext();
     if(context?.complete&&context.meta.gmail_attachment_revision===result.envelope?.metadata?.gmail_attachment_revision)
       result.attachmentsComplete=true;
+    // A missing label/date cannot certify the end of a history walk.
+    // When there are siblings, keep this ID in the blocked-item ledger
+    // so that its policy check does not hold up the rest of the page.
+    if(result.cursor_blocking && c.pending.ids.length===1 && c.pending.nextPageToken===null)
+      throw gmailRefreshError(result,'unreadable');
+    if(!budget.providerHold && gmailItemFault(result))return {from:cursor,type:'defer'};
     if(result.code || result.cursor_blocking)throw gmailRefreshError(result,
       result.cursor_blocking ? 'unreadable' : undefined);
     return {from:cursor,type:'message',result};
@@ -137,6 +160,8 @@ export function transitionGmailProposal(proposal,cursor) {
       !Number.isSafeInteger(proposal.observedAt) || proposal.observedAt<0 ||
       p.nextPageToken!==null && (p.nextPageToken===c.pageToken || c.seenTokens.includes(p.nextPageToken)))throw gmailRefreshError();
     c.pending={ids:p.messageIds,nextPageToken:p.nextPageToken,endHistory:p.nextCursor,observedAt:proposal.observedAt};
+  } else if(proposal.type==='defer') {
+    deferGmailItem(c,proposal);
   } else if(proposal.type==='message' && c.pending) {
     if(!exactKeys(proposal,['from','type','result']))throw gmailRefreshError();
     const manifest=proposal.result?.envelope?.metadata?.gmail_attachment_manifest;

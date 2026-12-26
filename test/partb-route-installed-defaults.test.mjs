@@ -310,7 +310,7 @@ test("ordinary reconnect retains the money link with partial coverage and no bac
   assert.equal(apply.value.route_readiness.ready, false);
   assert.equal(apply.value.route_readiness.reason, "receipt_missing");
   assert.equal(apply.output.filter(line => line.includes(
-    "Claude is connected. The answer check has not confirmed yet.",
+    "Claude is connected. Your Brain will retry the answer check at the next daily refresh or health check.",
   )).length, 1);
   assert.deepEqual(state.requests.map(request => request.path), [
     "/api/rag/think", "/api/admin/brain/money-query",
@@ -320,7 +320,7 @@ test("ordinary reconnect retains the money link with partial coverage and no bac
     processSnapshot: () => ["claude"],
   }));
   assert.equal(openCheck.value?.reason, "claude_code_running");
-  assert.match(openCheck.output.join("\n"), /Claude is connected\. The answer check has not confirmed yet\./u);
+  assert.match(openCheck.output.join("\n"), /Claude is connected\. Your Brain will retry the answer check at the next daily refresh or health check\./u);
   assert.match(openCheck.output.join("\n"), /backend_timing_missing/u);
 
   worker.timing = () => ({ ...backendTiming(), route: "unified" });
@@ -413,7 +413,7 @@ test("a route receipt on a withheld or incomplete answer is not ready", async (t
       assert.equal(apply.value.route_readiness.reason, "answer_unproven");
       assert.equal(apply.value.route_readiness.money_link_verified, true);
       assert.doesNotMatch(apply.output.join("\n"), /Claude answer route ready/);
-      assert.equal(apply.output.filter(line => line.includes("Claude is connected. The answer check has not confirmed yet.")).length, 1);
+      assert.equal(apply.output.filter(line => line.includes("Claude is connected. Your Brain will retry the answer check at the next daily refresh or health check.")).length, 1);
     });
   }
 });

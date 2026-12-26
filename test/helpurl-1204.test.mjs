@@ -271,3 +271,125 @@ test('a known resolved URL survives unavailable local access even when sources c
   const collected=collectLocalHelpEvidence({checkup:{diagnostics:failure.helpDiagnostics},now:NOW});
   assert.match(buildHelpEvidence(collected,NOW),/Brain base URL: https:\/\/fixture.example.workers.dev/);
 });
+
+for (const duration of [61_000, 11 * 60_000, Infinity]) {
+  test(`fallback doctor: ${duration === Infinity ? 'never exits' : duration / 1000 + ' seconds'}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const deps = fixture(t);
+    const events = [], posts = [];
+    let runs = 0, reads = 0, receipt;
+    deps.write = text => events.push(text);
+    deps.readCheckup = () => { reads++; return receipt; };
+    deps.runCheckup = options => runReadOnlyHelpCheckup('fixture.json', {
+      ...options, run() {
+        runs++;
+        const child = new EventEmitter();
+        if (duration !== Infinity) setTimeout(() => {
+          receipt = { summary: 'The checkup passed. Help is still requested.', diagnostics: buildHelpEvidence(checkup(), NOW) };
+          child.emit('exit', 0, null);
+        }, duration);
+        return child;
+      },
+    });
+    deps.ask = async () => { events.push('decision'); return duration === Infinity ? 'no' : 'yes'; };
+    deps.fetch = async (_url, init) => {
+      posts.push(JSON.parse(init.body));
+      return Response.json({ ok: true, reference_id: posts[0].reference_id });
+    };
+    const pending = runSupportSend({ reply_to: 'owner@example.invalid' }, deps);
+    assert.equal(runs, 1);
+    t.mock.timers.tick(60_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, 1, 'still waiting after one minute');
+    assert.equal(posts.length, 0);
+    assert.ok(events.some(line => /still running/i.test(line)), 'progress while waiting');
+    t.mock.timers.tick(Math.min(duration, 15 * 60_000) - 60_000);
+    const result = await pending;
+    assert.equal(reads, 2);
+    const review = events.find(line => line.startsWith('Help with my Brain'));
+    assert.ok(review && events.indexOf(review) < events.indexOf('decision'));
+    if (duration === Infinity) {
+      assert.match(review, /checkup did not finish.*short.*decline/i);
+      assert.match(review, /CHECKUP_TIMEOUT/);
+      assert.doesNotMatch(review, /60 seconds/);
+      assert.equal(result.status, 'local');
+      assert.equal(posts.length, 0);
+    } else {
+      assert.equal(result.status, 'sent');
+      assert.equal(posts.length, 1);
+      assert.match(posts[0].diagnostics, /Source 1 gmail: broken \(AUTH_EXPIRED\)/);
+      assert.ok(review.includes(posts[0].diagnostics));
+      assert.doesNotMatch(review, /checkup did not finish|CHECKUP_TIMEOUT/i);
+    }
+    const count = events.length;
+    t.mock.timers.tick(16 * 60_000);
+    assert.equal(events.length, count, 'progress stopped');
+  });
+}
+
+test('a failed refresh retains partial evidence and warns before an explicit yes', async t => {
+  const deps = fixture(t);
+  let reads = 0, attempts = 0, posts = 0;
+  const events = [];
+  deps.write = text => events.push(text);
+  deps.runCheckup = async () => { attempts++; };
+  deps.readCheckup = () => ++reads === 1 ? undefined : {
+    summary: 'The check did not finish. Help is still needed.',
+    diagnostics: buildHelpEvidence({ ...checkup(), completed: false }, NOW),
+  };
+  deps.ask = async () => { events.push('decision'); return 'yes'; };
+  deps.fetch = async (_url, init) => {
+    events.push('post');
+    posts++;
+    const payload = JSON.parse(init.body);
+    assert.match(payload.diagnostics, /Source 1 gmail: broken/);
+    return Response.json({ ok: true, reference_id: payload.reference_id });
+  };
+  const result = await runSupportSend({ reply_to: 'owner@example.invalid' }, deps);
+  assert.deepEqual([attempts, reads, posts], [1, 2, 1]);
+  const warning = events.findIndex(line => /checkup did not finish.*short.*decline/i.test(line));
+  assert.ok(warning >= 0 && warning < events.indexOf('decision') && events.indexOf('decision') < events.indexOf('post'));
+  assert.equal(result.status, 'sent');
+  assert.match(events.at(-1), /^Sent\. Reference .*The note went out without a full checkup\./);
+});
+
+test('a fresh checkup goes directly to the same review without progress or a short-note warning', async t => {
+  const deps = fixture(t);
+  const output = [];
+  let runs = 0, reads = 0, decisions = 0;
+  deps.write = text => output.push(text);
+  deps.readCheckup = () => {
+    reads++;
+    return { summary: 'The checkup passed. Help is still requested.', diagnostics: buildHelpEvidence(checkup(), NOW) };
+  };
+  deps.runCheckup = () => { runs++; };
+  deps.ask = async () => { decisions++; return 'no'; };
+  const result = await runSupportSend({ reply_to: 'owner@example.invalid' }, deps);
+  assert.deepEqual([reads, runs, decisions], [1, 0, 1]);
+  assert.equal(result.status, 'local');
+  assert.match(output[0], /^Help with my Brain\nOnly the note shown/);
+  assert.match(output[0], /Source 1 gmail: broken/);
+  assert.doesNotMatch(output.join('\n'), /checkup did not finish|still running|short note/i);
+});
+
+test('a reused receipt of a stopped checkup warns before an explicit yes and on confirmation', async t => {
+  const deps = fixture(t);
+  const events = [];
+  let posts = 0;
+  // What doctor saves at its start. A stop before its end leaves only this, and every fact in it is unknown.
+  recordHelpCheckup({ productVersion: CURRENT_VERSION, completed: false, checks: [], sources: null }, deps);
+  deps.write = text => events.push(text);
+  deps.runCheckup = () => assert.fail('a receipt this recent is reused');
+  deps.ask = async () => { events.push('decision'); return 'yes'; };
+  deps.fetch = async (_url, init) => {
+    posts++;
+    return Response.json({ ok: true, reference_id: JSON.parse(init.body).reference_id });
+  };
+  const result = await runSupportSend({ reply_to: 'owner@example.invalid' }, deps);
+  assert.equal(result.status, 'sent');
+  assert.equal(posts, 1);
+  const warning = events.findIndex(line => /checkup did not finish.*short.*decline/i.test(line));
+  assert.ok(warning >= 0 && warning < events.indexOf('decision'));
+  assert.match(events[warning], /^Brain base URL: unknown$/mu);
+  assert.match(events.at(-1), /^Sent\. Reference .*The note went out without a full checkup\./);
+});

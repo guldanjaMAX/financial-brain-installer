@@ -887,6 +887,8 @@ const rowsOf = (db, sql, binds) => db.prepare(sql).all(...binds);
 test("source statements preserve shipped rows except the specified refresh outcome corrections", async () => {
   const db = migratedDb();
   await mixedFixture(db);
+  db.prepare("INSERT INTO corpus_stats(source,last_ingest_at) VALUES('drive',?) ON CONFLICT(source) DO UPDATE SET last_ingest_at=excluded.last_ingest_at")
+    .run(Date.parse("2026-09-10T00:00:00.000Z"));
 
   for (const includeFailureEvidence of [true, false]) {
     const before = rowsOf(db, originalInventorySql({ includeFailureEvidence }), [10001]);
@@ -948,8 +950,20 @@ test("source statements preserve shipped rows except the specified refresh outco
       ["run_refusal_reason", afterByName.get(row.name).run_refusal_reason],
       ["withheld_at", null], ["withheld_refused", null], ["withheld_reason", null],
     ];
+    // Two clocks follow the reason a source is held: the newest saved record, and
+    // the newest run that saved something, or that finished and confirmed something.
+    const arrivalColumns = name => {
+      const moved = db.prepare("SELECT * FROM sync_runs WHERE source=? ORDER BY started_at DESC LIMIT 40").all(name)
+        .filter(run => run.docs_added + run.docs_updated > 0 || run.finished_at !== null &&
+          (run.error === "GOOGLE_CONTENT_PENDING" || run.docs_unchanged > 0 && (run.error === null || run.walk_complete === 1)))
+        .map(run => run.finished_at ?? run.started_at);
+      return [["last_saved_at", db.prepare("SELECT last_ingest_at AS t FROM corpus_stats WHERE source=?").get(name)?.t ?? null],
+        ["last_moved_at", moved.length ? Math.max(...moved) : null]];
+    };
+    for (const clock of [0, 1]) assert.ok(corrected.some(row => arrivalColumns(row.name)[clock][1] !== null), `the comparison reaches clock ${clock}`);
     const expected = corrected.map(row => Object.fromEntries(Object.entries(row).flatMap(entry =>
-      entry[0] === "run_walk_complete" ? [entry, ["run_provider_check_complete", row.run_lane === null ? null : 0]]
+      entry[0] === "stale_reason" ? [entry, ...arrivalColumns(row.name)]
+        : entry[0] === "run_walk_complete" ? [entry, ["run_provider_check_complete", row.run_lane === null ? null : 0]]
         : entry[0] === "last_stored_ingest_at" ? [entry, ["newest_item_at", row.physical_documents ? Date.parse("2026-08-01T00:00:00.000Z") : null]]
         : entry[0] === "first_run_started_at" ? [entry, ["last_walk_at", db.prepare(
           "SELECT max(finished_at) AS t FROM sync_runs WHERE source=? AND error IS NULL AND docs_failed=0 AND metrics_version=1 AND walk_complete=1 AND (provider_check_complete=1 OR (docs_refused=0 AND refusal_reason IS NULL)) AND started_at<=finished_at"

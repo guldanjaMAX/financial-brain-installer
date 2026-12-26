@@ -12,9 +12,11 @@ import { signInHelpLine, isSignInHelpLine } from './worker/src/lib/provider-sign
 import { helpWireVersion } from './worker/src/lib/version.js';
 import { buildHelpReasonLines, HELP_REASONS_HEADER, validHelpReasonLine } from './help-reasons.mjs';
 import { helpBankCode, helpHttpFields } from './worker/src/lib/help-bank-codes.js';
+import { DAILY_MISSED_AFTER_H } from './worker/src/lib/health-causes.js';
+import { dailySlotTimes } from './operations/health-causes.mjs';
 
 import { codes, HELP_CHECKUP_FAILURES, commands, kinds as intakeKinds, states as intakeStates, bankStates, parts, results, steps,
-  gmailAttachmentFields, gmailAttachmentLine, gmailStopFields, gmailStopLine, prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
+  HELP_DAILY_MISSED_LINES, helpAnswerReasonLines, gmailAttachmentFields, gmailAttachmentLine, gmailStopFields, gmailStopLine, prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
   projectHelpCloudConnections, helpBankTieOut, projectHelpCalendar, projectHelpDaily, HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
 const version = value => intakeVersion(helpWireVersion(value));
 const kinds = new Set([...intakeKinds, 'granola']);
@@ -77,7 +79,10 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
       if(v.failure_detail)failureRows.push(sourceFailureDetailLine({...s,last_failure:v.failure_detail},n,'Drive'));
       const values=['trashed','removed_or_access_lost','folder_descendant_review','other'].filter(k=>Object.hasOwn(r,k)).map(k=>r[k]);
       const total=values.length && values.every(v=>Number.isSafeInteger(v)&&v>=0)?values.reduce((a,b)=>a+b,0):null;
-      sourceRows.push(`Drive ${n}: pending decisions: ${number(total)}; trashed: ${number(r.trashed)}; removed or access lost: ${number(r.removed_or_access_lost)}; folder descendant review: ${number(r.folder_descendant_review)}; other: ${number(r.other)}; matching held documents: ${number(v.matching_held)}; comparison: ${pick(new Set(['checkpoint','worker-inventory']),v.match_basis)}`);
+      const folderChecks=v.internal_checks?.folders, fileChecks=v.internal_checks?.files;
+      const checks=[folderChecks,fileChecks].every(n=>Number.isSafeInteger(n)&&n>=0) ? folderChecks+fileChecks : 0;
+      if(checks) sourceRows.push(`Drive ${n}: internal checks that clear by themselves: ${number(checks)}; folder changes: ${number(folderChecks)}; skipped files: ${number(fileChecks)}`);
+      if(!checks || total!==0) sourceRows.push(`Drive ${n}: pending decisions: ${number(total)}; trashed: ${number(r.trashed)}; removed or access lost: ${number(r.removed_or_access_lost)}; folder descendant review: ${number(r.folder_descendant_review)}; other: ${number(r.other)}; matching held documents: ${number(v.matching_held)}; comparison: ${pick(new Set(['checkpoint','worker-inventory']),v.match_basis)}`);
       const f=v.dry_run ?? {};
       sourceRows.push(`Drive ${n} dry run: at: ${date(f.at,now)}; scanned: ${number(f.scanned)}; prepared: ${number(f.prepared)}; skipped: ${number(f.skipped)}; would remove: ${number(f.would_remove)}; unsupported candidates: ${number(f.unsupported_candidates)}; images: ${number(f.images)}; extensionless: ${number(f.extensionless)}; shortcuts: ${number(f.shortcuts)}`);
     }
@@ -100,6 +105,7 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
   lines.push(`Document citation check: ${a.document===true?'pass':a.document===false?'not-checked':'unknown'} (${a.document===true?'CHECK_OK':a.document===false?'DOCUMENT_CITATION_UNVERIFIED':'NOT_RECORDED'})`);
   append('questions',questions.map(q=>q?.question==null?`Answer receipt: not-checked (${helpEvidenceCode(q?.reason_code)})`:
     `Question ${number(q?.question)}: ${pick(new Set(['pass','fail','not-checked']),q?.status)} (${helpEvidenceCode(q?.reason_code)}); coverage: ${pick(new Set(['verified','limited','no_records','incomplete']),q?.coverage)}; difference: ${pick(new Set(['none','small','large']),q?.difference)}`),DETAIL_BUDGET);
+  lines.push(...helpAnswerReasonLines(observedQuestions));
   if(!questions.length)lines.push('Answer questions: unknown (NOT_RECORDED)');
   const copies=Array.isArray(d.copies)?d.copies:[];
   lines.push(`Installed copies observed: ${Array.isArray(d.copies)?copies.length:'unknown'}`);
@@ -115,6 +121,7 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
   lines.push(`Daily schedule: ${schedule(d.daily)}; next run: ${schedule(d.daily)==='off'?'none':date(d.daily_next_run,now,true)}`);
   const dailyResult=projectHelpDaily({last_result:d.daily_last_result,last_run_at:d.daily_last_run_at,observed_at:d.observed_at},now);
   lines.push(`Daily last result: ${dailyResult.last_result}; last run: ${date(dailyResult.last_run_at,now)}; age hours: ${number(dailyResult.last_run_age_h)}; observed at: ${date(dailyResult.observed_at,now)}; available: ${bool(dailyResult.available)}`);
+  if(Object.hasOwn(HELP_DAILY_MISSED_LINES,d.daily_missed ?? ''))lines.push(HELP_DAILY_MISSED_LINES[d.daily_missed]);
   const dailySources=Array.isArray(d.daily_sources)&&d.daily_sources.every(s=>s&&number(s.source)!=='unknown'&&s.source>0)?d.daily_sources:null;
   lines.push(`Daily sources: ${dailySources===null?'unknown':dailySources.length?dailySources.slice(0,100).map(s=>`source ${number(s.source)} ${pick(kinds,s.kind)}`).join(', '):'none'}${dailySources?.length>100?`; omitted: ${dailySources.length-100}`:''}`);
   const banks=Array.isArray(d.bank)?d.bank:[];
@@ -134,7 +141,11 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
   try {if(typeof journal==='string')events=journal.trim().split('\n').filter(Boolean).map(s=>{try{return JSON.parse(s);}catch{return {error_code:'INVALID_DATA'};}});} catch { /* Independent of every other collection. */ }
   const tail=events.slice(-40);
   lines.push(`Journal events: included: ${tail.length}; omitted older: ${Math.max(0,events.length-tail.length)}`);
-  append('journal',tail.map((e,i)=>`Journal ${i+1}: ${date(e?.timestamp,now)}; command: ${pick(commands,e?.command)}; code: ${helpEvidenceCode(e?.error_code)}`),DETAIL_BUDGET);
+  append('journal',tail.map((e,i)=>{
+    const kind = e?.source === 'local' ? 'upload' : pick(intakeKinds, e?.source);
+    const source = e?.command === 'ingest' ? `; source: ${kind}` : '';
+    return `Journal ${i+1}: ${date(e?.timestamp,now)}; command: ${pick(commands,e?.command)}; code: ${helpEvidenceCode(e?.error_code)}${source}`;
+  }),DETAIL_BUDGET);
   const run=d.run ?? {},rawLines=Array.isArray(run.lines)?run.lines:[];
   lines.push(`Latest run: ${pick(new Set(['doctor','update','installer']),run.kind)}; at: ${date(run.time,now)}; lines: ${Math.min(30,rawLines.length)}; omitted older: ${Math.max(0,rawLines.length-30)}`);
   append('run',rawLines.slice(-30).map((s,i)=>`Run line ${i+1}: ${sanitizeHelpRunLine(s)} (content redacted)`),DETAIL_BUDGET);
@@ -199,7 +210,12 @@ export function completeHelpEvidence(text,{journal,journalError,now,productVersi
   if(index>=0)rows[index]=`Collection journal: ${journalError?'failed':journal===undefined?'unavailable':'ok'} (${journalError?helpEvidenceCode(journalError.code):journal===undefined?'NOT_RECORDED':'CHECK_OK'})`;
   const checkIndex=rows.findIndex(s=>s.startsWith('Collection checks:'));
   if(checkupError&&checkIndex>=0)rows[checkIndex]=`Collection checks: failed (${helpEvidenceCode(checkupError.code ?? 'RECEIPT_INVALID')})`;
-  if(checkupAttemptError){
+  // The legacy wire sentence hardcodes a 60-second deadline. For a different
+  // limit use the existing collection code, without misreporting the duration.
+  if(checkupAttemptError?.code==='CHECKUP_TIMEOUT' && checkupAttemptError.timeoutMs != null &&
+      checkupAttemptError.timeoutMs!==60_000 && checkIndex>=0){
+    rows[checkIndex]='Collection checks: failed (CHECKUP_TIMEOUT)';
+  }else if(checkupAttemptError){
     const code=HELP_CHECKUP_FAILURES.has(checkupAttemptError.code)?checkupAttemptError.code:'CHECKUP_FAILED';
     rows.push(`Checkup unavailable: ${HELP_CHECKUP_FAILURES.get(code)} (${code}).`);
   }
@@ -270,11 +286,24 @@ function applyLocalIssue(s,issue,now){
   return true;
 }
 
+/** Did the last planned daily pass without a finished run? Unknown stays silent. */
+export function localDailyMissed(manifest,daily,now) {
+  const slots=daily?.enabled===true?dailySlotTimes(manifest,new Date(now)):null;
+  if(!slots || now<=slots.last.getTime()+DAILY_MISSED_AFTER_H*3_600_000)return undefined;
+  const ran=Date.parse(daily.last_run_at);
+  if(!Number.isFinite(ran))return undefined;
+  // A start a minute early is a clock difference, not yesterday's run.
+  const open=ran<slots.last.getTime()-60_000 || daily.last_result==='failed' ||
+    daily.last_result==='deferred' && !['daily_slot_already_checked','daily_no_source_check'].includes(daily.reason_code);
+  return !open?undefined:daily.reason_code==='definition_obsolete'?'repair':'missed';
+}
+
 /** Reuse already-observed doctor data and local checkpoints, never rerun a check. */
 export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},daily,workerSchedule,now=Date.now(),readJson=readHelpLocalJson,installedCopies=[],home=checkup.helpHome,sealed=false}={}) {
   const d={...checkup.diagnostics,observed_at:new Date(now).toISOString(),brain_host:manifest.brain?.domain ?? checkup.diagnostics?.brain_host,
     os_version:release(),copies:installedCopies.length?installedCopies:[{version:checkup.productVersion}],daily:daily?.enabled,
     daily_last_result:daily?.last_result,daily_last_run_at:daily?.last_run_at,
+    daily_missed:localDailyMissed(manifest,daily,now),
     daily_next_run:daily?.next_run_at,daily_proof:daily?.reasonEvidence,collection:[...(checkup.diagnostics?.collection??[])]};
   const mark=(part,status,code)=>d.collection.push({part,status,code});
   if(number(d.schema)!=='unknown')mark('schema','ok','CHECK_OK');
@@ -334,10 +363,15 @@ export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},da
       if(typeof s.name!=='string'||!/^[A-Za-z0-9_-]{1,100}$/u.test(s.name))throw Object.assign(new Error(),{code:'UNSAFE_FILE'});
       const state=readJson(join(root,`.brain-ingest-${s.name}.json`));
       const decisions={trashed:0,removed_or_access_lost:0,folder_descendant_review:0,other:0};let matched=0;
+      const internal_checks={folders:0,files:0};
       const pending=state.drive_pending_removals;
       if(!pending||typeof pending!=='object'||Array.isArray(pending))throw Object.assign(new Error(),{code:'INVALID_DATA'});
       for(const [uid,r] of Object.entries(pending)){
-        const k=r?.reason==='trashed'?'trashed':r?.reason==='removed_or_access_lost'?'removed_or_access_lost':['folder_changed','folder_change','folder_descendant_review','left_configured_roots'].includes(r?.reason)?'folder_descendant_review':'other';
+        const held=Object.hasOwn(state.done??{},uid)||state.drive_accepted_parts?.[uid]||r?.stored_verified||
+          state.drive_restore_pending?.[uid]||state.ingest_pending_families?.[uid];
+        if(!held && r?.reason==='folder_change_needs_descendant_review'){internal_checks.folders++;continue;}
+        if(!held && r?.reason==='source_policy'){internal_checks.files++;continue;}
+        const k=r?.reason==='trashed'?'trashed':r?.reason==='removed_or_access_lost'?'removed_or_access_lost':['folder_changed','folder_change','folder_descendant_review','folder_change_needs_descendant_review','left_configured_roots'].includes(r?.reason)?'folder_descendant_review':'other';
         decisions[k]++;if(Object.hasOwn(state.done??{},uid))matched++;
       }
       let dryRun;
@@ -347,7 +381,7 @@ export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},da
         feedCaughtUp:state.drive_incremental_last_run?.feed_caught_up,
         blocked:Boolean(state.drive_incremental_last_run?.progress_checked !== true || state.drive_change_page || state.drive_removal_recheck_error ||
           state.drive_repair && state.drive_repair.phase !== 'done'),
-      }),decisions,matching_held:matched,match_basis:'checkpoint',dry_run:dryRun??state.help_full_walk_dry_run};
+      }),decisions,internal_checks,matching_held:matched,match_basis:'checkpoint',dry_run:dryRun??state.help_full_walk_dry_run};
       s.pending=Object.keys(pending).length;s.unsupported=Object.values(state.drive_failures??{})
         .filter(f=>f?.retryable===false&&['unsupported_extension','unsupported_google_type'].includes(f?.code)).length;
       mark('sources','ok','CHECK_OK');

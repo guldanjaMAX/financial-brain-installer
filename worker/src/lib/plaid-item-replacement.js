@@ -1,4 +1,4 @@
-import { bankAttemptStatement, bankErrorStatement } from './bank-feed-health.js';
+import { bankAttemptStatement, bankErrorStatement, bankOwnerRecoveryRequired } from './bank-feed-health.js';
 import { bankCoverageGaps } from './bank-coverage-intervals.js';
 import { moneyMinorText } from './money-format.js';
 import { bankFeedConfig, tenantReference, encryptAccessReference, decryptAccessReference, accountKindFor } from './bank-feed.js';
@@ -102,9 +102,14 @@ async function operation(env,ref) {
   if(!op) fail('replacement_not_found');
   return op;
 }
+// Cloudflare binds the version as an object; a plain text id is also accepted.
+const deploymentId = env => {
+  const id=env.INGEST_VERSION?.id ?? env.INGEST_VERSION;
+  return typeof id==='string' && id ? id : null;
+};
 async function verifyDiagnosis(env,op) {
   const diagnostic=await inspectBankCustody(env,await oldItem(env,op.old_item_ref));
-  const identity=JSON.stringify([diagnostic.code,diagnostic.reference_fingerprint,diagnostic.key_fingerprint,env.INGEST_VERSION]);
+  const identity=JSON.stringify([diagnostic.code,diagnostic.reference_fingerprint,diagnostic.key_fingerprint,deploymentId(env)]);
   if(identity!==op.diagnosis_json || diagnostic.code!=='BANK_ACCESS_REFERENCE_UNREADABLE') fail('replacement_custody_changed');
 }
 async function oldItem(env,ref) {
@@ -117,7 +122,7 @@ export async function replacementPreview(env,{itemRef,now}={}) {
   const diagnostic=await inspectBankCustody(env,item);
   const existing=await one(env,`SELECT operation_ref,state FROM plaid_item_replacements WHERE tenant_id=? AND (old_item_ref=? OR new_item_ref=?)
     AND state NOT IN ('cancelled','rolled_back') AND NOT (state='active' AND new_item_ref=?)`,tenant(env),itemRef,itemRef,itemRef);
-  const deployment=typeof env.INGEST_VERSION==='string' && env.INGEST_VERSION ? env.INGEST_VERSION : null;
+  const deployment=deploymentId(env);
   const eligible=env.BANK_FEED_PROVIDER==='plaid' && item.environment===(env.BANK_FEED_ENV || 'sandbox') && deployment!==null &&
     !item.removed_at && ['error','reauth_required'].includes(item.status) && diagnostic.code==='BANK_ACCESS_REFERENCE_UNREADABLE' &&
     data.plaid_revocation_outbox.length===0 && !existing;
@@ -137,7 +142,7 @@ export async function approveReplacement(env,{itemRef,approve,expiresAt,confirmU
   const op={tenant_id:tenant(env),operation_ref:crypto.randomUUID(),old_item_ref:itemRef,revision:0};
   await env.DB.batch([snapshotGuard(env,itemRef,plan._snapshot),statement(env,`INSERT INTO plaid_item_replacements
     (tenant_id,operation_ref,old_item_ref,state,snapshot_json,plan_hash,diagnosis_json,approved_at,expires_at,updated_at)
-    VALUES (?,?,?,'owner_approved',?,?,?,?,?,?)`,op.tenant_id,op.operation_ref,itemRef,plan._snapshot,approve,JSON.stringify([plan.diagnostic.code,plan.diagnostic.reference_fingerprint,plan.diagnostic.key_fingerprint,env.INGEST_VERSION]),now,expiresAt,now),audit(env,op,'owner_approved_preserve_history',now)]);
+    VALUES (?,?,?,'owner_approved',?,?,?,?,?,?)`,op.tenant_id,op.operation_ref,itemRef,plan._snapshot,approve,JSON.stringify([plan.diagnostic.code,plan.diagnostic.reference_fingerprint,plan.diagnostic.key_fingerprint,deploymentId(env)]),now,expiresAt,now),audit(env,op,'owner_approved_preserve_history',now)]);
   return replacementStatus(env,{operationRef:op.operation_ref});
 }
 export async function replacementLink(env,{operationRef,url,fetchImpl,now}={}) {
@@ -270,7 +275,10 @@ export async function stageReplacement(env,{operationRef,fetchImpl,autoAdmit=fal
     if(scheduled) await env.DB.batch([guard(),latch(env,op,1),bankAttemptStatement(env,op.tenant_id,op.new_item_ref,now,true),latch(env,op,0)]);
     const access=await decryptAccessReference(env,{ciphertext:item.access_ciphertext,iv:item.access_iv,keyVersion:item.key_version});
     const authority=await callPlaid(env,'/item/get',{access_token:access},{fetchImpl});
-    if(authority?.item?.item_id!==op.new_item_ref || authority.item.institution_id!==predecessor.institution_ref || authority.item.error) fail('replacement_institution_mismatch');
+    if(authority?.item?.item_id!==op.new_item_ref || authority.item.institution_id!==predecessor.institution_ref) fail('replacement_institution_mismatch');
+    // The same bank says itself what is wrong. Its own code leads the owner to a new sign-in.
+    const refused=authority.item.error?.error_code;
+    if(authority.item.error) fail(bankOwnerRecoveryRequired(refused) ? refused : 'replacement_institution_mismatch');
     const accountResponse=await callPlaid(env,'/accounts/get',{access_token:access},{fetchImpl});
     if(!Array.isArray(accountResponse?.accounts) || !accountResponse.accounts.length || accountResponse.accounts.length>100) fail('replacement_inventory_invalid');
     const accounts=accountResponse.accounts.map(a=>({...normaliseAccount(a),observed_at:now}));
@@ -335,6 +343,25 @@ export async function stageReplacement(env,{operationRef,fetchImpl,autoAdmit=fal
 const cleanName = v => String(v || '').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
 const sameMoney = (a,b) => a.currency===b.currency && a.amount===b.amount_minor && a.direction===b.direction &&
   a.date===b.posted_on && a.pending===b.pending && !b.removed_at && b.superseded_by_id===null;
+// A bank that comes back lists its whole history again under new provider ids,
+// so only the facts can say that a payment is already saved: the same account,
+// day, amount, direction, state and name. Each saved payment is used once and
+// never when a provider id already names it. An equal payment too many, or any
+// other difference, stays with the owner.
+function matchRelistedPayments(unnamed,named,itemRef,data,decisions,names) {
+  const heads=new Map(data.plaid_occurrence_heads.map(h=>[h.origin_row_id,h.head_row_id])),description=new Map(names.map(n=>[n.id,cleanName(n.description)]));
+  const taken=new Set([...named,...decisions.filter(d=>d.action!=='review').map(d=>d.old_row_id),
+    ...data.plaid_occurrence_identities.filter(i=>i.item_ref===itemRef).map(i=>heads.get(i.origin_row_id))]);
+  const facts=(...values)=>JSON.stringify(values), saved=new Map();
+  for(const t of data.fin_transactions) if(!t.removed_at && t.superseded_by_id===null && !taken.has(t.id) && description.get(t.id)) {
+    const key=facts(t.account_slug,t.posted_on,t.currency,t.amount_minor,t.direction,t.pending,description.get(t.id));
+    saved.set(key,[...(saved.get(key) || []),t.id]);
+  }
+  for(const {e,decision:d} of unnamed) {
+    const id=saved.get(facts(d.account_slug,e.date,e.currency,e.amount,e.direction,e.pending,cleanName(e.name)))?.shift();
+    if(id!==undefined) Object.assign(d,{action:'duplicate',old_row_id:id,evidence:'Same account, day, amount and name as one saved payment.'});
+  }
+}
 export async function reviewReplacement(env,{operationRef,mappings=[],choices=[],intervals=[],expiresAt=null,now}={}) {
   now=stamp(now); const op=await operation(env,operationRef);
   if(!['history_review','rolled_back','active'].includes(op.state)) fail('replacement_review_not_ready');
@@ -366,7 +393,7 @@ export async function reviewReplacement(env,{operationRef,mappings=[],choices=[]
       AND d.revision=e.revision AND d.event_index=e.event_index) ORDER BY e.revision,e.event_index`,op.tenant_id,operationRef);
   const aliases=await rows(env,'SELECT * FROM plaid_replacement_aliases WHERE tenant_id=? AND operation_ref=?',op.tenant_id,operationRef);
   const itemRefs=(await rows(env,'SELECT item_ref FROM plaid_replacement_item_lineage WHERE tenant_id=? AND operation_ref=? ORDER BY item_ref',op.tenant_id,operationRef)).map(i=>i.item_ref);
-  const seenIds=new Set();
+  const seenIds=new Set(), named=new Set(), unnamed=[];
   const decisions=events.map(event=>{
     const e=JSON.parse(event.payload_json), binding=accountPlans.find(p=>p.provider_id===e.account);
     const alias=aliases.find(a=>a.provider_id===e.id), pendingAlias=aliases.find(a=>a.provider_id===e.pending_id);
@@ -382,6 +409,7 @@ export async function reviewReplacement(env,{operationRef,mappings=[],choices=[]
     };
     const identity=resolveIdentity(e.id,alias);
     const pending=resolveIdentity(e.pending_id,pendingAlias);
+    for(const t of [...identity,...pending]) named.add(t.id);
     const prior=data.fin_transactions.filter(t=>e.operation==='removed' || t.account_slug===(binding?.account_slug || alias?.account_slug) || identity.includes(t) || pending.includes(t));
     const same=identity.filter(t=>e.operation!=='removed' && t.account_slug===binding?.account_slug && sameMoney(e,t));
     const admissionConflict=e.operation!=='added' || identity.length>0 || pending.length>0 || !!alias || !!pendingAlias;
@@ -414,15 +442,20 @@ export async function reviewReplacement(env,{operationRef,mappings=[],choices=[]
     if(!binding && e.operation!=='removed') action='review';
     if(e.operation==='removed' && !alias && !oldRow) action='review';
     if(seenIds.has(e.id)) action='review'; // Mutation pages need occurrence-by-occurrence reconciliation.
+    const relisted=action==='review' && !choice && binding && !admissionConflict && !seenIds.has(e.id);
     seenIds.add(e.id);
     const savedRow=oldRow || identity[0] || pending[0];
     const amount=e.amount ?? savedRow?.amount_minor,currency=e.currency || savedRow?.currency;
-    return {event_revision:event.revision,event_index:event.event_index,provider_id:e.id,account_slug:binding?.account_slug || savedRow?.account_slug || null,
+    const decision={event_revision:event.revision,event_index:event.event_index,provider_id:e.id,account_slug:binding?.account_slug || savedRow?.account_slug || null,
       date:e.date || savedRow?.posted_on || null,amount_minor:amount ?? null,currency:currency || null,direction:e.direction || savedRow?.direction || null,
       action,old_row_id:oldRow?.id || null,evidence,digest:event.digest,
       amount_text:amount===undefined ? 'amount unknown' : currency+' '+moneyMinorText(amount,currency),
       saved_occurrences:prior.filter(t=>identity.includes(t) || pending.includes(t) || !t.removed_at && t.superseded_by_id===null && (t.amount_minor===e.amount || t.external_id===e.pending_id)).map(t=>({id:t.id,account_slug:t.account_slug,date:t.posted_on,currency:t.currency,direction:t.direction,amount_minor:t.amount_minor,amount_text:t.currency+' '+moneyMinorText(t.amount_minor,t.currency),pending:t.pending,withdrawn:!!t.removed_at}))};
+    if(relisted) unnamed.push({e,decision});
+    return decision;
   });
+  if(unnamed.length) matchRelistedPayments(unnamed,named,op.new_item_ref,data,decisions,
+    await rows(env,`SELECT id,description FROM fin_transactions WHERE ${SCOPE}`,op.tenant_id,op.old_item_ref));
   // A provider pending removal retires an observation, not its posted successor.
   // Keep both audited decisions, with only the correction consuming the old head.
   for(const d of decisions) if(d.action==='remove') {
@@ -501,7 +534,9 @@ export async function activateReplacement(env,{operationRef,approve,mappings,cho
   if(!successor || successor.removed_at || successor.environment!==old.environment) fail('replacement_candidate_changed');
   const pairs=[];
   for(const p of plan._accounts) pairs.push({before:p.previous,after:{...p.previous,source_feed:source(op.new_item_ref),external_ref:await plaidPublicAccountRef(op.tenant_id,op.new_item_ref,p.provider_id)}});
-  const resolved=plan.decisions.filter(d=>d.action!=='review');
+  // Only what the statements below read: D1 refuses a text over 2,000,000 bytes.
+  const resolved=plan.decisions.filter(d=>d.action!=='review').map(({event_revision,event_index,action,old_row_id,evidence,pending_observation_row_id})=>
+    ({event_revision,event_index,action,old_row_id,evidence,pending_observation_row_id}));
   const data=JSON.parse(plan._snapshot),coveragePlans=[];
   for(const p of plan._accounts) {
     const legacy=data.fin_account_coverage.find(c=>c.account_slug===p.account_slug && c.coverage_status==='complete' && c.basis_state==='confirmed' && c.superseded_by_id===null);
@@ -651,7 +686,7 @@ export async function replacementStatus(env,{operationRef}={}) {
   return {operation_ref:operationRef,state:op.state,revision:op.revision,published_revision:op.published_revision,
     open_review_count:open.length,open_review_items:open,sync_completion:completion,
     staged_events:count.n,can_resume_review:op.state==='rolled_back' && (count.n>0 || open.length>0),history_kept:true,revoked_at_provider:false,
-    detail:op.state==='active' ? 'Replacement is active. Sync can continue. '+open.length+' saved activity items need review; their affected periods remain provisional. Compare those occurrences with your statement. Old bank permission was not revoked.' :
+    detail:op.state==='active' ? 'Replacement is active. Sync can continue. '+(open.length ? open.length+' saved activity items need review; their affected periods remain provisional. Compare those occurrences with your statement.' : 'No payment needs your review.')+' Old bank permission was not revoked.' :
       op.state==='rolled_back' ? 'Accounts point to the old connection. Saved facts and unresolved activity are kept. Review retained activity, then explicitly resume and confirm a handover if you choose to use the replacement again.' :
       op.state==='outcome_unknown' || op.state==='exchange_claimed' ? 'The bank sign-in result is uncertain. Resume this same recovery; do not start another sign-in.' :
       'Saved history is kept. Continue this recovery to review accounts and overlapping activity.'};

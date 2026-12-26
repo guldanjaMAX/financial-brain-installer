@@ -1,5 +1,5 @@
 import { unknownMoneyConfidence } from './money-confidence.js';
-import { isoDay, shiftDay } from './money-query-budget.js';
+import { isoDay, shiftDay, moneyDateRange } from './money-query-budget.js';
 
 const fields = new Set(['preset', 'measure', 'period', 'period_from', 'period_to', 'account_slugs', 'time_zone', 'include_coverage']);
 const columns = { received: 'income_minor', spent: 'expense_minor', deposits: 'amount_minor' };
@@ -26,6 +26,8 @@ function summaryPeriod(body, today) {
 }
 
 export function prepareMoneySummary(body, asOf) {
+  body = moneyDateRange(body);
+  if (!body) return null;
   const period = summaryPeriod(body, asOf.date);
   const { measure, account_slugs, time_zone } = body;
   if (!period || !Object.keys(body).every(key => fields.has(key)) || typeof measure !== 'string' || !Object.hasOwn(columns, measure) ||
@@ -92,6 +94,9 @@ export function moneySummaryReply(summary, result, example) {
     }),
     ...(data_label && { data_label }),
     rows, row_count: rows.length, complete, truncated,
+    ...(result.possible_moves_minor && { possible_moves_minor: result.possible_moves_minor }),
+    ...(result.possible_overstatement && { possible_overstatement: result.possible_overstatement }),
+    ...(result.possible_income && { possible_income: result.possible_income }),
     ...(evidence.deposit_parts && { deposit_parts: evidence.deposit_parts }),
     evidence: { covered: { count: names.length, names }, accounts: flagged,
       ...(missing.length && { missing_account_slugs: missing }) },

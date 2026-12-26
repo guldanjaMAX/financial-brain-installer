@@ -1,25 +1,37 @@
 import { readWithPostingChecks } from './ledger-reader.js';
 import {withOwnerCorrections} from './save-anything.js';
-import { readBankBalanceChecks, moneyBankBalanceChecks, bankComparisonUnresolved } from './bank-balance-tie-out.js';
+import { readBankBalanceChecks, moneyBankBalanceChecks, bankComparisonReason, bankComparisonUnresolved } from './bank-balance-tie-out.js';
 import { bankAnswer, bankAnswerSql } from './bank-link-answers.js';
 import { cleanMoneyCtes } from './clean-money.js';
 import { latestBalances } from './money-balances.js';
 import { describeAccounts, fitOverview, OVERVIEW_DETAIL_MAX_BYTES, shortenUncertainAmounts } from './money-reply-fit.js';
 import { queryMoney } from './money-query.js';
 import { accountKindReviewSql, applyAccountKindReview } from './fin-account-kinds.js';
-import { compactMoneyAccountMetadata, MONEY_OVERVIEW_NEXT_STEP, overviewConfidenceText, unavailableMoneyOverview } from './money-query-contract.js';
+import { compactMoneyAccountMetadata, MONEY_DAY_ARGUMENTS, MONEY_OVERVIEW_NEXT_STEP, overviewConfidenceText, unavailableMoneyOverview, unreadMoneyDays } from './money-query-contract.js';
 import { confidenceText, unknownMoneyConfidence, limitMoneyConfidence, moneyAccountHistorySql, moneyAccountStart, verifiedMoneySyncInstant } from './money-confidence.js';
 import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
-import { assignedMoneyFeedSql, assignedMoneyFeedSyncSql, moneyDataLabel, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
+import { MATERIALIZED_SANDBOX_SCOPE, assignedMoneyFeedSql, assignedMoneyFeedSyncSql, moneyDataLabel, moneyItemEnvironmentSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { importedCopyNotes } from './feed-import-copies.js';
-import { shownDigits } from './money-format.js';
+import { moneyPresentation, shownDigits } from './money-format.js';
+import { moneyDayArguments } from './local-date-time.js';
+import { isoDay, moneyDateRange, POSTING_DATE_FLOOR } from './money-query-budget.js';
 
 const unavailable = () => Object.assign(new Error('Could not read this part of the money overview.'),
   { code: 'MONEY_OVERVIEW_UNAVAILABLE' });
-const invalid = () => Object.assign(new Error('The money overview takes an empty JSON object.'), { code: 'MONEY_OVERVIEW_INVALID' });
+export const OVERVIEW_ARGUMENTS_TEXT = 'The money overview takes only dates: from and through, or period_from and period_to.';
+const invalid = () => Object.assign(new Error(OVERVIEW_ARGUMENTS_TEXT), { code: 'MONEY_OVERVIEW_INVALID' });
 const dayAfter = (day, offset) => new Date(Date.parse(day + 'T12:00:00Z') + offset * 86400000).toISOString().slice(0, 10);
 
-function calendar(zone, instant) {
+// The days a chat asked for, under either pair of names. No dates mean the
+// last twelve months. A word instead of dates says why they cannot be used.
+function askedDays(days, timeZone) {
+  const range = moneyDateRange(moneyDayArguments(days, timeZone));
+  if (!range) return 'date_conflict';
+  const { period_from: from, period_to: to } = range;
+  return [from, to].some(day => day !== undefined && (!isoDay(day) || day < POSTING_DATE_FLOOR)) || from > to ? 'date_unclear' : { from, to };
+}
+
+function calendar(zone, instant, asked) {
   let timeZone = zone, basis = 'configured', format;
   try {
     if (typeof zone !== 'string' || !zone) throw new Error();
@@ -30,25 +42,62 @@ function calendar(zone, instant) {
   }
   const parts = Object.fromEntries(format.formatToParts(instant).map(p => [p.type, p.value]));
   const today = `${parts.year}-${parts.month}-${parts.day}`;
+  // One reply holds twelve months, the newest ones of a longer period.
+  const end = asked.to < today ? asked.to : today;
   const months = Array.from({ length: 12 }, (_, i) => {
-    const first = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 12 + i, 1)).toISOString().slice(0, 10);
-    const next = new Date(Date.UTC(Number(first.slice(0, 4)), Number(first.slice(5, 7)), 1)).toISOString().slice(0, 10);
-    return { month: first.slice(0, 7), from: first, through: i === 11 ? today : dayAfter(next, -1), totals: [] };
-  });
+    const first = new Date(Date.UTC(Number(end.slice(0, 4)), Number(end.slice(5, 7)) - 12 + i, 1)).toISOString().slice(0, 10);
+    const last = dayAfter(new Date(Date.UTC(Number(first.slice(0, 4)), Number(first.slice(5, 7)), 1)).toISOString().slice(0, 10), -1);
+    const from = asked.from > first ? asked.from : first, through = i === 11 ? end : last;
+    // A month cut short by the question says which of its days it counts.
+    return { month: first.slice(0, 7), from, through, totals: [], part: from > first || asked.to !== undefined && through < last };
+  }).filter(month => !(asked.from > month.through));
   return { today, time_zone: timeZone, time_zone_basis: basis, months };
 }
 
 // Fixed projection, never caller SQL. Credential columns and provider IDs cannot
 // cross this boundary. A configured live feed alone does not prove connection.
-const connectionSql = (environment, instant) => `SELECT a.tenant_id,a.account_slug,a.label,a.institution,a.mask,a.account_kind,a.balance_role,
+// D1 limits expression depth to 100, and Plaid's test environment, checked at
+// every level, nested 103. Resolve it once, as the confidence evidence does.
+const connectionSql = (environment, instant) => environment === 'sandbox' ? `WITH mq_sandbox_items AS MATERIALIZED (
+  SELECT b.tenant_id,b.item_ref FROM main.bank_feed_items b WHERE ${moneyItemEnvironmentSql('b', environment)}
+) ${connectionSql(MATERIALIZED_SANDBOX_SCOPE, instant)}` : `SELECT a.tenant_id,a.account_slug,a.label,a.institution,a.mask,a.account_kind,a.balance_role,
   a.currency,a.status,a.feed_mode,a.opened_on,a.closed_on,${moneyAccountHistorySql(environment)} AS history_json,${accountKindReviewSql('a')} AS account_kind_review_json,
   EXISTS(SELECT 1 FROM bank_feed_items b WHERE ${assignedMoneyFeedSql(environment)}) AS connected,
   ${assignedMoneyFeedSyncSql(environment, instant)} AS last_sync,${bankAnswerSql} AS bank_answer
   FROM fin_accounts a WHERE a.superseded_by_id IS NULL AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}
   ORDER BY a.tenant_id,a.account_slug LIMIT 1001`;
 
+// Expand the approved posting decisions just once for all three projections.
+// SQLite 3.54 can exhaust its cursor budget before materializing repeated
+// references. Each retained row contributes once per month and once per
+// account-month. Each excluded row belongs only to its exclusion bucket.
+function grossMovementsSql(from, today) {
+  return `SELECT bucket,CASE bucket
+    WHEN 'month' THEN json_object('month',period,'currency',currency,
+      'money_in_minor',received,'money_out_minor',sent,'income_minor',NULL,'expense_minor',NULL,
+      'estimated_in_minor',received,'estimated_out_minor',sent,'row_count',n)
+    WHEN 'account_month' THEN json_object('month',period,'tenant_id',tenant,'account_slug',slug,
+      'currency',currency,'money_in_minor',received,'money_out_minor',sent,'row_count',n)
+    ELSE json_object('tenant_id',tenant,'account_slug',slug,'reason',excluded_reason,
+      'direction',excluded_direction,'currency',currency,'amount_minor',excluded,'row_count',n)
+    END FROM (
+      SELECT CASE WHEN NOT kept THEN 'older_copies' WHEN by_account THEN 'account_month' ELSE 'month' END AS bucket,
+        CASE WHEN kept THEN substr(posted_on,1,7) END AS period,
+        CASE WHEN by_account THEN tenant_id END AS tenant,
+        CASE WHEN by_account THEN account_slug END AS slug,
+        CASE WHEN NOT kept THEN reason END AS excluded_reason,
+        CASE WHEN NOT kept THEN direction END AS excluded_direction,currency,
+        SUM(CASE WHEN kept AND direction='inflow' THEN amount_minor ELSE 0 END) AS received,
+        SUM(CASE WHEN kept AND direction='outflow' THEN amount_minor ELSE 0 END) AS sent,
+        SUM(CASE WHEN NOT kept THEN amount_minor ELSE 0 END) AS excluded,count(*) AS n
+      FROM mq_row_status CROSS JOIN (SELECT 0 AS by_account UNION ALL SELECT 1)
+      WHERE posted_on BETWEEN '${from}' AND '${today}' AND (kept OR by_account)
+      GROUP BY bucket,period,tenant,slug,excluded_reason,excluded_direction,currency
+    )`;
+}
+
 function overviewSql(from, today, grossOnly = false) {
-  return `SELECT 'account' AS section,json_object(
+  const accounts = `SELECT 'account' AS section,json_object(
     'tenant_id',c.tenant_id,'account_slug',c.account_slug,'account_identity',c.account_identity,
     'last4',c.account,'label',c.account_label,'kind',a.account_kind,'currency',c.currency,
     'status',a.status,'feed_mode',a.feed_mode,'identity_basis',c.identity_basis,
@@ -60,25 +109,19 @@ function overviewSql(from, today, grossOnly = false) {
     'duplicate_rows_removed',c.duplicate_rows_removed,'possible_duplicate_count',c.possible_duplicate_count,
     'last_observed_at',c.last_observed_at,'last_sync',c.last_sync,
     'pending_rows',c.pending_rows,'pending_collection',c.pending_collection,'pending_stale_rows',c.pending_stale_rows
-  ) AS value FROM coverage c JOIN fin_accounts a ON a.tenant_id=c.tenant_id AND a.account_slug=c.account_slug AND a.superseded_by_id IS NULL
+  ) AS value FROM coverage c JOIN fin_accounts a ON a.tenant_id=c.tenant_id AND a.account_slug=c.account_slug AND a.superseded_by_id IS NULL`;
+  if (grossOnly) return `${accounts}
+  UNION ALL ${grossMovementsSql(from, today)}
+  ORDER BY section,value LIMIT 1001`;
+  return `${accounts}
   UNION ALL SELECT 'month',json_object('month',substr(posted_on,1,7),'currency',currency,
     'money_in_minor',SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END),
     'money_out_minor',SUM(CASE WHEN direction='outflow' THEN amount_minor ELSE 0 END),
-    'income_minor',${grossOnly ? 'NULL' : 'SUM(income_minor)'},'expense_minor',${grossOnly ? 'NULL' : 'SUM(expense_minor)'},
-    'estimated_in_minor',SUM(CASE WHEN ${grossOnly ? '1' : 'estimated=1'} AND direction='inflow' THEN amount_minor ELSE 0 END),
-    'estimated_out_minor',SUM(CASE WHEN ${grossOnly ? '1' : 'estimated=1'} AND direction='outflow' THEN amount_minor ELSE 0 END),
-    'row_count',count(*)) FROM ${grossOnly ? 'mq_kept' : 'txn'} WHERE posted_on BETWEEN '${from}' AND '${today}'
+    'income_minor',SUM(income_minor),'expense_minor',SUM(expense_minor),
+    'estimated_in_minor',SUM(CASE WHEN estimated=1 AND direction='inflow' THEN amount_minor ELSE 0 END),
+    'estimated_out_minor',SUM(CASE WHEN estimated=1 AND direction='outflow' THEN amount_minor ELSE 0 END),
+    'row_count',count(*)) FROM txn WHERE posted_on BETWEEN '${from}' AND '${today}'
     GROUP BY substr(posted_on,1,7),currency
-  ${grossOnly ? `UNION ALL SELECT 'account_month',json_object('month',substr(posted_on,1,7),
-    'tenant_id',tenant_id,'account_slug',account_slug,'currency',currency,
-    'money_in_minor',SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END),
-    'money_out_minor',SUM(CASE WHEN direction='outflow' THEN amount_minor ELSE 0 END),'row_count',count(*))
-    FROM mq_kept WHERE posted_on BETWEEN '${from}' AND '${today}'
-    GROUP BY tenant_id,account_slug,substr(posted_on,1,7),currency
-  UNION ALL SELECT 'older_copies',json_object('tenant_id',tenant_id,'account_slug',account_slug,'reason',reason,
-    'direction',direction,'currency',currency,'amount_minor',SUM(amount_minor),'row_count',count(*))
-    FROM mq_row_status WHERE NOT kept AND posted_on BETWEEN '${from}' AND '${today}'
-    GROUP BY tenant_id,account_slug,reason,direction,currency` : ''}
   ORDER BY section,value LIMIT 1001`;
 }
 
@@ -102,7 +145,7 @@ const GROSS_ONLY_COVERAGE = 'Money in/out are gross posted movements after appro
 
 function coverageText(result, windowed) {
   const lines = [`Today: ${result.today} (${result.time_zone}${result.time_zone_basis === 'fallback_utc' ? ', explicit UTC fallback; owner time zone unavailable' : ''}).`,
-    `Monthly window: ${result.window.from} through ${result.today}; current month through today.`,
+    `Monthly window: ${result.window.from} through ${result.window.to}${result.window.current_month_partial ? '; current month through today' : ''}.`,
     result.measure === 'unclassified_posted_movements'
       ? GROSS_ONLY_COVERAGE
       : 'Money in/out are gross clean posted cash movements; income/expense totals separately exclude classified transfers, repayments and refunds. Currencies stay separate.'];
@@ -165,7 +208,7 @@ function compactCoverage(result, windowed) {
   const accounts = result.accounts;
   const count = predicate => accounts.filter(predicate).length;
   const coverage = [
-    `The monthly window runs from ${result.window.from} through ${result.today} (${result.time_zone}).`,
+    `The monthly window runs from ${result.window.from} through ${result.window.to} (${result.time_zone}).`,
     result.measure === 'unclassified_posted_movements'
       ? `${GROSS_ONLY_COVERAGE} For income or spending by month, call brain_money_query grouped by month for the asked period.`
       : 'Money in/out are gross clean posted cash movements. Income/expense separately exclude classified transfers, repayments and refunds. Currencies stay separate.',
@@ -202,13 +245,18 @@ function compactCoverage(result, windowed) {
 }
 
 // forChat also keeps the reply short enough to be read inside a chat.
-export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, budgetNow = () => performance.now(), forChat = false, ...queryOptions } = {}) {
+export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, budgetNow = () => performance.now(), forChat = false, days = {}, ...queryOptions } = {}) {
   const deadlineAt = budgetNow() + timeoutMs;
   const instant = now();
-  const result = calendar(env.BRAIN_TIMEZONE, instant);
+  const asked = askedDays(days, env.BRAIN_TIMEZONE);
+  if (typeof asked === 'string') return unreadMoneyDays(unavailableMoneyOverview(), asked);
+  const result = calendar(env.BRAIN_TIMEZONE, instant, asked);
+  const { date, period } = moneyPresentation({ now: result.today + 'T12:00:00Z', timeZone: 'UTC' });
+  if (!result.months.length) return unreadMoneyDays(unavailableMoneyOverview(), 'date_ahead', date(result.today));
   const environment = moneyPlaidEnvironment(env);
   Object.assign(result, moneyDataLabel(environment));
-  result.window = { from: result.months[0].from, to: result.today, current_month_partial: true };
+  const through = result.months.at(-1).through;
+  result.window = { from: result.months[0].from, to: through, current_month_partial: through === result.today };
   const months = result.months;
   result.months = null; result.accounts = null; result.limitations = [];
   // Independent reads share one deadline. A stalled connection read must not
@@ -240,15 +288,15 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     // discarded. Small in-window books retain the full classifier and its
     // earlier processor context, even when older recorded history is large.
     const count = await fixedRead(`SELECT count(*) AS n FROM (SELECT 1 FROM main.fin_transactions mq_input
-      WHERE removed_at IS NULL AND superseded_by_id IS NULL AND pending=0 AND posted_on BETWEEN '${result.window.from}' AND '${result.today}'
+      WHERE removed_at IS NULL AND superseded_by_id IS NULL AND pending=0 AND posted_on BETWEEN '${result.window.from}' AND '${through}'
       AND ${moneyLedgerScopeSql('fin_transactions', 'mq_input', environment)} LIMIT 10001)`);
     let query;
     if (count[0]?.n > 10000) query = { complete: false };
     else {
-      try { query = await withinBudget(() => queryMoney(env, { sql: overviewSql(result.window.from, result.today), max_rows: 1000 }, {
+      try { query = await withinBudget(() => queryMoney(env, { sql: overviewSql(result.window.from, through), max_rows: 1000 }, {
       ...queryOptions, maxSnapshotRows:queryOptions.maxScanRows ?? 10000, timeoutMs: remainingBudget(), now: () => instant, pendingQuestion:false,
-      overflowWindow: { from: result.window.from, to: result.today },
-      confidenceScope: { from: result.window.from, to: result.today, filters: {}, currenciesSeparated: true } }));
+      overflowWindow: { from: result.window.from, to: through },
+      confidenceScope: { from: result.window.from, to: through, filters: {}, currenciesSeparated: true } }));
     } catch (failure) {
       if (!['MONEY_QUERY_SCAN_LIMIT','MONEY_QUERY_HISTORY_LIMIT','MONEY_QUERY_TOO_HEAVY'].includes(failure?.code)) throw failure;
       query = { complete: false };
@@ -259,7 +307,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
       // transaction snapshot or per-row type certificates cross this boundary.
       // Gross movements need no transfer or processor pairing. Never label
       // these unclassified dollars as income, expense or deduplicated totals.
-      const rows = await fixedRead(`WITH ${cleanMoneyCtes(null, false, environment, instant)} ${overviewSql(result.window.from, result.today, true)}`);
+      const rows = await fixedRead(`WITH ${cleanMoneyCtes(null, false, environment, instant)} ${overviewSql(result.window.from, through, true)}`);
       query = { rows, confidence: unknownMoneyConfidence(
           'Monthly gross posted movements were aggregated from every recorded posted row in the monthly window after approved account-link precedence. Transfer, refund, repayment, processor and possible duplicate classifications were not certified; the entire returned gross in/out amounts are unclassified. Missing or unreadable history has unknown dollar impact.',
           'Read the supporting accounts and periods with bounded money queries or statements to verify duplicate feeds and classify income/expense, transfers, refunds, repayments and earlier processor activity. Check confirmed date coverage and current bank sync.'), grossOnly: true };
@@ -270,7 +318,9 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
       const value = JSON.parse(row.value);
       if (row.section === 'account') {
         const evidence=query.evidence?.accounts?.find(a=>a.tenant_id===value.tenant_id && a.account_slug===value.account_slug);
-        accounts.push({...value,history_holes:evidence?.history_holes || []});
+        // Saved under the UTC day of the check. No bank history reaches past the owner's today.
+        const covered_to=value.covered_to>result.today ? result.today : value.covered_to;
+        accounts.push({...value,covered_to,history_holes:evidence?.history_holes || []});
       }
       else if (row.section === 'account_month') {
         const month = months.find(m => m.month === value.month);
@@ -280,6 +330,8 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
       else if (row.section === 'month') {
         const month = months.find(m => m.month === value.month);
         if (!month) throw unavailable();
+        const possible = query.monthly_moves?.get(JSON.stringify([value.month, value.currency]));
+        if (possible) value.possible_moves = possible;
         delete value.month; month.totals.push(value);
       } else if (row.section === 'older_copies') olderCopies.push(value);
       else throw unavailable();
@@ -289,7 +341,8 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     const currencies = new Set(accounts.map(a => a.currency));
     for (const month of months) for (const total of month.totals) currencies.add(total.currency);
     for (const month of months) {
-      delete month.from;
+      if (!month.part) delete month.from;
+      delete month.part;
       for (const currency of currencies) if (!month.totals.some(total => total.currency === currency)) month.totals.push({
         currency, money_in_minor: 0, money_out_minor: 0, income_minor: 0, expense_minor: 0,
         estimated_in_minor: 0, estimated_out_minor: 0, row_count: 0,
@@ -335,7 +388,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     result.months = months;
     result.accounts = clean.value.accounts.map(a => ({ ...a, provider_kind: a.kind, kind: null,
       kind_review_state: 'unavailable', connected: null, coverage_available: true,
-      gaps: [...gapsFor(a, result.window.from, result.today),...(a.history_holes || [])] }));
+      gaps: [...gapsFor(a, result.window.from, through),...(a.history_holes || [])] }));
   } else {
     const code = ['MONEY_QUERY_SCAN_LIMIT', 'MONEY_QUERY_TIMEOUT', 'MONEY_QUERY_UNAVAILABLE'].includes(clean.reason?.code)
       ? clean.reason.code : 'MONEY_OVERVIEW_UNAVAILABLE';
@@ -357,7 +410,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     text: 'Could not read the reviewed account kinds and connection inventory. Connection status and effective kinds are unknown; dollar impact is unknown.' });
   for (const a of result.accounts || []) {
     a.account_start = moneyAccountStart(a);
-    if (a.coverage_available) a.gaps = [...gapsFor(a, result.window.from, result.today),...(a.history_holes || [])];
+    if (a.coverage_available) a.gaps = [...gapsFor(a, result.window.from, through),...(a.history_holes || [])];
   }
   result.accounts?.sort((a, b) => a.tenant_id.localeCompare(b.tenant_id) || a.account_slug.localeCompare(b.account_slug));
   result.status = result.limitations.length ? 'partial' : 'complete';
@@ -375,16 +428,16 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     if (a.pending_collection === 'not_collected') addGap('pending not collected by this feed; posted totals exclude pending; amount unknown.',
       'Check current pending entries at the bank, or connect a feed that collects pending transactions.', 95);
     if (a.connected !== true) addGap('connection is not verified by the overview inventory.',
-      `Verify the account connection and complete history for ${result.window.from} through ${result.today}.`, 69);
+      `Verify the account connection and complete history for ${result.window.from} through ${through}.`, 69);
     if (!a.coverage_available) addGap('clean coverage is unavailable.',
-      `Read and confirm history for ${result.window.from} through ${result.today}; missing dollar impact is unknown.`, 69);
+      `Read and confirm history for ${result.window.from} through ${through}; missing dollar impact is unknown.`, 69);
     if (windowed) addGap(`history before ${result.window.from} was not read; a feed gap that starts before the window cannot be checked.`,
       `Compare statements around ${result.window.from} for this account; missing dollar impact is unknown.`, 89);
     for (const gap of a.gaps || []) addGap(`${gap.from} through ${gap.to}`,
       `Supply and confirm complete history for ${gap.from} through ${gap.to}; missing dollar impact is unknown.`, 89);
     for (const [field, cap] of [['unreadable_rows', 69], ['unconfirmed_rows', 89], ['possible_duplicate_count', 89]])
       if (a[field] > 0) addGap(`${a[field]} ${field.replaceAll('_', ' ')} observed in the overview.`,
-        `Compare the affected rows with statements for ${result.window.from} through ${result.today}; unresolved dollar impact is unknown.`, cap);
+        `Compare the affected rows with statements for ${result.window.from} through ${through}; unresolved dollar impact is unknown.`, cap);
   }
   for (const limitation of result.limitations) result.confidence = limitMoneyConfidence(result.confidence, limitation.text,
     'Read the unavailable ' + limitation.scope.replaceAll('_', ' ') + ' and verify its accounts, dates and dollar impact.');
@@ -396,7 +449,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
   result.bank_tie_out = moneyBankBalanceChecks(bankTieOut);
   const unresolvedTieOut = bankTieOut.checks.filter(bankComparisonUnresolved);
   if (unresolvedTieOut.length)
-    result.confidence = limitMoneyConfidence(result.confidence,'Bank balance comparisons remain unverified; see coverage.','Compare the bank balance and posted transactions for this account.',69);
+    result.confidence = limitMoneyConfidence(result.confidence,bankComparisonReason(bankTieOut.checks),'Compare the bank balance and posted transactions for this account.',69);
   if (result.bank_tie_out.unavailable) result.confidence = limitMoneyConfidence(result.confidence,
     result.bank_tie_out.coverage_text,'Read the daily bank balance comparison.',69);
   result.next_step = MONEY_OVERVIEW_NEXT_STEP;
@@ -420,20 +473,34 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
   // Keep detailed coverage for small account inventories, in a chat only as
   // long as it can be read there in one piece.
   const limit = result.accounts?.length > 8 ? 24000 : forChat ? OVERVIEW_DETAIL_MAX_BYTES : Infinity;
+  let named;
   if (result.accounts && new TextEncoder().encode(JSON.stringify(result)).byteLength > limit) {
+    const { reasons, missing } = result.confidence;
     result.coverage_detail = 'summary';
     result.coverage_text = ownerOutputText(withDataLabel(compactCoverage(result, windowed)));
     result.confidence_text = overviewConfidenceText(result.confidence);
+    // The compact lines count accounts without naming them. A chat gets the lines with their accounts where that is
+    // not longer. What the owner corrected is added behind these lines later, and stays there.
+    const counted = [result.confidence.reasons.length, result.confidence.missing.length];
+    named = confidence => ({ ...confidence, reasons: [...reasons, ...confidence.reasons.slice(counted[0])], missing: [...missing, ...confidence.missing.slice(counted[1])] });
   }
+  const left = [];
+  if (asked.from < result.window.from) left.push(`Only the newest twelve months are listed. ${period(asked.from, dayAfter(result.window.from, -1))} is left out. Ask for those days on their own.`);
+  if (asked.to > result.today) left.push(`The amounts run through today. The days after ${date(result.today)} are still to come.`);
+  if (left.length) result.not_shown = left;
   const feedNotes = (result.confidence.caveats || []).filter(c => c.code === 'feed_replaces_import').map(c => c.why);
   feedNotes.unshift(...accountNotes);
   if (feedNotes.length) result.coverage_text += '\n' + feedNotes.join('\n');
-  const reply = await withOwnerCorrections(env,result,{notes:{from:result.window?.from,to:result.today}});
-  return forChat ? fitOverview(reply) : reply;
+  const reply = await withOwnerCorrections(env,result,{notes:{from:result.window?.from,to:through}});
+  if (!forChat) return reply;
+  const short = fitOverview(reply, named);
+  // The reasons stand beside it. One line is enough here, as in a large book.
+  short.confidence_text ??= overviewConfidenceText(short.confidence);
+  return short;
 }
 
 export function validateOverviewArguments(body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) throw invalid();
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !Object.hasOwn(MONEY_DAY_ARGUMENTS, key))) throw invalid();
 }
 
 export async function handleMoneyOverview(env, request, { waitUntil } = {}) {
@@ -443,10 +510,10 @@ export async function handleMoneyOverview(env, request, { waitUntil } = {}) {
     let body;
     try { body = await request.json(); } catch { throw invalid(); }
     validateOverviewArguments(body);
-    return new Response(JSON.stringify(await overviewMoney(env, { waitUntil, forChat: true })), { headers });
+    return new Response(JSON.stringify(await overviewMoney(env, { waitUntil, forChat: true, days: body })), { headers });
   } catch (e) {
     if (e?.code === 'MONEY_OVERVIEW_INVALID') return new Response(JSON.stringify({
-      ...unavailableMoneyOverview(), code: 'MONEY_OVERVIEW_INVALID', error: 'The money overview takes an empty JSON object.',
+      ...unavailableMoneyOverview(), code: 'MONEY_OVERVIEW_INVALID', error: OVERVIEW_ARGUMENTS_TEXT,
     }), { status: 400, headers });
     return new Response(JSON.stringify(unavailableMoneyOverview()), { headers });
   }

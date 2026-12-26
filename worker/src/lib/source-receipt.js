@@ -105,7 +105,10 @@ const LOCAL_SET_ASIDE_REASONS = Object.freeze({
   local_file_excluded: "excluded by source policy",
 });
 const DRIVE_SET_ASIDE_REASONS = Object.freeze({
+  drive_file_unread: "still unread after three tries",
+  drive_file_photo_timeout: "photo scans ran out of time",
   drive_file_unsupported_type: "unsupported file type",
+  drive_file_old_word: "old Word files (.doc) not read",
   drive_file_no_text: "files contain no readable text",
   drive_file_too_large: "exceeds the size limit",
   drive_file_low_quality: "extracted text is unreadable",
@@ -179,8 +182,9 @@ export function providerSetAsideOwnerCopy(run) {
   if (calendar) causes.push(`${calendar} incomplete calendar ${calendar === 1 ? "item" : "items"} queued for retry`);
   if (credentials) causes.push(`${credentials} ${credentials === 1 ? "item" : "items"} held by the credential safety check for review`);
   for (const [code, count] of Object.entries(aggregate.reasons)) {
-    if (Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) causes.push(`${count} ${DRIVE_SET_ASIDE_REASONS[code]}`);
-    if (Object.hasOwn(LOCAL_SET_ASIDE_REASONS, code)) causes.push(`${count} ${LOCAL_SET_ASIDE_REASONS[code]}`);
+    if (code === "drive_file_photo_timeout" && count === 1) causes.push("1 photo scan ran out of time");
+    else if (code === "drive_file_old_word" && count === 1) causes.push("1 old Word file (.doc) not read");
+    else if (Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) causes.push(`${count} ${DRIVE_SET_ASIDE_REASONS[code]}`);    if (Object.hasOwn(LOCAL_SET_ASIDE_REASONS, code)) causes.push(`${count} ${LOCAL_SET_ASIDE_REASONS[code]}`);
     if (Object.hasOwn(DROPBOX_SET_ASIDE_REASONS, code)) causes.push(`${count} Dropbox: ${DROPBOX_SET_ASIDE_REASONS[code]}`);
     if (code.startsWith("microsoft_file_")) causes.push(`${count} Microsoft ${count === 1 ? "file" : "files"} skipped: ${code.slice(15).replaceAll("_", " ")}`);
   }
@@ -290,7 +294,16 @@ export const UNMEASURED_GMAIL_FAILURE = Object.freeze({
   checkpoint_done: null, checkpoint_skipped: null, cursor_preservation: "unverified",
 });
 
+export const GMAIL_READ_REASONS = Object.freeze({
+  message_empty: "no text in the email",
+  message_quality: "too little clear text",
+  message_read_failed: "the email could not be fetched",
+  message_interrupted: "the check stopped early",
+  message_unconfirmed: "the saved copy could not be checked",
+  message_private: "held back for safety",
+});
 const GMAIL_SET_ASIDE_CLASSES = new Set([
+  ...Object.keys(GMAIL_READ_REASONS),
   "attachment_unreadable", "unsupported_attachment", "malformed_mime", "message_oversize", "provider_4xx", "provider_5xx",
 ]);
 
@@ -308,10 +321,15 @@ export function gmailSetAsideFields(summary) {
   } : {};
 }
 
-export function gmailSetAsideOwnerCopy(source) {
+const GMAIL_PLAIN_REASONS = { ...GMAIL_READ_REASONS,
+  malformed_mime: "damaged email", message_oversize: "too big", attachment_unreadable: "a file could not be read",
+  unsupported_attachment: "a file type we cannot read", provider_4xx: "the mail service did not send it",
+  provider_5xx: "the mail service was down",
+};
+export function gmailSetAsideOwnerCopy(source, plain = false) {
   const summary = normalizeGmailSetAside(source?.gmail_set_aside_reasons);
   return summary?.count && summary.count === source.gmail_set_aside_count
-    ? `${summary.count} set aside (${Object.keys(summary.reasons).join(", ")})` : "";
+    ? `${summary.count} set aside (${Object.keys(summary.reasons).map(key => plain ? GMAIL_PLAIN_REASONS[key] : key).join(", ")})` : "";
 }
 
 export function parseGmailSetAside(value) {

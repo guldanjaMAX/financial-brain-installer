@@ -1,3 +1,4 @@
+import { retryTask } from "./fixtures/windows-retry-task.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -83,10 +84,12 @@ test("daily waits for a console-free Windows runner and preserves argv and exit 
 });
 
 function adapter(home, result) {
+  const retries = retryTask();
   let mutations = 0; let exports = 0;
   return { get mutations() { return mutations; }, get exports() { return exports; },
     native: createNativeDailyRefreshAdapter({ platform: "win32", home, environment: { SystemRoot: systemRoot },
       spawn: (command, args, child) => {
+        const other = retries.run(args); if (other) return other;
         if (command.endsWith("powershell.exe")) {
           exports++;
           assert.equal(child.timeout, 60000);

@@ -19,7 +19,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { classifyLedgerQuestion } from "../worker/src/lib/ledger-question.js";
 import * as workspace from "../operations/claude-workspace.mjs";
 import * as cli from "../brain.mjs";
-import { ownerSelfcheckRows, ownerUpdateRows } from "../operations/owner-checklist.mjs";
+import { ownerSelfcheckRows, ownerUpdateEnding, ownerUpdateRows } from "../operations/owner-checklist.mjs";
 import { updateSelfcheckMessage } from "../operations/update-selfcheck.mjs";
 import { reviewedSkillContent } from "../operations/claude-skill.mjs";
 import { FINANCIAL_MAP_READ_NOTICE } from "../worker/src/lib/financial-map-interview.js";
@@ -50,8 +50,8 @@ const ACCOUNT_HEADING = "## My accounts (fill in once, after the owner confirms)
 const SAVE_HEADING = "## Financial Brain: at the end of a working session";
 const hashes = {
   "answer-contract-v1.md": "cd2421477b8dc7c290a29760ae673c2a1d0031a5276a46cc700e8796148e5fe3",
-  "money-rules-v3.md": "868a71b11f0042ecae50596f96acfe4628682d8200e171f1882c4e65728801ab",
-  "money-rules-v3-windows.md": "868a71b11f0042ecae50596f96acfe4628682d8200e171f1882c4e65728801ab",
+  "money-rules-v3.md": "3363c8b1285f820e4b61ddd3a7712e6060bea7ca25b1a9ba364918360ec86b25",
+  "money-rules-v3-windows.md": "3363c8b1285f820e4b61ddd3a7712e6060bea7ca25b1a9ba364918360ec86b25",
 };
 // Repeated writer/race tests exercise real filesystem checks. Native reparse
 // detection has separate refusal/control and one bounded Windows smoke test;
@@ -586,7 +586,7 @@ async function update(t, { wired = ["Codex"], risky = false, createGuide = false
 // Exercise the production composition boundary with controlled locator data.
 // Its dependencies are replaced, but the closing logic is read from the CLI so
 // a whole-report render cannot hide behind a separately implemented formatter.
-async function updateClosingBoundary({ platform = "win32", platformName, folder = "ordinary folder", locator = "", raw = false, selfcheckReport, sessionFolderLabel = "another folder" } = {}) {
+async function updateClosingBoundary({ platform = "win32", platformName, folder = "ordinary folder", locator = "", raw = false, selfcheckReport } = {}) {
   const source = readFileSync(new URL("../brain.mjs", import.meta.url), "utf8");
   const start = source.indexOf("  const attention = [...new Set(updateAttention)];");
   const end = source.indexOf("\n  return upgradeResult;", start);
@@ -619,19 +619,16 @@ async function updateClosingBoundary({ platform = "win32", platformName, folder 
     sourceRecheckFailed: false,
     finishedBrain: undefined,
     ownerAgentRefreshResult: undefined,
-    claudeWorkspaceGuideWritten: true, codexWorkspaceGuideWritten: true,
     reconcileOwnerAgents: null,
     failureState,
-    ownerUpdateRows,
+    ownerUpdateRows, ownerUpdateEnding, updatedAssistant: () => "Claude",
     ownerSelfcheckRows,
     printOwnerChecklist: message => reports.push(message),
     selfcheckReport,
     updateSelfcheckMessage,
     options: { platform, platformName, reportUpdateGuidance: message => restart.push(message), ...(raw ? { reportUpdateFinish: message => reports.push(message) } : {}) },
     pin: { target }, PRODUCT_VERSION: "0.4.27", mailTransition: null,
-    ownerSessionFolderLabel: () => sessionFolderLabel,
     ownerBrainFolderWarning: () => locator,
-    dirname: win32.dirname, quotePowerShellArgument, quotePosixArgument,
     console: { log: message => reports.push(message) },
     renderCliCommands: (text, opts) => {
       renderCalls.push(text);
@@ -656,13 +653,13 @@ test("update with an unchecked self-check keeps the qualified closing and restar
   assert.deepEqual(run.completion, [
     `Done. Your Brain is now on version 0.4.27.\n${UPDATE_FINISH_PENDING}`,
   ]);
-  assert.match(run.restart, /^One last step:/u);
+  assert.equal(run.restart, 'Close Claude and open it again.\nBank access could not be verified. Say "Help with my Brain" in Claude.');
 });
 
-test("WIN R7 closing preserves a quoted command-shaped folder with an ordinary-folder control", async () => {
+test("WIN R7 closing keeps a command-shaped folder out of the last words, with an ordinary-folder control", async () => {
   for (const folder of ["ordinary folder", "brain update archive"]) {
     const run = await updateClosingBoundary({ folder });
-    assert.ok(run.restart.includes(`Set-Location -LiteralPath ${quotePowerShellArgument(win32.dirname(run.target))} -ErrorAction Stop; claude`));
+    assert.equal(run.restart, "Close Claude and open it again.", "an update ends without a folder");
     assert.ok(run.closing.includes(renderCliCommands(run.guidance, run.renderOptions)), "bare attention still renders");
     assert.deepEqual(run.renderCalls, [run.guidance], "only the deduplicated bare guidance reaches the renderer");
   }
@@ -707,35 +704,27 @@ test("WIN R7 raw reporter and POSIX closing preserve the composed bytes and plat
 // shell metacharacters and an otherwise identical copyable control per row.
 for (const code of [...Array.from({ length: 32 }, (_, index) => index), 127]) {
   const label = sha(`0435-closing-r1-72964:${code}`).slice(0, 8);
-  const sessionFolderLabel = code % 2 === 0 ? "your Desktop folder" : "another folder";
   test(`update restart handles refused folder character ${code}`, async () => {
     for (const [platform, quote] of [["linux", quotePosixArgument], ["win32", quotePowerShellArgument]]) {
       const folder = `Owner's folder $${label}`;
-      const control = await updateClosingBoundary({ platform, folder, sessionFolderLabel });
-      assert.ok(control.restart.includes(quote(win32.dirname(control.target))));
-      assert.equal(control.restart.includes("Next time,"), sessionFolderLabel === "your Desktop folder");
+      const control = await updateClosingBoundary({ platform, folder });
 
       const refused = `${folder}${String.fromCharCode(code)} archive`;
       assert.throws(() => quote(win32.join("C:\\Owner", refused)), /not safe to display as a copyable command/u);
-      const run = await updateClosingBoundary({ platform, folder: refused, sessionFolderLabel });
+      const run = await updateClosingBoundary({ platform, folder: refused });
       assert.deepEqual(run.completion, control.completion);
-      assert.equal(run.restart, control.restart.split("\nNext time,")[0].replace(
-        platform === "win32"
-          ? `Set-Location -LiteralPath ${quote(win32.dirname(control.target))} -ErrorAction Stop; claude`
-          : `cd ${quote(win32.dirname(control.target))} && claude`,
-        "claude",
-      ));
+      for (const { restart } of [control, run]) assert.equal(restart, "Close Claude and open it again.", "no folder reaches the last words");
     }
   });
 }
 
 test("WIN R7 real update preserves folder commands and locator prose in the default closing report", async t => {
   const restricted = process.platform === "win32" ? "\x7f" : "\t";
-  for (const { folder, parent, platform, manual } of [
+  for (const { folder, parent, platform } of [
     { folder: "ordinary folder", platform: "win32" },
     { folder: "brain update archive", platform: "win32" },
     { folder: "brain", parent: "Parent Folder", platform: "linux" },
-    { folder: "brain", parent: `Parent${restricted}Folder`, platform: "linux", manual: true },
+    { folder: "brain", parent: `Parent${restricted}Folder`, platform: "linux" },
   ]) {
     const { root } = fixture(t);
     const target = join(root, parent ?? "", folder);
@@ -781,27 +770,19 @@ test("WIN R7 real update preserves folder commands and locator prose in the defa
     }
     const closing = output.filter(line => line.startsWith("✔ Version "));
     assert.equal(closing.length, 1);
-    if (manual) {
-      assert.equal(guidance[0].split("\n")[1], renderCliCommands("In Claude Code type /exit, then claude --continue.", { platform }),
-        "real writers cannot prove their guides at an unsafe path");
-      assert.ok(!guidance[0].includes(restricted), "the refused absolute path stays out of the restart block");
-    } else {
-      const command = platform === "win32"
-        ? `Set-Location -LiteralPath ${quotePowerShellArgument(target)} -ErrorAction Stop; claude`
-        : `cd ${quotePosixArgument(target)} && claude`;
-      assert.ok(guidance[0].includes(command));
-    }
+    assert.equal(guidance[0], "Close Claude and open it again.\nThe technician guide could not be refreshed. Ask your installer to use https://financialbrain.ai/update/agent.md.",
+      "no terminal, no command and no folder, safe or not");
     assert.equal(guidance.length, 1);
     const lines = output.flatMap(message => message.split("\n"));
     const done = lines.findIndex(line => /^Done\. Your Brain is now on version /u.test(line));
-    const restarts = lines.filter(line => line.startsWith("One last step:"));
+    const restarts = lines.filter(line => line === "Close Claude and open it again.");
     assert.equal(restarts.length, 1);
     assert.ok(done >= 0 && lines.indexOf(restarts[0]) > done);
     assert.ok(closing[0].includes("The technician guide could not be refreshed. Ask your installer to use https://financialbrain.ai/update/agent.md."));
   }
 });
 
-test("f/g: update refresh is gated on assistant proof, skips missing AGENTS, and outside-folder closing claims rules after both writes", async (t) => {
+test("f/g: update refresh is gated on assistant proof, skips missing AGENTS, and the closing names the app to reopen", async (t) => {
   const missing = await update(t);
   assert.deepEqual(missing.writes.map(([agent]) => agent), ["codex"]);
   assert.equal(missing.writes[0][1].existingOnly, true);
@@ -814,8 +795,8 @@ test("f/g: update refresh is gated on assistant proof, skips missing AGENTS, and
   const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   assert.deepEqual(missing.finish, [`✔ Version ${version}\n✔ Codex connection verified`]);
   assert.deepEqual(control.finish, [`✔ Version ${version}\n✔ Claude Code connection verified\n✔ Codex connection verified`]);
-  assert.equal(missing.guidance[0].split("\n")[1], renderCliCommands("In Claude Code type /exit, then claude --continue.", { platform: "darwin" }));
-  assert.match(control.guidance[0], /answer rules load there/);
+  assert.equal(missing.guidance[0], "Close Codex and open it again.");
+  assert.equal(control.guidance[0], "Close Claude and open it again.");
   const unverified = await update(t, { wired: [], createGuide: true });
   assert.equal(unverified.writes.length, 0);
   assert.equal(readFileSync(join(unverified.root, "AGENTS.md"), "utf8"), `${CODEX}\n# Earlier guide\n`);
@@ -1305,10 +1286,9 @@ test("R6 verified Codex update creates missing guide only beside managed Claude"
   assert.equal(existsSync(join(unowned.root, "AGENTS.md")), false);
 });
 
-test("R8 ordinary folders and home get the rules-loading nudge", async t => {
+test("R8 setup names the folder where the rules load, an update does not", async t => {
   const result = await update(t, { wired: ["Claude Code", "Codex"], createGuide: true });
-  assert.match(result.guidance[0], /cd .*Financial Brain.*&& claude/);
-  assert.match(result.guidance[0], /answer rules load there/);
+  assert.equal(result.guidance[0], "Close Claude and open it again.");
   assert.doesNotMatch(result.finish[0], /tidied away or synced|claude --continue/);
   const setupResult = await setup(t, ["Claude Code"]);
   assert.match(setupResult.output, /answer rules load there/);
@@ -2103,25 +2083,12 @@ test("R5 backtick locators are refused before a guide is written", t => {
   assert.equal(workspace.writeCodexWorkspaceGuide(manifest, options).status, "written");
 });
 
-for (const platform of ["darwin", "win32"]) test(`R5 literal restart and supported shell: ${platform}`, {
-  skip: platform === "darwin" && process.platform === "win32" ? "POSIX execution requires /bin/sh; Windows rendering is covered separately" : false,
-}, async t => {
+for (const platform of ["darwin", "win32"]) test(`R5 the closing words show no folder and no command: ${platform}`, async t => {
   const result = await update(t, { platform, folder: "Reserve $fund owner's ; folder", wired: ["Claude Code", "Codex"], createGuide: true });
   assert.equal(result.finish.length, 1, "verified update emits restart guidance");
-  const command = result.guidance[0].match(/run: (.+)\. For Codex/)[1];
-  assert.ok(command.includes("claude"));
-  if (platform === "win32") {
-    assert.doesNotMatch(command, /&&|\|\|/);
-    assert.ok(command.includes(quotePowerShellArgument(result.root)));
-    assert.match(command, /Set-Location -LiteralPath .* -ErrorAction Stop/);
-  } else {
-    const cd = command.replace(/ && claude$/, "");
-    const child = spawnSync("/bin/sh", ["-c", `${cd} && pwd`], { encoding: "utf8", env: shellEnv(result.root) });
-    assert.equal(child.status, 0);
-    assert.equal(child.stdout.trim(), result.root);
-  }
+  assert.equal(result.guidance[0], "Close Claude and open it again.");
   const control = await update(t, { platform });
-  assert.ok(control.guidance[0].includes("claude"));
+  assert.equal(control.guidance[0], "Close Codex and open it again.");
 });
 
 test("R5 unknown kind remains a connected account in both owner templates", async t => {
@@ -2662,7 +2629,8 @@ for (const [assistant, filename, marker] of writers) for (const damaged of [fals
         const decision = JSON.parse(marker.slice("DECISION ".length));
         assert.equal(decision.forbidden, 0, "no native tool, credential helper or network attempt");
         const output = result.stdout.slice(0, result.stdout.indexOf("DECISION "));
-        const lines = output.split(/\r?\n/u).filter(line => line.includes("type /exit"));
+        const closes = line => line === "Close Claude and open it again.";
+        const lines = output.split(/\r?\n/u).filter(closes);
         if (scenario.endsWith("failure")) {
           assert.equal(decision.failed, true, "the injected stop was reached");
           assert.deepEqual(decision.events, scenario === "verify-failure" ? ["backlog", "verify"] : ["backlog", "verify", "upgrade"]);
@@ -2682,20 +2650,13 @@ for (const [assistant, filename, marker] of writers) for (const damaged of [fals
         }
         const version = JSON.parse(readFileSync(join(repository, "package.json"), "utf8")).version;
         assert.equal(output.split(`✔ Version ${version}`).length - 1, 1, "one verified checklist is printed");
-        const reports = scenario === "write" ? decision.written : scenario === "override" ? decision.overridden : lines;
-        const restart = reports.flatMap(line => line.split("\n")).filter(line => line.includes("type /exit"));
-        assert.equal(restart.length, 1, "one restart line reaches the selected reporter");
-        const folder = join(home, "Financial Brain");
-        const command = platform === "win32"
-          ? `Set-Location -LiteralPath ${quotePowerShellArgument(folder)} -ErrorAction Stop; claude`
-          : `cd ${quotePosixArgument(folder)} && claude`;
-        const claimsRules = ["guides-present", "managed-marker"].includes(scenario);
-        if (claimsRules) assert.equal(decision.hasRules, true, "the present-guide and managed-marker controls contain both rules sections");
-        assert.equal(restart[0], renderCliCommands(claimsRules
-          ? `In Claude Code type /exit, then open a terminal in your Financial Brain folder and run: ${command}. For Codex, open that same folder. The answer rules load there.`
-          : "In Claude Code type /exit, then claude --continue.", { platform }), "each writer must prove its rules before the restart claim");
+        const reports = (scenario === "write" ? decision.written : scenario === "override" ? decision.overridden : [output])
+          .flatMap(line => line.split(/\r?\n/u));
+        assert.equal(reports.filter(closes).length, 1, "one restart line reaches the selected reporter");
+        assert.doesNotMatch(reports.slice(reports.findIndex(closes)).join("\n"), /\/exit|terminal|claude --continue|&& claude|; claude|folder/iu);
+        if (["guides-present", "managed-marker"].includes(scenario)) assert.equal(decision.hasRules, true, "the present-guide and managed-marker controls contain both rules sections");
         if (!["write", "override"].includes(scenario)) {
-          assert.ok(output.indexOf("type /exit") > output.indexOf(`✔ Version ${version}`), "restart guidance must follow the verified checklist");
+          assert.ok(output.indexOf("Close Claude and open it again.") > output.indexOf(`✔ Version ${version}`), "restart guidance must follow the verified checklist");
         } else {
           assert.equal(lines.length, 0, "the injected reporter prevents duplicate console guidance");
         }
@@ -2768,3 +2729,12 @@ for (const [assistant, filename, marker, writeGuide] of writers) {
     assert.equal(writeGuide(manifest, { ...options, existingOnly: true }).status, "verified");
   });
 }
+
+test('store sales take precedence over the bank directions in every installed money section', () => {
+  for (const platformName of ['darwin','win32','linux']) for (const assistant of ['claude','codex']) {
+    const text = workspace.renderOwnerRulesSection({platformName,assistant});
+    const first = text.indexOf('For money questions, call brain_money_overview first');
+    assert.ok(first>0);
+    assert.match(text.slice(0,first),/store sales.*brain_think first/i);
+  }
+});

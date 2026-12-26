@@ -1,7 +1,8 @@
 import { unreadInputsOwnerCopy, unreadInputsRemedy } from "../worker/src/lib/unread-inputs.js";
 import { DAILY_REENABLE } from "./daily-refresh-observation.mjs";
 import { customApiMoveMessage, customApiRedirectMessage } from "../worker/src/lib/custom-api-visibility.js";
-import { ownerSourceStatus, ownerStatusLine, ownerStatusSummary } from "../worker/src/lib/owner-source-status.js";
+import { ownerSourceStatus, ownerStatusLine, ownerStatusSummary, sourceStatusLabels, unreadAttachmentsCopy } from "../worker/src/lib/owner-source-status.js";
+import { capital } from "../worker/src/lib/owner-status-words.js";
 import { gmailSetAsideOwnerCopy } from "../worker/src/lib/source-receipt.js";
 import { ACCEPTANCE_REASON_CODES, isHelpAcceptanceName } from "../help-intake-contract.mjs";
 export { ACCEPTANCE_REASON_CODES } from "../help-intake-contract.mjs";
@@ -20,6 +21,21 @@ const singleLine = value => String(value ?? "").replace(/[\x00-\x1f\x7f]/gu, " "
 
 function checksFirst(rows) {
   return [...new Set([...rows.filter(row => row.startsWith("✔ ")), ...rows.filter(row => !row.startsWith("✔ "))])];
+}
+
+// These lines say how a source stands. Nobody has to do anything about them.
+const settled = ["✔ ", "Catching up: ", "Saved copy: ", "Still coming in: "];
+export const isOpenPoint = row => !settled.some(label => row.startsWith(label));
+
+// Rows an owner can do something about, the most pressing kind first.
+const ownerAsks = [/ could not connect\b|^Your AI connection /u, /^Needs you: /u, /Say "Help with my Brain"/u, /\bAsk your installer\b/u];
+
+/** The last words of an update: reopen, then at most one thing that needs the
+ * owner. The rows above it name everything, so nothing is lost here. */
+export function ownerUpdateEnding({ assistant = "Claude", rows = [], first } = {}) {
+  const open = rows.filter(isOpenPoint);
+  const one = first ?? ownerAsks.map(ask => open.find(row => ask.test(row))).find(Boolean);
+  return [`Close ${assistant} and open it again.`, one].filter(Boolean).join("\n");
 }
 
 const selfcheckLabels = {
@@ -54,19 +70,30 @@ export function ownerSourceRows(sources, { daily, workerSchedule, now = Date.now
   const rows = checksFirst(sources.flatMap(source => {
     const kind = source.kind;
     const label = Object.hasOwn(sourceLabels, kind) ? sourceLabels[kind] : "Source";
-    const unreadCopy = unreadInputsOwnerCopy(source.unread_inputs);
-    const unread = !unreadCopy ? [] : details ? [unreadCopy, unreadInputsRemedy(source.unread_inputs)] : [unreadCopy];
+    // The number of the page, when this report has it. A second count of the same mailbox would only confuse.
+    const mail = kind === "gmail" && !source.unread_attachments?.emails ? unreadAttachmentsCopy(source.unread_attachments) : null;
+    const unreadCopy = mail === null ? unreadInputsOwnerCopy(source.unread_inputs) : mail && `${capital(mail)}.`;
+    const unread = !unreadCopy ? [] : details ? [unreadCopy, unreadInputsRemedy(source.unread_inputs)].filter(Boolean) : [unreadCopy];
     const scheduled = workerKinds.has(kind)
       ? workerSchedule === true && source.worker_refresh === "active"
       : localSourceScheduled(daily, source.name);
-    const status = source.owner_status && ((!source.owner_status.delayed && source.owner_status.tier !== "catching_up") || scheduled)
+    let status = source.owner_status && ((!source.owner_status.delayed && source.owner_status.tier !== "catching_up") || scheduled)
       ? source.owner_status : ownerSourceStatus(source, { label, scheduled: scheduled === true, now });
+    // Before the first successful pull there is no check date. Only a live
+    // schedule and a recent rate-limit receipt justify promising a retry.
+    if (kind === "custom_api" && scheduled && status.tier === "catching_up" &&
+        source.load_state?.id === "nothing_yet" && !source.load_state.overdue && source.continuation === "rate_limited") {
+      const retry = ownerSourceStatus({ ...source, load_state: undefined },
+        { label: sourceStatusLabels(sources).get(source), scheduled, now });
+      if (retry.tier === "catching_up") status = retry;
+    }
     statuses.push(status);
     const moves = kind === "custom_api" && Array.isArray(source.endpoint_moves)
       ? source.endpoint_moves.filter(isEndpointMove).map(move => singleLine(customApiMoveMessage(move))) : [];
     const redirect = kind === "custom_api" && typeof source.redirect_address === "string"
       ? [singleLine(customApiRedirectMessage(source.redirect_address))] : [];
-    return [`${status.tier === "ok" ? "✔ " : ""}${ownerStatusLine(status)}`, ...(status.unread_reported && !details ? [] : unread), ...redirect, ...moves];
+    const told = status.unread_reported || mail && status.sentence.toLowerCase().includes(mail);
+    return [`${status.tier === "ok" ? "✔ " : ""}${ownerStatusLine(status)}`, ...(told && !details ? [] : unread), ...redirect, ...moves];
   }));
   if (statuses.length > 1) onSummary?.(ownerStatusSummary(statuses));
   return rows;
@@ -229,17 +256,21 @@ export function ownerDoctorRow(check, { googleExpected = true } = {}) {
   return attention(label);
 }
 
+/** 8:00 AM, from HH:MM on macOS and a local start boundary on Windows; null for anything else. */
+export function ownerClock(start) {
+  const clock = typeof start === "string" &&
+    start.match(/^(?:\d{4}-\d{2}-\d{2}T)?([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/u);
+  if (!clock) return null;
+  const [, hours, minutes] = clock;
+  return `${Number(hours) % 12 || 12}:${minutes} ${Number(hours) < 12 ? "AM" : "PM"}`;
+}
+
 export function ownerDailyRow(job) {
   if (!job) return null;
   if (!job.present) return null;
   if (!job.enabled) return "Daily update is off.";
-  const start = job.schedule?.[0];
-  // The scheduler projects HH:MM on macOS and a local start boundary on Windows.
-  const clock = typeof start === "string" &&
-    start.match(/^(?:\d{4}-\d{2}-\d{2}T)?([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/u);
-  if (!clock || job.schedule[1] !== 1) return pass("Daily update is on");
-  const [, hours, minutes] = clock;
-  const localTime = `${Number(hours) % 12 || 12}:${minutes} ${Number(hours) < 12 ? "AM" : "PM"}`;
+  const localTime = ownerClock(job.schedule?.[0]);
+  if (!localTime || job.schedule[1] !== 1) return pass("Daily update is on");
   return pass(`Daily update on, scheduled for ${localTime}`);
 }
 

@@ -9,7 +9,7 @@ import { documentAccessSql, scopeSql, filterSql, searchFailureCategory } from '.
 import { MAIL_KINDS, receivedMailSql } from './mail-listing.js';
 import { customApiVisibilitySql, readWithCustomApiVisibility } from './custom-api-visibility.js';
 import { withMicrosoftStatusText } from './microsoft-retained-status.js';
-import { filterThinkCandidates } from './think-candidate-policy.js';
+import { filterThinkCandidates, meetingView } from './think-candidate-policy.js';
 import { unknownMoneyConfidence } from './money-confidence.js';
 
 // Keep the compatibility reader's arithmetic. It does not return the money
@@ -96,7 +96,7 @@ export const SENSITIVE_SCREENING_INCOMPLETE = Object.freeze({
 // and space for joined separators before returning text across the binding.
 export async function readDocumentEvidence(env, rows, {
   access = null, scope = { all:true }, filters = {}, screening = null,
-  keepRankedExcerpts = false, retryTransientRead = false, limitRead = run => run(), mailReceipt = null,
+  keepRankedExcerpts = false, retryTransientRead = false, limitRead = run => run(), mailReceipt = null, onScreened,
 } = {}) {
   // A read that finds nothing is final: the record was removed, moved or
   // changed. A read that failed or ran out of time can still succeed later.
@@ -202,7 +202,10 @@ export async function readDocumentEvidence(env, rows, {
       retrieval_excerpts:outsideSnippet(row.retrieval_excerpts, screenText),
     };
     const decision = filterThinkCandidates([candidate], screening);
-    if (decision.rows.length) evidence.push(keepRankedExcerpts ? rankedRow : row);
+    if (decision.rows.length) {
+      onScreened?.(meetingView(row));
+      evidence.push(meetingView(keepRankedExcerpts ? rankedRow : row));
+    }
     else {
       withheldCount++;
       omit(row);
@@ -230,7 +233,7 @@ export async function readDocumentEvidence(env, rows, {
         revision:row.evidence_revision || null,kind:'excerpt',stored_text_complete:false,
         source_complete:false,thread_complete:false,reason:'read_unavailable'}};
       if (screening) admit(excerpt, undefined, row);
-      else evidence.push(excerpt);
+      else evidence.push(meetingView(excerpt));
       continue;
     }
     // A ranked excerpt shows one part of the record. Say what the rest lacks.
@@ -250,7 +253,7 @@ export async function readDocumentEvidence(env, rows, {
     const excerpts = sameRevision && !coverage.stored_text_complete ? outsideSnippet(retrieved, snippet) : [];
     const prepared = {...row,...read.cancellation,snippet,retrieval_excerpts:excerpts,
       evidence_revision:read.revision,read_coverage:coverage,read_complete:coverage.stored_text_complete};
-    if (!screening) evidence.push(prepared);
+    if (!screening) evidence.push(meetingView(prepared));
     else if (read.screenComplete) admit(prepared, undefined, row);
     else {
       // Preserve cross-chunk matches and opening context in the old window.

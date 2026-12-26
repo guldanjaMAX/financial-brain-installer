@@ -264,7 +264,8 @@ async function reply(env, plan, setting) {
   return { ...found, text: [`"Next ${name}" can mean two days, so here are both.`, '', ...other.text, '', ...found.text],
     limits: [...new Set([...other.limits, ...found.limits])], events: [...other.events, ...found.events] };
 }
-const written = found => [...found.text, '', ...found.limits].join('\n').replace(/\n{3,}/g, '\n\n').trim();
+const written = found => [...found.text, ...new Map(found.events.filter(e => e.notes).map(e =>
+  [e.ref, 'Notes for "' + e.title + '": ' + e.notes])).values(), '', ...found.limits].join('\n').replace(/\n{3,}/g, '\n\n').trim();
 
 /** A finished answer to a question about the owner's own calendar, or null when
  * the question is not one, or when another record could know better. */
@@ -283,7 +284,7 @@ export async function calendarAnswer(env, question, { zone = null, now = Date.no
   const citations = loaded.map((calendar, i) => ({ n: i + 1, title: calendar.outlook ? 'Outlook calendar' : 'Google calendar', source: calendar.name,
     ts: calendar.timeKnown ? new Date(calendar.loadedAt).toISOString() : null, date_reliable: calendar.timeKnown, text_source: 'native', text_reliable: true, lineage: { status: 'known', derived: false } }));
   return { mode: 'think', answer, citations, gaps: [], calendar: calendarRecord(setting, plan, found, LISTED),
-    results: found.events.slice(0, 40).map(event => ({ chunk_uid: event.ref, doc_uid: event.ref, title: event.title, source: event.source, ts: dayText(event.first), snippet: event.title })),
+    results: found.events.slice(0, 40).map(event => ({ chunk_uid: event.ref, doc_uid: event.ref, title: event.title, source: event.source, ts: dayText(event.first), snippet: [event.title, event.notes].filter(Boolean).join('\n') })),
     evidence_gate: { supported: true, complete, evidence: citations.map(citation => citation.n) },
     // The limits already stand in the answer, so they are not said twice.
     confidence: ownerConfidence({ percent: complete ? 95 : 70, basis: [answer.split('\n').find(line => /last loaded/i.test(line)) ?? answer.split('\n')[0]], missing: [] }),

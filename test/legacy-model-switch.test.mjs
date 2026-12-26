@@ -145,7 +145,7 @@ test("acceptance interruption after active deployment commits matching model IDs
   assert.equal(run.uploads.length, 2, "the interrupted arm reached active deploy");
   assert.ok(run.calls.includes("POST /api/rag/think"), "acceptance reached the failure injection");
   assert.equal(run.error, null, "advisory answer failure preserves completed model migration");
-  assert.match(run.lines.join("\n"), /Some checks did not finish/u);
+  assert.match(run.lines.join("\n"), /Your update is in\. The (?:remaining checks will run again after the next daily refresh|automatic recheck could not be saved)\./u);
   assert.doesNotMatch(run.lines.join("\n"), /passed its checks/u);
   assert.equal(renderCliCommands(run.error?.message ?? "").includes(renderCliCommands(RETRY_LINE)), false,
     "the completed local switch must not claim its model commit is still pending");
@@ -229,7 +229,7 @@ test("model retry notice is absent before deployment and on an interrupted revie
   assert.equal(run.uploads.length, 2, "the reviewed-model control reached active deployment");
   assert.ok(run.calls.includes("POST /api/rag/think"));
   assert.equal(run.error, null, "advisory answer failure preserves completed model migration");
-  assert.match(run.lines.join("\n"), /Some checks did not finish/u);
+  assert.match(run.lines.join("\n"), /Your update is in\. The (?:remaining checks will run again after the next daily refresh|automatic recheck could not be saved)\./u);
   assert.doesNotMatch(run.lines.join("\n"), /passed its checks/u);
   const saved = JSON.parse(readFileSync(reviewed.manifestPath));
   assert.equal(saved.brain.version, reviewed.targetVersion);

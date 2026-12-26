@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, apiGet, type BankAccount, type BankConnection, type BankStatus } from "../lib/api";
-import { BANK_CATCHING_UP, bankCatchingUp, bankRowOutcome } from "../lib/bank-outcome";
+import { BANK_CLOUD_LINE, BANK_UPDATE_OPEN, bankCardLine, bankCatchingUp, bankListWords, bankOrder, bankRowOutcome, wordsForBank } from "../lib/bank-outcome";
 import { BANK_BUTTON, BankAccountDetails, BankConnectionRow, CompleteSync, type BankInventory } from "./BankConnectionRow";
 
 type BankStatusReadState = "loading" | "ready" | "unavailable";
@@ -36,7 +36,15 @@ export function BankConnectionsSection({ readState, banks, inventory = NO_INVENT
   const now = Date.now();
   const setupAvailable = banks?.setup_available ?? banks?.configured;
   const attention = new Set((banks?.needs_attention || []).map((bank) => bank.item_ref));
-  const rows = (banks?.connections || []).map((bank) => ({ bank, outcome: bankRowOutcome(bank, now, !setupAvailable || attention.has(bank.item_ref)) }));
+  const rows = (banks?.connections || []).map((bank) => {
+    const unsure = !setupAvailable || attention.has(bank.item_ref);
+    return { bank, outcome: bankRowOutcome(bank, now, unsure), words: wordsForBank(bank, banks!, { now, attention: unsure, canChange: Boolean(setupAvailable) && !rehearsal }) };
+  }).sort((a, b) => bankOrder(a.words) - bankOrder(b.words));
+  const paused = Boolean(banks?.writes_paused);
+  const listLine = setupAvailable && !rehearsal ? bankListWords(rows.map(({ words }) => words), { paused }) : null;
+  // Said once here instead of in every row, and only while it is true for every bank.
+  const live = rows.filter(({ bank }) => bank.status !== "removed");
+  const cloudLine = setupAvailable && !paused && !rehearsal && live.length > 0 && live.every(({ bank, words }) => bank.refresh_owner === "cloud" && !words.needs);
   const forConnection = (bank: BankConnection) => ({ ...inventory, accounts: inventory.accounts.filter((account) => account.connection_ref === (bank.connection_ref ?? bank.item_ref)) });
   const canConnect = readState === "ready" && setupAvailable && !banks?.writes_paused && !rehearsal;
   const countsAsReady = readState === "ready" && banks;
@@ -82,18 +90,22 @@ export function BankConnectionsSection({ readState, banks, inventory = NO_INVENT
         <h2 className="text-lg font-semibold">Bank connections need setup</h2>
         <p className="mt-1 text-sm text-ink-soft">To set them up, say “Help with my Brain” in Claude.</p>
       </section>}
-      {countsAsReady && banks.writes_paused && <p role="status" className="mb-4 rounded-xl border border-line bg-card p-4 text-sm text-ink-soft">Bank changes are paused during maintenance.</p>}
+      {countsAsReady && paused && <p role="status" className="mb-4 rounded-xl border border-line bg-card p-4 text-[14px] leading-relaxed text-ink-soft">{BANK_UPDATE_OPEN}</p>}
       {countsAsReady && rows.length === 0 && setupAvailable && <section className="rounded-2xl border border-line bg-card p-5">
         <h2 className="text-lg font-semibold">No banks connected yet</h2>
-        <p className="mt-1 text-sm text-ink-soft">Once you connect a bank, you can see its accounts and last complete sync here.</p>
+        <p className="mt-1 text-sm text-ink-soft">Once you connect a bank, you can see its accounts and its last full check here.</p>
       </section>}
       {countsAsReady && rows.length > 0 && <section className="overflow-hidden rounded-2xl border border-line bg-card" aria-labelledby="bank-connections-heading">
-        <h2 id="bank-connections-heading" className="border-b border-line px-4 py-3.5 text-lg font-semibold sm:px-5">Your connections</h2>
+        <div className="border-b border-line px-4 py-3.5 sm:px-5">
+          <h2 id="bank-connections-heading" className="text-lg font-semibold">Your connections</h2>
+          {listLine && <p role="status" className="mt-1 text-[14px] text-ink">{listLine}</p>}
+          {cloudLine && <p className="mt-1 text-[14px] text-ink-soft">{BANK_CLOUD_LINE} <a className="text-accent underline" href="/app/connect/bank#update-settings">Update settings</a></p>}
+        </div>
         {rehearsal && <p className="border-b border-line p-4 text-sm text-ink-soft">Bank changes are unavailable in this local rehearsal.</p>}
         {inventory.state === "unavailable" && <p role="status" className="border-b border-line px-4 py-2.5 text-sm text-ink-soft sm:px-5">Account details are unavailable.</p>}
-        <ul>{rows.sort((a, b) => Number(a.outcome === "CURRENT" && !attention.has(a.bank.item_ref)) - Number(b.outcome === "CURRENT" && !attention.has(b.bank.item_ref))).map(({ bank, outcome }) => (
-          <BankConnectionRow key={bank.item_ref} bank={bank} outcome={outcome} inventory={forConnection(bank)} status={banks}
-            attention={attention.has(bank.item_ref)} busy={busy} rehearsal={rehearsal} now={now}
+        <ul>{rows.map(({ bank, outcome, words }) => (
+          <BankConnectionRow key={bank.item_ref} bank={bank} words={words} outcome={outcome} inventory={forConnection(bank)} status={banks}
+            attention={attention.has(bank.item_ref)} busy={busy} rehearsal={rehearsal}
             onCheck={onCheck || (() => undefined)} onDisconnect={onDisconnect}
             message={disconnectMessage?.itemRef === bank.item_ref ? disconnectMessage.text : undefined} />
         ))}</ul>
@@ -202,6 +214,14 @@ export function Banks({ summary = false, rehearsal = false, onOpen }: { summary?
     return () => { mounted.current = false; request.current?.abort(); };
   }, [load]);
 
+  // A maintenance pause also suppresses gap wakes, so it needs its own
+  // readback. Keep checking after a lost read until a fresh status clears it.
+  useEffect(() => {
+    if (summary || rehearsal || busy || !banks?.writes_paused || readState === "loading") return;
+    const timer = window.setTimeout(() => void load(), 5000);
+    return () => window.clearTimeout(timer);
+  }, [banks, readState, failure, summary, rehearsal, busy, load]);
+
   useBankGapCatchUp(!rehearsal && !busy && readState === "ready" ? banks : null, load);
 
   async function disconnect(itemRef: string) {
@@ -240,16 +260,12 @@ export function Banks({ summary = false, rehearsal = false, onOpen }: { summary?
     const rows = banks?.connections || [];
     const attention = new Set((banks?.needs_attention || []).map((bank) => bank.item_ref));
     const now = Date.now();
-    const outcomes = rows.map(bank => bankRowOutcome(bank, now, attention.has(bank.item_ref)));
-    const catchingUp = rows.filter((bank, i) => bankCatchingUp(bank, outcomes[i])).length;
-    const needsAttention = outcomes.filter(outcome => outcome !== "CURRENT").length - catchingUp;
+    const words = rows.map(bank => ({ bank, words: wordsForBank(bank, banks!, { now, attention: attention.has(bank.item_ref) }) }));
     const text = readState === "loading" ? "Checking your banks…"
       : readState === "unavailable" ? failure?.message
       : !(banks?.setup_available ?? banks?.configured) ? "Bank connections need setup."
       : rows.length === 0 ? "No banks connected yet."
-      : needsAttention ? `${needsAttention} ${needsAttention === 1 ? "connection needs" : "connections need"} attention.`
-      : catchingUp ? BANK_CATCHING_UP
-      : `${rows.length} ${rows.length === 1 ? "connection is" : "connections are"} up to date.`;
+      : bankCardLine(words, Boolean(banks?.writes_paused));
     return <section className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-card p-4">
       <div><h2 className="font-semibold">Banks</h2><p className="mt-1 text-sm text-ink-soft" role="status">{text}</p></div>
       <a className={BANK_BUTTON} href="/app?view=banks" onClick={onOpen ? (event) => {

@@ -30,7 +30,7 @@ export const STATE_JOURNAL_MAX_BYTES = 32 * 1024 * 1024;
 const COLD_SECTION_BYTES = 256 * 1024;
 // One row per file. Only touched rows are written, never the whole map.
 const ROW_MAPS = Object.freeze(["done", "skipped", "drive_failures", "drive_pending_removals",
-  "drive_restore_pending", "drive_accepted_parts", "drive_scanned_versions", "drive_photo_queue",
+  "sheet_rechecks", "picture_rechecks", "drive_restore_pending", "drive_accepted_parts", "drive_scanned_versions", "drive_photo_queue",
   "ingest_pending_families"]);
 const UNREAD_ROWS = "unread_inputs.items";
 const PAGE = "drive_change_page";

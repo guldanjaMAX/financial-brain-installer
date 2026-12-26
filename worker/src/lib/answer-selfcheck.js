@@ -1,4 +1,5 @@
 import { readWithPostingChecks } from './ledger-reader.js';
+import { currentMoneyLinksSql } from './feed-replaces-import.js';
 import { positionInputs } from './money-balance-evidence.js';
 import { queryMoney } from './money-query.js';
 import { cleanMoneyCtes } from './clean-money.js';
@@ -53,7 +54,7 @@ async function boundedRead(action, ms = 10000) {
 // posting in another account within three days, or transfer, repayment or
 // returned-money wording. It still never reads txn or the engine's classifier.
 const openWords = ['transfer', 'loan payment', 'card payment', 'credit card', 'payment thank you'];
-const returnedWords = ['refund', 'reversal', 'return'];
+const returnedWords = ['refund', 'reversal', 'reversed', 'return', 'chargeback', 'dispute', 'provisional credit', 'tax ref'];
 const worded = words => words.map(word => `p.wording LIKE '%${word}%'`).join(' OR ');
 // Account type is an input fact, not a movement decision. Respect only the
 // current, identity-bound owner review. Keep conflicting deposits visible.
@@ -128,6 +129,83 @@ const raw = (environment, open, payerDetails, kind) => `WITH posted AS MATERIALI
     s.moved + CASE WHEN s.unsettled AND s.direction='outflow' AND s.account_kind IN (${cash}) THEN s.amount_minor ELSE 0 END AS moved_open
   FROM strict s
 )` : ''}`;
+
+// Both readings can agree and still count one own move as income: each counts a
+// deposit until a transfer is proved. So an income figure that agrees is read
+// once more for deposits that may be the owner's own money. Only the bank
+// records decide. Each distinct wording is read once; ids and amounts stay in D1.
+const nominationLimit = 5000;
+const nominations = tenant => `SELECT DISTINCT a.currency,a.payer AS label,a.payee,a.description,t.category,
+    t.category_basis_state AS category_basis,o.id IS NOT NULL AS mirrored,o.payee AS out_payee,o.description AS out_description,1 AS evidence
+  FROM activity a JOIN fin_transactions t ON t.id=a.id
+  LEFT JOIN posted o ON o.amount_minor=a.amount_minor AND o.currency=a.currency AND o.direction='outflow'
+    AND o.account_kind IN (${cash}) AND o.account_slug<>a.account_slug
+    AND abs(julianday(o.posted_on)-julianday(a.posted_on))<=3
+    AND NOT EXISTS (SELECT 1 FROM paired WHERE debit=o.id)
+    AND NOT EXISTS (SELECT 1 FROM fin_account_links l WHERE l.tenant_id=${tenant} AND l.unlinked_at IS NULL
+      AND (l.manual_account_slug=a.account_slug AND l.live_account_slug=o.account_slug
+        OR l.manual_account_slug=o.account_slug AND l.live_account_slug=a.account_slug))
+    AND NOT EXISTS (SELECT 1 FROM fin_entities e WHERE e.tenant_id=${tenant} AND e.superseded_by_id IS NULL
+      AND e.relationship='counterparty' AND e.entity_slug IN (a.entity_slug,o.entity_slug))
+  WHERE a.received>0 AND (o.id IS NOT NULL OR lower(coalesce(t.category,'') || ' ' || coalesce(a.description,'')) GLOB '*tr*f*r*'
+    OR lower(coalesce(a.description,'')) GLOB '*xf*r*' OR lower(coalesce(a.description,'')) GLOB '*trf*')
+  LIMIT ${nominationLimit + 1}`;
+const ownNamesSql = `SELECT label AS name FROM fin_accounts WHERE tenant_id=?1 AND superseded_by_id IS NULL
+  UNION SELECT institution FROM fin_accounts WHERE tenant_id=?1 AND superseded_by_id IS NULL
+  UNION SELECT legal_name FROM fin_entities WHERE tenant_id=?1 AND superseded_by_id IS NULL AND relationship='owned'
+  UNION SELECT display_label FROM fin_entities WHERE tenant_id=?1 AND superseded_by_id IS NULL AND relationship='owned'`;
+const transferWord = /\b(?:transfers?|transferred|xfers?|xfr|tfr|trf|trnsfr|trsf)\b/;
+const accountWord = /\b(?:checking|savings?|chk|ckg|sav|mma|money market|brokerage)\b/;
+const personRail = /\b(?:zelle|venmo|cash app|wire|fedwire)\b/;
+const accountTransferCategory = /^(?:internal |bank |account )?transfer(?: in)?(?: account transfer| savings)?$/;
+const knownBanks = new RegExp('\\b(?:bank of america|wells fargo|capital one|us bank|navy federal|american express|charles schwab|goldman sachs|' +
+  'chase|jpmorgan|citi|citibank|ally|bofa|pnc|truist|usaa|schwab|fidelity|vanguard|sofi)\\b', 'g');
+// Words that name a bank channel, an account or a company form, never a party.
+const channelWords = new Set(`transfer transfers transferred xfer xfers xfr tfr trf trnsfr trsf funds fund internal external account accounts
+  acct acc bank banking book ach eft wire fedwire zelle venmo cash app in out to from into of the and for on by via at with
+  credit debit cr dr deposit deposits dep withdrawal withdrawals withdraw wd wdl atm branch counter teller check checks cheque draft
+  payment payments pmt pymt received recd sent send incoming outgoing remote mobile online internet web telephone phone automatic auto
+  scheduled recurring preauthorized electronic instant real time rtp same day savings saving checking chk ckg sav share shares money
+  market mma brokerage regular personal business ending number no ref reference conf confirmation transaction trans trn id memo
+  llc inc corp ltd co lp pllc posted misc other dda move moved jan feb mar apr may jun jul aug sep sept oct nov dec`.split(/\s+/));
+
+// What one bank line says: the other party it names, if any, and whether it
+// speaks of a transfer or of an account.
+function bankLine(payee, description, ownNames) {
+  const plain = value => ` ${normalizeLedgerText(value)} `.replace(/ (?:ref|reference|conf|confirmation|transaction)(?: (?:no|number|id))? (?=\S*\d)\S+/g, ' ')
+    .replace(knownBanks, ' ');
+  const named = value => {
+    const words = new Set(plain(value).split(' ').filter(word => word.length > 1 && !/\d/.test(word)));
+    for (const own of ownNames) if (own.every(word => words.has(word))) for (const word of own) words.delete(word);
+    return new Set([...words].filter(word => !channelWords.has(word)));
+  };
+  const text = `${plain(description)} ${plain(payee)}`;
+  return { names: new Set([...named(payee), ...named(description)]), payeeNamed: named(payee).size > 0 && !accountWord.test(plain(payee)),
+    transfer: transferWord.test(text), account: accountWord.test(text), rail: personRail.test(text) };
+}
+
+function possibleOwnMove(row, ownNames) {
+  const category = normalizeLedgerText(row.category);
+  // The owner's own word that a deposit is income settles it.
+  if (row.category_basis === 'confirmed' && /\b(?:income|sales?|revenue)\b/.test(category) && !/\b(?:not|non|no)\b/.test(category)) return false;
+  // A payment platform's payout is sales money, also when its account is connected.
+  if (platformReceipt(row.payee, row.description)) return false;
+  const into = bankLine(row.payee, row.description, ownNames);
+  if (row.mirrored) {
+    // The same amount left another own account within three days. It stays
+    // possible unless the two lines point at different outside parties, or one
+    // names an outside party and the other (a check, cash) speaks of no move.
+    const out = bankLine(row.out_payee, row.out_description, ownNames);
+    const [fewer, more] = into.names.size <= out.names.size ? [into, out] : [out, into];
+    const moves = line => line.transfer || line.account, sends = line => moves(line) || line.rail;
+    if (!more.names.size || !fewer.names.size && sends(more) && sends(fewer) ||
+        fewer.names.size && [...fewer.names].every(name => more.names.has(name)) ||
+        moves(into) && moves(out) && !into.rail && !out.rail) return true;
+  }
+  // One side only: a transfer in from an account that this Brain does not hold.
+  return !into.rail && (into.transfer || accountTransferCategory.test(category)) &&
+    (!into.names.size || into.account && !into.payeeNamed);
+}
 
 const traceColumn = (amount, engine) => amount
   ? `,json_group_array(json_array(id,account_slug,posted_on,${amount},${engine ? 'money_kind' : 'account_kind'})) AS entries` : '';
@@ -220,10 +298,10 @@ function balances(kind, through, tenant, engine, environment, accountKind, trace
     AND b.currency=a.currency AND b.basis_state='confirmed' AND b.as_of_date<='${through}'
     AND b.current_minor IS NOT NULL`;
   const accounts = engine
-    ? `SELECT a.currency,(SELECT ${trace ? 'json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,a.account_kind)' : 'b.current_minor'} FROM fin_balance_snapshots b WHERE ${snapshotFilter}
+    ? `SELECT a.tenant_id,a.account_slug,a.currency,(SELECT json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,a.account_kind,b.recorded_at) AS entry FROM fin_balance_snapshots b WHERE ${snapshotFilter}
        ORDER BY b.as_of_date DESC,b.recorded_at DESC,b.id DESC LIMIT 1) AS balance
        FROM fin_accounts a WHERE ${accountFilter}`
-    : `SELECT a.currency,${trace ? `json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,${accountKind})` : 'b.current_minor'} AS balance FROM fin_accounts a LEFT JOIN fin_balance_snapshots b
+    : `SELECT a.tenant_id,a.account_slug,a.currency,json_array(b.id,a.account_slug,b.as_of_date,b.current_minor,${accountKind},b.recorded_at) AS balance FROM fin_accounts a LEFT JOIN fin_balance_snapshots b
        ON ${snapshotFilter} AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', environment)}
        WHERE ${accountFilter} AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)} AND NOT EXISTS (
          SELECT 1 FROM fin_balance_snapshots newer WHERE newer.tenant_id=b.tenant_id
@@ -232,10 +310,14 @@ function balances(kind, through, tenant, engine, environment, accountKind, trace
            AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'newer', environment)}
            AND (newer.as_of_date,newer.recorded_at,newer.id)>(b.as_of_date,b.recorded_at,b.id)
        )`;
-  const amount = trace ? "json_extract(balance,'$[3]')" : 'balance';
+  const amount = "json_extract(balance,'$[3]')";
   return `SELECT currency, CASE WHEN count(${amount})=count(*) THEN sum(${amount}) END AS figure,
     count(${amount}) AS evidence${trace ? ',json_group_array(json(balance)) AS entries' : ''}
-    FROM (${accounts}) GROUP BY currency ORDER BY currency`;
+    FROM (SELECT x.*,row_number() OVER (PARTITION BY x.tenant_id,coalesce(l.live_account_slug,x.account_slug)
+      ORDER BY json_extract(balance,'$[2]') DESC,json_extract(balance,'$[5]') DESC,json_extract(balance,'$[0]') DESC) AS rn
+      FROM (${accounts}) x LEFT JOIN (${currentMoneyLinksSql.replaceAll('mq_base_accounts','fin_accounts')}) l
+        ON x.tenant_id=l.tenant_id AND x.account_slug IN (l.live_account_slug,l.manual_account_slug))
+    WHERE rn=1 GROUP BY currency ORDER BY currency`;
 }
 
 function questions(today, tenant, environment, zone, trace = false, accountKind = reviewedKind, copies = '[]') {
@@ -274,21 +356,23 @@ function questions(today, tenant, environment, zone, trace = false, accountKind 
           SELECT 1 FROM mq_removed r WHERE r.tenant_id=a.tenant_id AND r.account_slug=a.account_slug))
         ${balances(kind,date,'?',false,environment,accountKind,trace)}`]];
   };
+  // Fifth entry, income questions only: deposits that may be own transfers.
+  const own = (start = from, end = to) => rawQuery(nominations(tenant), start, end, false, true);
   // Owner rehearsal order. The affordability question checks its opening cash
   // figure. The recurring-pay question checks the observed deposit pattern.
   return [
-    sums('income_minor', 'received'),
+    [...sums('income_minor', 'received'), own()],
     sums('expense_minor+interest_expense_minor', 'spent'),
     balance("'checking'", today),
     balance("'savings'", to),
     [largestPayer('txn', 'payer_group', 'income_minor', `${current} AND processor IS NULL`,trace),
-      receipts(false), { from, through: to }, receipts(true)],
+      receipts(false), { from, through: to }, receipts(true), own()],
     sums("CASE WHEN money_kind='own_transfer' AND direction='outflow' THEN amount_minor ELSE 0 END", 'moved'),
     [overlap('txn', `WHERE ${current}`, true,trace), rawQuery(overlap('activity', '', false,trace)), { from, through: to }],
     [repeating('txn', 'payer_group', 'income_minor', `${filter(history, to)} AND processor IS NULL`, from,trace),
       rawQuery(repeating('activity', 'payer', 'received', '1=1', from,trace), history, to), { from: history, through: to },
-      rawQuery(repeating('activity', 'payer', 'received_open', '1=1', from), history, to, true)],
-    sums('income_minor', 'received', history, earlierEnd),
+      rawQuery(repeating('activity', 'payer', 'received_open', '1=1', from), history, to, true), own(history, to)],
+    [...sums('income_minor', 'received', history, earlierEnd), own(history, earlierEnd)],
     balance(cash, today),
   ];
 }
@@ -362,6 +446,27 @@ function unsettledMovement(result, truth, open, question) {
     if (Math.sign(gap) !== Math.sign(far.figure - near.figure) || !explains(Math.abs(gap), parts)) return false;
   }
   return true;
+}
+
+// The figure stays as it is. Only the word "pass" is withheld, and only while a
+// deposit inside this answer may still be the owner's own transfer.
+async function ownMoveVerdict(env, { decided, result, question, tenant, statement: [sql, binds] }) {
+  const unsettled = (reason, reason_code) => ({ pass: false, difference: 'unknown', confidence: decided.confidence,
+    coverage: 'incomplete', reason, reason_code });
+  try {
+    const rows = (await boundedRead(() => read(env, sql, tenant, ...binds))).filter(row => row.evidence !== null || row.overflow);
+    if (rows.some(row => row.overflow)) return unsettled('oracle_limit', 'ORACLE_LIMIT_EXCEEDED');
+    const answered = new Set(result.rows.map(row => JSON.stringify([row.currency, row.label])));
+    const counted = [5, 8].includes(question) ? rows.filter(row => answered.has(JSON.stringify([row.currency, row.label]))) : rows;
+    if (!counted.length) return decided;
+    const ownNames = (await boundedRead(() => read(env, ownNamesSql, tenant)))
+      .map(row => normalizeLedgerText(row.name).split(' ').filter(word => word.length > 1 && !/\d|^(?:llc|inc|corp|ltd|co|lp|pllc)$/.test(word)))
+      .filter(words => words.length);
+    if (counted.some(row => possibleOwnMove(row, ownNames))) return unsettled('own_transfer_unproved', 'FIGURE_UNAVAILABLE');
+    return rows.length > nominationLimit ? unsettled('oracle_limit', 'ORACLE_LIMIT_EXCEEDED') : decided;
+  } catch (error) {
+    return unsettled(error?.name === 'TimeoutError' ? 'query_timeout' : 'oracle_unavailable', 'SELFCHECK_QUERY_FAILED');
+  }
 }
 
 // Only the admin's explicit detail request can collect these lines. A second
@@ -467,7 +572,7 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
     cooldown: { get: async () => 0, set: async () => {} } };
   const tenantLiteral = "'" + tenant.replaceAll("'", "''") + "'";
   const environment = moneyPlaidEnvironment(env);
-  for (let [index, [sql, first, window, second]] of questions(today, tenantLiteral, environment, env.BRAIN_TIMEZONE).entries()) {
+  for (let [index, [sql, first, window, second, ownMoves]] of questions(today, tenantLiteral, environment, env.BRAIN_TIMEZONE).entries()) {
     const question = index + 1;
     let copies = '[]';
     if (selected !== undefined && selected !== question) continue;
@@ -508,9 +613,11 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
               reason: 'movement_unsettled', reason_code: 'FIGURE_UNAVAILABLE' };
         } catch { /* The first reading's disagreement stands. */ }
       }
+      const agreed = decided.pass;
+      if (ownMoves && agreed) decided = await ownMoveVerdict(env, { decided, result, question, tenant, statement: ownMoves });
       const receipt = { question, ...decided };
       money.push(receipt);
-      if (ownerDetails && selected && (disputed || decided.pass && [1,3,9,10].includes(question))) {
+      if (ownerDetails && selected && (disputed || agreed && [1,3,9,10].includes(question))) {
         try {
           // Also explain an old warning that disappears with the reviewed type.
           const stored = !disputed;

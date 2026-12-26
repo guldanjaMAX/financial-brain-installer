@@ -1,3 +1,4 @@
+import { retryTask } from "./fixtures/windows-retry-task.mjs";
 import { CURRENT_VERSION } from "./helpers/package-version.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync, rmSync } from "node:fs";
@@ -60,6 +61,7 @@ function windowsReadback(definition, user = SID) {
 function harness(t, { initial = null, transform = windowsReadback, changingMetadata = false, beforeQuery = value => value, pipeEncoding = null, unicodeReadFailure = false, unicodeStatus = null, strictRegistration = false, onTaskXmlDecode, taskFailure, taskProbeStatus, inventory } = {}) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "daily-readback-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
+  const retries = retryTask(initial);
   let native = initial;
   const calls = [];
   const registrations = [];
@@ -67,6 +69,7 @@ function harness(t, { initial = null, transform = windowsReadback, changingMetad
   const nativeOptions = { platform: "win32", home, onTaskXmlDecode,
     environment: { SystemRoot: String.raw`C:\Windows` },
     spawn: (command, args, child) => {
+      const other = retries.run(args); if (other) return other;
       calls.push(args);
       assert.deepEqual(child.env, { SystemRoot: String.raw`C:\Windows` });
       if (command.endsWith("powershell.exe")) {
@@ -115,7 +118,7 @@ function harness(t, { initial = null, transform = windowsReadback, changingMetad
     },
   };
   const adapter = createNativeDailyRefreshAdapter(nativeOptions);
-  return { home, adapter, nativeOptions, calls, registrations, taskProbes, get native() { return native; }, set native(value) { native = value; } };
+  return { home, adapter, nativeOptions, calls, registrations, taskProbes, get native() { return native; }, set native(value) { native = value; if (!Buffer.isBuffer(value)) retries.seed(value); } };
 }
 
 for (const [label, taskFailure, taskProbeStatus, absent, hasInventoryMatch] of [
@@ -349,9 +352,11 @@ test("FIX-4 malformed COM output reports its byte shape and cannot become a veri
   for (const malformed of [false, true]) {
     const facts = [];
     let queries = 0; let exports = 0;
+    const retries = retryTask(text);
     const adapter = createNativeDailyRefreshAdapter({ platform: "win32", home: "fixture-home",
       environment: { SystemRoot: String.raw`C:\Windows` }, onTaskXmlDecode: fact => facts.push(fact),
       spawn(_command, args) {
+        const other = retries.run(args); if (other) return other;
         if (args.includes("-EncodedCommand")) {
           exports++;
           return { status: 0, stdout: Buffer.from(malformed ? text : `\ufeff${text}`, malformed ? "latin1" : "utf16le") };
@@ -1007,9 +1012,11 @@ for (const operation of ["/Query", "/Create", "/Change", "/Delete"]) {
     t.after(() => rmSync(home, { recursive: true, force: true }));
     const definition = buildDailyRefreshDefinition(plan, options);
     const calls = [];
+    const retries = retryTask(definition.serialized);
     const adapter = createNativeDailyRefreshAdapter({ platform: "win32", home,
       environment: { SystemRoot: String.raw`C:\Windows` },
       spawn: (_command, args, child) => {
+        const other = retries.run(args); if (other) return other;
         calls.push({ operation: args[0], timeout: child.timeout });
         if (args[0] === operation && timeout) return { status: null, error: Object.assign(new Error("fixture deadline"), { code: "ETIMEDOUT" }), signal: "SIGTERM" };
         if (args.includes("/FO")) return { status: 0, stdout: "" };

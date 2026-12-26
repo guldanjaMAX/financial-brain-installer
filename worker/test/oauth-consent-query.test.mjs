@@ -468,3 +468,31 @@ test('Worker responses include nosniff across public, redirect and failure route
     }
   } finally { f.close(); }
 });
+
+test('approval never reuses a restored save choice', async t => {
+  t.mock.method(Date,'now',() => Date.parse('2026-11-29T12:00:00Z'));
+  const fixture = await createProductFixture({env:{BRAIN_CONNECTOR_CONSENT_PILOT:'1'}});
+  t.after(() => fixture.close());
+  const {html} = await consentPage(fixture,{scope:'librarian'});
+  assert.match(html,/id="save-notes"/);
+  const {runInNewContext} = await import('node:vm');
+  for (const optIn of [false,true]) {
+    const nodes = {approve:{},deny:{},err:{},'save-notes':{checked:true}};
+    const requests = [];
+    runInNewContext(html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1],{
+      document:{getElementById:id => nodes[id]},
+      fetch:async (_,request) => {
+        requests.push(JSON.parse(request.body));
+        return Response.json({error:'consent_expired'},{status:410});
+      },
+    });
+    assert.equal(typeof nodes.approve.onclick,'function');
+    if (optIn) nodes['save-notes'].checked = true;
+    await nodes.approve.onclick();
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].action,'options');
+    for (const key of ['save_notes','automatic_chat_summaries']) {
+      assert.equal(requests[0][key],optIn ? true : undefined);
+    }
+  }
+});

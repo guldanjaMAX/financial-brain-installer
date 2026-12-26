@@ -1,6 +1,7 @@
 /** A separate current-user console owns only the Windows sign-in ceremony. */
 import { spawnSync } from "node:child_process";
 import { win32 } from "node:path";
+import { updateStopWords } from "./owner-commands.mjs";
 import { fileURLToPath } from "node:url";
 
 export const WINDOWS_SIGNIN_EXIT = Object.freeze({
@@ -60,30 +61,13 @@ export function windowsUpdatePlatform(options = {}) {
 
 /** Fixed owner copy never turns a stopped background task into CLI homework. */
 export function windowsUpdateStopMessage(error) {
-  const code = error?.code || error?.supportCode;
-  let reason;
-  if (code === "CLOUDFLARE_KEYRING_UNAVAILABLE") {
-    reason = "Windows could not enable protected storage for Cloudflare sign-in.";
-  } else if (code === "AUTH_EXPIRED" || code === "CLOUDFLARE_OAUTH_REAUTH_REQUIRED") {
-    reason = "Cloudflare sign-in did not finish for this Brain.";
-  } else if (code === "AUTH_REQUIRED") {
-    reason = "Cloudflare access could not be verified for this Brain.";
-  } else if (code === "REMOTE_PERMISSION_DENIED") {
-    reason = "Cloudflare did not grant the required account access. Windows token recovery remains unavailable.";
-    if (/cannot request the Vectorize permission/u.test(error?.message || "")) {
-      reason += " Pinned Wrangler 4.131.1 browser sign-in cannot request Vectorize permission.";
-    }
-  } else if (error?.name === "WindowsDailyTaskRepairRequired" || /Task Scheduler/u.test(error?.message || "")) {
-    reason = "The Task Scheduler daily task needs review before the assistant can retry the update.";
-  } else if (code === "UPDATE_BRAIN_BUSY") {
-    reason = "The Brain still has work in progress, so this update could not continue safely.";
-  } else if (code === "NETWORK_UNREACHABLE") {
-    reason = "This computer could not verify its connection to the Brain or Cloudflare.";
-  } else if (code === "CONFIG_INVALID") {
-    reason = "This Brain's saved settings or Cloudflare account binding need review.";
-  } else {
-    reason = "The update stopped before all required checks passed.";
-  }
-  return `${reason} The update is incomplete. Keep any saved checkpoint. ` +
-    "Click back into this assistant conversation for the assistant to review the stopped update.";
+  const codes = [error?.code, error?.supportCode];
+  const is = (...names) => names.some(name => codes.includes(name));
+  if (is("MIGRATION_STILL_APPLYING")) return updateStopWords(true);
+  const reason = is("CLOUDFLARE_KEYRING_UNAVAILABLE", "AUTH_EXPIRED", "CLOUDFLARE_OAUTH_REAUTH_REQUIRED", "AUTH_REQUIRED")
+    ? "Cloudflare sign-in did not finish."
+    : is("NETWORK_UNREACHABLE") ? "This computer could not reach your Brain."
+      : is("UPDATE_BRAIN_BUSY") ? "Your Brain is busy with other work."
+        : "Your update did not finish.";
+  return `${reason} Say "Help with my Brain" in this chat.`;
 }

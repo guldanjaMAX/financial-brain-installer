@@ -915,7 +915,8 @@ for (const scenario of [
     const config = join(home, ".claude.json");
     const locator = join(home, "brain.manifest.json");
     const baseUrl = "https://fixture.invalid";
-    const serverPath = "C:\\fixture\\components\\brain-mcp.mjs";
+    // join() puts this computer's own separator before the file name, by which the installer knows its entry.
+    const serverPath = join("C:\\fixture\\components", "brain-mcp.mjs");
     const nodePath = "C:\\fixture\\node.exe";
     const desired = mcpRegistrationDescriptor(manifest, locator, { baseUrl, serverPath, nodePath });
     const { BRAIN_AGENT_PROFILE, ...oldEnv } = desired.env;

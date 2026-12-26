@@ -61,6 +61,8 @@ test("an owned daily task and Claude migrate once, then follow the verified vers
   const plan = (version, manifest = versionManifest(version)) => planDailyRefresh({
     m: manifest, manifestPath, platform, principal, localTimezone: "America/Phoenix", planLoadFn: () => [],
   });
+  // The hidden Windows host of the daily job drains its output, so the run leaves its answer in a file.
+  const dailyAnswer = join(home, "daily-answer.json");
   const install = (version, reportedVersion = version) => {
     const prefix = platform === "win32" ? join(local, `FinancialBrain-v${version}`) : join(home, `.financial-brain-v${version}`, "lib");
     const root = join(prefix, "node_modules", "brain-installer");
@@ -69,7 +71,7 @@ test("an owned daily task and Claude migrate once, then follow the verified vers
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "brain-installer", version }));
     writeFileSync(join(root, "brain.mjs"), `console.log(${JSON.stringify(reportedVersion)});`);
     writeFileSync(join(root, "components", "brain-mcp.mjs"), `console.log(${JSON.stringify(`MCP ${version}`)});`);
-    writeFileSync(join(root, "operations", "daily-refresh-run.mjs"), `console.log(JSON.stringify([${JSON.stringify(version)}, ...process.argv.slice(2)]));`);
+    writeFileSync(join(root, "operations", "daily-refresh-run.mjs"), `import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(dailyAnswer)}, JSON.stringify([${JSON.stringify(version)}, ...process.argv.slice(2)]));`);
     const moduleUrl = new URL("../operations/stable-runtime.mjs", import.meta.url).href;
     writeFileSync(join(root, "operations", "stable-runtime.mjs"), `export { rollbackStableRuntime } from ${JSON.stringify(moduleUrl)};`);
     return root;
@@ -131,8 +133,11 @@ test("an owned daily task and Claude migrate once, then follow the verified vers
   const text = state.definition.serialized;
   const dailyArgs = [launcher, "run", manifestPath, "--definition-hash", migrated.definition.definition_hash];
   const action = migrated.definition.native_contract;
-  const runDaily = () => JSON.parse(platform === "win32"
-    ? launch([action.arguments], action.command, true) : launch(action.arguments.slice(1), action.arguments[0]));
+  const runDaily = () => {
+    rmSync(dailyAnswer, { force: true });
+    if (platform === "win32") launch([action.arguments], action.command, true); else launch(action.arguments.slice(1), action.arguments[0]);
+    return JSON.parse(readFileSync(dailyAnswer, "utf8"));
+  };
   const current = () => readStableSelection(dirname(launcher));
   const firstSelection = current();
 

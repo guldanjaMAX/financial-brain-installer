@@ -1,3 +1,4 @@
+import {holdRead,clearRead,appendDueReads,graphItemFault,hasRetry} from './refresh-item-retry.js';
 /** Calendar records, retained status and the covered cursor share the source lease. */
 import { prepare, preparedPayloadDigest } from './commit-boundary.js';
 import { prepareD1RefreshDocument } from './store.js';
@@ -36,9 +37,10 @@ function parseCursor(raw) {
 }
 const observation = c => c.window.start + ':' + c.rebaselines;
 function receipt(c, complete = false) {
-  return prepare(`UPDATE sources SET status=?,stale_reason=?,scope=?,
-    last_ingest_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE last_ingest_at END,
-    last_complete_sweep_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END
+  return prepare(`UPDATE sources SET status=CASE WHEN ${hasRetry(SOURCE)} THEN 'pending' ELSE ? END,
+    stale_reason=CASE WHEN ${hasRetry(SOURCE)} THEN 'OUTLOOK_CALENDAR_EVENT_DETAILS_MISSING' ELSE ? END,scope=?,
+    last_ingest_at=CASE WHEN ? AND NOT ${hasRetry(SOURCE)} THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE last_ingest_at END,
+    last_complete_sweep_at=CASE WHEN ? AND NOT ${hasRetry(SOURCE)} THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END
     WHERE name='outlook-calendar' AND kind='microsoft'`)
     .bind(complete && !c.detailsMissing ? 'ready' : 'pending', c.detailsMissing ? 'OUTLOOK_CALENDAR_EVENT_DETAILS_MISSING' : complete ? null : 'OUTLOOK_CALENDAR_REFRESH_PENDING',
       JSON.stringify({ window_start: c.window.start, window_end: c.window.end, observation: observation(c),
@@ -82,6 +84,7 @@ export function createOutlookCalendarRefreshAdapter({ env, row, accessToken, tra
           next.link = null; next.rebaselines++; next.detailsMissing = false;
           delete next.previousObservation; return checkpoint();
         }
+        await appendDueReads(env,SOURCE,next,now());
         return checkpoint();
       }
       if (c.pending.index === c.pending.items.length) {
@@ -97,6 +100,7 @@ export function createOutlookCalendarRefreshAdapter({ env, row, accessToken, tra
       uid, uid, prior?.content_hash ?? null, prior?.meta ?? null, prior?.deleted_at ?? null));
       const removed = await env.DB.prepare('SELECT 1 AS removed FROM owner_removals WHERE family_uid=? AND restored_at IS NULL').bind(uid).first();
       guards.push(check(`${removed ? 'EXISTS' : 'NOT EXISTS'}(SELECT 1 FROM owner_removals WHERE family_uid=? AND restored_at IS NULL)`, uid));
+      guards.push(clearRead(SOURCE,change.id));
       if (removed || prior?.deleted_at != null) return checkpoint();
       let detailsMissing = false;
       let state = change.cancelled ? 'cancelled' : change.removed ? 'removed_from_view' : 'active', envelope;
@@ -106,7 +110,11 @@ export function createOutlookCalendarRefreshAdapter({ env, row, accessToken, tra
         catch (error) {
           if (error.code === 'not_found') { if (state === 'active') state = 'removed_from_view'; }
           else if (['provider_response', 'response_too_large'].includes(error.code)) detailsMissing = true;
-          else throw error;
+          else if (graphItemFault(error,budget)) {
+            guards.pop(); // keep the previous retry count
+            guards.push(await holdRead(env,SOURCE,change.id,'event',now()));
+            return checkpoint();
+          } else throw error;
         }
         if (item?.type === 'seriesMaster') return checkpoint();
         if (item?.isCancelled === true) state = 'cancelled';
@@ -123,7 +131,10 @@ export function createOutlookCalendarRefreshAdapter({ env, row, accessToken, tra
           } catch { detailsMissing = true; }
         }
       }
-      if (detailsMissing) { state = 'unavailable'; next.detailsMissing = true; }
+      if (detailsMissing) {
+        state = 'unavailable'; next.detailsMissing = true;
+        guards.push(await holdRead(env,SOURCE,change.id,'event',now()));
+      }
       const envelopes = [];
       if (envelope) envelopes.push(envelope);
       if (state !== 'active' || (envelope && await env.DB.prepare('SELECT 1 AS present FROM documents WHERE doc_uid=? AND deleted_at IS NULL').bind(SOURCE + ':status:' + id).first())) {

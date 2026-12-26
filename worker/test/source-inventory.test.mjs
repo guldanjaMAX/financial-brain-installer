@@ -1277,6 +1277,7 @@ test("daily freshness reads receipts without visiting corpus rows", async () => 
   assert.equal(receipt.sources.length, 2, "both registered source decisions reached");
   assert.equal(receipt.sources.find((row) => row.name === "alpha").receipt.latest_run.outcome, "completed");
   assert.equal(receipt.sources.find((row) => row.name === "beta").receipt.latest_run.outcome, "failed");
+  assert.deepEqual(receipt.sources.find(row => row.name === "beta").last_failure, SAFE_GMAIL_FAILURE);
   assert.ok(seen.prepared.some((sql) => /inventory_document_page AS MATERIALIZED/.test(sql)), "bounded reader reached");
   assert.ok(receipt.sources.every((row) => !('storage' in row)), "receipt-only mode cannot misrepresent zero storage");
   assert.deepEqual(documentBounds, [0], "the actual SQL bind visits zero corpus rows");
@@ -1679,6 +1680,53 @@ test("R2 retired source coverage agrees with the complete compatibility reader",
 });
 
 
+// Setup's last check reads this list while the first load still writes. A record
+// that arrives inside the FIRST page makes the Worker itself refuse that page.
+for (const arm of ["one record arrives", "records keep arriving", "nothing arrives"]) {
+  test(`the owner's command and the first page of a list: ${arm}`, async t => {
+    const { cmdSources } = await import("../../brain.mjs");
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "source-list-changed-")));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const manifest = join(home, "brain.manifest.json");
+    writeFileSync(manifest, JSON.stringify({ brain: { domain: "brain.invalid" } }));
+    const db = migratedDb(); await addInventoryFixture(db);
+    t.after(() => db.close());
+    const { env } = d1Env(db), prepare = env.DB.prepare;
+    let arrived = 0;
+    env.DB.prepare = sql => {
+      // This statement runs between the two marks that fence one page.
+      if (sql.includes("LIMIT 50001") && (arm === "records keep arriving" || (arm === "one record arrives" && !arrived))) {
+        db.prepare(`INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash)
+          VALUES (?,'alpha',?,'Synthetic arrival',1,'arrival')`).run(`alpha:arrival-${++arrived}`, `arrival-${arrived}`);
+      }
+      return prepare(sql);
+    };
+    const answers = [], waits = [];
+    const outcome = await cmdSources(manifest, { flags: { json: true }, silent: true, resolveAdminKey: () => env.ADMIN_KEY,
+      sourceInventorySleep: async ms => { waits.push(ms); },
+      fetchImpl: async (url, init) => {
+        const response = await call(env, post(init.body, { "X-Admin-Key": env.ADMIN_KEY }));
+        answers.push(response.ok ? "list" : (await response.clone().json()).code);
+        return response;
+      },
+    }).then(value => ({ value }), error => ({ error }));
+    if (arm === "records keep arriving") {
+      assert.deepEqual(answers, Array(4).fill("source_inventory_changed"));
+      assert.deepEqual(waits, [250, 500, 1000]);
+      const { code, diagnostic } = outcome.error.payload.error;
+      assert.equal(code, "source_inventory_changed");
+      assert.equal(diagnostic.failure_class, "changed");
+      assert.equal(diagnostic.retry_exhausted, true);
+      return;
+    }
+    assert.ifError(outcome.error);
+    assert.deepEqual(answers, arm === "nothing arrives" ? ["list"] : ["source_inventory_changed", "list"]);
+    assert.deepEqual(waits, arm === "nothing arrives" ? [] : [250]);
+    assert.equal(outcome.value.complete, true);
+    assert.equal(arrived, arm === "nothing arrives" ? 0 : 1);
+  });
+}
+
 test("R2 event append fences a historical run completion between work pages", async () => {
   const outcomes = [];
   for (const mutate of [false, true]) {
@@ -1786,4 +1834,79 @@ test("legacy inventory keeps a rejected scan marker out of the response and warn
   assert.deepEqual((await value.json()).detail,
     { error_class: "Error", failure_code: null, reason: null, redacted: true });
   assert.deepEqual(warnings, ["[source-inventory] inventory refused: Error"]);
+});
+
+test("receipt pages tolerate document changes but reject changed load evidence", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
+  for (const change of ["document", "run", "registry"]) {
+    const db = migratedDb();
+    t.after(() => db.close());
+    await addInventoryFixture(db);
+    db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000)
+      INSERT INTO source_events(source_name,event,at) SELECT 'alpha','ingest','2026-09-11' FROM n`);
+    const { env, seen } = d1Env(db);
+    const request = body => call(env, post(body, { "X-Admin-Key": env.ADMIN_KEY }));
+    const first = await (await request({ mode: "freshness" })).json();
+    assert.equal(first.kind, "source_freshness_scan");
+    assert.equal(first.scan.scanned, 0);
+    assert.ok(first.cursor);
+    const before = db.prepare("SELECT source_original_retrieval_generation AS n FROM install_state").get().n;
+    if (change === "document") {
+      db.exec("UPDATE documents SET title='Changed' WHERE doc_uid='alpha:one'");
+      assert.ok(db.prepare("SELECT source_original_retrieval_generation AS n FROM install_state").get().n > before);
+    } else if (change === "run") {
+      db.exec("UPDATE sync_runs SET finished_at=finished_at+1 WHERE source='alpha'");
+    } else {
+      db.exec("UPDATE sources SET status='error' WHERE name='alpha'");
+    }
+    const response = await request({ mode: "freshness", cursor: first.cursor });
+    assert.equal(response.status, change === "document" ? 200 : 409, change);
+    if (response.ok) {
+      const page = await response.json();
+      assert.equal(page.complete, true);
+      assert.equal(page.scan.scanned, 0);
+      assert.equal(page.snapshot, first.snapshot);
+    } else assert.equal((await response.json()).code, "source_inventory_changed");
+    assert.equal(seen.runs + seen.batches, 0);
+  }
+});
+
+test("load receipts across pages keep later proof and reject a changed registration", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
+  const { readFinishedBrain } = await import("../../brain.mjs");
+  const db = migratedDb();
+  const root = mkdtempSync(join(tmpdir(), "receipt-pages-"));
+  t.after(() => { db.close(); rmSync(root, { recursive: true, force: true }); });
+  const path = join(root, "brain.manifest.json");
+  writeFileSync(path, JSON.stringify({ brain: { domain: "brain.invalid" }, corpora: {
+    gmail: { enabled: true }, bank_feed: { not_wanted: true },
+  } }));
+  db.exec(`INSERT INTO sources(name,kind,status,created_at) VALUES ('gmail','gmail','error','2026-01-01');
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000)
+    INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,error)
+      SELECT 'failed-'||i,'gmail','manual',1789000000000+i,1789000000000+i,'INGEST_FAILED' FROM n;
+    INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,metrics_version,docs_added)
+      VALUES ('earlier','gmail','manual',1788000000000,1788000000010,1,1)`);
+  const { env } = d1Env(db);
+  for (const mode of ["ok", "changed", "wrong identity", "missing row"]) {
+    const pages = [];
+    const result = await readFinishedBrain(path, { finishedBrainReaders: {
+      daily: () => ({ plan: { enabled: true, ready: true }, schedule: { installed: true, enabled: true,
+        verified: true, plan_matches_registered_definition: true, registered_node_usable: true, registered_runner_usable: true } }),
+      claude: () => ({ reachable: true }),
+    }, finishedBrainSourceOptions: { resolveAdminKey: () => env.ADMIN_KEY, fetchImpl: async (url, init) => {
+      const payload = JSON.parse(init.body);
+      pages.push([payload.mode, !!payload.cursor]);
+      if (payload.cursor && mode === "changed") return Response.json({}, { status: 409 });
+      const response = await call(env, post(payload, { "X-Admin-Key": env.ADMIN_KEY }));
+      if (!response.ok) return response;
+      const page = await response.json();
+      if (payload.cursor && mode === "wrong identity") page.sources[0].name = "other";
+      if (payload.cursor && mode === "missing row") page.sources = [];
+      return Response.json(page);
+    } } });
+    assert.deepEqual(pages, [["freshness", false], ["freshness", true]]);
+    assert.equal(result.finished, mode === "ok", mode);
+    if (!result.finished) assert.deepEqual(result.missing.map(row => row.code), ["sources_unchecked"]);
+  }
 });

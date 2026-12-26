@@ -5,9 +5,9 @@ import { Section, Row, Note, Empty, Attention, Badge, Confirm, EditableName, ago
 import { OwnerPreferences } from "./OwnerPreferences";
 import { DocumentAccess } from "./DocumentAccess";
 import { PasskeyDiagnostics } from "./PasskeyDiagnostics";
-import { bankRowOutcome } from "../lib/bank-outcome";
+import { bankOrder, bankRowOutcome, wordsForBank } from "../lib/bank-outcome";
 import { dateLabel } from "../lib/finance";
-import { BANK_BUTTON, EverydayBankConnectionRow as BankConnectionRow, bankPresentation } from "./BankConnectionRow";
+import { BANK_BUTTON, CompleteSync, EverydayBankConnectionRow as BankConnectionRow } from "./BankConnectionRow";
 export { DISCONNECT_BANK_QUESTION } from "./BankConnectionRow";
 
 const REHEARSAL_PASSKEY_NOTICE = "Adding a passkey is intentionally unavailable in this local rehearsal. No passkey will be added, and nothing will change. To add a real passkey, open Access at your Brain's normal web address.";
@@ -63,8 +63,7 @@ export function BankConnectionsSection({ readState, banks, busy, rehearsal = fal
     if ((bank.health && bank.health.state !== 'healthy') || bank.health?.overdue ||
         bank.health?.needs_sign_in || ['reauth_required','permission_revoked'].includes(bank.status) ||
         (bank.accounts_needing_owner || 0) > 0 || bank.replacement_state==='history_review' ||
-        outcomes.get(bank.item_ref) !== 'CURRENT' ||
-        (everyday && bankPresentation(bank, outcomes.get(bank.item_ref)!).label !== "Connected")) attention.add(bank.item_ref);
+        outcomes.get(bank.item_ref) !== 'CURRENT') attention.add(bank.item_ref);
   }
   return (
     <Section
@@ -85,12 +84,10 @@ export function BankConnectionsSection({ readState, banks, busy, rehearsal = fal
             {everyday ? "Bank status could not be checked. Previously saved records keep their dates." : "Bank connection status could not be read, so this page cannot say whether a bank is linked. This is not the same as no bank. Do not reconnect or disconnect anything here. Ask your installer to check the Brain and then reload Access."}
           </Attention>
           {everyday && bankRows.map((bank) => {
-            const checked = bank.health?.last_successful_sync_at;
             return <Row key={bank.item_ref}>
               <div className="min-w-0 break-words">
                 <p className="font-medium">{bank.institution_label || "Bank"}</p>
-                {checked && Number.isFinite(Date.parse(checked)) &&
-                  <p className="text-sm text-ink-soft">Last complete check {new Date(checked).toLocaleString()}</p>}
+                <CompleteSync bank={bank} now={now} zone={banks?.time_zone} />
               </div>
             </Row>;
           })}
@@ -114,12 +111,12 @@ export function BankConnectionsSection({ readState, banks, busy, rehearsal = fal
           {bankRows.length === 0 ? (
             <Empty>No bank is connected yet.</Empty>
           ) : [...bankRows].sort((a, b) => everyday
-            ? Number(bankPresentation(b, outcomes.get(b.item_ref)!).urgent) - Number(bankPresentation(a, outcomes.get(a.item_ref)!).urgent)
+            ? bankOrder(wordsForBank(a, banks!, { now })) - bankOrder(wordsForBank(b, banks!, { now }))
             : 0).map((bank) => (
             <BankConnectionRow
               key={bank.item_ref}
               bank={bank}
-              outcome={outcomes.get(bank.item_ref)!}
+              status={banks!}
               attention={attention.has(bank.item_ref)}
               busy={busy}
               rehearsal={rehearsal}
@@ -207,11 +204,11 @@ export function Banks({ summary = false, actionAfterStatus, onReview }: { summar
       {!summary && <h1 className="page-title mb-5">Banks</h1>}
       {error && <Attention>We could not confirm the disconnect. Check the saved bank status before trying again.</Attention>}
       {summary && readState === "ready" && visibleBanks?.connections.map((bank) => {
-        const status = bankPresentation(bank, bankRowOutcome(bank, Date.now()));
-        if (!status.urgent) return null;
+        const words = wordsForBank(bank, visibleBanks);
+        if (!words.needs) return null;
         return <div key={bank.item_ref} className="mb-3 rounded-xl border border-act-line border-l-4 p-4">
-          <p className="font-semibold">{bank.institution_label || "A bank"} needs a look</p>
-          <p className="mt-1 text-ink-soft">{status.line}</p>
+          <p className="font-semibold">{bank.institution_label || "A bank"} needs you</p>
+          <p className="mt-1 text-ink-soft">{words.line2}</p>
           <button className="text-accent underline" onClick={onReview}>Review bank</button>
         </div>;
       })}

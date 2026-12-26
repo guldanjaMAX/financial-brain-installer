@@ -1,23 +1,14 @@
 --- a/brain.mjs
 +++ b/brain.mjs
-@@ -4,7 +4,7 @@
- import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
+@@ -10,2 +10,3 @@
  export { withSetupTimings } from "./operations/setup-timings.mjs";
++import { installerTestAccount } from "./operations/installer-session.mjs";
  import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
--import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest } from "./operations/installer-session.mjs";
-+import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerTestAccount } from "./operations/installer-session.mjs";
- export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
- import { openUpdateProgress } from "./operations/update-progress.mjs";
- import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
-@@ -348,6 +348,7 @@
-   checkNode,
-   checkWindowsCredentialProtection,
+@@ -368,2 +369,3 @@
    localToolEnvironment,
 +  claudeToolEnvironment,
    persistWindowsClaudePath,
-   run,
-   windowsClaudePathState,
-@@ -33675,13 +33676,32 @@
+@@ -35665,13 +35667,32 @@
  }
  
  export async function cmdSetupInteractive(manifestPath, options = {}) {
@@ -51,7 +42,7 @@
    if (installer && flags["cloudflare-callback"] !== true) throw installerPause("INSTALLER_CALLBACK_REQUIRED");
    assertKnownFlags(
      flags,
-@@ -33703,7 +33723,7 @@
+@@ -35693,7 +35714,7 @@
      ...options.oauthOptions,
      ...(installer ? {installerSession: installer, installerBinding: pin, authAttempt, approvalMode: "callback"} : {}),
    };
@@ -60,7 +51,7 @@
    if (flags["cloudflare-token"] && flags["cloudflare-token"] !== true) {
      die("--cloudflare-token is a recovery switch. Do not put a token after it; the next prompt hides what you type.");
    }
-@@ -33748,7 +33768,8 @@
+@@ -35738,7 +35759,8 @@
    if (suppliedAccountId && savedAccountId && suppliedAccountId !== String(savedAccountId).toLowerCase()) {
      die("--cloudflare-account-id does not match the account already bound to this Brain");
    }
@@ -70,7 +61,7 @@
    const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
    const automationToken = !interactive && Boolean(environment.CLOUDFLARE_API_TOKEN);
    let authProfile = manifest?.infrastructure?.cloudflare?.auth_profile || null;
-@@ -33889,7 +33910,17 @@
+@@ -35897,7 +35919,17 @@
    const setupAction = createSetupControlAction({
      readCurrentManifest: () => existsSync(target) ? loadManifest(target).m : null,
      resolveSavedAccount: current => resolveAccount(current),
@@ -89,7 +80,7 @@
      confirmWorkersPaid: authorizeSelectedCreation,
      ensureSubdomain: selectedAccount => reserveWorkersDevAddress({
        accountId: selectedAccount.id, request: cf, registrationContext: "setup",
-@@ -34464,7 +34495,7 @@
+@@ -36473,7 +36505,7 @@
        ["doctor"],
        {
          stdio: "inherit",
@@ -100,7 +91,7 @@
        },
 --- a/doctor.mjs
 +++ b/doctor.mjs
-@@ -247,6 +247,17 @@
+@@ -248,6 +248,17 @@
    for (const [name, value] of Object.entries(overrides || {})) {
      if (value === undefined) delete clean[name];
      else clean[name] = String(value);
@@ -118,7 +109,7 @@
    }
    return clean;
  }
-@@ -740,7 +751,7 @@
+@@ -750,7 +761,7 @@
    const command = windowsState?.installed && !windowsState.onPath
      ? windowsState.executable
      : "claude";
@@ -127,9 +118,7 @@
      ? { PATH: [windowsState.bin, environment.PATH || environment.Path || ""].filter(Boolean).join(";") }
      : {});
    const r = runCommand(command, ["--version"], {
-@@ -749,7 +760,7 @@
-     env: environmentForProbe,
-   });
+@@ -762,5 +773,5 @@
    if (r.ok) {
 -    const version = (r.out.trim().split("\n")[0] || "present").slice(0, 40);
 +    const version = environmentForProbe.ANTHROPIC_API_KEY ? "present" : (r.out.trim().split("\n")[0] || "present").slice(0, 40);
@@ -146,7 +135,7 @@
  const created = new WeakSet();
  const active = new WeakMap();
  const ID = /^[a-f0-9]{32}$/;
-@@ -240,9 +241,13 @@
+@@ -248,9 +249,13 @@
          stream.on('data',data);stream.on('error',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('end',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('close',()=>fail('INSTALLER_TRANSPORT_LOST'));
          const response=receive();handshakeTimer=setTimeout(()=>fail('INSTALLER_HANDSHAKE_TIMEOUT'),10_000);
          send({v:2,type:'hello',run,build,catalog,producer:'cli'});const frame=await response;clearTimeout(handshakeTimer);
@@ -162,7 +151,7 @@
        } catch(error) {fail(installerErrorCode(error,'INSTALLER_HANDSHAKE_INVALID'));throw failed;}
      })();
      return readyPromise;
-@@ -460,3 +465,58 @@
+@@ -521,3 +526,58 @@
    if (typeof base[CONTROL_ENV[2]] !== "string") stop('INSTALLER_CHILD_ENV_INVALID');
    return Object.fromEntries([...CONTROL_ENV, ...(provider===undefined?[]:['BRAIN_SETUP_PROVIDER_PIPE'])].map(k=>[k,base[k]]));
  }

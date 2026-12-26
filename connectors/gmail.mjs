@@ -22,8 +22,10 @@ export { DEFAULT_QUERY, DEFAULT_EXCLUDED_LABEL_IDS, normalizeGmailSince, gmailQu
  */
 
 import { isUtf8 } from "node:buffer";
-import { gmailPayloadParts, gmailHeader, omitGmailLookupLinks } from "../worker/src/lib/cloud-gmail-reader.js";
+import { gmailPayloadParts, gmailHeader } from "../worker/src/lib/cloud-gmail-reader.js";
+import { maskMailEnvelope } from "../worker/src/lib/secret-scan.js";
 import { attachmentPreflightStatus } from "../worker/src/lib/email-attachments.js";
+import { machineMadeParts } from "../worker/src/lib/email-attachment-identity.js";
 import { createHash } from "node:crypto";
 import { extract } from "../ingest/extract.mjs";
 import "../ingest/formats.mjs";
@@ -36,8 +38,9 @@ export { GMAIL_ATTACHMENT_POLICY_VERSION } from "../ingest/email-attachments.mjs
 export const API = "https://gmail.googleapis.com/gmail/v1";
 export const SOURCE_TYPE = "email";
 export const GMAIL_MAX_PAGES = 2_000;
-// Recheck previous inventories that treated attached images as decoration.
-export const GMAIL_EXTRACTION_POLICY_VERSION = 3;
+// A new number makes every owner's whole mailbox load again. Mail saved under
+// this one stays accepted, so an update keeps the progress of a running load.
+export const GMAIL_EXTRACTION_POLICY_VERSION = 2;
 const GMAIL_PAGE_TOKEN_MAX_LENGTH = 8_192;
 const MAX_RAW_MESSAGE_BYTES = 48 * 1024 * 1024;
 const MAX_RAW_RESPONSE_BYTES = Math.ceil(MAX_RAW_MESSAGE_BYTES / 3) * 4 + 64 * 1024;
@@ -77,11 +80,10 @@ function gmailOperationError(error, operationClass) {
 /** Stable identity for every choice that can change Gmail corpus membership. */
 export function gmailPolicyFingerprint({ credentialScannerFingerprint = "", since = null } = {}) {
   return createHash("sha256").update(JSON.stringify({
-    version: 2,
+    version: 1,
     query: gmailQuery({ since }),
     excludedLabelIds: [...DEFAULT_EXCLUDED_LABEL_IDS].sort(),
     extractionPolicyVersion: GMAIL_EXTRACTION_POLICY_VERSION,
-    mailAuthenticationPolicy: 2, // Revisit mail previously withheld for meeting and entry codes.
     credentialScannerFingerprint: String(credentialScannerFingerprint || ""),
   })).digest("hex");
 }
@@ -709,9 +711,12 @@ export async function toEnvelope(
   const attachments = [];
   const context = { sourceName, messageId:id, sender:got.email?.from,
     sentAt:got.email?.occurredAt || null, receivedAt, uri };
+  const machineMade = machineMadeParts(inventory);
   for (const part of inventory.slice(offset)) {
-    const status = attachmentPreflightStatus({ ...part, size:part.size ?? part.content?.byteLength });
-    if (attachmentBudget?.defer || (status && msg.payload)) {
+    const found = attachmentPreflightStatus({ ...part, size:part.size ?? part.content?.byteLength });
+    // A mail report and a calendar entry hold no file, so they leave no gap. One that can be read is still read.
+    const status = found && machineMade.has(part.mimePartPath) ? 'inline_excluded' : found;
+    if (attachmentBudget?.defer || (status && (msg.payload || status === 'inline_excluded'))) {
       attachments.push({ mime_part_path:part.mimePartPath, status:status || 'waiting' });
       continue;
     }
@@ -734,29 +739,26 @@ export async function toEnvelope(
   const legacyAttachmentGap = got.unread?.reason === 'attachment';
   const unread = !attachmentBudget?.defer && missingAttachments ? { reason: 'attachment', attachments: missingAttachments }
     : legacyAttachmentGap ? undefined : got.unread;
-  const content = omitGmailLookupLinks(got.text);
-  const incomplete = content !== got.text || Boolean(unread) || (got.incomplete === true && (!legacyAttachmentGap || Boolean(got.note)));
+  // Check the complete subject before deriving a shorter title. Otherwise
+  // the cut can leave a token prefix too short for the original rule.
+  const raw = {
+    source_type: sourceName, source_id: id, title: subject, content: got.text,
+    occurred_at: receivedAt, date_source: receivedAt ? "gmail_internal" : "none",
+    date_reliable: !!receivedAt, uri,
+    metadata: {
+      category: sourceName, extracted_as: "gmail", thread_id: msg.threadId, labels: msg.labelIds,
+      ...(got.attachment_extraction ? { attachment_extraction: got.attachment_extraction } : {}),
+      ...(got.note ? { extraction_note: got.note } : {}),
+    },
+  };
+  const safe = maskMailEnvelope(raw);
+  const incomplete = safe !== raw || Boolean(unread) || (got.incomplete === true && (!legacyAttachmentGap || Boolean(got.note)));
 
   return {
     ...(unread ? { unread } : {}),
     envelope: withFirstPartySourceProvenance({
-      source_type: sourceName,
-      // Bare connector identity. The store adds source_type exactly once;
-      // pre-prefixing here created gmail:gmail:<id> and made family deletion
-      // target a different document than the one actually stored.
-      source_id: id,
-      title: subject.slice(0, 200),
-      content,
-      occurred_at: ts ? new Date(ts).toISOString() : null,
-      date_source: ts ? "gmail_internal" : "none",
-      date_reliable: !!ts,
-      uri: `https://mail.google.com/mail/u/0/#all/${id}`,
-      metadata: {
-        category: sourceName, extracted_as: "gmail", thread_id: msg.threadId, labels: msg.labelIds,
-        ...(got.attachment_extraction ? { attachment_extraction: got.attachment_extraction } : {}),
-        ...(got.note ? { extraction_note: got.note } : {}),
-        ...(incomplete ? { extraction_incomplete: true } : {}),
-      },
+      ...safe, title: safe.title.slice(0, 200),
+      metadata: { ...safe.metadata, ...(incomplete ? { extraction_incomplete: true } : {}) },
     }, { textSource: "native", textReliable: !incomplete }),
     version, attachments,
     ...(attachments.length < inventory.length ? {

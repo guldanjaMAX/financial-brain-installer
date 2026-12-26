@@ -174,3 +174,23 @@ test('enrollment distinguishes a first import from actual held provider failure'
  assert.equal(failed.error_code,'throttled');assert.equal(failed.paused,true);assert.equal(failed.status,'error');
  assert.equal(f.calls.length,2,'real status reads use the saved consent and source rows');
 });
+
+test('browser return distinguishes a stale Microsoft tab without clearing the pending sign-in', async t => {
+ const f=await fixture(t);
+ const start=await f.call('/start',{method:'POST'});
+ const state=new URL((await start.json()).authorization_url).searchParams.get('state');
+ const headers={Cookie:start.headers.get('Set-Cookie').split(';')[0],Accept:'text/html'};
+ const path='/callback?state='+state+'&code=unit';
+ const stale=await f.call(path+'&state=duplicate',{headers});
+ assert.equal(stale.status,303);
+ assert.equal(f.first('SELECT claimed FROM microsoft_cloud_connections').claimed,0);
+ assert.equal(stale.headers.get('Location'),PREFIX+'/result?retry=1');
+ assert.equal(stale.headers.get('Set-Cookie'),null);
+ const page=await f.call('/result?retry=1');
+ assert.match(await page.text(),/Sign-in could not be confirmed/);
+ assert.equal(f.calls.length,0);
+ const accepted=await f.call(path,{headers});
+ assert.equal(accepted.headers.get('Location'),PREFIX+'/result');
+ assert.match(accepted.headers.get('Set-Cookie'),/Max-Age=0/);
+ assert.equal(f.calls.length,2);
+});

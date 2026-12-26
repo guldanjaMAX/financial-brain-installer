@@ -1,8 +1,8 @@
 import type { BankAccount, BankStatus, Connection, SourceRow, SystemStatus } from "../lib/api";
-import { bankCatchingUp, bankRowOutcome } from "../lib/bank-outcome";
+import { BANK_UPDATE_OPEN, banksExplained, wordsForBank } from "../lib/bank-outcome";
 import { COVERAGE_DIMENSIONS } from "../lib/source-coverage";
 import { claudeGrant, GOOGLE_MANAGE, repairLink, sourceGroup, sourceTitle, unassignedCount, type AccountList } from "../lib/owner-screens";
-import { bankAction, bankPresentation, CompleteSync } from "./BankConnectionRow";
+import { BankBadge, BankStep } from "./BankConnectionRow";
 import { useBankGapCatchUp } from "./Banks";
 import { SourceCoverageDetailView } from "./Home";
 import { isLocalRehearsalPage } from "./Settings";
@@ -23,7 +23,7 @@ export function CloudSetup({ google, microsoft }: { google: boolean; microsoft: 
   </section>;
 }
 
-export function ConnectionSource({ source }: { source: SourceRow }) {
+export function ConnectionSource({ source, banksShown = false }: { source: SourceRow; banksShown?: boolean }) {
   const shell = typeof document === "undefined" ? undefined : document.getElementById("root")?.dataset;
   const googleCloud = shell?.googleCloud === "1";
   const microsoftCloud = shell?.microsoftCloud === "1";
@@ -37,14 +37,16 @@ export function ConnectionSource({ source }: { source: SourceRow }) {
     [coverage.confirmed_range.from, coverage.confirmed_range.through, coverage.last_progress_at].every(stamp => !stamp || Number.isFinite(Date.parse(stamp)));
   return <div className="slice-source">
     <div className="slice-line"><strong>{label}</strong>{link && <a href={link} aria-label={`Reconnect ${label}`}>Reconnect</a>}</div>
-    <p>{source.owner_status?.sentence || source.reason || "Refresh status could not be confirmed."}</p>
+    <p>{banksShown && source.kind === "bank_activity" ? "Each bank has its own line above." : source.owner_status?.sentence || source.reason || "Refresh status could not be confirmed."}</p>
     {(localGoogle || localMicrosoft || folder) && <small>{folder ? "Folder source on your computer" : "Sign-in is managed on your computer"}</small>}
     {source.timing && <small>{source.timing}</small>}
     {source.kind === "upload" && <small>Saved files from folder imports or uploads</small>}
     {Number.isSafeInteger(source.documents) && source.documents > 0 && <small>{source.documents.toLocaleString()} saved {source.documents === 1 ? "record" : "records"}</small>}
     {source.coverage?.waiting_on_owner_machine && <small>Waiting for the owner computer</small>}
     {showCoverage && <SourceCoverageDetailView label={label} coverage={coverage} />}
-    {(source.kind === "bank_activity" || (source.kind === "microsoft" ? microsoftCloud : googleCloud)) &&
+    {/* Banks has one plain line for each bank, so no second one here. */}
+    {source.kind === "bank_activity" && <small><a href="?view=banks">See each bank</a></small>}
+    {source.kind !== "bank_activity" && (source.kind === "microsoft" ? microsoftCloud : googleCloud) &&
       source.cloud_checks?.map(check => check.line && <small key={check.label}>{check.label} · {check.line}</small>)}
   </div>;
 }
@@ -56,6 +58,7 @@ export function OwnerConnections({ banks, system, accounts, connections, summary
   const shell = typeof document === "undefined" ? undefined : document.getElementById("root")?.dataset;
   const sources = Array.isArray(system?.sources) ? system.sources : undefined;
   const groups = ["Email", "Documents", "Calendar", "Microsoft 365", "Other sources"];
+  const banksShown = banksExplained((banks?.connections || []).map(bank => wordsForBank(bank, banks!)));
   const canChangeBanks = (banks?.setup_available ?? banks?.configured) && !banks?.writes_paused && !isLocalRehearsalPage();
   useBankGapCatchUp(canChangeBanks && !pending ? banks : null, check);
   return <section className="slice-page">
@@ -64,24 +67,20 @@ export function OwnerConnections({ banks, system, accounts, connections, summary
     <section className="slice-group">
       <div className="slice-line"><h2>Banks</h2>{canChangeBanks && <a href="/app/connect/bank">+ Connect a bank</a>}</div>
       {!banks && <p>{pending ? "Checking your banks…" : "Bank status could not be checked."}</p>}
+      {banks?.writes_paused && <p>{BANK_UPDATE_OPEN}</p>}
       {banks?.connections?.length === 0 && <p>{canChangeBanks ? "No banks connected yet." : "No banks are listed."}</p>}
       {banks?.connections?.map(bank => {
-        const outcome = bankRowOutcome(bank, Date.now(), banks.needs_attention?.some(row => row.item_ref === bank.item_ref));
-        const presentation = bankPresentation(bank, outcome);
-        const action = canChangeBanks && bankAction(bank, banks.provider);
-        const href = `/app/connect/bank?mode=${action}&item_ref=${encodeURIComponent(bank.item_ref)}`;
+        const words = wordsForBank(bank, banks, { canChange: Boolean(canChangeBanks) || Boolean(banks.writes_paused) });
         const related = accounts?.accounts.filter(a => a.connection_ref === (bank.connection_ref ?? bank.item_ref));
         const unassigned = related?.filter(a => ["required", "assignment_required"].includes(a.assignment?.state || ""));
         const count = (related?.length ? unassignedCount({ accounts: related }) : null) ?? bank.accounts_needing_owner;
         return <div className="slice-source" id={"bank-" + encodeURIComponent(bank.connection_ref || bank.item_ref)} key={bank.item_ref}>
-          <div className="slice-line"><strong>{bank.institution_label || "Bank connection"}</strong>
-            {action === "reauthorise" && <a href={href}>Reconnect</a>}
-            {canChangeBanks && !action && bank.status !== "removed" && (bank.health?.needs_sign_in || bank.health?.needs_reconnect) && <a href="?view=owner-help">Get help</a>}
-            {action === "replace" && <a href={href + (bank.replacement_ref ? `&operation_ref=${encodeURIComponent(bank.replacement_ref)}` : "")}>Review bank replacement</a>}
+          <div className="slice-line"><span className="flex flex-wrap items-center gap-2"><strong>{bank.institution_label || "Bank connection"}</strong><BankBadge words={words} /></span>
+            {words.state !== "owner" && <BankStep button={words.button} onCheck={check} busy={pending} className="" />}
           </div>
-          <p>{!bankCatchingUp(bank, outcome) && `${presentation.label} · `}{presentation.line}</p>
-          {bank.refresh_status_line && <small>{bank.refresh_status_line}</small>}
-          <CompleteSync bank={bank} now={Date.now()} zone={banks.time_zone} />
+          <p>{words.line1}</p>
+          <p>{words.line2}</p>
+          {words.note && <p>{words.note.text} <BankStep button={words.note.button} className="" /></p>}
           {!!count && <p>{count} unassigned {count === 1 ? "account" : "accounts"} · {unassigned?.length === 1 && count === 1 ?
             <button className="text-accent underline" onClick={() => openAccount(unassigned[0])}>Choose business</button> :
             <a href="?view=businesses">Choose business</a>}</p>}
@@ -97,7 +96,7 @@ export function OwnerConnections({ banks, system, accounts, connections, summary
       const rows = sources?.filter(source => sourceGroup(source) === group);
       if (!rows?.length && ["Microsoft 365", "Other sources"].includes(group)) return null;
       return <section key={group} id={group === "Microsoft 365" ? "microsoft-sources" : undefined} className="slice-group"><h2>{group}</h2>
-        {rows?.map((source, index) => <ConnectionSource key={index} source={source} />)}
+        {rows?.map((source, index) => <ConnectionSource key={index} source={source} banksShown={banksShown} />)}
         {!rows?.length && <p>{!sources ? pending ? "Checking sources…" : "Source inventory is unavailable." :
           ["Email", "Calendar"].includes(group) && sources.some(s => s.kind === "microsoft") ? <a href="#microsoft-sources">See Microsoft 365 sources below</a> : "No source listed in this group."}</p>}
       </section>;

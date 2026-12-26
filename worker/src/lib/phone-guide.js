@@ -5,12 +5,14 @@
 // no remote connection has report authority (docs/SAVED-REPORTS.md).
 import { bankFeedEnabled, feedStatus } from './bank-feed.js';
 import { bankLinkAnswers } from './bank-link-answers.js';
-import { dailyHealthCauses } from './health-causes.js';
+import { dailyHealthCauses, dailyMissedSentence } from './health-causes.js';
 import { PUBLIC_INSTALL_SMOKE_SOURCE } from './install-smoke.js';
 import { BRAIN_UPDATE_INSTRUCTIONS } from './brain-update-guidance.js';
 import { distinctSourceNames, sourceStatusLabels } from './owner-source-status.js';
 import { phoneService } from './phone-request.js';
 import { signInProvider } from './provider-signin.js';
+import { recordWords } from './source-arrivals.js';
+import { SOURCE_STATES, stateSentence } from './source-state.js';
 import { freshnessReport } from './store-d1.js';
 import { readUpdateStatus } from './update-status.js';
 import { WORKER_VERSION } from './version.js';
@@ -29,7 +31,7 @@ export const phoneGuideTool = () => ({
   description: 'Check the Brain itself, and get the one step for things that need the owner\'s computer. Use this first when the owner asks: ' +
     'is everything loaded, is anything missing or stuck, is my email or bank up to date, when did it last load (about: status); ' +
     'load or sync my new mail now (load_now); update my Brain, is there a new version (update); connect or reconnect my Outlook, Gmail, Drive, calendar or bank (connect); ' +
-    'add or upload this file (add_file); run my PFS (run_report); what reports do I have (list_reports); save this as my monthly report (save_report); help with my Brain (help); disconnect something or change a setting (other). ' +
+    'add or upload this file (add_file); make my monthly report, run my PFS (run_report); what reports do I have (list_reports); save this as my monthly report (save_report); help with my Brain (help); disconnect something or change a setting (other). ' +
     'It only reads. Give the owner its answer and its one step in the same plain words, with the times as written. ' +
     'Never say that something was updated, connected, loaded or saved, and never suggest a terminal or a command. ' +
     'When you already work in Claude Code on the owner\'s own computer, do the request there instead. ' +
@@ -79,12 +81,17 @@ function ownerClock(now, timeZone) {
 }
 
 // ---- One line for each connection, in one group, problems first ----
-const GROUPS = { you: ['needs you', 'need you'], check: ['needs a check', 'need a check'], empty: ['has nothing loaded yet', 'have nothing loaded yet'],
-  late: ['is behind', 'are behind'], loading: ['is still loading', 'are still loading'], ok: ['is up to date', 'are up to date'] };
+const say = state => SOURCE_STATES[state].short;
+const GROUPS = { you: ['needs you', 'need you'], check: ['needs a check', 'need a check'], empty: say('nothing_yet'), stopped: say('stopped'), late: say('behind'),
+  tried: say('try_failed'), unsure: say('not_confirmed'), loading: say('first_load'), balance: ['has a balance that does not match yet', 'have a balance that does not match yet'],
+  planned: say('planned'), ok: say('up_to_date') };
 const KINDS = { gmail: 'Gmail', drive: 'Google Drive', calendar: 'Calendar', imap: 'Email', microsoft: 'Microsoft 365', imessage: 'Messages',
   whatsapp: 'WhatsApp', dropbox: 'Dropbox', notion: 'Notion', slack: 'Slack', zoom: 'Meeting recordings', quickbooks: 'QuickBooks',
   hubspot: 'HubSpot', custom_api: 'Business data connection', upload: 'Saved files' };
 const OWN_NAMES = { 'microsoft outlook': 'Outlook', 'microsoft outlook-calendar': 'Outlook calendar', 'whatsapp whatsapp': 'WhatsApp' };
+// The state of a source, from the one judge. The sentence in its row says it in the shared words.
+const STATE_GROUP = { sign_in: 'you', repair: 'check', nothing_yet: 'empty', stopped: 'stopped', behind: 'late', try_failed: 'tried', not_confirmed: 'unsure', texts_wait: 'loading',
+  still_loading: 'loading', loading_now: 'loading', first_load: 'loading', waits: 'loading', planned: 'planned', up_to_date: 'ok' };
 // These always load in the owner's cloud. Everything else loads on the owner's
 // computer, unless its own cloud connection has taken over.
 const ALWAYS_CLOUD = ['custom_api', 'zoom'];
@@ -96,32 +103,21 @@ function sourceRow(source, all, when, cloud, shared, distinct) {
   const base = folder ? own ? `Folder "${capital(own)}"` : 'A folder' : OWN_NAMES[`${source.kind} ${source.name}`] || KINDS[source.kind] || capital(own) || 'Another source';
   const twin = source.kind === 'custom_api' || !folder && source.kind !== 'microsoft' && all.some(other => other !== source && other.kind === source.kind);
   const label = distinct(twin && own && own.toLowerCase() !== base.toLowerCase() ? `${base} (${own})` : base);
-  const at = Math.max(...[source.last_good_run_at, source.last_complete_sweep_at, source.indexing_started_at ? null : source.coverage?.last_progress_at]
-    .map(value => Date.parse(value ?? '')).filter(ms => when(ms)));
-  const loaded = when(at);
-  const row = (group, text) => ({ source, label, group, text, at, computer: !cloud.has(source.name) && !ALWAYS_CLOUD.includes(source.kind) });
-  const { tier, sentence = '', delayed } = source.owner_status || {};
-  if (source.state === 'manual' || tier === null) return row('saved');
-  const since = loaded ? ` Last loaded ${loaded}.` : '';
-  if (source.state === 'needs_you' || source.repair_action === 'reconnect_google' || /: (?:Reconnect|Sign in)\b/.test(sentence)) {
-    return row('you', `${label} needs you to sign in again.${since}`);
-  }
-  if (source.state === 'never_synced') return row('empty', `${label} has nothing loaded yet.`);
-  if (sentence.includes('The network is unavailable')) return row('late', `${label} could not load, because there was no internet.${since}`);
-  // Keep the shared sentence with every count and set-aside item in it. Only
-  // its London-time days and its words for an installer change here.
-  const through = when(source.coverage?.confirmed_range?.through);
-  const said = sentence.replace(/\s+/g, ' ').trim().replace(sentence.includes(shared) ? shared : KINDS[source.kind] || 'This source', label)
-    .replace(/ last updated (?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?|\d+ days? ago)/, loaded ? ` last loaded ${loaded}` : ' is behind')
-    .replace(/ was last checked (?:on \d{4}-\d{2}-\d{2}|\d+ days ago)/, loaded ? ` last loaded ${loaded}` : ' was not checked lately')
-    .replace(/caught up through \d{4}-\d{2}-\d{2}/, through ? `loaded through ${through}` : 'still loading')
-    .replace('catching up; the caught-up-through date has not been recorded', 'still loading')
-    .replace('it will continue on its next scheduled run and finish on its own', 'it goes on with the next load and finishes by itself')
-    .replaceAll('next scheduled update', 'next load')
-    .replace(' This check did not measure how many records have readable text.', '')
-    .replace(/: (?:Ask your installer to|Review the saved connection request) [^.;]+/, ' needs a check')
-    .replace(/ (?:Ask your installer to|Review the pending removals?) [^.]+\./g, '');
-  return row(tier === 'ok' ? 'ok' : tier === 'catching_up' ? 'loading' : delayed ? 'late' : 'check', said + (loaded && !said.includes(loaded) ? since : ''));
+  const state = source.load_state, { tier, sentence = '' } = source.owner_status || {};
+  const at = Date.parse(state?.at ?? ''), row = (group, text) => ({ source, label, group, text, at, computer: !cloud.has(source.name) && !ALWAYS_CLOUD.includes(source.kind) });
+  if (!state) return row('saved', `${label} does not load new data.`);
+  // The shared words for the state, in the owner's own time. Behind them every count and set-aside item of the
+  // Connections page, only without its words for an installer. A step stands below all rows, not in one.
+  const said = stateSentence(state, label, source.kind, { when });
+  if (tier === null) return row('saved', said);
+  const rest = sentence.startsWith(stateSentence(state, shared, source.kind)) ? sentence.slice(stateSentence(state, shared, source.kind).length) : '';
+  const more = rest.replace(/\s+/g, ' ').replace(' This check did not measure how many records have readable text.', '')
+    .replace(/ (?:Open Connections in your Brain and choose Reconnect|If the computer that loads your Brain was off, turn it on|If it was on, say "Help with my Brain" in Claude|Say "Help with my Brain" in Claude|Ask your installer to [^.]+|Review the pending removals? [^.]+)\./g, '');
+  // Mail has one clock, its last good load. The answer and the mail list say the same time.
+  const checked = Date.parse(source.feed_checked_at ?? ''), loaded = source.last_load_at ? Math.max(Date.parse(source.last_load_at), checked || 0) : at;
+  const dated = !['up_to_date', 'not_confirmed'].includes(state.id) || !when(loaded) ? '' : checked === loaded ? ` Last checked for new ${recordWords(source.kind)} ${when(checked)}.` : ` Last loaded ${when(loaded)}.`;
+  const group = state.repair || state.id === 'unplanned' || state.id === 'up_to_date' && tier === 'needs_you' ? 'check' : STATE_GROUP[state.id];
+  return { ...row(group, said + dated + more), ...(['you', 'check'].includes(group) ? {} : { short: say(state.id) }) };
 }
 
 // A bank's name comes from outside. Show it only when it looks like a name.
@@ -129,6 +125,9 @@ function bankLabel(value) {
   const name = String(value ?? '');
   return /^[\p{L}\d][\p{L}\d &.,'()-]{0,79}$/u.test(name) && !/\d(?:[ -]*\d){4}/.test(name) ? name : 'Your bank';
 }
+
+// It may be us who did not ask, so this never says that the bank sent nothing.
+const lateLine = (label, loaded) => loaded ? `${label}: newer records are not in yet. Last bank update ${loaded}.` : `${label} has not loaded yet.`;
 
 // The same saved status, in the same order, as the owner's own Connections page.
 function bankRow(bank, provider, when) {
@@ -143,10 +142,10 @@ function bankRow(bank, provider, when) {
       ? ['you', `${label} needs to be connected again. Your saved history stays.${since}`, provider === 'plaid' ? 'Review bank replacement' : null]
     : health.needs_sign_in || ['reauth_required', 'permission_revoked'].includes(bank.status) ? ['you', `${label} needs you to sign in again.${since}`, 'Reconnect']
     : accounts ? ['you', `${label}: ${accounts} ${accounts === 1 ? 'account waits' : 'accounts wait'} until you choose the business or person ${accounts === 1 ? 'it belongs' : 'they belong'} to.${since}`, 'Choose business']
-    : health.state === 'healthy' && health.tie_out_reason === 'tie_out_gap' ? ['loading', `${label} is connected. Your Brain is still catching up on its transactions and balances.${since}`]
+    : health.state === 'healthy' && health.tie_out_reason === 'tie_out_gap' ? ['balance', `${label} was fully checked${loaded ? ` ${loaded}` : ''}. A balance there does not match your saved records yet, so a record may be missing or counted twice. It is compared again at the next daily check.`]
     : health.state === 'healthy' ? ['ok', `${label} is up to date.${since}`]
     : first ? ['loading', `${label} is still loading for the first time.`]
-    : health.state === 'overdue' ? ['late', loaded ? `${label} has sent nothing new since ${loaded}.` : `${label} has not loaded yet.`]
+    : health.state === 'overdue' ? ['late', lateLine(label, loaded)]
     : ['late', `${label}: the last try did not finish. It tries again by itself.${since}`];
   // Banks load in the owner's cloud, unless the owner chose the computer.
   return { bank: true, label, group, text, button, computer: bank.refresh_owner === 'laptop' };
@@ -164,16 +163,20 @@ function bankRows(bank, provider, when, now, answers) {
     const loaded = when(answered_at ?? bank.health?.last_successful_sync_at), since = loaded ? ` Last bank update ${loaded}.` : '';
     const [group, text, step] = answered_at && now - Date.parse(answered_at) <= 48 * HOUR ? ['ok', `${label} is up to date.${since}`]
       : sign_in ? ['you', `${label} needs you to sign in again at SimpleFIN.${since}`, `Sign in at SimpleFIN, and sign in to ${label} again there.`]
-      : ['late', loaded ? `${label} has sent nothing new since ${loaded}.` : `${label} has not loaded yet.`];
+      : ['late', lateLine(label, loaded)];
     return { ...row, label, group, text, step };
   });
 }
 
 function verdict(rows) {
+  // One group of steps can hold several states. Each state is said in its own words.
   const says = group => {
-    const names = [...new Set(rows.filter(row => row.group === group).map(row => row.label))];
-    const few = names.length > 3 ? [...names.slice(0, 3), `${names.length - 3} more`] : names;
-    return names.length ? [`${inWords(few)} ${GROUPS[group][names.length > 1 ? 1 : 0]}.`] : [];
+    const states = new Map();
+    for (const { label, short: words = GROUPS[group] } of rows.filter(row => row.group === group)) states.set(words[0], { words, names: new Set([...states.get(words[0])?.names ?? [], label]) });
+    return [...states.values()].map(({ words, names: all }) => {
+      const names = [...all], few = names.length > 3 ? [...names.slice(0, 3), `${names.length - 3} more`] : names;
+      return `${inWords(few)} ${words[names.length > 1 ? 1 : 0]}.`;
+    });
   };
   const ready = rows.filter(row => row.group === 'ok').length;
   if (rows.length > 1 && ready === rows.length) return `All ${rows.length} connections are up to date.`;
@@ -211,7 +214,8 @@ async function readBrain(env, { origin, canSeeMoney, now, fetchImpl, release }) 
     rows: read.filter(row => row.group !== 'saved').sort((a, b) => place(a) - place(b)),
     saved: read.filter(row => row.group === 'saved'),
     // Did the owner's computer load anything lately? Null when unknown.
-    computerRan: read.some(row => row.computer && lately(now - row.at)) || (dailyAge === null ? null : lately(dailyAge * HOUR)),
+    computerRan: read.some(row => row.computer && (row.source?.still_arriving || lately(now - row.at))) || (dailyAge === null ? null : lately(dailyAge * HOUR)),
+    dailyMissed: dailyMissedSentence(daily),
     dailyLast: dailyAge !== null && !lately(dailyAge * HOUR) && when(now - dailyAge * HOUR),
     unread: [...(sources ? [] : ['I could not check your mail, files and calendar just now. What is saved is still there.']),
       ...(banks ? [] : ['I could not check your banks just now.'])],
@@ -256,7 +260,7 @@ function whatToDo(rows, brain, more) {
   const add = (step, row) => steps.set(step, [...(steps.get(step) || []), ...(row ? [row.label] : [])]);
   if (paused) add(FINISH);
   else {
-    const behind = rows.filter(row => ['late', 'empty', 'loading'].includes(row.group));
+    const behind = rows.filter(row => ['stopped', 'late', 'tried', 'unsure', 'empty', 'loading'].includes(row.group));
     for (const row of rows) if (row.group === 'you') add(ownerStep(row, brain), row);
     for (const row of rows) if (row.group === 'check') add(HELP, row);
     if (behind.some(row => row.computer) && !computerRan) {
@@ -273,13 +277,26 @@ function whatToDo(rows, brain, more) {
 }
 
 // ---- The answers ----
-function reportAnswer(wanted, name, canSeeMoney) {
-  const named = name && !/^(?:saved )?reports?$/i.test(name);
+// Only the saved layouts stay on the computer. The figures of a month are here, so a plain monthly report is made in the chat.
+function lastMonth(now, timeZone) {
+  const read = zone => new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: 'numeric' }).formatToParts(now);
+  let parts; try { parts = read(timeZone || 'UTC'); } catch { parts = read('UTC'); }
+  const [year, month] = ['year', 'month'].map(type => Number(parts.find(part => part.type === type).value));
+  return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' }).format(Date.UTC(year, month - 2, 1));
+}
+
+function reportAnswer(wanted, name, canSeeMoney, month) {
+  const monthly = /^(?:last )?month(?:s|ly)?(?: (?:saved |money )?report)?$/i.test(name), named = name && !monthly && !/^(?:saved )?reports?$/i.test(name);
   // "This" is in the phone chat, so the computer has to make the report first.
   if (wanted === 'save_report') return 'I can\'t save a report from this chat. Open Claude Code for desktop on your computer, ask for the same report there, ' +
     `and then type: Save this as my ${named ? name : 'monthly report'}`;
-  return paragraphs(`Saved reports run from your computer. ${onComputer(wanted === 'run_report' && named ? `Run my ${name}` : 'What reports do I have')}`,
-    canSeeMoney && 'I can also work out the numbers here right now. Just tell me what you want to see.');
+  const saved = `Saved reports run from your computer. ${onComputer(wanted === 'run_report' && named ? `Run my ${name}` : 'What reports do I have')}`;
+  if (!canSeeMoney) return saved;
+  if (wanted === 'run_report' && named) return paragraphs(saved, 'I can also work out the numbers here right now. Just tell me what you want to see.');
+  const here = `I can make your monthly report here. To the assistant: if the owner asked for one, make it now and do not ask what to show. ` +
+    `Use the money tools for ${month}, the last full month: what came in and what was spent, for each business or person and all together, what is left, any refund of the month on its own line (spending is counted before refunds), and how far the bank rows reach. ` +
+    `brain_money_overview and one brain_money_query for the month hold all of this. The owner waits for each further query: ask one more only when a figure is missing.`;
+  return wanted === 'run_report' ? paragraphs(here, saved) : paragraphs(saved, here);
 }
 
 function updateAnswer(brain) {
@@ -326,7 +343,7 @@ function statusAnswer(wanted, service, name, brain) {
     // Bank files, folders and an old connection stay in the Brain without a connection.
     const old = brain.saved.find(row => belongs(service, row));
     const kept = old || (service.bank ? brain.sources?.some(source => source.kind === 'bank_activity') : service.files && loaded);
-    return paragraphs(old ? `${old.label} does not load new data.` : notConnected(service), kept && 'What is already in your Brain stays there.',
+    return paragraphs(old ? old.text : notConnected(service), kept && 'What is already in your Brain stays there.',
       newConnectionStep(service, service.label, brain));
   }
   if (!rows.length && !brain.unread.length) {
@@ -337,7 +354,7 @@ function statusAnswer(wanted, service, name, brain) {
     ...(rest.length ? [`- And ${rest.length} more${trouble ? `, ${trouble} of them not up to date` : ', all up to date'}.`] : [])].join('\n');
   const newer = version?.status === 'update_available';
   const also = one ? [service?.label === 'OneDrive' && 'I can\'t see from here if your OneDrive files are part of it.'] : [...brain.unread, !brain.canSeeMoney && 'Banks are not shown on this connection.',
-    loaded, brain.dailyLast && rows.some(row => row.computer) && `The last daily load on your computer was ${brain.dailyLast}.`,
+    loaded, brain.dailyMissed && rows.some(row => row.computer) && brain.dailyMissed, brain.dailyLast && rows.some(row => row.computer) && `The last daily load on your computer was ${brain.dailyLast}.`,
     version && (newer ? `Version ${version.latest_version} is ready. Your Brain runs version ${WORKER_VERSION}.`
       : `Your Brain runs version ${WORKER_VERSION}${version.status === 'unavailable' ? '. I could not check for a newer one just now.' : ', the newest one.'}`)];
   // Only what loads on the owner's computer can be started there.
@@ -356,7 +373,7 @@ export async function phoneGuide(env, { about, name } = {}, { origin, canSeeMone
   const typed = typedName(name);
   if (wanted === 'other') return 'This needs your computer. Open Claude Code for desktop on your computer and type the same request there.';
   if (wanted === 'help') return paragraphs(HELP, 'Or tell me here in a sentence or two what is wrong. I show you the note first, and it only goes to the team after your yes.');
-  if (wanted.endsWith('_report') || wanted === 'list_reports') return reportAnswer(wanted, typed, canSeeMoney);
+  if (wanted.endsWith('_report') || wanted === 'list_reports') return reportAnswer(wanted, typed, canSeeMoney, lastMonth(now, env.BRAIN_TIMEZONE));
   const brain = await readBrain(env, { origin, canSeeMoney, now, fetchImpl, release: ['status', 'update'].includes(wanted) });
   if (wanted === 'update') return updateAnswer(brain);
   if (wanted === 'add_file') return fileAnswer(brain, canSave);

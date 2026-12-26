@@ -121,7 +121,7 @@ test("Windows update reconnects an owned Claude entry atomically and rechecks th
     baseUrl: "https://fixture.invalid", reportInfo() {}, reportOk() {}, reportWarning() {},
     agentOptions: {
       ...agentOptions, targets: ["claude-code-mcp"], updateClaudeConfigInPlace: true, quiet: true,
-      adminKeyPersistencePlan: () => ({}), readAdminKeyDurably: () => true,
+      adminKeyPersistencePlan: () => ({}), readAdminKeyDurably: () => "fixture-admin-key",
       verifyMcpRuntime: () => true, runCommand: () => assert.fail("requires no standalone Claude process"),
     },
   });
@@ -167,7 +167,7 @@ test("Windows public update requests the first approved daily run once", { skip:
     writeFileSync(config, JSON.stringify({ mcpServers: { fixture: {
       type: "stdio", command: desired.command, args: desired.args, env: desired.env,
     } } }));
-    const plan = { identity: { id: "v1-fixture", principal: "sid:S-1-5-21-101-202-303-1001" },
+    const plan = { identity: { id: "v1-0123456789abcdef01234567", principal: "sid:S-1-5-21-101-202-303-1001" },
       manifest_path: manifestPath, manifest_path_hash: "sha256:path", manifest_content_hash: "sha256:content",
       source_plan_hash: "sha256:source", cron: "0 9 * * *", timezone: "UTC", max_runtime_minutes: 45,
       enabled: true, ready: true, sources: [{ class: "machine-pull", owner: "daily-task", status: "ready" }] };
@@ -223,7 +223,7 @@ test("an exact legacy Windows direct task can keep running until it is replaced"
   const home = mkdtempSync(join(tmpdir(), "MSIX legacy-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const plan = {
-    identity: { id: "v1-fixture", principal: "sid:S-1-5-21-100-200-300-1001" },
+    identity: { id: "v1-0123456789abcdef01234567", principal: "sid:S-1-5-21-100-200-300-1001" },
     manifest_path: String.raw`C:\Fixture\manifest.json`,
     manifest_path_hash: "sha256:path", manifest_content_hash: "sha256:content", source_plan_hash: "sha256:sources",
     cron: "0 8 * * *", timezone: "Etc/UTC", max_runtime_minutes: 5, enabled: true, ready: true, sources: [],
@@ -234,7 +234,9 @@ test("an exact legacy Windows direct task can keep running until it is replaced"
     nodeRealpath: path => path, nodePathExists: () => true, nodePathStat: () => ({ isFile: () => true }),
     nodePathAccess: () => {}, runnerPathUsable: path => path === options.runnerPath,
   };
-  const old = buildDailyRefreshDefinition(plan, { ...options, includeOwnerLogon: true, windowsLegacyDirectRunner: true });
+  const old = buildDailyRefreshDefinition(plan, { ...options, includeOwnerLogon: true, windowsLegacyDirectRunner: true, windowsCatchUp: false });
+  assert.equal(old.retry, undefined);
+  assert.ok(buildDailyRefreshDefinition(plan, { ...options, includeOwnerLogon: true }).retry.native_contract_valid);
   const adapter = { read: () => ({ exists: true, owned: true, enabled: true, definition: old }) };
   const status = statusDailyRefreshSchedule(plan, { ...options, adapter });
   assert.equal(status.plan_matches_registered_definition, true);

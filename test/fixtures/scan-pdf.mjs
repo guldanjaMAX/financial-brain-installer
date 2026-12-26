@@ -13,7 +13,7 @@
 
 import { deflateSync } from "node:zlib";
 
-function assemble(objects) {
+export function assemble(objects) {
   const parts = [Buffer.from("%PDF-1.7\n")];
   const offsets = [];
   let pos = parts[0].length;

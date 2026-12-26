@@ -83,3 +83,38 @@ test('an amount four days apart stays counted', async t => {
   move('XFER 7002', 'XFER 7001', { later: '2026-10-12' });
   assert.deepEqual(await sums(), { income: 50000, spent: 50000 });
 });
+
+/** The older file of an account, with or without the owner's tie to the live link. Its rows and its name are the bank's own. */
+function older(f, slug, live, { bank = null, mask = null, tied = true } = {}) {
+  f.account(slug, { mode: 'manual', mask, kind: f.db.prepare('SELECT account_kind AS k FROM fin_accounts WHERE account_slug=?').get(live).k });
+  f.run("UPDATE fin_accounts SET label=?,institution=?,provenance='extracted',source_doc_uid='made-up' WHERE account_slug=?", mask && `account ending ${mask}`, bank, slug);
+  if (tied) f.link(slug, live);
+  return (uid, cents, memo, day, payee = null) => { f.row(uid, slug, Math.abs(cents), { day, memo, payee, direction: cents < 0 ? 'outflow' : 'inflow' });
+    f.run("UPDATE fin_transactions SET provenance='extracted',source_doc_uid='made-up' WHERE txn_uid=?", uid); };
+}
+test('tying the older file of a card does not turn the payment of the card into spending', async t => {
+  const { f, sums, move } = book(t, { chk: 'Joint Checking (7001)', trust: 'Business Credit Card (7003)' });
+  f.run("UPDATE fin_accounts SET account_kind='card',balance_role='liability',entity_slug='business' WHERE account_slug='trust'");
+  move('Payment to credit card 7003', 'Payment thank you', { to: 'trust' });
+  assert.deepEqual(await sums(), { income: 0, spent: 0 });
+  older(f, 'file-7003', 'trust')('bought', -1000, 'GARDEN STORE', '2026-03-02');
+  assert.deepEqual(await sums(), { income: 0, spent: 1000 });
+});
+
+// A Quicken file gives the text twice, the first time cut off after 32 letters. That start also becomes the payee.
+const quicken = put => (uid, cents, text, day) => put(uid, cents, `${text.slice(0, 32)} — ${text}`, day, text.slice(0, 32));
+for (const [name, tied, income] of [['tied: money moved between them is no income and no spending', true, 0], ['one not tied: it stays counted', false, 50000]])
+  test(`older files of two own accounts, ${name}`, async t => {
+    const { f, sums, move } = book(t);
+    move('TRANSFER TO X7002', 'TRANSFER FROM X7001', { cents: 70000 }); // the newer months come from the live link
+    const chk = older(f, 'file-7001', 'chk'), sav = quicken(older(f, 'bank-7002', 'sav', { mask: '7002', tied }));
+    chk('to-sav', -50000, 'ONLINE TRANSFER TO SAV ...7002 REF 5460794', '2026-01-02'); sav('from-chk', 50000, 'ONLINE TRANSFER FROM CHK ...7001 REF 5460794', '2026-01-02');
+    sav('to-chk', -30000, 'ONLINE TRANSFER TO CHK ...7001 REF 4093505', '2026-01-07'); chk('from-sav', 30000, 'ONLINE TRANSFER FROM SAV ...7002 REF 4093505', '2026-01-07');
+    const said = await sums(); if (tied) assert.deepEqual(said, { income, spent: 0 }); else assert.ok(said.income >= income);
+  });
+test('older files: a payment from somebody else, or to another account, stays counted', async t => {
+  const { f, sums } = book(t), chk = older(f, 'file-7001', 'chk'), sav = older(f, 'file-7002', 'sav');
+  chk('a-out', -50000, 'ONLINE TRANSFER TO SAV ...7009 REF 1', '2026-01-02'); sav('a-in', 50000, 'ONLINE TRANSFER FROM CHK ...7001 REF 1', '2026-01-02');
+  chk('b-out', -20000, 'ONLINE TRANSFER TO SAV ...7002 REF 2', '2026-01-12'); sav('b-in', 20000, 'TRANSFER FROM 7001', '2026-01-12', 'Client unit');
+  assert.equal((await sums()).income, 70000);
+});

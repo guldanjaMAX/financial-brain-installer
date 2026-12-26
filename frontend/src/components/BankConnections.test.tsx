@@ -43,13 +43,14 @@ describe("Banks status words and connection guards", () => {
     ];
   }
 
-  it("shows a healthy link with records behind since December 14 as catching up on every owner page", () => {
+  it("shows a healthy link with one open balance as Connected, never as catching up, on every owner page", () => {
     vi.setSystemTime(new Date("2026-12-21T19:23:00Z"));
     expect(bankRowOutcome(gap, Date.now())).toBe("WORKING");
     for (const html of ownerPages(gap)) {
-      expect(html).toContain("Connected. Your Brain is catching up on transactions and balances.");
-      expect(html.match(/Connected\. Your Brain/g)).toHaveLength(1);
-      expect(html).not.toMatch(/posted ledger|Pending holds|2026-12-14|Sync behind|Problem|Failed|needs attention|Importing transactions|>Disconnect<|text-act\b/);
+      expect(html).toContain("Connected. Last full check today at ");
+      expect(html).toContain("A balance at this bank does not match your records yet. We compare it again at the next daily check. Nothing for you to do now.");
+      expect(html.match(/does not match your records yet/g)).toHaveLength(1);
+      expect(html).not.toMatch(/posted ledger|Pending holds|2026-12-14|catching up|Sync behind|Problem|Failed|needs attention|Importing transactions|>Disconnect<|text-act\b/);
     }
   });
 
@@ -60,8 +61,10 @@ describe("Banks status words and connection guards", () => {
         needs_reconnect: replace, last_error_code: replace ? "BANK_ACCESS_REFERENCE_UNREADABLE" : "ITEM_LOGIN_REQUIRED" } };
     expect(bankRowOutcome(broken, Date.now())).toBe("PROBLEM");
     for (const html of ownerPages(broken)) {
+      if (html.includes(">Account details<")) expect(html).toContain(`Code for support: ${broken.health.last_error_code}.`);
+      expect(html.replace(/<details[\s\S]*?<\/details>/g, "")).not.toMatch(/ITEM_LOGIN_REQUIRED|BANK_ACCESS_REFERENCE_UNREADABLE/);
       expect(html).toContain(replace ? "mode=replace" : "mode=reauthorise");
-      expect(html).not.toMatch(/catching up|posted ledger|Pending holds|2026-12-14|ITEM_LOGIN_REQUIRED|BANK_ACCESS_REFERENCE_UNREADABLE/);
+      expect(html).not.toMatch(/catching up|posted ledger|Pending holds|2026-12-14/);
     }
   });
 
@@ -76,38 +79,38 @@ describe("Banks status words and connection guards", () => {
   it.each([null, "BANK_SYNC_PARTIAL"])("shows a calm first sync with code %s", (code) => {
     const html = render({ ...loading, status_line: "The bank returned incomplete activity; current coverage is not yet verified.",
       health: { state: code ? "error" : "waiting", last_error_code: code } });
-    expect(html).toContain("Importing transactions");
-    expect(html).toContain("Loading your transactions");
+    expect(html).toContain(">Loading<");
+    expect(html).toContain("Connected. Your first records are on their way.");
     expect(html).not.toMatch(/Problem|Not checked yet|Sign in again|incomplete activity|stopped working/);
-    expect(html).toContain("Answers about money won&#x27;t include this bank until loading finishes.");
+    expect(html).toContain("Until this is done, answers may miss some of this bank.");
   });
 
   it("sends waiting account owners to the account choices", () => {
     const html = render({ ...loading, accounts_needing_owner: 3 });
-    expect(html).toContain("Owner needed");
-    expect(html).toContain("3 accounts need an owner.");
+    expect(html).toContain(">Choose owner<");
+    expect(html).toContain("3 accounts need an owner: a person or a business.");
     expect(html).toContain('href="/app/connect/bank#accounts"');
-    expect(html).toContain("Choose owners");
+    expect(html).toContain("New records wait until you choose.");
     expect(html).not.toMatch(/Problem|Sign in again|Access &gt; Banks/);
   });
 
   it("keeps a partly downloaded first sync calm despite a legacy download timestamp", () => {
     const html = render({ ...loading, last_synced_at: "2026-11-17T11:59:00.000Z",
       health: { state: "error", last_error_code: "BANK_SYNC_PARTIAL", last_successful_sync_at: null } });
-    expect(html).toContain("Importing transactions");
-    expect(html).toContain("Loading your transactions");
-    expect(html).not.toMatch(/Last checked|Problem|Sign in again|>Disconnect</);
+    expect(html).toContain(">Loading<");
+    expect(html).toContain("Connected. Your first records are on their way.");
+    expect(html).not.toMatch(/Last full check today|Problem|Sign in again|>Disconnect</);
   });
 
   it("uses singular words for one waiting account", () => {
-    expect(render({ ...loading, accounts_needing_owner: 1 })).toContain("1 account needs an owner.");
+    expect(render({ ...loading, accounts_needing_owner: 1 })).toContain("1 account needs an owner: a person or a business.");
   });
 
-  it.each(["needs_sign_in", "reauth_required", "permission_revoked"])("retains Problem and Repair for %s (sign-in control)", (reason) => {
+  it.each(["needs_sign_in", "reauth_required", "permission_revoked"])("retains the one sign-in step for %s (sign-in control)", (reason) => {
     const bank = { ...loading, status: reason === "needs_sign_in" ? "connected" : reason,
       health: { state: "login_required", needs_sign_in: reason === "needs_sign_in", last_error_code: "ITEM_LOGIN_REQUIRED" } };
     const html = render(bank);
-    expect(html).toContain("Sign-in expired");
+    expect(html).toContain("Your bank asks you to sign in again. New records wait until you do.");
     expect(html).toContain("Sign in again");
     expect(html).toContain("mode=reauthorise");
     expect(html).not.toContain(">Disconnect<");
@@ -130,7 +133,7 @@ describe("Banks status words and connection guards", () => {
   it("shows Up to date without sign-in for a healthy bank outside attention", () => {
     const html = render(healthy, false);
     expect(html).toContain("Up to date");
-    expect(html).toContain("Last complete sync");
+    expect(html).toContain("Connected. Last full check today at ");
     expect(html).toContain(">Disconnect<");
     expect(html).not.toContain("Sign in again");
   });
@@ -139,20 +142,21 @@ describe("Banks status words and connection guards", () => {
     expect(render(healthy, false)).toContain(">Disconnect<");
   });
 
-  it("keeps overdue partial syncs behind without offering sign-in", () => {
+  it("says a first load that takes too long needs help, without offering sign-in", () => {
     const html = render({ ...loading, connected_at: "2026-11-15T11:00:00.000Z",
       status_line: "No successful bank sync for more than 48 hours.",
       health: { state: "overdue", overdue: true, last_error_code: "BANK_SYNC_PARTIAL" } });
-    expect(html).toContain("Sync behind");
-    expect(html).toContain("48 hours");
-    expect(html).not.toMatch(/Sign in again|Importing transactions/);
+    expect(html).toContain(">Not finished<");
+    expect(html).toContain("The first load is taking too long. Answers may miss some of this bank. Please get help so we can look.");
+    expect(html).toContain('href="/app?view=help"');
+    expect(html).not.toMatch(/Sign in again|>Loading<|48 hours/);
   });
 
   it("retains unreadable-access replacement instead of Repair (control)", () => {
     const html = render({ ...loading, health: { state: "needs_reconnect", needs_reconnect: true,
       last_error_code: "BANK_ACCESS_REFERENCE_UNREADABLE" } });
-    expect(html).toContain("Bank needs re-link");
-    expect(html).toContain("Re-link bank");
+    expect(html).toContain("This bank must be linked once more. New records wait until you do.");
+    expect(html).toContain(">Link again");
     expect(html).toContain("mode=replace");
     expect(html).not.toMatch(/Sign in again|>Disconnect</);
   });

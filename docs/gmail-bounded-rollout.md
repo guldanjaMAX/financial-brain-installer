@@ -32,7 +32,9 @@ in the pass for older files), checks MIME descriptors before any separate file
 request and serializes file downloads and MIME, Office and PDF parsing. The text
 goes through the same reader as an `.eml` file; a message whose parts do not add
 up is read raw instead. Gmail can embed small files in the body response. Signatures, inline images and
-unsupported files have explicit outcomes. Attached messages are read without
+unsupported files have explicit outcomes. A mail report, the returned mail
+beside it and a calendar entry hold no file. Their MIME type says so, and like
+an inline image they leave no gap. Attached messages are read without
 recursively following their attachments. VBA is never loaded or executed.
 Encrypted, scan-only, mismatched, omitted and partial readings remain missing
 evidence. Mixed PDFs retain readable pages but name pages with little or no text layer as
@@ -91,8 +93,9 @@ place for the next run. Only a refused start of the mailbox history (404
 without a page mark) begins the bounded recovery walk.
 
 Child proofs remain separate from body acceptance, including for refused bodies.
-Waiting or missing content prevents a complete-coverage claim. Health and help
-show read, waiting and unreadable counts with reasons. A local summary next to
+Waiting or missing content prevents a complete-coverage claim. Help shows read,
+waiting and unreadable counts with reasons. Health shows what is read and what
+waits; the status page has the number that could not be read. A local summary next to
 the checkpoint supports large mailboxes without exposing names in diagnostics.
 
 Field verification should cover the same cases with synthetic mail, including

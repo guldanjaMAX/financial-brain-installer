@@ -64,18 +64,14 @@ function assertFailedGate(result, disposition) {
   assert.notEqual(disposition.code, 0, "a failing gate must return a nonzero exit status");
 }
 
-function assertUpdateLines(lines, { desktop = false } = {}) {
+function assertUpdateLines(lines) {
   const done = `Done. Your Brain is now on version ${VERSION} and passed its checks.`;
   assert.equal(lines.filter(line => line === done).length, 1, "verified update needs exactly one closing Done line");
-  const restart = desktop ? "Please close Claude fully and open it again."
-    : "One last step: quit Claude Code (and Codex, if you use it) and open it again, so it connects to the updated Brain.";
+  const restart = "Close Claude and open it again.";
   assert.equal(lines.filter(line => line === restart).length, 1, "verified update needs exactly one restart line");
   assert.ok(lines.indexOf(restart) > lines.indexOf(done), "restart follows closing Done");
-  if (!desktop) {
-    assert.equal(lines[lines.indexOf(restart) + 1], renderCliCommands("In Claude Code type /exit, then claude --continue."),
-      "the restart block includes its command line");
-    assert.equal(lines[lines.indexOf(restart) + 2], "Then ask: check my Brain.", "the restart block includes its final check");
-  }
+  assert.doesNotMatch(lines.slice(lines.indexOf(restart)).join("\n"), /\/exit|terminal|claude --continue|folder/iu,
+    "the restart block names no terminal, no command and no folder");
 }
 
 const LAUNCHERS = {
@@ -196,17 +192,17 @@ const checks = [
       assert.equal(f.reports.at(-1).passed, true);
       const lines = output.join("\n").split(/\r?\n/u);
       assertUpdateLines(lines);
-      for (const [fragment, message] of [["Done.", "closing Done"], ["One last step:", "restart line"],
-        ["In Claude Code type", "command line"], ["Then ask:", "final check"]]) {
+      for (const [fragment, message] of [["Done.", "closing Done"], ["Close Claude", "restart line"]]) {
         const broken = lines.filter(line => !line.startsWith(fragment));
         assert.ok(broken.length < lines.length, "each canary removed an observed real update line");
         detects(() => assertUpdateLines(broken), message);
       }
       const desktop = [];
       reportWindowsPublicUpdateComplete(VERSION, line => desktop.push(line));
-      assertUpdateLines(desktop, { desktop: true });
-      detects(() => assertUpdateLines(desktop.slice(0, 1), { desktop: true }), "restart line");
-      detects(() => assertUpdateLines([...desktop, desktop[0]], { desktop: true }), "closing Done");
+      assertUpdateLines(desktop);
+      detects(() => assertUpdateLines([...lines, "In Claude Code type /exit, then claude --continue."]), "names no terminal");
+      detects(() => assertUpdateLines(desktop.slice(0, 1)), "restart line");
+      detects(() => assertUpdateLines([...desktop, desktop[0]]), "closing Done");
     },
   },
   {

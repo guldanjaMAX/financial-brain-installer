@@ -155,6 +155,12 @@ export async function bankHealthMap(env, now) {
     const selected = checks.checks.filter(c => c.item_ref === row.item_ref);
     health.tie_out_text = checks.unavailable ? checks.coverage_text : selected.map(c => c.text).join(' ');
     health.tie_out_reason = selected.some(c => c.unresolved_gap || ['gap','pending_gap'].includes(c.state)) ? 'tie_out_gap' : null;
+    if (health.tie_out_reason) {
+      // How many balances differ, and which: compared again today, or still waiting for that comparison.
+      const off = selected.filter(c => c.unresolved_gap || ['gap','pending_gap'].includes(c.state))
+        .map(c => ({label:c.label,compared:['gap','pending_gap'].includes(c.state),pending:c.state === 'pending_gap',difference:c.last_difference ?? null}));
+      health.balance_off = {compared:off.filter(c => c.compared).length,waiting:off.filter(c => !c.compared).length,accounts:off};
+    }
     if (health.tie_out_text) health.status_line += ' ' + health.tie_out_text;
     const check = bankCloudStatus(row,now,env.BRAIN_TIMEZONE);
     return [row.item_ref, check ? { ...health, cloud_sync: check, cloud_sync_line: cloudSyncLine(check) } : health];

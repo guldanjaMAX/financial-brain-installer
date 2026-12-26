@@ -63,7 +63,7 @@ export function calendarWords({ clock, today, now }) {
       ...(event.movedFrom != null ? ['moved from ' + date(event.movedFrom)] : event.repeats ? ['repeats'] : []),
       ...(full ? [...people(event, false).map(names => 'with ' + names), ...people(event, true).map(names => names + ' said no')] : []),
       ...(full && event.where ? ['at ' + event.where] : []),
-      ...(event.hidden ? ['its title looks like a password or an ID number, so I left it out'] : []),
+      ...(event.hidden ? ['its title looks like a password, so I left it out'] : []),
       ...(event.unsure ? ['it may have changed in Outlook since'] : []),
     ];
     return parts.length ? ` (${parts.join('; ')})` : '';
@@ -107,10 +107,10 @@ export function calendarCoverage(setting, say, { from, to, events = [], unread =
     (!old.length ? ' ' + NEWER : ready.length === 1 ? ' That is a while ago, so newer changes are missing here.'
       : ` ${capital(list(old.map(([name]) => 'your ' + name)))}: that is a while ago, so newer changes are missing here.`));
   for (const [name, calendar] of loaded) {
-    if (calendar.loadedAt === null) lines.push(`Your ${name} is still loading for the first time, so events can be missing.`);
+    if (calendar.loadedAt === null) lines.push(calendar.state ? `Your ${name} ${calendar.state}, so events can be missing.` : `I cannot see when your ${name} was last loaded, so events can be missing.`);
     else if (!calendar.timeKnown) lines.push(`I cannot see when your ${name} was last loaded, so newer changes can be missing.`);
     else if (!calendar.events) lines.push(`Not one event is saved from your ${name}. If you do use it, please check that the right calendar is connected.`);
-    if (calendar.status === 'error') lines.push(`The latest try to load your ${name} did not work.`);
+    if (calendar.status === 'error') lines.push(`The last try to load your ${name} did not finish.`);
     if (calendar.heldBack) lines.push(`The safety check left ${calendar.heldBack === 1 ? '1 event' : calendar.heldBack + ' events'} out of your ${name}, so ${calendar.heldBack === 1 ? 'it is' : 'they are'} not listed here.`);
     if (calendar.reach && (to > calendar.reach.to || from < calendar.reach.from))
       lines.push(`Your ${name} is loaded from ${say.date(calendar.reach.from)} to ${say.date(calendar.reach.to)}. I can miss events on other days.`);
@@ -148,5 +148,5 @@ export function calendarRecord({ clock, now, zoneKnown }, { from, to }, { events
   const local = ms => { const { day, time } = clock.local(ms); return `${dayText(day)}T${new Date(time).toISOString().slice(11, 16)}`; };
   return { time_zone: zoneKnown ? clock.zone : null, now: local(now), from: dayText(from), to: dayText(to), next_from: next === null ? null : dayText(next),
     events: events.slice(0, limit).map(event => ({ start: isTimed(event) ? local(event.from) : dayText(event.first), end: isTimed(event) ? local(event.to) : dayText(event.last),
-      title: event.title, ...(isTimed(event) || event.allDay ? {} : { time_known: false }), ...(isOn(event) ? {} : { state: event.state }), ref: event.ref })) };
+      title: event.title, ...(event.notes ? { notes: event.notes } : {}), ...(isTimed(event) || event.allDay ? {} : { time_known: false }), ...(isOn(event) ? {} : { state: event.state }), ref: event.ref })) };
 }

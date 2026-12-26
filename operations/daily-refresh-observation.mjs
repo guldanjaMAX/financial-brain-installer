@@ -2,6 +2,7 @@
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync, chmodSync, unlinkSync } from "node:fs";
 import { validSourceProgress } from "./source-progress-policy.mjs";
 import { homedir } from "node:os";
+import { dailyProcessStartIdentity, processStartedAfter } from "./brain-lifecycle-lock.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { restrictWindowsDirectoryToCurrentUser, restrictWindowsFileToCurrentUser } from "./current-user-file.mjs";
@@ -26,6 +27,13 @@ export const DAILY_CATCHUP_REASONS = Object.freeze({
   daily_lock_pid_reused: "The previous daily run's process ID was reused. No sources ran. The next scheduled run will check the lock again. You can also retry with brain daily run after the lock recovery window.",
 });
 
+// A folder stop is one of these closed words, so the owner reads what to do
+// while the path and the raw error stay out of the daily record.
+export const DAILY_FOLDER_STOPS = Object.freeze({
+  folder_missing: "there is no such folder on this computer. Put it back, or ask your installer to use its new place.",
+  folder_unread: "the folder could not be read completely. Check that your Brain is allowed to open it on this computer, then run the refresh again.",
+});
+
 export function dailySourceAttention({ source, issue_code, attention, cause }) {
   if (attention) return attention;
   if (cause?.stage === "approved_root" && issue_code === "REMOTE_PERMISSION_DENIED") {
@@ -34,7 +42,7 @@ export function dailySourceAttention({ source, issue_code, attention, cause }) {
   if (cause?.stage === "approved_root" && issue_code === "NETWORK_UNREACHABLE") {
     return "Checking access to approved Google Drive folders timed out. Check folder access and try again.";
   }
-  const message = {
+  const message = DAILY_FOLDER_STOPS[cause?.stage] || {
     AUTH_DENIED: "needs you to reconnect your account, then run the refresh again.",
     AUTH_EXPIRED: "needs you to reconnect your account, then run the refresh again.",
     AUTH_REQUIRED: "needs you to reconnect your account, then run the refresh again.",
@@ -69,7 +77,7 @@ function reviewFields(record, options) {
 }
 
 export function driveStopFields(stage) {
-  return ["first_load_error", "file_failed", "file_refused", "decision_read_failed", "decision_read_pending", "recovery_blocked"]
+  return ["first_load_error", "file_failed", "file_refused", "decision_read_failed", "decision_read_pending", "recovery_blocked", "window_stopped"]
     .includes(stage) ? { drive_stop_reason: stage } : {};
 }
 
@@ -221,8 +229,14 @@ export function dailyActiveStore(identity, options = {}, preparedDirectory = () 
 
 export function dailySourceProgressStore(identity, options = {}, preparedDirectory = () => undefined) {
   return dailyStateStore(identity, options, preparedDirectory, "progress.json", 64 * 1024, record =>
-    record?.schema_version === 1 && record.identity === identity.id && Object.keys(record).length === 3 &&
+    record?.schema_version === 1 && record.identity === identity.id &&
+    Object.keys(record).length === (Object.hasOwn(record, "stalled_days") ? 4 : 3) &&
     record.sources && typeof record.sources === "object" && !Array.isArray(record.sources) &&
+    (!Object.hasOwn(record, "stalled_days") ||
+      record.stalled_days && typeof record.stalled_days === "object" && !Array.isArray(record.stalled_days) &&
+      Object.entries(record.stalled_days).every(([key, day]) => Object.hasOwn(record.sources, key) &&
+        typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(day) && Number.isFinite(Date.parse(day)) &&
+        new Date(day).toISOString().startsWith(day))) &&
     Object.keys(record.sources).length <= 128 && Object.entries(record.sources).every(([key, value]) =>
       /^sha256:[a-f0-9]{64}$/u.test(key) && validSourceProgress(value)));
 }
@@ -268,7 +282,12 @@ function withLogAppendLock(directory, options, append) {
       catch (error) { return error.code !== "ESRCH"; }
     });
     // A live writer saves its number at once, so ten seconds is ample.
-    const held = pid === null ? Math.abs((options.lockNow ?? Date.now)() - prior.mtimeMs) <= 10_000 : alive(pid) !== false;
+    const age = (options.lockNow ?? Date.now)() - prior.mtimeMs;
+    // A write takes moments. A lock this old whose number now belongs to a
+    // process that began later was left behind, and would block every daily.
+    const reused = () => options.platform === "win32" && age > 60_000 &&
+      processStartedAfter((options.identifyProcess ?? dailyProcessStartIdentity)(pid, { platform: options.platform }), prior.mtimeMs);
+    const held = pid === null ? Math.abs(age) <= 10_000 : alive(pid) !== false && !reused();
     if (held) throw new Error("another writer owns the daily log");
     const current = lstatSync(path);
     if (current.dev !== prior.dev || current.ino !== prior.ino || current.mtimeMs !== prior.mtimeMs || current.size !== prior.size) {
@@ -584,10 +603,18 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
   if (!next && schedule.enabled && schedule.plan_matches_registered_definition && plan.timezone === (options.localTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone)) {
     const [minute, hour] = plan.cron.split(" ").map(Number);
     const now = (options.now || (() => new Date()))();
-    const date = new Date(now);
-    date.setHours(hour, minute, 0, 0);
-    if (date <= now) date.setDate(date.getDate() + 1);
-    next = date.toISOString();
+    // Native triggers use local wall time, including slots after midnight.
+    const slots = schedule.catch_up ? [0, 2, 4, 6, 8] : [0];
+    next = new Date(Math.min(...slots.map(offset => {
+      const date = new Date(now);
+      const localHour = (hour + offset) % 24;
+      date.setHours(localHour, minute, 0, 0);
+      if (date <= now) {
+        date.setDate(date.getDate() + 1);
+        date.setHours(localHour, minute, 0, 0);
+      }
+      return date.getTime();
+    }))).toISOString();
   }
   const latestIssues = newerNativeRun ? [] : observed.source_failures || [];
   if (!newerNativeRun && row?.result === "running" && runtime?.known === true && runtime.running === false) {

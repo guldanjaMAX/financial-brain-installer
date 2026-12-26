@@ -8,6 +8,7 @@
  */
 
 import { minorRoundedFields } from "./fin-d1.js";
+import { bankDayForOwner } from "./money-format.js";
 import { bankConnectionRef } from "./bank-connection-ref.js";
 
 const TENANT_FALLBACK = "primary";
@@ -234,7 +235,7 @@ export async function plaidOwnerAccountStatus(env, { now = null } = {}) {
            ON s.tenant_id=a.tenant_id AND s.window_ref=w.window_ref
           AND s.provider_account_id=a.provider_account_id
          LEFT JOIN fin_accounts f
-           ON f.tenant_id=a.tenant_id AND f.external_ref=a.provider_account_id
+           ON f.tenant_id=a.tenant_id AND f.external_ref IN (a.provider_account_id,a.account_ref)
           AND f.source_feed=('bank-feed:'||a.item_ref) AND f.superseded_by_id IS NULL
          LEFT JOIN fin_account_coverage c
            ON c.tenant_id=f.tenant_id AND c.account_slug=f.account_slug
@@ -304,7 +305,7 @@ export async function plaidOwnerAccountStatus(env, { now = null } = {}) {
       coverage: {
         state: coverageState,
         covered_from: row.covered_from || null,
-        covered_to: row.covered_to || null,
+        covered_to: bankDayForOwner(row.covered_to, row.last_synced_at || row.computed_at, env.BRAIN_TIMEZONE),
         note: row.coverage_status === "complete" && !row.covered_from
           ? "No dated transaction coverage has been established." : row.basis_note || null,
         computed_at: row.computed_at || null,
@@ -706,7 +707,7 @@ export async function assignPlaidAccountEntity(env, body, { now = null } = {}) {
            ON s.tenant_id=a.tenant_id AND s.window_ref=w.window_ref
           AND s.provider_account_id=a.provider_account_id
          LEFT JOIN fin_accounts f
-           ON f.tenant_id=a.tenant_id AND f.external_ref=a.provider_account_id
+           ON f.tenant_id=a.tenant_id AND f.external_ref IN (a.provider_account_id,a.account_ref)
           AND f.source_feed=('bank-feed:'||a.item_ref) AND f.superseded_by_id IS NULL
         WHERE a.tenant_id=? AND a.account_ref=?`,
     ).bind(tenantId, accountRef).first();

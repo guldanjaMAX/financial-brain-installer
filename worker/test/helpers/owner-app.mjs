@@ -14,13 +14,15 @@ export async function ownerApp(t, { now, env = {}, scope = 'structured-contribut
   t.after(() => f.close());
   const token = 'fixture-owner-app-token-0000000000000000001';
   f.raw(`INSERT INTO oauth_tokens (token_hash,client_id,scope,session_generation,created_at,expires_at) VALUES (?,'fixture-app',?,1,?,?)`,
-    createHash('sha256').update(token).digest('hex'), scope, now, now + HOUR);
+    createHash('sha256').update(token).digest('hex'), scope, now, now + 30 * 24 * HOUR);
   const rpc = async (method, params) => {
     const response = await f.post('/mcp', { jsonrpc: '2.0', id: 1, method, params }, { Authorization: `Bearer ${token}` });
     assert.equal(response.status, 200);
     return (await response.json()).result;
   };
   return { ...f, rpc,
+    /** A later moment in the same chat. */
+    now: at => t.mock.timers.setTime(at),
     source: (name, kind, { hours = 1, ...more } = {}) => {
       const at = new Date(now - hours * HOUR).toISOString();
       const row = { name, kind, status: 'ready', created_at: '2026-01-01T00:00:00.000Z', last_ingest_at: at, last_complete_sweep_at: at, expected_refresh_seconds: 86400, ...more };

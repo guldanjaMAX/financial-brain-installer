@@ -7,9 +7,9 @@
  * A mock cannot catch that. Only running the SQL can.
  */
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
+import { adapterFor, migrationCommandFixture } from "./helpers/migration-command.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -31,18 +31,6 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIR = join(HERE, "..", "migrations", "d1");
-// cmdMigrate records each in-flight column change under ~/.brain/migration-intents
-// unless told otherwise. Give every migrate in this file its own folder so a
-// marker left by another run (or the same HOME reused by the hiccup lab) cannot
-// turn into a 15-minute wait. A crash and its resume share one folder.
-const freshIntentDirectory = () => mkdtempSync(join(tmpdir(), "brain-migrate-intents-"));
-// A synthetic crash after an ADD COLUMN looks like a slow Cloudflare apply, so
-// cmdMigrate polls before resuming. Run that poll on a virtual clock: the real
-// 30-second interval made the resume loop take minutes.
-const virtualMigrationClock = () => {
-  let clock = 0;
-  return { now: () => clock, sleep: async (milliseconds) => { clock += milliseconds; } };
-};
 // The terminal schema version is whatever the newest migration file says, so
 // adding 00NN never breaks a hardcoded pin here (found at 13 -> 14).
 const LATEST_SCHEMA = Math.max(
@@ -1055,162 +1043,10 @@ check("restart guard refuses an existing migration column with the wrong contrac
   candidate.close();
 }
 
-/* ---- the actual command resumes SQL, receipts, and final install-state seed ---- */
+/* ---- published upgrades, writer guards and fresh seeds ---- */
+// The exhaustive committed-write crash matrix runs in migrations-resume-*.test.mjs.
 {
-  const sandbox = mkdtempSync(join(tmpdir(), "brain-migrate-restart-"));
-  const manifestPath = join(sandbox, "brain.manifest.json");
-  writeFileSync(manifestPath, JSON.stringify({
-    client: { slug: "restart-fixture" },
-    brain: { version: "0.1.14", ring: "test" },
-    infrastructure: { cloudflare: {
-      account_id: "fixture-account",
-      d1_database_id: "fixture-database",
-      storage: "d1",
-    } },
-    safety: { credential_scanner: { gate_version: 0 } },
-  }));
-
-  const makeCommandLegacy = () => {
-    const candidate = new DatabaseSync(":memory:");
-    for (const file of files.filter((name) => name < "0010_")) {
-      const sql = readFileSync(join(DIR, file), "utf8");
-      for (const statement of splitStatements(sql)) candidate.exec(statement);
-      candidate.prepare(
-        `INSERT INTO schema_migrations (version,name,applied_at,checksum)
-         VALUES (?,?,?,?)`,
-      ).run(
-        Number.parseInt(file.split("_")[0], 10),
-        file.replace(/\.sql$/, ""),
-        "2026-01-01T00:00:00Z",
-        createHash("sha256").update(sql).digest("hex").slice(0, 16),
-      );
-    }
-    candidate.exec(
-      `INSERT INTO install_state
-         (id, client_slug, product_version, schema_version, gate_version, installed_at, ring)
-       VALUES (1, 'restart-fixture', '0.1.14', 9, 0, '2026-01-01T00:00:00Z', 'test');
-       INSERT INTO vector_outbox (chunk_uid, vector_id, op, queued_at, attempts, last_error)
-       VALUES ('command-legacy#0', 'command-legacy#0', 'upsert', 1234, 4, 'keep retry');`,
-    );
-    return candidate;
-  };
-
-  const adapterFor = (candidate, fault = { after: null, mutations: 0 }) =>
-    async (_account, _database, sql, params = []) => {
-      const text = String(sql).trim();
-      if (/^(?:SELECT|PRAGMA)\b/i.test(text)) {
-        return { results: candidate.prepare(sql).all(...params) };
-      }
-      let result = null;
-      if (params.length) result = candidate.prepare(sql).run(...params);
-      else candidate.exec(sql);
-      fault.mutations++;
-      if (fault.after === fault.mutations) {
-        throw new Error(`synthetic committed migration crash ${fault.after}`);
-      }
-      return { results: [], meta: { changes: Number(result?.changes || 0) } };
-    };
-
-  // Count the exact mutating boundaries exercised by cmdMigrate: both SQL
-  // files, both schema_migrations receipts, and the final install_state seed.
-  const probe = makeCommandLegacy();
-  const probeFault = { after: null, mutations: 0 };
-  await cmdMigrate(manifestPath, {
-    silent: true,
-    resolveAccount: async () => ({ id: "fixture-account" }),
-    d1Query: adapterFor(probe, probeFault),
-    migrationIntentDirectory: freshIntentDirectory(),
-    vectorDrainQuiesced: true,
-    migrationPoll: virtualMigrationClock(),
-  });
-  const commandMutationCount = probeFault.mutations;
-  probe.close();
-
-  let commandResumePassed = commandMutationCount > 0;
-  let commandResumeDetail = `mutations=${commandMutationCount}`;
-  for (let faultAfter = 1; faultAfter <= commandMutationCount && commandResumePassed; faultAfter++) {
-    const candidate = makeCommandLegacy();
-    const iterationIntents = freshIntentDirectory();
-    const fault = { after: faultAfter, mutations: 0 };
-    try {
-      await cmdMigrate(manifestPath, {
-        silent: true,
-        resolveAccount: async () => ({ id: "fixture-account" }),
-        d1Query: adapterFor(candidate, fault),
-        migrationIntentDirectory: iterationIntents,
-        vectorDrainQuiesced: true,
-        migrationPoll: virtualMigrationClock(),
-      });
-      commandResumePassed = false;
-      commandResumeDetail = `fault ${faultAfter} did not interrupt`;
-    } catch (error) {
-      if (!/synthetic committed migration crash/.test(error.message)) {
-        commandResumePassed = false;
-        commandResumeDetail = `fault ${faultAfter}: ${error.message}`;
-      }
-    }
-
-    let interveningGeneration = null;
-    const generationTrigger = candidate.prepare(
-      "SELECT name FROM sqlite_master WHERE type='trigger' AND name='vector_outbox_generation_ai'",
-    ).get();
-    if (generationTrigger) {
-      candidate.prepare(
-        `INSERT INTO vector_outbox (chunk_uid, vector_id, op, queued_at)
-         VALUES ('intervening#0', 'intervening#0', 'upsert', 9999)`,
-      ).run();
-      interveningGeneration = candidate.prepare(
-        "SELECT generation FROM vector_outbox WHERE chunk_uid='intervening#0'",
-      ).get().generation;
-    }
-
-    try {
-      await cmdMigrate(manifestPath, {
-        silent: true,
-        resolveAccount: async () => ({ id: "fixture-account" }),
-        d1Query: adapterFor(candidate),
-        migrationIntentDirectory: iterationIntents,
-        vectorDrainQuiesced: true,
-        migrationPoll: virtualMigrationClock(),
-      });
-      const state = candidate.prepare(
-        `SELECT schema_version, outbox_generation,
-                vector_drain_lease_owner owner,
-                vector_drain_lease_expires_at expires,
-                vector_projection_mutation_id mutation_id,
-                vector_projection_submitted_at mutation_submitted_at
-         FROM install_state WHERE id=1`,
-      ).get();
-      const queue = candidate.prepare(
-        `SELECT generation, attempts, last_error, submitted_mutation_id, submitted_at
-           FROM vector_outbox WHERE chunk_uid='command-legacy#0'`,
-      ).get();
-      const receipts = candidate.prepare(
-        "SELECT version,checksum FROM schema_migrations WHERE version IN (10,11,12,13) ORDER BY version",
-      ).all();
-      const interveningAfter = interveningGeneration === null ? null : candidate.prepare(
-        "SELECT generation FROM vector_outbox WHERE chunk_uid='intervening#0'",
-      ).get().generation;
-      const objects = new Set(candidate.prepare("SELECT name FROM sqlite_master").all().map((row) => row.name));
-      if (!(receipts.length === 4 && state.schema_version === LATEST_SCHEMA &&
-            state.outbox_generation >= queue.generation && state.owner === null && state.expires === null &&
-            state.mutation_id === null && state.mutation_submitted_at === null &&
-            queue.submitted_mutation_id === null && queue.submitted_at === null &&
-            queue.generation > 0 && queue.attempts === 4 && queue.last_error === "keep retry" &&
-            (interveningGeneration === null || interveningAfter === interveningGeneration) &&
-            objects.has("idx_vector_outbox_generation") &&
-            objects.has("vector_outbox_generation_ai") && objects.has("vector_outbox_generation_au"))) {
-        commandResumePassed = false;
-        commandResumeDetail = `fault ${faultAfter}: ${JSON.stringify({ state, queue, receipts, interveningGeneration, interveningAfter })}`;
-      }
-    } catch (error) {
-      commandResumePassed = false;
-      commandResumeDetail = `fault ${faultAfter} rerun: ${error.message}`;
-    }
-    candidate.close();
-  }
-  check("cmdMigrate resumes after every committed SQL, receipt, and seed boundary",
-    commandResumePassed, commandResumeDetail);
+  const { manifestPath, makeCommandLegacy, freshIntentDirectory, cleanup } = migrationCommandFixture();
 
   // v0.1.23 publicly shipped grants and zones as schema 15 and 16. The 0.2.0
   // product tables must therefore begin at 17: changing an already-receipted
@@ -1428,7 +1264,7 @@ check("restart guard refuses an existing migration column with the wrong contrac
       /^[a-f0-9]{64}$/.test(freshOriginalKey?.signing_salt || ""),
     JSON.stringify(freshOriginalKey));
   fresh.close();
-  rmSync(sandbox, { recursive: true, force: true });
+  cleanup();
 }
 
 /* ---- and the triggers must actually keep the FTS index in step ---- */

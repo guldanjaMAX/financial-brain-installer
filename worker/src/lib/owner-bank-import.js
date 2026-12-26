@@ -536,6 +536,7 @@ async function commit(env, body, options) {
     accounts: plan.receipt.accounts,
     statements: plan.receipt.statements,
     transactions: plan.receipt.transactions,
+    ...(plan.receipt.already_in_ledger && { already_in_ledger: plan.receipt.already_in_ledger, overlap_note: plan.receipt.overlap_note }),
     unread_lines: plan.receipt.unread_lines,
     balance_snapshots: plan.receipt.balance_snapshots,
   };

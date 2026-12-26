@@ -107,7 +107,10 @@ async function replay(t, { kind, title, question, source, context, draft, verdic
     f.raw("UPDATE install_state SET vector_projection_status='verified', vector_projection_bootstrap_base_count=? WHERE id=1", vectorCount);
     f.env.VECTORIZE.describe = async () => ({ vectorCount });
     f.env.VECTORIZE.query = async () => ({ matches: f.rows('SELECT chunk_uid AS id FROM chunks ORDER BY document_date DESC') });
-    const response = await f.post('/api/rag/think', { q: question, limit: 8 }, await f.ownerHeaders());
+    // `brain verify` judges this contract through the setup key. Only that
+    // reply carries the internal confidence score.
+    const asked = { q: question, limit: 8 };
+    const response = await f.post('/api/rag/think', asked, { 'X-Admin-Key': f.env.ADMIN_KEY });
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.answer_contract?.kind, 'document');
@@ -116,7 +119,16 @@ async function replay(t, { kind, title, question, source, context, draft, verdic
     // projection coverage metadata. This fixture has a connector gap only.
     assert.equal(diagnostic, baseline && refreshFailed ? 'the Worker returned an incompatible source coverage note' : null);
     assert.doesNotMatch(lead(body), /\b(?:I cannot|I can't|unable to answer|documents do not answer)\b/i);
-    return { body, prompts };
+    const verified = [...prompts];
+    if (!baseline) {
+      const signedIn = await f.post('/api/rag/think', asked, await f.ownerHeaders());
+      assert.equal(signedIn.status, 200);
+      const owner = await signedIn.json();
+      assert.equal(owner.answer, body.answer, 'a signed-in owner reads the same answer');
+      assert.deepEqual(owner.citations, body.citations);
+      assert.equal(Object.hasOwn(owner, 'confidence') || Object.hasOwn(owner, 'confidence_text'), false, 'the internal score stays behind the setup key');
+    }
+    return { body, prompts: verified };
   } finally { f.close(); }
 }
 

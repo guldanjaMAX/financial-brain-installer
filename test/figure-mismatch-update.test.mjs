@@ -86,6 +86,6 @@ test('figure-only Windows completion says Done without claiming passed checks', 
   reportWindowsPublicUpdateComplete('0.4.46', line => lines.push(line), { figureMismatchOnly: true });
   assert.deepEqual(lines, [
     'Done. Your Brain is now on version 0.4.46.',
-    'Please close Claude fully and open it again.',
+    'Close Claude and open it again.',
   ]);
 });

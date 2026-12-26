@@ -4,12 +4,25 @@
 import { calendarDay, localMidnight, retrievalTimeZone } from './query-intent.js';
 import { MONEY_TABLE_COLUMNS } from './money-query-columns.js';
 
+// A legacy account can have the public assignment reference but no saved
+// feed. Never infer that binding from the bank name, mask or a raw ID.
+export function boundSourceSql(a) {
+  return `COALESCE(${a}.source_feed,(SELECT 'bank-feed:'||min(p.item_ref) FROM (
+    SELECT tenant_id,item_ref,account_ref FROM main.plaid_account_entity_assignments
+    UNION ALL SELECT tenant_id,item_ref,account_ref FROM main.simplefin_account_assignments
+  ) p WHERE p.tenant_id=${a}.tenant_id AND p.account_ref=${a}.external_ref
+  HAVING count(DISTINCT p.item_ref)=1))`;
+}
+
+function dayEnd(day, zone) {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(localMidnight(calendarDay(y, m, d + 1), retrievalTimeZone(zone))).toISOString();
+}
+
 export function removedBankSql(row, day, zone) {
   let cutoff = '';
   if (/^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day))) {
-    const [y, m, d] = day.split('-').map(Number);
-    const end = localMidnight(calendarDay(y, m, d + 1), retrievalTimeZone(zone));
-    cutoff = ` AND julianday(COALESCE(q.requested_at,i.removed_at))<julianday('${new Date(end).toISOString()}')`;
+    cutoff = ` AND julianday(COALESCE(q.requested_at,i.removed_at))<julianday('${dayEnd(day, zone)}')`;
   }
   // The owner's own disconnect counts from the moment it was asked, also while
   // the provider has not confirmed it. A permission the bank withdrew does not.
@@ -17,6 +30,18 @@ export function removedBankSql(row, day, zone) {
     SELECT 1 FROM main.bank_feed_items i LEFT JOIN main.plaid_revocation_outbox q ON q.tenant_id=i.tenant_id AND q.item_ref=i.item_ref
     WHERE i.tenant_id=${row}.tenant_id AND i.item_ref=substr(${row}.source_feed,11)
       AND (i.status='removed' OR i.status='permission_revoked' AND q.state IN ('pending','retryable'))${cutoff}))`;
+}
+
+// Home reads one account at a time. As in mq_retired, a connection made
+// after the requested day cannot fill a gap left by a removed source.
+export function removedDepositSql(account, readings, day, zone) {
+  const gone = removedBankSql(account, day, zone);
+  if (!/^\d{4}-\d\d-\d\d$/.test(day) || !Number.isFinite(Date.parse(day))) return gone;
+  return `(${gone} OR (${account}.source_feed GLOB 'bank-feed:*' AND EXISTS (
+    SELECT 1 FROM main.bank_feed_items j JOIN ${readings} o ON o.tenant_id=j.tenant_id
+    WHERE j.tenant_id=${account}.tenant_id AND j.item_ref=substr(${account}.source_feed,11)
+      AND julianday(j.connected_at)>=julianday('${dayEnd(day, zone)}')
+      AND o.provenance='feed' AND ${removedBankSql('o', day, zone)})))`;
 }
 
 // An account that moved to another link is not removed. Its newest reading
@@ -36,6 +61,8 @@ export function replacedReadingSql(account, readings) {
 // Never project its closing over a stored (possibly recomputed) observation.
 export function positionCtes({ accounts, balances, statements, day, zone, through = day }) {
   if (!/^\d{4}-\d\d-\d\d$/.test(through)) throw new Error('Balance cutoff unavailable');
+  // A later connection cannot carry a removed balance across the intervening gap.
+  const end = day && dayEnd(day, zone);
   const statement = { id: '-s.id', as_of_date: 's.period_end', current_minor: 's.closing_balance_minor',
     available_minor: 'NULL', provider_position_minor: 'NULL' };
   const columns = MONEY_TABLE_COLUMNS.fin_balance_snapshots;
@@ -45,10 +72,15 @@ export function positionCtes({ accounts, balances, statements, day, zone, throug
     SELECT g.tenant_id,g.source_feed FROM (SELECT tenant_id,'bank-feed:'||item_ref AS source_feed FROM main.bank_feed_items) g
     WHERE ${removedBankSql('g',day,zone)}),
   mq_deposits AS MATERIALIZED (
-    SELECT a.tenant_id,a.account_slug,a.source_feed FROM ${accounts} a WHERE a.superseded_by_id IS NULL
-      AND a.account_kind IN ('checking','savings') AND a.balance_role='asset' AND a.source_feed GLOB 'bank-feed:*'),
+    SELECT a.tenant_id,a.account_slug,${boundSourceSql('a')} AS source_feed FROM ${accounts} a WHERE a.superseded_by_id IS NULL
+      AND a.account_kind IN ('checking','savings') AND a.balance_role='asset'),
   mq_retired AS MATERIALIZED (
-    SELECT a.tenant_id,a.account_slug FROM mq_deposits a JOIN mq_gone g USING (tenant_id,source_feed)),
+    SELECT a.tenant_id,a.account_slug FROM mq_deposits a JOIN mq_gone g USING (tenant_id,source_feed)
+    ${end ? `UNION SELECT a.tenant_id,a.account_slug FROM mq_deposits a
+      JOIN main.bank_feed_items i ON i.tenant_id=a.tenant_id AND i.item_ref=substr(a.source_feed,11)
+      JOIN ${balances} b ON b.tenant_id=a.tenant_id AND b.account_slug=a.account_slug
+      JOIN mq_gone g ON g.tenant_id=b.tenant_id AND g.source_feed=b.source_feed
+      WHERE julianday(i.connected_at)>=julianday('${end}') AND b.as_of_date<='${through}' AND b.provenance='feed'` : ''}),
   mq_moved AS MATERIALIZED (
     SELECT DISTINCT a.tenant_id,a.account_slug FROM mq_deposits a JOIN ${balances} o USING (tenant_id,account_slug,source_feed)
       JOIN main.bank_feed_items j ON j.tenant_id=a.tenant_id AND j.item_ref=substr(a.source_feed,11) AND j.status='connected'
@@ -97,8 +129,14 @@ export function balanceQuestionDay(tokens, declared = null, isDay = value => /^\
       const month = /^(\d{4})-(0[1-9]|1[0-2])-?%?$/.exec(t.v);
       const day = isDay(t.v) ? t.v : month && new Date(Date.UTC(+month[1], +month[2], 0)).toISOString().slice(0, 10);
       if (!day || elsewhere(i)) return;
-      days.add(day);
-      if (!at(i - 1, 'between', '>') && !(at(i - 1, '=') && at(i - 2, '>'))) closing.add(day);
+      // A strict upper bound ends at the close of the preceding owner day.
+      const wrapped = at(i - 2,'date') && at(i - 1,'(') && at(i + 1,')');
+      const left = i - (wrapped ? 3 : 1), right = i + (wrapped ? 2 : 1);
+      const strict = at(left,'<') || at(right,'>') && !at(right + 1,'=');
+      const through = strict && isDay(t.v)
+        ? new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10) : day;
+      days.add(through);
+      if (!at(left, 'between', '>') && !(at(left, '=') && at(left - 1, '>')) && !at(right,'<')) closing.add(through);
       exact ||= at(i - 1, 'like') || at(i - 1, '=') && !at(i - 2, '<', '>', '!');
     } else if (at(i, 'as_of_date')) latest ||= within(i, 'max');
     // Select items that show the saved day or its month, by place and by name.
@@ -112,7 +150,14 @@ export function balanceQuestionDay(tokens, declared = null, isDay = value => /^\
     if (!at(i, 'by')) return;
     const end = until(i + 1, 'order', 'having', 'limit', 'window', 'rows', 'range', 'groups', 'union');
     const first = at(i + 2, '.') ? i + 3 : i + 1;
-    if (at(i - 1, 'group', 'partition')) table ||= savedDay(i + 1, end) || tokens.slice(i + 1, end).some(x => shown.has(x.v));
+    // Only a grouping key can refer to a select-list ordinal. The 1 in
+    // substr(posted_on,1,7) is a function argument, not the balance date.
+    if (at(i - 1, 'group', 'partition')) {
+      table ||= savedDay(i + 1, end);
+      for (let j = i + 1; j < end && !table; j = until(j, ',') + 1)
+        { const k = at(j + 1, '.') ? j + 2 : j; // s.month names the same shown column
+        table = shown.has(tokens[k]?.v) && (k + 1 === end || at(k + 1, ',', 'asc', 'desc')); }
+    }
     else if (at(first, 'as_of_date') && at(first + 1, 'desc')) latest ||= within(i, 'over') || at(end, 'limit') && at(end + 1, '1');
   });
   if (table || closing.size > 1 || !latest && days.size > 1) return undefined;

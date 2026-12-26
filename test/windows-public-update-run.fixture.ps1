@@ -21,7 +21,7 @@ if (!$OutsidePackage -or !$Update -or !$ClaudeCode -or $Version -cne '0.4.40') {
 [IO.File]::AppendAllText((Join-Path $env:USERPROFILE 'updates.txt'), "update`n")
 Start-Sleep -Milliseconds 700
 [Console]::WriteLine('Done. Your Brain is now on version 0.4.40 and passed its checks.')
-[Console]::WriteLine('Please close Claude fully and open it again.')
+[Console]::WriteLine('Close Claude and open it again.')
 exit 0
 '@)
 $handoff = Join-Path $Scratch 'windows-public-update-handoff.ps1'

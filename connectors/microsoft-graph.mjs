@@ -8,6 +8,8 @@ import { storageWait } from "../worker/src/lib/storage.js";
 import { photoExtension, photoMime, isImageFile } from "../worker/src/lib/folder-photo-format.js";
 import { stripMarkup } from "../ingest/quality.mjs";
 import { mailReceivedAt, normalizeMailStartAt } from "./microsoft-mail-transition.mjs";
+import { nextItemRetry } from "../worker/src/lib/item-retry.js";
+import { fileReadFault } from "./microsoft-file-retry.mjs";
 import { readMailAttachments } from "./microsoft-mail-attachments.mjs";
 import { restampFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
 
@@ -215,6 +217,7 @@ function normalizedCalendarCursor(value) {
     window_end: typeof value.window_end === "string" ? value.window_end : null,
     id_type: value.id_type === IMMUTABLE_CALENDAR_ID_TYPE ? IMMUTABLE_CALENDAR_ID_TYPE : null,
     event_ids: eventIds,
+    absent_after: typeof value.absent_after === "string" ? value.absent_after : null,
     pending_event_ids: normalizePendingEventIds(value, eventIds),
   };
 }
@@ -464,10 +467,15 @@ async function syncOutlookCalendar({ accessToken, fetchImpl, cursor, now, ownerT
   // The window moves every day, and a new one does not say what was deleted:
   // an event can also have aged out of it or have been moved further away.
   // Absence proves nothing, so each of them is looked up by its own id.
+  let absentAfter = prior?.absent_after;
   if (MICROSOFT_ADD_ONLY && baseline && !cursorRecovered && !warnings.length && prior?.id_type === IMMUTABLE_CALENDAR_ID_TYPE) {
+    // Resume after the last check. A full page of permanent errors must not starve later ids.
+    const missing = [...priorEventIds].filter(id => !inventory.has(id));
+    const start = absentAfter ? Math.max(0, missing.findIndex(id => id > absentAfter)) : 0;
+    const ordered = missing.slice(start).concat(missing.slice(0, start));
+    absentAfter = ordered.length > OUTLOOK_CALENDAR_ABSENT_EVENT_CHECKS ? ordered[OUTLOOK_CALENDAR_ABSENT_EVENT_CHECKS - 1] : null;
     let checks = 0;
-    for (const eventId of priorEventIds) {
-      if (inventory.has(eventId)) continue;
+    for (const eventId of ordered) {
       const sourceId = `outlook:event:${eventId}`;
       const found = checks++ < OUTLOOK_CALENDAR_ABSENT_EVENT_CHECKS
         ? await absentCalendarEvent(eventId, window, { accessToken, fetchImpl, ownerTimeZone }) : null;
@@ -504,6 +512,7 @@ async function syncOutlookCalendar({ accessToken, fetchImpl, cursor, now, ownerT
     documents: [...documents.values()],
     deletions: [...deletions.values()],
     eventIds: [...inventory].sort(),
+    absentAfter,
     pendingEventState: pendingEventCursorState(pending),
     deferred_count: pending.size,
     deferred_reason_code: pending.size ? CALENDAR_EVENT_DEFERRED_REASON : null,
@@ -532,6 +541,8 @@ export async function syncMicrosoftGraph({
   ocr = null, photos = true, sourceName = "microsoft", onPhoto = null, storagePercent,
 } = {}) {
   if (!accessToken) throw new TypeError("Microsoft Graph accessToken is required");
+  const readTime = now;
+  now = () => new Date(typeof readTime === "function" ? readTime() : readTime).getTime();
   const mailStart = normalizeMailStartAt(mailStartAt);
   const mailTransition = mailStart === null ? null : {
     mail_start_at: mailStart, boundary: "inclusive", excluded_messages: 0, retained_tombstones: 0,
@@ -575,6 +586,7 @@ export async function syncMicrosoftGraph({
       window_end: calendar.window.end,
       id_type: IMMUTABLE_CALENDAR_ID_TYPE,
       event_ids: calendar.eventIds,
+      ...(calendar.absentAfter ? { absent_after: calendar.absentAfter } : {}),
       pending_event_ids: calendar.pendingEventState,
     };
     if (!calendar.baseline) authoritativeSnapshot = false;
@@ -634,7 +646,7 @@ export async function syncMicrosoftGraph({
   const liveMail = new Set(mailFolderLiveIds.flatMap(ids => [...ids]));
   const mailDate = message => microsoftMailTime(message.receivedDateTime, ownerTimeZone)?.date || message.receivedDateTime || null;
   const attachments = await readMailAttachments({
-    photos, messages: mailMessages, prior: prior.mail_attachments, folderIds: selectedMailFolders,
+    now, photos, messages: mailMessages, prior: prior.mail_attachments, folderIds: selectedMailFolders,
     removed: new Set([...mailTombstones].filter(id => !liveMail.has(`outlook:message:${id}`))),
     mailStart, mailFields: MAIL_FIELDS, prefer: MAIL_PREFER, auth, dateFor: mailDate,
   });
@@ -685,6 +697,18 @@ export async function syncMicrosoftGraph({
   // Earlier deltas settled photos as unsupported. Re-enumerate each drive
   // once with the reader enabled, preserving Outlook and invisible drives.
   const photoBaselines = new Set(Array.isArray(prior.photo_reader_drives) ? prior.photo_reader_drives : []);
+  // Only exact drive/item identities cross a checkpoint. Always reacquire
+  // current metadata under the same selected drive, never a saved body URL.
+  const keyOf = (drive, id) => JSON.stringify([drive, id]);
+  const retries = new Map();
+  for (const entry of prior.drive_retries ?? []) {
+    if (typeof entry?.drive !== "string" || typeof entry.id !== "string" || !entry.id ||
+        [".",".."].includes(entry.id) || !Number.isSafeInteger(entry.retry_at) ||
+        !Number.isSafeInteger(entry.attempts) || entry.reason !== "unreadable_file") {
+      throw new TypeError("Invalid file retry checkpoint");
+    }
+    retries.set(keyOf(entry.drive,entry.id),entry);
+  }
   let held = false;
   for (const driveId of selectedDriveIds) {
     // Defer the photo rescan without losing the existing change feed.
@@ -695,12 +719,39 @@ export async function syncMicrosoftGraph({
       continue;
     }
     let photoWaiting = false;
+    // A photo pins the delta. Remember only versions from a committed delivery on that delta.
+    const priorItems = saved && prior.delivered_drive_items?.[driveId];
+    const delivered = new Map(Array.isArray(priorItems) ? priorItems : []);
+    const accepted = [];
     if (saved) authoritativeSnapshot = false;
     const url = new URL(`${GRAPH}/drives/${encodeURIComponent(driveId)}/root/delta`);
-    url.searchParams.set("$select", "id,name,file,folder,deleted,lastModifiedDateTime,webUrl,size,parentReference,@microsoft.graph.downloadUrl");
+    url.searchParams.set("$select", "id,name,file,folder,deleted,eTag,lastModifiedDateTime,webUrl,size,parentReference,@microsoft.graph.downloadUrl");
     const page = await deltaCollection({ initialUrl: saved || url.toString(), accessToken, fetchImpl });
     const latestItems = new Map(page.items.filter(item => item?.id).map(item => [String(item.id), item]));
-    for (const item of latestItems.values()) {
+    const defer = (id, priorRetry) => retries.set(keyOf(driveId,id), {
+      drive:driveId, id, ...nextItemRetry(priorRetry, "unreadable_file", now()),
+    });
+    // Fresh work goes first. Limit old fetches per drive and rotate by due date.
+    const due = [...retries.values()].filter(r => r.drive === driveId && r.retry_at <= now() && !latestItems.has(r.id))
+      .sort((a,b) => a.retry_at-b.retry_at).slice(0,10);
+    for (const entry of due) latestItems.set(entry.id, null);
+    for (let [itemId, item] of latestItems) {
+      const key = keyOf(driveId,itemId), retry = retries.get(key);
+      if (retry && retry.retry_at > now()) continue;
+      if (!item) {
+        try {
+          const { data } = await providerJson("microsoft",
+            GRAPH + "/drives/" + encodeURIComponent(driveId) + "/items/" + encodeURIComponent(itemId), {...auth,maxAttempts:1});
+          if (data?.id !== itemId || data.parentReference?.driveId && data.parentReference.driveId !== driveId)
+            throw new TypeError("File retry identity changed");
+          if (!data.file || data.deleted) { defer(itemId,retry); continue; }
+          item = data;
+        } catch (error) {
+          if (!fileReadFault(error)) throw error;
+          defer(itemId,retry);
+          continue;
+        }
+      }
       if (!item?.file || !item?.id) continue;
       const sourceId = `drive:item:${driveId}:${item.id}`;
       snapshotSourceIds.push(sourceId);
@@ -719,23 +770,32 @@ export async function syncMicrosoftGraph({
         photoWaiting = held = true;
         continue;
       }
-      const downloadUrl = await driveItemDownloadUrl(driveId, item, auth);
+      const tag = item.eTag || item["@odata.etag"];
+      const versioned = typeof tag === "string" && tag && !isImageFile(item.name, item.file.mimeType);
+      if (versioned && delivered.get(item.id) === tag) {
+        accepted.push([item.id, tag]);
+        continue;
+      }
       let extracted;
       try {
+        const downloadUrl = await driveItemDownloadUrl(driveId, item, {...auth,maxAttempts:1});
         extracted = await downloadProviderFile({
-          provider: "microsoft", url: downloadUrl, accessToken: null, fetchImpl, name: item.name,
+          provider: "microsoft", maxAttempts:1, url: downloadUrl, accessToken: null, fetchImpl, name: item.name,
           mime: item.file?.mimeType, ocr, ocrDocument: { source: sourceName, sourceItemId: sourceId },
         });
       } catch (error) {
+        if (fileReadFault(error)) { defer(itemId,retry); continue; }
         // Metadata can be stale or absent. Keep the streaming byte guard too;
         // transport, auth, redirects and other safety failures still stop.
         if (!MICROSOFT_SKIP_UNREADABLE_FILES || error?.code !== "response_too_large") throw error;
         extracted = { ok: false, code: "file_too_large" };
       }
       if (!extracted.ok) {
+        if (extracted.code === "unreadable_file") { defer(itemId,retry); continue; }
         gapCounts.set(extracted.code, (gapCounts.get(extracted.code) || 0) + 1);
         continue;
       }
+      retries.delete(key); // only saved after verified delivery by provider-runtime
       const envelope = providerEnvelope("microsoft", sourceId, {
         title: item.name || "Microsoft drive item",
         content: extracted.content,
@@ -758,7 +818,9 @@ export async function syncMicrosoftGraph({
         }
       }
       documents.push(envelope);
+      if (versioned) accepted.push([item.id, tag]);
     }
+    if (photoWaiting && accepted.length) (proposed.delivered_drive_items ??= Object.create(null))[driveId] = accepted;
     if (!MICROSOFT_ADD_ONLY) deletions.push(...page.deletions.filter((item) => item?.id).map((item) => ({
       source_type: "microsoft", source_id: `drive:item:${driveId}:${item.id}`,
       removal_cause: tombstoneCause(item),
@@ -766,6 +828,11 @@ export async function syncMicrosoftGraph({
     proposed.drives[driveId] = photoWaiting ? saved : page.deltaLink;
     if (!photos || (ocr?.photo && !(rescan && saved))) photoBaselines.add(driveId);
     else photoBaselines.delete(driveId);
+  }
+  if (retries.size) {
+    proposed.drive_retries = [...retries.values()];
+    gapCounts.set("unreadable_file", (gapCounts.get("unreadable_file") ?? 0) + retries.size);
+    authoritativeSnapshot = providerCheckComplete = false;
   }
   if (held) authoritativeSnapshot = providerCheckComplete = false;
   if (photoBaselines.size) proposed.photo_reader_drives = [...photoBaselines].sort();

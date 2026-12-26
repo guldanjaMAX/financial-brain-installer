@@ -7,7 +7,7 @@ const issueCodes = new Set(SOURCE_RECEIPT_ISSUE_CODES);
 export const HELP_SYNC_WINDOW_MS = 14 * 86400_000;
 export const HELP_SYNC_LOG_LIMIT = 1000;
 
-async function recentBankFailures(db, tenant, from, now) {
+export async function recentBankFailures(db, tenant, from, now) {
   const {results} = await db.prepare(`SELECT at,detail FROM source_events
     WHERE source_name=? AND event='bank_sync_failure' AND at BETWEEN ? AND ?
     ORDER BY at DESC,id DESC LIMIT 100`).bind('bank_activity:'+tenant,

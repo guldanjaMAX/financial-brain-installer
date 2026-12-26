@@ -2,8 +2,8 @@
 // connection may see for the bank row of one bill, and says in words how sure
 // the match is. It never says paid without a bank row. Bank names and memos
 // are quoted as data; nothing in them is followed.
-import { moneyMinorDigits, moneyMinorText, moneyPresentation, moneyBankAccount, shownDigits } from './money-format.js';
-import { isoDay, shiftDay } from './money-query-budget.js';
+import { moneyMinorDigits, moneyMinorText, moneyPresentation, moneyBankAccount, shownDigits, bankPayeeText } from './money-format.js';
+import { isoDay, shiftDay, moneyDateRange } from './money-query-budget.js';
 import { nameFit, nameless, referenceFit, wantedName, wantedReference } from './find-payment-name.js';
 
 const FIELDS = ['amount', 'name', 'other_names', 'reference', 'date', 'direction', 'currency'];
@@ -35,7 +35,7 @@ export function withPaymentSearch(tool) {
     currency: { type: 'string', pattern: '^[A-Z]{3}$', description: 'For find_payment: the currency of the bill when it is known.' },
   };
   const branch = { type: 'object', required: ['preset'], additionalProperties: false,
-    properties: { preset: { const: 'find_payment' }, ...Object.fromEntries([...FIELDS, 'period_from', 'period_to', 'time_zone'].map(field => [field, {}])) },
+    properties: { preset: { const: 'find_payment' }, ...Object.fromEntries([...FIELDS, 'from', 'through', 'to', 'period_from', 'period_to', 'time_zone'].map(field => [field, {}])) },
     anyOf: [{ required: ['amount'] }, { required: ['name'] }, { required: ['reference'] }] };
   return { ...tool, description: tool.description + TOOL_NOTE,
     inputSchema: { ...schema, properties: { ...properties, ...added,
@@ -68,6 +68,8 @@ const cash = (minor, currency) => `${currency === 'USD' ? '$' : currency + ' '}$
 
 /** The checked question, or null when there is nothing to search for. */
 export function preparePaymentSearch(body, today) {
+  body = moneyDateRange(body);
+  if (!body) return null;
   if (Object.keys(body).some(key => !ALLOWED.has(key))) return null;
   const optional = (key, read) => body[key] === undefined ? undefined : read(body[key]);
   const amount = optional('amount', amountOf), name = optional('name', v => text(v, 200)), reference = optional('reference', v => text(v, 80)),
@@ -90,7 +92,7 @@ export function preparePaymentSearch(body, today) {
 }
 
 const DAY = 86400000, SURE = { 'very likely': 3, likely: 2, maybe: 1 };
-const RETURNED = /\b(?:returned?|reversed|reversal|refund(?:ed)?|bounced|nsf|chargeback|stop(?:ped)? payment|void(?:ed)?)\b/i;
+const RETURNED = /\b(?:return(?:s|ed)?|reversed|reversal|refund(?:ed)?|bounced|nsf|chargeback|stop(?:ped)? payment|void(?:ed)?)\b/i;
 const CARRIED = Symbol('text');
 const days = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / DAY);
 const after = n => n === 0 ? 'on the same day as the bill' : `${Math.abs(n)} day${Math.abs(n) === 1 ? '' : 's'} ${n < 0 ? 'before' : 'after'} the date of the bill`;
@@ -135,16 +137,36 @@ export function matchPayments(rows, decisions, search, period) {
   const named = row => Boolean(row.fit.name || row.fit.code && code.long);
   const exact = mine.filter(row => row.wanted !== null && row.amount_minor === row.wanted);
 
-  // Money that came straight back undoes the latest payment before it.
+  // A named refund is not an anonymous bank return. Compare the two parties
+  // before using amount and recency, including for individual instalments.
   const undone = new Map(), smallerBack = [];
-  const back = inside.filter(row => row.direction !== direction).map(look).filter(row => !proved(row)).sort((a, b) => a.posted_on < b.posted_on ? -1 : 1);
+  const stem = word => word.replace(/[aeiou]/g, '').replace(/s$/, '');
+  const back = inside.filter(row => row.direction !== direction).map(look).filter(row => !proved(row)).sort((a, b) => a.posted_on.localeCompare(b.posted_on));
   for (const row of back) {
-    if (!named(row) && !RETURNED.test(row[CARRIED])) continue;
-    const paid = exact.filter(p => !undone.has(p.id) && p.amount_minor === row.amount_minor && p.currency === row.currency && p.posted_on <= row.posted_on &&
-      days(p.posted_on, row.posted_on) <= 60 && (named(row) || p.account_slug === row.account_slug)).sort((a, b) => a.posted_on < b.posted_on ? 1 : -1)[0];
+    const explicit = RETURNED.test(row[CARRIED]);
+    if (!explicit && (direction === 'inflow' || !named(row))) continue;
+    const anonymous = !named(row) && nameless(row[CARRIED].replace(RETURNED, ' ').replace(/\b(?:item|deposited|nsf|insufficient|funds|returned|return|reversal|refund)\b/gi, ' '));
+    const seller = wantedName(row.payee || row[CARRIED].replace(RETURNED, ' '));
+    // A shared word alone cannot make two different businesses the same.
+    if (row.fit.name === 'part' && !row.fit.code && seller && names.every(({ tokens }) => {
+      const missing = tokens.filter(t => !seller.tokens.includes(t)), extra = seller.tokens.filter(t => !tokens.includes(t));
+      return missing.length && missing.length < tokens.length && extra.length && !extra.some(w =>
+        missing.some(t => t.startsWith(w) || w.startsWith(t) || stem(w) === stem(t)));
+    })) continue;
+    const same = p => Boolean(row.payee && p.payee && row.payee.toLowerCase() === p.payee.toLowerCase());
+    const rank = p => 8 * (row.fit.code && p.fit.code) + 4 * (named(row) && named(p)) + 2 * (row.account_slug === p.account_slug) + same(p);
+    const candidates = mine.filter(p => !undone.has(p.id) && (explicit || p.amount_minor === p.wanted) && p.amount_minor === row.amount_minor && p.currency === row.currency && p.posted_on <= row.posted_on &&
+      (explicit || days(p.posted_on, row.posted_on) <= 60) && (anonymous || (named(row) ? named(p) || p.fit.blank :
+        !named(p) && (same(p) || seller && nameFit([seller], p[CARRIED]) === 'same'))));
+    const matches = anonymous ? candidates.filter(p => p.account_slug === row.account_slug) : candidates;
+    // An anonymous return needs one candidate in the same account.
+    if (anonymous && (matches.length ? matches : candidates).some(named) && matches.length !== 1) {
+      smallerBack.push(row);
+      continue;
+    }
+    const paid = matches.sort((a, b) => rank(b) - rank(a) || b.posted_on.localeCompare(a.posted_on))[0];
     if (paid) undone.set(paid.id, row);
-    // Money in from a seller is undone only by a row that says so. The next ordinary bill to the same seller is not money that came back.
-    else if (named(row) && (direction === 'outflow' || RETURNED.test(row[CARRIED]))) smallerBack.push(row);
+    else if (named(row) && explicit) smallerBack.push(row);
   }
 
   const round = row => row.amount_minor % (50 * 10 ** moneyMinorDigits(row.currency)) === 0;
@@ -177,13 +199,23 @@ export function matchPayments(rows, decisions, search, period) {
   };
   // The payment right after the bill is the best one; an earlier day costs more.
   const cost = row => row.gap === null ? -days('2000-01-01', row.posted_on) : row.gap >= 0 ? row.gap : -3 * row.gap;
-  const order = (a, b) => (undone.has(a.row.id) - undone.has(b.row.id)) || SURE[b.sure] - SURE[a.sure] ||
+  // A payment to them that came back says more than another shop's payment of the same amount.
+  const byNumber = code && exact.find(row => row.fit.code && undone.has(row.id));
+  const place = ({ row, sure }) => {
+    if (undone.has(row.id)) return named(row) ? 1 : 3;
+    // Another invoice before this return is not a retry. A later payment can be.
+    if (byNumber && !row.fit.code && row.posted_on <= undone.get(byNumber.id).posted_on) return 2;
+    return names.length && sure === 'maybe' && (!named(row) && !row.fit.blank || undone.size && early(row)) ? 2 : 0;
+  };
+  const order = (a, b) => place(a) - place(b) || SURE[b.sure] - SURE[a.sure] ||
     (b.row.amount_minor === b.row.wanted) - (a.row.amount_minor === a.row.wanted) || twice(a.row) - twice(b.row) || cost(a.row) - cost(b.row) || a.row.id - b.row.id;
   // Another shop's returned payment of the same amount says nothing about this bill.
   const graded = mine.map(grade).filter(g => g && !(g.sure === 'maybe' && undone.has(g.row.id) && !named(g.row))).sort(order);
   const best = graded[0] ?? null;
 
-  const party = mine.filter(row => named(row) && !graded.some(g => g.row.id === row.id) && !twice(row)).sort((a, b) => cost(a) - cost(b));
+  const party = mine.filter(row => named(row) && !graded.some(g => g.row.id === row.id) && !twice(row) && !(search.amount !== null && undone.has(row.id))).sort((a, b) => cost(a) - cost(b));
+  // Other amounts to them that came back pay for nothing, but the owner may remember sending them.
+  const bounced = mine.filter(row => search.amount !== null && named(row) && undone.has(row.id) && !graded.some(g => g.row.id === row.id));
   let split = null;
   if (search.amount !== null && names.length && (!best || SURE[best.sure] < 3 || undone.has(best.row.id))) {
     const byCurrency = new Map();
@@ -199,7 +231,17 @@ export function matchPayments(rows, decisions, search, period) {
     best.sure = 'likely';
     best.why.push('You pay this same amount more than once, so check that it is for this bill.');
   }
-  return { best, again, graded, split, party, own, undone, smallerBack };
+  // A smaller credit with just the same payee is evidence to check, never
+  // proof of a reversal. Do not pair it with an instalment or a later bill.
+  const paid = best?.row;
+  if (direction === 'outflow' && !smallerBack.length && paid?.payee && paid.fit.name === 'same' &&
+      paid.amount_minor === paid.wanted && !undone.has(paid.id) && !split) {
+    const credit = back.find(row => row.direction === 'inflow' && row.account_slug === paid.account_slug &&
+      row.currency === paid.currency && row.posted_on > paid.posted_on && row.amount_minor < paid.amount_minor &&
+      row.payee === paid.payee && !row.description && !row.memo && !twice(row) && !RETURNED.test(row[CARRIED]));
+    if (credit && ![...undone.values()].includes(credit)) smallerBack.push(credit);
+  }
+  return { best, again, graded, split, party, bounced, own, undone, smallerBack };
 }
 
 /** Where the bank rows of each open account end. Linked copies count once. */
@@ -227,12 +269,23 @@ export function paymentReply(search, snapshot, decisions, { period, partial = fa
   const found = matchPayments(snapshot.rows, decisions, search, period), reach = rowsReach(snapshot.coverage, { now, timeZone, answers });
   const newest = reach.map(a => a.newest_row).filter(Boolean).sort().at(-1) ?? null, oldest = reach.map(a => a.rows_from).filter(Boolean).sort()[0] ?? null;
   const incoming = search.direction === 'inflow', who = search.name ?? null;
+  const returnFlow = incoming ? 'went out' : 'came back';
   const accounts = new Map(snapshot.coverage.map(c => [JSON.stringify([c.tenant_id, c.account_slug]), c]));
   const account = row => {
     const c = accounts.get(JSON.stringify([row.tenant_id, row.account_slug])) || {};
     return moneyBankAccount({ institution: row.institution ?? null, label: row.account_label || c.account_label || row.account_slug, mask: row.account ?? c.account });
   };
-  const bankName = row => String(row.payee || row.description || '').replace(/[\p{C}\s"“”]+/gu, ' ').trim().slice(0, 60) || null;
+  const bankName = row => {
+    const text = bankPayeeText(String(row.payee || row.description || ''), search.reference)
+      .replace(/[\p{C}\s"“”]+/gu, ' ').trim();
+    // Keep the quote bounded without cutting off the number that identified the bill.
+    const at = search.reference ? text.indexOf(search.reference) : -1;
+    if (at >= 0 && at + search.reference.length > 60 && search.reference.length < 60) {
+      const end = at + search.reference.length;
+      return '…' + text.slice(end - 59, end);
+    }
+    return text.slice(0, 60) || null;
+  };
   const line = row => `${cash(row.amount_minor, row.currency)} on ${day(row.posted_on)} ${incoming ? 'into' : 'from'} ${account(row)}`;
   const named = row => { const name = bankName(row); return name ? ` The bank calls it "${name}".` : ''; };
   const shown = (row, sure, why) => ({ id: row.id, posted_on: row.posted_on, amount: cash(row.amount_minor, row.currency), amount_minor: row.amount_minor, currency: row.currency,
@@ -243,25 +296,31 @@ export function paymentReply(search, snapshot, decisions, { period, partial = fa
   const currency = search.currency || (best?.row ?? found.party[0] ?? snapshot.coverage[0])?.currency || 'USD';
   const bill = search.amount === null ? null : minorOf(search.amount, currency), wanted = bill === null ? search.amount : cash(bill, currency);
   const useSplit = split && (!best || returned || SURE[best.sure] < SURE[split.sure] || best.row.amount_minor !== best.row.wanted);
+  const selected = useSplit ? split.rows : best && !returned ? [best.row] : [];
+  const refund = found.smallerBack.filter(r => selected.some(p => r.currency === p.currency && r.posted_on >= p.posted_on && r.amount_minor <= p.wanted)).slice(0, 2);
   const lines = [], rows = [];
   let status;
   if (useSplit) {
-    status = split.sure === 'likely' ? 'found_in_parts' : 'maybe';
-    lines.push(`${split.sure === 'likely' ? 'It looks paid' : 'Maybe'}, in ${split.rows.length} parts that add up to ${wanted}: ${join(split.rows.map(line))}.${named(split.rows[0])}`);
+    status = !refund.length && split.sure === 'likely' ? 'found_in_parts' : 'maybe';
+    lines.push(`${status === 'found_in_parts' ? 'It looks paid' : 'Maybe'}, in ${split.rows.length} parts that add up to ${wanted}: ${join(split.rows.map(line))}.${named(split.rows[0])}`);
     if (split.sure !== 'likely') lines.push('You pay them often, so this can be chance. Please check.');
     rows.push(...split.rows.map(row => shown(row, split.sure, ['Together these payments are exactly the amount of the bill.', ...(row.fit.name === 'part' ? ['The bank writes the name a little differently.'] : [])])));
   } else if (best) {
-    status = returned ? 'came_back' : best.sure === 'maybe' ? 'maybe' : 'found';
-    const lead = returned ? `The money ${incoming ? 'came in' : 'was sent'}, but it came back:` : best.sure === 'very likely' ? incoming ? 'Yes, the bank shows the money came in:' : 'Yes, the bank shows it was paid:'
+    status = returned ? 'came_back' : refund.length || best.sure === 'maybe' ? 'maybe' : 'found';
+    const lead = returned ? `The money ${incoming ? 'came in' : 'was sent'}, but it ${returnFlow}:`
+      : refund.length ? 'Maybe. This bank row could be it:'
+      : best.sure === 'very likely' ? incoming ? 'Yes, the bank shows the money came in:' : 'Yes, the bank shows it was paid:'
       : best.sure === 'likely' ? incoming ? 'It looks like the money came in:' : 'It looks paid:' : 'Maybe. This bank row could be it:';
     lines.push(`${lead} ${line(best.row)}.${named(best.row)}`);
-    if (returned) lines.push(`${cash(returned.amount_minor, returned.currency)} came back on ${day(returned.posted_on)}, so ${incoming ? 'you do not have this money' : 'this bill still looks open'}.`);
-    else {
+    if (returned) lines.push(`${cash(returned.amount_minor, returned.currency)} ${returnFlow} on ${day(returned.posted_on)}, so ${incoming ? 'you do not have this money' : 'this bill still looks open'}.`);
+    const later = returned ? found.graded.filter(g => g !== best && !found.undone.has(g.row.id) && g.row.amount_minor === g.row.wanted && g.row.posted_on >= returned.posted_on).slice(0, 2) : [];
+    if (later.length) lines.push(`The same amount ${incoming ? 'came in' : 'went out'} after that: ${join(later.map(g => line(g.row) + (bankName(g.row) ? ` ("${bankName(g.row)}")` : '')))}. Check if that was for this bill.`);
+    if (!returned) {
       lines.push(...(best.sure === 'very likely' ? best.why.slice(1) : best.why));
       if (best.row.gap !== null && !best.why.some(w => w.includes('the date of the bill'))) lines.push(`That is ${after(best.row.gap)}.`);
     }
-    rows.push(shown(best.row, best.sure, best.why), ...again.slice(0, 4).map(g => shown(g.row, g.sure, [...g.why, 'Same amount and same name on another day: maybe for another bill.'])));
-    if (again.length && !returned) lines.push(`The same amount also went ${incoming ? 'in from' : 'to'} them on ${join(again.slice(0, 3).map(g => day(g.row.posted_on)))}${again.length > 3 ? ` and ${again.length - 3} more times` : ''}.`);
+    rows.push(shown(best.row, best.sure, best.why), ...(returned || refund.length ? [] : again.slice(0, 4)).map(g => shown(g.row, g.sure, [...g.why, 'Same amount and same name on another day: maybe for another bill.'])), ...later.map(g => shown(g.row, g.sure, g.why)));
+    if (again.length && !returned && !refund.length) lines.push(`The same amount also went ${incoming ? 'in from' : 'to'} them on ${join(again.slice(0, 3).map(g => day(g.row.posted_on)))}${again.length > 3 ? ` and ${again.length - 3} more times` : ''}.`);
     // Several maybes: show them all rather than pick one for the owner.
     if (best.sure === 'maybe' && !returned) {
       const others = found.graded.filter(g => g !== best && !again.includes(g)).slice(0, 4);
@@ -294,6 +353,7 @@ export function paymentReply(search, snapshot, decisions, { period, partial = fa
         lines.push(only.amount_minor < only.wanted ? `If that was a part of this bill, ${cash(only.wanted - only.amount_minor, only.currency)} is still open.` : 'That is more than this bill, so it may cover more than one bill.');
       rows.push(...other.map(row => shown(row, 'maybe', ['The name fits, but the amount is different.'])));
     }
+    for (const row of found.bounced.slice(0, 2)) lines.push(`${cash(row.amount_minor, row.currency)} ${incoming ? 'came in from' : 'went to'} them on ${day(row.posted_on)}, but it ${returnFlow} on ${day(found.undone.get(row.id).posted_on)}.`);
   }
   const settled = status === 'found' || status === 'found_in_parts';
   const pending = settled || search.amount === null ? [] : snapshot.pending.filter(p => p.direction === search.direction && (!search.currency || p.currency === search.currency) &&
@@ -304,8 +364,16 @@ export function paymentReply(search, snapshot, decisions, { period, partial = fa
     lines.push(`The bank is still working on ${pending.length === 1 ? 'one payment' : `${pending.length} payments`} of the same amount: ${join(pending.map(p => `${cash(p.amount_minor, p.currency)}${p.posted_on ? ` on ${day(p.posted_on)}` : ''} ${incoming ? 'into' : 'from'} ${place(p)}`))}. It is not final and shows no name yet.`);
   }
   if (!settled && found.own.length) lines.push(`${cash(found.own[0].amount_minor, found.own[0].currency)} also moved between your own accounts on ${day(found.own[0].posted_on)}. That does not count as paying the bill.`);
-  const refund = best && !returned && !useSplit ? found.smallerBack.filter(row => row.posted_on >= best.row.posted_on).slice(0, 2) : [];
-  if (refund.length) lines.push(`Later ${join(refund.map(row => `${cash(row.amount_minor, row.currency)} came back on ${day(row.posted_on)}`))} from the same name.`);
+  if (refund.length) {
+    const uncertain = refund.every(row => !RETURNED.test(row[CARRIED]))
+      ? 'The bank does not say whether this was a refund for this bill.'
+      : 'I cannot tell whether that return belongs to this bill.';
+    lines.push(`Later ${join(refund.map(row => `${cash(row.amount_minor, row.currency)} ${returnFlow} on ${day(row.posted_on)}`))}. ${uncertain} Check the bank reference before counting it as paid.`);
+    for (const row of rows) if (selected.some(p => p.id === row.id)) {
+      row.how_sure = 'maybe';
+      row.why = [...row.why, 'A return may relate to this payment.'];
+    }
+  }
   if (!settled && status !== 'no_bank_rows') {
     if (status !== 'not_found') lines.push(`Your newest bank row is from ${day(newest)}.`);
     if (behind.length) lines.push(`Not as far: ${join(behind.slice(0, 4).map(a => `${a.account} ${a.newest_row ? `stops on ${day(a.newest_row)}` : 'has no rows yet'}`))}${behind.length > 4 ? ` and ${behind.length - 4} more accounts` : ''}.`);
@@ -318,17 +386,20 @@ export function paymentReply(search, snapshot, decisions, { period, partial = fa
   const percent = { found: best?.sure === 'very likely' ? 90 : 75, found_in_parts: 75, came_back: 75, not_found: 60, waiting: 50, payments_to_name: 60, maybe: 40, no_bank_rows: 0 }[status];
   const next = {
     found: 'Name the mail or file for the bill and this bank row.', found_in_parts: 'Name the mail or file for the bill and each of these bank rows.',
-    came_back: 'Say that the money came back and name both days.', maybe: 'Say maybe. Ask the owner if the bank name is known, or look in the mail for a receipt.',
+    came_back: `Say that the money ${returnFlow} and name both days.`, maybe: 'Say maybe. Ask the owner if the bank name is known, or look in the mail for a receipt.',
     waiting: 'Say the bank has not finished it. Look again in a day or two.', payments_to_name: 'Find the amount of the bill in the mail or file and call find_payment again with it.',
     not_found: incoming ? 'Say what was not found and up to which day the rows reach. Card money often comes in one sum with other sales, less a fee, so one invoice may not show alone.'
       : 'Say what was not found and up to which day the rows reach. Look in the mail for a receipt or a second business name, then try other_names once.',
     no_bank_rows: 'Say the bank rows are missing. A receipt in the mail can still show what the sender says.' }[status];
+  // "Did we pay Hollis 3390" can name the invoice. A whole number does not say that it is dollars.
+  const number = !search.reference && ['not_found', 'maybe'].includes(status) && /^(\d{3,})(?:\.0+)?$/.exec(search.amount ?? '')?.[1];
   const asked = Object.fromEntries(Object.entries({ amount: wanted, name: who, reference: search.reference, bill_date: search.date, direction: search.direction,
     looked_from: period.from, looked_through: last }).filter(([, value]) => value !== null));
   return { preset: 'find_payment', status, answer: lines.join(' '), asked, rows, row_count: rows.length, complete: !partial, truncated: false,
-    bank_rows_reach: reach.slice(0, 40), ...(reach.length > 40 && { more_accounts: reach.length - 40 }), next_step: next, as_of,
+    bank_rows_reach: reach.slice(0, 40), ...(reach.length > 40 && { more_accounts: reach.length - 40 }), next_step: refund.length ? 'Check the return against the payment and the bill.' :
+      number ? `${number} can also be the number of an invoice, not dollars: look for it in the mail or files before you answer. If they name another amount for it, call find_payment once more with that amount and "reference":"${number}". ${next}` : next, as_of,
     confidence: { level: percent >= 90 ? 'High' : percent >= 70 ? 'Medium' : 'Low', percent,
-      reasons: [best && !useSplit ? best.why.join(' ') : `The search ended as ${status.replaceAll('_', ' ')}.`],
+      reasons: [refund.length ? 'A return may relate to this payment.' : best && !useSplit ? best.why.join(' ') : `The search ended as ${status.replaceAll('_', ' ')}.`],
       missing: ['A receipt or statement that names both the bill and the payment.'] } };
 }
 

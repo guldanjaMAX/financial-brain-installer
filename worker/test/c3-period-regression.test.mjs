@@ -42,14 +42,17 @@ async function mutant(t,label,file,replacements,links={}) {
 test('C3 B1 mutant mixed-kind-preflight-omission makes exact numeric oracle red',async t=>{
  const f=setup(t),q='Could you retrieve Operating spending for sept and oct?';
  const reply=raw(intent('merchant',{vendor_text:'Operating'}),intent());
- const oracle=r=>assert.deepEqual(r.body.ledger.parts.map(p=>p.expense_total_minor),[700,1200]);
+ const totals=r=>r.body.ledger?.parts?.map(p=>p.expense_total_minor)??null;
+ const oracle=r=>assert.deepEqual(totals(r),[700,1200]);
  oracle(await ask(f,q,reply));
  const m=await mutant(t,'mixed-kind-preflight-omission','ledger-answer.js',[
   ['(decision?.scopePlan || decision?.operandClauses)','decision?.scopePlan'],
  ]);
  const bad=await ask(f,q,reply,m.api.withLedgerAnswer);
  assert.equal(bad.extraction,1);assert.ok(bad.sql.some(s=>s.includes('CROSS JOIN fin_transactions')));
- assert.deepEqual(bad.body.ledger.parts.map(p=>p.expense_total_minor),[700,1700]);
+ // This copy used to answer [700,1700]. A payee part without its own ledger now
+ // hands the whole question to the documents, so the copy shows no figure at all.
+ assert.equal(bad.documents,1);assert.equal(totals(bad),null);
  assert.throws(()=>oracle(bad),assert.AssertionError);
  const peer=await ask(f,q,raw(intent('expense_summary',{account_hint:'Operating'}),intent('expense_summary',{account_hint:'Operating'})),m.api.withLedgerAnswer);
  oracle(peer);

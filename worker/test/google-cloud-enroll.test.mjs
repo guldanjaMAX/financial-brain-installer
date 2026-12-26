@@ -45,7 +45,8 @@ for(const change of ['baseline','writers','scope','consent','pause'])test(`${cha
  if(change==='pause')f.env.VECTOR_DRAIN_MODE='paused-for-upgrade';
  f.env.GOOGLE_CLOUD_SOURCES=JSON.stringify(next);
  const status=await f.call('/status');assert.equal(status.status,200,'owner status decision reached');
- if(change!=='pause')assert.equal((await status.json()).enrollment.state,'needs_preparation','source preparation decision reached');
+ // With no accepted sign-in the status stops at the sign-in itself and names no source.
+ if(change!=='pause')assert.equal((await status.json()).enrollment.state,change==='consent'?'needs_sign_in':'needs_preparation','source preparation decision reached');
  const r=await f.call('/enroll',{method:'POST'});assert.ok(r.status>=400);assert.equal(f.rows('SELECT * FROM refresh_sources').length,0);
  assert.equal(f.provider(),1);
 });

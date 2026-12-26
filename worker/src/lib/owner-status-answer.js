@@ -25,6 +25,9 @@ function statusReading(kind, lines, coverage, missing, check) {
     answer_contract: { version: 1, kind } };
 }
 
+// The day on the owner's own clock. In an American evening UTC is already a day ahead.
+const bankDay = (env, ts) => ownerLedgerDay(ts, env.BRAIN_TIMEZONE)?.day ?? ts.slice(0, 10);
+
 async function bankLinks(env, now) {
   const environment = moneyPlaidEnvironment(env);
   const label = moneyDataLabel(environment).data_label;
@@ -39,7 +42,7 @@ async function bankLinks(env, now) {
     const title = (bank || 'Account') + (/^\d{4}$/.test(row.mask) ? ' ending ' + row.mask : ' (last four unavailable)');
     const ts = verifiedMoneySyncInstant(row.last_synced_at, now) === null ? null : row.last_synced_at;
     return { slug: row.account_slug, title, ts, line: (label ? label + ' — ' : '') + title + ' is connected. ' + (bank ? '' : 'Institution not recorded. ') +
-      (ts ? 'Last successful update ' + ts.slice(0, 10) : 'Last update unknown') };
+      (ts ? 'Last successful update ' + bankDay(env, ts) : 'Last update unknown') };
   });
 }
 
@@ -100,15 +103,16 @@ async function bankChecks(env, now) {
   const comparison = await readBankBalanceChecks(env, { now, owner: true });
   const links = await bankLinks(env, now).catch(() => []);
   const label = moneyDataLabel(moneyPlaidEnvironment(env)).data_label;
+  const last = comparison.checks.findLast(check => check.difference || check.unresolved_gap);
   return comparison.checks.map(check => {
     // A balance observation and a successful update can have different dates.
     const link = links.find(row => row.slug === check.account_slug);
     const ts = verifiedMoneySyncInstant(check.as_of, now) === null ? null : check.as_of;
-    const date = ts ? ts.slice(0, 10) : 'unknown';
-    const sync = link?.ts ? link.ts.slice(0, 10) : 'unknown';
+    const date = ts ? bankDay(env, ts) : 'unknown';
+    const sync = link?.ts ? bankDay(env, link.ts) : 'unknown';
     const detail = check.state === 'stale' && !check.unresolved_gap
       ? check.label + ': The bank comparison is out of date. Last balance date ' + date + '. Last successful link update ' + sync
-      : check.text.replace(/\.$/, '');
+      : (check === last && comparison.others_note ? check.text + ' ' + comparison.others_note : check.text).replace(/\.$/, '');
     return { title: check.label + ' bank comparison', ts, line: (label ? label + ' — ' : '') + detail };
   });
 }
@@ -142,6 +146,14 @@ export async function ownerStatusAnswer(env, question, now = Date.now(), options
       (files ? '' : 'Accounts loaded from files could not be checked. ') +
       'A balance check alone cannot tell which transactions or dates are missing or repeated.',
       'Compare the posted entries with each bank statement for this month.');
+  }
+  // The saved check of each linked account, with its day and any difference.
+  if (/^do(?:es)? (?:all )?(?:of )?my (?:bank )?(?:account )?balances? (?:all )?match(?: (?:my|the) banks?)?\??$/i.test(question.trim())) {
+    const banks = await bankChecks(env, now).catch(() => []);
+    return statusReading('ledger', banks, 'The latest saved bank check of each linked account.',
+      (banks.length ? '' : 'No bank comparison is available. ') +
+      'Accounts loaded from files have no bank balance to compare with. Balances that match do not prove that every entry was recorded.',
+      'Compare the balance and date of each account with your bank.');
   }
   return statusReport(env, question, now, options);
 }

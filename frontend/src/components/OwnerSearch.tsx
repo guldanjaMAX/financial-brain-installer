@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { api, type BankAccount, type BankStatus, type FinAccount, type FinDocument, type FinSnapshot, type SourceRow } from "../lib/api";
 import { dateLabel as financeDate, documentDetail, entityLabel } from "../lib/finance";
 import { dateLabel, sourceLabel } from "../lib/words";
+import { wordsForBank } from "../lib/bank-outcome";
 import { retrievalUnavailable, searchNotice } from "../lib/retrieval-status.js";
 import { isQuestion, matchesSearch, readLedgerAccounts, readRecords, repairLink, sourceGroup, sourceTitle, useOwnerRead, type AccountList } from "../lib/owner-screens";
 import { useFinanceScope } from "./FinanceScope";
@@ -183,7 +184,7 @@ export function OwnerSearch({ accounts, banks, sources, connections, summary, se
     if (next.trim().length >= 2) setStarted(true);
   }
   const repair = sources?.find(source => repairLink(source));
-  const affectedBank = banks?.connections?.find(bank => bank.action);
+  const affectedBank = banks?.connections?.find(bank => wordsForBank(bank, banks).needs);
   const checkHref = repair ? repairLink(repair)! : affectedBank ? "?view=connections#bank-" + encodeURIComponent(affectedBank.connection_ref || affectedBank.item_ref) : "?view=connections";
   return <section className="slice-home">
     <h1>What do you want to do?</h1>
@@ -219,7 +220,7 @@ export function OwnerSearch({ accounts, banks, sources, connections, summary, se
       <button disabled={evidence?.busy} onClick={searchEvidence}>{evidence?.busy ? "Searching…" : "Search inside saved records"}</button>
       {evidence?.notice && <p role="status">{evidence.notice}</p>}
     </div> : <>
-      {summary === "Nothing needs you right now." && <p className="slice-clear">{summary}</p>}
+      {summary.startsWith("Nothing needs you right now.") ? <p className="slice-clear">{summary}</p> : /needs? you\.$|^An update /.test(summary) && <p className="mt-5">{summary}</p>}
       <div className="slice-shortcuts">
         {status === "ready" && !entities.some(e => !e.counterparty) && <a href="?view=setup">Add your first person or business</a>}
         <a href={checkHref}>{repair ? "Reconnect " + sourceTitle(repair) : affectedBank ? "Review " + (affectedBank.institution_label || "bank connection") : summary === "A connection needs your attention." ? "Review a connection" : "Check connections"}</a>

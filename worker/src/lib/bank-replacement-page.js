@@ -37,7 +37,7 @@ async function load(){
  // A failed status read may only retry this reference, never prepare a new operation.
  let state;try{state=await read('/api/bank-feed/replacement/status?operation_ref='+encodeURIComponent(op),{credentials:'same-origin',headers:{'X-Brain-App':'1'}},'Recovery status could not be read. Keep this recovery and try again.');}
  catch(e){$('resume').textContent='Retry recovery status';$('resume').hidden=false;throw e;}
- say(state.detail);text('p',state.state==='history_review' ? 'Review the same accounts and statement occurrences below.' : state.state==='active' ? 'The reviewed handover is saved.' : 'Continue this saved recovery.');$('resume').hidden=false;
+ say(state.detail);text('p',state.state==='history_review' ? 'Match each account. Then check only the payments listed below.' : state.state==='active' ? 'The reviewed handover is saved.' : 'Continue this saved recovery.');$('resume').hidden=false;
  $('cancel').hidden=!['owner_approved','link_pending'].includes(state.state);
  if(['owner_approved','link_pending'].includes(state.state))button('Sign in to the bank',openLink);
  if(['candidate_staged','active'].includes(state.state))button('Fetch the next history page',async()=>{await post('stage');await load();});
@@ -69,8 +69,11 @@ async function review(rolledBack=false){
   const proofLabel=text('label','Statement or reconciliation used',box),proof=document.createElement('input');proof.maxLength=500;proof.value=old?.evidence || '';proofLabel.append(proof);
   const update=()=>{intervals=intervals.filter(i=>i.account_slug!==a.account_slug);if(from.value || to.value || proof.value)intervals.push({account_slug:a.account_slug,from:from.value,to:to.value,evidence:proof.value});};from.onchange=update;to.onchange=update;proof.oninput=update;
  }
- text('h2','Review overlapping activity');text('p','Sync continues while these items stay open. Their affected dollars keep answers provisional. Keep distinct purchases even when their date and amount match. A duplicate or pending-to-posted change needs the exact statement occurrence.');
- for(const d of p.decisions){const box=text('div','');box.className='row';text('p',(d.date || 'Date not supplied')+' · '+d.amount_text+' · '+d.action,box);
+ // A payment that came back as itself asks nothing. The owner's own choices stay listed.
+ const chosen=d=>choices.some(c=>c.event_index===d.event_index && c.event_revision===d.event_revision),listed=p.decisions.filter(d=>d.action!=='duplicate' || chosen(d)),kept=p.decisions.length-listed.length;
+ if(kept)text('p',kept===1 ? '1 payment is already saved. You do not need to check it.' : kept+' payments are already saved. You do not need to check them.');
+ if(listed.length){text('h2','Review overlapping activity');text('p','Sync continues while these items stay open. Their affected dollars keep answers provisional. Keep distinct purchases even when their date and amount match. A duplicate or pending-to-posted change needs the exact statement occurrence.');}
+ for(const d of listed){const box=text('div','');box.className='row';text('p',(d.date || 'Date not supplied')+' · '+d.amount_text+' · '+d.action,box);
   text('p',d.evidence,box);
   if(d.action==='review'){
     const label=text('label','Decision',box),select=document.createElement('select');label.append(select);

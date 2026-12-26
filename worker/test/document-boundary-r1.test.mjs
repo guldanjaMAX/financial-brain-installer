@@ -66,7 +66,8 @@ test('MF1: admin and owner session receive the stored ledger figure', async t =>
   const credentialId = randomBytes(24).toString('hex');
   await storePasskey(f.env, { credentialId, jwk: {}, alg: -7, signCount: 0, nickname: 'Fixture device' });
   const cookie = (await mintSessionCookie(f.env, await sessionGeneration(f.env), { credentialId })).split(';')[0];
-  for (const headers of [{ 'X-Admin-Key': f.env.ADMIN_KEY }, { Cookie: cookie, 'X-Brain-App': '1' }]) {
+  for (const session of [false, true]) {
+    const headers = session ? { Cookie: cookie, 'X-Brain-App': '1' } : { 'X-Admin-Key': f.env.ADMIN_KEY };
     const before = f.calls.length;
     const r = await worker.fetch(new Request('https://fixture.invalid/api/rag/think', { method: 'POST',
       headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ q: 'How much did I spend in October 2026?' }) }), f.env, { waitUntil() {} });
@@ -76,9 +77,14 @@ test('MF1: admin and owner session receive the stored ledger figure', async t =>
     assert.equal(body.money_handoff, undefined);
     assert.match(body.answer, /125\.00/);
     assert.equal(body.ledger.total_minor, 12500);
+    assert.match(body.answer,/Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+    if (session) { // The signed-in page never gets the internal score (owner-confidence-boundary.test.mjs).
+      assert.deepEqual(Object.keys(body).filter(key => key.startsWith('confidence')), []);
+      assert.doesNotMatch(body.answer, /Confidence:|\d+%/);
+      continue;
+    }
     assert.equal(body.confidence.percent, 0, 'an absent money-tool assessment cannot be promoted to confidence');
     assert.match(body.confidence_text,/Confidence: Low \(0%\).*Why:.*Missing:/);
-    assert.match(body.answer,/Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
     let probes = 0;
     const acceptance = new Acceptance({base:'https://fixture.invalid',adminKey:'fixture-label',manifest:{},
       fetchImpl:async url => {

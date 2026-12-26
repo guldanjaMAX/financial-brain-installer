@@ -1,6 +1,12 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // A shared account suffix cannot override two different payment references.
+  // Only the number comparison changed. Same six binds, tenant, dates and 5,001-row limit.
+  ['65805762ae60a725c7ca858fa18c2faa113762e83a017292c5f19ec63b1a1b72', 'transactions'],
+  // Where an old file ends and its linked feed begins, a lone same-day pair is one payment when the name stands whole in both.
+  // Same six binds, tenant, dates and 5,001-row cap; the names are read by the two posting IDs of that pair.
+  ['a433afac779aa6ca3bbdb2699af024c14ee11425498b6f0109dd3d4949e99164', 'transactions'],
   // Linked file text may wrap the whole feed memo in bank bookkeeping. Same six binds, tenant, dates and 5,001-row cap.
   ['1013e7fd48625068c87283de9ca70782fc7766ca3fb5b8e9bf7afc516eafe082', 'transactions'],
   // Six binds and the same account and date scope. Index the posting IDs and match named pairs outside the hold group.
@@ -11,6 +17,8 @@ export const SQL_CONTRACTS = new Map([
   ['94e5bf6b5f4716790773b08fe3c67b57e3c42cbbf51ba902cea2a17612f1f24f', 'transactions'],
   // Account inventory with declared, intact OFX statement periods. Same tenant and 201-row limit.
   ['22a0fe0264f5aa519d566ea66e36f384c89147ac7d7e66a5d1edf9fce8fb4560', 'inventory'],
+  // C3 control: that same query without the entity label, so a label can be shown to change no figure.
+  ['fa15b5d2f666ef8e74585d2bd11c8273f3a4561cfcad2285838cea374fa491b0', 'inventory'],
   // Pair linked postings by direction, same day first. Same tenant, date, amount and row bounds across six binds.
   ['09d13fbb14c1adb96e10508523a1d9d64ab71ac1eb5e1e6cd97b667e87a7b771', 'transactions'],
   // Same six binds and inventory snapshot. Completed postings set aside
@@ -43,6 +51,8 @@ export const SQL_CONTRACTS = new Map([
   ['04b2101235cd5b83b82a79ab68aca34fad9d23774db5b021657122ff740e4415', 'pending'],
   ['6fdac30ab56f0ca49b16ba4d4511400e3b236666805406c3e275002bdfe06205', 'balances'],
   ['762c4da36c68a00753aee69326a31a91188baec5d43ca8aaf3503aa90fae71c3', 'balances'],
+  // The same balance read for bank feeds, without a removed bank. Its three binds, tenant and last day are unchanged.
+  ['160cdc64253711023ae634bdec0c914e13316ae906699ea02ffe85fa3e7345c6', 'balances'],
   // Posting identity replaces range-only suppression. These exact completed
   // and pending templates retain tenant, lifecycle, snapshot and bind guards.
   ['dd1e95fb268fb120ee5e691039640756a869465c5e9697a4331ec4763b4028f2', 'transactions'],

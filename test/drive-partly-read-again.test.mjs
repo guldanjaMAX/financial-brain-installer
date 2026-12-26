@@ -11,10 +11,10 @@ import { driveIncrementalCommand } from "../operations/drive-incremental.mjs";
 globalThis.fetch = () => assert.fail("unmocked network");
 const DAY = 86_400_000, UID = "drive:scan";
 
-function brain({ unread = 1, attachment = false } = {}) {
+function brain({ unread = 1, attachment = false, ocr } = {}) {
   const f = { state: { version: 1, done: {}, skipped: {}, credential_scanner_fingerprint: "check" }, receipts: [], read: [], unread, version: "v1", feed: [], clock: Date.parse("2032-01-05T12:00:00.000Z") };
   let token = 0;
-  const args = { state: f.state, sourceName: "drive", policy: { rootFolderIds: ["approved"] }, policyFingerprint: "policy",
+  const args = { ocr, state: f.state, sourceName: "drive", policy: { rootFolderIds: ["approved"] }, policyFingerprint: "policy",
     save() {}, now: () => f.clock, flags: {}, display: String, write() {}, getToken: async () => "made-up",
     scannerOn: true, scannerFingerprint: "check", sanitize: (value) => value, refusalOf: () => null,
     batchStream, splitOversized, acknowledgeOcr: async () => {}, rememberFamily() {},
@@ -32,6 +32,8 @@ function brain({ unread = 1, attachment = false } = {}) {
       driveVersion: (file) => `${file.id}-${f.version}`, isPermanentFileFailure: () => false,
       toEnvelope: async (_get, file) => {
         f.read.push(file.id);
+        if (f.unread === "picture") return { observation: { state: "scan_only_ocr_needed" },
+          skip: { code: "extraction_refused", failure_class: "no_text_layer", reason: pictureRefusal } };
         if (f.unread === "nothing") return { observation: { state: "extraction_failed" }, skip: { code: "extraction_refused", failure_class: "parse", reason: "the PDF could not be opened" } };
         const pages = [1, 2, 3].map((page) => ({ page, status: page === 2 && f.unread ? "unreadable" : "read", unreadable_marks: 0 }));
         return { version: `${file.id}-${f.version}`, ...(attachment ? { unread: { reason: "attachment", attachments: 1 }, incomplete: true } : { observation: { state: f.unread ? "ocr_partial" : "ocr_complete", page_count: 3, page_count_authoritative: true } }),
@@ -87,4 +89,29 @@ test("a newer copy is read again, and one that cannot be read is still counted",
   Object.assign(f, { version: "v3", unread: "nothing" });
   assert.equal((await f.day("scan")).failed, 1, "the older text is kept, and the owner hears of it");
   assert.equal(f.state.done[UID], "scan-v2");
+});
+
+const pictureRefusal = "no text layer: this is a scanned PDF (1 page of images). OCR was attempted and its pages hold no image this can read, so there was nothing to send to OCR.";
+for (const outcome of ["picture", 0]) test("one Drive retry without a new change, result " + outcome, async () => {
+  const f = brain({ unread: "picture", ocr: async () => assert.fail("synthetic reader only") });
+  await f.day();
+  await f.day("scan");
+  assert.deepEqual(f.read, ["scan"]);
+  assert.equal(f.state.drive_failures[UID].reason, pictureRefusal);
+  // A refusal written by the old reader has no decoder marker.
+  delete f.state.unread_inputs.items[UID].picture_reader;
+  f.unread = outcome;
+  await f.day();
+  assert.deepEqual(f.read, ["scan"]);
+  if (outcome) {
+    assert.equal(f.state.drive_failures[UID].reason, pictureRefusal);
+    assert.equal(f.state.unread_inputs.items[UID].status, "review");
+  } else {
+    assert.equal(f.state.done[UID], "scan-v1");
+    assert.equal(f.state.unread_inputs.items[UID], undefined);
+  }
+  await f.day();
+  assert.deepEqual(f.read, []);
+  await f.day("scan");
+  assert.deepEqual(f.read, []);
 });

@@ -37,6 +37,9 @@ async function embedTextImpl(env, text, timing) {
  * as a failure: a short array would silently misalign vectors with their chunks,
  * which is worse than the batch failing.
  */
+export const embeddingThrottled = error => error?.status === 429 || error?.response?.status === 429 ||
+  error?.code === 'RATE_LIMIT_EXCEEDED';
+
 async function embedTexts(env, texts) {
   const input = texts.map((t) => (t || "").slice(0, 8e3));
   let lastErr = null;
@@ -47,6 +50,7 @@ async function embedTexts(env, texts) {
       if (Array.isArray(out) && out.length === input.length) return out;
       lastErr = new Error(`Workers AI returned ${out?.length ?? 0} embeddings for ${input.length} texts`);
     } catch (e) {
+      if (embeddingThrottled(e)) throw e;
       lastErr = e;
     }
     if (attempt === 0) await new Promise((r) => setTimeout(r, 300));

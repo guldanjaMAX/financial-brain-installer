@@ -35,7 +35,7 @@ export function createLaptopRefreshBridge({client,adapter,now,limits,transport}=
           cursor=covered.cursor;
           context=covered.proposalContext;
           result.progress_checkpoint=checkpoint(cursor);
-          if(covered.complete){result.status='complete';break;}
+          if(covered.complete){result.status=covered.waiting?'partial':'complete';break;}
         }
         failed=false;return result;
       } catch(error) {

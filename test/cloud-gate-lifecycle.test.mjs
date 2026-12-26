@@ -278,6 +278,24 @@ for (const failure of ["migration", "acceptance"]) test(`failed update ${failure
   } finally { f.db.close(); }
 });
 
+for (const unconfirmed of [true, false]) test(`a paused cloud gate is ${unconfirmed ? "kept off the screen after an unconfirmed change" : "named once after a failed change"}`, async t => {
+  const printed = [];
+  for (const name of ["log", "warn", "error"]) t.mock.method(console, name, (...args) => printed.push(args.join(" ")));
+  const f = await updateFixture();
+  f.options.cmdMigrate = async () => {
+    throw Object.assign(new Error("fixture migration failure"), unconfirmed ? { supportCode: "MIGRATION_STILL_APPLYING" } : {});
+  };
+  try {
+    await assert.rejects(cmdUpgrade(f.manifestPath, f.options), error => {
+      assert.equal(/Cloud sync may remain paused until this update is finished/u.test(error.message), unconfirmed);
+      return true;
+    });
+    assert.equal(f.f.row().state, "paused");
+    assert.equal(/Cloud sync may remain paused until the update finishes/u.test(printed.join("\n")), !unconfirmed);
+    assert.doesNotMatch(printed.join("\n"), /Run the verified update again/u);
+  } finally { f.db.close(); }
+});
+
 test("unconfigured rollback has identical output and operations before and after cloud schema", async t => {
   const lines = [];
   t.mock.method(console, "log", (...args) => lines.push(args.join(" ")));

@@ -7,10 +7,7 @@ export const GOOGLE_PAGE_JS = String.raw`(function mountGoogleConnection(doc, wi
   const connect = doc.getElementById('connect'), enableButton = doc.getElementById('enable');
   const check = doc.getElementById('check'), disconnect = doc.getElementById('disconnect');
   const link = doc.getElementById('signin-link');
-  const marker = 'brain-google-connect';
-  const pending = () => { try { return win.sessionStorage.getItem(marker) === '1'; } catch { return false; } };
-  const remember = value => { try { if (value) win.sessionStorage.setItem(marker, '1'); else win.sessionStorage.removeItem(marker); } catch { /* Manual enable remains available. */ } };
-  let busy = false;
+  let busy = false, review;
   async function api(action, method = 'GET') {
     const controller = win.AbortController ? new win.AbortController() : null;
     let timer;
@@ -27,21 +24,27 @@ export const GOOGLE_PAGE_JS = String.raw`(function mountGoogleConnection(doc, wi
     } finally { if (timer !== undefined) win.clearTimeout(timer); }
   }
   function show(value) {
-    const enrolled = value.connected === true && value.enrollment?.enrolled === true;
-    const selected = Array.isArray(value.enrollment?.sources) ? value.enrollment.sources.map(s => s.kind) : [];
     const names = { gmail:'Gmail', drive:'Drive', calendar:'Calendar' };
+    const rows = value.enrollment?.sources;
+    const valid = Array.isArray(rows) && rows.length > 0 &&
+      rows.every(row => row && Object.hasOwn(names,row.kind)) && new Set(rows.map(row => row.kind)).size === rows.length;
+    const selected = valid ? rows.map(row => row.kind) : [];
+    const enrolled = valid && value.connected === true && value.enrollment.enrolled === true &&
+      rows.every(row => row.enrolled === true);
     const labels = selected.map(s => names[s]).filter(Boolean);
     const missing = ['gmail', 'drive'].filter(s => !selected.includes(s)).map(s => s === 'gmail' ? 'Gmail' : 'Drive');
-    enableButton.hidden = Boolean(value.issue) || value.connected !== true || !['prepared','reconnect_ready'].includes(value.enrollment?.state);
-    disconnect.hidden = value.connected !== true;
+    enableButton.hidden = !valid || enrolled || Boolean(value.issue || value.calendar_access_update) || value.connected !== true || !['prepared','reconnect_ready'].includes(value.enrollment?.state);
+    review = enableButton.hidden ? null : JSON.stringify([value.enrollment.state,selected]);
+    if (value.connected && link) { link.hidden = true; link.removeAttribute?.('href'); }
+    disconnect.hidden = value.connected !== true && !value.issue;
     connect.textContent = value.calendar_access_update ? 'Update Google access' : value.connected ? 'Reconnect Google' : 'Connect Google';
     status.textContent = value.issue && typeof value.message === 'string' ? value.message : enrolled
       ? 'Google is connected. Cloud refresh is enabled for ' + (labels.join(' and ') || 'the reviewed sources') + '. ' +
         (missing.length && labels.length ? missing.join(' and ') + ' is not enabled. ' : '') +
         'Check Sources for import progress and anything still missing.'
-      : value.connected
-        ? ['prepared','reconnect_ready'].includes(value.enrollment?.state)
-          ? 'Google is connected. The reviewed sources are ready to enable.'
+      : value.calendar_access_update ? 'Update Google access to add Calendar.' : value.connected
+        ? !enableButton.hidden
+          ? 'Google is connected. Ready to enable ' + labels.join(' and ') + '.'
           : 'Google is connected. Cloud refresh is waiting for your installer to prepare the reviewed sources and stop older refresh tasks.'
         : 'Google is not connected. Connect your Google account to continue.';
   }
@@ -60,7 +63,14 @@ export const GOOGLE_PAGE_JS = String.raw`(function mountGoogleConnection(doc, wi
         : 'Your Google connection could not be confirmed. Try again or check status. Your saved records are still available; new records may be missing.';
     } finally { busy = false; connect.disabled = enableButton.disabled = check.disabled = disconnect.disabled = false; }
   }
-  const enable = () => run(async () => { await api('enroll', 'POST'); await refresh(); remember(false); });
+  const enable = () => run(async () => {
+    const displayed = review;
+    await refresh();
+    if (displayed && displayed === review) {
+      await api('enroll', 'POST');
+      await refresh();
+    }
+  });
   const start = () => run(async () => {
     status.textContent = 'Opening Google sign-in. A sign-in link will appear here when it is ready.';
     if (link) { link.hidden = true; link.removeAttribute?.('href'); }
@@ -68,28 +78,22 @@ export const GOOGLE_PAGE_JS = String.raw`(function mountGoogleConnection(doc, wi
     const url = new URL(result.authorization_url);
     if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth' || url.username || url.password) throw new Error('unverified');
     if (link) { link.href = url.href; link.hidden = false; }
-    remember(true);
     win.location.assign(url.href);
   });
   connect.addEventListener('click', start);
   enableButton.addEventListener('click', enable);
   check.addEventListener('click', () => run(refresh));
   disconnect.addEventListener('click', () => run(async () => {
-    await api('disconnect', 'POST'); remember(false); await refresh();
+    await api('disconnect', 'POST'); await refresh();
   }));
-  const ready = run(async () => {
-    const value = await refresh();
-    if (pending() && !value.issue && value.connected && ['prepared','reconnect_ready'].includes(value.enrollment?.state)) {
-      await api('enroll', 'POST'); await refresh(); remember(false);
-    }
-  });
+  const ready = run(refresh);
   return { ready, start, enable, refresh };
 })(document,window);`;
 export function googleCloudPage() {
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Access | Google</title><link rel="stylesheet" href="/app/assets/google.css"><body><main class="task">
 <a class="back" href="/app?view=access">Back to Access</a><h1 class="h1">Google</h1>
-<p>Connect your Google account to read your approved Gmail, Drive and Calendar sources. Google access is read only. Connecting also enables cloud refresh for the sources you and your installer reviewed.</p>
+<p>Connect your Google account to read your approved Gmail, Drive and Calendar sources. Google access is read only. Select Enable reviewed sources to start cloud refresh.</p>
 <p>Existing records stay in your Brain when you disconnect. Connection status does not prove that every message or file has been imported.</p>
 <p id="status" role="status" aria-live="polite">Checking Google connection...</p>
 <p><a id="signin-link" hidden rel="noreferrer">Sign in to Google</a></p>

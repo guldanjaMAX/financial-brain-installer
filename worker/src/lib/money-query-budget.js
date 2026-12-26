@@ -125,6 +125,19 @@ export function pairingWorkProbe(ctes) {
     AND i.account_slug<>o.account_slug WHERE o.direction='outflow'`;
 }
 
+// Compare owner calendar days after local-time conversion. A missing end
+// can be supplied by the other spelling, but neither may overwrite a date.
+export function moneyDateRange(body) {
+  const { from, through, to, ...rest } = body;
+  const supplied = values => [...new Set(values.filter(v => v !== undefined))];
+  const start = supplied([from, body.period_from]);
+  const end = supplied([through, to, body.period_to, body.preset === 'balances' ? body.period_end : undefined]);
+  if (start.length > 1 || end.length > 1) return null;
+  if (start.length) rest.period_from = start[0];
+  if (end.length) rest.period_to = end[0];
+  return rest;
+}
+
 export const isoDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   Number.isFinite(Date.parse(value)) && new Date(value+'T00:00:00Z').toISOString().slice(0,10) === value;
 // Sentinels describe lifecycle bounds, never an owner's posting period.

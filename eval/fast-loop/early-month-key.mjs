@@ -249,6 +249,13 @@ export function legacyDisclosureView(body, c) {
       assert.equal(refs.length, group.count);
       lines = lines.map(text => text === line ? text.replace(/(?: \[\d+\])+\.$/, '.') : text);
     }
+    // Only September holds a transfer between the owner's accounts. It is told once, apart from the spending.
+    if (ledger.excluded_own_transfer_minor > 0 && ledger.expense_total_minor != null) {
+      assert.deepEqual([ledger.from, ledger.excluded_own_transfer_minor], ['2026-09-01', 5000]);
+      const line = 'Transfers between your accounts, not counted as spending: $50.00.';
+      assert.equal(rawLines.filter(text => text === line).length, 1);
+      lines = lines.filter(text => text !== line);
+    }
     const payments = ledger.payment_exclusions;
     if (!payments) continue;
     const id = ledger.from === '2026-09-01' ? 3 : 12;

@@ -1,4 +1,5 @@
 import { LOCAL_CHECK_MS, runLocalCheck } from "./local-check.mjs";
+import { ensureMailRefreshSchedule } from "./mail-refresh.mjs";
 import { withManifestSettingsLock } from "./manifest-settings-lock.mjs";
 import { dailyManifestContentHash, dailyRefreshPrincipal, registeredDailyPlan } from "./daily-refresh-plan.mjs";
 import { quotePowerShellArgument } from "./command-display.mjs";
@@ -18,7 +19,7 @@ import {
 } from "./brain-lifecycle-lock.mjs";
 
 import {
-  WINDOWS_DAILY_TASK_CONTRACT_VERSION, observedWindowsContract, decodeWindowsTaskXml,
+  DAILY_CATCHUP_REPETITION, WINDOWS_DAILY_TASK_CONTRACT_VERSION, observedWindowsContract, decodeWindowsTaskXml,
   windowsTaskDescription, windowsTaskMissingByCode, withWindowsTaskMutationLock,
 } from "./windows-task-contract.mjs";
 import { removeFileWithRetrySync, replaceFileWithRetrySync } from "./rename-retry.mjs";
@@ -150,7 +151,7 @@ export function windowsScriptHostDisabled({ platform = process.platform, spawn =
         { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
           env: { SystemRoot: systemRoot, WINDIR: systemRoot } });
     } catch {
-      // Treat an unavailable command like a failed read and check the other hive.
+      // A blocked registry read leaves the other hive free to disable the host.
       return false;
     }
     return read?.status === 0 && /\bEnabled\s+REG_(?:DWORD|SZ)\s+(?:0x)?0+\s*$/imu.test(String(read.stdout || ""));
@@ -175,6 +176,32 @@ export function registeredWindowsForm(definition) {
   return native?.arguments?.startsWith(windowsDailyPrefix) ? { windowsLegacyGuardedRunner: true } : { windowsLegacyDirectRunner: true };
 }
 
+function openHostScript(encoded) {
+  if (!encoded?.startsWith(hostFlags)) return null;
+  const script = encoded.slice(hostFlags.length + 1, -1)
+    .replace(/(\\*)"/gu, (_, slashes) => "\\".repeat(Math.floor(slashes.length / 2)) + '"');
+  const pair = script.match(/\$s\.FileName='(.*?)';\$s\.Arguments='(.*?)';\$s\.UseShellExecute=/u);
+  if (!pair) return null;
+  const [node, args] = pair.slice(1).map(value => value.replace(/(['\u2018-\u201b])\1/gu, "$1"));
+  return { script, node, args };
+}
+
+/** The program and settings file that a registered daily names, for reading only.
+ * An earlier release can wrap the same call in other words. Its hash must still
+ * be the one in the task's own description. This never authorizes a rewrite. */
+export function registeredWindowsTarget(definition) {
+  const native = definition?.native_contract;
+  if (!definition?.native_contract_valid || typeof native?.arguments !== "string") return null;
+  const command = native.command?.toLowerCase();
+  let args = native.arguments;
+  if (command === windowlessHost.toLowerCase()) {
+    const inner = /^\/\/B \/\/NOLOGO (?:\/\/E:JScript )?"[^"\r\n]+" "([^"]*)"$/u.exec(args)?.[1];
+    args = openHostScript(inner?.replace(/~[~q]/gu, s => s === "~~" ? "~" : '"'))?.args;
+  } else if (command === dailyHost.toLowerCase()) args = openHostScript(args)?.args;
+  const tail = args?.match(/(?:^|\s)"([^"\r\n]+)" "run" "([^"\r\n]+)" "--definition-hash" "(sha256:[a-f0-9]{64})"$/u);
+  return tail && tail[3] === definition.definition_hash ? { runner: tail[1], settings_file: tail[2] } : null;
+}
+
 // Only unwrap an exact generated host. Continue to recognize both older
 // direct actions for upgrade and rollback, never as exact new readback.
 function windowsNodeAction(native) {
@@ -184,12 +211,9 @@ function windowsNodeAction(native) {
   if (!legacy && !hostPath) return null;
   const encoded = legacy ? native.arguments : native.arguments.slice(hostPrefix(hostPath, implicitEngine(native)).length, -1)
     .replace(/~[~q]/gu, s => s === "~~" ? "~" : '"');
-  if (!encoded?.startsWith(hostFlags)) return null;
-  const script = encoded.slice(hostFlags.length + 1, -1)
-    .replace(/(\\*)"/gu, (_, slashes) => "\\".repeat(Math.floor(slashes.length / 2)) + '"');
-  const pair = script.match(/\$s\.FileName='(.*?)';\$s\.Arguments='(.*?)';\$s\.UseShellExecute=/u);
-  if (!pair) return null;
-  const [node, args] = pair.slice(1).map(value => value.replace(/(['\u2018-\u201b])\1/gu, "$1"));
+  const opened = openHostScript(encoded);
+  if (!opened) return null;
+  const { node, args } = opened;
   return args.startsWith(windowsDailyPrefix) && hiddenDailyArguments(node, args.slice(windowsDailyPrefix.length), hostPath, implicitEngine(native)) === native.arguments
     ? {command:node, arguments:args} : null;
 }
@@ -403,7 +427,7 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   };
   const definitionHash = hash(JSON.stringify(payload));
   const marker = `${OWNER_MARKER}:${plan.identity.id}:${definitionHash}`;
-  const args = [runnerPath, "run", plan.manifest_path, "--definition-hash", definitionHash];
+  const args = [runnerPath, "run", plan.manifest_path, options.mailTask ? "--mail-definition-hash" : "--definition-hash", definitionHash];
   const legacy = options.windowsLegacyDirectRunner || options.windowsLegacyGuardedRunner;
   const hostPath = platform !== "win32" || legacy || options.windowsLegacyPowerShell ? null
     : options.windowsHostPath === undefined
@@ -415,12 +439,14 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   const logonXml = logon
     ? `<LogonTrigger><Enabled>true</Enabled><Delay>${logon.delay}</Delay><UserId>${xml(logon.user_id)}</UserId></LogonTrigger>`
     : "";
+  const macCatchUp = platform === "darwin" && plan.enabled && plan.ready && options.macCatchUp !== false;
   const nativeContract = platform === "darwin"
     ? {
         label: name,
         arguments: [nodePath, ...args],
         hour: clock.hour,
         minute: clock.minute,
+        ...(macCatchUp ? { catch_up: true } : {}),
         run_at_load: true,
         process_type: "Background",
       }
@@ -453,11 +479,13 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   // change that one field, so it is verified separately from the immutable
   // executable, trigger, principal, and safety contract.
   const serialized = platform === "darwin"
-    ? macPlist(name, nodePath, args, clock, marker)
+    ? macPlist(name, nodePath, args, clock, marker, macCatchUp)
     : `<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>${xml(marker)}</Description></RegistrationInfo><Triggers><CalendarTrigger><StartBoundary>2000-01-01T${clock.hhmm}</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>${logonXml}</Triggers><Principals><Principal id="Owner">${windowsSid ? `<UserId>${xml(windowsSid)}</UserId>` : ""}<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>true</WakeToRun><ExecutionTimeLimit>${executionTimeLimit}</ExecutionTimeLimit><Priority>7</Priority></Settings><Actions Context="Owner"><Exec><Command>${xml(windowsCommand)}</Command><Arguments>${xml(windowsArguments)}</Arguments></Exec></Actions></Task>\n`;
   const observed = platform === "win32" ? observedWindowsContract(serialized, { dailyLogonOwnerSid }) : null;
   if (observed?.valid === false) throw new Error("the daily task builder produced an invalid native contract");
   const projectedContract = observed?.contract ?? nativeContract;
+  const retry = logon && options.windowsCatchUp !== false
+    ? windowsRetryDefinition(plan.identity, serialized, clock) : null;
   const nativeDefinitionHash = hash(JSON.stringify(immutableNativeContract(platform, projectedContract)));
   return Object.freeze({
     ...payload,
@@ -469,6 +497,7 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
     definition_hash: definitionHash,
     native_contract: Object.freeze(projectedContract),
     native_definition_hash: nativeDefinitionHash,
+    ...(retry ? { retry } : {}),
     serialized,
     receipt: Object.freeze({
       schema_version: 1,
@@ -485,6 +514,34 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
       last_verified_state: "enabled",
     }),
   });
+}
+
+// WakeToRun applies to the whole task. Keep the original morning and sign-in
+// task byte-for-byte and bind a non-waking task to the very same approved
+// action. Its first time is +2h. A seven-hour window includes +4, +6 and +8
+// without depending on how Windows treats an exact end boundary.
+const retryName = identity => `\\Financial Brain\\Catch up ${identity.id}`;
+const retryMarker = serialized => {
+  const match = /^financial-brain-daily-retry-v1:(v1-[a-f0-9]+):(sha256:[a-f0-9]{64})$/u.exec(windowsTaskDescription(serialized));
+  return match && { identity: match[1], definition_hash: match[2] };
+};
+function observeRetry(identity, serialized, { resolveUserId } = {}) {
+  const { valid, contract } = observedWindowsContract(serialized, { dailyRetry: true, resolveUserId });
+  return { identity, platform: "win32", serialized, name: retryName(identity),
+    definition_hash: retryMarker(serialized)?.definition_hash, native_contract: contract, native_contract_valid: valid,
+    native_definition_hash: valid ? hash(JSON.stringify(immutableNativeContract("win32", contract))) : null };
+}
+function windowsRetryDefinition(identity, primary, clock) {
+  const { interval, duration } = DAILY_CATCHUP_REPETITION;
+  const later = dailyClock(`${clock.minute} ${(clock.hour + 2) % 24} * * *`);
+  const serialized = primary.replace(OWNER_MARKER + ":", "financial-brain-daily-retry-v1:")
+    .replace(/<LogonTrigger>[\s\S]*?<\/LogonTrigger>/u, "")
+    .replace("<WakeToRun>true", "<WakeToRun>false")
+    .replace("<CalendarTrigger>", `<CalendarTrigger><Repetition><Interval>${interval}</Interval><Duration>${duration}</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>`)
+    .replace("T" + clock.hhmm, "T" + later.hhmm);
+  const retry = observeRetry(identity, serialized);
+  if (!retry.native_contract_valid || !retry.definition_hash) throw new Error("invalid daily retry task");
+  return retry;
 }
 
 function requireOwned(state) {
@@ -511,9 +568,31 @@ function registeredNodeDetails(definition, platform, options = {}) {
   return nodeLauncherDetails(path, platform, options);
 }
 
+// An update can run under a different Node from the app that has access to
+// the owner's files. Keep the app only for its exact, usable registration.
+// Rebuild the old trigger form for comparison before adding catch-up.
+function withRegisteredMacApp(plan, state, options) {
+  if ((options.platform ?? process.platform) !== "darwin" || options.nodePath ||
+      !state?.exists || !state.owned || !state.definition?.native_contract_valid ||
+      state.loaded_definition_matches === false) return options;
+  const nodePath = nodePathFromDefinition(state.definition, "darwin");
+  if (!isMacRuntimeApp(nodePath) || !nodeLauncherDetails(nodePath, "darwin", options).usable) return options;
+  const registered = buildDailyRefreshDefinition(plan, {
+    ...options, nodePath, macCatchUp: state.definition.native_contract.catch_up === true,
+  });
+  return state.definition.serialized === registered.serialized ? { ...options, nodePath } : options;
+}
+
+function sameRetry(left, right) {
+  if (!left || !right) return !left && !right;
+  return left.definition_hash === right.definition_hash && sameNativeDefinition(left, right);
+}
+
 function verifiedState(state, definition, { enabled = true } = {}) {
   return Boolean(state?.exists && state.owned === true && state.enabled === enabled &&
     state.definition?.native_contract_valid !== false && definition.native_contract_valid !== false &&
+    sameRetry(state.definition?.retry, definition.retry) &&
+    (!definition.retry || state.definition.retry.native_contract_valid && (state.retry_enabled ?? state.enabled) === enabled) &&
     (!enabled || state.loaded !== false) &&
     state.loaded_definition_matches !== false &&
     state.definition?.definition_hash === definition.definition_hash &&
@@ -525,7 +604,7 @@ function sameNativeDefinition(left, right) {
   // same semantic projection as install/status; invalid parses stay byte-bound.
   if (left?.platform === "win32" && right?.platform === "win32" &&
       left.native_definition_hash && right.native_definition_hash) {
-    return left.native_definition_hash === right.native_definition_hash;
+    return left.native_definition_hash === right.native_definition_hash && sameRetry(left.retry, right.retry);
   }
   return left?.serialized === right?.serialized;
 }
@@ -533,6 +612,7 @@ function sameNativeDefinition(left, right) {
 function sameObservedState(left, right) {
   if (!left?.exists || !right?.exists) return left?.exists === right?.exists;
   return left.owned === right.owned && left.enabled === right.enabled &&
+    (!left.definition?.retry || (left.retry_enabled ?? left.enabled) === (right.retry_enabled ?? right.enabled)) &&
     left.definition?.definition_hash === right.definition?.definition_hash &&
     left.definition?.native_definition_hash === right.definition?.native_definition_hash &&
     sameNativeDefinition(left.definition, right.definition) &&
@@ -576,15 +656,15 @@ function reconcileDailyRefreshScheduleLocked(plan, options) {
   }
   const desiredEnabled = options.enabled !== false;
   if (desiredEnabled && (!plan?.ready || !plan?.enabled)) throw new Error("an enabled, ready daily plan is required");
-  const definition = buildDailyRefreshDefinition(plan, {
-    ...options, includeOwnerLogon: desiredEnabled && options.includeOwnerLogon !== false,
-  });
   const adapter = adapterFor(plan, options);
   const existing = adapter.read(plan.identity);
   requireOwned(existing);
   if (options.expectedState && !sameObservedState(existing, options.expectedState)) {
     throw concurrentScheduleEdit("the daily task changed after settings recovery inspection; nothing was replaced");
   }
+  const definition = (options.buildScheduleDefinition ?? buildDailyRefreshDefinition)(plan, {
+    ...withRegisteredMacApp(plan, existing, options), includeOwnerLogon: desiredEnabled && options.includeOwnerLogon !== false,
+  });
   // Check before changing Task Scheduler. A packaged view can open a private
   // file through its ordinary-looking path, while Task Scheduler cannot.
   if (desiredEnabled) adapter.verifyRuntime?.(definition, definition);
@@ -592,6 +672,7 @@ function reconcileDailyRefreshScheduleLocked(plan, options) {
     return Object.freeze({ installed: true, enabled: desiredEnabled, verified: true, definition, readback: existing, changed: false });
   }
   const definitionMatches = existing?.exists === true && existing.owned === true &&
+    sameRetry(existing.definition?.retry, definition.retry) &&
     existing.definition?.definition_hash === definition.definition_hash &&
     existing.definition?.native_definition_hash === definition.native_definition_hash;
   try {
@@ -633,7 +714,10 @@ function reconcileDailyRefreshScheduleLocked(plan, options) {
 }
 
 export function installDailyRefreshSchedule(plan, options = {}) {
-  return reconcileDailyRefreshSchedule(plan, { ...options, enabled: true });
+  const saved = reconcileDailyRefreshSchedule(plan, { ...options, enabled: true });
+  if (saved.definition.platform === "win32" && !options.buildScheduleDefinition && plan.sources?.length)
+    ensureMailRefreshSchedule(plan.manifest_path, plan, options);
+  return saved;
 }
 
 export function statusDailyRefreshSchedule(plan, options = {}) {
@@ -647,14 +731,18 @@ export function statusDailyRefreshSchedule(plan, options = {}) {
     installed: false, enabled: false, verified: true, identity: plan.identity,
   });
   const definitionOptions = { ...options, includeOwnerLogon: options.includeOwnerLogon !== false };
-  const expected = buildDailyRefreshDefinition(plan, definitionOptions);
+  const expected = buildDailyRefreshDefinition(plan, withRegisteredMacApp(plan, state, definitionOptions));
   const registeredNode = registeredNodeDetails(state.definition, platform, options);
-  const registeredForm = platform === "win32" ? registeredWindowsForm(state.definition) : {};
+  const registeredForm = platform === "win32" ? registeredWindowsForm(state.definition)
+    : { macCatchUp: state.definition?.native_contract?.catch_up === true };
   const registeredPlanDefinition = registeredNode.usable
     ? buildDailyRefreshDefinition(plan, { ...definitionOptions, nodePath: registeredNode.path, ...registeredForm })
     : null;
   const nativeHash = state.definition?.native_definition_hash;
+  const missingRetry = expected.retry && !state.definition?.retry;
   const registeredPlanMatches = Boolean(registeredPlanDefinition && nativeHash &&
+    (!state.definition?.retry || (sameRetry(state.definition.retry, registeredPlanDefinition.retry) &&
+      state.definition.retry.native_contract_valid && (state.retry_enabled ?? state.enabled) === state.enabled)) &&
     state.loaded_definition_matches !== false &&
     state.definition?.definition_hash === registeredPlanDefinition.definition_hash &&
     nativeHash === registeredPlanDefinition.native_definition_hash);
@@ -687,12 +775,15 @@ export function statusDailyRefreshSchedule(plan, options = {}) {
   if (registeredPlanMatches && registeredForm.windowsHostPath !== undefined && nativeHash !== expected.native_definition_hash) {
     attention ||= "daily schedule needs refresh (windowless host)";
   }
+  if (registeredPlanMatches && (missingRetry || (platform === "darwin" && expected.native_contract.catch_up && !registeredForm.macCatchUp)))
+    attention ||= "daily schedule needs refresh (same-day catch-up)";
   let runtime = state.runtime || null;
-  try { if (adapter.runtime) runtime = adapter.runtime(plan.identity); } catch { runtime = { known: false }; }
+  try { if (adapter.runtime) runtime = adapter.runtime(plan.identity, state); } catch { runtime = { known: false }; }
   const nativeFired = runtime?.known === true && runtime.fired !== null
     ? typeof runtime.fired === "boolean" ? runtime.fired : platform === "win32" ? Boolean(runtime.last_run_at || runtime.running) : undefined
     : undefined;
-  const summary = { enabled: state.enabled === true, plan_matches_registered_definition: registeredPlanMatches, registered_node_usable: registeredNode.usable };
+  const summary = { enabled: state.enabled === true, plan_matches_registered_definition: registeredPlanMatches,
+    registered_node_usable: registeredNode.usable, catch_up: registeredForm.macCatchUp === true || Boolean(state.definition?.retry) };
   return Object.freeze({
     ...dailyObservationStatus(plan, summary, runtime, runnerUsable, options),
     native_fired: nativeFired,
@@ -701,7 +792,8 @@ export function statusDailyRefreshSchedule(plan, options = {}) {
     installed: true,
     enabled: state.enabled === true,
     verified: verifiedState(state, expected, { enabled: state.enabled === true }),
-    definition_matches_plan: state.definition?.definition_hash === expected.definition_hash &&
+    definition_matches_plan: sameRetry(state.definition?.retry, expected.retry) &&
+      state.definition?.definition_hash === expected.definition_hash &&
       state.definition?.native_definition_hash === expected.native_definition_hash,
     plan_matches_registered_definition: registeredPlanMatches,
     registered_node_path: registeredNode.path,
@@ -720,11 +812,17 @@ export function pauseDailyRefreshSchedule(plan, options = {}) {
   const adapter = adapterFor(plan, options);
   const state = adapter.read(plan.identity);
   requireOwned(state);
+  if (options.expectedState && !sameObservedState(state, options.expectedState)) {
+    throw concurrentScheduleEdit("the daily task changed before pause; nothing was changed");
+  }
   if (!state?.exists) return Object.freeze({ identity: plan.identity, exists: false, enabled: false, definition: null });
   const snapshot = Object.freeze({ identity: plan.identity, exists: true, enabled: state.enabled === true, definition: state.definition });
-  if (state.enabled) adapter.setEnabled(plan.identity, false);
+  if (state.enabled || state.retry_enabled) adapter.setEnabled(plan.identity, false, { expected: state });
   const readback = adapter.read(plan.identity);
-  if (!readback?.exists || readback.owned !== true || readback.enabled !== false ||
+  if (!readback?.exists || readback.owned !== true || readback.enabled !== false || readback.retry_enabled === true ||
+      (state.definition?.retry?.native_contract_valid
+        ? !sameRetry(state.definition.retry, readback.definition?.retry)
+        : state.definition?.retry?.definition_hash !== readback.definition?.retry?.definition_hash) ||
       readback.definition?.definition_hash !== state.definition?.definition_hash) {
     throw new Error("daily refresh pause exact readback failed");
   }
@@ -747,17 +845,19 @@ export function restoreDailyRefreshSchedule(snapshot, options = {}) {
   // its comparison target, never a newly observed foreign edit.
   if (state?.exists) {
     requireWindowsRestoreDefinition(state, options.expectedReplacement?.definition || snapshot.definition);
-    if (snapshot.definition?.platform === "win32" && options.expectedReplacement && !sameObservedState(state, options.expectedReplacement)) {
+    if (options.expectedReplacement && !sameObservedState(state, options.expectedReplacement)) {
       throw concurrentScheduleEdit("the daily replacement changed before restore; nothing was enabled or replaced");
     }
   }
   if (!state?.exists || state.definition?.definition_hash !== snapshot.definition?.definition_hash ||
-      (snapshot.definition?.platform === "win32" && !sameNativeDefinition(state.definition, snapshot.definition))) {
+      ((snapshot.definition?.platform === "win32" || options.expectedReplacement) &&
+        !sameNativeDefinition(state.definition, snapshot.definition))) {
     adapter.install(snapshot.definition, { replaceOwned: state?.exists === true, expected: state, enabled: snapshot.enabled === true });
   }
   const current = adapter.read(snapshot.identity);
   requireWindowsRestoreDefinition(current);
-  if (current?.enabled !== (snapshot.enabled === true)) {
+  // A Mac job can be switched on and still not be loaded. Then switching it on loads it.
+  if (current?.enabled !== (snapshot.enabled === true) || (current?.enabled && current.loaded === false)) {
     adapter.setEnabled(snapshot.identity, snapshot.enabled === true, { expected: current });
   }
   const readback = adapter.read(snapshot.identity);
@@ -821,10 +921,110 @@ export function createNativeDailyRefreshAdapter({
   environment = process.env,
   taskSpec = null,
   onTaskXmlDecode,
+  onRetryTaskXmlDecode,
 } = {}) {
   if (platform === "darwin") return macAdapter({ home, uid, spawn });
-  if (platform === "win32") return windowsAdapter({ home, spawn, environment, taskSpec, onTaskXmlDecode });
+  if (platform === "win32") {
+    const options = { home, spawn, environment, taskSpec, onTaskXmlDecode };
+    if (taskSpec && !taskSpec.retryName) return windowsAdapter(options);
+    const primary = windowsAdapter(options, { paired: true });
+    const retry = windowsAdapter({ ...options, onTaskXmlDecode: onRetryTaskXmlDecode,
+      taskSpec: { name: taskSpec?.retryName ?? retryName, marker: retryMarker, observe: observeRetry } }, { paired: true });
+    return pairedWindowsAdapter(primary, retry, home);
+  }
   throw new Error(`daily refresh scheduling is not supported on ${platform}`);
+}
+
+// Expose one schedule to update, rollback, pause and removal. Native actions
+// retain the same compare-before-write checks and per-user mutation lock.
+// The primary is the admission authority. Disable it first and enable it last.
+function pairedWindowsAdapter(primary, retry, home) {
+  function read(identity) {
+    const state = primary.read(identity);
+    if (!state?.owned || !identity.principal?.startsWith("sid:")) return state;
+    const later = retry.read(identity);
+    if (!later?.exists) return state; // An older daily remains runnable.
+    requireOwned(later);
+    return { ...state, retry_enabled: later.enabled, definition: { ...state.definition, retry: later.definition } };
+  }
+  const single = state => {
+    if (!state?.definition?.retry) return state;
+    const { retry: _later, ...definition } = state.definition;
+    return { ...state, definition };
+  };
+  const laterState = state => state?.definition?.retry ? {
+    exists: true, owned: true, enabled: state.retry_enabled ?? state.enabled, definition: state.definition.retry,
+  } : null;
+  function changeRetry(identity, before, desired, enabled) {
+    if (desired) {
+      if (!verifiedState(before, desired, { enabled })) {
+        retry.install(desired, { replaceOwned: Boolean(before), expected: before, enabled });
+      }
+      if (!verifiedState(retry.read(identity), desired, { enabled })) throw new Error("daily retry readback failed");
+    } else if (before) {
+      retry.remove(identity, { expected: before });
+      if (retry.read(identity)?.exists) throw new Error("daily retry removal failed");
+    }
+  }
+  return {
+    ...primary, read,
+    runtime(identity, state) {
+      const morning = primary.runtime(identity);
+      if (!state?.retry_enabled || !state.definition.retry?.native_contract_valid) return morning;
+      const later = retry.runtime(identity);
+      // A late success supersedes a morning exit error. A missing observation
+      // cannot prove a missed start, even if the other task has never run.
+      if (!morning.known || !later.known) return { known: false };
+      const latest = later.last_run_at && (!morning.last_run_at ||
+        Date.parse(later.last_run_at) > Date.parse(morning.last_run_at)) ? later : morning;
+      const next = [morning.next_run_at, later.next_run_at].filter(Boolean).sort((a,b) => Date.parse(a) - Date.parse(b));
+      const fired = morning.fired || later.fired ? true : morning.fired === false && later.fired === false ? false : null;
+      return { ...latest, fired, running: morning.running || later.running, next_run_at: next[0] ?? null };
+    },
+    install(definition, { expected = null, replaceOwned = false, enabled = true } = {}) {
+      return withWindowsTaskMutationLock(home, definition.identity, () => {
+        const { identity } = definition;
+        const previous = laterState(expected);
+        if (definition.retry || previous) {
+          const current = retry.read(identity);
+          requireOwned(current);
+          if (!sameObservedState(current, previous)) throw concurrentScheduleEdit("daily retry changed before installation");
+        }
+        if (previous && !definition.retry) changeRetry(identity, previous, null, false);
+        primary.install(definition, { expected: single(expected), replaceOwned, enabled });
+        if (definition.retry) changeRetry(identity, previous, definition.retry, enabled);
+      });
+    },
+    // Callers hold the state of both tasks. Compare all of it here, then start
+    // the daily alone; the retry keeps its own times.
+    start(identity, { expected } = {}) {
+      return withWindowsTaskMutationLock(home, identity, () => {
+        const state = read(identity);
+        requireOwned(state);
+        if (!sameObservedState(state, expected)) throw concurrentScheduleEdit("the background task changed before its first start");
+        primary.start(identity, { expected: single(state) });
+      });
+    },
+    setEnabled(identity, enabled, { expected } = {}) {
+      return withWindowsTaskMutationLock(home, identity, () => {
+        const state = read(identity);
+        requireOwned(state);
+        if (expected && !sameObservedState(state, expected)) throw concurrentScheduleEdit("daily tasks changed before restore");
+        const later = laterState(state);
+        if (!enabled) primary.setEnabled(identity, false, { expected: single(state) });
+        if (later && later.enabled !== enabled) retry.setEnabled(identity, enabled, { expected: later });
+        if (enabled) primary.setEnabled(identity, true, { expected: single(state) });
+      });
+    },
+    remove(identity, { expected } = {}) {
+      return withWindowsTaskMutationLock(home, identity, () => {
+        const current = read(identity);
+        if (!sameObservedState(current, expected)) throw concurrentScheduleEdit("the daily definition changed before removal");
+        changeRetry(identity, laterState(current), null, false);
+        primary.remove(identity, { expected: single(current) });
+      });
+    },
+  };
 }
 
 function markerOf(serialized, exact = false) {
@@ -1071,14 +1271,27 @@ function sameNames(actual, expected) {
   return actual.length === expected.length && actual.every((name, index) => name === expected[index]);
 }
 
-function macPlist(name, nodePath, args, clock, marker) {
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(name)}</string>\n<key>ProgramArguments</key><array><string>${xml(nodePath)}</string>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>\n<key>StartCalendarInterval</key><dict><key>Hour</key><integer>${clock.hour}</integer><key>Minute</key><integer>${clock.minute}</integer></dict>\n<key>RunAtLoad</key><true/>\n<key>ProcessType</key><string>Background</string>\n<!-- ${marker} -->\n</dict></plist>\n`;
+function macCalendar(clock, catchUp) {
+  const slot = offset => `<dict><key>Hour</key><integer>${(clock.hour + offset) % 24}</integer><key>Minute</key><integer>${clock.minute}</integer></dict>`;
+  return catchUp ? `<array>${[0, 2, 4, 6, 8].map(slot).join("")}</array>` : slot(0);
+}
+
+// launchd associates background activity with the signed app that runs it.
+// The executable determines the only permitted extra key and its value.
+export const isMacRuntimeApp = path => typeof path === "string" && posixPath.isAbsolute(path) &&
+  posixPath.resolve(path) === path && !/[\x00-\x1f\x7f]/u.test(path) &&
+  path.endsWith("/Financial Brain.app/Contents/MacOS/Financial Brain");
+const appIdentifier = "<key>AssociatedBundleIdentifiers</key><array><string>ai.financialbrain.runtime</string></array>\n";
+
+function macPlist(name, nodePath, args, clock, marker, catchUp = false) {
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(name)}</string>\n${isMacRuntimeApp(nodePath) ? appIdentifier : ""}<key>ProgramArguments</key><array><string>${xml(nodePath)}</string>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>\n<key>StartCalendarInterval</key>${macCalendar(clock, catchUp)}\n<key>RunAtLoad</key><true/>\n<key>ProcessType</key><string>Background</string>\n<!-- ${marker} -->\n</dict></plist>\n`;
 }
 
 function observedMacContract(serialized) {
   const argumentsBlock = String(serialized).match(/<key>ProgramArguments<\/key><array>([\s\S]*?)<\/array>/iu)?.[1] || "";
   const argumentsList = [...argumentsBlock.matchAll(/<string>([\s\S]*?)<\/string>/giu)].map((match) => decodeXml(match[1]));
-  const calendar = String(serialized).match(/<key>StartCalendarInterval<\/key><dict>([\s\S]*?)<\/dict>/iu)?.[1] || "";
+  const calendar = String(serialized).split("<key>StartCalendarInterval</key>")[1]?.split("<key>RunAtLoad</key>")[0]?.trim() || "";
+  const catchUp = calendar.startsWith("<array>");
   const integerAfter = (key) => Number(calendar.match(new RegExp(`<key>${key}<\\/key><integer>(\\d+)<\\/integer>`, "iu"))?.[1]);
   const contract = {
     label: String(serialized).match(/<key>Label<\/key><string>([\s\S]*?)<\/string>/iu) ?
@@ -1086,16 +1299,20 @@ function observedMacContract(serialized) {
     arguments: argumentsList,
     hour: integerAfter("Hour"),
     minute: integerAfter("Minute"),
+    ...(catchUp ? { catch_up: true } : {}),
     run_at_load: /<key>RunAtLoad<\/key><true\s*\/>/iu.test(serialized),
     process_type: String(serialized).match(/<key>ProcessType<\/key><string>([\s\S]*?)<\/string>/iu) ?
       decodeXml(String(serialized).match(/<key>ProcessType<\/key><string>([\s\S]*?)<\/string>/iu)[1]) : null,
   };
   const keys = [...String(serialized).matchAll(/<key>([^<]+)<\/key>/gu)].map((match) => match[1]);
-  const valid = argumentsList.length === 6 &&
+  const app = keys.includes("AssociatedBundleIdentifiers");
+  const valid = (!app || (isMacRuntimeApp(argumentsList[0]) && serialized.includes(appIdentifier + "<key>ProgramArguments</key>"))) &&
+    argumentsList.length === 6 && contract.hour < 24 && contract.minute < 60 &&
+    calendar === macCalendar(contract, catchUp) &&
     [...String(serialized).matchAll(/<key>ProgramArguments<\/key>/giu)].length === 1 &&
     [...String(serialized).matchAll(/<key>StartCalendarInterval<\/key>/giu)].length === 1 &&
     [...String(serialized).matchAll(/<key>Label<\/key>/giu)].length === 1 &&
-    sameNames(keys, ["Label", "ProgramArguments", "StartCalendarInterval", "Hour", "Minute", "RunAtLoad", "ProcessType"]);
+    sameNames(keys, ["Label", ...(app ? ["AssociatedBundleIdentifiers"] : []), "ProgramArguments", "StartCalendarInterval", ...Array(catchUp ? 5 : 1).fill(["Hour", "Minute"]).flat(), "RunAtLoad", "ProcessType"]);
   return { valid, contract };
 }
 
@@ -1147,7 +1364,14 @@ function withScheduleMutationLock(home, identity, task) {
 
 function macAdapter({ home, uid, spawn }) {
   if (!Number.isInteger(uid) || uid < 0) throw new Error("the macOS user id is unavailable");
-  const launchctl = (args) => spawn("/bin/launchctl", args, { encoding: "utf8", env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } });
+  const launchctl = (args) => {
+    const result = runLocalCheck(spawn, "/bin/launchctl", args, {
+      encoding: "utf8", timeout: LOCAL_CHECK_MS, killSignal: "SIGKILL",
+      env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+    }, { retry: false });
+    if (result?.error) throw result.error;
+    return result;
+  };
   const pathOf = (identity) => join(resolve(home), "Library", "LaunchAgents", `com.financialbrain.daily.${identity.id}.plist`);
   const serviceOf = (identity) => `gui/${uid}/com.financialbrain.daily.${identity.id}`;
   const read = (identity) => {
@@ -1267,9 +1491,8 @@ function macAdapter({ home, uid, spawn }) {
           if (loaded?.status !== 0) throw new Error("launchd could not restore daily refresh");
         } else {
           const stopped = launchctl(["bootout", serviceOf(identity)]);
-          if (stopped?.status !== 0 && stopped?.status !== 1 && stopped?.status !== 113) {
-            throw new Error("launchd could not pause daily refresh");
-          }
+          // 3 is macOS 27's "No such process": the job was not loaded, so it is stopped already.
+          if (![0, 1, 3, 113].includes(stopped?.status)) throw new Error("launchd could not pause daily refresh");
           requireUnchangedMutationRead(
             read,
             identity,
@@ -1279,6 +1502,40 @@ function macAdapter({ home, uid, spawn }) {
           );
           const disabled = launchctl(["disable", serviceOf(identity)]);
           if (disabled?.status !== 0) throw new Error("launchd could not persistently disable daily refresh");
+        }
+      });
+    },
+    // Without -k a job that already runs is left alone.
+    start(identity, { expected } = {}) {
+      return withScheduleMutationLock(home, identity, () => {
+        const current = read(identity);
+        requireOwned(current);
+        if (!sameObservedState(current, expected) || !current.enabled) throw concurrentScheduleEdit("the background job changed before its first start");
+        if (launchctl(["kickstart", serviceOf(identity)])?.status !== 0) throw new Error("launchd could not start the background job");
+      });
+    },
+    // The saved helper has finished and released the lifecycle lease. A
+    // bootout can terminate this process immediately, so remove its plist
+    // first, under the same lock as registration. Never stop another PID.
+    retireFinishedRecovery(identity, entry, manifestPath, hash) {
+      return withScheduleMutationLock(home, identity, () => {
+        const state = read(identity);
+        if (!state?.owned || !state.loaded_definition_matches || !state.runtime.running) return;
+        const def = state.definition;
+        const contract = def.native_contract;
+        const name = `com.financialbrain.daily.${identity.id}`;
+        if (!def.native_contract_valid || def.definition_hash !== hash ||
+            def.serialized !== macPlist(name, contract.arguments[0], [entry, "run", manifestPath, "--definition-hash", hash],
+              contract, `${OWNER_MARKER}:${identity.id}:${hash}`)) return;
+        const service = serviceOf(identity);
+        const live = launchctl(["print", service]);
+        if (live?.status !== 0 || !loadedMacProgramMatches(def.serialized, live.stdout) ||
+            /^\s*pid = (\d+)\s*$/mu.exec(live.stdout)?.[1] !== String(process.pid)) return;
+        requireUnchangedMutationRead(read, identity, state, "The recovery task changed before cleanup.");
+        unlinkSync(pathOf(identity));
+        if (launchctl(["bootout", service])?.status !== 0 && launchctl(["print", service])?.status !== 113) {
+          writeFileSync(pathOf(identity), def.serialized, { mode: 0o600, flag: "wx" });
+          throw new Error("The saved task could not be checked.");
         }
       });
     },
@@ -1410,7 +1667,11 @@ export function windowsTaskAbsenceConfirmed(name, result, inventory, nativeOptio
     windowsTaskMissingByCode(name, nativeOptions);
 }
 
-function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDecode }) {
+function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDecode }, { paired = false } = {}) {
+  // Only pairedWindowsAdapter can use these two private task adapters. It
+  // acquires the identity lock before the first read and holds it across both
+  // writes. A single task takes the same lock here. Never nest the lock.
+  const mutate = paired ? (_home, _identity, task) => task() : withWindowsTaskMutationLock;
   const taskName = taskSpec?.name || ((identity) => `\\Financial Brain\\Daily ${identity.id}`);
   const systemRoot = environment.SystemRoot || environment.SYSTEMROOT || environment.WINDIR;
   // Unit tests on another host inject the process runner. A real Windows process
@@ -1494,7 +1755,27 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
   };
   return {
     read,
-    prepareLegacyDailyRollback(path) {
+    /** Read only: this user's other permanent daily tasks. What they run is for the caller to judge. */
+    otherDailies(identity) {
+      const { principal } = identity;
+      const found = { tasks: [], unclear: 0 };
+      if (taskSpec || !principal?.startsWith("sid:")) return found;
+      const prefix = taskName({ id: "" });
+      // A task with several triggers has several rows.
+      for (const name of new Set(readWindowsTaskInventory(run(["/Query", "/FO", "CSV", "/NH"])))) {
+        const id = name.slice(prefix.length);
+        if (!/^v1-[a-f0-9]{24}$/u.test(id) || name !== taskName({ id }) || id === identity.id) continue;
+        const other = { id, principal };
+        try {
+          const state = this.read(other);
+          if (state?.owned && state.definition.native_contract_valid &&
+              state.definition.native_contract.user_id === principal.slice(4)) found.tasks.push({ identity: other, state });
+          else if (state) found.unclear += 1;
+        } catch { found.unclear += 1; }
+      }
+      return found;
+    },
+    prepareLegacyDailyRollback(path, { keepHost = false } = {}) {
       const launcher = win32Path.resolve(path);
       const principal = dailyRefreshPrincipal({ platform: "win32", spawn, environment });
       const prefix = taskName({ id: "" });
@@ -1502,11 +1783,18 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
         const id = name.slice(prefix.length);
         if (!/^v1-[a-f0-9]{24}$/u.test(id) || name !== taskName({ id })) continue;
         const identity = { id, principal };
-        const state = read(identity);
+        const state = this.read(identity);
         const old = state?.definition;
         const native = old?.native_contract;
         if (!state?.owned || !old.native_contract_valid || native.user_id !== principal.slice(4) ||
-            !registeredHostPath(native) || registeredWindowsRunner(old) !== launcher) continue;
+            registeredWindowsRunner(old) !== launcher) continue;
+        if (keepHost || !registeredHostPath(native)) {
+          if (old.retry) {
+            const { retry: _later, ...definition } = old;
+            restoreDailyRefreshSchedule({ ...state, identity, definition }, { adapter: this, expectedReplacement: state });
+          }
+          continue;
+        }
         // Only rewrap the exact generated action. Keep its owner, trigger, hash and paused state.
         const action = windowsNodeAction(native);
         const args = hiddenDailyArguments(action.command, action.arguments.slice(windowsDailyPrefix.length), null);
@@ -1564,7 +1852,7 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
       } catch { return { known: false }; }
     },
     install(definition, { replaceOwned = false, expected = null, enabled = true } = {}) {
-      return withWindowsTaskMutationLock(home, definition.identity, () => {
+      return mutate(home, definition.identity, () => {
         const directory = join(resolve(home), ".brain", "schedules");
         mkdirSync(directory, { recursive: true, mode: 0o700 });
         const path = join(directory, `daily-${definition.identity.id}-${process.pid}.xml`);
@@ -1598,7 +1886,7 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
       });
     },
     start(identity,{expected}={}) {
-      return withWindowsTaskMutationLock(home,identity,()=>{
+      return mutate(home,identity,()=>{
         const current=read(identity);requireOwned(current);
         if(!sameObservedState(current,expected) || !current.enabled)throw concurrentScheduleEdit("the background task changed before its first start");
         requireUnchangedMutationRead(read,identity,current,"the background task changed immediately before its first start");
@@ -1607,8 +1895,10 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
       });
     },
     setEnabled(identity, enabled, { expected } = {}) {
-      return withWindowsTaskMutationLock(home, identity, () => {
-        const current = read(identity);
+      return mutate(home, identity, () => {
+        // In the paired case, expected is the first read inside the lock.
+        // Keep the second read immediately adjacent to the native change.
+        const current = paired ? expected : read(identity);
         requireOwned(current);
         if (expected !== undefined && !sameObservedState(current, expected)) {
           throw concurrentScheduleEdit("the daily definition changed before restore; nothing was enabled");
@@ -1626,7 +1916,7 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
       });
     },
     remove(identity, { expected = null } = {}) {
-      return withWindowsTaskMutationLock(home, identity, () => {
+      return mutate(home, identity, () => {
         const current = read(identity);
         requireOwned(current);
         if (!sameObservedState(current, expected)) throw new Error("the daily definition changed before removal; nothing was removed");

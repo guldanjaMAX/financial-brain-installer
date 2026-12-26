@@ -149,7 +149,7 @@ function loadLines({ mailboxes }, clock) {
   };
   const known = mailboxes.filter(box => box.loaded), unknown = mailboxes.filter(box => !box.loaded);
   const times = [...new Set(known.map(box => clock.at(box.loaded)))], ahead = known.some(box => box.ahead);
-  const loaded = `was last ${ahead ? 'fully ' : ''}loaded`;
+  const loaded = `was last ${ahead && known.every(box => box.whole) ? 'fully ' : ''}loaded`;
   const lines = times.length === 1 && !unknown.length ? [`Mail ${loaded} ${times[0]}.`]
     : known.map(box => `${label(box)} ${loaded} ${clock.at(box.loaded)}.`);
   if (known.length) lines.push(ahead ? 'Some newer mail is here too, but maybe not all of it.' : 'Anything that came in after that is not here yet.');
@@ -167,7 +167,9 @@ function periodLines(status, mail, clock, now) {
   const lines = [range ? `${status.mine ? 'You got' : 'I can see'} ${total}${place} ${clock.period(range)}, counting the mail saved here.`
     : `I found ${total} saved${place || ' here'}.`];
   const hidden = mail.held + mail.changed;
-  if (!count && !all && status.ask.limit === 1) lines.push(...newestLines(status, mail, clock, 'The newest one'));
+  if (range && sender?.includes('@') && !count && !all && status.ask.limit === 1) {
+    lines.unshift(...newestLines(status, mail, clock, `The newest saved email${from}${place} ${clock.period(range)}`));
+  } else if (!count && !all && status.ask.limit === 1) lines.push(...newestLines(status, mail, clock, 'The newest one'));
   else {
     // Mail that cannot be read yet keeps its place in the list. A plain number
     // needs only a few examples.

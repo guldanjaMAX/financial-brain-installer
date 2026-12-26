@@ -459,6 +459,10 @@ export async function handleAuthorizePage(env, url, request) {
   }
   const approve = document.getElementById("approve");
   const saveNotes = document.getElementById("save-notes");
+  if (saveNotes) {
+    saveNotes.checked = false;
+    globalThis.addEventListener?.("pageshow", () => { saveNotes.checked = false; });
+  }
   approve.onclick = async () => {
     document.getElementById("err").hidden = true;
     approve.disabled = true;
