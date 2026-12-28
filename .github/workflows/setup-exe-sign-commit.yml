@@ -4,11 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Full 40-hex commit of the reviewed owner candidate
+        description: Full lowercase commit of the private store, the same as STORE_COMMIT on main
         required: true
         type: string
 
 permissions: {}
+
+env:
+  # win-store.mjs makes these three together. Change them only in a reviewed pull request.
+  STORE_COMMIT: 'f1fa7745e65a473da761aefa1ed60ba89ac46b1e'
+  INVENTORY_SHA256: '9500d28a7be532eb9c26544d478fc91f8e62c7477de1ff4c50ce1a5ace0188f3'
+  # Public half of a one-time key. Only its owner can open the signed download.
+  RECIPIENT: 'oWeUpBvezPfCJiFIlMXsIN2ULH5xTz4Cnr9bBEFvnEE='
 
 jobs:
   build:
@@ -20,6 +27,8 @@ jobs:
       github.repository == vars.SIGNING_REPOSITORY
     runs-on: windows-latest
     timeout-minutes: 30
+    # The read-only store key exists only in this environment. This job still gets no token.
+    environment: artifact-signing
     permissions: {}
     defaults:
       run:
@@ -30,68 +39,424 @@ jobs:
       exe-bytes: ${{ steps.build.outputs.exe_bytes }}
       source-sha: ${{ steps.source.outputs.source_sha }}
     steps:
-      - name: Fetch the exact public commit anonymously
+      - name: Require the reviewed private commit
         id: source
         env:
           CANDIDATE: ${{ inputs.commit }}
-          GIT_CONFIG_NOSYSTEM: '1'
-          GIT_CONFIG_GLOBAL: NUL
-          GIT_TERMINAL_PROMPT: '0'
-          GCM_INTERACTIVE: Never
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:CANDIDATE -cnotmatch '\A[0-9A-Fa-f]{40}\z') { throw 'OWNER_COMMIT_FORMAT' }
-          $sha = $env:CANDIDATE.ToLowerInvariant()
-          git init --quiet
-          if ($LASTEXITCODE -ne 0) { throw 'OWNER_GIT_INIT' }
-          git -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/$env:GITHUB_REPOSITORY.git" $sha
-          if ($LASTEXITCODE -ne 0) { throw 'OWNER_GIT_FETCH' }
-          git checkout --quiet --detach FETCH_HEAD
-          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -cne $sha) { throw 'OWNER_GIT_CHECKOUT' }
-          "source_sha=$sha" | Add-Content -Encoding UTF8 $env:GITHUB_OUTPUT
+          if ($env:STORE_COMMIT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:INVENTORY_SHA256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+              $env:RECIPIENT -cnotmatch '\A[A-Za-z0-9+/]{43}=\z') { throw 'OWNER_PINS_NOT_SET' }
+          if ($env:CANDIDATE -cne $env:STORE_COMMIT) { throw 'OWNER_COMMIT_NOT_PINNED' }
+          if ($env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_SHA -cne $env:GITHUB_WORKFLOW_SHA) { throw 'OWNER_WORKFLOW_REF' }
+          "source_sha=$env:STORE_COMMIT" | Add-Content -Encoding UTF8 $env:GITHUB_OUTPUT
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.18.0'
           package-manager-cache: false
           token: ''
-      - name: Build and read back the unsigned owner EXE
-        id: build
+      - &seal
+        name: Prepare the tool that seals files
+        # Artifacts of a public repository are public. Only this run and the holder of the one-time key can open them.
         run: |
           $ErrorActionPreference = 'Stop'
+          $private = Join-Path $env:RUNNER_TEMP 'private'
+          $null = New-Item -ItemType Directory -Path $private
+          $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $null = icacls.exe $private /inheritance:r /grant:r "*${me}:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_PRIVATE_FOLDER' }
+          @'
+          import {createCipheriv, createDecipheriv, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes} from 'node:crypto';
+          import {readFileSync, rmSync, writeFileSync} from 'node:fs';
+          const [what, key, from, to] = process.argv.slice(2);
+          const write = (file, data) => writeFileSync(file, data, {flag: 'wx'});
+          const seal = (secret, data) => {
+            const nonce = randomBytes(12), box = createCipheriv('aes-256-gcm', secret, nonce);
+            return Buffer.concat([nonce, box.update(data), box.final(), box.getAuthTag()]);
+          };
+          if (what === 'derive') {
+            // One key for one run. Both jobs can make it, also after "Re-run failed jobs". Nobody else can.
+            const material = readFileSync(0, 'utf8').replaceAll('\r', '').trim();
+            const run = ['GITHUB_REPOSITORY', 'GITHUB_SHA', 'GITHUB_RUN_ID'].map(name => process.env[name]);
+            if (!material || !run.every(Boolean)) throw Error('OWNER_DERIVE');
+            write(key, Buffer.from(hkdfSync('sha256', material, 'win-setup-artifact-v1', [...run, 'unsigned'].join('/'), 32)));
+          } else if (what === 'seal') {
+            write(to, seal(readFileSync(key), readFileSync(from)));
+            rmSync(key);
+          } else if (what === 'open') {
+            const data = readFileSync(from), box = createDecipheriv('aes-256-gcm', readFileSync(key), data.subarray(0, 12), {authTagLength: 16});
+            box.setAuthTag(data.subarray(-16));
+            write(to, Buffer.concat([box.update(data.subarray(12, -16)), box.final()]));
+            rmSync(key);
+          } else if (what === 'send') {
+            // For the holder of the one-time private key only: new key pair, shared secret, AES-256-GCM.
+            const raw = Buffer.from(key, 'base64'), once = generateKeyPairSync('x25519');
+            const publicKey = createPublicKey({key: {kty: 'OKP', crv: 'X25519', x: raw.toString('base64url')}, format: 'jwk'});
+            const share = Buffer.from(once.publicKey.export({format: 'jwk'}).x, 'base64url');
+            const secret = hkdfSync('sha256', diffieHellman({privateKey: once.privateKey, publicKey}), 'win-setup-deliver-v1', Buffer.concat([share, raw]), 32);
+            write(to, Buffer.concat([share, seal(Buffer.from(secret), readFileSync(from))]));
+          } else throw Error('OWNER_SEAL_USE');
+          '@ | Set-Content -Encoding ASCII -LiteralPath (Join-Path $private 'seal.mjs')
+      - &setup
+        name: Prepare the tool that opens Setup and closes it again
+        # It reads and copies bytes. It starts nothing. It prints counts and the names of our two programs, never other names or lines.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import {createHash} from 'node:crypto';
+          import {appendFileSync, readFileSync, writeFileSync} from 'node:fs';
+          import {basename, join} from 'node:path';
+          import {crc32, deflateRawSync, inflateRawSync} from 'node:zlib';
+          // The same lists as in sign.ps1. SetupHost.exe is compiled in every build and gets its signature in this run.
+          // The helper has our signature and a time stamp since an earlier run. The engine knows its SHA-256,
+          // so signing it again would break it. This run only checks it.
+          const HOST = 'SetupHost.exe', HELPER = 'common/engine/operations/windows-dpapi-helper.exe';
+          const OTHERS = ['node.exe', 'keyring.node', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll'];
+          const [what, one, two, three] = process.argv.slice(2);
+          const stop = why => { throw Error(why); };
+          const sha = data => createHash('sha256').update(data).digest('hex');
+          const write = (file, data) => writeFileSync(file, data, {flag: 'wx'});
+          const pinFor = (front, sealed) => String(front).padStart(12, '0') + sha(sealed).toUpperCase();
+
+          // Setup is a small program, then an ordinary ZIP, then nothing. The program knows the place and the SHA-256 of the ZIP.
+          function open(path) {
+            const exe = readFileSync(path), end = exe.length - 22, files = [];
+            const u16 = at => exe.readUInt16LE(at), u32 = at => exe.readUInt32LE(at);
+            let row = u32(end + 16), next;
+            for (let left = u16(end + 10); left; left--) {
+              const from = u32(row + 42), data = from + 30 + u16(from + 26) + u16(from + 28), to = data + u32(row + 20), packed = u16(row + 10) === 8;
+              if (next !== undefined && from !== next) stop('OWNER_SETUP_LAYOUT');
+              files.push({name: exe.toString('utf8', row + 46, row + 46 + u16(row + 28)), row, from, data, to,
+                bytes: () => packed ? inflateRawSync(exe.subarray(data, to)) : exe.subarray(data, to)});
+              next = to; row += 46 + u16(row + 28) + u16(row + 30) + u16(row + 32);
+            }
+            const front = files[0].from, pin = pinFor(front, exe.subarray(front)), place = exe.indexOf(pin);
+            if (u32(end) !== 0x06054b50 || row !== end || next !== u32(end + 16) || place < 0 || place + pin.length > front ||
+                exe.indexOf(pin, place + 1) >= 0) stop('OWNER_SETUP_LAYOUT');
+            const file = name => files.find(item => item.name === name) ?? stop('OWNER_SETUP_FILE_MISSING');
+            return {exe, end, files, file, front, place, pin};
+          }
+          // A compiled program without what is new in every build: the time and the random number that the compiler writes.
+          function program(bytes) {
+            bytes = Buffer.from(bytes);
+            const u16 = at => bytes.readUInt16LE(at), u32 = at => bytes.readUInt32LE(at), pe = u32(60), options = pe + 24;
+            const at = rva => { for (let part = options + u16(pe + 20); ; part += 40)
+              if (rva >= u32(part + 12) && rva < u32(part + 12) + u32(part + 16)) return rva - u32(part + 12) + u32(part + 20); };
+            const meta = at(u32(at(u32(options + 224)) + 8)), id = meta + u32(bytes.indexOf('#GUID\0', meta) - 8);
+            const turned = (from, to) => Buffer.from(bytes.subarray(id + from, id + to)).reverse().toString('hex');
+            const text = [turned(0, 4), turned(4, 6), turned(6, 8), bytes.toString('hex', id + 8, id + 10), bytes.toString('hex', id + 10, id + 16)].join('-').toUpperCase();
+            for (let found; (found = bytes.indexOf(text)) >= 0;) bytes.fill(0, found, found + text.length);
+            bytes.fill(0, id, id + 16); bytes.fill(0, pe + 8, pe + 12);
+            return sha(bytes);
+          }
+          // Signing may write the checksum and the place of the signature, fill up to 8 bytes, and add the signature. Nothing else.
+          function onlySigned(plain, signed) {
+            const options = plain.readUInt32LE(60) + 24, sum = options + 64, entry = options + 144;
+            const table = signed.readUInt32LE(entry), size = signed.readUInt32LE(entry + 4), clean = Buffer.from(signed.subarray(0, table));
+            const want = Buffer.concat([plain, Buffer.alloc(-plain.length & 7)]);
+            for (const copy of [clean, want]) { copy.fill(0, sum, sum + 4); }
+            clean.fill(0, entry, entry + 8);
+            if (plain.readUInt16LE(options) !== 0x20b || plain.readBigUInt64LE(entry) !== 0n || size < 1024 || table + size !== signed.length ||
+                signed.readUInt32LE(table + 4) !== 0x20200 || !clean.equals(want)) stop('OWNER_MORE_THAN_A_SIGNATURE');
+          }
+
+          if (what === 'compare') {
+            // The new Setup against the recorded one. Only SetupHost.exe may differ, and that one and the launcher only in the
+            // compiler's time and number. Other names go to the private log.
+            const setup = open(one), want = JSON.parse(readFileSync(two, 'utf8')), names = Object.keys(want.files);
+            const found = new Map(setup.files.map(file => [file.name, file])), host = setup.file(HOST).bytes();
+            const other = [...new Set([...names, ...found.keys()])].filter(name =>
+              name !== HOST && !(found.has(name) && want.files[name] === sha(found.get(name).bytes())));
+            const same = names.filter(name => name !== HOST && !other.includes(name)).length;
+            appendFileSync(three, other.map(name => `NOT AS RECORDED: ${name}\n`).join(''));
+            console.log(`${same} of ${names.length} files inside are the same as in the recorded Setup, ${other.length} different. 1 is compiled new: ${HOST}.`);
+            const launcher = Buffer.from(setup.exe.subarray(0, setup.front)).fill(0, setup.place, setup.place + setup.pin.length);
+            const equal = (bytes, name) => { try { return program(bytes) === want.programs[name] ? 'yes' : 'NO'; } catch { return 'NO'; } };
+            const answers = [equal(host, HOST), equal(launcher, 'launcher')];
+            console.log(`Apart from the compiler's time and number, the recorded program? ${HOST}: ${answers[0]}. Launcher: ${answers[1]}.`);
+            if (want.files[HOST] !== null || other.length || same !== names.length - 1) stop('OWNER_NOT_THE_RECORDED_SETUP');
+            if (answers.includes('NO')) stop('OWNER_OTHER_PROGRAM');
+          } else if (what === 'take') {
+            const setup = open(one), programs = setup.files.filter(file => file.bytes().toString('latin1', 0, 2) === 'MZ').map(file => file.name);
+            if (programs.sort().join() !== [HOST, HELPER, ...OTHERS].sort().join()) stop('OWNER_SETUP_PROGRAMS');
+            for (const name of [HOST, HELPER]) write(join(two, basename(name)), setup.file(name).bytes());
+            console.log(`${programs.length} programs inside, every name is known: 2 ours, ${OTHERS.length} of others.`);
+          } else if (what === 'put') {
+            // The same Setup with the signed copy in the place of SetupHost.exe. Every other byte inside is copied, not made again.
+            const {exe, end, files, file, front, place, pin} = open(one), host = file(HOST), signed = readFileSync(join(two, HOST));
+            onlySigned(host.bytes(), signed);
+            if (!file(HELPER).bytes().equals(readFileSync(join(two, basename(HELPER))))) stop('OWNER_HELPER_CHANGED');
+            const data = deflateRawSync(signed), more = data.length - (host.to - host.data);
+            const next = Buffer.concat([exe.subarray(0, host.data), data, exe.subarray(host.to)]);
+            for (const at of [host.from + 14, host.row + more + 16])
+              [crc32(signed), data.length, signed.length].forEach((value, i) => next.writeUInt32LE(value, at + 4 * i));
+            for (const item of files) if (item.from > host.from) next.writeUInt32LE(item.from + more, item.row + more + 42);
+            next.writeUInt32LE(exe.readUInt32LE(end + 16) + more, end + more + 16);
+            next.write(pinFor(front, next.subarray(front)), place, 'latin1');
+            write(three, next);
+            // Read it back from the disk.
+            const back = open(three), part = (setup, item) => setup.exe.subarray(item.from, item.to), old = Buffer.from(exe.subarray(0, front));
+            old.write(back.pin, place, 'latin1');
+            const same = files.filter((item, i) => item !== host && back.files[i].name === item.name && part(back, back.files[i]).equals(part({exe}, item))).length;
+            if (back.files.length !== files.length || same !== files.length - 1 || back.files[files.indexOf(host)].name !== HOST ||
+                !back.file(HOST).bytes().equals(signed) || !back.exe.subarray(0, front).equals(old)) stop('OWNER_SEAL_AGAIN');
+            console.log(`${same} of ${files.length} files inside are the same bytes as before. 1 is the signed copy: ${HOST}.`);
+          } else if (what === 'added') {
+            onlySigned(readFileSync(one), readFileSync(two));
+            console.log('The signature is the only thing that was added to the finished Setup.');
+          } else stop('OWNER_SETUP_USE');
+          '@ | Set-Content -Encoding ASCII -LiteralPath (Join-Path $env:RUNNER_TEMP 'private\setup.mjs')
+      - name: Fetch the pinned private commit and delete the key
+        env:
+          STORE_KEY: ${{ secrets.MAC_SETUP_STORE_KEY }}
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: NUL
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_ALLOW_PROTOCOL: ssh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Take the key out of the environment before any other program starts.
+          if (-not $env:STORE_KEY) { throw 'OWNER_STORE_KEY' }
+          $key = $env:STORE_KEY.Replace("`r", '').Trim()
+          Remove-Item Env:STORE_KEY
+          $private = (Join-Path $env:RUNNER_TEMP 'private').Replace('\', '/')
+          $key | node "$private/seal.mjs" derive "$private/unsigned.key"
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_DERIVE' }
+          $ssh = 'C:/Program Files/Git/usr/bin/ssh.exe'
+          if (-not (Test-Path -LiteralPath $ssh)) { throw 'OWNER_SSH_MISSING' }
+          # Public GitHub host key from GitHub Docs. Never trust a key learned during the run.
+          [IO.File]::WriteAllText("$private/hosts", "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl`n")
+          $env:GIT_SSH_COMMAND = "'$ssh' -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile='$private/hosts' -i '$private/identity'"
+          git init --quiet --bare "$private/store"
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_GIT_INIT' }
+          try {
+            [IO.File]::WriteAllText("$private/identity", "$key`n")
+            # Windows PowerShell treats program messages as errors, so do not stop on those. The exit code decides.
+            $ErrorActionPreference = 'Continue'
+            git -C "$private/store" -c fetch.fsckObjects=true fetch --quiet --depth=1 --no-tags --no-recurse-submodules "git@github.com:$env:GITHUB_REPOSITORY_OWNER/financial-brain-mac-inputs.git" $env:STORE_COMMIT *> "$private/fetch.log"
+            $code = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = 'Stop'
+            $key = $null
+            Remove-Item -Force -LiteralPath "$private/identity"
+          }
+          if (Test-Path -LiteralPath "$private/identity") { throw 'OWNER_STORE_KEY_LEFT' }
+          if ($code -ne 0) {
+            switch -Regex ([string](Get-Content -Raw -LiteralPath "$private/fetch.log")) {
+              'Host key verification failed' { throw 'OWNER_STORE_HOST_KEY' }
+              'Permission denied' { throw 'OWNER_STORE_KEY_REFUSED' }
+              'not our ref|remote ref' { throw 'OWNER_STORE_COMMIT_MISSING' }
+              default { throw 'OWNER_STORE_FETCH' }
+            }
+          }
+          if ((git -C "$private/store" rev-parse --verify 'FETCH_HEAD^{commit}') -cne $env:STORE_COMMIT) { throw 'OWNER_STORE_COMMIT' }
+          'The key is deleted. The private commit is the pinned one.'
+      - name: Compare every private file with the inventory
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: NUL
+          GIT_NO_REPLACE_OBJECTS: '1'
+          GIT_ALLOW_PROTOCOL: none
+        # Nothing from the store runs before this step passes. It prints counts, never names or lines.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import {execFileSync} from 'node:child_process';
+          import {createHash} from 'node:crypto';
+          import {mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
+          import {dirname, join} from 'node:path';
+          const {RUNNER_TEMP, STORE_COMMIT, INVENTORY_SHA256} = process.env;
+          const stop = why => {throw Error(why);};
+          const sha = data => createHash('sha256').update(data).digest('hex');
+          const git = (args, input) => execFileSync('git', ['-C', join(RUNNER_TEMP, 'private', 'store'), ...args],
+            {input, maxBuffer: 2 ** 30, stdio: ['pipe', 'pipe', 'ignore']});
+          function check() {
+            if (git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}']).toString().trim() !== STORE_COMMIT) stop('another commit');
+            if (readdirSync('.').length) stop('the work folder is not empty');
+            const commit = new Map(), folded = new Set();
+            for (const row of git(['ls-tree', '-rz', '--full-tree', STORE_COMMIT]).toString().split('\0').filter(Boolean)) {
+              const [, mode, oid, name] = /^(100644|100755) blob ([0-9a-f]{40})\t([\w@.+ -]+(?:\/[\w@.+ -]+)*)$/.exec(row) ?? stop('a file of a forbidden kind');
+              if (name.split('/').some(part => /^\.git$|^\.+$|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) stop('a forbidden file name');
+              if (folded.has(name.toLowerCase())) stop('two files with one name');
+              folded.add(name.toLowerCase());
+              commit.set(name, {mode, oid});
+            }
+            const names = [...commit.keys()];
+            if (!commit.has('inventory.txt')) stop('no inventory');
+            const all = git(['cat-file', '--batch'], names.map(name => commit.get(name).oid + '\n').join(''));
+            let at = 0;
+            for (const name of names) {
+              const end = all.indexOf(10, at), [oid, kind, size] = all.toString('latin1', at, end).split(' ');
+              if (oid !== commit.get(name).oid || kind !== 'blob') stop('a file that Git cannot read');
+              commit.get(name).data = all.subarray(end + 1, end + 1 + Number(size));
+              at = end + 2 + Number(size);
+            }
+            const inventory = commit.get('inventory.txt').data;
+            if (sha(inventory) !== INVENTORY_SHA256) stop('another inventory');
+            const listed = new Map(inventory.toString().split('\n').filter(Boolean).map(row => {
+              const [, digest, mode, name] = /^([0-9a-f]{64})  (100644|100755)  (.+)$/.exec(row) ?? stop('a damaged inventory');
+              return [name, {digest, mode}];
+            }));
+            listed.set('inventory.txt', {digest: INVENTORY_SHA256, mode: '100644'});
+            const count = (list, test) => list.filter(test).length;
+            const missing = count([...listed.keys()], name => !commit.has(name));
+            const extra = count(names, name => !listed.has(name));
+            const changed = count(names, name => listed.has(name) &&
+              (sha(commit.get(name).data) !== listed.get(name).digest || commit.get(name).mode !== listed.get(name).mode));
+            if (missing || extra || changed) stop(`${changed} changed, ${missing} missing, ${extra} extra`);
+            for (const name of names) {
+              mkdirSync(dirname(name), {recursive: true});
+              writeFileSync(name, commit.get(name).data, {flag: 'wx'});
+            }
+            // Read the work folder back. The build gets these bytes and nothing else.
+            const disk = readdirSync('.', {recursive: true, withFileTypes: true}).filter(item => !item.isDirectory());
+            const equal = count(disk, item => {
+              const name = join(item.parentPath, item.name).replaceAll('\\', '/');
+              return item.isFile() && listed.get(name)?.digest === sha(readFileSync(name));
+            });
+            if (equal !== listed.size || disk.length !== listed.size) stop('the work folder differs');
+            console.log(`${equal} of ${listed.size} private files match the inventory.`);
+          }
+          try {check();} catch (error) {
+            console.log('Refused: ' + (/^[\w ,]+$/.test(error.message) ? error.message : 'the check could not finish'));
+            process.exit(1);
+          }
+          '@ | node --input-type=module -
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_STORE_INVENTORY' }
+      - name: Build and read back the unsigned owner EXE
+        id: build
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: NUL
+          npm_config_cache: ${{ runner.temp }}\npm-cache
+        # The tools print file names and source lines, so their output goes to a private file.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $private = Join-Path $env:RUNNER_TEMP 'private'
+          $env:OWNER_PROGRESS = Join-Path $private 'progress.txt'
+          $env:OWNER_BUILT = Join-Path $private 'built.txt'
+          @'
+          $ErrorActionPreference = 'Stop'
+          function Start-Part([string]$name) { $name | Set-Content -Encoding ASCII -LiteralPath $env:OWNER_PROGRESS }
+          Start-Part 'npm'
           $npmRoot = Join-Path $env:RUNNER_TEMP 'build-npm'
           npm.cmd install --prefix $npmRoot --ignore-scripts --no-audit --no-fund --no-save npm@11.16.0
           if ($LASTEXITCODE -ne 0) { throw 'OWNER_NPM_VERSION_SETUP' }
           $env:PATH = (Join-Path $npmRoot 'node_modules/.bin') + ';' + $env:PATH
           if ((npm.cmd --version) -cne '11.16.0') { throw 'OWNER_NPM_VERSION' }
-          npm.cmd ci --ignore-scripts --no-audit --no-fund
+          # Setup unpacks its parts with the tar that comes with Windows, not the one from Git.
+          $env:PATH = "$env:SystemRoot\System32;" + $env:PATH
+          $root = (Get-Location).Path
+          # build.ps1 takes its list of files from Git and compares each one with inventory.sha256 once more.
+          git init --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_GIT_INIT' }
+          git add --all -- . ':(exclude)inventory.txt'
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_GIT_ADD' }
+          foreach ($script in 'stage-worker', 'stage-engine', 'stage-payload') {
+            Start-Part $script
+            node "out/src/$script.mjs"
+            if ($LASTEXITCODE -ne 0) { throw "OWNER_STAGE $script" }
+          }
+          # The Setup build reads npm packages only from the cache. Fill it from the lockfile.
+          Start-Part 'npm packages'
+          $deps = Join-Path $env:RUNNER_TEMP 'engine-deps'
+          $null = New-Item -ItemType Directory -Path $deps
+          Copy-Item -LiteralPath out/engine/package.json, out/engine/package-lock.json -Destination $deps
+          npm.cmd ci --prefix $deps --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'OWNER_NPM_CI' }
-          $build = Join-Path $env:RUNNER_TEMP 'owner-build'
+          $keyring = [regex]::Match((Get-Content -Raw machine-prep/setup-exe/stage-tools.mjs), 'https://registry\.npmjs\.org/@napi-rs/keyring-win32-x64-msvc/-/[0-9A-Za-z.-]+\.tgz').Value
+          if (-not $keyring) { throw 'OWNER_KEYRING_URL' }
+          npm.cmd cache add $keyring
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_KEYRING_CACHE' }
+          # Same WebView2 package and hash as machine-prep/setup-exe/visual/webview2-sdk.lock.example.json.
+          Start-Part 'WebView2 files'
+          $sdk = Join-Path $env:RUNNER_TEMP 'webview2-sdk'
+          $null = New-Item -ItemType Directory -Path $sdk
+          $nupkg = Join-Path $env:RUNNER_TEMP 'webview2-sdk.zip'
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4370.26/microsoft.web.webview2.1.0.4370.26.nupkg' -OutFile $nupkg
+          if ((Get-FileHash -LiteralPath $nupkg -Algorithm SHA256).Hash.ToLowerInvariant() -cne '1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4') { throw 'OWNER_SDK_HASH' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($nupkg)
+          try {
+            foreach ($path in 'lib/net462/Microsoft.Web.WebView2.Core.dll', 'lib/net462/Microsoft.Web.WebView2.WinForms.dll', 'runtimes/win-x64/native/WebView2Loader.dll') {
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry($path), (Join-Path $sdk (Split-Path $path -Leaf)))
+            }
+          } finally { $zip.Dispose() }
+          # Without a signing command. sign.ps1 only names our programs here, and stops at one that it does not know.
+          # Setup is never started in this run. The store has a stand-in for that one check of build.ps1.
+          # Windows looks at a new program file and then changes its time stamp. The tool check of build.ps1 can stop at that,
+          # although no byte changed. Then the whole step runs again, with every check. Any other stop is final.
+          Start-Part 'Setup'
+          for ($try = 1; ; $try++) {
+            Set-Location -LiteralPath $root
+            try { & ./machine-prep/setup-exe/build.ps1 -Sdk $sdk -Reopens 0; break }
+            catch {
+              if ($try -ge 4 -or "$_" -cne 'Windows tool check failed') { throw }
+              "Try $try stopped at the tool check. Once more."
+              Start-Sleep -Seconds 5
+            }
+          }
+          Set-Location -LiteralPath $root
+          # Some builds add a word to the file name. There must be exactly one EXE.
+          $found = @(Get-ChildItem -LiteralPath machine-prep/setup-exe/build -File | Where-Object { $_.Name -cmatch '\AFinancialBrainSetup(-[A-Za-z0-9]+)?\.exe\z' })
+          if ($found.Count -ne 1) { throw 'OWNER_BUILD_OUTPUT' }
+          Start-Part 'reading the EXE back'
+          node packaging/check-exe.mjs $found[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_READBACK' }
+          $found[0].FullName | Set-Content -Encoding UTF8 -LiteralPath $env:OWNER_BUILT
+          '@ | Set-Content -Encoding ASCII -LiteralPath (Join-Path $private 'build.ps1')
+          cmd.exe /d /s /c "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$private\build.ps1`" > `"$private\build.log`" 2>&1"
+          if ($LASTEXITCODE -ne 0) {
+            'The build stopped at: ' + (Get-Content -Raw -LiteralPath $env:OWNER_PROGRESS).Trim() + '. Its log is private and is uploaded sealed.'
+            throw 'OWNER_BUILD'
+          }
+          $built = (Get-Content -Raw -LiteralPath $env:OWNER_BUILT).Trim()
+          # The same Setup as the recorded one: every file inside must have the recorded hash.
+          node "$private\setup.mjs" compare $built recorded.json "$private\build.log"
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_NOT_THE_RECORDED_SETUP' }
           $stage = Join-Path $env:RUNNER_TEMP 'unsigned'
           $null = New-Item -ItemType Directory -Path $stage
-          & ./machine-prep/setup-exe/visual/ci/build-embedded-owner.ps1 -Output $build
-          $name = 'FinancialBrainSetup-0.4.46.1.exe'
+          $name = 'FinancialBrainSetup.exe'
           $exe = Join-Path $stage $name
-          Copy-Item -LiteralPath (Join-Path $build "visual-build/$name") -Destination $exe
+          Copy-Item -LiteralPath $built -Destination $exe
           if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'NotSigned') { throw 'OWNER_EXPECTED_UNSIGNED' }
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $size = (Get-Item -LiteralPath $exe).Length
           "$hash  $name" | Set-Content -Encoding ASCII -LiteralPath "$exe.sha256"
+          node "$private\seal.mjs" seal "$private\unsigned.key" $exe "$exe.gcm"
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_SEAL' }
+          Remove-Item -LiteralPath $exe
           "exe_sha256=$hash", "exe_bytes=$size" | Add-Content -Encoding UTF8 $env:GITHUB_OUTPUT
+      - name: Seal the private build log
+        if: failure()
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'private\build.log'
+          if (Test-Path -LiteralPath $log) { node (Join-Path $env:RUNNER_TEMP 'private\seal.mjs') send $env:RECIPIENT $log "$log.sealed" }
+      - name: Upload the sealed build log
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: owner-build-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/private/build.log.sealed
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Upload the reviewed signing input
         id: upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: owner-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/unsigned/FinancialBrainSetup-0.4.46.1.exe
-            ${{ runner.temp }}/unsigned/FinancialBrainSetup-0.4.46.1.exe.sha256
+            ${{ runner.temp }}/unsigned/FinancialBrainSetup.exe.gcm
+            ${{ runner.temp }}/unsigned/FinancialBrainSetup.exe.sha256
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
 
   sign:
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment: artifact-signing
     permissions:
       id-token: write
@@ -103,16 +468,30 @@ jobs:
       UNSIGNED_SHA256: ${{ needs.build.outputs.exe-sha256 }}
       UNSIGNED_BYTES: ${{ needs.build.outputs.exe-bytes }}
       SOURCE_SHA: ${{ needs.build.outputs.source-sha }}
-      OWNER_EXE: FinancialBrainSetup-0.4.46.1.exe
+      OWNER_EXE: FinancialBrainSetup.exe
     steps:
       - name: Validate build outputs
         run: |
           if ($env:UNSIGNED_ID -cnotmatch '\A[1-9][0-9]*\z' -or
               $env:UNSIGNED_SHA256 -cnotmatch '\A[0-9a-f]{64}\z' -or
               $env:UNSIGNED_BYTES -cnotmatch '\A[1-9][0-9]{0,8}\z' -or
+              $env:SOURCE_SHA -cne $env:STORE_COMMIT -or
               $env:SOURCE_SHA -cne $env:REQUESTED_SHA.ToLowerInvariant()) { throw 'OWNER_ARTIFACT_OUTPUT_INVALID' }
         env:
           REQUESTED_SHA: ${{ inputs.commit }}
+      - *seal
+      - *setup
+      - name: Make the key of this run again
+        env:
+          STORE_KEY: ${{ secrets.MAC_SETUP_STORE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:STORE_KEY) { throw 'OWNER_STORE_KEY' }
+          $key = $env:STORE_KEY.Replace("`r", '').Trim()
+          Remove-Item Env:STORE_KEY
+          $private = Join-Path $env:RUNNER_TEMP 'private'
+          $key | node "$private\seal.mjs" derive "$private\unsigned.key"
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_DERIVE' }
       - name: Retrieve only the exact unsigned artifact from this run
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -122,6 +501,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $folder = Join-Path $env:RUNNER_TEMP 'unsigned'
+          $private = Join-Path $env:RUNNER_TEMP 'private'
+          # Open the sealed file. After that the folder holds the EXE and its hash, and nothing else.
+          Move-Item -LiteralPath (Join-Path $folder "$env:OWNER_EXE.gcm") -Destination "$private\unsigned.gcm"
+          node "$private\seal.mjs" open "$private\unsigned.key" "$private\unsigned.gcm" (Join-Path $folder $env:OWNER_EXE)
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_ARTIFACT_SEAL' }
           $entries = @(Get-ChildItem -Force -LiteralPath $folder)
           $exe = Join-Path $folder $env:OWNER_EXE
           if ($entries.Count -ne 2 -or @($entries | Where-Object {
@@ -137,19 +521,84 @@ jobs:
           if ((Get-FileHash -LiteralPath (Join-Path $stage $env:OWNER_EXE) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:UNSIGNED_SHA256) {
             throw 'OWNER_SIGN_STAGING_HASH'
           }
-      - name: Sign in to Azure with GitHub OIDC
+      # An unsigned program inside a signed Setup can still be stopped by Windows security.
+      # So our program gets its signature first. Then Setup is sealed again, and signed as a whole.
+      - name: Take our programs out of Setup
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inside = Join-Path $env:RUNNER_TEMP 'inside'
+          $null = New-Item -ItemType Directory -Path $inside
+          node (Join-Path $env:RUNNER_TEMP 'private\setup.mjs') take (Join-Path $env:RUNNER_TEMP "signed\$env:OWNER_EXE") $inside
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_INSIDE_TAKE' }
+          if ((Get-AuthenticodeSignature -LiteralPath (Join-Path $inside 'SetupHost.exe')).Status -ne 'NotSigned') { throw 'OWNER_INSIDE_EXPECTED_UNSIGNED' }
+      - &login
+        name: Sign in to Azure with GitHub OIDC
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign our program inside Setup
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ runner.temp }}\inside\SetupHost.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify both programs inside and seal Setup again
+        id: inside
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inside = Join-Path $env:RUNNER_TEMP 'inside'
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) { throw 'OWNER_SIGNTOOL_MISSING' }
+          # The same three checks as for the finished Setup below: publisher, time stamp, signtool.
+          foreach ($name in 'SetupHost.exe', 'windows-dpapi-helper.exe') {
+            $program = Join-Path $inside $name
+            $signature = Get-AuthenticodeSignature -LiteralPath $program
+            if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate -or
+                -not $signature.SignerCertificate -or
+                $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -cne 'Financial Brain LLC') {
+              throw "OWNER_INSIDE_PUBLISHER_OR_TIMESTAMP $name"
+            }
+            & $signtool.FullName verify /pa /v $program
+            if ($LASTEXITCODE -ne 0) { throw "OWNER_INSIDE_SIGNTOOL_VERIFY $name" }
+          }
+          $sealed = Join-Path $env:RUNNER_TEMP 'sealed'
+          $null = New-Item -ItemType Directory -Path $sealed
+          $exe = Join-Path $sealed $env:OWNER_EXE
+          $target = Join-Path $env:RUNNER_TEMP "signed\$env:OWNER_EXE"
+          node (Join-Path $env:RUNNER_TEMP 'private\setup.mjs') put $target $inside $exe
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_INSIDE_SEAL' }
+          if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'NotSigned') { throw 'OWNER_SEALED_EXPECTED_UNSIGNED' }
+          Copy-Item -Force -LiteralPath $exe -Destination $target
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash) { throw 'OWNER_SIGN_STAGING_HASH' }
+          $host256 = (Get-FileHash -LiteralPath (Join-Path $inside 'SetupHost.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sealed_sha256=$hash", "host_sha256=$host256" | Add-Content -Encoding UTF8 $env:GITHUB_OUTPUT
+      # A sign-in is good for a few minutes only. The second signature gets a new one.
+      - *login
       - name: Sign with Artifact Signing
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-          files: ${{ runner.temp }}\signed\FinancialBrainSetup-0.4.46.1.exe
+          files: ${{ runner.temp }}\signed\FinancialBrainSetup.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -164,6 +613,10 @@ jobs:
           exclude-azure-developer-cli-credential: true
           exclude-interactive-browser-credential: true
       - name: Verify the signed EXE and record its identity
+        id: signed
+        env:
+          SEALED_SHA256: ${{ steps.inside.outputs.sealed_sha256 }}
+          HOST_SHA256: ${{ steps.inside.outputs.host_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = Join-Path $env:RUNNER_TEMP 'signed'
@@ -179,17 +632,24 @@ jobs:
           if (-not $signtool) { throw 'OWNER_SIGNTOOL_MISSING' }
           & $signtool.FullName verify /pa /v $exe
           if ($LASTEXITCODE -ne 0) { throw 'OWNER_SIGNTOOL_VERIFY' }
+          $sealed = Join-Path $env:RUNNER_TEMP "sealed\$env:OWNER_EXE"
+          if ((Get-FileHash -LiteralPath $sealed -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:SEALED_SHA256) { throw 'OWNER_SEALED_CHANGED' }
+          node (Join-Path $env:RUNNER_TEMP 'private\setup.mjs') added $sealed $exe
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_SIGN_CHANGED_MORE' }
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($hash -ceq $env:UNSIGNED_SHA256) { throw 'OWNER_SIGN_SAME_BYTES' }
+          if ($hash -ceq $env:UNSIGNED_SHA256 -or $hash -ceq $env:SEALED_SHA256) { throw 'OWNER_SIGN_SAME_BYTES' }
           "$hash  $env:OWNER_EXE" | Set-Content -Encoding ASCII -LiteralPath "$exe.sha256"
           [ordered]@{
             source_sha = $env:SOURCE_SHA
+            inventory_sha256 = $env:INVENTORY_SHA256
             workflow_sha = $env:GITHUB_SHA
             run_id = $env:GITHUB_RUN_ID
             run_attempt = $env:GITHUB_RUN_ATTEMPT
             unsigned_artifact_id = $env:UNSIGNED_ID
             unsigned_sha256 = $env:UNSIGNED_SHA256
             unsigned_bytes = [long]$env:UNSIGNED_BYTES
+            setup_host_sha256 = $env:HOST_SHA256
+            sealed_sha256 = $env:SEALED_SHA256
             filename = $env:OWNER_EXE
             sha256 = $hash
             bytes = (Get-Item -LiteralPath $exe).Length
@@ -198,13 +658,39 @@ jobs:
             signer_thumbprint = $signature.SignerCertificate.Thumbprint
             timestamp_present = [bool]$signature.TimeStamperCertificate
           } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $stage 'setup-artifact.json')
+          "exe_sha256=$hash" | Add-Content -Encoding UTF8 $env:GITHUB_OUTPUT
+      - name: Ask the signed Setup whether it opens its own files
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $check = Join-Path $env:RUNNER_TEMP 'private\opens.ps1'
+          @'
+          param([string]$Exe)
+          $ErrorActionPreference = 'Stop'
+          # The launcher's own check, the one that runs before Setup unpacks itself. This does not start Setup.
+          $launcher = [Reflection.Assembly]::LoadFile($Exe).GetType('Launcher', $true)
+          $launcher.GetMethod('Payload', [Reflection.BindingFlags]'NonPublic,Static').Invoke($null, @()).Dispose()
+          'The signed Setup opens its own files.'
+          '@ | Set-Content -Encoding ASCII -LiteralPath $check
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $check (Join-Path $env:RUNNER_TEMP "signed\$env:OWNER_EXE")
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_SIGNED_SETUP_DOES_NOT_OPEN' }
+      - name: Seal the signed EXE for the one-time key
+        env:
+          SIGNED_SHA256: ${{ steps.signed.outputs.exe_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP "signed\$env:OWNER_EXE"
+          # The step before ran the launcher's own check. This must still be the file that passed every check.
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:SIGNED_SHA256) { throw 'OWNER_SIGNED_CHANGED' }
+          node (Join-Path $env:RUNNER_TEMP 'private\seal.mjs') send $env:RECIPIENT $exe "$exe.sealed"
+          if ($LASTEXITCODE -ne 0) { throw 'OWNER_SEAL' }
       - name: Upload the signed owner EXE and receipt
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: owner-signed-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/signed/FinancialBrainSetup-0.4.46.1.exe
-            ${{ runner.temp }}/signed/FinancialBrainSetup-0.4.46.1.exe.sha256
+            ${{ runner.temp }}/signed/FinancialBrainSetup.exe.sealed
+            ${{ runner.temp }}/signed/FinancialBrainSetup.exe.sha256
             ${{ runner.temp }}/signed/setup-artifact.json
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
