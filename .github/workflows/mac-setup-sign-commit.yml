@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE: 'e115116eacfd2f6627584657e2636669992377da'
-  SOURCE_TREE: 'c808f177b80170115902231edbfaa42acf548bb7'
+  SOURCE: '1af61fe6ed45f611fa5c5164ee7a164b4f5c0dd5'
+  SOURCE_TREE: '60eca20030a0083ac410ce7302cef123590ee211'
   # Fill both from the same privately reviewed snapshot before opening the workflow PR.
-  STORE_COMMIT: 'e115116eacfd2f6627584657e2636669992377da'
-  INVENTORY_SHA256: 'a179ebe4c23f908ff66b3957564da9691f82bc41941e1606e618dfea0e6271eb'
+  STORE_COMMIT: '1af61fe6ed45f611fa5c5164ee7a164b4f5c0dd5'
+  INVENTORY_SHA256: '31762d354e56109aadf2ad468377194dbb5e8455a98f7532c7da1e320eb549cd'
   ROOT: machine-prep/macwire
   APP: Financial Brain Setup.app
   ZIP: FinancialBrainSetup-mac.zip
@@ -312,7 +312,7 @@ jobs:
           require(side.read_bytes() == (e['UNSIGNED_SHA']+'  '+archive.name+'\n').encode())
           root = P(e['ROOT'])
           pins = json.loads((root/'reviewed.json').read_bytes())
-          require(len(pins) == 784)
+          require(len(pins) == 896)
           prefix = e['APP']+'/Contents/'
           expected = {'Resources/'+k:v for k,v in pins.items()}
           runtime = 'Helpers/Financial Brain.app/Contents/'
@@ -522,6 +522,7 @@ jobs:
           enum ResourceSeal {
               static let digest = "$inventory"
               static let runtimeDigest = "$runtime_digest"
+              static let setup = "0.4.83 ${inventory:0:8}"
           }
           SWIFT
           xcrun swiftc -swift-version 5 -O -target arm64-apple-macos13.5 \
@@ -730,6 +731,7 @@ jobs:
           enum ResourceSeal {
               static let digest = "$digest"
               static let runtimeDigest = "$runtime_digest"
+              static let setup = "0.4.83 ${digest:0:8}"
           }
           SWIFT
           begin_stage 'compile bridge probe'
@@ -821,6 +823,7 @@ jobs:
           f9b0437ef414b977d09790c4a5db54e9 4a0a61d5c60cf9bd1616aa05952c0e86 dba875b1c1d07a0f559318cde9efcdef
           d672aacac484a8e546839829d92c30fe d092f577eb0ee3bf2ec6df7027d26ba8 27620f1c7bce6d87373b0b1ed2d318b4
           1b135f9dc79c0cd039c9c42b0ed05040
+          12531e9bbeafdd6bca401943a71a2dee 73b4d697b7f5b4cfa6c4e3265044decd 1dac7a2a90155b780912175974acdeed
           """.split())
           result = re.compile(rb"(ok|not ok) ([0-9]{1,6}) - (.+)")
           duration = re.compile(rb"  duration_ms: ([0-9]{1,12}(?:\.[0-9]{1,9})?)")
@@ -846,10 +849,10 @@ jobs:
           begin_stage 'owner journeys'
           "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs 3>&- | tee out/.work/journeys.tap |
             python3 -I -u -X utf8 out/.work/results.py >&3
-          begin_stage '144 journeys registered'
-          grep -Fx '# tests 144' out/.work/journeys.tap
-          begin_stage '144 journeys passed'
-          grep -Fx '# pass 144' out/.work/journeys.tap
+          begin_stage '145 journeys registered'
+          grep -Fx '# tests 145' out/.work/journeys.tap
+          begin_stage '145 journeys passed'
+          grep -Fx '# pass 145' out/.work/journeys.tap
           begin_stage 'bridge, opening, signin and owner help'
           "$node" --test --test-reporter=tap --test-skip-pattern='^Finder reaches the live runtime check after approved choices$' out/checks/{bridge,opening,signin,owner-help}.test.mjs 3>&- |
             python3 -I -u -X utf8 out/.work/results.py >&3
