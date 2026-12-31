@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE: '1af61fe6ed45f611fa5c5164ee7a164b4f5c0dd5'
-  SOURCE_TREE: '60eca20030a0083ac410ce7302cef123590ee211'
+  SOURCE: '73894a2c77f40ce26632b5a4040f05ee4da9559e'
+  SOURCE_TREE: '03511876e1106839e0e17fd5f74724a00102cbb5'
   # Fill both from the same privately reviewed snapshot before opening the workflow PR.
-  STORE_COMMIT: '1af61fe6ed45f611fa5c5164ee7a164b4f5c0dd5'
-  INVENTORY_SHA256: '31762d354e56109aadf2ad468377194dbb5e8455a98f7532c7da1e320eb549cd'
+  STORE_COMMIT: '73894a2c77f40ce26632b5a4040f05ee4da9559e'
+  INVENTORY_SHA256: '96af19ca589f767328a76ca4106376df256249b02eac6b4a3c7e004f9f3f49b9'
   ROOT: machine-prep/macwire
   APP: Financial Brain Setup.app
   ZIP: FinancialBrainSetup-mac.zip
@@ -849,10 +849,10 @@ jobs:
           begin_stage 'owner journeys'
           "$node" --test --test-reporter=tap out/checks/owner-journey.test.mjs 3>&- | tee out/.work/journeys.tap |
             python3 -I -u -X utf8 out/.work/results.py >&3
-          begin_stage '145 journeys registered'
-          grep -Fx '# tests 145' out/.work/journeys.tap
-          begin_stage '145 journeys passed'
-          grep -Fx '# pass 145' out/.work/journeys.tap
+          begin_stage '146 journeys registered'
+          grep -Fx '# tests 146' out/.work/journeys.tap
+          begin_stage '146 journeys passed'
+          grep -Fx '# pass 146' out/.work/journeys.tap
           begin_stage 'bridge, opening, signin and owner help'
           "$node" --test --test-reporter=tap --test-skip-pattern='^Finder reaches the live runtime check after approved choices$' out/checks/{bridge,opening,signin,owner-help}.test.mjs 3>&- |
             python3 -I -u -X utf8 out/.work/results.py >&3
