@@ -12,10 +12,10 @@ permissions: {}
 
 env:
   # win-store.mjs makes these three together. Change them only in a reviewed pull request.
-  STORE_COMMIT: '21a700bc06be3b1a22ce0262dd988cf1b899ec8e'
-  INVENTORY_SHA256: '8e607425e0c4ee8b3eca41a043deda329519f4054845d0bee82fe20332752702'
+  STORE_COMMIT: '87cfd758fed7c660f47a370519b045696663c93b'
+  INVENTORY_SHA256: 'e48710a95736369d2e62a24451041c3dfadbdeec7442a72bcc6d8732a3c5c0c5'
   # Public half of a one-time key. Only its owner can open the signed download.
-  RECIPIENT: 'h2h1RtGHeK1853uor8YQk19HTy2Szd4lxFUR6+Cr3Ag='
+  RECIPIENT: '0doQEjUKPuU7U7NQTR6f30h1bUDV4MIumooEc5w4ID8='
 
 jobs:
   build:
